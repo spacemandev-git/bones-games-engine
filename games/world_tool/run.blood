@@ -1,0 +1,66 @@
+/// One run over the seeds of a maker, whatever it makes. `tools/bones` writes a small program round this for a game that has a `survey_of`.
+namespace world_tool
+
+pub struct Failed { why: str }
+fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$s\n") catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("cannot write to the output") } }
+fn save(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Failed } {
+    let folder = std.path.parent(path) ?? ""
+    if !folder.is_empty() { std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => fail Failed { why: "cannot make the folder $folder" } } }
+    std.sys.Fs.write_atomic(path, bytes) catch { std.sys.IoError { .. } => fail Failed { why: "cannot write $path" } }
+}
+/// The value of `key=…` among the words of the command.
+fn value(a: [str], key: str) -> str {
+    for w in a { if w.starts_with("$key=") { return w[key.len() + 1..w.len()].clone() } }
+    ""
+}
+fn number(t: str) -> u64 fails { Failed } { std.num.parse_u64(t.trim()) catch { _ => fail Failed { why: "\"$t\" is no seed; a seed is a whole number" } } }
+const MOST_SEEDS: u64 = 400
+/// `24` is 1 to 24; `100..123` and `5,9,12` are those.
+fn seeds_of(text: str) -> Vec<u64> fails { Failed } {
+    let out: Vec<u64> = []
+    if text.contains("..") {
+        let p = text.split("..")
+        let (a, b) = (number(p[0])?, number(p[p.len() - 1])?)
+        if p.len() == 2 && a <= b && b - a < MOST_SEEDS { for n in a..=b { out.push(n) } }
+    } else if text.contains(",") {
+        for t in text.split(",") { out.push(number(t)?) }
+    } else {
+        let n = number(text)?
+        if n <= MOST_SEEDS { for i in 1..=n { out.push(i) } }
+    }
+    if out.len() == 0 || out.len() > MOST_SEEDS { fail Failed { why: "seeds: a count from 1 to $MOST_SEEDS such as 24, a range such as 100..123, or numbers with commas, not \"$text\"" } }
+    out
+}
+/// Looks at each of these seeds, several at once.
+fn looked(seeds: [u64], how: survey.How, look: |u64, mut [survey.Seen]| -> () from {}) -> Vec<survey.Seen> needs { std.tasks.Tasks } {
+    let all = [survey.Seen.of(n, how) for n in seeds]
+    par.chunks(mut all, 1, look)
+    all
+}
+/// `look` makes the world of each seed it is given and looks at it, one after the other on one thread: `{ _, some => for s in mut some { provide { std.tasks.Tasks.Deterministic } {
+/// s.look(my_game.survey_of(s.seed)) } } }`. `name` is what the sheet calls it. The words of the command: `seeds=24` or `seed=7`, `out=SHEET.png`, `pair=PAIR.png`, `body=no`.
+/// Prints the answer. True when nothing is wrong.
+pub fn run(name: str, a: [str], look: |u64, mut [survey.Seen]| -> () from {}) -> bool needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failed } {
+    let (one, out, pair) = (value(a, "seed"), value(a, "out"), value(a, "pair"))
+    let how = survey.How { body: value(a, "body") != "no" }
+    if one != "" {
+        let n = number(one)?
+        how.wide = 480
+        let s = looked([n], how, look)
+        if out != "" { save(out, s[0].large(name).png())? }
+        say("$name, seed $n\n${s[0].text().trim()}")
+        return s[0].ok
+    }
+    let seeds = seeds_of(if value(a, "seeds") == "" { "24" } else { value(a, "seeds") })?
+    let t0 = std.perf.now_ns()
+    let all = survey.Many.new(name, looked(seeds, how, look))
+    let t1 = std.perf.now_ns()
+    if out != "" { save(out, all.sheet().png())? }
+    say(all.text().trim())
+    if pair != "" && all.closest() is .Some((x, y, alike)) {
+        let large = survey.How { wide: 240, body: false }
+        save(pair, survey.Many.new(name, looked([x, y], large, look)).pair(alike).png())?
+    }
+    say("${seeds.len()} seeds in ${((t1 - t0) / 100000000).to_f32() / 10.0} s")
+    all.good()
+}

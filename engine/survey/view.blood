@@ -1,0 +1,125 @@
+/// Which views of a world stand on the sheet, and what they tell.
+namespace survey
+
+const EYES: math.Vec3 = math.Vec3 { x: 0.0, y: 1.6, z: 0.0 }
+/// How much there is to see, 0..1: how the distances spread and how many kinds of thing there are. It chooses a picture, it judges nothing.
+fn Shot.sight(s: Shot) -> f32 {
+    let (far, kinds, empty): ([f32; 8], [f32; 8], f32) = ([0.0; 8], [0.0; 8], 0.0)
+    for i in 0..s.of.len() {
+        if s.of[i] == NOTHING {
+            empty += 1.0
+            continue
+        }
+        kinds[s.of[i].to_u64()] += 1.0
+        let (k, d): (u64, f32) = (0, 2.0)
+        while k < 7 && s.far[i] > d {
+            k += 1
+            d = d * 2.0
+        }
+        far[k] += 1.0
+    }
+    let n = s.of.len().to_f32()
+    let all = n - empty
+    if all < n * 0.1 { return 0.0 }
+    let (a, b): (f32, f32) = (1.0, 1.0)
+    for i in 0..8u64 {
+        a -= far[i] / all * (far[i] / all)
+        b -= kinds[i] / all * (kinds[i] / all)
+    }
+    (0.55 * a + 0.45 * b) * (if empty > n * 0.6 { 0.6 } else { 1.0 })
+}
+/// What a view shows in a few numbers: distance and kind on a grid of 12 by 6.
+fn Shot.signature(s: Shot) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(144, 0.0f32)
+    let count: Vec<f32> = Vec.filled(72, 0.0f32)
+    for y in 0..s.h { for x in 0..s.w {
+        let (i, c) = (y * s.w + x, y * 6 / s.h * 12 + x * 12 / s.w)
+        out[c * 2] += s.far[i] / (s.far[i] + 12.0)
+        out[c * 2 + 1] += if s.of[i] == NOTHING { 1.0 } else if s.of[i] == Of.Ground.number() || s.of[i] == Of.Road.number() { 0.0 } else if s.of[i] == Of.Plant.number() { 0.7 } else if s.of[i] == Of.Water.number() { 0.2 } else { 0.45 }
+        count[c] += 1.0
+    } }
+    for c in 0..72u64 { for k in 0..2u64 { out[c * 2 + k] = out[c * 2 + k] / count[c].max(1.0) } }
+    out
+}
+struct Views { start: Eye, goal: Eye, best: Eye }
+fn level(at: math.Vec3, d: math.Vec3) -> Eye { Eye { at: at.add(EYES), to: at.add(EYES).add(v3(d.x, -0.06, d.z)) } }
+/// The first look around, the look at the goal from the last of the way, and the best that the way has.
+fn World.views(w: World, l: Laid, k: Walk) -> Views {
+    let first = if w.stops.len() > 0 { w.stops[0].pos } else { let b = w.bounds(); v3((b.min.x + b.max.x) * 0.5, b.max.y, (b.min.z + b.max.z) * 0.5) }
+    let last = if w.stops.len() > 0 { w.stops[w.stops.len() - 1].pos } else { first }
+    let way = k.along(1.0)
+    let toward = v3(last.x - first.x, 0.0, last.z - first.z).normalize_or_zero()
+    if toward.length() < 0.5 { toward = v3(0.0, 0.0, -1.0) }
+    if way.len() < 2 { return Views { start: level(first, toward), goal: Eye { at: last.sub(toward.scale(4.0)).add(EYES), to: last.add(v3(0.0, 1.0, 0.0)) }, best: w.best(l, [(first, toward)]) } }
+    let ahead = way[std.num.min(6, way.len() - 1)].0.sub(first)
+    let start = level(way[0].0, if ahead.length() > 1.0 { v3(ahead.x, 0.0, ahead.z).normalize_or_zero() } else { toward })
+    // From as far back along the way as the goal is still in sight.
+    let end = way[way.len() - 1].0
+    let goal = level(end, way[way.len() - 1].1)
+    for back in [3u64, 5, 7, 9, 12] {
+        if back >= way.len() { break }
+        let p = way[way.len() - 1 - back].0
+        let e = Eye { at: p.add(EYES), to: last.add(v3(0.0, 1.1, 0.0)) }
+        if e.at.distance(e.to) < 2.0 { continue }
+        let s = w.look(l, e, 24, 18)
+        if s.far[9 * 24 + 12] < flat(p, last) - 1.5 { break }
+        goal = e
+    }
+    let step = std.num.max(way.len() / 9, 1)
+    let some: Vec<(math.Vec3, math.Vec3)> = []
+    for i in 1..9u64 { if i * step < way.len() { some.push(way[i * step]) } }
+    if some.len() == 0 { some.push(way[way.len() / 2]) }
+    Views { start, goal, best: w.best(l, some) }
+}
+fn World.best(w: World, l: Laid, from: [(math.Vec3, math.Vec3)]) -> Eye {
+    let (best, most) = (level(from[0].0, from[0].1), -1.0f32)
+    for (p, d) in from {
+        for q in [d, v3(-d.z, 0.0, d.x), v3(d.z, 0.0, -d.x), d.neg()] {
+            let e = level(p, q)
+            let v = w.look(l, e, 40, 30).sight()
+            if v > most {
+                most = v
+                best = e
+            }
+        }
+    }
+    best
+}
+/// Where one sees out of a level that should be closed: the spot, which way, and how much of the view is empty there.
+@derive(Copy) struct Gap { at: math.Vec3, way: math.Vec3, share: f32 }
+fn World.gaps(w: World, l: Laid, k: Walk) -> (u32, Vec<Gap>) {
+    let (out, asked): (Vec<Gap>, u32) = ([], 0)
+    let step = (k.metres / 40.0).max(2.5)
+    for (p, d) in k.along(step) {
+        let worst = Gap { at: p, way: d, share: 0.0 }
+        for q in [d, v3(-d.z, 0.0, d.x), v3(d.z, 0.0, -d.x), d.neg()] {
+            let s = w.look(l, Eye { at: p.add(EYES), to: p.add(EYES).add(q), wide: 1.0 }, 64, 48)
+            // A pixel alone may be a slit between two triangles: only what has empty neighbours on all sides is a hole.
+            let n: u32 = 0
+            for y in 1..s.h - 1 { for x in 1..s.w - 1 {
+                let i = y * s.w + x
+                if s.of[i] == NOTHING && s.of[i - 1] == NOTHING && s.of[i + 1] == NOTHING && s.of[i - s.w] == NOTHING && s.of[i + s.w] == NOTHING { n += 1 }
+            } }
+            if n.to_f32() / 3072.0 > worst.share { worst = Gap { at: p, way: q, share: n.to_f32() / 3072.0 } }
+        }
+        asked += 1
+        if worst.share > 0.0 { out.push(worst) }
+    }
+    (asked, out)
+}
+/// The part of the world that the plan shows: all of it, or what was built and is walked, with some land around.
+fn World.frame(w: World, wide: f32, high: f32) -> Chart {
+    let all = w.bounds()
+    let b = math.Aabb.EMPTY
+    if !w.whole {
+        for p in w.stops { b = b.expand(p.pos) }
+        for p in w.places { b = b.expand(p.pos) }
+        for h in w.houses { for i in 0..4u32 { b = b.expand(h.corner(i)) } }
+        for r in w.rooms { b = b.expand(r.pos.sub(r.size.scale(0.5))).expand(r.pos.add(r.size.scale(0.5))) }
+    }
+    if b.is_empty() || (b.max.x - b.min.x).max(b.max.z - b.min.z) < 1.0 || w.closed { b = all }
+    let more = if w.closed || w.whole { 1.0 } else { 3.0 + (b.max.x - b.min.x).max(b.max.z - b.min.z) * 0.08 }
+    let (x0, x1, z0, z1) = ((b.min.x - more).max(all.min.x - 1.0), (b.max.x + more).min(all.max.x + 1.0), (b.min.z - more).max(all.min.z - 1.0), (b.max.z + more).min(all.max.z + 1.0))
+    let scale = (wide / (x1 - x0).max(1.0)).min(high / (z1 - z0).max(1.0))
+    Chart { x0: (x0 + x1 - wide / scale) * 0.5, z0: (z0 + z1 - high / scale) * 0.5, scale }
+}

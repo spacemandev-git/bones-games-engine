@@ -1,0 +1,282 @@
+/// Many seeds of one maker: looked at one by one, on any thread, then told and drawn together.
+namespace survey
+
+/// How to look. `wide`: pixels of one picture; four of them make a seed.
+@derive(Copy) pub struct How {
+    /// The body that has to get about: your hero's own.
+    pub who: phys.CharacterDesc = phys.CharacterDesc { radius: 0.28, height: 1.75, step: 0.4 }
+    /// Let the body walk the way, too. It costs about a tenth of a second for each minute of its walk.
+    pub body: bool = true
+    pub wide: u32 = 128
+}
+struct Finding { rule: u64, hits: Vec<str>, of: u64 }
+/// What is kept of one seed.
+pub struct Seen {
+    pub seed: u64
+    how: How = How {}
+    pub ok: bool = false
+    pub why: str = ""
+    pub recipe: str = ""
+    found: Vec<Finding> = []
+    metres: f32 = 0.0
+    seconds: f32 = 0.0
+    /// Plan, start, goal, best view.
+    tiles: Vec<scene.Canvas> = []
+    figure: Vec<f32> = []
+    signs: Vec<Vec<f32>> = []
+    traits: Vec<(str, str)> = []
+}
+pub fn Seen.of(seed: u64, how: How) -> Seen { Seen { seed, how } }
+
+/// Looks at the world of this seed: walks it, asks every rule, draws it, and keeps what the sheet needs. The same on every machine.
+pub fn Seen.look(mut s: Seen, move w: World) needs { std.tasks.Tasks } {
+    let how = s.how
+    s.ok = w.ok
+    s.why = w.why.clone()
+    s.recipe = w.recipe.clone()
+    if !w.ok { return }
+    let f = w.feet()
+    let k = w.walk(mut f, how.who, how.body)
+    k.too_steep = w.climbs(mut f, how.who)
+    let c = Case { l: lay(w), w, f, k, who: how.who }
+    let all = rules()
+    for i in 0..all.len() {
+        let hits: Vec<str> = []
+        let ask = all[i].ask
+        let of = ask(c, mut hits)
+        if hits.len() > 0 { s.found.push(Finding { rule: i, hits, of }) }
+    }
+    s.metres = c.k.metres
+    s.seconds = c.k.seconds
+    s.traits = c.w.traits(c.k)
+    s.figure = c.w.figure()
+    let high = how.wide * 3 / 4
+    s.tiles.push(c.plan(how.wide, high))
+    let v = c.w.views(c.l, c.k)
+    for e in [v.start, v.goal, v.best] {
+        let q = c.w.look(c.l, e, how.wide * 2, high * 2)
+        s.signs.push(q.signature())
+        s.tiles.push(q.picture(false, c.w.closed))
+    }
+}
+const GREEN: scene.Ink = scene.Ink { r: 70, g: 220, b: 90 }
+const RED: scene.Ink = scene.Ink { r: 255, g: 70, b: 50 }
+const PINK: scene.Ink = scene.Ink { r: 255, g: 60, b: 200 }
+const GOLD: scene.Ink = scene.Ink { r: 255, g: 205, b: 60 }
+const WHITE: scene.Ink = scene.Ink { r: 238, g: 240, b: 244 }
+const GREY: scene.Ink = scene.Ink { r: 160, g: 166, b: 178 }
+fn disc(mut c: scene.Canvas, x: f32, y: f32, r: f32, k: scene.Ink) {
+    let n = r.ceil().to_i32() + 1
+    for j in -n..=n { for i in -n..=n {
+        let d = std.f32.hypot(i.to_f32(), j.to_f32())
+        if d <= r + 1.0 { c.dot((x + i.to_f32()).to_i32(), (y + j.to_f32()).to_i32(), if d <= r { k } else { scene.Ink { r: 12, g: 14, b: 18 } }) }
+    } }
+}
+fn lay_in(mut c: scene.Canvas, p: scene.Canvas, x: u32, y: u32) {
+    for j in 0..std.num.min(p.h, c.h - y) { for i in 0..std.num.min(p.w, c.w - x) {
+        let (a, b) = (((y + j) * c.w + x + i).to_u64() * 4, (j * p.w + i).to_u64() * 4)
+        for q in 0..3u64 { c.px[a + q] = p.px[b + q] }
+    } }
+}
+/// Whether a spot belongs to the storey under a cut.
+fn on_storey(cut: Option<f32>, p: math.Vec3) -> bool {
+    let .Some(t) = cut else { return true }
+    p.y < t + 0.4 && p.y > t - 2.6
+}
+/// The map with the way (gold), the start (green), the goal (red) and what nobody gets to (pink). One storey beside the other.
+fn Case.plan(c: Case, wide: u32, high: u32) -> scene.Canvas {
+    let out = scene.Canvas.new(wide, high, scene.Ink { r: 34, g: 37, b: 43 })
+    let n = std.num.clamp(c.w.cuts.len().to_u32(), 1, 4)
+    let (columns, rows) = (if n == 1 { 1u32 } else { 2u32 }, if n > 2 { 2u32 } else { 1u32 })
+    let (pw, ph) = (wide / columns, high / rows)
+    for i in 0..n {
+        let cut: Option<f32> = if c.w.cuts.len() > 0 { .Some(c.w.cuts[i.to_u64()]) } else { .None }
+        let map = c.w.frame(pw.to_f32() * 2.0 - 4.0, ph.to_f32() * 2.0 - 4.0)
+        map.x0 -= 2.0 / map.scale
+        map.z0 -= 2.0 / map.scale
+        let p = c.w.above(map, pw * 2, ph * 2, cut).picture(true, c.w.closed)
+        let small = Chart { scale: map.scale * 0.5, ..map }
+        let r = (pw.to_f32() / 64.0).max(1.2)
+        for k in 1..c.k.turns.len() { if on_storey(cut, c.k.turns[k]) || on_storey(cut, c.k.turns[k - 1]) {
+            let (a, b) = (small.at(c.k.turns[k - 1]), small.at(c.k.turns[k]))
+            p.line(a.0, a.1, b.0, b.1, (r * 0.7).max(1.3), 0.0, GOLD)
+        } }
+        for q in c.k.lost_rooms { if on_storey(cut, c.w.rooms[q].pos) {
+            let a = small.at(c.w.rooms[q].pos)
+            disc(mut p, a.0, a.1, (r * 0.6).max(1.0), PINK)
+        } }
+        for q in c.k.lost_places { if on_storey(cut, c.w.places[q].pos) {
+            let a = small.at(c.w.places[q].pos)
+            disc(mut p, a.0, a.1, (r * 0.6).max(1.0), PINK)
+        } }
+        for q in 0..c.w.stops.len() { if on_storey(cut, c.w.stops[q].pos) {
+            let a = small.at(c.w.stops[q].pos)
+            if q == 0 { disc(mut p, a.0, a.1, r, GREEN) } else if q == c.w.stops.len() - 1 { disc(mut p, a.0, a.1, r, RED) } else { disc(mut p, a.0, a.1, r * 0.6, GOLD) }
+        } }
+        if c.k.body == .Stopped && on_storey(cut, c.k.stuck) {
+            let a = small.at(c.k.stuck)
+            p.line(a.0 - r * 2.0, a.1 - r * 2.0, a.0 + r * 2.0, a.1 + r * 2.0, 1.6, 0.0, PINK)
+            p.line(a.0 - r * 2.0, a.1 + r * 2.0, a.0 + r * 2.0, a.1 - r * 2.0, 1.6, 0.0, PINK)
+        }
+        lay_in(mut out, p, i % columns * pw, i / columns * ph)
+    }
+    out
+}
+
+/// All seeds together.
+pub struct Many { pub maker: str, pub seen: Vec<Seen>, pairs: Vec<Pair> = [] }
+@derive(Copy) struct Pair { a: u64, b: u64, how: Alike }
+/// Compares every seed with every other.
+pub fn Many.new(maker: str, move seen: Vec<Seen>) -> Many needs { std.tasks.Tasks } {
+    let m = Many { maker: maker.clone(), seen }
+    let good = [i for i in 0..m.seen.len() if m.seen[i].ok]
+    for i in good { for j in good { if i < j { m.pairs.push(Pair { a: i, b: j, how: Alike { outline: 0.0, plan: 0.0, sight: 0.0 } }) } } }
+    if m.pairs.len() == 0 { return m }
+    let forms = [Form { of: i, all: [] } for i in 0..m.seen.len()]
+    let seen: view Vec<Seen> = m.seen
+    par.chunks(mut forms, 1) { _, some => for f in mut some { if seen[f.of].ok { f.all = [turned(seen[f.of].figure, k) for k in 0..TURNS * 2] } } }
+    let pairs = m.pairs.clone()
+    par.chunks(mut pairs, 16) { _, some => for p in mut some {
+        let (a, b): (view Seen, view Seen) = (seen[p.a], seen[p.b])
+        for f in forms[p.b].all { p.how.outline = p.how.outline.max(shared(a.figure, f)) }
+        p.how.plan = same_traits(a.traits, b.traits)
+        for i in 0..a.signs.len() { p.how.sight += agree(a.signs[i], b.signs[i]) / a.signs.len().to_f32() }
+    } }
+    m.pairs = pairs
+    m
+}
+struct Form { of: u64, all: Vec<Vec<f32>> }
+/// From here on two seeds are the same to a player.
+const TWIN: f32 = 0.88
+/// The two seeds that are most alike, and how much.
+pub fn Many.closest(m: Many) -> Option<(u64, u64, Alike)> {
+    let best: Option<(u64, u64, Alike)> = .None
+    let most: f32 = -1.0
+    for p in m.pairs { if p.how.all() > most {
+        most = p.how.all()
+        best = .Some((m.seen[p.a].seed, m.seen[p.b].seed, p.how))
+    } }
+    best
+}
+fn percent(x: f32) -> str { whole(x * 100.0) }
+/// Numbers out, so that the same thing said of two seeds is one thing.
+fn pattern(t: str) -> str {
+    let b = std.bytes.Bytes.new()
+    for c in std.bytes.of_str(t) { if c < 45 || c > 57 { b.push_byte(c) } }
+    b.to_str() ?? t.clone()
+}
+struct Said { weight: Weight, rank: f32, text: str }
+/// Everything that was found, worst first, one line each.
+fn Many.said(m: Many) -> Vec<Said> {
+    let (all, out, n) = (rules(), Vec.new<Said>(), m.seen.len())
+    // What was not made at all, by its reason.
+    let gone: Vec<(str, u64, u64, str)> = []
+    for s in m.seen { if !s.ok {
+        let (key, hit) = (pattern(s.why), false)
+        for g in mut gone { if g.0 == key {
+            g.1 += 1
+            hit = true
+        } }
+        if !hit { gone.push((key, 1, s.seed, s.why.clone())) }
+    } }
+    for g in gone { out.push(Said { weight: .Wrong, rank: 2.0 + g.1.to_f32() / n.to_f32(), text: "the maker refuses: ${g.1} of $n seeds. Seed ${g.2}: ${g.3}" }) }
+    for r in 0..all.len() {
+        let rule: view Rule = all[r]
+        let told = rule.name.starts_with("the maker")
+        // How many seeds, how many things of how many, and the seed with the most. What the maker says is sorted by what it says.
+        let lines: Vec<(str, u64, u64, u64, u64, u64, str)> = []
+        for s in m.seen { for f in s.found { if f.rule == r {
+            let keys: Vec<str> = []
+            for h in f.hits {
+                let key = if told { pattern(h) } else { "" }
+                if keys.contains(key) { continue }
+                keys.push(key.clone())
+                let times: u64 = 0
+                for q in f.hits { if !told || pattern(q) == key { times += 1 } }
+                let hit = false
+                for l in mut lines { if l.0 == key {
+                    l.1 += 1
+                    l.2 += times
+                    l.3 += f.of
+                    if times > l.4 {
+                        l.4 = times
+                        l.5 = s.seed
+                        l.6 = h.clone()
+                    }
+                    hit = true
+                } }
+                if !hit { lines.push((key, 1, times, f.of, times, s.seed, h.clone())) }
+            }
+        } } }
+        for l in lines {
+            // A fault in one seed of a hundred stands below one in all, unless it ends the game there.
+            let rank = (1.0 - r.to_f32() * 0.03) * (0.35 + 0.65 * l.1.to_f32() / n.to_f32())
+            let many = if rule.unit == "" { "" } else { " (${l.2} of ${l.3} ${rule.unit} there)" }
+            out.push(Said { weight: rule.weight, rank, text: "${rule.name}: ${l.1} of $n seeds$many. Seed ${l.5}: ${l.6}${if rule.weight == .Told { "" } else { ". Change: ${rule.mend}" }}" })
+        }
+    }
+    m.together(mut out)
+    out.sort_by({ a, b => if a.rank > b.rank { .Less } else if a.rank < b.rank { .Greater } else { .Equal } })
+    out
+}
+/// What only shows when seeds lie beside each other.
+fn Many.together(m: Many, mut out: Vec<Said>) {
+    let good = [i for i in 0..m.seen.len() if m.seen[i].ok]
+    if good.len() < 3 { return }
+    let n = good.len().to_f32()
+    let twin: Vec<u64> = []
+    // One after the other: a seed is new when it is like none before it.
+    let fresh: Vec<u64> = []
+    for i in good {
+        if !fresh.any({ j => m.pairs.any({ p => p.a == j && p.b == i && p.how.all() >= TWIN }) }) { fresh.push(i) }
+        if m.pairs.any({ p => (p.a == i || p.b == i) && p.how.all() >= TWIN }) { twin.push(i) }
+    }
+    if twin.len() > 0 { out.push(Said { weight: .Dull, rank: 0.5 + twin.len().to_f32() / n, text: "seeds that look alike: ${twin.len()} of ${good.len()} seeds have a twin; ${fresh.len()} different one${if fresh.len() == 1 { "" } else { "s" }} among ${good.len()}. Change: let the seed choose the plan itself, not only sizes and colours" }) }
+    // The same words for nearly all seeds.
+    let (names, same): (Vec<str>, Vec<str>) = ([], [])
+    for i in good { for t in m.seen[i].traits {
+        if names.contains(t.0) { continue }
+        names.push(t.0.clone())
+        let best: (u64, str) = (0, "")
+        for j in good { for u in m.seen[j].traits { if u.0 == t.0 {
+            let k: u64 = 0
+            for q in good { if m.seen[q].traits.any({ v => v.0 == u.0 && v.1 == u.1 }) { k += 1 } }
+            if k > best.0 { best = (k, u.1.clone()) }
+        } } }
+        if best.0.to_f32() >= n * 0.9 { same.push(if best.0 == good.len() { best.1 } else { "${best.1} (${best.0})" }) }
+    } }
+    if names.len() >= 4 && same.len() * 100 >= names.len() * 65 { out.push(Said { weight: .Dull, rank: 0.4 + same.len().to_f32() / names.len().to_f32(), text: "one plan for all: ${good.len()} of ${good.len()} seeds: ${std.text.join(same, ", ")}. Change: let the seed choose among plans" }) }
+}
+/// Whether nothing is wrong. What is only dull does not count.
+pub fn Many.good(m: Many) -> bool { !m.said().any({ s => s.weight == .Wrong }) }
+/// The answer in words: a line for each finding, the worst first, then how alike the seeds are.
+pub fn Many.text(m: Many) -> str {
+    let n = m.seen.len()
+    let (made, walked, lo, hi): (u64, u64, f32, f32) = (0, 0, 1.0e9, 0.0)
+    for s in m.seen { if s.ok {
+        made += 1
+        if s.metres > 0.0 {
+            walked += 1
+            lo = lo.min(s.metres)
+            hi = hi.max(s.metres)
+        }
+    } }
+    let out = "${m.maker}: $made of $n seeds made${if walked > 0 { "; the way through is ${whole(lo)} to ${whole(hi)} m" } else { "" }}\n"
+    let all = m.said()
+    for (w, title, most) in [(Weight.Wrong, "WRONG", 9u64), (Weight.Dull, "DULL", 7u64), (Weight.Told, "THE MAKER SAYS", 4u64)] {
+        let here = [s.text.clone() for s in all if s.weight == w]
+        if here.len() == 0 {
+            if w == .Wrong { out.push("WRONG: nothing found\n") }
+            continue
+        }
+        out.push("$title\n")
+        for i in 0..std.num.min(here.len(), most) { out.push("${i + 1}. ${here[i]}\n") }
+        if here.len() > most { out.push("   and ${here.len() - most} more, each in fewer seeds\n") }
+    }
+    if m.closest() is .Some((a, b, how)) {
+        let v = [p.how.all() for p in m.pairs]
+        v.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+        out.push("HOW ALIKE, 0 nothing in common, 100 the same: two seeds are ${percent(v[v.len() / 2])} in the middle; the closest are $a and $b with ${percent(how.all())} (from above ${percent(how.outline)}, plan in words ${percent(how.plan)}, what one sees ${percent(how.sight)})\n")
+    }
+    out
+}

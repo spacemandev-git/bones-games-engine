@@ -1,0 +1,214 @@
+/// Whether one gets about in a world: `nav` over the solids first, then a body in `phys` along the way that `nav` found.
+namespace survey
+
+/// How the body fared.
+@derive(Copy, Eq) pub enum Body { NotAsked, Arrived, Stopped }
+pub struct Walk {
+    /// Whether there was a walk to ask for.
+    pub asked: bool = false
+    /// The start is on ground one can stand on.
+    pub start: bool = false
+    /// The first stop that has no way to it; as many as there are stops when all have one.
+    pub got: u64 = 0
+    pub metres: f32 = 0.0
+    /// The way, corner by corner, and the corner where each stop is reached.
+    pub turns: Vec<math.Vec3> = []
+    pub reached: Vec<u64> = []
+    pub body: Body = Body.NotAsked
+    pub seconds: f32 = 0.0
+    /// Where the body stopped, and where it was going.
+    pub stuck: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub toward: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// What `nav` does not reach from the start, as places in the lists of the world.
+    pub lost_places: Vec<u64> = []
+    pub lost_rooms: Vec<u64> = []
+    /// Stairs that the body does not get up, as places in the list of the world.
+    pub too_steep: Vec<u64> = []
+    /// Voxels in metres that this was asked with.
+    pub cell: f32 = 0.0
+}
+pub fn Walk.whole(k: Walk, w: World) -> bool { k.asked && k.got == w.stops.len() }
+/// The hero that games get without asking: 1.75 m high, 0.56 m wide.
+pub fn hero() -> phys.CharacterDesc { phys.CharacterDesc { radius: 0.28, height: 1.75, step: 0.4 } }
+/// Metres a second the body goes.
+const PACE: f32 = 5.4
+/// More voxels a side than this cost seconds a seed.
+const MOST: f32 = 1500.0
+
+/// The part of a height map that a walk needs, on its own samples: a fine `nav` over a whole valley would cost minutes.
+fn part(g: geo.Heights, lo: math.Vec3, hi: math.Vec3) -> geo.Heights {
+    let side = (hi.x - lo.x).max(hi.z - lo.z)
+    let n = std.num.min((side / g.cell).ceil().to_u32() + 2, g.n)
+    if n >= g.n { return g.clone() }
+    let i0 = (((lo.x + hi.x - side) * 0.5 - g.origin_x) / g.cell).floor().clamp(0.0, (g.n - n).to_f32()).to_u32()
+    let j0 = (((lo.z + hi.z - side) * 0.5 - g.origin_z) / g.cell).floor().clamp(0.0, (g.n - n).to_f32()).to_u32()
+    let o = geo.Heights { n, cell: g.cell, origin_x: g.origin_x + i0.to_f32() * g.cell, origin_z: g.origin_z + j0.to_f32() * g.cell, h: [], ground: [] }
+    for j in 0..n { for i in 0..n {
+        let k = ((j0 + j) * g.n + i0 + i).to_u64()
+        o.h.push(g.h[k])
+        if g.ground.len() > 0 { o.ground.push(g.ground[k]) }
+    } }
+    o
+}
+/// The box on the map in which one walks: around every stop, place, room, door and house.
+fn World.range(w: World) -> (math.Vec3, math.Vec3) {
+    let b = math.Aabb.EMPTY
+    for p in w.stops { b = b.expand(p.pos) }
+    for p in w.places { b = b.expand(p.pos) }
+    for p in w.rooms { b = b.expand(p.pos) }
+    for p in w.doors { b = b.expand(p.pos) }
+    for p in w.houses { b = b.expand(p.pos) }
+    let more = 14.0f32.max((b.max.x - b.min.x).max(b.max.z - b.min.z) * 0.08)
+    (b.min.sub(math.Vec3.splat(more)), b.max.add(math.Vec3.splat(more)))
+}
+fn World.voxel(w: World, lo: math.Vec3, hi: math.Vec3) -> f32 {
+    if w.cell > 0.0 { return w.cell }
+    // Doors and stairs want half the body's radius; open land gets on with more.
+    let fine: f32 = if w.doors.len() > 0 || w.rooms.len() > 0 { 0.15 } else { 0.25 }
+    fine.max((hi.x - lo.x).max(hi.z - lo.z) / MOST)
+}
+/// What a body bumps into, for the walk and for rays.
+struct Feet { world: phys.World, land: Vec<geo.Heights> }
+fn World.feet(w: World) -> Feet {
+    let (lo, hi) = w.range()
+    let f = Feet { world: phys.World.new(), land: [part(g, lo, hi) for g in w.land] }
+    for g in f.land { let _ = f.world.add(phys.BodyDesc { shape: f.world.heights(g), kind: .Static }) }
+    for s in w.solids { if s.mesh.idx.len() > 0 { let _ = f.world.add(phys.BodyDesc { shape: f.world.mesh(s.mesh, [geo.ROCK.to_u8()]), kind: .Static, pos: s.pos, rot: s.rot }) } }
+    for b in w.blocks { let _ = f.world.add(phys.BodyDesc { shape: f.world.box(b.half.scale(2.0)), kind: .Static, pos: b.pos, rot: b.rot }) }
+    for h in w.hulls { if f.world.hull(h) is .Some(shape) { let _ = f.world.add(phys.BodyDesc { shape, kind: .Static }) } }
+    f.world.refresh()
+    f
+}
+fn World.mesh_for(w: World, f: Feet, who: phys.CharacterDesc, cell: f32) -> nav.Mesh needs { std.tasks.Tasks } {
+    let n = nav.World.new()
+    for g in f.land { n.ground(g) }
+    for s in w.solids { if s.mesh.idx.len() > 0 { let _ = n.add(s.mesh, math.Mat4.from_rotation_translation(s.rot, s.pos)) } }
+    let one = n.mesh(geo.box(v3(1.0, 1.0, 1.0)))
+    for b in w.blocks { let _ = n.place(one, math.Mat4.from_rotation_translation(b.rot, b.pos).mul(math.Mat4.from_scale(b.half.scale(2.0))), if b.walk { nav.WALK } else { nav.BLOCKED }, true) }
+    // A doorway of 0.9 m leaves a body two voxels of 0.15: there and on stairs they are half as large.
+    if cell > 0.09 {
+        for d in w.doors { n.finer(d.pos, v3(d.wide, 1.0, d.wide), 2) }
+        for s in w.stairs { n.finer(s.foot.add(s.head).scale(0.5), v3((s.foot.x - s.head.x).abs() * 0.5 + 0.5, 3.0, (s.foot.z - s.head.z).abs() * 0.5 + 0.5), 2) }
+    }
+    nav.Mesh.bake(n, nav.Bake { cell, walker: nav.Walker { radius: (who.radius + 0.04).max(cell * 1.3), drop: 0.0, jump_up: 0.0, jump_far: 0.0, ..nav.Walker.of(who.stride(), 0.0) } })
+}
+/// No wading, and no leaps.
+fn dry() -> nav.Filter { nav.Filter { allow: 0xffff - (1u32 << nav.SHALLOWS.to_u32()) } }
+fn World.walk(w: World, mut f: Feet, who: phys.CharacterDesc, body: bool) -> Walk needs { std.tasks.Tasks } {
+    let k = Walk {}
+    if w.stops.len() == 0 { return k }
+    k.asked = true
+    let (lo, hi) = w.range()
+    k.cell = w.voxel(lo, hi)
+    let mesh = w.mesh_for(f, who, k.cell)
+    let find = nav.Search.new()
+    let from = mesh.nearest(w.stops[0].pos, 2.0)
+    if !from.found() { return k }
+    k.start = true
+    k.got = 1
+    k.turns.push(from.pos)
+    k.reached.push(0)
+    // All that one gets to, in one sweep.
+    let far = mesh.distances(mut find, [from], dry(), 1.0e8)
+    for i in 0..w.places.len() { if !far.to(mesh, mesh.nearest(w.places[i].pos, 1.6)).is_finite() { k.lost_places.push(i) } }
+    for i in 0..w.rooms.len() { if !w.rooms[i].enters(mesh, far) { k.lost_rooms.push(i) } }
+    let at = from.pos
+    for i in 1..w.stops.len() {
+        let to = mesh.nearest(w.stops[i].pos, 2.0)
+        if !to.found() { break }
+        let p = mesh.path(mut find, at, to.pos, dry())
+        if !p.found() { break }
+        k.metres += p.length
+        for t in p.turns { if flat(t.pos, k.turns[k.turns.len() - 1]) > 0.01 { k.turns.push(t.pos) } }
+        k.reached.push(k.turns.len() - 1)
+        k.got += 1
+        at = to.pos
+    }
+    if body && k.turns.len() > 1 { k.follow(mut f, who) }
+    k
+}
+/// Steep stairs, each tried by the body from half a metre before its foot: some are steps in truth, which a body takes whatever they rise.
+fn World.climbs(w: World, mut f: Feet, who: phys.CharacterDesc) -> Vec<u64> needs { std.tasks.Tasks } {
+    let out: Vec<u64> = []
+    for i in 0..w.stairs.len() {
+        let s: view Stair = w.stairs[i]
+        if s.steep() < who.max_slope * 57.29578 - 1.0 { continue }
+        let d = v3(s.head.x - s.foot.x, 0.0, s.head.z - s.foot.z).normalize_or_zero()
+        let me = f.world.character(phys.CharacterDesc { pos: s.foot.sub(d.scale(0.3)).add(v3(0.0, 0.15, 0.0)), ..who })
+        for _ in 0..240u32 {
+            me.step(mut f.world, phys.Walk { go: d.scale(2.5) })
+            f.world.step()
+            if me.pos.y > s.head.y - 0.3 { break }
+        }
+        if me.pos.y <= s.head.y - 0.3 { out.push(i) }
+    }
+    out
+}
+/// A room counts as reached when any of five spots in it is: a table may stand in its middle.
+fn Room.enters(r: Room, m: nav.Mesh, far: nav.Distances) -> bool {
+    let (s, c) = r.yaw.sin_cos()
+    for (u, v) in [(0.0f32, 0.0f32), (0.28, 0.28), (-0.28, 0.28), (0.28, -0.28), (-0.28, -0.28)] {
+        let (x, z) = (u * r.size.x, v * r.size.z)
+        let q = m.nearest(r.pos.add(v3(x * c + z * s, 0.0, z * c - x * s)), 0.8)
+        if q.found() && (q.pos.y - r.pos.y).abs() < 0.8 && far.to(m, q).is_finite() { return true }
+    }
+    false
+}
+/// Leads a body along the turns. Where it does not get on it tries a step to each side, as a player would, before it is said to be stuck.
+fn Walk.follow(mut k: Walk, mut f: Feet, who: phys.CharacterDesc) needs { std.tasks.Tasks } {
+    let me = f.world.character(phys.CharacterDesc { pos: k.turns[0].add(v3(0.0, 0.1, 0.0)), ..who })
+    let ticks: u32 = 0
+    k.body = .Arrived
+    for i in 1..k.turns.len() {
+        let to = k.turns[i]
+        let (best, since, tried) = (flat(to, me.pos), 0u32, 0u32)
+        while flat(to, me.pos) > 0.15 {
+            let d = v3(to.x - me.pos.x, 0.0, to.z - me.pos.z)
+            let go = d.normalize_or_zero().scale((d.length() * 8.0).min(PACE))
+            // Half a second without getting nearer: aside, left and right by turns, then on again.
+            if since > 30 && since < 50 { go = v3(go.z, 0.0, -go.x).scale(if tried % 2 == 0 { 0.6 } else { -0.6 }).add(go.scale(0.3)) }
+            me.step(mut f.world, phys.Walk { go })
+            f.world.step()
+            ticks += 1
+            since += 1
+            if flat(to, me.pos) < best - 0.05 {
+                best = flat(to, me.pos)
+                since = 0
+            }
+            if since == 80 {
+                since = 0
+                tried += 1
+            }
+            if tried == 6 || me.pos.y < to.y - 30.0 {
+                k.body = .Stopped
+                k.stuck = me.pos
+                k.toward = to
+                k.seconds = ticks.to_f32() / 60.0
+                return
+            }
+        }
+    }
+    let end = k.turns[k.turns.len() - 1]
+    if (me.pos.y - end.y).abs() > 1.2 {
+        k.body = .Stopped
+        k.stuck = me.pos
+        k.toward = end
+    }
+    k.seconds = ticks.to_f32() / 60.0
+}
+/// Points along the way, `step` metres apart, each with the direction one looks in there.
+fn Walk.along(k: Walk, step: f32) -> Vec<(math.Vec3, math.Vec3)> {
+    let (out, left): (Vec<(math.Vec3, math.Vec3)>, f32) = ([], 0.0)
+    for i in 1..k.turns.len() {
+        let (a, b) = (k.turns[i - 1], k.turns[i])
+        let l = flat(a, b)
+        if l < 0.01 { continue }
+        let d = v3(b.x - a.x, 0.0, b.z - a.z).scale(1.0 / l)
+        while left < l {
+            out.push((a.mix(b, left / l), d))
+            left += step
+        }
+        left -= l
+    }
+    out
+}

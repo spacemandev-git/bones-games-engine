@@ -1,0 +1,60 @@
+namespace surveyed
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+fn flat(a: math.Vec3, b: math.Vec3) -> f32 { std.f32.hypot(a.x - b.x, a.z - b.z) }
+
+/// Before a thing in a wall: a step away from it, on the floor.
+fn before(s: dungeon.Spot, floor: f32) -> math.Vec3 { v3(s.pos.x + s.yaw.sin(), floor, s.pos.z + s.yaw.cos()) }
+
+/// A dungeon that stands at `at`, its doors open: what one sees, what one bumps into, rooms, stairs, doors, chests and furniture. It does not touch `stops`.
+pub fn dungeon_in(mut w: survey.World, d: dungeon.Dungeon, at: math.Mat4) {
+    let s = d.shape(dungeon.Look {})
+    // A dungeon is only ever turned about the upright.
+    let turn = std.f32.atan2(-(at.x_axis.z), at.x_axis.x)
+    let rot = math.Quat.from_rotation_y(turn)
+    w.model(s.model, at, .Built)
+    for p in d.placed { w.model(s.parts[p.part.to_u64()], at.mul(p.at), .Thing) }
+    w.solid(s.solid, at.w_axis.truncate(), rot)
+    for q in d.boxes { w.block(survey.Block { pos: at.transform_point3(q.pos), half: q.half, rot: rot.mul(math.Quat.from_rotation_y(q.yaw)) }) }
+    for q in d.doors {
+        for x in q.solids(1.0) { w.block(survey.Block { pos: at.transform_point3(x.pos), half: x.half, rot: rot.mul(math.Quat.from_rotation_y(x.yaw)) }) }
+        for l in q.leaves(1.0) { w.model(s.parts[l.part.to_u64()], at.mul(l.at), .Door) }
+        w.doors.push(survey.Door { name: if q.lock >= 0 { "the ${dungeon.LOCKS[q.lock.to_u64() % 6]} door" } else { "a door" }, pos: at.transform_point3(q.pos), yaw: q.yaw + turn, wide: q.wide, high: q.high })
+    }
+    let first = w.rooms.len().to_u32()
+    for i in 0..d.areas.len() {
+        let a: view dungeon.Area = d.areas[i]
+        // The tile of the area nearest to its middle: an area need not be a rectangle.
+        let (mx, mz) = ((a.x0 + a.x1).to_f32() * 0.5, (a.z0 + a.z1).to_f32() * 0.5)
+        let (best, spot) = (1.0e9f32, v3(mx, 0.0, mz))
+        for z in a.z0..a.z1 { for x in a.x0..a.x1 { if d.area_of(a.storey, x, z) == i.to_i32() {
+            let p = v3(x.to_f32() + 0.5, 0.0, z.to_f32() + 0.5)
+            if flat(p, spot) >= 0.0 && std.f32.hypot(p.x - mx, p.z - mz) < best {
+                best = std.f32.hypot(p.x - mx, p.z - mz)
+                spot = p
+            }
+        } } }
+        spot.y = dungeon.floor_of(a.storey)
+        let way = a.kind != dungeon.Kind.Room
+        let name = if a.name != "" { a.name.clone() } else if a.role != "" { a.role.clone() } else if way { "passage" } else { "" }
+        w.rooms.push(survey.Room { name, pos: at.transform_point3(spot), size: v3(a.wide().to_f32(), a.high, a.long().to_f32()), yaw: turn, links: [l + first for l in a.links], way })
+    }
+    for f in d.flights { w.stairs.push(survey.Stair { name: "the stairs down to storey ${d.areas[f.area.to_u64()].storey + 2}", foot: at.transform_point3(f.foot), head: at.transform_point3(f.head), wide: f.wide }) }
+    for i in 0..d.keys.len() { w.places.push(survey.Place { name: "the ${dungeon.LOCKS[i % 6]} key", pos: at.transform_point3(before(d.keys[i], dungeon.floor_of(d.areas[d.keys[i].area.to_u64()].storey))) }) }
+    for i in 0..d.chests.len() { w.places.push(survey.Place { name: "chest ${i + 1}", pos: at.transform_point3(before(d.chests[i], dungeon.floor_of(d.areas[d.chests[i].area.to_u64()].storey))) }) }
+    for p in d.placed { if d.parts[p.part.to_u64()].half.y > 0.0 { w.pieces.push(survey.Piece { name: d.parts[p.part.to_u64()].name.clone(), pos: at.transform_point3(p.at.w_axis.truncate()) }) } }
+    for l in d.check() { w.notes.push(survey.Note { text: l.clone(), wrong: true }) }
+    for l in d.notes { w.notes.push(survey.Note { text: l.clone() }) }
+}
+/// A dungeon alone, one walk past every key to the goal.
+pub fn dungeon_of(r: dungeon.Recipe) -> survey.World {
+    let why = r.problem()
+    if why != "" { return survey.World.refused(why) }
+    let d = r.build()
+    let w = survey.World { recipe: r.text(), closed: true, cuts: [dungeon.floor_of(k.to_u32()) + 2.0 for k in 0..d.tiles.len()] }
+    dungeon_in(mut w, d, math.Mat4.IDENTITY)
+    w.stops.push(survey.Place { name: "the start", pos: d.start.pos })
+    for i in 0..d.keys.len() { w.stops.push(survey.Place { name: "the ${dungeon.LOCKS[i % 6]} key", pos: before(d.keys[i], dungeon.floor_of(d.areas[d.keys[i].area.to_u64()].storey)) }) }
+    w.stops.push(survey.Place { name: "the goal", pos: d.goal.pos })
+    w
+}
