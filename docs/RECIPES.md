@@ -421,7 +421,7 @@ pub fn homeworld(mut k: kit.Kit) needs { rhi.Host, plat.Plat } {
     k.env.sun_dir = math.Vec3.new(0.85, 0.25, 0.45)
     k.space("""
 planet earthlike seed=4 radius=300 clouds=0.5 air #6fa8ff night_lights day=900
-moon craters seed=5 radius=70 orbit=620 month=600 turn=50
+moon craters seed=5 radius=60 orbit=560 month=900 turn=20
 stars milky_way=0.4
 """)
 }
