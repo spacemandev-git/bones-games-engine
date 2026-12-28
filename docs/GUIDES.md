@@ -84,6 +84,7 @@ for s in level.spots { … }                                      // foes, chest
 - **Save** the seed, the level's number and the `id`s of spots that are gone: `Kept` in both games.
 - **No hitch**: make the next level while this one is played, some `b.step()` of `r.builder(s)` a frame: `Game.dig` in both.
 - **A bot for tests**: from above walk `level.tour()`; from the side press `level.proof.presses`, a byte a tick, once the hero stands. So `bones playtest` wins any seed.
+- A seed gives another level than in 0.8, also with an old text: a game that keeps seeds in saves counts those as gone.
 - Else: by hand in 3D `bones guide scenes`; under a roof in 3D `bones guide dungeon`; only a random number: `logic.Rng`, or `seed` for one that many places share.
 
 ## drawings
@@ -149,6 +150,7 @@ bones run my_world                                                        its se
 bones run my_world --crowd 100                                            simulated players
 bones stop my_world
 ```
+A fault of last night on a server: start it with `--record FOLDER`; `--replay FOLDER` then plays the same again without sockets, hundreds of times as fast, and names the first tick, thing and number that come out otherwise; `--replay-thing 17` follows one thing. A recording is data about people: names and messages are in it only with `--record-words`, passwords and keys never (`bones guide realm`, "A recording, to find a fault").
 Say how many players it carries only with numbers you measured, and say how.
 
 ## scenes
@@ -196,6 +198,7 @@ bones model params FILE                      what --with can set, with the value
 bones model lods FILE --lods 0.3,0.1            how it looks with fewer triangles, and what every part costs
 bones model view FILE --variants LIST --save games/NAME/assets/all.png   one recipe, many versions in one sheet
 ```
+Few faces: `style art=low-poly` in a recipe builds it in flat faces and one material; `lods` and `export --lods` build its far levels anew from the recipe, whole and coarser, instead of thinning them out. Ten ready ones in one hand: `bones assets search "low poly barrel"`.
 A line such as `must seat.top < 0.5`, `must leg on ground` or `must open clear` is a promise: `look` and `check` measure it and say when it is broken (`bones model guide promises`).
 Recipes share a body with a line `use parts/body.txt`, and `use barrel` brings a model of the library: `bones model guide use`. In a scene: `model file=chair.txt with="height=0.9"`; what the recipe uses and prints lies in the assets too. For other programs, or for levels of detail in a big world: `bones model export FILE --lods 1,0.3,0.08 --save build/chair.glb`. Every part is a node there, with its name and pivot; `--list` prints them, `bones model guide export` says more. Rims, inlays and other thin trim that break in a level get the mark `keep` on their line.
 A list has one variant a line, `red-king body=#c02030 height=1.4`; `bones model guide variants` says more. `bones model export FILE --variants LIST --save FOLDER` writes a .glb of each, and `bones model check FILE --variants LIST` says which are sound. All pictures have one scale; `--base 38` makes them for a board on which a base is 38 pixels wide.
@@ -224,7 +227,7 @@ bones character film hero --move wave                 a move from start to end
 bones character list haircuts --look facet            what there is, with pictures: wardrobe, gear, poses, moods, moves
 bones character words face                            looks a word up
 ```
-Not only people: "frog man in a cloak" has the head of an animal (`animal_head kind=`), "stone golem with moss on its shoulders" is built from boulders (`golem`), "small and round" has large eyes (`body proportions=round`); `headwear kind=` has nineteen hats and helmets. A cloak or a long skirt hangs and swings by itself. Figures of 0.7 as they were: `drawn as=0.7`. Figures of pixel art in a 3D world: `standee coat=#a03840 hat=#708090 clip=walk high=1.8` in a scene.
+Not only people: "frog man in a cloak" has the head of an animal (`animal_head kind=`), "stone golem with moss on its shoulders" is built from boulders (`golem`), "small and round" has large eyes (`body proportions=round`); `headwear kind=` has nineteen hats and helmets. A cloak or a long skirt hangs and swings by itself. Low-poly people (`look facet`) have new heads and hair since 0.9, and a `seed` deals other people: `drawn as=0.8` keeps the earlier face, hair and the very person, `drawn as=0.7` the figures of 0.7. Hair also `bald`, `balding`, `choppy`; `hair crop grey=0.4 thin=0.6` greys and recedes. Figures of pixel art in a 3D world: `standee coat=#a03840 hat=#708090 clip=walk high=1.8` in a scene.
 Change a line of the recipe and draw again: nothing is built. A slip is answered with its line and the nearest word.
 The player: `kit.Hero.cast(mut k, mut world, "knight", cast.Options { height: 1.75, without: ["sword"] }, at, yaw)`. Your own text goes through `cast.from_text`. In code without kit: `cast.make`, then `cast.Actor`. All moves of `anim` work on all of them.
 From the first figure to a hero, step by step: `docs/CHARACTERS.md`; every word with its range: `docs/CHARACTER_WORDS.md`.
@@ -239,6 +242,7 @@ bones vfx review hit_impact    --game, --style cel, --film x.png
 ```
 Once `k.effect("hit", "the sword hits metal")`, then `k.burst("hit", pos)`. In a scene: `effect name=fire`.
 Good: half a metre, brightest in 3 frames, over in 0.4 s, white only in the core. Bad: "huge white explosion": it hides who was hit.
+Browsers without WebGPU show them too since 0.9, moved by the processor: at most 12,288 particles at once, and `collide scene` meets only the ground. `?gpu=webgl2` in the address shows it on any machine.
 A blow, a shot, a blast, a landing or a pick-up needs more than an effect: `bones guide hits`.
 
 ## hits
@@ -627,7 +631,7 @@ room vault for=treasury A=altar o=pillar
   +.......#
   ####++###
 ```
-`d.map(0)` prints a storey in letters, `d.notes` says which wish found no room. `r.builder()` makes the next level in steps of a millisecond while this one is played.
+A line `plan ring` (or `wings`, `hub`, `court`, `hall`) says what the whole level is; without it the seed picks, so levels differ in kind. `d.map(0)` prints a storey in letters, `d.notes` says which wish found no room. A seed gives another level than in 0.8. `r.builder()` makes the next level in steps of a millisecond while this one is played.
 Twenty-four of them in one picture, with what is dull about each: `bones world many "flooded crypt"`.
 Seen from above in 2D it is `bones guide levels`; its place in a land comes from `bones guide worlds`.
 
@@ -655,6 +659,7 @@ about: building for the browser, publishing, and what the web build needs
 `bones screenshot GAME --web` builds and films the browser version and fails on any GPU error. Browsers allow 8 storage buffers per stage and 4 bind groups, want
 `(a & b) << c` with its parentheses, and may run only one thread, on hosts like GitHub Pages always so on a first visit: keep loading light.
 **To start soon**: the first picture waits for the shaders and models that it shows, so show little first, a title before the land. What a scene does not use (lamps with shadows, fog, glass) is left out of its shaders, and what comes later is made behind the game. Pictures of a `.glb` are decoded beside it. The second visit finds models, land and people in the browser's store, by itself; `bones playtest GAME --web` and a look at the page with an empty profile show the first. A long start says on the console what it waited for.
+**Without WebGPU** a player's browser draws through WebGL2 by itself, particle effects too; fluids, bounced light and the grass of `foliage` are left out. Look at yours with `?gpu=webgl2` in the address; what it costs: `skills/bones/references/web.md`.
 **To drive the page yourself** over `BONES_LINK`, build it with `BONES_AGENT=1 tools/build-web.sh GAME`: a plain build leaves the package `agent` and its link out. The tools of `bones` build their own copy with it.
 
 ## puppets

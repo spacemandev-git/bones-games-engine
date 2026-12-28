@@ -9,6 +9,7 @@ Build a program once, then use it as a tool: `tools/blood build model_demo.main 
 | --- | --- | --- | --- | --- |
 | Model | write the recipe yourself | recipe | `model_demo look` | `model_demo compare` |
 | Land | `terrain.Recipe.describe` | `r.print()` | `MAP=out.png` | |
+| Planets, rings, nebulae | write the lines yourself | blocks of a scene, or `k.space("…")` | a screenshot | |
 | Town | `town.Town.describe` | `r.text()` | a screenshot | |
 | Surface | `mat.Material.describe`, `.refine` | `m.recipe()` | a screenshot | |
 | Effect | `VFX_DO=describe`, `refine` | `.vfx` file | contact sheet | `VFX_DO=compare`, `fit` |
@@ -49,6 +50,8 @@ See inside with `look --cut x` (or `y=0.4`), see a clip with `look --clip open`,
 For an icon, a sprite or a page: `tools/bones model view stool.txt --transparent --out build/stool.png` writes the model alone as RGBA, without ground, backdrop and shadow.
 For a drawn look: `tools/bones model view stool.txt --ink "steps=3 line=3 inner=1.5"`, or `--ink paper` for layers of paper; widths are in pixels of the picture, so give its `--size`. `guide ink` has the rest.
 
+With few faces: `style art=low-poly` builds a recipe in few flat faces and one material; `tools/bones model lods FILE` and `export --lods` build its far levels anew from the recipe, whole and coarser, instead of thinning them out (`far` in a recipe is 0 near by, 1 and 2 far off: `if far<2`). `color=[brown,green]` runs a colour up a part, `paint=(top,white)` colours the faces that look up; neither costs a material. `look` shows the model at 40 pixels, the size of play. The rule of such a set on one page: `tools/bones model guide lowpoly`.
+
 Cards, boards, signs and labels carry your own pictures: `card: box (0.063,0.001,0.088) mat=ivory print=cards.json#king face=top print=back.png face=bottom`. Read `guide prints`: it tells which way is up on each side. Look with `--view above`, where north is up. The picture is stretched to the side; `uv=whole` or `uv=fill` keeps its shape.
 
 `look` also checks: `sound: closed, facing out, nothing floating, no flicker`, or each fault with its line and what to add to `at=`, and names the parts with the most triangles; `--lods 0.4,0.15` lists every part in every level of detail and the bytes of its textures. While you try things out, `--draft` gives a rougher picture in half the time; `--large` gives 1680 instead of 1120 pixels, for small detail. When small round parts are the heaviest, `look` names a line such as `style curve=0.002`: every round shape then gets the sides that its size needs. Rims, rings and inlays that break in a coarse level get the mark `keep` on their line. Metres and degrees, +Y up, front is -Z. Read `guide example` before the first model. Work in this order:
@@ -62,6 +65,9 @@ The entries of a `loft` are `(place along axis, width, height, lift, square)`, n
 BONES_HEADLESS=1 LAND="alpine valley with a lake and snowy peaks" MAP=build/map.png PRINT=1 build/terrain_demo
 ```
 Prints the recipe and draws a relief map. Edit the printed text, then `RECIPE=file`. `SAMPLES=512` builds faster while you try things.
+
+## Planets
+In a scene, under `sky look=space`: `planet earthlike seed=4 radius=300 clouds=0.5 air #6fa8ff night_lights`, `planet gas bands=9 storm`, `rings`, `moon craters orbit=700`, `asteroids belt n=400`, `nebula #a8506a #5a98b8 dense=0.6`, `stars milky_way`; nine worlds by name (`mars`, `saturn`). From code the same lines in `k.space("…")`. All from a seed, in browsers too. `tools/bones guide space` tells the way, `games/show_space` has six worlds to fly around.
 
 ## Surfaces
 
