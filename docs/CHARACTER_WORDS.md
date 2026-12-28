@@ -123,7 +123,9 @@ Lengths are metres on a person of 1.86.
 | `apart` | -2 to 2 | eyes farther apart; on trial |
 | `hood` | -2 to 2 | lids that hang over; on trial |
 | `high` | -2 to 2 | brows higher over the eyes; on trial |
-| `deal` | 0 to 1000000 | numbers for a face by chance, a few of them far from the average; what the line says goes first; on trial |
+| `deal` | 0 to 4000000000 | the number that flat planes deal a face by; what the line says goes first, but not beside real=1; flat planes only |
+| `years` | 0 to 130 | with deal, how old that person is when the body does not say it; flat planes only |
+| `she` | 0 to 1 | with deal, 1 a woman; flat planes only |
 | `tip` | -2 to 2 | tip of the nose turned up; on trial |
 | `skin` | colour |  |
 | `eyes` | colour |  |
