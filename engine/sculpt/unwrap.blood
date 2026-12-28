@@ -6,23 +6,40 @@ struct Patch { tri: Vec<u32> = [], q: Vec<math.Vec2> = [], size: math.Vec2 = mat
 struct Mask { w: u64 = 0, h: u64 = 0, words: u64 = 0, bits: Vec<u64> = [], fat: Vec<u64> = [] }
 const CELL: u64 = 2
 const NONE: u32 = 0xffffffff
+/// Turned so that the box round it is smallest: straight borders lie along the map, where a row of texels draws them clean.
 fn Patch.settle(mut s: Patch) {
-    // Turned so that the box round it is smallest, lying.
-    let (best, turn) = (1.0e18f32, 0.0f32)
-    for k in 0..18u32 {
-        let (sn, cs) = (k.to_f32() * 0.08726646).sin_cos()
-        let (lo, hi) = (math.Vec2.splat(1.0e9), math.Vec2.splat(-1.0e9))
-        for q in s.q { let e = v2(q.x * cs - q.y * sn, q.x * sn + q.y * cs); lo = lo.min(e); hi = hi.max(e) }
-        let area = (hi.x - lo.x + 0.002) * (hi.y - lo.y + 0.002)
-        if area < best * 0.995 { best = area; turn = k.to_f32() * 0.08726646 }
+    let ways: Vec<math.Vec2> = [{ let (sn, cs) = (k.to_f32() * 0.17453292).sin_cos(); v2(cs, sn) } for k in 0..9u32]
+    // The longest sides of its triangles, those that lie along each other added up.
+    let sums: Vec<(math.Vec2, f32)> = []
+    for i in 0..s.q.len() {
+        let e = s.q[near(i, 1)].sub(s.q[i])
+        let l = e.length()
+        if l < 1.0e-6 { continue }
+        e = e.scale(1.0 / l)
+        let hit = false
+        for k in 0..sums.len() { if (e.x * sums[k].0.x + e.y * sums[k].0.y).abs() > 0.99995 { sums[k].1 += l; hit = true; break } }
+        if !hit && sums.len() < 64 { sums.push((e, l)) }
     }
-    let (sn, cs) = turn.sin_cos()
+    for _k in 0..6u32 {
+        let (top, at) = (0.0f32, 0u64)
+        for k in 0..sums.len() { if sums[k].1 > top { top = sums[k].1; at = k } }
+        if top > 0.0 { ways.push(sums[at].0); sums[at].1 = 0.0 }
+    }
+    let (best, turn) = (1.0e18f32, math.Vec2.X)
+    for w in ways {
+        let (lo, hi) = (math.Vec2.splat(1.0e9), math.Vec2.splat(-1.0e9))
+        for q in s.q { let e = v2(q.x * w.x + q.y * w.y, q.y * w.x - q.x * w.y); lo = lo.min(e); hi = hi.max(e) }
+        let area = (hi.x - lo.x + 0.002) * (hi.y - lo.y + 0.002)
+        if area < best * 1.002 { best = best.min(area); turn = w }
+    }
     let (lo, hi) = (math.Vec2.splat(1.0e9), math.Vec2.splat(-1.0e9))
-    for q in mut s.q { q = v2(q.x * cs - q.y * sn, q.x * sn + q.y * cs); lo = lo.min(q); hi = hi.max(q) }
+    for q in mut s.q { q = v2(q.x * turn.x + q.y * turn.y, q.y * turn.x - q.x * turn.y); lo = lo.min(q); hi = hi.max(q) }
     s.size = hi.sub(lo)
     for q in mut s.q { q = q.sub(lo) }
-    if s.size.y > s.size.x { for q in mut s.q { q = v2(q.y, s.size.x - q.x) }; s.size = v2(s.size.y, s.size.x) }
+    if s.size.y > s.size.x { s.turn() }
 }
+/// A quarter turn.
+fn Patch.turn(mut s: Patch) { for q in mut s.q { q = v2(q.y, s.size.x - q.x) }; s.size = v2(s.size.y, s.size.x) }
 /// What lands on taken ground when a patch is laid flat leaves it.
 fn Patch.unfold(mut s: Patch) -> Patch {
     let n: u64 = 192
@@ -50,112 +67,10 @@ fn Patch.unfold(mut s: Patch) -> Patch {
     s = move keep
     rest
 }
-/// Patches of one mesh: plates round a limb are rolled out, everything else falls apart into pieces that are nearly flat.
-fn Recipe.patches(r: Recipe, k: u64, g: geo.Mesh) -> Vec<Patch> {
-    let n = g.idx.len() / 3
-    let s = r.parts[k]
-    let (normal, mid, area): (Vec<math.Vec3>, Vec<math.Vec3>, Vec<f32>) = ([], [], [])
-    for t in 0..n {
-        let (a, b, c) = (g.at(g.idx[t * 3].to_u64()), g.at(g.idx[t * 3 + 1].to_u64()), g.at(g.idx[t * 3 + 2].to_u64()))
-        let m = b.sub(a).cross(c.sub(a))
-        area.push(m.length())
-        normal.push(m.normalize_or_zero())
-        mid.push(a.add(b).add(c).scale(1.0 / 3.0))
-    }
-    let next: Vec<u32> = Vec.filled(n * 3, NONE)
-    let edge: Map<u64, u32> = Map.new()
-    for c in 0..n * 3 {
-        let (a, b) = (g.idx[c], g.idx[c - c % 3 + (c + 1) % 3])
-        let key = std.num.min(a, b).to_u64() << 32 | std.num.max(a, b).to_u64()
-        if edge.lookup(key) is .Some(q) { if next[q.to_u64()] == NONE { next[c] = (q / 3); next[q.to_u64()] = (c / 3).to_u32() } } else { edge.insert(key, c.to_u32()) }
-    }
-    let order = [t.to_u32() for t in 0..n]
-    let big = area.clone()
-    order.sort_by({ (a: u32, b: u32) -> Ordering => if big[a.to_u64()] != big[b.to_u64()] { if big[a.to_u64()] > big[b.to_u64()] { Ordering.Less } else { Ordering.Greater } } else { a.cmp(b) } })
-    let done: Vec<bool> = Vec.filled(n, false)
-    let o: Vec<Patch> = []
-    // Rolled out: the outside and the inside of a plate round a limb.
-    if s.over >= 0 && s.board.r > 0.0 && !s.board.ball {
-        let b = s.board
-        let side: Vec<i32> = []
-        let (sum, count) = (0.0f32, 0.0f32)
-        for t in 0..n {
-            let (p, m) = (s.fold(mid[t]), if s.mirror && mid[t].x < 0.0 { v3(-normal[t].x, normal[t].y, normal[t].z) } else { normal[t] })
-            let q = p.sub(b.o)
-            let out = q.sub(b.v.scale(q.dot(b.v)))
-            sum += out.length()
-            count += 1.0
-            let d = out.normalize_or_zero().dot(m)
-            side.push(if d > 0.5 { 1 } else if d < -0.5 { -1 } else { 0 })
-        }
-        let wide = sum / count.max(1.0)
-        for seed in order {
-            let f = seed.to_u64()
-            if done[f] || side[f] == 0 { continue }
-            let c = Patch {}
-            let heap: Vec<u32> = [seed]
-            done[f] = true
-            let j: u64 = 0
-            while j < heap.len() {
-                let t = heap[j].to_u64()
-                j += 1
-                let a = [0.0f32, 0.0, 0.0]
-                let q: Vec<math.Vec2> = []
-                for i in 0..3u64 {
-                    let p = s.fold(g.at(g.idx[t * 3 + i].to_u64())).sub(b.o)
-                    a[i] = std.f32.atan2(p.dot(b.u), p.dot(b.w))
-                    q.push(v2(a[i] * wide, p.dot(b.v)))
-                }
-                // Not across the seam at the back.
-                if a[0].max(a[1]).max(a[2]) - a[0].min(a[1]).min(a[2]) > 3.0 { done[t] = false; side[t] = 0; continue }
-                c.tri.push(t.to_u32())
-                for e in q { c.q.push(e) }
-                for i in 0..3u64 { let e = next[t * 3 + i]; if e != NONE && !done[e.to_u64()] && side[e.to_u64()] == side[f] { done[e.to_u64()] = true; heap.push(e) } }
-            }
-            if c.tri.len() > 0 { o.push(move c) }
-        }
-    }
-    for seed in order {
-        if done[seed.to_u64()] { continue }
-        let c = Patch {}
-        let heap: Vec<u32> = [seed]
-        let mean = normal[seed.to_u64()].scale(area[seed.to_u64()])
-        done[seed.to_u64()] = true
-        let j: u64 = 0
-        while j < heap.len() {
-            let t = heap[j].to_u64()
-            j += 1
-            c.tri.push(t.to_u32())
-            for i in 0..3u64 {
-                let e = next[t * 3 + i]
-                if e == NONE || done[e.to_u64()] { continue }
-                let m = normal[e.to_u64()]
-                if area[e.to_u64()] > 0.0000000001 && (m.dot(mean.normalize_or_zero()) < 0.62 || m.dot(normal[seed.to_u64()]) < 0.40) { continue }
-                done[e.to_u64()] = true
-                mean = mean.add(m.scale(area[e.to_u64()]))
-                heap.push(e)
-            }
-        }
-        let w = mean.normalize_or_zero()
-        let u = w.cross(if w.y.abs() < 0.9 { math.Vec3.Y } else { math.Vec3.X }).normalize_or_zero()
-        let v = w.cross(u)
-        for t in c.tri { for i in 0..3u64 { let p = g.at(g.idx[t.to_u64() * 3 + i].to_u64()); c.q.push(v2(p.dot(u), p.dot(v))) } }
-        o.push(move c)
-    }
-    let i: u64 = 0
-    while i < o.len() {
-        let rest = o[i].unfold()
-        if rest.tri.len() > 0 && o[i].tri.len() > 0 { o.push(move rest) }
-        for q in mut o[i].q { q = q.scale(s.fine) }
-        o[i].settle()
-        i += 1
-    }
-    o
-}
-fn Mask.of(s: Patch, density: f32) -> Mask {
+fn Mask.of(s: Patch, density: f32, rim: u64) -> Mask {
     let k = density / CELL.to_f32()
     let (w, h) = ((s.size.x * k).to_u64() + 2, (s.size.y * k).to_u64() + 2)
-    let words = w / 64 + 2
+    let words = (w + rim * 2) / 64 + 1
     let m = Mask { w, h, words, bits: Vec.filled(words * h, 0u64) }
     for i in 0..s.tri.len() {
         let q = [s.q[i * 3].scale(k), s.q[i * 3 + 1].scale(k), s.q[i * 3 + 2].scale(k)]
@@ -169,44 +84,67 @@ fn Mask.of(s: Patch, density: f32) -> Mask {
             m.bits[y * words + x / 64] |= 1u64 << (x % 64)
         } }
     }
-    // The rim is moved by one: bit x of the fat mask lies at x - 1.
-    m.fat = Vec.filled(words * (h + 2), 0u64)
-    for y in 0..h { for x in 0..w { if (m.bits[y * words + x / 64] >> (x % 64) & 1) != 0 { for b in 0..3u64 { for a in 0..3u64 { m.fat[(y + b) * words + (x + a) / 64] |= 1u64 << ((x + a) % 64) } } } } }
+    // The rim is moved by its width: bit x of the fat mask lies at x - rim.
+    let wide: Vec<u64> = Vec.filled(words * h, 0u64)
+    for y in 0..h { for i in 0..words { for a in 0..rim * 2 + 1 {
+        let f = m.bits[y * words + i]
+        wide[y * words + i] |= f << a
+        if a > 0 && i + 1 < words { wide[y * words + i + 1] |= f >> (64 - a) }
+    } } }
+    m.fat = Vec.filled(words * (h + rim * 2), 0u64)
+    for y in 0..h { for b in 0..rim * 2 + 1 { for i in 0..words { m.fat[(y + b) * words + i] |= wide[y * words + i] } } }
     m
 }
-/// Places the masks one after another, the largest first, each at the first free spot. False when one finds none.
-fn placed(mut p: Vec<Patch>, m: [Mask], n: u64) -> bool {
+/// The first free place for a mask from line `y0` on, line by line, whose far side does not reach `end`.
+fn Mask.free(s: Mask, full: [u64], words: u64, n: u64, rim: u64, y0: u64, end: u64) -> Option<(u64, u64)> {
+    if s.w + rim * 2 > n || s.h + rim * 2 > n { return .None }
+    let y = y0
+    let tall = s.h + rim * 2
+    while y + tall <= std.num.min(n, end) {
+        let x: u64 = 0
+        while x + s.w + rim * 2 <= n {
+            let (w, b) = (x / 64, x % 64)
+            let hit = false
+            for r in 0..tall {
+                for k in 0..s.words {
+                    let f = s.fat[r * s.words + k]
+                    if f == 0 { continue }
+                    let row = (y + r) * words + w + k
+                    if (full[row] & f << b) != 0 || (b > 0 && (full[row + 1] & f >> (64 - b)) != 0) { hit = true; break }
+                }
+                if hit { break }
+            }
+            if !hit { return .Some((x, y)) }
+            x += if s.w > 80 { 4 } else { 1 }
+        }
+        y += if s.h > 80 { 4 } else { 1 }
+    }
+    .None
+}
+/// Places the patches one after another, the largest first, each turned the way that ends lowest. `m` holds four masks a patch, a quarter turn from one to the
+/// next; the answer is how often each patch is turned. None when one finds no place.
+fn placed(mut p: Vec<Patch>, m: [Mask], n: u64, rim: u64) -> Option<Vec<u32>> {
     let words = n / 64 + 2
     let full: Vec<u64> = Vec.filled(words * (n + 2), 0u64)
     let from: Vec<u64> = Vec.filled(4096, 0u64)
+    let turns: Vec<u32> = []
     for i in 0..p.len() {
-        let s = m[i]
-        if s.w + 2 > n || s.h + 2 > n { return false }
-        // Those of one size begin where the last of them lay.
-        let kind = std.num.min((s.h.to_f32().ln() * 6.0).to_u64(), 63) * 64 + std.num.min((s.w.to_f32().ln() * 6.0).to_u64(), 63)
-        let found = false
-        let y = from[kind]
-        while !found && y + s.h + 2 <= n {
-            let x: u64 = 0
-            while x + s.w + 2 <= n {
-                let (w, b) = (x / 64, x % 64)
-                let hit = false
-                for r in 0..s.h + 2 {
-                    for k in 0..s.words {
-                        let f = s.fat[r * s.words + k]
-                        if f == 0 { continue }
-                        let row = (y + r) * words + w + k
-                        if (full[row] & f << b) != 0 || (b > 0 && (full[row + 1] & f >> (64 - b)) != 0) { hit = true; break }
-                    }
-                    if hit { break }
-                }
-                if !hit { found = true; break }
-                x += if s.w > 80 { 4 } else { 1 }
+        let (end, best) = (n + 1, NONE)
+        for t in 0..4u32 {
+            let s = m[i * 4 + t.to_u64()]
+            // Those of one size begin where the last of them lay.
+            let kind = std.num.min((s.h.to_f32().ln() * 6.0).to_u64(), 63) * 64 + std.num.min((s.w.to_f32().ln() * 6.0).to_u64(), 63)
+            if s.free(full, words, n, rim, from[kind], end) is .Some(q) {
+                p[i].x = q.0 + rim
+                p[i].y = q.1 + rim
+                best = t
+                end = q.1 + s.h + rim * 2 - 1
+                from[kind] = q.1
             }
-            if found { p[i].x = x + 1; p[i].y = y + 1 } else { y += if s.h > 80 { 4 } else { 1 } }
         }
-        if !found { return false }
-        from[kind] = y
+        if best == NONE { return .None }
+        turns.push(best)
+        let s = m[i * 4 + best.to_u64()]
         for r in 0..s.h { for k in 0..s.words {
             let f = s.bits[r * s.words + k]
             if f == 0 { continue }
@@ -216,12 +154,12 @@ fn placed(mut p: Vec<Patch>, m: [Mask], n: u64) -> bool {
             if b > 0 { full[row + 1] |= f >> (64 - b) }
         } }
     }
-    true
+    .Some(move turns)
 }
 /// The same meshes with a place in one square map for each triangle.
-fn Recipe.unwrap(r: Recipe, m: geo.Model, own: [u64], side: u32) -> geo.Model needs { std.tasks.Tasks } {
+fn Recipe.unwrap(r: Recipe, m: geo.Model, own: [u64], side: u32, far: Grid) -> geo.Model needs { std.tasks.Tasks } {
     let each: Vec<Vec<Patch>> = [[] for _g in m.meshes]
-    par.chunks(mut each, 1) { i, mut out => { out[0] = r.patches(own[i], m.meshes[i]) } }
+    par.chunks(mut each, 1) { i, mut out => { let s = Skin.of(m.meshes[i], far); out[0] = s.patches(r.parts[own[i]].fine) } }
     let (all, of): (Vec<Patch>, Vec<u32>) = ([], [])
     for i in 0..each.len() { for q in each[i] { all.push(q.clone()); of.push(i.to_u32()) } }
     let order = [i.to_u32() for i in 0..all.len()]
@@ -232,26 +170,39 @@ fn Recipe.unwrap(r: Recipe, m: geo.Model, own: [u64], side: u32) -> geo.Model ne
     let area: f32 = 0.0
     for q in all { for i in 0..q.tri.len() { area += cross2(q.q[i * 3], q.q[i * 3 + 1], q.q[i * 3 + 2]).abs() * 0.5 } }
     let n = side.to_u64() / CELL
-    let density = (side.to_f32() * side.to_f32() * 0.86 / area).sqrt()
-    for _k in 0..40 {
-        let masks: Vec<Mask> = [Mask {} for _q in all]
-        par.chunks(mut masks, 16) { b, mut out => for i in 0..out.len() { out[i] = Mask.of(all[b * 16 + i], density) } }
-        if placed(mut all, masks, n) { break }
+    let density = (side.to_f32() * side.to_f32() * 0.90 / area).sqrt()
+    // Small maps have no room for wide margins.
+    let rim: u64 = if side >= 1024 { 2 } else { 1 }
+    for _k in 0..50 {
+        let masks: Vec<Mask> = [Mask {} for _i in 0..all.len() * 4]
+        par.chunks(mut masks, 32) { b, mut out => for i in 0..out.len() / 4 {
+            let q = all[b * 8 + i].clone()
+            for t in 0..4u64 { out[i * 4 + t] = Mask.of(q, density, rim); q.turn() }
+        } }
+        if placed(mut all, masks, n, rim) is .Some(turns) {
+            for i in 0..all.len() { for _t in 0..turns[i] { all[i].turn() } }
+            break
+        }
         density *= 0.985
     }
     let o = geo.Model { name: m.name.clone(), nodes: m.nodes.clone(), materials: m.materials.clone() }
     for g in m.meshes { o.meshes.push(geo.Mesh { name: g.name.clone() }) }
     for i in 0..all.len() {
         let g = m.meshes[of[i].to_u64()]
+        // At the cut of a tube one corner of the mesh lies in two places.
         let fresh: Map<u32, u32> = Map.new()
+        let more: Map<u32, u32> = Map.new()
         let base = v2((all[i].x * CELL).to_f32(), (all[i].y * CELL).to_f32())
         for t in 0..all[i].tri.len() { for c in 0..3u64 {
             let k = g.idx[all[i].tri[t].to_u64() * 3 + c]
-            if fresh.lookup(k) is .Some(e) { o.meshes[of[i].to_u64()].idx.push(e); continue }
             let q = all[i].q[t * 3 + c].scale(density).add(base).scale(1.0 / side.to_f32())
+            let had = fresh.lookup(k) ?? NONE
+            while had != NONE && g_uv(o.meshes[of[i].to_u64()], had) != q { had = more.lookup(had) ?? NONE }
+            if had != NONE { o.meshes[of[i].to_u64()].idx.push(had); continue }
             let e = o.meshes[of[i].to_u64()].vertex_count().to_u32()
             let _ = o.meshes[of[i].to_u64()].add(g.at(k.to_u64()), g.normal_at(k.to_u64()), q.x, q.y)
             for _x in 0..4u32 { o.meshes[of[i].to_u64()].color.push(1.0) }
+            if fresh.lookup(k) is .Some(d) { more.insert(e, d) }
             fresh.insert(k, e)
             o.meshes[of[i].to_u64()].idx.push(e)
         } }
