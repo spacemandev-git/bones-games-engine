@@ -112,25 +112,22 @@ fn Recipe.ridged(r: Recipe, k: u64, mut s: model.Solid, cell: f32, least: f32) {
         if !any { break }
     }
 }
-/// A fine net less what nobody can see: places right under another part go, but for a rim that shows when plates move. The points of that rim may
-/// lie several times as far off as others: how many times, for each point.
-fn Recipe.bared(r: Recipe, k: u64, s: model.Solid, cell: f32) -> (model.Solid, Vec<f32>) {
+/// What nobody can see goes: places under another part that no look from outside reaches, but for a rim that shows when plates move.
+/// `far` holds all parts on a grid. So a plate that stands far off has an inside as deep as one can see, and one that lies close stays open.
+/// The points of the rim may lie several times as far off as others: how many times, for each point.
+fn Recipe.bared(r: Recipe, k: u64, s: model.Solid, cell: f32, far: Grid) -> (model.Solid, Vec<f32>) {
     let n = s.p.len()
     let lean: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
     for f in 0..s.faces() { let (c, m) = (s.face(f), s.normal(f)); for i in c { lean[i.to_u64()] = lean[i.to_u64()].add(m) } }
     let hid: Vec<bool> = []
-    let tight: Vec<bool> = Vec.filled(n, false)
-    let early: Vec<bool> = []
     for i in 0..n {
         let m = lean[i].normalize_or_zero()
         let h = false
-        for d in [0.007f32, 0.015, 0.024] { if !h && r.distance_all(s.p[i].add(m.scale(d)), k, 1.0e9) < 0.0 { h = true; if d < 0.01 { tight[i] = true } } }
-        hid.push(h)
+        for d in [0.007f32, 0.015, 0.024, 0.036, 0.055, 0.080] { if !h && r.distance_all(s.p[i].add(m.scale(d)), k, 1.0e9) < 0.0 { h = true } }
+        hid.push(h && !far.seen(s.p[i], m, i.to_f32()))
     }
     let dark = hid.clone()
-    // Into a wide gap one sees deeper than into a narrow one.
-    for ring in 0..(0.045 / cell).to_u32() + 1 {
-        if ring == (0.016 / cell).to_u32() + 1 { early = hid.clone() }
+    for _ring in 0..(0.016 / cell).to_u32() + 1 {
         let next = hid.clone()
         for f in 0..s.faces() {
             let c = s.face(f)
@@ -147,7 +144,7 @@ fn Recipe.bared(r: Recipe, k: u64, s: model.Solid, cell: f32) -> (model.Solid, V
     for f in 0..s.faces() {
         let c = s.face(f)
         let h = true
-        for i in c { if !hid[i.to_u64()] && !(early.len() > 0 && early[i.to_u64()] && tight[i.to_u64()]) { h = false } }
+        for i in c { if !hid[i.to_u64()] { h = false } }
         if h { continue }
         for i in c { if to[i.to_u64()] == NONE { to[i.to_u64()] = o.point(s.p[i.to_u64()]); lax.push(r.care(k, s.p[i.to_u64()]) * if dark[i.to_u64()] { slack } else { 1.0 }) } }
         o.tri(to[c[0].to_u64()], to[c[1].to_u64()], to[c[2].to_u64()], 0)
@@ -182,15 +179,22 @@ fn Recipe.cell(r: Recipe, k: u64) -> f32 {
     for l in s.lumps { if l.form == .Slab && l.round > 0.0 { cell = cell.min((l.round * 0.45).max(0.0025)) } }
     cell
 }
+/// All parts on one grid with room round them: how open a place lies, and what nobody sees.
+fn Recipe.around(r: Recipe) -> Grid needs { std.tasks.Tasks } {
+    let (lo, hi) = r.box_of()
+    let far = Grid.of(lo.sub(math.Vec3.splat(0.05)), hi.add(math.Vec3.splat(0.05)), (hi.sub(lo).length() / 420.0).max(0.002))
+    fill(mut far, r, -1, 0.002)
+    far
+}
 /// A light solid for each of `whole`, all of them together at most `most` triangles, and how far they may be off, metres.
-fn Recipe.light(r: Recipe, whole: [u64], most: u64) -> (Vec<model.Solid>, f32) needs { std.tasks.Tasks } {
+fn Recipe.light(r: Recipe, whole: [u64], most: u64, far: Grid) -> (Vec<model.Solid>, f32) needs { std.tasks.Tasks } {
     let nets = [r.net(k, r.cell(k), 0.007) for k in whole]
     let thin: Vec<Thin> = [Thin {} for _k in whole]
     par.chunks(mut thin, 1) { i, mut out => {
         let (k, cell) = (whole[i], r.cell(whole[i]))
         let s = nets[i].clone()
         r.ridged(k, mut s, cell, 0.007)
-        let (o, lax) = r.bared(k, s, cell)
+        let (o, lax) = r.bared(k, s, cell, far)
         out[0] = Thin.of(o.p, o.idx, [], [], lax)
     } }
     let limit = START
