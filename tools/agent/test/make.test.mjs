@@ -25,7 +25,7 @@ after(() => { p.stdin.end(); rmSync(dir, { recursive: true, force: true }) })
 
 test('every creation loop is a tool with an action', async () => {
   const { tools } = (await ask('tools/list')).result
-  for (const n of ['model', 'mat', 'sound', 'vfx', 'terrain', 'town', 'pieces', 'level', 'scene', 'seq', 'sprite']) { const t = tools.find(t => t.name === n); assert.ok(t, n); assert.ok(t.inputSchema.properties.do.enum.length, n); assert.deepEqual(t.inputSchema.required, ['do']) }
+  for (const n of ['model', 'mat', 'sound', 'vfx', 'terrain', 'town', 'pieces', 'level', 'scene', 'seq', 'sprite', 'sculpt']) { const t = tools.find(t => t.name === n); assert.ok(t, n); assert.ok(t.inputSchema.properties.do.enum.length, n); assert.deepEqual(t.inputSchema.required, ['do']) }
   for (const n of ['guide', 'preflight']) assert.ok(tools.some(t => t.name === n), n)
 })
 test('one page teaches models, another drawings; the tools carry its beginning, and the library uses few words that it lacks', async () => {
@@ -39,6 +39,13 @@ test('one page teaches models, another drawings; the tools carry its beginning, 
     for (const w of new Set(lines.flatMap(l => l.match(/(?<![#\w.])[A-Za-z_]\w*/g) ?? []))) if (!own.has(w)) (by[w] ??= []).push(f)
   }
   assert.ok(all.length > 80); for (const [w, l] of Object.entries(by)) assert.ok(l.length <= all.length / 10 || has.has(w), `${l.length} recipes write ${w}, such as ${l[0]}, and the page lacks it`)
+})
+test('a sculpt text is shown and written, and a slip is told with its line and the nearest word', async () => {
+  const f = 'build/make-test/cup.txt', t = 'sculpt cup\nmat clay #8a5a40 wear=(0.5,#c9a58a)\npart cup clay\n  limb (0,0,0) (0,0.1,0) r=0.03,0.04\n  limb (0,0.02,0) (0,0.12,0) r=0.025,0.034 cut\n  groove from=front deep=0.002 wide=0.003 (-0.05,0.08) (0.05,0.08)\n'; writeFileSync(join(ROOT, f), t)
+  assert.equal((await tool('sculpt', { do: 'guide' })).text, page('sculpt')); assert.ok(page('sculpt').length < 4600); assert.match((await tool('sculpt', { do: 'guide', what: 'groove' })).text, /deep= a number/)
+  const l = await tool('sculpt', { do: 'look', what: f, at: 'cup' }); assert.ok(!l.bad, l.text); assert.equal(l.pictures, 1); assert.match(l.text, /Not looked at: /)
+  const e = await tool('sculpt', { do: 'export', what: f, map: 256, most: 1500, save: 'build/make-test/cup.glb' }); assert.ok(!e.bad, e.text); assert.equal(readFileSync(join(ROOT, 'build/make-test/cup.glb')).toString('latin1', 0, 4), 'glTF')
+  writeFileSync(join(ROOT, f), t.replace('groove', 'grove')); const b = await tool('sculpt', { do: 'look', what: f }); assert.ok(b.bad); assert.match(b.text, /line 6: there is no word `grove`; did you mean `groove`\?/)
 })
 test('a set of pieces is printed, and the check names a missing piece with the line to add', async () => {
   const f = 'build/make-test/mine.pieces', r = await tool('pieces', { do: 'print', what: 'station', save: f }); assert.ok(!r.bad, r.text)

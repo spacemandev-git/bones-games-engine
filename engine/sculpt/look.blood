@@ -1,0 +1,386 @@
+namespace sculpt
+
+// Looking at a finished thing: one sheet of pictures in the light of `model`, and what a player would see that is wrong: from where, on which
+// part, and what to do. It looks only at the triangles and maps that go into the file, never at the recipe's shape, so it finds the mistakes of
+// this package too. Whatever it did not look at it says, so that silence is never praise.
+
+/// `clip`: the stance to show; empty: `stand`, or the first there is. `at`: a part to look at closely. `side`: pixels of one picture of the eight.
+/// `whole`: texels along the map that the finished thing will have, when this one is a coarse try.
+pub struct Show { pub clip: str = "", pub at: str = "", pub side: u32 = 448, pub whole: u32 = 2048 }
+/// The sheet, what was seen, one sentence a line, the worst first, and how many of these want mending before others see it.
+pub struct Look { pub sheet: geo.Image, pub lines: Vec<str>, pub mend: u32 }
+
+/// Pixels along the larger side of the thing when it is searched.
+const EYES: u64 = 300
+/// Where somebody stands who looks: degrees around and up. The last four are seen from below, where few look.
+const STANDS: [(f32, f32); 16] = [(0.0, 5.0), (45.0, 5.0), (90.0, 5.0), (135.0, 5.0), (180.0, 5.0), (225.0, 5.0), (270.0, 5.0), (315.0, 5.0), (20.0, 40.0), (110.0, 40.0), (200.0, 40.0), (290.0, 40.0), (20.0, -35.0), (110.0, -35.0), (200.0, -35.0), (290.0, -35.0)]
+const LEVEL: u64 = 12
+
+/// The thing in one stance, standing still. `part`: which part of the recipe each triangle belongs to, or -1 for what is held.
+struct Stance { name: str, m: geo.Model, p: Vec<math.Vec3> = [], uv: Vec<math.Vec2> = [], part: Vec<i32> = [], mat: Vec<u32> = [], lo: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, hi: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, joints: Vec<(str, math.Vec3)> = [] }
+fn Stance.of(r: Recipe, m: geo.Model, clip: str) -> Stance {
+    let world = model.pose(m, clip, 0.0)
+    let bones = model.skin_matrices(m, world)
+    let s = Stance { name: clip.clone(), m: geo.Model { name: m.name.clone(), materials: m.materials.clone(), textures: m.textures.clone() } }
+    for i in 0..m.nodes.len() {
+        s.joints.push((m.nodes[i].name.clone(), world[i].transform_point3(math.Vec3.ZERO)))
+        if m.nodes[i].mesh < 0 { continue }
+        let g = m.meshes[m.nodes[i].mesh.to_u64()].clone()
+        let k: i32 = -1
+        for j in 0..r.parts.len() { if k < 0 && r.parts[j].name == g.name && g.material == 0 { k = j.to_i32() } }
+        for v in 0..g.vertex_count() {
+            let (p, n) = (g.at(v), g.normal_at(v))
+            let (a, b) = (world[i].transform_point3(p), world[i].transform_vector3(n))
+            if g.joints.len() > 0 && bones.len() > 0 {
+                a = math.Vec3.ZERO
+                b = math.Vec3.ZERO
+                for z in 0..4u64 { let w = g.weights[v * 4 + z]; if w > 0.0 {
+                    let q = bones[g.joints[v * 4 + z].to_u64()]
+                    a = a.add(q.transform_point3(p).scale(w))
+                    b = b.add(q.transform_vector3(n).scale(w))
+                } }
+            }
+            b = b.normalize_or_zero()
+            for (z, x) in [(0u64, a.x), (1, a.y), (2, a.z)] { g.pos[v * 3 + z] = x }
+            for (z, x) in [(0u64, b.x), (1, b.y), (2, b.z)] { g.nrm[v * 3 + z] = x }
+        }
+        g.joints = []
+        g.weights = []
+        for f in 0..g.idx.len() / 3 {
+            for z in 0..3u64 {
+                let c = g.idx[f * 3 + z].to_u64()
+                s.p.push(g.at(c))
+                s.uv.push(if g.uv.len() > 0 { v2(g.uv[c * 2], g.uv[c * 2 + 1]) } else { math.Vec2.ZERO })
+            }
+            s.part.push(k)
+            s.mat.push(g.material)
+        }
+        s.m.meshes.push(move g)
+    }
+    if s.p.len() > 0 { s.lo = s.p[0]; s.hi = s.p[0] }
+    for q in s.p { s.lo = s.lo.min(q); s.hi = s.hi.max(q) }
+    s
+}
+/// Left and right exchanged: drawn from the mirrored side and turned back, the picture is lit from the other hand.
+fn Stance.mirrored(s: Stance) -> geo.Model {
+    let m = s.m.clone()
+    for g in mut m.meshes {
+        for v in 0..g.vertex_count() { g.pos[v * 3] = -g.pos[v * 3]; g.nrm[v * 3] = -g.nrm[v * 3] }
+        for f in 0..g.idx.len() / 3 { let c = g.idx[f * 3 + 1]; g.idx[f * 3 + 1] = g.idx[f * 3 + 2]; g.idx[f * 3 + 2] = c }
+    }
+    m
+}
+/// What one sees at each pixel from one stand: the triangle in front, one more than its number, and where on it.
+struct Sight { n: u64, px: f32, a: Axes, face: Vec<u32>, deep: Vec<f32>, u: Vec<f32>, v: Vec<f32> }
+/// On the picture: pixels from its corner, and metres towards whoever looks.
+fn Axes.flat(a: Axes, q: math.Vec3, px: f32, half: f32) -> math.Vec3 { v3(q.dot(a.right) / px + half, q.dot(a.up) / px + half, q.dot(a.back)) }
+fn Stance.seen(s: Stance, at: (f32, f32)) -> Sight {
+    let a = axes(at.0, at.1)
+    let d = s.hi.sub(s.lo)
+    let px = d.length().max(0.0001) / EYES.to_f32()
+    let (n, mid) = (EYES + 4, s.lo.mix(s.hi, 0.5))
+    let o = Sight { n, px, a, face: Vec.filled(n * n, 0u32), deep: Vec.filled(n * n, -1.0e9f32), u: Vec.filled(n * n, 0.0f32), v: Vec.filled(n * n, 0.0f32) }
+    let half = n.to_f32() * 0.5
+    for f in 0..s.p.len() / 3 {
+        let (p, q, r) = (a.flat(s.p[f * 3].sub(mid), px, half), a.flat(s.p[f * 3 + 1].sub(mid), px, half), a.flat(s.p[f * 3 + 2].sub(mid), px, half))
+        let area = (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+        if area.abs() < 1.0e-6 { continue }
+        let (l, h) = (p.min(q).min(r), p.max(q).max(r))
+        for y in (l.y - 0.5).max(0.0).ceil().to_u64()..=std.num.min((h.y - 0.5).max(0.0).to_u64(), n - 1) { for x in (l.x - 0.5).max(0.0).ceil().to_u64()..=std.num.min((h.x - 0.5).max(0.0).to_u64(), n - 1) {
+            let (cx, cy) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+            let u = ((r.x - q.x) * (cy - q.y) - (r.y - q.y) * (cx - q.x)) / area
+            let v = ((p.x - r.x) * (cy - r.y) - (p.y - r.y) * (cx - r.x)) / area
+            if u < 0.0 || v < 0.0 || u + v > 1.0 { continue }
+            let z = p.z * u + q.z * v + r.z * (1.0 - u - v)
+            let i = y * n + x
+            if z <= o.deep[i] { continue }
+            o.deep[i] = z
+            o.u[i] = u
+            o.v[i] = v
+            // The high bit: one sees its back.
+            o.face[i] = (f.to_u32() + 1) | if area < 0.0 { 0x80000000u32 } else { 0 }
+        } }
+    }
+    o
+}
+/// A place where one looks at the back of a part.
+@derive(Copy) struct Gap { part: u64, stand: u64, stance: u64, many: u64, at: math.Vec3, wide: f32 }
+/// All of them from one stand, each as one spot of neighbouring pixels.
+fn Stance.gaps(s: Stance, o: Sight, stand: u64, stance: u64, mut out: Vec<Gap>) {
+    let n = o.n
+    let done: Vec<bool> = Vec.filled(n * n, false)
+    let of = [if f & 0x80000000 == 0 { -1i32 } else { s.part[((f & 0x7fffffff) - 1).to_u64()] } for f in o.face]
+    for i0 in 0..n * n {
+        let k = of[i0]
+        if k < 0 || done[i0] { continue }
+        done[i0] = true
+        let todo: Vec<u64> = [i0]
+        let (many, sum, x0, x1, y0, y1) = (0u64, math.Vec3.ZERO, n, 0u64, n, 0u64)
+        while todo.len() > 0 {
+            let i = todo.pop() ?? 0
+            let f = ((o.face[i] & 0x7fffffff) - 1).to_u64() * 3
+            many += 1
+            sum = sum.add(s.p[f].scale(o.u[i])).add(s.p[f + 1].scale(o.v[i])).add(s.p[f + 2].scale(1.0 - o.u[i] - o.v[i]))
+            let (x, y) = (i % n, i / n)
+            x0 = std.num.min(x0, x); x1 = std.num.max(x1, x); y0 = std.num.min(y0, y); y1 = std.num.max(y1, y)
+            for (ok, j) in [(x > 0, i - std.num.min(i, 1)), (x + 1 < n, i + 1), (y > 0, i - std.num.min(i, n)), (y + 1 < n, i + n)] { if ok && !done[j] && of[j] == k { done[j] = true; todo.push(j) } }
+        }
+        // A sliver along a rim is the picture's own grain.
+        let long = std.num.max(x1 - x0, y1 - y0) + 1
+        if many < 12 || many < long * 2 { continue }
+        out.push(Gap { part: k.to_u64(), stand, stance, many, at: sum.scale(1.0 / many.to_f32()), wide: long.to_f32() * o.px })
+    }
+}
+fn from_where(k: u64) -> str {
+    let side = match ((STANDS[k].0 + 22.5) / 45.0).to_u32() % 8 { 0 => "front", 1 => "front right", 2 => "right", 3 => "back right", 4 => "back", 5 => "back left", 6 => "left", _ => "front left" }
+    if STANDS[k].1 > 20.0 { "From above at the $side" } else if STANDS[k].1 < 0.0 { "From below at the $side" } else { "From the $side" }
+}
+/// A length as one says it.
+fn said(x: f32) -> str { if x >= 1.0 { "${(x * 10.0).round() / 10.0} m" } else if x >= 0.02 { "${(x * 100.0).round().to_i32()} cm" } else { "${(x * 10000.0).round() / 10.0} mm" } }
+fn hundredths(x: f32) -> f32 { (x * 100.0).round() / 100.0 }
+/// How high a place is, in the words of a body if there is one.
+fn Stance.high(s: Stance, y: f32, body: bool) -> str {
+    let (best, near) = ("${said(y - s.lo.y)} up", if body { 1.0e9f32 } else { 0.0 })
+    for (j, w) in [("head", "at the height of the head"), ("neck", "at the neck"), ("chest", "at the height of the chest"), ("hips", "at the height of the hips"), ("shin_r", "at the height of the knees"), ("foot_r", "at the ankles")] {
+        for q in s.joints { if q.0 == j && (q.1.y - y).abs() < near { near = (q.1.y - y).abs(); best = w.clone() } }
+    }
+    best.clone()
+}
+/// The part by its name, its side when it stands on both, and its line.
+fn Part.called(s: Part, x: f32) -> str { "${if s.mirror && x.abs() > 0.02 { if x > 0.0 { "right " } else { "left " } } else { "" }}`${s.name}` (line ${s.line})" }
+
+/// Looks at `o`, which `r.make` has just made of this recipe.
+pub fn Recipe.look(r: Recipe, o: Made, how: Show) -> Look needs { std.tasks.Tasks } fails { Bad } {
+    let names = [c.name.clone() for c in o.model.clips]
+    if !how.clip.is_empty() && !has(names, how.clip) { fail Bad { why: "there is no stance `${how.clip}`${meant(how.clip, names)}" } }
+    let first = if !how.clip.is_empty() { how.clip.clone() } else if has(names, "stand") || names.is_empty() { if names.is_empty() { "" } else { "stand" } } else { names[0].clone() }
+    // The stance on the picture, then the others that the text has, five at most.
+    let all: Vec<Stance> = [Stance.of(r, o.model, first)]
+    for q in r.poses { if q.name != first && all.len() < 5 { all.push(Stance.of(r, o.model, q.name)) } }
+    let body = r.body.is_some()
+    let views: Vec<(u64, u64, Option<Sight>)> = []
+    for i in 0..all.len() { for k in 0..STANDS.len() { if i == 0 || k < LEVEL { views.push((i, k, .None)) } } }
+    par.chunks(mut views, 1) { _i, mut v => { v[0].2 = .Some(all[v[0].0].seen(STANDS[v[0].1])) } }
+    let n = r.parts.len()
+    let (front, back, gaps): (Vec<u64>, Vec<u64>, Vec<Gap>) = (Vec.filled(n, 0u64), Vec.filled(n, 0u64), [])
+    let (col, count, strong, light): (f32, f32, f32, Vec<f32>) = (0.0, 0.0, 0.0, [])
+    for w in views { if w.2 is .Some(e) {
+        let s = all[w.0]
+        for i in 0..e.face.len() {
+            if e.face[i] == 0 { continue }
+            let f = ((e.face[i] & 0x7fffffff) - 1).to_u64()
+            let k = s.part[f]
+            if k < 0 { continue }
+            if e.face[i] & 0x80000000 != 0 { back[k.to_u64()] += 1; continue }
+            front[k.to_u64()] += 1
+            if w.0 > 0 || w.1 >= 8 { continue }
+            let t = s.uv[f * 3].scale(e.u[i]).add(s.uv[f * 3 + 1].scale(e.v[i])).add(s.uv[f * 3 + 2].scale(1.0 - e.u[i] - e.v[i]))
+            let c = paint_at(o.model.textures[0], t)
+            let (hi, lo) = (c.x.max(c.y).max(c.z), c.x.min(c.y).min(c.z))
+            let sat = if hi > 0.02 { (hi - lo) / hi } else { 0.0 }
+            col += sat
+            count += 1.0
+            if sat > 0.5 && hi > 0.25 { strong += 1.0 }
+            light.push(0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z)
+        }
+        s.gaps(e, w.1, w.0, mut gaps)
+    } }
+    // Every finding with how much it meets the eye.
+    let (found, later): (Vec<(f32, str)>, Vec<str>) = ([], [])
+    let lost: Vec<str> = []
+    for k in 0..n {
+        let p = r.parts[k]
+        if p.flush { continue }
+        if front[k] == 0 && back[k] == 0 { lost.push("`${p.name}` (line ${p.line})"); continue }
+        let best: Option<Gap> = .None
+        let (many, under) = (0u64, 0u64)
+        for g in gaps { if g.part == k {
+            if g.stand >= LEVEL { under += 1; continue }
+            many += 1
+            let more = if best is .Some(b) { g.many > b.many } else { true }
+            if more { best = .Some(g) }
+        } }
+        let .Some(g) = best else { if under > 0 { later.push("`${p.name}`") }; continue }
+        let s = all[g.stance]
+        let when = if g.stance > 0 { " in the stance `${s.name}`" } else { "" }
+        let eye = g.many.to_f32() * if g.stance > 0 { 0.6 } else { 1.0 }
+        if back[k] > front[k] {
+            found.push((eye * 4.0 + 400.0, "${from_where(g.stand)}$when one sees only the inside of the ${p.called(g.at.x)}, ${s.high(g.at.y, body)}: its front is missing or turned in; ${p.cure(r.parts.any({ q => q.over == k.to_i32() && !q.flush }))}"))
+        } else { found.push((eye + 60.0, "${from_where(g.stand)}$when one looks into the ${p.called(g.at.x)}, a gap ${said(g.wide)} wide, ${s.high(g.at.y, body)}${if many > 3 { ", and from $many places in all" } else { "" }}: ${p.cure(r.parts.any({ q => q.over == k.to_i32() && !q.flush }))}")) }
+    }
+    for t in o.said { found.push((90.0, "A ${t.replace("part ", "part ")}")) }
+    for w in r.bending(o.model) { found.push((50.0 + w.0 * 200.0, w.1.clone())) }
+    let mend = found.len().to_u32()
+    // Paint: how wide a texel is on each part, as large as the finished map will have them.
+    let (tall, k) = (all[0].hi.sub(all[0].lo), how.whole.to_f32() / o.model.textures[0].w.to_f32())
+    let want = (tall.x.max(tall.y).max(tall.z) * 0.0009).max(0.0002)
+    let (wide, size): (Vec<f32>, Vec<f32>) = (Vec.filled(n, 0.0f32), Vec.filled(n, 0.0f32))
+    for f in 0..all[0].part.len() { if all[0].part[f] >= 0 {
+        let (i, q) = (all[0].part[f].to_u64(), f * 3)
+        size[i] += all[0].p[q + 1].sub(all[0].p[q]).cross(all[0].p[q + 2].sub(all[0].p[q])).length()
+        wide[i] += cross2(all[0].uv[q], all[0].uv[q + 1], all[0].uv[q + 2]).abs()
+    } }
+    let (worst, dull, most): (u64, f32, f32) = (0, 0.0, 0.0)
+    let (sum, map): (f32, f32) = (0.0, 0.0)
+    for i in 0..n { sum += size[i]; map += wide[i]; if front[i] > 0 && wide[i] > 0.0 {
+        let t = (size[i] / wide[i]).sqrt() / (how.whole.to_f32())
+        if t > want * 1.5 && t * front[i].to_f32().sqrt() > most { most = t * front[i].to_f32().sqrt(); dull = t; worst = i }
+    } }
+    let all_over = (sum / map.max(1.0e-9)).sqrt() / how.whole.to_f32()
+    if all_over > want * 1.5 { found.push((40.0, "Close up the paint is blurred: a mark is ${said(all_over)} wide at least where ${said(want)} is wanted${if k > 1.0 { " (told for the finished map)" } else { "" }}. There is more surface than one map can hold: leave away what nobody sees, or make two things of it")) } else if dull > 0.0 { found.push((35.0, "Close up the paint of `${r.parts[worst].name}` (line ${r.parts[worst].line}) is blurred: a mark is ${said(dull)} wide where ${said(want)} is wanted: write fine=1.5 on that line")) }
+    if count > 0.0 {
+        let s = col / count
+        light.sort_by({ x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } })
+        let (lo, hi) = (light[light.len() / 20], light[light.len() * 19 / 20])
+        if s > 0.35 { found.push((30.0 + s * 20.0, "The colours are as strong as a toy's: ${hundredths(s)} where released figures have 0.09 to 0.21: take the colours of `mat` nearer to grey, and keep one strong one for a small place")) }
+        if hi - lo < 0.2 { found.push((38.0, "All of it is about equally light, ${hundredths(lo)} to ${hundredths(hi)} where released figures have 0.03 to 0.57: give the materials different lightness, and dirt= for the hollows")) }
+    }
+    let sheet = r.sheet(all[0], how)?
+    let bare = (fine_of(sheet.1[0]) + fine_of(sheet.1[1])) * 0.5
+    if bare < 0.035 { found.push((45.0, "From a few steps away it looks bare: fine detail is ${(bare * 1000.0).round() / 1000.0} where 0.035 is the least and released figures have about 0.06: seams, rims, bolts and wear are missing on the large faces")) }
+    found.sort_by({ x, y => if x.0 > y.0 { .Less } else if x.0 < y.0 { .Greater } else { .Equal } })
+    let lines: Vec<str> = [q.1.clone() for q in found[0..std.num.min(found.len(), 7)]]
+    if found.len() > 7 { lines.push("And ${found.len() - 7} smaller things of the same kind; look again when these are mended.") }
+    if lost.len() + later.len() > 0 { lines.push("Seen by nobody: ${if lost.len() > 0 { "${std.text.join(lost, ", ")} ${if lost.len() == 1 { "lies" } else { "lie" }} wholly inside: a plate wants more gap=, all else can go" } else { "" }}${if lost.len() * later.len() > 0 { "; " } else { "" }}${if later.len() > 0 { "open only from below: ${std.text.join(later, ", ")}" } else { "" }}.") }
+    let better = found.len() - mend.to_u64()
+    lines.push("${if mend == 0 { if better == 0 { "No fault that can be counted: ready to be judged beside others." } else { "Nothing is broken; ${if better == 1 { "one thing" } else { "$better things" }} above would make it look finished." } } else if mend == 1 { "One thing to mend first: the uppermost line." } else { "${if mend < 7 { "$mend" } else { "More than six" }} things to mend first, from the top." }} Not looked at: whether it is what you meant, faces, how hands lie on what they hold, what happens between two stances, and patterns that repeat${if k > 1.0 { "; this was a coarse look with a smaller map" } else { "" }}. Look at the picture.")
+    Look { sheet: move sheet.0, lines, mend }
+}
+/// How many times larger the finished thing is than its text tells.
+pub fn Recipe.size(r: Recipe) -> f32 { r.scale }
+/// What to do about an opening.
+fn Part.cure(s: Part, covered: bool) -> str {
+    if covered { "a plate over it leaves a gap here: lay that plate closer (gap=), or let its outline go on" } else if s.over >= 0 { "lay the plate closer (gap=), let its outline go on until its rim is hidden, or put a dark part under it" } else if s.lumps.any({ l => l.carve }) { "one of its `cut` goes through: make it shallower, or put a part inside" } else { "close it, or put a dark part inside" }
+}
+/// Plates that bend like cloth when the figure moves: how much of each, and what to write.
+fn Recipe.bending(r: Recipe, m: geo.Model) -> Vec<(f32, str)> {
+    let o: Vec<(f32, str)> = []
+    if m.skeletons.len() == 0 || r.poses.len() == 0 { return o }
+    let rest = Stance.of(r, geo.Model { textures: [], ..m.clone() }, "")
+    let worst: Vec<(f32, str)> = Vec.filled(r.parts.len(), (0.0f32, ""))
+    for q in r.poses {
+        let now = Stance.of(r, geo.Model { textures: [], ..m.clone() }, q.name)
+        let (whole, bent): (Vec<f32>, Vec<f32>) = (Vec.filled(r.parts.len(), 0.0f32), Vec.filled(r.parts.len(), 0.0f32))
+        for f in 0..rest.part.len() { if rest.part[f] >= 0 {
+            let k = rest.part[f].to_u64()
+            if r.parts[k].over < 0 || !r.parts[k].bone.is_empty() { continue }
+            let (i, far) = (f * 3, 0.0f32)
+            for e in [(i, i + 1), (i + 1, i + 2), (i + 2, i)] { let l = rest.p[e.0].distance(rest.p[e.1]); if l > 1.0e-6 { far = far.max((now.p[e.0].distance(now.p[e.1]) / l - 1.0).abs()) } }
+            let area = rest.p[i + 1].sub(rest.p[i]).cross(rest.p[i + 2].sub(rest.p[i])).length()
+            whole[k] += area
+            if far > 0.02 { bent[k] += area }
+        } }
+        for k in 0..whole.len() { if whole[k] > 0.0 && bent[k] / whole[k] > worst[k].0 { worst[k] = (bent[k] / whole[k], q.name.clone()) } }
+    }
+    for k in 0..worst.len() { if worst[k].0 > 0.05 {
+        // The joint that carries most of it.
+        let score: Vec<f32> = Vec.filled(m.skeletons[0].joints.len(), 0.0f32)
+        for g in m.meshes { if g.name == r.parts[k].name { for i in 0..g.joints.len() { score[g.joints[i].to_u64()] += g.weights[i] } } }
+        let j: u64 = 0
+        for i in 0..score.len() { if score[i] > score[j] { j = i } }
+        let name = m.nodes[m.skeletons[0].joints[j].to_u64()].name.replace("_r", "").replace("_l", "")
+        o.push((worst[k].0, "In the stance `${worst[k].1}` the plate `${r.parts[k].name}` (line ${r.parts[k].line}) bends like cloth, ${(worst[k].0 * 100.0).round().to_i32()} % of it: write bone=$name on that line"))
+    } }
+    o
+}
+/// The colour of a map at a place, as it is stored, 0 to 1.
+fn paint_at(m: geo.Image, t: math.Vec2) -> math.Vec3 {
+    let (x, y) = (std.num.min((unit(t.x) * m.w.to_f32()).to_u64(), m.w.to_u64() - 1), std.num.min((unit(t.y) * m.h.to_f32()).to_u64(), m.h.to_u64() - 1))
+    let i = (y * m.w.to_u64() + x) * 4
+    v3(m.pixels[i].to_f32(), m.pixels[i + 1].to_f32(), m.pixels[i + 2].to_f32()).scale(1.0 / 255.0)
+}
+/// The eight pictures on one sheet, and the first two alone.
+fn Recipe.sheet(r: Recipe, s: Stance, how: Show) -> (geo.Image, [geo.Image; 2]) needs { std.tasks.Tasks } fails { Bad } {
+    let size = s.hi.sub(s.lo)
+    // Close: the upper half of a figure, or the part that was asked for.
+    let (zoom, focus) = if r.body.is_some() { (2.6f32, v3(0.0, 0.5, 0.0)) } else { (1.8f32, v3(0.0, 0.0, -0.4)) }
+    if !how.at.is_empty() {
+        let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+        for f in 0..s.part.len() { if s.part[f] >= 0 && r.parts[s.part[f].to_u64()].name == how.at { for c in 0..3u64 { let q = s.p[f * 3 + c]; if q.x >= -0.02 || !r.parts[s.part[f].to_u64()].mirror { lo = lo.min(q); hi = hi.max(q) } } } }
+        if lo.x > hi.x { fail Bad { why: "there is no part `${how.at}` with a surface of its own${meant(how.at, [p.name.clone() for p in r.parts if !p.flush])}" } }
+        let c = lo.mix(hi, 0.5).sub(s.lo.mix(s.hi, 0.5))
+        focus = v3(c.x / (size.x * 0.5).max(1.0e-6), c.y / (size.y * 0.5).max(1.0e-6), c.z / (size.z * 0.5).max(1.0e-6))
+        zoom = (size.length() / hi.sub(lo).length().max(1.0e-6) * 0.7).clamp(1.2, 14.0)
+    }
+    let clay = s.m.clone()
+    clay.materials = [geo.Material { albedo: math.Vec3.splat(0.16), rough: 0.7, double_sided: true } for _k in clay.materials]
+    let relief = s.m.clone()
+    relief.materials = [geo.Material { albedo: math.Vec3.splat(0.16), rough: 0.7, double_sided: true, normal_tex: k.normal_tex } for k in relief.materials]
+    let (full, other, bare, fine) = (model.Scene.new(s.m, "", 0.0), model.Scene.new(s.mirrored(), "", 0.0), model.Scene.new(clay, "", 0.0), model.Scene.new(relief, "", 0.0))
+    let far = model.View { yaw: 35.0, pitch: 8.0, floor: false, back: .Clear, fine: 2 }
+    let near = model.View { yaw: 25.0, pitch: 5.0, zoom, focus, ..far }
+    let turned = model.View { yaw: -25.0, focus: v3(-focus.x, focus.y, focus.z), ..near }
+    let n = how.side
+    let one = full.render(far, n, n)
+    let two = full.render(model.View { yaw: 215.0, ..far }, n, n)
+    let cells: Vec<(str, geo.Image)> = [
+        ("FRONT", one.clone()), ("FRONT, LIGHT FROM THE OTHER SIDE", flipped(other.render(model.View { yaw: -35.0, ..far }, n, n))), ("BACK", two.clone()), ("NEAR", full.render(near, n, n))
+        ("THE SHAPE ALONE", bare.render(far, n, n)), ("RELIEF, NEAR", fine.render(near, n, n)), ("THE SHAPE, NEAR", bare.render(near, n, n)), ("NEAR, LIGHT FROM THE OTHER SIDE", flipped(other.render(turned, n, n)))
+    ]
+    let o = geo.Image { w: n * 4, h: n * 2, srgb: true, pixels: Vec.filled(n.to_u64() * n.to_u64() * 32, 255u8) }
+    let wide = n.to_u64()
+    for c in 0..8u64 {
+        let (x0, y0) = (c % 4 * wide, c / 4 * wide)
+        for y in 0..wide { for x in 0..wide {
+            let (i, j) = (((y0 + y) * wide * 4 + x0 + x) * 4, (y * wide + x) * 4)
+            let a = cells[c].1.pixels[j + 3].to_f32() / 255.0
+            // A quiet grey behind it, a little lighter above.
+            let g = 150.0 - y.to_f32() / wide.to_f32() * 40.0
+            for k in 0..3u64 { o.pixels[i + k] = (cells[c].1.pixels[j + k].to_f32() * a + g * (1.0 - a) + 0.5).to_u8() }
+        } }
+        let _w = model.write_text(mut o, cells[c].0, x0.to_f32() + 8.0, y0.to_f32() + 8.0, 9.0, math.Vec3.splat(0.02))
+    }
+    (move o, [one, two])
+}
+fn flipped(m: geo.Image) -> geo.Image {
+    let o = m.clone()
+    let w = m.w.to_u64()
+    for y in 0..m.h.to_u64() { for x in 0..w { for k in 0..4u64 { o.pixels[(y * w + x) * 4 + k] = m.pixels[(y * w + w - 1 - x) * 4 + k] } } }
+    o
+}
+/// How much a picture changes over 0.4 to 1.5 % of the thing's size: seams, rivets, scratches. The root of the mean square of its light, 0 to 1.
+fn fine_of(m: geo.Image) -> f32 {
+    let (w, h) = (m.w.to_u64(), m.h.to_u64())
+    let (l, a): (Vec<f32>, Vec<f32>) = ([], [])
+    let (x0, x1, y0, y1) = (w, 0u64, h, 0u64)
+    for i in 0..w * h {
+        let on = m.pixels[i * 4 + 3] > 250
+        if on { x0 = std.num.min(x0, i % w); x1 = std.num.max(x1, i % w); y0 = std.num.min(y0, i / w); y1 = std.num.max(y1, i / w) }
+        a.push(if on { 1.0 } else { 0.0 })
+        l.push(if on { (0.2126 * m.pixels[i * 4].to_f32() + 0.7152 * m.pixels[i * 4 + 1].to_f32() + 0.0722 * m.pixels[i * 4 + 2].to_f32()) / 255.0 } else { 0.0 })
+    }
+    if x1 <= x0 { return 0.0 }
+    let size = std.num.max(x1 - x0, y1 - y0).to_f32()
+    let (r1, r2) = ((size / 512.0 * 0.98).round().to_u64(), (size / 128.0 * 0.98).round().max(1.0).to_u64())
+    let (n1, n2) = ((blurred(l, w, h, r1), blurred(a, w, h, r1)), (blurred(l, w, h, r2), blurred(a, w, h, r2)))
+    let (sum, n): (f64, f64) = (0.0, 0.0)
+    for y in 3..h - 3 { for x in 3..w - 3 {
+        let i = y * w + x
+        // The rim of the picture is no detail.
+        if a[i] == 0.0 || a[i - 3] == 0.0 || a[i + 3] == 0.0 || a[i - 3 * w] == 0.0 || a[i + 3 * w] == 0.0 { continue }
+        let d = n1.0[i] / n1.1[i].max(1.0e-4) - n2.0[i] / n2.1[i].max(1.0e-4)
+        sum += (d * d).to_f64()
+        n += 1.0
+    } }
+    if n == 0.0 { 0.0 } else { (sum / n).sqrt().to_f32() }
+}
+/// Three means over squares of 2r+1 pixels, nearly a Gaussian.
+fn blurred(m: [f32], w: u64, h: u64, r: u64) -> Vec<f32> {
+    let o = m.to_vec()
+    if r == 0 { return o }
+    let k = 1.0 / (2 * r + 1).to_f32()
+    for _t in 0..3u32 { for down in [false, true] {
+        let (n, rows) = if down { (h, w) } else { (w, h) }
+        let from = o.clone()
+        for y in 0..rows {
+            let (step, first) = if down { (w, y) } else { (1u64, y * w) }
+            let s: f32 = 0.0
+            for x in 0..=r { s += from[first + std.num.min(x, n - 1) * step] * if x == 0 { r.to_f32() + 1.0 } else { 1.0 } }
+            for x in 0..n {
+                o[first + x * step] = s * k
+                s += from[first + std.num.min(x + r + 1, n - 1) * step] - from[first + (x - std.num.min(x, r)) * step]
+            }
+        }
+    } }
+    o
+}
