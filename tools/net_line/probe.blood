@@ -1,0 +1,96 @@
+/// One player who only looks, and writes down in every picture what they are shown.
+namespace net_line
+
+/// Numbers per picture: when it was (all times are the wall clock's milliseconds modulo STAMPS), the moment shown, the newest moment known, the input of ours that the newest news
+/// about ourselves has in it (-1 for each before it is known), round trip, bytes in so far, bytes out so far.
+const ROW: u64 = 7
+@derive(Copy) struct Still {}
+impl net.Mover for Still {
+    fn step(mut m: Still, input: u64) {}
+    fn correct(mut m: Still, fields: [i32]) {}
+}
+pub struct Probe { visit: realm.Visit, me: Still = Still {}, uid: u32 = 0, walks: bool = false, input: u64 = 0, made: u64 = 0, rows: Vec<i32> = [] }
+/// The number at the end of a name, from 1.
+fn last_of(name: str) -> str {
+    let parts = name.split("-")
+    "${(std.num.parse_u64(parts[parts.len() - 1]) ?? 0) + 1}"
+}
+/// Each player calls an address of their own where URL has a `*`: the server's, 10.9.1.N, by which `line.sh` tells their lines apart.
+pub fn Probe.open(url: str, key: str, name: str) -> Probe needs { plat.Net } {
+    let p = Probe { visit: realm.Visit.open(url.replace("*", last_of(name)), key, GAME, 1, std.bytes.of_str(name)) }
+    p.walks = name.contains("walk")
+    p
+}
+/// A picture. `now`: wall-clock milliseconds.
+pub fn Probe.frame(mut p: Probe, now: u64) needs { plat.Net } {
+    p.visit.pump(now)
+    for _ in 0..p.visit.steps() {
+        // Like a mouse, another in every tick, or like somebody who walks and turns twice a second.
+        if !p.walks || p.made % 10 == 0 { p.input = now % STAMPS | STAMPS }
+        p.made += 1
+        p.visit.client.drive(mut p.me, p.visit.uid, p.input)
+    }
+    if p.visit.uid != 0 {
+        let shown = if p.visit.client.sample(CLOCK) is .Some(f) { f[0].to_i32() } else { -1 }
+        let newest = if p.visit.client.latest(CLOCK) is .Some(f) { f[0] } else { -1 }
+        let own = if p.visit.client.latest(p.visit.uid) is .Some(f) { f[0] } else { -1 }
+        for x in [(now % STAMPS).to_i32(), shown, newest, own, p.visit.ping().to_i32(), p.visit.bytes_in.to_i32(), p.visit.bytes_out.to_i32()] { p.rows.push(x) }
+    }
+    p.visit.flush(now)
+}
+fn Probe.bytes(p: Probe) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(p.rows.len() * 4)
+    for x in p.rows { b.push_u32_le((x.to_i64() & 0xffffffff).to_u32()) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// `net_line client URL KEY NAME COUNT SECONDS FOLDER`: COUNT players at 60 pictures a second. Each writes FOLDER/NAME-i.rows.
+fn client(a: [str]) -> u8 needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs, plat.Net } {
+    if a.len() != 6 {
+        std.sys.Stdio.eprintln("net_line client URL KEY NAME COUNT SECONDS FOLDER")
+        return 2
+    }
+    let (count, seconds) = (std.num.parse_u64(a[3]) ?? 1, std.num.parse_u64(a[4]) ?? 10)
+    let all: Vec<Probe> = []
+    for i in 0..count { all.push(Probe.open(a[0], a[1], "${a[2]}-$i")) }
+    let end = wall_ms() + seconds * 1000
+    let next = std.sys.Clock.now()
+    while wall_ms() < end {
+        for p in mut all { p.frame(wall_ms()) }
+        next += 16666667
+        let now = std.sys.Clock.now()
+        if next > now { std.sys.Clock.sleep(std.time.nanos(next - now)) } else { next = now }
+    }
+    for i in 0..count {
+        let way = if all[i].visit.direct() { "udp" } else { "ws" }
+        std.sys.Stdio.eprintln("${a[2]}-$i over $way: ${all[i].rows.len() / ROW} pictures ${all[i].visit.words()}")
+        std.sys.Fs.write("${a[5]}/${a[2]}-$i.rows", all[i].bytes()) catch { std.sys.IoError { .. } => { return 1 } }
+        all[i].visit.leave(wall_ms())
+    }
+    0
+}
+
+@export("line_open") pub fn web_open(url: [u8], key: [u8], name: [u8]) -> u64 { provide { plat.Net } { std.hot.box_new(Probe.open(std.text.from_utf8_lossy(url), std.text.from_utf8_lossy(key), std.text.from_utf8_lossy(name))) } }
+@export("line_frame") pub fn web_frame(h: u64, now: f64) { provide { plat.Net } {
+    let p: Probe = std.hot.box_take(h)
+    p.frame(now.to_u64())
+    std.hot.box_put(h, move p)
+} }
+/// 1 while in the world.
+@export("line_state") pub fn web_state(h: u64) -> u32 {
+    let p: Probe = std.hot.box_take(h)
+    let n: u32 = if p.visit.uid != 0 { 1 } else { 0 }
+    std.hot.box_put(h, move p)
+    n
+}
+@export("line_len") pub fn web_len(h: u64) -> u64 {
+    let p: Probe = std.hot.box_take(h)
+    let n = p.rows.len() * 4
+    std.hot.box_put(h, move p)
+    n
+}
+@export("line_take") pub fn web_take(h: u64, mut out: [u8]) {
+    let p: Probe = std.hot.box_take(h)
+    let _ = std.slice.copy_from(mut out, p.bytes())
+    std.hot.box_put(h, move p)
+}
