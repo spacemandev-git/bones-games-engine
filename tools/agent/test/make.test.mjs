@@ -52,7 +52,7 @@ test('a piece of armour is a file of its own, which says where it is worn and wh
   writeFileSync(join(ROOT, f), 'sculpt guard\nbody age=30 sex=male build=strong height=1.8\npart suit iron mirror\n  flesh grow=0.004\nplate front over suit from=front gap=0.010 thick=0.007 steel mirror bone=chest\n  outline (0,1.48) (0.12,1.48) (0.15,1.20) (0,1.16)\nwear cuirass front slot=chest hides=chest,belly\n')
   const e = await tool('sculpt', { ...keep, piece: 'cuirass', save: out }); assert.ok(!e.bad, e.text); assert.match(e.text, /worn: slot=chest layer=armour hides=chest,belly/)
   const b = readFileSync(join(ROOT, out)), g = JSON.parse(b.toString('utf8', 20, 20 + b.readUInt32LE(12)))
-  assert.equal(g.asset.extras.gear, 'slot=chest layer=armour hides=chest,belly'); assert.ok(!g.animations?.length); for (const s of g.skins) assert.deepEqual(s.joints.map(j => g.nodes[j].name), ['chest'])
+  assert.match(g.asset.extras.gear, /^slot=chest layer=armour hides=chest,belly body=chest:0\.\d+,0\.\d+$/); /* and how wide and deep the body under it is */ assert.ok(!g.animations?.length); for (const s of g.skins) assert.deepEqual(s.joints.map(j => g.nodes[j].name), ['chest'])
   const no = await tool('sculpt', { ...keep, piece: 'curass', save: out }); assert.ok(no.bad); assert.match(no.text, /no piece `curass`; did you mean `cuirass`\?/)
   const look = await tool('sculpt', { do: 'look', what: f, piece: 'cuirass' }); assert.ok(look.bad); assert.match(look.text, /takes no --piece/)
 })
@@ -67,11 +67,11 @@ test('a level text is begun, checked, shown and tried over many seeds, and a fau
   const f = 'build/make-test/mine.level', r = await tool('level', { do: 'new', what: 'roguelike', save: f }); assert.ok(!r.bad, r.text); assert.match(r.text, /next: change it, then bones level check build\/make-test\/mine\.level/)
   assert.ok((await tool('level', { do: 'new', what: 'crypt', save: f })).bad, 'it never writes over a text'); assert.match((await tool('level', { do: 'new', what: 'crpt' })).text, /did you mean 'crypt'\?/)
   assert.match((await tool('level', { do: 'check', what: f })).text, /^undercrypt: 64x40, seen from above[\s\S]*ok: the text can be read, and the levels of seeds 1 to 20 can all be played/)
-  const s = await tool('level', { do: 'show', what: f, seed: '3' }); assert.equal(s.pictures, 1); assert.match(s.text, /\n +0 +10 +20[\s\S]*things: hero hero at 48,23; item bone_key at 2,16[\s\S]*to win: take bone_key at 2,16, open bone_key at 22,23, reach the goal at 19,26/)
+  const s = await tool('level', { do: 'show', what: f, seed: '3' }); assert.equal(s.pictures, 1); assert.match(s.text, /\n +0 +10 +20[\s\S]*things: hero hero at 48,23; item bone_key at 44,36[\s\S]*to win: take bone_key at 44,36, open bone_key at 22,23, reach the goal at 19,26/)
   assert.match((await tool('level', { do: 'many', what: f, seeds: 40 })).text, /40 of 40 levels can be played[\s\S]*picks: [\s\S]*time to make one/)
   assert.match((await tool('level', { do: 'many', what: f, seeds: 9, pick: 'mood:flooded' })).text, /picks: [^\n]*mood flooded 100 %/); assert.match((await tool('level', { do: 'check', what: f, pick: 'mood:wet' })).text, /has no 'mood=wet'; it has shape:ring\|eight\|tree, mood:dry\|flooded\|collapsed/)
   const t = readFileSync(join(ROOT, f), 'utf8'); writeFileSync(join(ROOT, f), t.replace('room way size', 'romo way size')); const b = await tool('level', { do: 'check', what: f }); assert.ok(b.bad)
-  assert.match(b.text, /mine\.level: line 30: a line does not begin with 'romo'; did you mean 'room'\?\n    romo way size=5x4\.\.11x8/)
+  assert.match(b.text, /mine\.level: line 31: a line does not begin with 'romo'; did you mean 'room'\?\n    romo way size=5x4\.\.11x8/)
   writeFileSync(join(ROOT, f), t + 'prove way>=900\n'); const n = await tool('level', { do: 'many', what: f, seeds: 9 }); assert.ok(n.bad); assert.match(n.text, /seed 1: no level that can be played after 20 tries; the last time: the way to the goal has \d+ steps instead of 900[\s\S]*9 of 9 failed/)
 })
 test('many seeds of a 3D maker stand in one sheet, with what is wrong, by words, by a recipe and by a scene', async () => {
@@ -320,7 +320,12 @@ test('scenes may hold the blocks of the organs a game uses', async () => {
   const r = await tool('scene', { do: 'check', what: 'games/lakeside/assets/lake.scene' }); assert.ok(!r.bad, r.text); assert.doesNotMatch(r.text, /not a block/); assert.match(r.text, /0 errors/)
   assert.match((await tool('scene', { do: 'blocks', what: 'lakeside' })).text, /fishing_spot/); assert.doesNotMatch((await tool('scene', { do: 'blocks' })).text, /fishing_spot/)
   // The blocks are a table that fits one reading: every block with a line to copy and every field with its default; one block in sentences by its name.
-  const table = (await tool('scene', { do: 'blocks' })).text; assert.ok(table.length < 9000, `${table.length} letters`)
+  // 0.9 brought ten blocks (gear, video, planet, rings, asteroids, nebula, stars, moon among them): 35 blocks with 289 fields were 10,892 letters. What was said twice
+  // is said once now: a moon has the fields of a planet, fields side by side that differ only in name stand together, a million is 1e6. That leaves 9,900. Below 9,000
+  // it comes only by leaving out names a maker chooses from (the 23 skies, the 24 plants, the 17 kinds of planet) or the line to copy, and those are what the table is read for.
+  const table = (await tool('scene', { do: 'blocks' })).text; assert.ok(table.length < 10000, `${table.length} letters`)
+  for (const w of ['fields as planet, but kind=rock · radius=60', 'haze, clouds, sea, ice=0..1', 'seed=1 0..1e6', 'a, b=x: both are so']) assert.ok(table.includes(w), w)
+  for (const w of ['misty_night', 'mushroom', 'neptune', 'planet: ', 'gear: ', 'video: ', 'asteroids: ']) assert.ok(table.includes(w), w)
   for (const w of ['mesh: A simple solid   e.g. mesh box size=2,1,2', 'kind=box(box|sphere|cylinder', 'power=20 0..100000 cd', 'candle 1, hand lantern 8, torch 20', 'lies=floor(floor|front)', 'pickup: ', 'what=coin', 'This is every block and field']) assert.ok(table.includes(w), w)
   const one = (await tool('scene', { do: 'blocks', name: 'light,pickup' })).text; assert.match(one, /^light: A lamp\./); assert.match(one, /power number \[cd\] 0\.\.100000 = 20  A candle is 1/); assert.match(one, /pickup: /); assert.doesNotMatch(one, /^mesh:/m)
   assert.ok((await tool('scene', { do: 'blocks', name: 'lamp' })).bad)

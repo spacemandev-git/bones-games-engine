@@ -17,8 +17,9 @@ fn look_screen_bit() -> f32 { return look_bayer(bones_pixel / max(round(LOOK_CEL
 fn look_sky(c: vec3f, d: vec3f) -> vec3f { let blue = saturate((c.b - c.r) / max(max(c.r, max(c.g, c.b)), 1e-4)); let day = ink_day(); var l = mix(0.22 + 0.34 * (1.0 - smoothstep(0.0, 0.5, d.y)), 1.0, 1.0 - smoothstep(0.25, 0.42, blue)); l = mix(smoothstep(0.10, 0.5, ink_grey(c)), l, smoothstep(0.3, 0.6, day)); return vec3f(l, look_bayer(vec2f(0)) * 0.0 + look_screen_bit(), 0.0); }
 fn look_water(q: InkWater) -> vec3f { let w = look_mark_wave(q); return vec3f(0.12 + 0.75 * smoothstep(0.56, 0.72, w) * (0.4 + 0.6 * q.shadow) + step(0.12, q.foam), look_screen_bit(), 0.5); }
 fn look_other(c: vec3f) -> vec3f { return vec3f(ink_srgb(vec3f(ink_grey(c))).r, 0.5, 0.0); }
-// White fire with a rim of dots, black smoke; the page draws a line round both. A glow would only be dirt on the paper by day.
-fn look_effect(q: InkEffect) -> vec4f { let c = ink_effect(q); return vec4f(saturate(ink_srgb(vec3f(ink_grey(c.rgb))).r * 3.0 - 1.0), look_screen_bit(), 0.0, c.a * (1.0 - q.halo * step(c.a, 0.5) * ink_day())); }
+// Fire is a black shape with a white heart, and smoke dots, never solid: a black column would hide that it burns. The page draws a line round both. A glow would only be dirt on the paper by day.
+fn look_effect(q: InkEffect) -> vec4f { let c = ink_effect(q); let g = ink_srgb(vec3f(ink_grey(c.rgb))).r; let hot = ink_most(q.glow) > 0.3;
+  let l = select(select(0.30 + 0.45 * g, step(0.60, g), hot), saturate(g * 3.0 - 1.0), q.cover < 0.2); return vec4f(l, look_screen_bit(), 0.0, c.a * (1.0 - q.halo * step(c.a, 0.5) * ink_day())); }
 fn look_air(c: vec3f, w: vec3f, haze: vec4f) -> vec3f { return vec3f(mix(c.r, 0.62, 0.7 * smoothstep(60.0, 500.0, distance(w, bones.eye.xyz)) * step(0.02, ink_day())), c.gb); }
 //@page
 fn look_page(q: Page) -> vec3f {

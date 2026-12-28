@@ -62,6 +62,8 @@ pub struct Actor {
     ease: f32 = 1.0
     /// Times its colours, see `Kit.flash`.
     pub tint: math.Vec4 = math.Vec4 { x: 1.0, y: 1.0, z: 1.0, w: 1.0 }
+    /// What it has on by `equip`, see `gear.blood`.
+    wears: Worn = Worn {}
 }
 pub fn Actor.new(mut b: gfx.Batch, d: anim.HumanDesc) -> Actor needs { rhi.Host } {
     let c = d.make()
@@ -82,6 +84,12 @@ pub fn Actor.dress(mut b: gfx.Batch, move c: cast.Cast) -> Actor needs { rhi.Hos
 /// While the game shows pictures, somebody new comes in the shape for the middle distance, with every joint and measure in place, and gets
 /// the one for close up a moment later: see `Kit.spare`.
 pub fn Kit.actor(mut k: Kit, name: str, looks: cast.Options) -> Actor needs { rhi.Host, plat.Plat } {
+    let shape = if held.gear() { k.rack.shape(name, looks) } else { NONE }
+    let a = k.person(name, looks, shape)
+    if a.dressed.len() > 0 { a.wears.shape = shape }
+    a
+}
+fn Kit.person(mut k: Kit, name: str, looks: cast.Options, shape: u32) -> Actor needs { rhi.Host, plat.Plat } {
     let key = "$name ${looks.height} ${looks.belly} ${std.text.join(looks.without, ",")} ${looks.extra}"
     for c in looks.colours { key = "$key ${c.0} ${c.1.x} ${c.1.y} ${c.1.z}" }
     let seed = looks.seed
@@ -97,14 +105,15 @@ pub fn Kit.actor(mut k: Kit, name: str, looks: cast.Options) -> Actor needs { rh
     }
     for i in models.len()..who.models.len() { models.push(k.batch.add(who.models[i])) }
     for m in models { k.batch.name(m, name, "figure") }
-    if job is .Some(j) { let _ = k.dressing.add(Dressing { job: j, model: models[0], mark: k.batch.mark(models[0]) }) }
+    if job is .Some(j) { let _ = k.dressing.add(Dressing { job: j, model: models[0], mark: k.batch.mark(models[0]), shape }) }
+    if held.gear() { k.rack.learn(shape, who, models) }
     // Its triangles and pictures are on the graphics card now, and nobody reads them here again: they are megabytes, and games copy their people.
     who.models.clear()
     k.casts.push((key, who.clone(), models.clone()))
     Actor.on(who, models, seed)
 }
 /// Somebody whose near model is still being made, and the number that the middle one has in its place; `mark` tells it from a later model, see `gfx.Batch.mark`.
-struct Dressing { job: cast.Job, model: u32, mark: u32, fault: str = "" }
+struct Dressing { job: cast.Job, model: u32, mark: u32, shape: u32, fault: str = "" }
 /// A character, and what is left to do for its near model when that can wait.
 fn Kit.make_person(mut k: Kit, name: str, looks: cast.Options) -> (cast.Cast, Option<cast.Job>) needs { plat.Plat } fails { cast.Bad } {
     // A tool keeps copies of the whole game, which the pictures would make large.
@@ -137,8 +146,9 @@ fn Kit.dress_people(mut k: Kit) needs { rhi.Host, plat.Plat } {
     // The game may have taken the person away meanwhile, and the number may be somebody else's.
     if k.batch.mark(d.model) != d.mark { return }
     if !d.fault.is_empty() { return app.mistake("cast: ${d.fault}") }
-    let near = d.job.near(mut k.swatches) catch { cast.Bad { why } => { return app.mistake("cast: $why") } }
-    k.batch.fill(d.model, near, true)
+    let c = d.job.finish_with(mut k.swatches) catch { cast.Bad { why } => { return app.mistake("cast: $why") } }
+    k.batch.fill(d.model, c.models[0], true)
+    if held.gear() { k.learn_near(d.shape, c, d.model) }
 }
 //#
 fn Actor.on(c: cast.Cast, models: Vec<u32>, seed: u32) -> Actor {
@@ -179,6 +189,7 @@ pub fn Actor.settle(mut a: Actor, pos: math.Vec3, yaw: f32) {
         c.layer(TICK) { _x, _z => pos.y }
         c.finish(cast.Act {}, TICK)
     }
+    if held.gear() { a.sway(pos, yaw) }
 }
 /// Forgets the pose before the last tick: it was put here at once.
 fn Actor.anew(mut a: Actor) {
@@ -198,6 +209,7 @@ fn ease_matrix(a: math.Mat4, b: math.Mat4, t: f32) -> math.Mat4 {
 }
 /// Draws it as this frame's view sees it: from far away with fewer triangles. Call after the view is set.
 pub fn Actor.show(mut a: Actor, mut k: Kit, at: math.Mat4) {
+    if held.gear() { a.follow(mut k) }
     k.show_figure(at, a.height())
     a.far = k.view.eye.distance(math.Vec3.new(at.w_axis.x, at.w_axis.y, at.w_axis.z))
     a.ease = k.ease()
@@ -208,9 +220,13 @@ pub fn Actor.draw(mut a: Actor, mut b: gfx.Batch, at: math.Mat4) {
     for c in a.dressed {
         let h = a.far / c.cast.height
         let level: u64 = if h < c.levels[0] { 0 } else if h < c.levels[1] { 1 } else { 2 }
-        let model = c.models[std.num.min(level, c.models.len() - 1)]
-        if a.ease >= 1.0 || a.skin_was.len() != c.skin.len() { return b.push_skinned_tinted(model, at, c.skin, a.tint) }
+        let model = if held.gear() && !a.wears.bare.is_empty() { a.wears.bare[std.num.min(level, a.wears.bare.len() - 1)] } else { c.models[std.num.min(level, c.models.len() - 1)] }
+        if a.ease >= 1.0 || a.skin_was.len() != c.skin.len() {
+            if held.gear() { a.draw_worn(mut b, at, c.skin, level) }
+            return b.push_skinned_tinted(model, at, c.skin, a.tint)
+        }
         let mid = [ease_matrix(a.skin_was[i], c.skin[i], a.ease) for i in 0..c.skin.len()]
+        if held.gear() { a.draw_worn(mut b, at, mid, level) }
         return b.push_skinned_tinted(model, at, mid, a.tint)
     }
     a.rig.palette(a.world, mut a.skin)

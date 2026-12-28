@@ -31,6 +31,8 @@ struct Thing {
     ride: Vec<Ride> = []
     folk: Vec<Npc> = []
     stood: Vec<Stood> = []
+    /// Things of assets/gear.txt.
+    laid: Vec<Laid> = []
     /// Screens that show a video, by their numbers in the kit.
     screens: Vec<u64> = []
     nav: Vec<u32> = []
@@ -92,6 +94,8 @@ pub struct Level {
     pub schemas: scene.Schemas
     /// Heights of the ground, or none when the scene has no `terrain`.
     pub ground: Option<geo.Heights> = Option.None
+    /// For whom the things of `gear` blocks are cut.
+    figure: Vec<Actor> = []
     /// True once everything stands.
     pub ready: bool = false
     /// Names of triggers entered during the last `step`.
@@ -1116,6 +1120,11 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
         }
         "vehicle" => if !held.wheels() { app.mistake("level: ${i.name}: ${held.missing("cars")}") } else if car_named(g.raw("name")) is .Some(d) { t.ride.push(Ride.painted(mut k, d, vehicle.Paint { body: s.color(g, "color"), glass: s.num(g, "glass"), gloss: s.num(g, "gloss") }, i.pos(), -seq.yaw_of(i.forward()))) } else { app.mistake("level: no vehicle is called '${g.raw("name")}'; there are ${std.text.join([c.name.clone() for c in vehicle.garage()], ", ")}") }
         "npc" => if held.people() { t.folk.push(l.person(mut k, i, g)) } else { app.mistake("level: ${i.name}: ${held.missing("people")}") }
+        "gear" => if held.gear() {
+            // They are cut for a body like all the others.
+            if l.figure.is_empty() { l.figure.push(k.actor("wayfarer", cast.Options {})) }
+            t.laid.push(Laid { name: g.raw("name").to_owned(), at: scene.trs(s.vec(g, "offset"), s.vec(g, "rot"), math.Vec3.splat(s.num(g, "size"))) })
+        } else { k.tell(unworn()) }
         "decal" => l.lay(mut k, mut t, g, i.world)
         "standee" => if held.pictures() { if l.stood(mut k, g, n) is .Some(q) { t.stood.push(q) } } else { app.mistake("level: ${i.name}: ${held.missing("standees")}") }
         "video" => if held.videos() { t.screens.push(l.screen_of(mut k, g)) } else { app.mistake("level: ${i.name}: ${held.missing("videos")}") }
@@ -1252,7 +1261,7 @@ fn Level.build_wreck(mut l: Level, mut k: Kit, mut t: Thing, i: scene.Item, h: t
 fn walls_of(h: town.House, open: bool) -> Vec<(math.Vec3, math.Vec3)> {
     let out: Vec<(math.Vec3, math.Vec3)> = []
     let mid = math.Vec3.ZERO
-    if h.kind == "castle" {
+    if h.kind == "castle" && held.castles() {
         out = ward(h, open)
         let q = h.castle().keep
         mid = math.Vec3.new(q.x, 0.0, q.z)
@@ -1303,6 +1312,8 @@ pub fn Level.douse(mut l: Level, at: math.Vec3, radius: f32) -> u32 { if l.wreck
 /// Who lives in a scene whose `npc` does not say, and the colours they wear.
 const FOLK: [str; 4] = ["ranger", "witch", "keeper", "fox"]
 const DYES: [math.Vec3; 3] = [math.Vec3 { x: 0.10, y: 0.16, z: 0.24 }, math.Vec3 { x: 0.27, y: 0.10, z: 0.06 }, math.Vec3 { x: 0.13, y: 0.17, z: 0.07 }]
+/// Said once, however many of a scene, or of a mod's addition to it, wear something.
+fn unworn() -> str { "level: a scene has `gear` or `wears=`: ${held.missing("equipment")}. A mod can bring pieces only to a game that has some" }
 fn Level.person(mut l: Level, mut k: Kit, i: scene.Item, g: scene.Block) -> Npc needs { rhi.Host, plat.Plat } {
     let s = l.schemas
     let seed = s.num(g, "seed").to_u32()
@@ -1310,6 +1321,7 @@ fn Level.person(mut l: Level, mut k: Kit, i: scene.Item, g: scene.Block) -> Npc 
     let who = if own { g.raw("who").to_owned() } else { FOLK[(seed % 4).to_u64()] }
     let main: Vec<(str, math.Vec3)> = if g.has("color") { [("main", s.color(g, "color"))] } else if own { [] } else { [("main", DYES[(seed / 4 % 3).to_u64()])] }
     let look = k.actor(who, cast.Options { colours: main, seed })
+    if g.has("wears") { if held.gear() { look.wear(mut k, g.raw("wears").to_owned()) } else { k.tell(unworn()) } }
     let (pos, yaw, tall) = (i.pos(), seq.yaw_of(i.forward()), look.height())
     let body = l.world.add(phys.BodyDesc { shape: l.world.capsule(0.3, tall), kind: .Kinematic, pos: pos.add(math.Vec3.new(0.0, tall * 0.5, 0.0)) })
     Npc { name: i.name.clone(), say: g.raw("say").to_owned(), pos, look, walker: anim.Walker { at: pos, yaw }, body, home: pos, faces: yaw, born: seed, wander: s.value(g, "does") == "wander", reach: s.num(g, "reach"), rest: first_rest(seed), seed }
@@ -1618,6 +1630,7 @@ pub fn Level.draw(mut l: Level, mut k: Kit) needs { rhi.Host } {
             for v in l.things[n].voices { k.mix.move_to(v, p, math.Vec3.ZERO) }
             for d in l.things[n].decals { k.frame.decals.carry(d, at) }
         }
+        if held.gear() { for q in 0..l.things[n].laid.len() { k.show_laid(mut l.figure[0], mut l.things[n].laid[q], at) } }
         if held.pictures() { for q in l.things[n].stood { k.show_stood(q, at, t) } }
         if held.videos() { for s in l.things[n].screens { k.show_screen(s, at) } }
         if held.people() { for i in 0..l.things[n].folk.len() {
@@ -1748,7 +1761,9 @@ pub fn Level.take(mut l: Level, who: math.Vec3, reach: f32) -> Vec<(str, u32, ma
         let q = b.flat.items[n].pos()
         if q.add(math.Vec3.new(0.0, 0.4, 0.0)).distance(at) > reach + 0.6 { continue }
         l.things[n].gone = true
-        out.push((l.schemas.value(p, "what"), l.schemas.num(p, "worth").to_u32(), q))
+        // A thing of gear.txt is what it is called there.
+        let what = if !p.has("what") && b.flat.items[n].block("gear") is .Some(g) { g.raw("name").to_owned() } else { l.schemas.value(p, "what") }
+        out.push((what, l.schemas.num(p, "worth").to_u32(), q))
     }
     out
 }

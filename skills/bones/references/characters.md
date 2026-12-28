@@ -29,7 +29,9 @@ tools/bones character film hero --move wave     # a move from start to end
 ```
 A recipe is a line a thing: `look facet`, `hair crop`, `wear tunic color=teal sleeves=1`. Looks: `facet` (flat planes), `painted` (smooth, brushed), `real` (weave, strands of hair); one look for all people of a game.
 In sentences also beings: "frog man in a cloak", "stone golem with moss on its shoulders", "small and round". In recipes `headwear kind=turban` (nineteen hats and helmets), `animal_head kind=`, `golem`, `wear hooded_cloak`.
+Low-poly people (`look facet`) have new heads and hair since 0.9, and a `seed` deals other people than before; `drawn as=0.8` keeps the earlier face, hair and the very person. Hair also `bald`, `balding`, `choppy`; `hair crop grey=0.4 thin=0.6` greys and recedes.
 `tools/bones character list haircuts --look facet` shows what there is, also `wardrobe`, `gear`, `poses`, `moods`, `faces`, `moves`; `character words face` looks a word up; `character text ranger` prints a ready one to go on from.
+**What they wear and hold, changed while the game runs**: `tools/bones ui add my_game wardrobe` puts a window with slots and a bag beside the hero, with a list of things in `assets/gear.txt` and saving; `tools/bones guide equipment` has the calls. In a scene `npc wears="head=steel helmet; main hand=iron sword"`, and `gear name="steel helmet"` with `pickup` for a thing that lies about. Armour of your own, finely made: `tools/bones sculpt guide`.
 Build a recipe in your game with `cast.from_text(name, text, options)`. Step by step, with creatures and rigged figures from elsewhere: the checkout's `docs/CHARACTERS.md`; every word: `docs/CHARACTER_WORDS.md`.
 
 Ask of each picture: does the outline say who this is? Do the eyes look somewhere? Is something of the body outside its clothes? Do the feet stand on the ground? Judge walking with `film` or `tools/bones sheet`, never on one picture.

@@ -79,10 +79,15 @@ export function graft(g, name, as, entry) {
   // The screens come after the world and the game's own display, before what finishes the picture: what is drawn after `k.show()` nobody sees.
   const call = `    g.${as}_screen()\n`, frame = within(t, /\bfn frame\(mut g: Game\)[^{]*(?:\{[^}]*\}[^{]*)?\{\n[^]*?\n\}/, 'fn frame(mut g: Game)'), body = frame[0], lines = body.split('\n'), at = lines.findLastIndex(l => /^ {4}\S/.test(l) && /\bk\.show(_flat)?\(|\bg\.(?!screens\b)[\w.\[\]]+\.show\(mut g\.k\b/.test(l))
   lines.splice(at > 0 ? at : lines.length - 1, 0, call.trimEnd()); t = t.replace(body, () => lines.join('\n'))
+  // Only a character of `cast` can change what it wears.
+  if (/\bg\.hero\./.test(code) && !/^\s*(pub )?hero\s*:\s*(kit\.)?Hero\b/m.test(within(t, /\bstruct Game\s*\{[^]*?\n\}/, 'struct Game')[0])) throw new Refusal(`${name} dresses g.hero, and struct Game of ${g} has no \`hero: kit.Hero\``, `a game with a hero: bones new NAME --kind third; for others the calls are in bones guide equipment`)
+  if (/\bg\.hero\.(wear|equip)\(/.test(code)) t = t.replace(/\bkit\.Hero\.new\((mut \w+, mut [\w.]+), anim\.HumanDesc \{\s*\}, /, 'kit.Hero.cast($1, "wayfarer", cast.Options {}, ')
   // The keys that a screen names are bound before the kit is ready.
   if (new RegExp(`^fn ${as}_keys\\(`, 'm').test(code)) { const ready = /^([ \t]*)(\w+)\.ready\(\)/m; if (!ready.test(t)) throw new Refusal(`cannot find k.ready() in ${rel(main.f)}`, 'write the lines yourself: bones ui show NAME prints them'); t = t.replace(ready, (all, gap, k) => `${gap}${as}_keys(mut ${k})\n${all}`) }
   mkdirSync(dirname(asset), { recursive: true }); writeFileSync(asset, entry.ui.replace(new RegExp(`^screen ${name}\\b`, 'm'), `screen ${as}`)); writeFileSync(out, code); writeFileSync(main.f, t); files.push(asset, out, main.f)
-  const pack = join(dir, 'package.blood'), p = readFileSync(pack, 'utf8'); for (const [dep, line] of [['ui', 'Dep { name: "ui" }'], ['plat', 'Dep { name: "plat", allow_ffi: true }']]) if (!p.includes(`name: "${dep}"`)) { writeFileSync(pack, readFileSync(pack, 'utf8').replace(/(deps:\s*\[)/, `$1${line}, `)); if (!files.includes(pack)) files.push(pack) }
+  // What else a screen needs lies in a folder of its name; the game's own file of that name stays.
+  for (const f of walk(join(HOME, name))) { const to = join(dir, 'assets', basename(f)); if (!existsSync(to)) { writeFileSync(to, readFileSync(f)); files.push(to) } }
+  const pack = join(dir, 'package.blood'), p = readFileSync(pack, 'utf8'); for (const [dep, line] of [['ui', 'Dep { name: "ui" }'], ...['logic', 'cast'].filter(d => new RegExp(`\\b${d}\\.`).test(code + t)).map(d => [d, `Dep { name: "${d}", caps: [.Scheduler] }`]), ['plat', 'Dep { name: "plat", allow_ffi: true }']]) if (!p.includes(`name: "${dep}"`)) { writeFileSync(pack, readFileSync(pack, 'utf8').replace(/(deps:\s*\[)/, `$1${line}, `)); if (!files.includes(pack)) files.push(pack) }
   return files.map(rel)
 }
 

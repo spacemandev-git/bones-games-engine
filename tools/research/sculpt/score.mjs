@@ -22,14 +22,15 @@ for (const n of names) {
       const m = (per[`${far} | ${w.kind} | ${w.model}`] ??= { yes: 0, n: 0 }); m.yes += yes; m.n++
       if (!yes) say(`${far} | ${w.kind} | ${w.model}: not released`, a)
     } else { const one = what(k[2].slice(2)), two = what(k[3].slice(2)), b = String(a.better)
-      // The reference is the original: the model as it is beside its planted case, or the one of the set (`study`) beside another.
+      // The reference is the original: the model as it is beside its planted case, or the one that is not a maker's (a maker's lies in a folder `ways…`, `ours` or `…/shots/`).
       const planted = [one, two].find(w => w.kind.startsWith('planted ') && w.kind !== 'planted self')
       const kind = planted ? planted.kind : one.kind === 'planted self' && two.kind === 'planted self' ? 'itself' : 'two different models'
-      const first = planted ? (one === planted ? '2' : '1') : one.kind === 'study' ? '1' : '2'
+      const maker = w => /^(ways|ours)/.test(w.kind) || (w.dir.includes('/shots/') && !w.dir.includes('/planted/'))
+      const first = planted ? (one === planted ? '2' : '1') : maker(one) ? '2' : '1'
       const g = (pairs[kind] ??= { reference: 0, other: 0, same: 0, n: 0, design: 0 })
       if (/same/i.test(b)) g.same++; else if (kind === 'itself') g.other++; else if (b === first) g.reference++; else g.other++
       g.n++; if (/^y/i.test(String(a.same_design))) g.design++
-      if (!/same/i.test(b) && b === first && !planted && kind !== 'itself') say(`pair | ${one.kind === 'study' ? two.model : one.model}: the original preferred`, a) }
+      if (!/same/i.test(b) && b === first && !planted && kind !== 'itself') say(`pair | ${first === '1' ? two.model : one.model}: the original preferred`, a) }
   }
 }
 const pc = (a, b) => `${a}/${b}`.padStart(6)

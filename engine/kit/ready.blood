@@ -1,0 +1,263 @@
+namespace kit
+
+// Things to wear that come from files. A model of another program or a recipe of `model` is turned into a ready thing when the game is built (`tools/bake.sh`), so a game in a
+// browser carries neither the readers of such files nor the workshop of `model`. Loose files work as well wherever the build holds these.
+
+/// What stands behind `file NAME`: where it sits, and wishes for a recipe.
+struct Wish { file: str = "", at: str = "", size: f32 = 1.0, up: f32 = 0.0, turn: f32 = 0.0, hides: str = "", with: str = "" }
+fn Wish.of(what: str) -> Wish fails { logic.Unworn } {
+    let w = [q.clone() for q in what.split(" ") if !q.is_empty()]
+    if w.len() < 2 { fail logic.Unworn { why: "write the name of the file: file horned.glb" } }
+    let o = Wish { file: w[1].clone() }
+    let own: Vec<str> = []
+    for q in w[2..] {
+        let i = q.find("=") ?? { fail logic.Unworn { why: "\"$q\" says nothing; write the likes of size=1.2" } }
+        let key: str = q[0..i].clone()
+        let value: str = q[i + 1..q.len()].clone()
+        if key == "at" { o.at = move value } else if key == "hides" { o.hides = move value } else if key == "size" || key == "up" || key == "turn" {
+            let n = (std.num.parse_f64(value) catch { std.Malformed { .. } => { fail logic.Unworn { why: "$q needs a number" } } }).to_f32()
+            if key == "size" { o.size = n } else if key == "up" { o.up = n } else { o.turn = n * std.f32.PI / 180.0 }
+        } else { own.push(q.clone()) }
+    }
+    o.with = std.text.join(own, " ")
+    if !o.with.is_empty() && !o.recipe() { fail logic.Unworn { why: "${o.with} is for recipes; a file takes at=, size=, up= and turn=" } }
+    o
+}
+/// Whether the file is a recipe of `model`.
+fn Wish.recipe(w: Wish) -> bool { w.file.ends_with(".txt") || w.file.ends_with(".TXT") }
+/// The ready thing beside the file. A recipe with other wishes is another thing.
+fn Wish.ready(w: Wish) -> str {
+    if w.with.is_empty() { return "${w.file}.worn" }
+    let h: u64 = 0xcbf29ce484222325
+    for c in std.bytes.of_str(w.with) { h = (h ^ c.to_u64()).wrapping_mul(0x100000001b3) }
+    "${w.file}.${h % 100000000}.worn"
+}
+/// Whether this build can read the file as it is.
+fn Wish.loose(w: Wish) -> bool { if w.recipe() { held.crafted() } else { held.models() } }
+
+/// A thing on its way from a file: its models from near to far, all standing as they were made and facing -Z, and what the file says about itself. The models of a ready thing have no
+/// pictures: these stay in `bytes` until somebody asks for their `rows`.
+struct Arrival { wish: Wish, bytes: Vec<u8>, ready: bool = false, at: u64 = 0, pictures: Vec<Drawn> = [], left: u32 = 0, making: Option<model.Making> = Option.None, woven: model.Weaves = model.Weaves {}, models: Vec<geo.Model> = [], note: str = "" }
+/// A picture in a ready thing: three or four numbers for each texel, and where it begins. A number is the way from the one above it, in steps of `by`.
+@derive(Copy) struct Drawn { w: u32, h: u32, deep: u8, by: u8, from: u64 }
+const WORN_MARK: u32 = 0x324E5257
+/// Pictures of ready things have no more texels a side.
+const FINE: u32 = 1024
+/// One step; true when all is there. A ready thing comes a model at a time, a loose one at once.
+fn Arrival.step(mut a: Arrival) -> bool needs { plat.Plat } fails { logic.Unworn } {
+    if a.making is .Some(_) { return a.craft()? }
+    if a.ready { return a.unpack()? }
+    if a.wish.recipe() {
+        let recipe = std.text.from_utf8(std.mem.take(mut a.bytes)) catch { std.Malformed { .. } => { fail logic.Unworn { why: "it is no text" } } }
+        a.making = .Some(crafting(recipe, a.wish.with))
+        return false
+    }
+    let (models, note, notes) = read_worn(a.wish.file, std.mem.take(mut a.bytes))?
+    for w in notes { app.log("gear: ${a.wish.file}: $w") }
+    a.models = move models
+    a.note = move note
+    true
+}
+fn crafting(recipe: str, with: str) -> model.Making { model.Making.of(recipe, with, [], model.Bake { ao_rays: 12, texture: 128 }) }
+fn Arrival.craft(mut a: Arrival) -> bool fails { logic.Unworn } {
+    if !held.crafted() { return true }
+    let .Some(m) = std.mem.take(mut a.making) else { return true }
+    let ready = try { provide { par.Web } { m.step(mut a.woven)? } } catch { model.Bad { text } => { fail logic.Unworn { why: "its recipe cannot be built: ${text.lines()[0]}" } } }
+    if ready == .Whole { a.models = [m.model()] } else { a.making = .Some(m) }
+    ready == .Whole
+}
+/// Whether a picture of it comes as blocks for a graphics card. Beside them lies only a small copy, and armour with that would be a blur.
+fn packed(m: geo.Model) -> bool { m.textures.any({ t => t.ktx.len() > 0 }) }
+/// Reads a model of another program: its levels, what it says about itself, and what else is to be told.
+fn read_worn(file: str, bytes: Vec<u8>) -> (Vec<geo.Model>, str, Vec<str>) fails { logic.Unworn } {
+    if !held.models() { fail logic.Unworn { why: held.missing("models of other programs") } }
+    let (out, notes): (Vec<geo.Model>, Vec<str>) = ([], [])
+    for i in 0..std.num.min(gltf.levels(bytes) ?? 1, 3) {
+        let r = gltf.read_any(file, bytes, gltf.Options { level: i }) catch { e => { fail logic.Unworn { why: e.message } } }
+        if i == 0 { notes = r.warnings.clone() }
+        let m = r.model.clone()
+        let why = gltf.unseen(m)
+        if !why.is_empty() { fail logic.Unworn { why: "it $why" } }
+        if packed(m) { fail logic.Unworn { why: "its pictures are packed for one kind of graphics card (KTX2). Give the file with PNG or JPEG pictures: they are made small when the game is built" } }
+        // The files face +Z.
+        gltf.turn(mut m)
+        m.clips = []
+        if m.skeletons.is_empty() || m.meshes.all({ g => g.joints.is_empty() }) {
+            m.meshes = gltf.baked(m)
+            m.nodes = []
+            m.skeletons = []
+            for g in mut m.meshes {
+                g.joints = []
+                g.weights = []
+            }
+        }
+        if i > 0 && m.textures.len() != out[0].textures.len() { break }
+        out.push(move m)
+    }
+    (out, note_in(bytes), notes)
+}
+/// A ready thing: a mark, its note, the pictures once for all levels, and the levels. `rough`: its pictures were JPEG, whose noise is not worth its room. The whole is zipped where it
+/// travels (tools/build-web.sh), and the page itself opens that.
+fn worn_bytes(models: [geo.Model], note: str, rough: bool) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(WORN_MARK)
+    b.push_u32_le(note.len().to_u32())
+    b.push_str(note)
+    b.push_u32_le(models[0].textures.len().to_u32())
+    b.push_u32_le(models.len().to_u32())
+    for t in models[0].textures {
+        let p = t.clone()
+        while std.num.max(p.w, p.h) > FINE { p = asset.halved(p) }
+        put_rows(mut b, p, if p.w * p.h <= 65536 { 1 } else if rough { 5 } else { 3 })
+    }
+    for m in models {
+        let bare = m.clone()
+        for t in mut bare.textures { t = geo.Image { w: 1, h: 1, pixels: Vec.filled(4, 255u8) } }
+        let all = asset.encode_model(bare, asset.Compact {})
+        b.push_u32_le(all.len().to_u32())
+        b.push_bytes(all)
+    }
+    b.into_vec()
+}
+/// Each texel as the way from the one above it, so that rows can be worked out quickly and one after another. In steps of 3 it is never more than 1 of 255 beside the truth, and takes two thirds of the room.
+@overflow(wrap) fn put_rows(mut b: std.bytes.Bytes, t: geo.Image, by: i32) {
+    let deep: u64 = if t.pixels.len() / 4 == [i for i in 0..t.pixels.len() / 4 if t.pixels[i * 4 + 3] == 255].len() { 3 } else { 4 }
+    for n in [t.w, t.h] { b.push_u32_le(n) }
+    b.push_byte(deep.to_u8())
+    b.push_byte(by.to_u8())
+    let w = t.w.to_u64()
+    let above: Vec<i32> = Vec.filled(w * deep, 0i32)
+    for y in 0..t.h.to_u64() { for x in 0..w { for c in 0..deep {
+        let was = above[x * deep + c]
+        let d = t.pixels[(y * w + x) * 4 + c].to_i32() - was
+        let n = if d < 0 { -((-d + by / 2) / by) } else { (d + by / 2) / by }
+        if was + n * by > 255 { n -= 1 } else if was + n * by < 0 { n += 1 }
+        above[x * deep + c] = was + n * by
+        b.push_byte(n.to_u8())
+    } } }
+}
+/// The next `n` rows of a picture from row `y` on, as RGBA8. `above` is the row before them and has to be the same one all the way down.
+@overflow(wrap) fn Arrival.rows(a: Arrival, p: Drawn, y: u32, n: u32, mut above: Vec<u8>) -> Vec<u8> {
+    let (w, deep) = (p.w.to_u64(), p.deep.to_u64())
+    if y == 0 { above = Vec.filled(w * deep, 0u8) }
+    let out: Vec<u8> = Vec.filled(w * n.to_u64() * 4, 255u8)
+    for r in 0..n.to_u64() {
+        let row = a.bytes[p.from + (y.to_u64() + r) * w * deep..p.from + (y.to_u64() + r + 1) * w * deep]
+        for i in 0..w * deep { above[i] += row[i] * p.by }
+        let to = out.items.slice_mut(r * w * 4, (r + 1) * w * 4)
+        if deep == 3 { for x in 0..w { for c in 0..3u64 { to[x * 4 + c] = above[x * 3 + c] } } } else { for i in 0..w * 4 { to[i] = above[i] } }
+    }
+    out
+}
+fn Arrival.number(mut a: Arrival) -> u64 fails { logic.Unworn } { std.bytes.load_u32_le(a.bytes, a.past(4)?).to_u64() }
+fn torn() -> logic.Unworn { logic.Unworn { why: "it is damaged; build the game again" } }
+/// Where the next `n` bytes begin.
+fn Arrival.past(mut a: Arrival, n: u64) -> u64 fails { logic.Unworn } {
+    if n > a.bytes.len() - a.at { fail torn() }
+    a.at += n
+    a.at - n
+}
+fn Arrival.unpack(mut a: Arrival) -> bool fails { logic.Unworn } {
+    if a.at == 0 {
+        if a.number()? != WORN_MARK.to_u64() { fail torn() }
+        let n = a.number()?
+        let from = a.past(n)?
+        a.note = std.text.from_utf8(a.bytes[from..from + n].to_vec()) catch { std.Malformed { .. } => { fail torn() } }
+        let n = a.number()?
+        a.left = a.number()?.to_u32()
+        for _i in 0..n {
+            let (w, h) = (a.number()?, a.number()?)
+            let (deep, by) = (a.bytes[a.past(1)?], a.bytes[a.past(1)?])
+            if w == 0 || h == 0 || w > FINE.to_u64() || h > FINE.to_u64() || deep != 3 && deep != 4 { fail torn() }
+            a.pictures.push(Drawn { w: w.to_u32(), h: h.to_u32(), deep, by, from: a.past(w * h * deep.to_u64())? })
+        }
+    } else if a.left > 0 {
+        let n = a.number()?
+        let from = a.past(n)?
+        let m = asset.decode_model(a.bytes[from..from + n], ROOM) catch { asset.Error { .. } => { fail torn() } }
+        if m.textures.len() != a.pictures.len() { fail torn() }
+        a.models.push(move m)
+        a.left -= 1
+    }
+    a.left == 0
+}
+/// The most memory that one thing may take.
+const ROOM: u64 = 268435456
+
+/// The pictures of a ready thing on their way to the graphics card: which are needed, how far the first of them is, and those that are there, by their number and whether they are seen as colour.
+struct Hanging { need: Vec<(u32, bool, u32)> = [], stock: Option<gfx.Stock> = Option.None, y: u32 = 0, above: Vec<u8> = [], there: Vec<(u32, bool, u32, gfx.Stocked)> = [] }
+/// So many texels of a picture are worked out in one step.
+const STRIP: u32 = 32768
+/// What the materials of a model take from its pictures: material, way, picture, whether it is seen as colour, and the side of the largest picture of that material.
+fn Arrival.maps(a: Arrival, made: geo.Model) -> Vec<(u32, u64, u32, bool, u32)> {
+    let out: Vec<(u32, u64, u32, bool, u32)> = []
+    for i in 0..made.materials.len() {
+        let m = made.materials[i]
+        let edge: u32 = 0
+        for t in [m.albedo_tex, m.normal_tex, m.orm_tex, m.emissive_tex] { if t >= 0 { edge = std.num.max(edge, std.num.max(a.pictures[t.to_u64()].w, a.pictures[t.to_u64()].h)) } }
+        for (way, t, colour) in [(0u64, m.albedo_tex, true), (1u64, m.normal_tex, false), (2u64, m.orm_tex, false), (3u64, m.emissive_tex, true)] { if t >= 0 { out.push((i.to_u32(), way, t.to_u32(), colour, edge)) } }
+    }
+    out
+}
+/// One step: a strip of a picture, or taking one in. True when all are there.
+fn Hanging.step(mut h: Hanging, a: Arrival, mut b: gfx.Batch) -> bool needs { rhi.Host } {
+    if h.need.is_empty() { return true }
+    let (n, colour, edge) = h.need[0]
+    let p = a.pictures[n.to_u64()]
+    let s = std.mem.take(mut h.stock) ?? gfx.Stock.new(p.w, p.h, colour)
+    if h.y < p.h {
+        let rows = std.num.min(std.num.max(STRIP / p.w, 1), p.h - h.y)
+        s.rows(h.y, rows, a.rows(p, h.y, rows, mut h.above))
+        h.y += rows
+        h.stock = .Some(move s)
+        return false
+    }
+    h.there.push((n, colour, edge, b.stock(move s, edge)))
+    h.need = h.need[1..h.need.len()].to_vec()
+    h.y = 0
+    // The model itself is a step of its own.
+    false
+}
+
+/// What `tools/bake.sh` writes beside the files that a list of things names, `read` giving the files of the game: names and bytes; and what cannot be made, a sentence each.
+pub fn bake_gear(list: str, read: |str| -> Vec<u8> from {}) -> (Vec<(str, Vec<u8>)>, Vec<str>) {
+    let (out, bad): (Vec<(str, Vec<u8>)>, Vec<str>) = ([], [])
+    for t in logic.Gear.read(list).things {
+        if !t.what.starts_with("file") { continue }
+        try {
+            let w = Wish.of(t.what)?
+            if out.any({ q => q.0 == w.ready() }) { continue }
+            let bytes = read(w.file)
+            if bytes.is_empty() { fail logic.Unworn { why: "the file ${w.file} is missing" } }
+            if w.recipe() {
+                let a = Arrival { wish: w.clone(), bytes: [], making: .Some(crafting(std.text.from_utf8(bytes) catch { std.Malformed { .. } => { fail logic.Unworn { why: "${w.file} is no text" } } }, w.with)) }
+                while !a.craft()? {}
+                out.push((w.ready(), worn_bytes(a.models, "", false)))
+            } else {
+                let (models, note, _) = read_worn(w.file, bytes)?
+                out.push((w.ready(), worn_bytes(models, note, jpegs(w.file, bytes))))
+            }
+        } catch { logic.Unworn { why } => { bad.push("gear.txt, \"${t.name}\": $why") } }
+    }
+    (out, bad)
+}
+/// Whether a file declares JPEG pictures.
+fn jpegs(file: str, b: [u8]) -> bool { !std.text.ascii_lower_str(file).ends_with(".glb") || json_of(b).contains("\"image/jpeg\"") }
+fn json_of(file: [u8]) -> str {
+    if file.len() < 20 { return "" }
+    let n = std.bytes.load_u32_le(file, 12).to_u64()
+    if 20 + n > file.len() { "" } else { std.text.from_utf8(file[20..20 + n].to_vec()) ?? "" }
+}
+/// What a file says about itself: `asset.extras.gear`, "slot=chest layer=armour hides=chest,belly", as `gltf.noted` writes it.
+fn note_in(file: [u8]) -> str {
+    let text = json_of(file)
+    let from = text.find("\"gear\"") ?? { return "" }
+    let part: str = text[from + 6..std.num.min(text.floor_char_boundary(from + 1000), text.len())].clone()
+    let words = part.split("\"")
+    if words.len() < 2 { "" } else { words[1].clone() }
+}
+/// The value of `key=` in such a note, or "".
+fn said_in(note: str, key: str) -> str {
+    for w in note.split(" ") { if w.starts_with("$key=") { return w[key.len() + 1..w.len()].clone() } }
+    ""
+}

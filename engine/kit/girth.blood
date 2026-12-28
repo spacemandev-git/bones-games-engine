@@ -1,0 +1,148 @@
+namespace kit
+
+// How thick somebody is, so that armour made round another body fits: a sculpted piece tells in its note how wide that body was at the joints that it touches,
+// `body=hips:0.172,0.110;chest:0.178,0.113` (half the width, half the depth, metres of bare skin), and here the wearer is measured at the same places.
+
+/// The joints that are measured, and for a limb the joint at its other end; `_l` and `_r` come behind.
+const GIRTHS: [(str, str); 8] = [("hips", ""), ("spine", ""), ("chest", ""), ("head", ""), ("arm", "fore"), ("fore", "hand"), ("thigh", "shin"), ("shin", "foot")]
+/// Those that go with a measured one.
+const GIRTH_OF: [(str, str); 4] = [("arm_twist_l", "arm_l"), ("arm_twist_r", "arm_r"), ("fore_twist_l", "fore_l"), ("fore_twist_r", "fore_r")]
+/// A piece grows and shrinks so far at most: what is made for a knight is not for a barrel.
+const LEAST: f32 = 0.85
+const MOST: f32 = 2.0
+
+/// The joints and widths of a note. What cannot be read is left out.
+fn girths_in(note: str) -> Vec<(str, math.Vec2)> {
+    let out: Vec<(str, math.Vec2)> = []
+    for q in said_in(note, "body").split(";") {
+        let i = q.find(":") ?? { continue }
+        let both: str = q[i + 1..q.len()].clone()
+        let n = [std.num.parse_f64(x) ?? 0.0 for x in both.split(",")]
+        if n.len() == 2 && n[0] > 0.01 && n[1] > 0.01 { out.push((q[0..i].clone(), math.Vec2.new(n[0].to_f32(), n[1].to_f32()))) }
+    }
+    out
+}
+/// Where a joint is measured, across which two directions.
+fn girth_at(rig: anim.Rig, eyes: f32, joint: str) -> Option<(math.Vec3, math.Vec3, math.Vec3)> {
+    let j = rig.find(joint)
+    if j < 0 { return .None }
+    let (p, side, deep) = (rig.world[j.to_u64()].p, math.Vec3.X, math.Vec3.Z)
+    let end: str = if joint.ends_with("_l") { "_l" } else if joint.ends_with("_r") { "_r" } else { "" }
+    let name: str = joint[0..joint.len() - end.len()].clone()
+    for g in GIRTHS { if g.0 == name {
+        if name == "head" { return .Some((math.Vec3.new(p.x, p.y + (eyes - p.y) * 1.5, p.z), side, deep)) }
+        if g.1.is_empty() { return .Some((p, side, deep)) }
+        let n = rig.find("${g.1}$end")
+        if n < 0 { return .None }
+        let q = rig.world[n.to_u64()].p
+        let along = q.sub(p).normalize_or_zero()
+        let deep = deep.sub(along.scale(along.z)).normalize_or_zero()
+        return .Some((p.add(q).scale(0.5), along.cross(deep), deep))
+    } }
+    .None
+}
+/// The last way out of a trunk, for the thighs begin inside it, and the first one out of a limb.
+fn outer(a: f32, b: f32, trunk: bool) -> f32 { if a <= 0.0 { b } else if trunk { a.max(b) } else { a.min(b) } }
+/// Half the width and half the depth of a body at a joint: how far the skin goes on four sides, or the cloth where there is no skin, for armour is worn over a shirt. Only what moves with the joint counts, and at the hips the thighs. Zero when it cannot be told.
+fn Shape.girth(s: Shape, rig: anim.Rig, eyes: f32, joint: str) -> math.Vec2 {
+    let (p, side, deep) = girth_at(rig, eyes, joint) ?? { return math.Vec2.ZERO }
+    let skin = [["body", "face"].any({ w => w == l }) for l in s.lines]
+    let dirs = [side, side.neg(), deep, deep.neg()]
+    let (bare, cloth): ([f32; 4], [f32; 4]) = ([0.0; 4], [0.0; 4])
+    let mine = limb_of(joint).to_i16()
+    let trunk = mine <= 3
+    for h in s.skins[0].meshes { for t in 0..h.idx.len() / 3 {
+        let line = h.line[t].to_u64()
+        if h.need[t] & (1u32 << HAIR | 1u32 << BEARD) != 0 { continue }
+        let ours = false
+        for k in 0..3u64 {
+            let moves = h.spots[h.idx[t * 3 + k].to_u64() * 7 + 6]
+            if moves == mine || trunk && (moves > 0 && moves <= 6 || moves == 10 || moves == 22 || moves == 26) { ours = true }
+        }
+        if !ours { continue }
+        let c: [math.Vec3; 3] = [math.Vec3.ZERO; 3]
+        for k in 0..3u64 {
+            let v = h.idx[t * 3 + k].to_u64() * 7
+            c[k] = math.Vec3.new(h.spots[v].to_f32(), h.spots[v + 1].to_f32(), h.spots[v + 2].to_f32()).scale(0.0001).sub(p)
+        }
+        // Most triangles lie elsewhere.
+        if c[0].y.min(c[1].y).min(c[2].y) > 0.3 || c[0].y.max(c[1].y).max(c[2].y) < -0.3 { continue }
+        let (a, b) = (c[1].sub(c[0]), c[2].sub(c[0]))
+        let (n, w0) = (a.cross(b), h.idx[t * 3].to_u64() * 7)
+        let out = math.Vec3.new(h.spots[w0 + 3].to_f32(), h.spots[w0 + 4].to_f32(), h.spots[w0 + 5].to_f32())
+        for k in 0..4u64 {
+            let facing = n.dot(dirs[k])
+            // Only where one comes out: the inner side of a thigh is no end of the hips, and the other thigh begins beyond the middle.
+            if facing.abs() < 0.0000001 || out.dot(dirs[k]) <= 0.0 { continue }
+            let far = n.dot(c[0]) / facing
+            if far <= 0.004 || far > 0.6 { continue }
+            let at = dirs[k].scale(far)
+            let (u, v, w) = (n.dot(a.cross(at.sub(c[0]))), n.dot(c[2].sub(c[1]).cross(at.sub(c[1]))), n.dot(b.neg().cross(at.sub(c[2]))))
+            // A hair wider than it is, for a body has a seam right in front, where a way would slip between two triangles.
+            let edge = n.dot(n) * -0.02
+            if u < edge || v < edge || w < edge { continue }
+            if line < skin.len() && skin[line] { bare[k] = outer(bare[k], far, trunk) } else { cloth[k] = outer(cloth[k], far, trunk) }
+        }
+    } }
+    let far = [if bare[k] > 0.0 { bare[k] } else { cloth[k] } for k in 0..4u64]
+    if far.any({ f => f <= 0.0 }) { return math.Vec2.ZERO }
+    // Where the joint lies between both sides does not matter.
+    math.Vec2.new((far[0] + far[1]) * 0.5, (far[2] + far[3]) * 0.5)
+}
+/// By how much a piece is wider and deeper at a joint than it was made, or nothing where the note or the body is silent.
+fn stretch(body: [(str, math.Vec2)], own: [(str, math.Vec2)], joint: str, grow: f32) -> Option<math.Vec2> {
+    for b in body { if b.0 == joint { for o in own { if o.0 == joint && o.1.x > 0.0 {
+        return .Some(math.Vec2.new((o.1.x / (b.1.x * grow)).clamp(LEAST, MOST), (o.1.y / (b.1.y * grow)).clamp(LEAST, MOST)))
+    } } } }
+    .None
+}
+/// How the trunk of a piece changes from below to above, as it stands in its file: heights, the depth of the joint there, and by how much wider and deeper.
+fn trunk_of(m: geo.Model, body: [(str, math.Vec2)], own: [(str, math.Vec2)], grow: f32) -> Vec<(f32, f32, math.Vec2)> {
+    let out: Vec<(f32, f32, math.Vec2)> = []
+    let world: Vec<math.Mat4> = []
+    for n in m.nodes { world.push(if n.parent < 0 { n.local.to_mat4() } else { world[n.parent.to_u64()].mul(n.local.to_mat4()) }) }
+    for name in ["hips", "spine", "chest", "neck"] { for i in 0..m.nodes.len() { if m.nodes[i].name == name {
+        let at = world[i].w_axis
+        // A collar is as wide as the neck, which is no thicker for a broad chest.
+        let by = if name == "neck" && out.len() > 0 { math.Vec2.ONE } else { stretch(body, own, name, grow) ?? { continue } }
+        out.push((at.y, at.z, by))
+    } } }
+    out
+}
+/// Widens what the trunk carries of one mesh, evenly between the joints. What limbs carry stays, for it is fitted round their joints.
+fn widen_trunk(mut g: geo.Mesh, m: [geo.Node], joints: [u32], at: [(f32, f32, math.Vec2)]) {
+    if at.is_empty() || g.joints.is_empty() { return }
+    let trunk = [["hips", "spine", "chest", "neck", "clavicle_l", "clavicle_r"].any({ n => n == m[j.to_u64()].name }) for j in joints]
+    for v in 0..g.pos.len() / 3 {
+        let part: f32 = 0.0
+        for k in 0..4u64 { if trunk[g.joints[v * 4 + k].to_u64()] { part += g.weights[v * 4 + k] } }
+        if part <= 0.0 { continue }
+        let y = g.pos[v * 3 + 1]
+        let (z, by) = (at[0].1, at[0].2)
+        for i in 1..at.len() { if y > at[i - 1].0 {
+            let t = ((y - at[i - 1].0) / (at[i].0 - at[i - 1].0).max(0.001)).min(1.0)
+            z = at[i - 1].1 + (at[i].1 - at[i - 1].1) * t
+            by = at[i - 1].2.lerp(at[i].2, t)
+        } }
+        let (x, d) = (1.0 + (by.x - 1.0) * part, 1.0 + (by.y - 1.0) * part)
+        g.pos[v * 3] *= x
+        g.pos[v * 3 + 2] = z + (g.pos[v * 3 + 2] - z) * d
+        let n = math.Vec3.new(g.nrm[v * 3] / x, g.nrm[v * 3 + 1], g.nrm[v * 3 + 2] / d).normalize_or_zero()
+        g.nrm[v * 3] = n.x
+        g.nrm[v * 3 + 1] = n.y
+        g.nrm[v * 3 + 2] = n.z
+    }
+}
+/// The same for head and limbs, round the joints of who wears it. `grow` is by how much the whole piece was made larger already.
+fn Piece.fit(mut p: Piece, rig: anim.Rig, eyes: f32, body: [(str, math.Vec2)], own: [(str, math.Vec2)], grow: f32) {
+    for q in mut p.by {
+        let name = rig.names[q.0.to_u64()].clone()
+        for g in GIRTH_OF { if g.0 == name { name = g.1.clone() } }
+        if ["hips", "spine", "chest"].any({ n => n == name }) { continue }
+        let by = stretch(body, own, name, grow) ?? { continue }
+        let (_, side, deep) = girth_at(rig, eyes, name) ?? { continue }
+        let turn = math.Mat4.from_cols(side.extend(0.0), deep.cross(side).extend(0.0), deep.extend(0.0), math.Vec4.new(0.0, 0.0, 0.0, 1.0))
+        let at = rig.world[q.0.to_u64()].p
+        q.1 = math.Mat4.from_translation(at).mul(turn).mul(math.Mat4.from_scale(math.Vec3.new(by.x, 1.0, by.y))).mul(turn.transpose()).mul(math.Mat4.from_translation(at.neg())).mul(q.1)
+    }
+}

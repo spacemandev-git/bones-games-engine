@@ -46,6 +46,15 @@ What goes wrong at first:
 - `World` cannot open files, clocks or sockets. Work of that kind belongs to the program around it.
 - After an update of the engine a new library may be missing: `tools/blood pkg fetch`.
 
+### A recording, to find a fault later
+"Yesterday everybody's gold was gone" cannot be found by trying. The server program writes down what goes into the world, and plays it again without sockets, hundreds of times as fast:
+```sh
+build/my_world serve --lan --record film              # as always, and it records
+build/my_world serve --replay film                    # held against the recording tick by tick; the first difference is named
+build/my_world serve --replay film --replay-thing 17  # one thing, whenever it changed
+```
+Off by default. It is data about people: say that you record, and for how long. Addresses, passwords and keys are never in it; names and messages only with `--record-words`. Take inputs in `tick` alone. A test out of one: `realm.Replay.open`. The rest: `engine/realm/README.md`, "A recording, to find a fault".
+
 ### Shots that count where they were aimed
 Others are shown 0.2 s late and more. Say once what can be hit, and every shot is judged by what the shooter's screen showed:
 ```blood
