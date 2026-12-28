@@ -28,8 +28,8 @@ fn look_other(c: vec3f) -> vec3f { return vec3f(smoothstep(0.15, 0.5, ink_grey(c
 @diagnostic(off, derivative_uniformity) fn look_effect(q: InkEffect) -> vec4f {
   let c = ink_effect(q); let g = ink_srgb(vec3f(ink_grey(c.rgb))).r; let x = dot(q.w, vec3f(bones.view[0][0], bones.view[1][0], bones.view[2][0])) + 0.06 * sin(q.w.y * 5.0 + q.seed * 6.0) + q.uv.x * q.foot * 6.0;
   // Fire is paper with a black rim, and smoke is cut in lines, never solid: a black column would hide that it burns.
-  let hot = ink_most(q.glow) * q.a > 0.3; let smoke = q.cover >= 0.2 && !hot;
-  return vec4f(vec3f(select(look_mark_strokes(x, q.w.y, q.foot, LOOK_CUTS, LOOK_CUTS * select(saturate(g * 1.5 - 0.25), 0.34 + 0.4 * g, smoke), 0.6), 1.0, g > select(0.68, 0.58, hot))), c.a * (1.0 - q.halo * step(c.a, 0.5) * ink_day()));
+  let hot = ink_most(q.glow) > 0.3; let smoke = q.cover >= 0.2 && !hot;
+  return vec4f(vec3f(select(look_mark_strokes(x, q.w.y, q.foot, LOOK_CUTS, LOOK_CUTS * select(saturate(g * 1.5 - 0.25), 0.34 + 0.4 * g, smoke), 0.6), 1.0, g > select(0.68, 0.60, hot))), c.a * (1.0 - q.halo * step(c.a, 0.5) * ink_day()));
 }
 fn look_air(c: vec3f, w: vec3f, haze: vec4f) -> vec3f { return mix(c, vec3f(1), 0.45 * smoothstep(60.0, 600.0, distance(w, bones.eye.xyz)) * ink_day()); }
 //@page
