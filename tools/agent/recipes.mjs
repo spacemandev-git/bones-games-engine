@@ -9,6 +9,7 @@ import { names, meant, rights, COLOURS } from './names.mjs'
 import { find } from './search.mjs'
 import { brief } from './told.mjs'
 import { advised, lookOf, unbuilt } from './wear.mjs'
+import { screenNames } from './ui.mjs'
 
 /// The text literals of a source file: { text, line, tall, before, open }. `line` is the line of the source where the text begins, `tall` says that each line of the text has one of the
 /// source, `before` is the code in front of it, and `open` tells that something is filled in while the game runs.
@@ -44,6 +45,7 @@ export function kindOf({ text, before = '', open }) {
     if (named === 'sound' && !text.includes('\n')) return 'sound words'
     if (named === 'effect' && !text.includes('\n')) return 'effect words'
     if (/\.actor\($/.test(before)) return 'actor'
+    if (/\bTheme\.parse\($/.test(before) || /\btheme:\s*$/.test(before) && text) return 'theme'
   }
   if (call === 'land_from' || /^terrain \w+=/.test(first) || first === 'terrain' && text.includes('\n')) return 'terrain'
   // A text with places to fill in is whole only when the game runs, and says there what is wrong with it. Of a land the lines stand alone, so the others can be read.
@@ -62,13 +64,14 @@ const FILES = { '.land': 'terrain', '.sfx': 'sound', '.vfx': 'effect', '.mat': '
 const walk = d => { try { return readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]) } catch { return [] } }
 /// Everything of a game that is a recipe: { kind, text, at(line) }. Tests are left out: they write mistakes on purpose.
 export function recipesOf(g) {
-  const dir = join(ROOT, 'games', g), assets = join(dir, 'assets') + sep, out = []
+  const dir = join(ROOT, 'games', g), assets = join(dir, 'assets') + sep, out = [], given = screenNames(g)
   for (const f of walk(dir).sort()) {
     const ext = /\.\w+$/.exec(f)?.[0]
     if (ext === '.blood' && !/(_tests|\/package)\.blood$/.test(f.replaceAll('\\', '/'))) {
       for (const l of literals(readFileSync(f, 'utf8'))) { const kind = kindOf(l); if (kind) out.push({ kind, text: kind === 'terrain' ? l.text.replace(/^.*\u0002.*$/gm, '') : l.text, at: n => `${rel(f)}:${l.line + (l.tall && n ? n - 1 : 0)}` }) }
     } else if (ext === '.txt' && f.startsWith(assets)) { const text = readFileSync(f, 'utf8'); if (kindOf({ text }) === 'model') out.push({ kind: 'model', name: f.slice(assets.length).replaceAll('\\', '/'), text, at: n => `${rel(f)}${n ? ':' + n : ''}` })
-    } else if (FILES[ext]) out.push({ kind: FILES[ext], text: readFileSync(f, 'utf8'), scene: ext === '.scene' ? f : undefined, at: n => `${rel(f)}${n ? ':' + n : ''}` })
+    } else if (ext === '.ui') out.push({ kind: `screen ${f.slice(assets.length).replaceAll('\\', '/').slice(0, -3)}`, text: `${given.head}\n--\n${readFileSync(f, 'utf8')}`, at: n => `${rel(f)}${n ? ':' + n : ''}` })
+    else if (FILES[ext]) out.push({ kind: FILES[ext], text: readFileSync(f, 'utf8'), scene: ext === '.scene' ? f : undefined, at: n => `${rel(f)}${n ? ':' + n : ''}` })
     // The words of a sound or an effect in a scene are words like those in the code. Only words of which nothing was understood are told: a scene that is heard as something is left alone.
     if (ext === '.scene') for (const [i, l] of readFileSync(f, 'utf8').split('\n').entries()) { const m = /^\s*(sound|effect)\b[^/#]*?\bsay=("[^"$]*"|'[^'$]*'|[^\s$]+)(?=\s|$)/.exec(l); if (m && !/\bfile=/.test(l)) out.push({ kind: m[1] + ' words', text: m[2].replace(/^(["'])(.*)\1$/, '$2'), quiet: true, at: () => `${rel(f)}:${i + 1}` }) }
   }
@@ -98,7 +101,7 @@ export function heard(why, text, g) {
 }
 /// The mistakes in the recipes of a game, one line each, and how many recipes there are. `lost`: the names in its code and scenes that point to nothing.
 export async function misread(ctx, g) {
-  const { lost, people } = names(g), read = recipesOf(g), all = [...read, ...people.map(p => ({ kind: 'actor', text: p.text, at: () => p.at }))]; if (!all.length) return { count: 0, wrong: [], lost }
+  const { lost: gone, people } = names(g), lost = [...gone, ...screenNames(g).lost], read = recipesOf(g), all = [...read, ...people.map(p => ({ kind: 'actor', text: p.text, at: () => p.at }))]; if (!all.length) return { count: 0, wrong: [], lost }
   const assets = join(ROOT, 'games', g, 'assets'), file = ctx.session.path('work', `recipes-${process.pid}.txt`), scene = all.find(r => r.scene)?.scene
   writeFileSync(file, all.map(r => `\u0001${r.kind}${r.name ? ' ' + r.name : ''}\n${r.text}`).join('')); const env = { BONES_PROJECT: ROOT, ...scene ? await blocksOf(ctx, scene) : {} }; let r; try { r = await program(ctx, 'studio', ['recipes', file, assets], env) } finally { rmSync(file, { force: true }) }
   const lines = r.text.split('\n').map(l => /^(\d+)\t(.*)$/.exec(l)).filter(Boolean)
@@ -121,7 +124,7 @@ export async function misread(ctx, g) {
   const wrong = lines.flatMap(([, i, said]) => { let why = said; const x = all[+i]; if (scenes.has(+i)) return scenes.get(+i); if (x.quiet) { const lost = /^not understood: ([^;]*)$/.exec(said)?.[1].split(', ') ?? []; if (!lost.length || !x.text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).every(w => lost.includes(w))) return [] } if (x.kind === 'sound words') why = heard(why, x.text, g); const used = x.kind === 'model' && /^(\S+\.txt) line (\d+)(?:, |: )(.*)$/.exec(why), there = used && [join(dirname(join(assets, x.name ?? '')), used[1]), join(assets, used[1]), join(ROOT, used[1])].find(existsSync)
     if (there) return [`${rel(there)}:${used[2]} model, used by ${x.at(0)}: ${used[3]}`] // the fault lies in a file that the recipe uses
     if (x.kind === 'actor' || x.kind === 'person') why = advised(why, lookOf(x.text))
-    const n = +(/\bline (\d+)/i.exec(why)?.[1] ?? 0); const at = x.at(n), told = at !== x.at(0) || n === 1 && !/ words$/.test(x.kind); return [`${at} ${x.kind === 'actor' ? 'person' : x.kind}: ${told && why.match(/\bline \d+/gi).length === 1 ? why.replace(/^line \d+(, |: )/i, '') : brief(why)}`] })
+    const n = +(/\bline (\d+)/i.exec(why)?.[1] ?? 0); const at = x.at(n), told = at !== x.at(0) || n === 1 && !/ words$/.test(x.kind); return [`${at} ${x.kind === 'actor' ? 'person' : x.kind.startsWith('screen ') ? 'screen' : x.kind}: ${told && why.match(/\bline \d+/gi).length === 1 ? why.replace(/^line \d+(, |: )/i, '') : brief(why)}`] })
   // What a look cannot build the reader finds only when the figure is made. A game with parts of its own may draw that word itself.
   const own = readdirSync(join(ROOT, 'games', g)).some(f => f.endsWith('.blood') && /\bbuild_with\b|\bfrom_text_with\b/.test(readFileSync(join(ROOT, 'games', g, f), 'utf8')))
   if (!own) for (const x of all) if (x.kind === 'actor' || x.kind === 'person') for (const u of unbuilt(x.text)) wrong.push(`${x.at(u.line)} person: ${u.why}`)

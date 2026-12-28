@@ -11,6 +11,7 @@ Making a game or asset? Start here. Changing the engine, tools, library, docs or
 | to change a game that exists | `tools/bones guide --game my_game "the jump: higher"`: where that stands in it and in the engine |
 | a model, also for other programs | `tools/bones assets search "garden chair"` first. Your own: `tools/bones model guide` is one page, all you need; then `tools/bones model look build/chair.txt` and `model export build/chair.txt --save build/chair.glb` |
 | a flat picture, icon, tile | `tools/bones sprite guide` is one page, all you need; then `tools/bones sprite draw build/icon.draw --save build/icon.png` |
+| a screen: inventory, shop | `tools/bones guide screens`, `ui add my_game bag` |
 | a sound | `tools/bones sound render "heavy wooden door slams" --save build/door.wav` |
 | a material | `tools/bones mat show "old mossy brick, wet"` |
 | a person or an animal | `tools/bones character describe "tired old wizard, blue robe"` |

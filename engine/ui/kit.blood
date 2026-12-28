@@ -44,10 +44,12 @@ namespace ui
     pub late: f32 = 0.0
     /// Gives way: a box at the lower edge moves up, any other down, until it covers nothing that others have put on the screen.
     pub yields: bool = false
+    /// Its direction on a narrow screen, such as `.Some(.Column)` for a row of panes that then stand one below the other.
+    pub narrow: Option<Dir> = Option.None
 }
 @derive(Copy, Eq) pub enum Tone { Normal, Accent, Danger, Quiet, Good, Warn }
 
-@derive(Copy, Eq) priv enum Kind { Group, Text, Button, Toggle, Slider, Field, Choice, Tab, Row, Bar, Icon, Keys, Slot, Gauge, Speedo, Minimap, Rule, Space, Picture, Stick, Pad, Swatch, PadPicture, Free, Rain }
+@derive(Copy, Eq) priv enum Kind { Group, Text, Button, Toggle, Slider, Field, Choice, Tab, Row, Bar, Icon, Keys, Slot, Gauge, Speedo, Minimap, Rule, Space, Picture, Stick, Pad, Swatch, PadPicture, Free, Rain, Drawn }
 const NONE: u32 = 0xffffffffu32
 
 priv struct Node {
@@ -94,6 +96,11 @@ priv struct Node {
     paper0: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
     paper1: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
     cut: bool = false
+    /// Which of `Ui.sheets` it shows, counted from 1, and which of another list.
+    by: u32 = 0
+    more_at: u32 = 0
+    /// How far what is in it was rolled up in this picture.
+    rolled: f32 = 0.0
 }
 /// What a widget remembers between frames.
 @derive(Copy) priv struct State {
@@ -158,6 +165,11 @@ pub struct Ui {
     /// A drawing of the pad is on the screen.
     pictured: bool = false
     drawings: Vec<Drawing> = []
+    /// The cells of this frame, and what the player carries: nothing or one thing.
+    cells: Vec<Cell> = []
+    hand: Vec<Carry> = []
+    /// What `over` and `under` drew, waiting for its place in the order.
+    sheets: Vec<Sheet> = []
     /// The shapes of what `free` put on the screen, each around 0.
     frees: Vec<Vec<u32>> = []
     /// The page that asks for buttons is open: they mean nothing else then, and `deaf` says so in the next frame.
@@ -182,6 +194,8 @@ pub struct Ui {
     pub busy: bool = false
     pub time: f32 = 0.0
     nodes: Vec<Node> = []
+    /// Those of the picture before, so that `rect_of` knows what is not made yet in this one.
+    before: Vec<Node> = []
     stack: Vec<u32> = []
     states: Vec<State> = []
     state_of: Map<u64, u64>
@@ -208,6 +222,8 @@ pub struct Ui {
     focus: u64 = 0
     /// What Enter or A presses while nothing has focus, as last picture's screen offered it.
     offer: u64 = 0
+    /// Where the focus begins in a window: at the first thing in it, not at the button that closes it.
+    first_in: u64 = 0
     /// The gamepad walks in a game just now: it reaches buttons only on a panel or a dialog, or after `reach`. `kit` says so.
     pub walks: bool = false
     /// The player let go of the hero to reach for the buttons on the screen; `kit` turns it on with the pad's View or Back button.
@@ -235,6 +251,9 @@ pub struct Ui {
     /// Held keys that change what others mean in a field.
     shift: bool = false
     press_x: f32 = 0.0
+    press_y: f32 = 0.0
+    /// Seconds since the pointer went down.
+    down_for: f32 = 0.0
     /// What an input method has composed so far, and the byte its caret stands at.
     composing: str = ""
     compose_at: u64 = 0
@@ -391,7 +410,12 @@ pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
     let (ox, oy) = (u.mx, u.my)
     u.mx = u.px / u.scale
     u.my = u.py / u.scale
-    if u.pressed { u.press_x = u.mx }
+    u.down_for += dt
+    if u.pressed {
+        u.press_x = u.mx
+        u.press_y = u.my
+        u.down_for = 0.0
+    }
     u.dragged = if u.pressed { 0.0 } else { u.my - oy }
     let _ = ox
     u.wheel = i.wheel
@@ -402,6 +426,11 @@ pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
         u.back = false
         u.focus = u.padded
         u.padded = 0
+    }
+    // Or it puts back what is in the hand.
+    if u.hand.len() > 0 && u.back {
+        u.back = false
+        u.hand[0].away = true
     }
     u.hot = 0
     u.busy = false
@@ -415,10 +444,13 @@ pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
             }
         }
     }
-    if u.active != 0 || u.was_modal > 0 { u.busy = true }
+    if u.active != 0 || u.was_modal > 0 || u.hand.len() > 0 { u.busy = true }
     u.canvas.begin(w.to_f32(), h.to_f32())
     u.canvas.grain = u.scale
     u.frees.clear()
+    u.sheets.clear()
+    u.cells.clear()
+    std.mem.swap(mut u.nodes, mut u.before)
     u.nodes.clear()
     u.drawings.clear()
     u.stack.clear()
@@ -511,8 +543,9 @@ fn Ui.steer(mut u: Ui, i: app.Input, p: Pad) {
         u.nav = true
         u.accept = true
     }
-    let first = if u.padded != 0 { u.offer } else { 0 }
+    let first = if u.padded != 0 { u.offer } else { u.first_in }
     u.offer = 0
+    u.first_in = 0
     if go && !u.nav && u.buttons.len() > 0 { u.nav = true }
     let known = false
     for t in u.hits { if t.id == u.focus && t.layer >= u.was_modal { known = true } }
@@ -616,6 +649,11 @@ fn Ui.top(u: Ui) -> u32 { if u.stack.len() > 0 { u.stack[u.stack.len() - 1] } el
 /// Opens a container. Everything until the matching `close` goes inside.
 pub fn Ui.open(mut u: Ui, name: str, a: Area) {
     let i = u.add(Node { id: 0, kind: .Group, name: name.clone(), area: a }, u.top())
+    // Side by side things may stand in the middle; below each other they take the width.
+    if a.narrow is .Some(d) && u.narrow() {
+        u.nodes[i].area.dir = d
+        if d is .Column { u.nodes[i].area.align = .None }
+    }
     u.stack.push(i.to_u32())
 }
 pub fn Ui.close(mut u: Ui) {
@@ -645,9 +683,10 @@ fn Ui.dialog_over(mut u: Ui, name: str, a: Area, behind: Look) {
     u.layer = was
     u.stack.push(i.to_u32())
 }
-/// Where the named container or widget was drawn last frame, in interface units. Use it to draw your own things there.
+/// Where the named container or widget was drawn last frame, in interface units, whether or not it was made in this one already. Use it to draw your own things there.
 pub fn Ui.rect_of(u: Ui, name: str) -> Option<Rect> {
     for n in u.nodes { if n.name == name { return .Some(u.states[n.state].r) } }
+    for n in u.before { if n.name == name { return .Some(n.r) } }
     .None
 }
 //# Short messages

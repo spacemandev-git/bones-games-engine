@@ -44,6 +44,10 @@ export function habit(code, why, d, src, file, line) {
     if (m && results(file, m[2])) return [src.replace(m[0], `${m[1]}.ok()${m[3]}`)]
     return ['let n = load(t).ok() ?? 0', '(for a `Result`; what is no `Option` needs no `??`)']
   }
+  // A constant list has its length in its type; `[str]` alone is a look at somebody else's list.
+  if (code === 'view_escapes' && src) {
+    const m = /^((?:pub )?const \w+\s*:\s*)\[([^\[\];]+)\](\s*=\s*)\[(.*)$/.exec(src); if (m) { const n = m[4].endsWith(']') && !/[\[({]/.test(m[4]) ? m[4].slice(0, -1).replace(/"(?:[^"\\]|\\.)*"/g, 'x').split(',').filter(x => x.trim()).length : 0; return [`${m[1]}[${m[2]}; ${n || 'N'}]${m[3]}[${m[4]}`, ...n ? [] : ['with the number of its entries for N']] }
+  }
   // `let w = g.level.world` only looks. Whoever thinks that it takes the world out wants to put it back.
   if ((code === 'live_view' || code === 'view_escapes') && src) {
     const back = new RegExp(`^(${SPOT})\\s*=\\s*(\\w+)$`).exec(src), m = / at \S+:(\d+):\d+ \(expr \d+\): `(\w+)` borrows/.exec(d), from = m && lines(file)[m[1] - 1]?.trim()
