@@ -13,3 +13,4 @@
 ### Fixed
 - A part in a mirror that stands on or in a part outside of it lands about the middle of the model, not of that part: `check` now says so, with the line to write.
 - `color=[a,b]` in a recipe was taken in silence and did nothing. Now it is a run of colours, and where it cannot be one (a group, `style`, a tool that cuts) the line says so.
+- A game in the browser whose recipes write `style art=…` had an error 404 in its console for the style of its own that it does not have, and `bones playtest --quick` failed for it.
