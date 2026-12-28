@@ -173,10 +173,10 @@ let t = cast.described("old blacksmith with a grey beard and a limp", "facet", 7
 let him = cast.build("smith", t.recipe, cast.Options {})?        // t.animal: then cast.creature_from
 ```
 
-It knows some 1,600 words: 38 trades, thirteen peoples and beings (elf, dwarf, orc, goblin, giant, golem, robot, spirit, "frog man" …), 51 animals, ages, builds, moods, clothes, hats by
+It knows some 1,600 words: 38 trades, thirteen peoples and beings (elf, dwarf, orc, goblin, giant, golem, robot, spirit, "frog man" …), 83 animals and creatures (`cast.animal_kinds()`), ages, builds, moods, clothes, hats by
 their kind (brimmed, peaked, pointed, knitted, straw, top hat, turban, helmet …), colours, hair, scars, things to hold. Only who has a trade, or is said to hold something, holds something.
 Colours belong to the noun beside them ("a red hat and blue boots"), `no`, `without` and `very` count, mistyped words are guessed.
-It never fails: what the words leave open is dealt by the seed, and what it could not use stands in `t.missed`. The recipe is text like any other: keep it, change its lines.
+It never fails: what the words leave open is dealt by the seed, and what it could not use stands in `t.missed`. A creature that is not there, such as a snake, gives the nearest one, and `t.refused` says so. The recipe is text like any other: keep it, change its lines.
 
 **Small and round.** "small and round knight" in a sentence, or `body proportions=round` in a recipe, is a whole way to be drawn: under three heads tall, thick limbs, large eyes, a small nose and mouth.
 It is made for `look painted` and good in `facet`; on the skin of `real` it looks strange.
@@ -313,11 +313,11 @@ They walk, trot and gallop by their speed. All know notice, hit, die, eat, rest,
 
 | look | triangles near / middle / far | build | one tick |
 | --- | --- | --- | --- |
-| facet | 2,600–5,000 / 1,200–3,100 / 650–1,200 | 9–21 ms | 4–6 µs |
-| painted | 24,000–41,000 / 7,900–12,800 / 3,300–5,600 | 30–80 ms | the same |
-| real | 25,000–88,000 / 8,000–22,000 / 2,700–9,800 | 40–140 ms | the same |
+| facet | 2,500–4,600 / 1,200–3,100 / 650–1,200 | 9–21 ms | 4–6 µs |
+| painted | 24,000–54,000, a caiman 75,000 / 8,000–24,000 / 3,300–8,900 | 30–80 ms | the same |
+| real | 24,000–89,000 / 8,000–24,000 / 3,400–9,900 | 40–140 ms | the same |
 
-Measured on an M4 with other work running. No insects, fish or snakes yet; fur is strands of geometry, so a real bear is dear up close.
+Measured on an M4 with other work running. No fish or snakes yet, and of insects and the like only a spider, a crab and a scorpion, which are crawlers; fur is strands of geometry, so a real bear is dear up close.
 
 **Creatures.** Bodies that are not human have recipes too. The first line names the kind of body; every part takes its colours and measures.
 
