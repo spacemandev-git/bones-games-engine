@@ -472,7 +472,7 @@ The package READMEs name further limits.
 | World | `globe` `stage` `terrain` `voxel` `foliage` `town` `worlds` `pieces` `dungeon` `gen` `plans` `floorplan` `city` `water` `scene` `survey` `surveyed` |
 | Motion | `phys` `vehicle` `cloth` `ruin` `fluid` `anim` `cast` `figure` |
 | Play | `kit` `logic` `nav` `net` `lobby` `rtc` `p256` `ws` `realm` `organ` `graft` `nerve` `wasm` `residents` |
-| Senses | `mixer` `ui` `sprite` `art` `draw` `style` `puppet` `standee` `letters` `lines` `seq` `theatre` |
+| Senses | `mixer` `video` `ui` `sprite` `art` `draw` `style` `puppet` `standee` `letters` `lines` `seq` `theatre` |
 | Making | `model` `live` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` `pilot` `tester` |
 
 How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 41 other suites), `tools/blood lint`.

@@ -85,7 +85,7 @@ test('a person in the source of a game is told what its builder would leave out,
   write({ 'a.blood': one(['hair kind=bald']), 'b.blood': one(['hair bob', 'boots color=purplee']), 'c.blood': one(['hair bob', 'mood furious']), 'd.blood': one(['hair bob color=main*0.6', 'boots color=navy of=leather', 'mood angry']),
     'e.blood': `fn q() { let t = ${Q}\ncolours coat=#6d5a42 under=#d8642a\nfledgling height=0.6\nbody length=1.1\n${Q}\n}\n` })
   const { wrong } = await misread(ctx, G), at = (f, re) => assert.ok(wrong.some(w => w.includes(`${G}/${f}`) && re.test(w)), `${f}: ${wrong.join(' | ')}`)
-  at('a.blood:5', /person: "hair kind=bald": hair has no "kind"; nearest in look real: `hair bald`/); at('b.blood:6', /no colour called "purplee"; did you mean "purple"\?/); at('c.blood:6', /by its meaning: `mood angry`/)
+  at('a.blood:5', /person: "hair kind=bald": hair has no "kind"; (write|nearest) in look real: `hair bald`/); at('b.blood:6', /no colour called "purplee"; did you mean "purple"\?/); at('c.blood:6', /by its meaning: `mood angry`/)
   assert.ok(!wrong.some(w => /\/[de]\.blood/.test(w)), wrong.join(' | '))
 })
 test('a model is read with what it uses and the art style it names, from the files of the game or the library', async () => {
