@@ -1,0 +1,552 @@
+/// Shots over a bad line, counted twice: did it hit on the shooter's screen, and does it hit at the server?
+/// The screen is judged here by a rule of its own (`strike`), over the last picture that `Client.show` gave, never by the code under test.
+namespace net
+
+const RANGE_RATE: u64 = 20
+const WIDE: f32 = 0.4
+const TALL: f32 = 1.8
+const EYES: f32 = 1.6
+const FIRE: u64 = 1
+/// So near to the edge no screen says whether it was a hit: the numbers go in steps of a centimetre, and at 30 m a pixel is three.
+const RIM: f32 = 0.01
+const DODGER: u8 = 1
+const GUNNER: u8 = 2
+
+/// Somebody who shoots: walks in one of eight directions (0: stands), and aims. The input has it all.
+@derive(Copy) struct Gunner { x: f32 = 0.0, z: f32 = 0.0 }
+impl Mover for Gunner {
+    fn step(mut g: Gunner, input: u64) {
+        let way = (input >> 1) & 15
+        if way == 0 { return }
+        g.x = (g.x + (way.to_f32() * 0.7854).sin() * 0.25).clamp(-8.0, 8.0)
+        g.z = (g.z + (way.to_f32() * 0.7854).cos() * 0.25).clamp(-8.0, 8.0)
+    }
+    fn correct(mut g: Gunner, fields: [i32]) { g = Gunner { x: unquant(fields[0], 0.01), z: unquant(fields[2], 0.01) } }
+}
+fn aimed(way: u64, fire: bool, yaw: f32, pitch: f32) -> u64 {
+    let turn = (yaw + std.f32.TAU) / std.f32.TAU
+    (if fire { FIRE } else { 0 }) | way << 1 | std.num.min(((turn - turn.floor()) * 262144.0).to_u64(), 262143) << 8 | ((pitch.clamp(-1.5, 1.5) + 1.6) * 80000.0).to_u64() << 26
+}
+fn aim_of(q: u64) -> (f32, f32, f32) {
+    let yaw = ((q >> 8) & 262143).to_f32() / 262144.0 * std.f32.TAU
+    let pitch = (q >> 26).to_f32() / 80000.0 - 1.6
+    (yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos())
+}
+/// How far along a ray an upright cylinder stands, or -1.
+/// `more`: with a body larger by this.
+fn strike(o: (f32, f32, f32), d: (f32, f32, f32), x: f32, y: f32, z: f32, more: f32 = 0.0) -> f32 {
+    let (wide, low, high) = (WIDE + more, -more, TALL + more)
+    let (px, pz) = (o.0 - x, o.2 - z)
+    let (a, b, c) = (d.0 * d.0 + d.2 * d.2, px * d.0 + pz * d.2, px * px + pz * pz - wide * wide)
+    let q = b * b - a * c
+    if a < 0.0001 || q < 0.0 { return -1.0 }
+    let (t0, t1) = ((-b - q.sqrt()) / a, (-b + q.sqrt()) / a)
+    let (h0, h1) = (o.1 + d.1 * t0 - y, o.1 + d.1 * t1 - y)
+    // Somebody who stands in another meets them at once.
+    if c <= 0.0 && o.1 >= y + low && o.1 <= y + high { return 0.0 }
+    if t0 < 0.0 || h0 < low && h1 < low || h0 > high && h1 > high { return -1.0 }
+    if h0 < low { return t0 + (low - h0) / d.1 }
+    if h0 > high { return t0 + (high - h0) / d.1 }
+    t0
+}
+
+/// They run sideways and turn back, run in curves, jump as they run, or stop and go.
+@derive(Copy) struct Dodger { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0, up: f32 = 0.0, a: f32 = 0.0, pace: f32 = 0.3, bend: f32 = 0.0, wait: u64 = 0 }
+fn Dodger.go(mut m: Dodger, way: u64, mut r: Rng) {
+    m.wait -= std.num.min(m.wait, 1)
+    if m.wait == 0 {
+        m.wait = 6 + r.below(16)
+        if way == 0 { m.a += std.f32.PI } else if way == 1 { m.bend = (r.unit() - 0.5) * 0.5 } else if way == 3 { m.pace = if m.pace > 0.0 { 0.0 } else { 0.3 } } else { m.bend = (r.unit() - 0.5) * 0.2 }
+    }
+    m.a += m.bend
+    m.x += m.a.sin() * m.pace
+    m.z += m.a.cos() * m.pace
+    // Nobody runs off, nor up to those who shoot.
+    let far = (m.x * m.x + m.z * m.z).sqrt()
+    if far > 50.0 || far < 14.0 { m.a = m.x.atan2(m.z) + (if far > 50.0 { std.f32.PI } else { 0.0 }) }
+    if way != 2 { return }
+    m.y += m.up / 20.0
+    m.up -= 0.6
+    if m.y <= 0.0 {
+        m.y = 0.0
+        m.up = 5.0
+    }
+}
+/// A shot as the screen judged it: the number of the input that fired it, and whom it hit there (0: nobody).
+@derive(Copy) struct Fired { q: u32, who: u32, rim: bool = false }
+@derive(Copy) struct Score { on: u64 = 0, right: u64 = 0, beside: u64 = 0, wrong: u64 = 0, unheard: u64 = 0, rim: u64 = 0, rim_right: u64 = 0, late: f32 = 0.0 }
+fn Score.line(s: Score) -> str { "${s.on} on target, ${(s.right * 10000 / std.num.max(s.on, 1)).to_f32() / 100.0} % count; ${s.beside} beside, ${(s.wrong * 10000 / std.num.max(s.beside, 1)).to_f32() / 100.0} % count; ${s.rim} on the edge, ${s.rim_right} alike; ${s.unheard} of them went with another aim; ${s.late} ticks late" }
+fn Score.add(mut s: Score, o: Score) {
+    s.on += o.on
+    s.right += o.right
+    s.beside += o.beside
+    s.wrong += o.wrong
+    s.unheard += o.unheard
+    s.rim += o.rim
+    s.rim_right += o.rim_right
+    s.late += o.late / 10.0
+}
+
+/// What the server goes by: where everybody is now, as games without `recall` do.
+fn judge_now(s: Server, uid: u32, o: (f32, f32, f32), d: (f32, f32, f32)) -> u32 {
+    let (best, who) = (1000.0f32, 0u32)
+    for t in s.stage.things {
+        if !t.live || t.id == uid { continue }
+        let f = strike(o, d, t.at.x, t.at.y, t.at.z)
+        if f >= 0.0 && f < best {
+            best = f
+            who = t.id
+        }
+    }
+    who
+}
+/// A line and how the game is set.
+@derive(Copy) struct Try { ping: u32, jitter: u32 = 10, loss: f32 = 2.0, every: u64 = 1, seconds: u64 = 60, line: u32 = 0 }
+const GUNS: u64 = 3
+const DODGERS: u64 = 12
+
+fn shoot(y: Try, seed: u64) -> Score {
+    let r = Rng { state: seed }
+    let place = Field { least: -10000, most: 10000 }
+    let s = Server.new(ServerDesc { shape: Shape.of([place, place, place]), radius: 70.0, presses: FIRE, recall: fair(20, y.every.to_u32(), y.line) })
+    if y.line > 0 { for kind in [DODGER, GUNNER] { s.hull(kind, Hull { radius: WIDE, height: TALL }) } }
+    let clients: Vec<Client> = []
+    let (mine, true_ones, due, owed): (Vec<Gunner>, Vec<Gunner>, Vec<u64>, Vec<f32>) = (Vec.filled(GUNS, Gunner {}), Vec.filled(GUNS, Gunner {}), Vec.filled(GUNS, 0u64), Vec.filled(GUNS, 0.0f32))
+    let (last, ways): (Vec<u64>, Vec<u64>) = (Vec.filled(GUNS, 0u64), Vec.filled(GUNS, 0u64))
+    let fired: Vec<Vec<Fired>> = Vec.filled(GUNS, [])
+    let seen: Vec<Seen> = [Seen {} for _ in 0..GUNS]
+    let judged: Vec<Vec<Fired>> = Vec.filled(GUNS, [])
+    for k in 0..GUNS {
+        clients.push(Client.new(ClientDesc { delay: (y.every * 2 + 2).to_f32() }))
+        due[k] = k * 5
+    }
+    let crowd: Vec<Dodger> = []
+    for i in 0..DODGERS {
+        let a = i.to_f32() * 0.52
+        crowd.push(Dodger { x: a.sin() * (18.0 + (i % 4).to_f32() * 8.0), z: a.cos() * (18.0 + (i % 4).to_f32() * 8.0), a: a + 1.5 })
+    }
+    let (late, shots): (f32, f32) = (0.0, 0.0)
+    let sea = SimNet.new(Weather { latency: y.ping / 2, jitter: y.jitter, loss: y.loss }, seed + 1)
+    for ms in 0..y.seconds * 1000 {
+        if ms % (1000 / RANGE_RATE) == 3 {
+            s.tick += 1
+            for i in 0..DODGERS {
+                crowd[i].go(i % 4, mut r)
+                let m = crowd[i]
+                s.put_at(100 + i.to_u32(), DODGER, 0, Place { x: m.x, y: m.y, z: m.z }, [quant(m.x, 0.01), quant(m.y, 0.01), quant(m.z, 0.01)])
+            }
+            for k in 0..GUNS {
+                let uid = k.to_u32() + 1
+                if s.input(uid) is .Some(q) {
+                    last[k] = q
+                    true_ones[k].step(q)
+                    if q & FIRE != 0 {
+                        let g = true_ones[k]
+                        let d = aim_of(q)
+                        let who = if y.line == 0 { judge_now(s, uid, (g.x, EYES, g.z), d) } else if s.shot(uid, [g.x, EYES, g.z], [g.x + d.0 * 100.0, EYES + d.1 * 100.0, g.z + d.2 * 100.0]) is .Some(h) { h.id } else { 0 }
+                        judged[k].push(Fired { q: s.viewers[s.viewer(uid)].used, who })
+                        late += s.late(uid)
+                        shots += 1.0
+                    }
+                }
+                let g = true_ones[k]
+                s.put(uid, GUNNER, uid, g.x, g.z, [quant(g.x, 0.01), 0, quant(g.z, 0.01)])
+                s.look(uid, g.x, g.z)
+                s.hurry(uid, 1)
+            }
+            for k in 0..GUNS { if (s.tick.to_u64() + k) % y.every == 0 { sea.send(ms, 0, k + 1, s.snapshot(k.to_u32() + 1)) } }
+        }
+        while sea.arrive(ms) is .Some(p) { if p.to == 0 { assert s.hear(p.from.to_u32(), p.data) } else { let _ = clients[p.to - 1].read(p.data) } }
+        for k in 0..GUNS {
+            if ms < due[k] { continue }
+            // A frame: 60 a second, not quite even.
+            let took = 13 + r.below(8)
+            due[k] = ms + took
+            let ticks = took.to_f32() * RANGE_RATE.to_f32() / 1000.0
+            clients[k].advance(ticks)
+            owed[k] += ticks
+            // They aim by the last picture: what this frame draws they have not seen yet.
+            let picture = std.mem.replace(mut seen[k], Seen {})
+            clients[k].show(mut seen[k])
+            if owed[k] < 1.0 { continue }
+            owed[k] -= 1.0
+            if r.below(12) == 0 { ways[k] = r.below(9) }
+            let uid = k.to_u32() + 1
+            let who = 100 + r.below(DODGERS).to_u32()
+            let q = aimed(ways[k], false, r.unit() * 6.0, 0.0)
+            // They fire where they will stand after this step, as the server does.
+            let from = mine[k]
+            from.step(q)
+            let shot = false
+            if ms > 3000 && ms + 1500 < y.seconds * 1000 && r.below(4) == 0 { if picture.ids.find_index({ i => i == who }) is .Some(i) {
+                let f = picture.of(i)
+                let (x, y, z) = (f[0] * 0.01 - from.x, f[1] * 0.01 - EYES, f[2] * 0.01 - from.z)
+                let far = (x * x + z * z).sqrt()
+                let (side, up) = ((r.unit() - 0.5) * 4.4 * WIDE, if r.below(2) == 0 { TALL * (0.05 + 0.9 * r.unit()) } else { TALL * (r.unit() * 1.6 - 0.3) })
+                q = aimed(ways[k], true, x.atan2(z) + (side / far).atan(), ((y + up) / far).atan())
+                shot = true
+            } }
+            clients[k].drive(mut mine[k], uid, q)
+            if shot {
+                let (best, hit, rim) = (1000.0f32, 0u32, false)
+                for i in 0..picture.ids.len() {
+                    let (id, f) = (picture.ids[i], picture.of(i))
+                    if id == uid { continue }
+                    let far = strike((mine[k].x, EYES, mine[k].z), aim_of(q), f[0] * 0.01, f[1] * 0.01, f[2] * 0.01)
+                    let (o, d) = ((mine[k].x, EYES, mine[k].z), aim_of(q))
+                    rim = rim || (strike(o, d, f[0] * 0.01, f[1] * 0.01, f[2] * 0.01, RIM) >= 0.0) != (strike(o, d, f[0] * 0.01, f[1] * 0.01, f[2] * 0.01, -RIM) >= 0.0)
+                    if far >= 0.0 && far < best {
+                        best = far
+                        hit = id
+                    }
+                }
+                fired[k].push(Fired { q: clients[k].seq, who: hit, rim })
+            }
+            sea.send(ms, k + 1, 0, clients[k].report())
+        }
+    }
+    let score = Score { late: late / shots }
+    for k in 0..GUNS { for f in fired[k] {
+        let .Some(i) = judged[k].find_index({ j => j.q == f.q }) else {
+            // Left out of a full queue: the press went with the next input, which aims elsewhere.
+            score.unheard += 1
+            if f.who != 0 { score.on += 1 } else { score.beside += 1 }
+            continue
+        }
+        let got = judged[k][i].who
+        if f.rim {
+            score.rim += 1
+            if got == f.who { score.rim_right += 1 }
+        } else if f.who != 0 {
+            score.on += 1
+            if got == f.who { score.right += 1 }
+        } else {
+            score.beside += 1
+            if got != 0 { score.wrong += 1 }
+        }
+    } }
+    score
+}
+
+/// The same line with ten different crowds: some 8,000 shots.
+fn shoot_often(y: Try) -> Score {
+    let sum = Score {}
+    for seed in 0..10u64 { sum.add(shoot(y, 11 + seed * 1000)) }
+    sum
+}
+test "without a memory a server counts a quarter of the shots that hit on the screen" {
+    for y in [Try { ping: 50 }, Try { ping: 100 }, Try { ping: 200 }, Try { ping: 100, every: 2 }] {
+        let s = shoot_often(y)
+        dbg("${y.ping} ms, a snapshot in ${y.every}: ${s.line()}")
+        // This is what the bench can tell apart.
+        assert s.on > 2500 && s.unheard < 20 && s.right * 2 < s.on && s.wrong * 10 > s.beside
+    }
+}
+/// The marks: 99 of 100 that hit on the screen count, and at most 1 of 100 that did not.
+fn Score.good(s: Score) -> bool { s.on > 2500 && s.right * 100 >= s.on * 99 && s.wrong * 100 <= s.beside }
+test "a shot that hits on the screen counts at 50, 100 and 200 ms, and one that does not does not" {
+    for y in [Try { ping: 50, line: 250 }, Try { ping: 100, line: 250 }, Try { ping: 200, line: 250 }] {
+        let s = shoot_often(y)
+        dbg("${y.ping} ms: ${s.line()}")
+        assert s.good()
+    }
+}
+test "shots count also with a snapshot in every second tick, and on an uneven line" {
+    for y in [Try { ping: 100, every: 2, line: 250 }, Try { ping: 80, jitter: 40, line: 250 }] {
+        let s = shoot_often(y)
+        dbg("${y.ping} ms, uneven by ${y.jitter}, a snapshot in ${y.every}: ${s.line()}")
+        assert s.on > 2500 && s.right * 100 >= s.on * 98 && s.wrong * 50 <= s.beside
+    }
+}
+
+/// A server and one client over a line that loses nothing, a tick apart; what is on the screen and what the server recalls, side by side.
+struct Pair { s: Server, c: Client, r: Rng }
+fn pair(seed: u64) -> Pair {
+    let p = Pair { s: Server.new(ServerDesc { shape: Shape.of([Field {}, Field { rare: true }, Field {}, Field {}]), radius: 500.0, budget: 20000, packet: 20000, far_every: 1, recall: 12 }), c: Client.new(ClientDesc { delay: 4.0 }), r: Rng { state: seed } }
+    p.s.hull(1, Hull {})
+    p.s.hull(2, Hull { wide: 2.0, deep: 0.2, height: 2.0 })
+    p.s.look(9, 0.0, 0.0)
+    p
+}
+fn Pair.put(mut p: Pair, id: u32, kind: u8, x: f32, y: f32, z: f32, turn: f32) { p.s.put_at(id, kind, 0, Place { x, y, z, turn }, [quant(x, 0.001), 7, quant(z, 0.001), quant(turn, 0.001)]) }
+/// Ends a tick and begins the next. `part` of a tick later they press a key.
+fn Pair.beat(mut p: Pair, part: f32) {
+    let _ = p.c.read(p.s.snapshot(9))
+    p.c.advance(part)
+    let me = Still {}
+    p.c.drive(mut me, 9, p.s.tick.to_u64())
+    assert p.s.hear(9, p.c.report())
+    p.c.advance(1.0 - part)
+    p.s.tick += 1
+    let _ = p.s.input(9)
+}
+test "what the server recalls is what the screen showed, number for number, as things come, go, turn and rest" (seed: u64) {
+    let p = pair(seed)
+    let at: Vec<Place> = [Place { x: i.to_f32() * 3.0 } for i in 0..20u64]
+    let here = Vec.filled(20, true)
+    // Nobody comes back under the same number while the screen still shows them leave: `Client.sample` then knows only the new one.
+    let since = Vec.filled(20, 0u64)
+    p.s.tick = 100
+    let (same, gone) = (0u64, 0u64)
+    let picture: Vec<Option<Vec<f32>>> = Vec.filled(20, .None)
+    for t in 0..200u64 {
+        for i in 0..20u64 {
+            if p.r.below(25) == 0 && t > since[i] + 8 {
+                here[i] = !here[i]
+                since[i] = t
+                if !here[i] { p.s.remove(i.to_u32() + 20) }
+            }
+            if i % 3 != 0 {
+                at[i].x += p.r.unit() - 0.5
+                at[i].z += p.r.unit() - 0.5
+                at[i].turn += p.r.unit() - 0.5
+            }
+            if here[i] { p.put(i.to_u32() + 20, 1, at[i].x, 0.0, at[i].z, at[i].turn) }
+        }
+        let _ = p.c.read(p.s.snapshot(9))
+        let me = Still {}
+        p.c.drive(mut me, 9, t)
+        assert p.s.hear(9, p.c.report())
+        p.s.tick += 1
+        let _ = p.s.input(9)
+        if t > 20 {
+            let late = p.s.late(9)
+            assert (p.s.tick.to_f64() - late.to_f64() - p.c.drawn).abs() < 0.02
+            for i in 0..20u32 {
+                let (seen, known) = (picture[i.to_u64()].clone(), p.s.sample(i + 20, late))
+                if seen is .None {
+                    gone += 1
+                    // Within a 64th of a tick of the moment in which it came or went both may be right.
+                    assert known is .None || (p.c.drawn - p.c.drawn.round()).abs() < 0.02
+                    continue
+                }
+                let (a, b) = (seen ?? [], known ?? [])
+                if b.is_empty() {
+                    assert (p.c.drawn - p.c.drawn.round()).abs() < 0.02
+                    continue
+                }
+                same += 1
+                for f in 0..4u64 { assert (a[f] - b[f]).abs() < 12.0 }
+                let w = p.s.was(i + 20, late) ?? Place {}
+                assert (w.x - a[0] * 0.001).abs() < 0.012 && (w.z - a[2] * 0.001).abs() < 0.012 && (w.turn - a[3] * 0.001).abs() < 0.012
+            }
+        }
+        picture = [p.c.sample(i + 20) for i in 0..20u32]
+        p.c.advance(0.9 + 0.2 * p.r.unit())
+    }
+    assert same > 1500 && gone > 400
+}
+test "a door that turns, a shield held in front, a head, and who stands before whom" {
+    let p = pair(1)
+    p.s.tick = 50
+    for t in 0..30u64 {
+        // A door across the way that has turned out of it by now, somebody behind it who faces the shooter, and somebody behind them who looks away.
+        p.put(20, 2, 0.0, 0.0, -5.0, if t < 26 { 0.0 } else { std.f32.HALF_PI })
+        p.put(21, 1, 0.5, 0.0, -8.0, std.f32.PI)
+        p.put(22, 1, 0.5, 0.0, -9.0, 0.0)
+        p.beat(0.0)
+    }
+    let (eye, far): ([f32; 3], [f32; 3]) = ([0.5, 1.6, 0.0], [0.5, 1.6, -20.0])
+    assert p.s.late(9) > 5.0 && p.s.late(9) < 6.0
+    let .Some(door) = p.s.shot(9, eye, far) else {
+        assert false
+        return
+    }
+    assert door.id == 20 && door.kind == 2 && (door.at[2] + 4.9).abs() < 0.001 && (door.part - 0.245).abs() < 0.001
+    // Somebody else, for whom the world is as it is.
+    let .Some(one) = p.s.shot(5, eye, far) else {
+        assert false
+        return
+    }
+    assert one.id == 21 && one.up == 1.6 && one.side.abs() < 0.01 && (one.at[2] + 7.6).abs() < 0.001
+    // From behind, from its left, over their heads, too short, and with a thick shot past the shoulder.
+    assert (p.s.shot(5, [0.5, 1.0, -12.0], [0.5, 1.0, -8.5]) ?? Hit {}).id == 22
+    assert ((p.s.shot(5, [-5.0, 1.0, -9.0], [5.0, 1.0, -9.0]) ?? Hit {}).side - std.f32.HALF_PI).abs() < 0.01
+    assert (p.s.shot(5, [0.5, 1.0, -8.55], [0.5, 1.0, -8.0]) ?? Hit {}).side.abs() > 3.1
+    assert p.s.shot(5, [0.5, 1.9, 0.0], [0.5, 1.9, -20.0]) is .None && p.s.shot(5, eye, [0.5, 1.6, -7.5]) is .None
+    assert p.s.shot(5, [1.0, 1.0, 0.0], [1.0, 1.0, -20.0]) is .None && (p.s.shot(5, [1.0, 1.0, 0.0], [1.0, 1.0, -20.0], 0.15) ?? Hit {}).id == 21
+    // Straight down on a head, and a shot that begins in somebody.
+    assert (p.s.shot(5, [0.5, 9.0, -8.0], [0.5, 0.0, -8.0]) ?? Hit {}).up > 1.799 && (p.s.shot(5, [0.5, 1.0, -8.0], [0.5, 1.0, -20.0]) ?? Hit {}).part == 0.0
+    // A blast takes both and the edge of the open door, the nearest first, and not the one who set it off.
+    let hurt = p.s.ball(5, 1.0, [0.5, 1.0, -7.0], 1.7)
+    assert hurt.len() == 3 && hurt[0].id == 21 && (hurt[0].part - 0.6 / 1.7).abs() < 0.001 && hurt[1].id == 20 && hurt[2].id == 22
+    p.s.put(21, 1, 5, 0.5, -8.0, [0, 0, 0, 0])
+    let _ = p.s.snapshot(9)
+    p.s.tick += 1
+    assert (p.s.shot(5, eye, far) ?? Hit {}).id == 22 && p.s.ball(5, 1.0, [0.5, 1.0, -7.0], 1.7).len() == 2
+    // Somebody ducks.
+    p.s.hull_of(22, Hull { height: 1.1 })
+    let _ = p.s.snapshot(9)
+    p.s.tick += 1
+    assert p.s.shot(5, eye, far) is .None && (p.s.shot(5, [0.5, 1.0, 0.0], [0.5, 1.0, -20.0]) ?? Hit {}).id == 22
+}
+/// Who stands in a lane at a moment.
+fn lane(p: Pair, moment: f32, x: f32) -> Option<Hit> {
+    let m = moment.to_f64()
+    p.s.sweep(5, m, m, [x, 1.0, 0.0], [x, 1.0, -9.0], 0.0)
+}
+test "who was put elsewhere is never hit on the way, who came later is not there yet, who is gone still stops a shot" {
+    let p = pair(1)
+    p.s.tick = 50
+    for t in 0..30u64 {
+        p.put(20, 1, if t < 24 { 0.0 } else { 40.0 }, 0.0, -5.0, 0.0)
+        if t < 24 { p.put(21, 1, 10.0, 0.0, -5.0, 0.0) } else if t == 24 { p.s.remove(21) }
+        if t >= 24 { p.put(22, 1, 20.0, 0.0, -5.0, 0.0) }
+        p.beat(0.0)
+    }
+    // The end of tick 74 is the moment in question.
+    for m in [73.0f32, 73.25f32, 73.98f32] {
+        assert (lane(p, m, 0.0) ?? Hit {}).id == 20 && lane(p, m, 40.0) is .None && lane(p, m, 20.0) is .None
+        let h = lane(p, m, 10.0) ?? Hit {}
+        assert h.id == 21 && h.gone
+        for k in 1..39u64 { if k != 10 { assert lane(p, m, k.to_f32()) is .None } }
+    }
+    for m in [74.0f32, 74.5f32, 79.0f32] {
+        assert lane(p, m, 0.0) is .None && (lane(p, m, 40.0) ?? Hit {}).id == 20 && lane(p, m, 10.0) is .None
+        let h = lane(p, m, 20.0) ?? Hit {}
+        assert h.id == 22 && !h.gone
+    }
+    // Before all that is remembered: the oldest there is.
+    assert (lane(p, 3.0, 0.0) ?? Hit {}).id == 20
+    // Another layer, and a number that is none.
+    p.s.look_from(5, Place { layer: 3 }, 0.0, 0.0)
+    assert lane(p, 79.0, 40.0) is .None && p.s.shot(9, [0.0, std.f32.NAN, 0.0], [0.0, 1.0, -9.0]) is .None && p.s.shot(9, [0.0, 1.0, 0.0], [std.f32.INFINITY, 1.0, -9.0]) is .None
+}
+test "a client that lies about its moment gets no more than the cap, nothing it was not sent, and never goes back" (seed: u64) {
+    let p = pair(seed)
+    p.s.tick = 1000
+    let last: f64 = 0.0
+    let (least, most) = (100.0f32, 0.0f32)
+    for t in 0..400u32 {
+        p.put(20, 1, t.to_f32(), 0.0, 0.0, 0.0)
+        let _ = p.c.read(p.s.snapshot(9))
+        let me = Still {}
+        p.c.drive(mut me, 9, t.to_u64())
+        // Anything at all, near the truth and far from it.
+        let n = p.c.moments.len()
+        for i in 0..n { p.c.moments[i] = (p.s.tick.to_u64() * PARTS + p.r.below(3000)).saturating_sub(p.r.below(6000)) }
+        assert p.s.hear(9, p.c.report())
+        p.s.tick += 1
+        let _ = p.s.input(9)
+        let late = p.s.late(9)
+        assert late >= 1.0 && late <= 12.0
+        least = least.min(late)
+        most = most.max(late)
+        let m = p.s.tick.to_f64() - late.to_f64()
+        assert m >= last && m <= p.c.tick.to_f64()
+        last = m
+    }
+    assert most > 5.0
+}
+test "an old client and a new one without a memory send what they always sent" {
+    let me = Still {}
+    let (plain, fair_one) = (Server.new(ServerDesc { fields: 1 }), Server.new(ServerDesc { fields: 1 }))
+    fair_one.hull(1, Hull {})
+    let (a, b) = (Client.new(ClientDesc {}), Client.new(ClientDesc {}))
+    for t in 1..30u32 {
+        plain.tick = t
+        fair_one.tick = t
+        assert a.read(plain.snapshot(1)) && b.read(fair_one.snapshot(1))
+        a.drive(mut me, 1, t.to_u64())
+        b.drive(mut me, 1, t.to_u64())
+        // Three bytes for one input are the price of a memory.
+        assert !a.asked && b.asked && b.report().len() <= a.report().len() + 3
+        // One that knows nothing of moments: taken for as late as its line, no more.
+        b.asked = false
+        assert b.report().len() == a.report().len() && plain.hear(1, a.report()) && fair_one.hear(1, b.report())
+        fair_one.tick += 1
+        let _ = plain.input(1)
+        let _ = fair_one.input(1)
+        assert fair_one.late(1) == 1.0 && plain.late(1) == 1.0
+        b.asked = true
+    }
+    assert plain.memory_of_past() == 0
+}
+
+/// Shells of 40 m/s that fall, each drawn at once by whoever fired it: did it meet somebody on their screen, and does it at the server?
+fn bombard(ping: u32, seed: u64) -> Score {
+    let r = Rng { state: seed }
+    let s = Server.new(ServerDesc { fields: 3, radius: 90.0, presses: FIRE })
+    s.hull(DODGER, Hull { radius: WIDE, height: TALL })
+    let (c, me) = (Client.new(ClientDesc { delay: 4.0 }), Still {})
+    let crowd = [Dodger { x: (i.to_f32() * 0.52).sin() * 20.0, z: (i.to_f32() * 0.52).cos() * 20.0, a: i.to_f32() } for i in 0..DODGERS]
+    let sea = SimNet.new(Weather { latency: ping / 2, jitter: 10, loss: 2.0 }, seed + 1)
+    // One shell at a time: the server's, the screen's, and what became of them.
+    let (there, here): (Option<Shell>, Option<Shell>) = (.None, .None)
+    let (ours, theirs, shown): (Vec<Fired>, Vec<Fired>, f64) = ([], [], 0.0)
+    for tick in 0..2400u64 {
+        let ms = tick * 50
+        s.tick += 1
+        for i in 0..DODGERS {
+            crowd[i].go(i % 4, mut r)
+            let m = crowd[i]
+            s.put_at(100 + i.to_u32(), DODGER, 0, Place { x: m.x, y: m.y, z: m.z }, [quant(m.x, 0.01), quant(m.y, 0.01), quant(m.z, 0.01)])
+        }
+        // First what flies, then what is fired: a new shell takes its first step in the next tick, as on the screen.
+        if there is .Some(b) {
+            let to = b.next()
+            let h = s.fly(1, b.late, b.at, to.at, 0.1)
+            there = if h is .None && to.left > 0 { .Some(to) } else { .None }
+            if there is .None { ours.push(Fired { q: b.q, who: if h is .Some(x) { x.id } else { 0 } }) }
+        }
+        if s.input(1) is .Some(q) { if q & FIRE != 0 { there = .Some(Shell { q: s.viewers[0].used, late: s.late(1), at: [0.0, EYES, 0.0], v: muzzle(q) }) } }
+        s.look(1, 0.0, 0.0)
+        sea.send(ms, 0, 1, s.snapshot(1))
+        for part in 0..5u64 { while sea.arrive(ms + part * 10) is .Some(p) { if p.to == 0 { assert s.hear(1, p.data) } else { let _ = c.read(p.data) } } }
+        // What they fire at is the last picture, and there their shell sets out.
+        shown = c.clock
+        let q = 0u64
+        if tick > 60 && tick % 26 == 0 && tick < 2300 { if c.sample(100 + r.below(DODGERS).to_u32()) is .Some(f) {
+            // Ahead of them by a guess, up a little for the fall.
+            let (x, z) = (f[0] * 0.01 + r.unit() * 1.6 - 0.8, f[2] * 0.01 + r.unit() * 1.6 - 0.8)
+            let far = (x * x + z * z).sqrt()
+            q = aimed(0, true, x.atan2(z), ((1.0 - EYES) / far + far * 0.003).atan())
+        } }
+        c.advance(1.0)
+        c.drive(mut me, 1, q)
+        if q != 0 { here = .Some(Shell { q: c.seq, late: 0.0, at: [0.0, EYES, 0.0], v: muzzle(q) }) }
+        if here is .Some(b) {
+            let (to, now) = (b.next(), c.clock)
+            for k in 0..32u64 {
+                c.clock = shown + (now - shown) * (k.to_f64() + 0.5) / 32.0
+                let (from, on) = (between(b.at, to.at, k.to_f32() / 32.0), between(b.at, to.at, (k + 1).to_f32() / 32.0))
+                for p in c.present() {
+                    let .Some(f) = c.sample(p.0) else { continue }
+                    for i in 0..3u64 {
+                        let far = strike((from[0], from[1], from[2]), (on[0] - from[0], on[1] - from[1], on[2] - from[2]), f[0] * 0.01, f[1] * 0.01, f[2] * 0.01, 0.1 + (i.to_f32() - 1.0) * 3.0 * RIM)
+                        if to.met[i] == 0 && far >= 0.0 && far <= 1.0 { to.met[i] = p.0 }
+                    }
+                }
+            }
+            c.clock = now
+            here = if to.met[0] == 0 && to.left > 0 { .Some(to) } else { .None }
+            if here is .None { theirs.push(Fired { q: b.q, who: to.met[1], rim: to.met[0] != to.met[1] || to.met[1] != to.met[2] }) }
+        }
+        sea.send(ms + r.below(20), 1, 0, c.report())
+    }
+    let score = Score {}
+    for f in theirs {
+        let got = if ours.find({ o => o.q == f.q }) is .Some(o) { o.who } else { 0 }
+        if f.rim { score.rim += 1 } else if f.who != 0 {
+            score.on += 1
+            if got == f.who { score.right += 1 }
+        } else {
+            score.beside += 1
+            if got != 0 { score.wrong += 1 }
+        }
+    }
+    score
+}
+/// `met`: whom it met on the screen first, were it 3 cm thinner, as it is, and 3 cm thicker.
+@derive(Copy) struct Shell { q: u32, late: f32, at: [f32; 3], v: [f32; 3], left: u32 = 24, met: [u32; 3] = [0, 0, 0] }
+fn Shell.next(b: Shell) -> Shell { Shell { at: [b.at[0] + b.v[0], b.at[1] + b.v[1], b.at[2] + b.v[2]], v: [b.v[0], b.v[1] - 0.012, b.v[2]], left: b.left - 1, ..b } }
+fn muzzle(q: u64) -> [f32; 3] {
+    let d = aim_of(q)
+    [d.0 * 2.0, d.1 * 2.0, d.2 * 2.0]
+}
+test "a shell that flies for a second meets whom it meets on the screen of whoever fired it" {
+    let sum = Score {}
+    for seed in 0..12u64 { sum.add(bombard([50u32, 100u32, 200u32][seed % 3], 5 + seed * 999)) }
+    dbg("shells: ${sum.line()}")
+    assert sum.on > 100 && sum.right * 100 >= sum.on * 99 && sum.wrong * 100 <= sum.beside
+}

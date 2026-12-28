@@ -9,7 +9,7 @@ pub fn Mesh.distances(m: Mesh, mut s: Search, from: [Spot], f: Filter, limit: f3
     let d = Distances { cost: Vec.filled(m.polygons().to_u64(), std.f32.INFINITY) }
     let origin = m.links()
     s.begin(origin.to_u64() + from.len())
-    for i in 0..from.len() { if m.holds(from[i]) { s.reach(origin + i.to_u32(), from[i].poly, NOWHERE, NOWHERE, 0.0, Reach.start(from[i].pos, 0.0, i.to_u32()), from[i].pos, from[i].pos) } }
+    for i in 0..from.len() { if m.holds(from[i]) { s.reach(0.0, Label.new(origin + i.to_u32(), from[i].poly, NOWHERE, NOWHERE, Reach.start(from[i].pos, 0.0, i.to_u32()), from[i].pos, from[i].pos)) } }
     while s.size > 0 {
         let i = s.pop().r.to_u64()
         let e = s.pool[i]
@@ -19,18 +19,18 @@ pub fn Mesh.distances(m: Mesh, mut s: Search, from: [Spot], f: Filter, limit: f3
         let r = e.poly
         let v = e.reach
         // The first way into a polygon is the shortest; the others only matter to what lies behind.
-        if d.cost[m.node(r)] == std.f32.INFINITY { d.cost[m.node(r)] = s.exact(e, i.to_u32()).least }
+        if d.cost[m.node(r)] == std.f32.INFINITY { d.cost[m.node(r)] = s.exact(i.to_u32()).least }
         let t = tile_of(r)
         let dear = f.cost[m.tiles[t].poly[poly_of(r)].area.to_u64()] - 1.0
         let j = m.joins[t]
         for k in j.first[poly_of(r)]..j.first[poly_of(r) + 1] {
             let l = j.link[k.to_u64()]
             if l.kind != WALK_LINK && !f.links { continue }
-            let toll = m.toll(m.tiles[tile_of(l.to)].poly[poly_of(l.to)], f)
+            let toll = m.toll(l.area, l.door, f)
             if toll < 0.0 { continue }
             let q = s.onward(i.to_u32(), l.a, l.b).cross(v, l.a, l.b, toll, dear)
             if l.kind != WALK_LINK { q = q.leap(l.a, l.b, l.c, l.d, l.cost + f.link_cost, s.used.to_u32()) }
-            if q.key() <= limit { s.reach(m.link_base[t] + k, l.to, k, i.to_u32(), q.key(), q, l.c, l.d) }
+            if q.key() <= limit { s.reach(q.key(), Label.new(m.link_base[t] + k, l.to, k, i.to_u32(), q, l.c, l.d)) }
         }
     }
     d
@@ -65,18 +65,17 @@ pub fn Mesh.field(m: Mesh, mut s: Search, goals: [Spot], f: Filter, crowding: [f
     let d = Field { goals: [g for g in goals], first: Vec.filled(origin.to_u64(), NOWHERE), epoch: m.epoch, shut: m.shut.clone() }
     let last: Vec<u32> = Vec.filled(origin.to_u64(), NOWHERE)
     s.begin(origin.to_u64() + goals.len())
-    for i in 0..goals.len() { if m.holds(goals[i]) { s.reach(origin + i.to_u32(), goals[i].poly, NOWHERE, NOWHERE, 0.0, Reach.start(goals[i].pos, 0.0, i.to_u32()), goals[i].pos, goals[i].pos) } }
+    for i in 0..goals.len() { if m.holds(goals[i]) { s.reach(0.0, Label.new(origin + i.to_u32(), goals[i].poly, NOWHERE, NOWHERE, Reach.start(goals[i].pos, 0.0, i.to_u32()), goals[i].pos, goals[i].pos)) } }
     while s.size > 0 {
         let i = s.pop().r.to_u64()
-        let e = s.pool[i]
-        if e.shut { continue }
+        if s.pool[i].shut { continue }
         s.pool[i].shut = true
         s.opened += 1
-        let r = e.poly
-        let v = e.reach
-        if e.node < origin {
+        let (r, came, depth) = (s.pool[i].poly, s.pool[i].link, s.pool[i].depth + 1)
+        let v = s.pool[i].reach
+        if s.pool[i].node < origin {
             // Labels come out by cost; each link keeps them in a chain.
-            let k = e.node.to_u64()
+            let k = s.pool[i].node.to_u64()
             let new = d.ahead.len().to_u32()
             d.ahead.push(Ahead { reach: v, next: NOWHERE })
             if d.first[k] == NOWHERE { d.first[k] = new } else { d.ahead[last[k].to_u64()].next = new }
@@ -84,19 +83,26 @@ pub fn Mesh.field(m: Mesh, mut s: Search, goals: [Spot], f: Filter, crowding: [f
         }
         let t = tile_of(r)
         let here = m.tiles[t].poly[poly_of(r)]
-        let toll = m.toll(here, f)
+        let toll = m.toll(here.area, here.door, f)
         if toll < 0.0 { continue }
         let dear = f.cost[here.area.to_u64()] - 1.0
         let node = m.node(r)
         let into = toll + (if node < crowding.len() { crowding[node] } else { 0.0 })
         // Ground links lead both ways; the others are looked up by where they land.
         let j = m.joins[t]
+        let on_apex = v.unopened()
         for k in j.first[poly_of(r)]..j.first[poly_of(r) + 1] {
             let l = j.link[k.to_u64()]
-            if l.kind != WALK_LINK || k == e.link { continue }
+            if l.kind != WALK_LINK || k == came { continue }
             let back = m.way_back(l, r)
-            let q = s.onward(i.to_u32(), l.a, l.b).cross(v, l.a, l.b, into, dear)
-            if back != NOWHERE { s.reach(m.link_base[tile_of(l.to)] + back, l.to, back, i.to_u32(), q.key(), q, l.a, l.b) }
+            if back == NOWHERE { continue }
+            let to = m.link_base[tile_of(l.to)] + back
+            if dear >= 0.0 && into >= 0.0 && s.hopeless(to, i.to_u32(), l.a, l.b) { continue }
+            s.draft(i.to_u32(), on_apex, l.a, l.b)
+            let z = s.used
+            s.pool[z].reach = s.pool[z].reach.cross(v, l.a, l.b, into, dear)
+            s.pool[z].enter(to, l, back, i.to_u32(), r, depth, true)
+            if !s.refuses() { s.file(s.pool[z].reach.key()) }
         }
         if !f.links { continue }
         let (lo, hi) = (0u64, m.arrivals.len())
@@ -110,7 +116,7 @@ pub fn Mesh.field(m: Mesh, mut s: Search, goals: [Spot], f: Filter, crowding: [f
             let l = m.joins[tile_of(a.from)].link[a.link.to_u64()]
             // Searched backwards, a jump is entered where it lands.
             let q = s.onward(i.to_u32(), l.c, l.d).cross(v, l.c, l.d, into, dear).leap(l.c, l.d, l.a, l.b, l.cost + f.link_cost, s.used.to_u32())
-            s.reach(m.link_base[tile_of(a.from)] + a.link, a.from, a.link, i.to_u32(), q.key(), q, l.a, l.b)
+            s.reach(q.key(), Label.new(m.link_base[tile_of(a.from)] + a.link, a.from, a.link, i.to_u32(), q, l.a, l.b))
         }
     }
     d
@@ -176,27 +182,30 @@ fn Mesh.hold_corridor(m: Mesh, mut s: Search, from: Spot, goal: Spot, f: Filter)
     s.begin(base.to_u64() + m.cluster_base[m.tiles.len()].to_u64())
     let first = m.cluster_of(from.poly)
     let last = m.cluster_of(goal.poly)
-    s.settle(base + m.cluster_node(first), first, NOWHERE, 0.0, 0.0, from.pos)
+    s.settle(base + m.cluster_node(first), first, NOWHERE, 0.0, from.pos, from.pos)
     let end = NOWHERE
     while s.size > 0 {
         let i = s.pop().r
-        let v = s.pool[i.to_u64()]
-        if v.shut { continue }
-        s.pool[i.to_u64()].shut = true
-        if v.poly == last {
+        let v = i.to_u64()
+        if s.pool[v].shut { continue }
+        s.pool[v].shut = true
+        let here = s.pool[v].poly
+        if here == last {
             end = i
             break
         }
-        let j = m.joins[tile_of(v.poly)]
-        for k in j.gate_first[poly_of(v.poly)]..j.gate_first[poly_of(v.poly) + 1] {
+        let (g0, at) = (s.pool[v].least, s.pool[v].reach.at)
+        let j = m.joins[tile_of(here)]
+        for k in j.gate_first[poly_of(here)]..j.gate_first[poly_of(here) + 1] {
             let e = j.gate[k.to_u64()]
             if e.off && !f.links { continue }
             let door = m.tiles[e.to_tile.to_u64()].doorway[e.to.to_u64()]
             let toll = if door != 0 && m.shut[door.to_u64()] { f.door_wait } else { 0.0 }
             if toll < 0.0 { continue }
             let to = make_ref(e.to_tile.to_u64(), e.to.to_u64())
-            let g = v.least + v.reach.at.distance(e.at) + e.at.distance(e.land) + toll + (if e.off { e.cost + f.link_cost } else { 0.0 })
-            s.settle(base + m.cluster_node(to), to, i, g, g + e.land.distance(goal.pos), e.land)
+            // On foot both sides of a gate are one place.
+            let g = if e.off { g0 + at.distance(e.at) + e.at.distance(e.land) + toll + (e.cost + f.link_cost) } else { g0 + at.distance(e.at) + toll }
+            s.settle(base + m.cluster_node(to), to, i, g, e.land, goal.pos)
         }
     }
     if end == NOWHERE { return false }
@@ -211,6 +220,30 @@ fn Mesh.hold_corridor(m: Mesh, mut s: Search, from: Spot, goal: Spot, f: Filter)
     true
 }
 /// Files a node that is a place rather than a portal: only the cheapest way to it counts.
-fn Search.settle(mut s: Search, node: u32, poly: u32, from: u32, g: f32, key: f32, at: math.Vec3) { s.reach(node, poly, NOWHERE, from, key, Reach.start(at, g, 0), at, at) }
+fn Search.settle(mut s: Search, node: u32, poly: u32, from: u32, g: f32, at: math.Vec3, goal: math.Vec3) {
+    let next = NOWHERE
+    if s.stamp[node.to_u64()] == s.mark {
+        next = s.head[node.to_u64()]
+        let (i, count) = (next, 0u32)
+        while i != NOWHERE {
+            let k = i.to_u64()
+            let least = s.pool[k].least
+            if least <= g + 0.001 { return }
+            if !s.pool[k].shut && g <= least { s.pool[k].shut = true } else { count += 1 }
+            i = s.pool[k].next
+        }
+        if count >= LABELS { return }
+    }
+    s.room()
+    let z = s.used
+    s.pool[z].shut = false
+    s.pool[z].least = g
+    s.pool[z].from = from
+    s.pool[z].poly = poly
+    s.pool[z].node = node
+    s.pool[z].next = next
+    s.pool[z].reach.at = at
+    s.file(g + at.distance(goal))
+}
 fn Mesh.cluster_of(m: Mesh, r: u32) -> u32 { make_ref(tile_of(r), m.tiles[tile_of(r)].poly[poly_of(r)].cluster.to_u64()) }
 fn Mesh.cluster_node(m: Mesh, c: u32) -> u32 { m.cluster_base[tile_of(c)] + poly_of(c).to_u32() }

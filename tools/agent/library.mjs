@@ -66,12 +66,12 @@ const DRAW = {
     if (bad) throw new Refusal(`sound ${name}: ${bad[1]}`, `mend library/sounds/${name}.sfx`); return { seconds: loops ? +number(/ seconds ([\d.]+)/, text, name)[1] : +number(/: ([\d.]+) s,/, r.text, name)[1], ...(loops ? { loops } : {}) }
   }
 }
-/// Four moments of up to four effects come as one picture: the most telling square of each is cut out.
+/// The third frame and four moments of up to four effects come as one picture: the most telling square of each is cut out.
 async function effects(ctx, names) {
   const about = written('effects'), r = await program(ctx, 'vfx_demo', [], { BONES_HEADLESS: '1', BONES_SIZE: '480x270', BONES_LAZY: '1', VFX_DO: 'gallery', VFX: names.map(n => file('effects', n)).join(',') }), all = r.made.find(f => f.endsWith('vfx_gallery.png')); if (!all) throw new Refusal('the effects could not be drawn', r.text.slice(-800))
   const out = []; for (const [i, n] of names.entries()) {
     const [moment, side] = (about[n]?.view ?? '1 250').split(/\s+/).map(Number), text = readFileSync(file('effects', n), 'utf8'), loops = /^loop yes/m.test(text)
-    const c = await program(ctx, 'studio', ['crop', all, thumb('effects', n), String(4 + 484 * moment + 240 - side / 2), String(26 + 290 * i + Math.max(0, Math.min(270 - side, 150 - side / 2))), String(side), '192']); if (c.code) throw new Refusal(c.text); out.push({ seconds: +number(/^duration ([\d.]+)/m, text, n)[1], ...(loops ? { loops } : {}) })
+    const c = await program(ctx, 'studio', ['crop', all, thumb('effects', n), String(4 + 484 * (moment + 1) + 240 - side / 2), String(26 + 290 * i + Math.max(0, Math.min(270 - side, 150 - side / 2))), String(side), '192']); if (c.code) throw new Refusal(c.text); out.push({ seconds: +number(/^duration ([\d.]+)/m, text, n)[1], ...(loops ? { loops } : {}) })
   }
   rmSync(all, { force: true }); return out
 }

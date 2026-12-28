@@ -1,0 +1,77 @@
+/// The world: things that walk in circles around the middle, where everybody stands. One of them carries the server's clock as if it were a place, so whoever is
+/// shown it, blended between two snapshots like everything else, knows to the millisecond which moment they see.
+namespace net_line
+
+pub const GAME: str = "line"
+/// Clocks go around after 17 minutes: as `f32`, in which places are shown, numbers below 16 million are exact.
+pub const STAMPS: u64 = 1048576
+/// The clock's id; the others follow it. Players are numbered from 1.
+pub const CLOCK: u32 = 100000
+/// Clock, x, z, facing.
+pub const FIELDS: u64 = 4
+const TURN: f32 = 6.2831853
+
+/// Wall-clock milliseconds, which programs and browsers of one machine share.
+fn wall_ms() -> u64 needs { std.sys.Clock } { (std.num.max(std.sys.Clock.wall().ns, 0) / 1000000).to_u64() }
+
+@derive(Copy) struct Player { uid: u32, last: u64 = 0 }
+/// An input that counted: whose, in which tick, and how old it was then.
+@derive(Copy) struct Counted { uid: u32, tick: u32, age: u32 }
+pub struct Ring {
+    things: u32 = 30
+    /// What `std.perf.now_ns` lacks to the wall clock, milliseconds: a world has no clock of its own.
+    lag: u64 = 0
+    players: Vec<Player> = []
+    names: Vec<str> = []
+    log: Vec<Counted> = []
+}
+fn at(lag: u64) -> u64 { std.perf.now_ns() / 1000000 + lag }
+impl realm.World for Ring {
+    fn admit(mut r: Ring, mut store: realm.Store, who: realm.Login) -> Result<u32, str> {
+        r.names.push(std.text.from_utf8_lossy(who.extra))
+        .Ok(r.names.len().to_u32())
+    }
+    fn enter(mut r: Ring, mut s: net.Server, mut store: realm.Store, uid: u32) { r.players.push(Player { uid }) }
+    fn leave(mut r: Ring, mut s: net.Server, mut store: realm.Store, uid: u32) {
+        r.players.retain({ p => p.uid != uid })
+        s.remove(uid)
+    }
+    fn mail(mut r: Ring, mut s: net.Server, mut store: realm.Store, uid: u32, m: net.Mail) {}
+    fn tick(mut r: Ring, mut s: net.Server, mut store: realm.Store, tick: u32) {
+        let lag = r.lag
+        let stamp = (at(lag) % STAMPS).to_i32()
+        for i in 0..r.things {
+            // 3 to 6 metres a second, on circles of 5 to 35 m.
+            let far = 5.0 + i.to_f32()
+            let turn = (tick.to_f32() * (0.15 + (i % 4).to_f32() * 0.05) / far + i.to_f32()) % TURN
+            let (x, z) = (turn.cos() * far, turn.sin() * far)
+            s.put(CLOCK + i, 2, 0, x, z, [if i == 0 { stamp } else { 0 }, net.quant(x, 0.01), net.quant(z, 0.01), net.quant(turn, 0.02)])
+        }
+        for p in mut r.players {
+            if s.input(p.uid) is .Some(q) { if q != p.last {
+                p.last = q
+                r.log.push(Counted { uid: p.uid, tick, age: ((at(lag) + STAMPS - q % STAMPS) % STAMPS).to_u32() })
+            } }
+            // In a layer of their own: nobody else sees them, so the bytes of one do not depend on how many are measured at once.
+            s.put_at(p.uid, 1, p.uid, net.Place { layer: p.uid }, [(p.last % STAMPS).to_i32(), 0, 0, 0])
+            s.look(p.uid, 0.0, 0.0)
+        }
+    }
+}
+/// `net_line server FILE [settings of every realm]`: the inputs that counted go into FILE at the end, `name tick age`.
+fn server(file: str, args: [str]) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Signals, std.os.Libc, std.tasks.Tasks } {
+    let ring = Ring { lag: wall_ms() - std.perf.now_ns() / 1000000 }
+    let d = realm.RealmDesc { game: GAME, server: net.ServerDesc { fields: FIELDS, radius: 80.0 }, per_address: 1000 }
+    let ready = match d.settle(args) {
+        .Ok(x) => x
+        .Err(why) => {
+            std.sys.Stdio.eprintln(why)
+            return 2
+        }
+    }
+    let code = realm.serve_as(move ready, mut ring)
+    let out = ""
+    for c in ring.log { out.push("${ring.names[c.uid.to_u64() - 1]} ${c.tick} ${c.age}\n") }
+    std.sys.Fs.write(file, std.bytes.of_str(out)) catch { std.sys.IoError { .. } => { return 1 } }
+    code
+}

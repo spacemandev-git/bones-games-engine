@@ -1,0 +1,189 @@
+namespace trial_worlds
+
+pub const TOWN_STYLES: [str; 5] = ["timber", "stone", "alpine", "mediterranean", "nordic"]
+/// Hills with a broad valley floor, as `games/town_demo` has them, moved by the seed.
+fn valley(n: u64) -> geo.Heights {
+    let k = (n % 9973).to_u32()
+    let (ox, oz) = ((n % 811).to_f32() * 3.7, (n % 577).to_f32() * 5.3)
+    geo.Heights.from_fn(449, 1.0) { x, z =>
+        let d = (x * x + z * z).sqrt()
+        let far = std.f32.smoothstep(60.0, 190.0, d)
+        4.0 * town.noise(v3((x + ox) * 0.012, 0.0, (z + oz) * 0.012), 3 + k) + 1.2 * town.noise(v3((x + ox) * 0.04, 0.0, (z + oz) * 0.04), 4 + k) + far * (16.0 + 13.0 * town.noise(v3((x + ox) * 0.018, 0.0, (z + oz) * 0.018), 9 + k)) + x * 0.018
+    }
+}
+fn town_into(mut m: Made, t: town.Town, walk_in: bool) {
+    for p in t.placed { if !p.inside || walk_in { m.model(t.models[p.model.to_u64()], p.at, BUILT) } }
+    for d in t.doors {
+        m.model(t.models[d.model.to_u64()], d.at(1.0), DOOR)
+        let s = d.solid(1.0)
+        m.blocks.push(Block { pos: s.pos, half: s.half, rot: s.rot })
+        let mid = d.hinge.add(v3(d.yaw.cos() * d.width * 0.5, 0.0, -(d.yaw.sin()) * d.width * 0.5))
+        m.things.push(Thing { kind: if d.outside < 0 { "door" } else { "inner door" }, pos: mid, yaw: d.yaw, size: v3(d.width, d.height, 0.1) })
+    }
+    for s in t.solids { m.blocks.push(Block { pos: s.pos, half: s.half, rot: s.rot, walk: true }) }
+    for h in t.hulls { m.hulls.push(h.clone()) }
+    for g in t.meshes { m.stand(g, math.Vec3.ZERO, math.Quat.IDENTITY) }
+    for p in t.places { m.things.push(Thing { kind: "place", pos: p.pos, size: v3(p.radius, 0.0, p.radius), name: "${p.kind} ${p.name}" }) }
+    for r in t.rooms { m.things.push(Thing { kind: "room", pos: v3(r.centre.x, r.centre.y - r.half.y + 0.05, r.centre.z), size: r.half.scale(2.0), yaw: r.yaw, name: "${r.kind}|${r.building}|${r.storey}" }) }
+    for p in t.plots { m.things.push(Thing { kind: "house", pos: v3(p.x, 0.0, p.z), yaw: p.yaw, size: v3(p.hx * 2.0, 0.0, p.hz * 2.0) }) }
+    for p in t.gardens { m.things.push(Thing { kind: "garden", pos: v3(p.x, 0.0, p.z), yaw: p.yaw, size: v3(p.hx * 2.0, 0.0, p.hz * 2.0) }) }
+    for r in t.roads { m.lines.push(Line { kind: match r.kind { .Street => "street", .Lane => "lane", .Bridge => "bridge" }, width: r.width, points: r.points.clone() }) }
+    for r in t.waters { m.lines.push(Line { kind: "river", width: r.width, points: r.points.clone() }) }
+    for l in t.left_out { m.notes.push("left out: ${l.why}") }
+    for w in t.walks { if w.stairs {
+        let (rise, run, wide) = (w.corners[2].y - w.corners[1].y, flat(w.corners[2], w.corners[1]), flat(w.corners[0], w.corners[1]))
+        m.things.push(Thing { kind: "stair", pos: w.corners[0].add(w.corners[1]).scale(0.5), size: v3(wide, rise, run), name: "${(std.f32.atan2(rise, run) * 57.2958).round()} degrees" })
+    } }
+}
+fn ribbon(mut m: Made, points: [math.Vec3], width: f32, lift: f32, class: u32) {
+    for k in 1..points.len() {
+        let (a, b) = (points[k - 1], points[k])
+        let d = v3(b.x - a.x, 0.0, b.z - a.z).normalize_or_zero()
+        let s = v3(-(d.z), 0.0, d.x).scale(width * 0.5)
+        let up = v3(0.0, lift, 0.0)
+        m.tri(a.sub(s).add(up), a.add(s).add(up), b.sub(s).add(up), class)
+        m.tri(a.add(s).add(up), b.add(s).add(up), b.sub(s).add(up), class)
+    }
+}
+/// `town`: the village of its own demo ("timber river village with a chapel, an inn, a smithy and a market") in five styles by turns, on a valley of hills.
+/// The walk: from the far end of the longest street to the door of every named place, the last one the goal.
+pub fn village_of(n: u64) -> Made {
+    let style = TOWN_STYLES[n % 5]
+    let r = town.Recipe { seed: n.to_u32(), ..town.Town.describe("$style river village with a chapel, an inn, a smithy and a market") }
+    let g = valley(n)
+    let t = r.build(g)
+    t.terrace(mut g)
+    let m = Made { recipe: r.text(), cell: 0.3 }
+    for s in t.check(.Some(g.clone())) { m.notes.push("check: $s") }
+    town_into(mut m, t, false)
+    m.heights(g, 2)
+    for w in t.waters { ribbon(mut m, w.points, w.width, 0.0, WATER) }
+    for r in t.roads { ribbon(mut m, r.points, r.width, 0.06, ROAD) }
+    // Where one begins: the end of a street that lies farthest from the middle of the village.
+    let (mid, count) = (math.Vec3.ZERO, 0.0f32)
+    for p in t.plots { mid = mid.add(v3(p.x, 0.0, p.z)); count += 1.0 }
+    if count > 0.0 { mid = mid.scale(1.0 / count) }
+    let (start, far) = (mid, -1.0f32)
+    for r in t.roads { for p in [r.points[0], r.points[r.points.len() - 1]] { if r.kind != town.Way.Bridge && flat(p, mid) > far { far = flat(p, mid); start = p } } }
+    m.stops.push(v3(start.x, g.height(start.x, start.z), start.z))
+    // Through the middle of the village to the named place farthest from the start.
+    let (goal, most) = (mid, -1.0f32)
+    for p in t.places { if flat(p.pos, start) > most { most = flat(p.pos, start); goal = p.pos } }
+    m.stops.push(v3(mid.x, g.height(mid.x, mid.z), mid.z))
+    m.stops.push(v3(goal.x, g.height(goal.x, goal.z), goal.z))
+    // For feet only what the village and the walk need: a mesh fine enough for doors over the whole valley costs minutes.
+    let about: Vec<math.Vec3> = m.stops.clone()
+    for p in t.plots { about.push(v3(p.x, 0.0, p.z)) }
+    for r in t.roads { for p in r.points { about.push(p) } }
+    m.land.push(part(g, about, 14.0))
+    m.cell = 0.15
+    m.facts = "\"style\":\"$style\",\"houses\":${t.plots.len()},\"buildings\":${t.buildings},\"left_out\":${t.left_out.len()},\"roads\":${t.roads.len()},\"places\":${t.places.len()}"
+    m
+}
+/// `town`: one castle, stone, brick or adobe by turns, on level ground. The walk: from the road through the gate into the highest room of the keep.
+pub fn castle_of(n: u64) -> Made {
+    let style = ["stone", "brick", "adobe"][n % 3]
+    let h = town.House { kind: "castle", style: style.clone(), seed: n.to_u32() }
+    let t = h.build()
+    let m = Made { recipe: h.text(), cell: 0.15 }
+    town_into(mut m, t, true)
+    let g = geo.Heights.from_fn(41, 4.0) { _, _ => -0.02 }
+    m.heights(g, 1)
+    m.blocks.push(Block { pos: v3(0.0, -0.52, 0.0), half: v3(80.0, 0.5, 80.0), walk: true })
+    m.stops.push(v3(0.0, 0.05, 24.0))
+    m.stops.push(v3(0.0, 0.0, 8.0))
+    let (goal, high) = (v3(0.0, 0.0, 0.0), -1.0f32)
+    for r in t.rooms { if r.centre.y - r.half.y > high { high = r.centre.y - r.half.y; goal = v3(r.centre.x, r.centre.y - r.half.y + 0.05, r.centre.z) } }
+    m.stops.push(goal)
+    for s in t.check(.None) { m.notes.push("check: $s") }
+    m.facts = "\"style\":\"$style\",\"rooms\":${t.rooms.len()},\"doors\":${t.doors.len()}"
+    m
+}
+/// `pieces`: the two sets that come with it. The walk: from the landing to the top.
+pub fn pieces_of(n: u64, text: str) -> Made needs { std.tasks.Tasks } {
+    let s = pieces.Set.parse(text) catch { pieces.Bad { text: why } => return Made.failed(why) }
+    let k = pieces.Shapes.new(s)
+    for i in 0..s.pieces.len() {
+        match try model.build_text(s.recipe(i), "") {
+            .Ok(x) => k.take(s, i, x.finish(model.Bake { apart: true, ao_rays: 0, texture: 16 }))
+            .Err(e) => return Made.failed(s.told(i, e.text))
+        }
+    }
+    let t = s.build(seed.Seed.new(n))
+    if !t.ok { return Made.failed(t.why) }
+    let m = Made { recipe: "${s.name} seed $n", cell: 0.1 }
+    for i in 0..t.parts() {
+        m.model(k.model(s, t, i), math.Mat4.IDENTITY, BUILT)
+        let solid = k.solid(s, t, i)
+        if solid.pos.len() > 0 { m.stand(solid, math.Vec3.ZERO, math.Quat.IDENTITY) }
+    }
+    m.stops.push(t.spot(s, t.start.to_u64()))
+    m.stops.push(t.spot(s, t.goal.to_u64()))
+    let (ways, houses, gardens, stairs) = (0u32, 0u32, 0u32, 0u32)
+    for q in 0..t.columns.len() {
+        let c = t.columns[q]
+        if c.use_ == pieces.Use.Way { ways += 1; m.things.push(Thing { kind: "way", pos: t.spot(s, q) }) }
+        if c.use_ == pieces.Use.Stair { stairs += 1 }
+        if c.use_ == pieces.Use.House { houses += 1 }
+        if c.use_ == pieces.Use.Garden { gardens += 1 }
+        if c.use_ == pieces.Use.Landmark { m.things.push(Thing { kind: "landmark", pos: t.spot(s, q) }) }
+    }
+    for l in t.left_out { m.notes.push("left out: $l") }
+    m.facts = "\"picked\":\"${std.text.join(t.picked, " ")}\",\"columns\":${t.columns.len()},\"ways\":$ways,\"stairs\":$stairs,\"houses\":$houses,\"gardens\":$gardens,\"tries\":${t.tries}"
+    m
+}
+/// A square cut out of a height map, on its own samples (as `games/isle_demo` does it).
+pub fn part(g: geo.Heights, about: [math.Vec3], more: f32) -> geo.Heights {
+    let (lo, hi) = (about[0], about[0])
+    for p in about {
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    let side = (hi.x - lo.x).max(hi.z - lo.z) + more * 2.0
+    let n = std.num.min((side / g.cell).ceil().to_u32() + 1, g.n)
+    let i0 = (((lo.x + hi.x - side) * 0.5 - g.origin_x) / g.cell).round().clamp(0.0, (g.n - n).to_f32()).to_u32()
+    let j0 = (((lo.z + hi.z - side) * 0.5 - g.origin_z) / g.cell).round().clamp(0.0, (g.n - n).to_f32()).to_u32()
+    let out = geo.Heights { n, cell: g.cell, origin_x: g.origin_x + i0.to_f32() * g.cell, origin_z: g.origin_z + j0.to_f32() * g.cell, h: [], ground: [] }
+    for j in 0..n { for i in 0..n {
+        let k = (j0 + j).to_u64() * g.n.to_u64() + (i0 + i).to_u64()
+        out.h.push(g.h[k])
+        if g.ground.len() > 0 { out.ground.push(g.ground[k]) }
+    } }
+    out
+}
+pub const HOUSES: [str; 6] = ["house", "cottage", "inn", "shop", "smithy", "chapel"]
+/// `town`: one building with its rooms, the kind and the style by turns, on level ground. This is the floor plan a seed gives. The walk: from before the front door
+/// into the room that lies farthest from it.
+pub fn house_of(n: u64) -> Made {
+    let (kind, style) = (HOUSES[n % 6], TOWN_STYLES[n / 6 % 5])
+    let h = town.House { kind: kind.clone(), style: style.clone(), seed: n.to_u32() }
+    let t = h.build()
+    let m = Made { recipe: h.text(), cell: 0.1 }
+    town_into(mut m, t, true)
+    let g = geo.Heights.from_fn(31, 2.0) { _, _ => -0.02 }
+    m.heights(g, 1)
+    m.blocks.push(Block { pos: v3(0.0, -0.52, 0.0), half: v3(40.0, 0.5, 40.0), walk: true })
+    let start = v3(0.0, 0.05, 14.0)
+    for d in t.doors {
+        if d.outside != -1 || d.inside < 0 { continue }
+        let shut = d.solid(0.0)
+        let room = t.rooms[d.inside.to_u64()]
+        let into = v3(room.centre.x - shut.pos.x, 0.0, room.centre.z - shut.pos.z)
+        let across = shut.rot.mul_vec3(if shut.half.x < shut.half.z { math.Vec3.X } else { math.Vec3.Z })
+        let way = if across.dot(into) < 0.0 { across.neg() } else { across }
+        start = shut.pos.sub(way.scale(3.0))
+        start.y = 0.05
+        break
+    }
+    m.stops.push(start)
+    let (goal, far) = (start, -1.0f32)
+    for r in t.rooms {
+        let p = v3(r.centre.x, r.centre.y - r.half.y + 0.05, r.centre.z)
+        let d = flat(p, start) + p.y * 3.0
+        if d > far { far = d; goal = p }
+    }
+    m.stops.push(goal)
+    for s in t.check(.None) { m.notes.push("check: $s") }
+    m.facts = "\"kind\":\"$kind\",\"style\":\"$style\",\"rooms\":${t.rooms.len()},\"doors\":${t.doors.len()}"
+    m
+}

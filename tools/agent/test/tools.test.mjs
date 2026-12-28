@@ -2,23 +2,24 @@
 import { test } from 'node:test'
 import { PassThrough } from 'node:stream'
 import { messages } from '../mcp.mjs'
-import { start, Runs, Link, remedy } from '../link.mjs'
+import { start, Runs, Link, remedy, Heard, logged, loggedOnPage } from '../link.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { cpSync, symlinkSync, mkdirSync,mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, realpathSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { ROOT, inside, output, settings, game, lock, Session, sleep, exec } from '../core.mjs'
 import { unheard } from '../web-start.mjs'
 import { compile, toFile, fromFile, isFile, chunks, EV, PADS, PAD_NUMBERS, padName, KEYS, keyName, shown } from '../script.mjs'
 import { encode, decode, compare, sheet, suspicious, shrink } from '../png.mjs'
 import { items, search, signature } from '../docs.mjs'
 import { plan, techniques } from '../gameplay.mjs'
-import { shorten, refusals, create, kinds, lost, turn, test as tested } from '../build.mjs'
+import { shorten, refusals, create, kinds, lost, turn, test as tested, lacking, native } from '../build.mjs'
 import { digest, report, regressions, saveBaseline, trace } from '../profile.mjs'
-import { checked, OPS, TROUBLE, unmet } from '../ops.mjs'
-import { difference, address } from '../browser.mjs'
+import { checked, OPS, TROUBLE, unmet, moment } from '../ops.mjs'
+import { placing, helping, declaring, wording } from '../playtest.mjs'
+import { difference, address, stepsOf } from '../browser.mjs'
 import { tables, lacks } from '../words.mjs'
 import { calm, checkpoints, lostText } from '../playtest.mjs'
 
@@ -150,6 +151,29 @@ test('the texts a language lacks are found', () => {
   assert.deepEqual(lacks(t, ready, 'ar'), { all: 4, missing: [['ui.play', 'Sail']], lost: [['hi', '{who}']] })
   assert.deepEqual(lacks(t, ready, 'en').missing, []); assert.equal(lacks(t, ready, 'ja').missing.length, 4); assert.equal(lacks({}, ready, 'ja').missing.length, 2)
 })
+test('play, screenshot and the page playtest take the same words: a key alone is pressed, and a shot has a name', () => {
+  const both = 'Enter, hold W 2s, Space, move 320 180, click, wait 500ms, shot finish', c = compile(both), kinds = c.events.map(e => e.kind)
+  assert.deepEqual(kinds, [EV.down, EV.up, EV.down, EV.up, EV.down, EV.up, EV.move, EV.press, EV.release]); assert.deepEqual(c.shots, [{ t: c.frames, name: 'finish' }])
+  assert.deepEqual(compile('Enter').events, compile('press Enter').events); assert.deepEqual(compile('W+Shift 0.5s').events, compile('press W+Shift 0.5s').events)
+  // `up` and `down` alone are the arrow keys; with a key after them they are the steps of that name.
+  assert.deepEqual(compile('Up').events.map(e => e.code), [KEYS.up, KEYS.up]); assert.deepEqual(compile('down W, up W').events.map(e => [e.kind, e.code]), [[EV.down, KEYS.w], [EV.up, KEYS.w]])
+  no(() => compile('shot a, shot A'), /give every shot a different name/); no(() => compile('shot'), /is not a shot/); no(() => compile('Enter 2'), /is not a step/)
+  // The page is played with a real keyboard and mouse: the same steps, and those it cannot do are named as such.
+  const page = stepsOf(both); assert.equal(page.length, 7); assert.deepEqual(page.at(-1), { shot: 'finish' }); assert.equal(stepsOf('press Enter, hold W 1s, down W, up W, wheel -1').length, 5)
+  no(() => stepsOf('look left 90'), /"look left 90" is a step for bones play and playtest --play: the page is played with a real keyboard and a real mouse/); no(() => stepsOf('dance'), /unknown step "dance"/)
+})
+test('what a game logged is told with its time, and the engine\'s own lines of every start are left out', () => {
+  const f = join(tmpdir(), `bones-heard-${process.pid}.log`), r = { log: f, game: 'my_game' }; writeFileSync(f, '[bones] no graphics card\nlevel: 45 things, 45 built\ntheme Meadow: picked for this game\nearly line\n')
+  try {
+    const h = new Heard(r); assert.deepEqual(h.lines, [], 'what stood there before the play is not of the play')
+    writeFileSync(f, readFileSync(f, 'utf8') + 'door open\n[bones] a note of the engine\nhalf a li'); h.take(120); writeFileSync(f, readFileSync(f, 'utf8') + 'ne\nmistake: sound "x" is not there\n'); h.take(300)
+    assert.deepEqual(h.lines, [[120, 'door open'], [300, 'half a line'], [300, 'mistake: sound "x" is not there']])
+    assert.equal(logged(h.lines, r, null), '\nlogged by the game, with the time of the game:\n  2.0 s  door open\n  5.0 s  half a line\n  5.0 s  mistake: sound "x" is not there\nall of it: bones log my_game')
+    const many = Array.from({ length: 9 }, (_, i) => [i * 60, `line ${i}`]), keep = f + '.kept', t = logged(many, r, keep); assert.match(t, /the last 6 of 9 lines/); assert.ok(!t.includes('line 2\n') && t.includes('line 3\n')); assert.ok(t.endsWith('the whole log: ' + relative(ROOT, keep))); assert.equal(readFileSync(keep, 'utf8'), readFileSync(f, 'utf8')); rmSync(keep)
+    assert.equal(logged([], r, keep), '')
+    assert.equal(loggedOnPage('+12ms info first picture\n+812ms log door open\n+900ms log [bones] x\n+1500ms warning w\n+2100ms log won', 'c.txt'), 'logged by the game (by the time since the page was opened):\n  0.8 s  door open\n  2.1 s  won')
+  } finally { rmSync(f, { force: true }) }
+})
 test('bad input says what is wrong', () => {
   no(() => compile('hold Q9 1s'), /"Q9" is not a key/); no(() => compile('dance'), /"dance" is not a step[\s\S]*hold W 2s/); no(() => compile('hold W soon'), /"soon" is not a time/)
   no(() => compile('look north 3'), /look left 90/); no(() => compile('3x(press E'), /not closed/); no(() => compile('type "x'), /quote/); no(() => compile('99999x(press E)'), /repeats/); no(() => compile('wait 9999999s'), /30 minutes/); no(() => compile('100x(100x(100x(press E)))'), /100000 events|30 minutes/)
@@ -176,6 +200,29 @@ test('buttons are laid out for the input that a person wrote, and the text of a 
   const said = []; await Link.prototype.play.call({ ask: async l => { said.push(l.split(' ')); return {} } }, a.events, a.frames)
   assert.equal(said.reduce((n, s) => n + +s[1], 0), a.frames); const at = said.map((s, i) => [said.slice(0, i).reduce((n, x) => n + +x[1], 0), s[2]]); assert.equal(at.find(([t]) => t === 60)[1], 'all'); assert.equal(at[0][1], 'none'); assert.equal(at.at(-1)[1], 'all')
 })
+test('a hint about goals is written in the words of the game at hand', () => {
+  // Who speaks and where: a game on the kit, one with a link of its own, and one that is not there.
+  assert.equal(wording('start_third').voice, 'g.k.agent'); assert.equal(wording('agent_demo').voice, 'g.agent'); assert.equal(wording('no_such_game').voice, 'agent'); assert.match(wording('agent_demo').where.file, /^games\/agent_demo\/agent_demo\.blood$/)
+  // A place: a thing of the scene whose name is near, a place the game names already, and what a flat game writes.
+  assert.match(placing('reach the mill', 'start_third'), /^say where it is, every tick, in games\/start_third\/start_third\.blood:\d+: g\.k\.agent\.marker\("reach the mill", g\.level\.find\("mill"\) \?\? math\.Vec3\.ZERO\) \("mill" stands in your scene\)/)
+  assert.match(placing('lever pulled', 'agent_demo'), /: g\.agent\.marker\("lever pulled", lever_pos\(\)\) \(as the line for "lever" has it\).*g\.agent\.probe\("lever pulled distance", WHAT_IS_LEFT\); or $/)
+  assert.match(placing('survive', 'start_tiles'), /\.k\.agent\.marker\("survive", PLACE\) \(PLACE as the game has it for .*: math\.Vec3\.new\(.*, 0\.0, .*\)\)/)
+  // No goal at all: both lines, where they go, and how two steps follow each other. No place is guessed from the word "won".
+  assert.match(declaring('start_third'), /^no goals declared, so nothing was played towards\. Every tick, in games\/start_third\/start_third\.blood:\d+: g\.k\.agent\.goal\("won", DONE\) .* g\.k\.agent\.marker\("won", g\.level\.find\("NAME"\) \?\? math\.Vec3\.ZERO\) \(NAME: an entity of your scene, such as \w+.*First this, then that/)
+  assert.match(helping('start_third', 'lever', true), /^say in `frame` what completes it: g\.k\.agent\.note\("lever by", "hold use 3s"\)/)
+})
+test('a picture can wait for a moment: the end of a round, a value, a note, a goal, a time', () => {
+  const was = { tick: 10, values: { lives: 3, Score: 0 }, notes: { phase: 'day' }, goals: { door: false } }, now = { tick: 12, values: { lives: 2, Score: 0 }, notes: { phase: 'Night', 'last round': '1: Lost in the dark, 0 stars' }, goals: { door: true } }
+  const met = t => moment(t).met(now, was)
+  assert.equal(met('lost'), 'the round ended: "Lost in the dark, 0 stars"'); assert.equal(met('over'), met('lost')); assert.equal(met('won'), null); assert.equal(moment('lost').met(now, now), null, 'the same round is not a new end')
+  assert.equal(moment('won').met({ notes: { 'last round': '2: Home, 2 stars' } }, now), 'the round ended: "Home, 2 stars"'); assert.equal(moment('won').met({ notes: { 'last round': '2: Home by dawn, won' } }, now), 'the round ended: "Home by dawn, won"')
+  assert.equal(met('lives < 3'), 'lives is 2'); assert.equal(met('lives<3'), 'lives is 2'); assert.equal(met('lives >= 3'), null); assert.equal(met('lives changes'), 'lives went from 3 to 2'); assert.equal(met('score changes'), null)
+  assert.equal(met('goal Door'), 'goal "door" is done'); assert.equal(met('phase = night'), 'phase is "Night"'); assert.equal(met('"phase" != "night"'), null); assert.equal(met('time >= 0.2'), 'time is 0.2'); assert.equal(met('time > 5'), null)
+  assert.equal(moment('lives < 3').known(was), true); assert.equal(moment('livs < 3').known(was), false); assert.equal(moment('goal gate').known(was), false)
+  for (const bad of ['nonsense', 'lives < three', '']) assert.throws(() => moment(bad), e => e.refusal && /write: lost, won or over/.test(e.message), bad)
+  // `Enter` and `press Enter` are one step, for the title as for anything else.
+  assert.deepEqual(compile('Enter, wait 1s'), compile('press Enter, wait 1s'))
+})
 test('a press on the closing screen, which tools leave out, is told with the way that has it', () => {
   const over = { t: 100, text: 'Rung, 3 stars' }, at = s => compile(s).events
   assert.match(unmet('moor', at('wait 2s, press Enter'), over, { jump: 44 }), /^the round ended by frame 100 \("Rung, 3 stars"\).*: the Enter of frame 120 met no button\. .*bones screenshot moor --menus --play "press Enter, …"$/); assert.match(unmet('moor', at('wait 2s, click 3 4'), over), /the click of frame 120/)
@@ -188,6 +235,20 @@ test('a known trap says what to change in the game', () => {
 })
 test('settings go into the address of the page that --keys visits', () => {
   assert.equal(address({ game: 'agent_demo', env: { BUG: 'dead' } }), 'BUG=dead'); assert.equal(address({ game: 'agent_demo' }), ''); assert.equal(address({ folder: true, game: '/x', env: { START: 'a b' } }), 'START=a+b'); no(() => address({ game: 'agent_demo', env: { BUGG: '1' } }), /reads no setting named BUGG/)
+})
+test('a checkout without the fetched libraries is told so before anything is compiled', () => {
+  const d = mkdtempSync(join(tmpdir(), 'bones-bare-')); try {
+    assert.equal(lacking(d).length, 2); assert.match(lacking(d)[0], /^engine\/rhi\/third_party\/wgpu\/\w/); assert.match(lacking(d)[1], /^engine\/plat\/third_party\/sdl3\/\w/)
+    assert.throws(() => native(d), e => e.refusal && /are not in this checkout yet: engine\/rhi\/third_party\/wgpu\/[\w-]+ and engine\/plat\/third_party\/sdl3\/[\w-]+ are missing\nDo: sh tools\/fetch-native\.sh/.test(e.message))
+    mkdirSync(join(d, lacking(d)[0]), { recursive: true }); assert.equal(lacking(d).length, 1); assert.throws(() => native(d), /sdl3\/[\w-]+ is missing/)
+    mkdirSync(join(d, lacking(d)[0]), { recursive: true }); assert.deepEqual(lacking(d), []); native(d)
+  } finally { rmSync(d, { recursive: true, force: true }) }
+  // `check GAME` and every tool that draws ask this first: here the libraries are in place, and nothing is said.
+  assert.deepEqual(lacking(), []); const src = readFileSync(join(ROOT, 'tools/agent/ops.mjs'), 'utf8'); assert.match(src, /if \(a\.game\) \{ game\(a\.game\); blood\.native\(\) \}\n\s+const text = await blood\.check/)
+})
+test('the page playtest refuses a game that is not there with the nearest one', () => {
+  const r = spawnSync(join(ROOT, 'tools/bones'), ['playtest', 'agent_dem', '--quick', '--keys', 'Enter'], { encoding: 'utf8' })
+  assert.equal(r.status, 1); assert.match(r.stderr, /^there is no game "agent_dem"; near it: agent_demo/); assert.match(r.stderr, /Do: write agent_demo/); assert.doesNotMatch(r.stderr, /at \w+ \(/)
 })
 test('a browser and a native state are compared by meaning', () => {
   const s = { player: [0, 1, 2, 0], values: { coins: 1 }, notes: {}, markers: { gate: [1, 2, 3, ''] }, cues: { gate: [1, 60, 0.2] } }; assert.equal(difference({ ...s, cues: { gate: [1, 60, 0.4] }, notes: { extra: 'x' } }, s), null); assert.equal(difference({ ...s, values: { coins: 2 } }, s), 'the value "coins" is 2 in the browser and 1 natively')
@@ -383,6 +444,17 @@ test('compiler errors shrink to place, reason and fix', () => {
   const s = shorten('[check] rejected type_mismatch: expected `str`, found `u64` (hello.init) at games/hello/hello.blood:38:25 (expr 7)\n  --> games/hello/hello.blood:38:25\n   |\n38 |     let sh = rhi.shader(3)\nerror: 1 definition(s) refused')
   assert.match(s, /^games\/hello\/hello\.blood:38:25 type_mismatch: expected `str`, found `u64`\n {4}let sh = rhi\.shader\(3\)\n {4}fix: .*\n {4}takes: fn shader\(wgsl: str\) -> Shader/)
   no(() => create('Bad-Name'), /small letters/); no(() => create('starter'), /taken/); no(() => create('math'), /taken/)
+})
+test('a name that is not there comes with the nearest that are, in each of the compiler\'s ways of saying so', () => {
+  const said = (why, src) => shorten(`[check] rejected ${why} at games/g/g.blood:83:14 (expr 7)\n  --> games/g/g.blood:83:14\n   |\n83 |     ${src}\nerror: 1 definition(s) refused`)
+  // Another form of the word, on the type and on a value of it. The signature of another type's `translate` is not shown.
+  for (const why of ['trait_impl: no trait impl providing `translate` for `math.Mat4`', 'trait_impl: no trait impl providing `translation` for `math.Mat4`', 'dot_call: no method `.translate` on `math.Mat4`']) { const s = said(why, 'let m = math.Mat4.translate(v)'); assert.match(s, /\n {4}near it: math\.Mat4\.from_translation\(translation: Vec3\) -> Mat4\n/, s); assert.doesNotMatch(s, /takes:|Solid/) }
+  // A slip, a shorter word, a field; and where the compiler names no type.
+  assert.match(said('dot_call: no method `.lenght` on `math.Vec3`', 'v.lenght()'), /near it: math\.Vec3\.length\(\) -> f32/); assert.match(said('dot_call: no method `.dist` on `math.Vec3`', 'a.dist(b)'), /near it: math\.Vec3\.distance\(b: Vec3\) -> f32/)
+  assert.match(said('unknown_field: no `jump_hight` field on phys.CharacterDesc: it has `a`, `b`, ... (25 fields)', 'd.jump_hight = 2.0'), /near it: phys\.CharacterDesc\.jump_height: f32 = /)
+  assert.match(said('dot_call: captoin', 'g.k.captoin("x")'), /dot_call: nothing here has a `captoin`\n.*\n {4}near it: kit\.Kit\.caption\(text: str\)/); assert.match(said('dot_call: dist', 'p.dist(q)'), /near it: math\.Vec\d\.distance\(/)
+  // Nothing near: the type's own page, and for a type of the game or a word that is like nothing, no guess.
+  assert.match(said('dot_call: no method `.fly` on `kit.Hero`', 'g.hero.fly()'), /\n {4}what it has: bones api kit\.Hero$/); assert.doesNotMatch(said('dot_call: no method `.frobnicate` on `Game`', 'g.frobnicate()'), /near it|what it has/); assert.doesNotMatch(said('dot_call: zzqq', 'g.zzqq()'), /near it|what it has/)
 })
 test('a game without tests is told from one that does not compile, and from a title that no test has', async t => {
   const tmp = mkdtempSync(join(tmpdir(), 'bones-no-tests-')), cwd = join(tmp, 'work')

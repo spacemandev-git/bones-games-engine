@@ -2,6 +2,17 @@ namespace phys
 
 // How the passes of one tick are planned and shared out among threads. What a unit does stands elsewhere: contacts in `contact`, joints in `solve_joints`.
 
+// Who may touch what. Threads share the motion of the bodies (`Cells.st`) and the pushes (`imp`, `bounce`, and `imp` of the joints) as `Atomic<u64>`, for Blood lets them share nothing else. Each of these
+// words has one owner at a time, so that nobody ever waits for one or sees half of it:
+// - A unit is taken by one thread only: `next[at].fetch_add` gives each number once.
+// - `Speed` and `Move` go by bodies: each belongs to one unit.
+// - `Warm`, `Contacts`, `Loose`, `Bounce` and the same for joints go by blocks. The pushes of a block are touched by its unit alone. A body that can move is in one block of a colour at most
+//   (`color`), and a stage is one colour, or several that one unit does alone (`plan`). What cannot move is in many blocks, but its bits in `wa` and `wb` are 0: all read it, nobody writes it.
+// - From stage to stage the words change hands through `done[i]`: whoever worked adds to it with `.AcqRel` after the last write, and nobody begins the next stage before reading with `.Acquire` that all is done.
+// - Before and after the passes each chunk of `par.chunks` writes the words of its own bodies or blocks, or all only read.
+// So the browser's build with threads makes plain loads and stores of them (`plain` in tools/wasm/threads.mjs): there each atomic one is in order with all others, and a pass over contacts took up to half
+// as long again. Whoever adds an `Atomic<u64>` to `phys` that two may touch at once, or that hands something on, must use 32 bits or a `fetch_add`, which stay as they are. `Solver.clashes` proves the rest.
+
 @derive(Copy, Eq) enum Op { Speed, WarmJoints, Warm, Joints, Contacts, Move, LooseJoints, Loose, Bounce }
 /// A step every thread helps with: units `lo..hi`, taken `grain` at a time. The next stage starts when all are done.
 @derive(Copy) struct Stage { op: Op, lo: u32, hi: u32, grain: u32 }
@@ -25,16 +36,34 @@ fn Solver.run(mut s: Solver, mut x: Cells, run: JointRun, joints: [Joint], edges
         plan(mut s.stages, .LooseJoints, run.start, run.units, 4)
         plan(mut s.stages, .Loose, edges, blocks, 8)
     }
-    plan(mut s.stages, .Bounce, edges, blocks, 8)
+    if !x.bounce.is_empty() { plan(mut s.stages, .Bounce, edges, blocks, 8) }
     let work = Work { h, inv_h: 1.0 / h }
-    let hands = std.num.min(par.hands(), 1 + (blocks + run.live.len() * 2 + (s.slots.len() - 1) / 8) / 24)
+    // After every stage all wait for the last, and the more there are, the longer: so the work of one stage, in passes over a block, says how many are worth it. A hand too
+    // many costs more than it brings, most of all where the cores of a machine come in groups.
+    let each = (sub.to_u64() * (3 * blocks + 6 * run.units + s.slots.len() / 4)).to_f32() / s.stages.len().to_f32()
+    let hands = std.num.min(par.hands(), 1 + (0.11 * each).sqrt().to_u64())
     x.next = Vec.zeroed_atomic_u32(s.stages.len() * hands)
     x.done = Vec.zeroed_atomic_u32(s.stages.len())
     par.crew(hands) { me => s.work_through(x, work, run, joints, me, hands) }
 }
-/// Adds one stage per colour, and one single unit for what fits no colour.
+/// Adds one stage per colour, and one single unit for what fits no colour. Neighbouring colours too small to share become one unit too: going through them alone takes less
+/// time than waiting for each other after every one.
 fn plan(mut out: Vec<Stage>, op: Op, edges: [u32], total: u64, grain: u32) {
-    for k in 0..edges.len() - 1 { if edges[k + 1] > edges[k] { out.push(Stage { op, lo: edges[k], hi: edges[k + 1], grain }) } }
+    let k: u64 = 0
+    while k + 1 < edges.len() {
+        let (lo, hi) = (edges[k], edges[k + 1])
+        k += 1
+        if hi == lo { continue }
+        if hi - lo > grain {
+            out.push(Stage { op, lo, hi, grain })
+            continue
+        }
+        while k + 1 < edges.len() && edges[k + 1] - edges[k] <= grain && edges[k + 1] - lo <= 4 * grain {
+            hi = edges[k + 1]
+            k += 1
+        }
+        out.push(Stage { op, lo, hi, grain: hi - lo })
+    }
     let last = edges[edges.len() - 1]
     let n = total.to_u32()
     if n > last { out.push(Stage { op, lo: last, hi: n, grain: n - last }) }
@@ -79,11 +108,78 @@ fn Solver.work_through(s: Solver, x: Cells, k: Work, run: JointRun, joints: [Joi
 }
 fn Solver.unit(s: Solver, x: Cells, op: Op, lo: u64, hi: u64, k: Work, run: JointRun, joints: [Joint]) {
     match op {
-        .Speed => for i in lo..hi { gain_speed(s.slots[i], x.st, k.h) }
+        .Speed => for i in lo..hi { gain_speed(s.slots[i], s.drag[i], x.st, k.h) }
         .Move => for i in lo..hi { move_on(s.slots[i], x.st, k.h) }
-        .Warm => for i in lo..hi { contacts_warm(s.data[i * BLOCK..(i + 1) * BLOCK], s.lanes[i], x.st, x.imp, i * WORDS) }
-        .Contacts | .Loose => for i in lo..hi { contacts_solve(s.data[i * BLOCK..(i + 1) * BLOCK], s.lanes[i], x.st, x.imp, i * WORDS, op is .Contacts, k.inv_h) }
-        .Bounce => for i in lo..hi { contacts_bounce(s.data[i * BLOCK..(i + 1) * BLOCK], s.lanes[i], x.st, x.imp, i * WORDS) }
+        .Warm => for i in lo..hi { contacts_warm(s.data[i * BLOCK..(i + 1) * BLOCK], s.lanes[i], x.st, x.imp[i * WORDS..(i + 1) * WORDS]) }
+        .Contacts | .Loose => for i in lo..hi { contacts_solve(s.data[i * BLOCK..(i + 1) * BLOCK], s.lanes[i], x.st, x.imp[i * WORDS..(i + 1) * WORDS], op is .Contacts, k.inv_h) }
+        .Bounce => for i in lo..hi { contacts_bounce(s.data[i * BLOCK..(i + 1) * BLOCK], s.lanes[i], x.st, x.imp[i * WORDS..(i + 1) * WORDS], x.bounce[i * B_WORDS..(i + 1) * B_WORDS]) }
         .WarmJoints | .Joints | .LooseJoints => for i in lo..hi { run.pass(i, op, joints, x.st, k.h) }
     }
+}
+
+/// How often in the last tick's plan a unit writes the motion of a body that another unit of the same stage touches. Anything but 0 is a fault.
+fn Solver.clashes(s: Solver) -> u64 {
+    let bad: u64 = 0
+    // Who touched each slot last, in which stage, and whether to write.
+    let (unit, stage, wrote): (Vec<u32>, Vec<u32>, Vec<bool>) = (Vec.filled(s.slots.len(), 0u32), Vec.filled(s.slots.len(), NONE), Vec.filled(s.slots.len(), false))
+    for i in 0..s.stages.len() {
+        let g = s.stages[i]
+        for z in g.lo..g.hi {
+            let u = (z - g.lo) / g.grain
+            let (ids, may): ([u32; 8], u32) = match g.op {
+                .Speed | .Move => ([z; 8], 255)
+                .WarmJoints | .Joints | .LooseJoints => { let q = s.joint_lanes[z.to_u64()]; (both_ends(q.a, q.b), q.wa | (q.wb << 4)) }
+                _ => { let q = s.lanes[z.to_u64()]; (both_ends(q.a, q.b), q.wa | (q.wb << 4)) }
+            }
+            for k in 0..8u64 {
+                let (b, writes) = (ids[k].to_u64(), may & (1u32 << k.to_u32()) != 0)
+                let first = stage[b] != i.to_u32()
+                if !first && unit[b] != u && (writes || wrote[b]) { bad += 1 }
+                wrote[b] = writes || (!first && wrote[b])
+                unit[b] = u
+                stage[b] = i.to_u32()
+            }
+        }
+    }
+    bad
+}
+fn both_ends(a: [u32; 4], b: [u32; 4]) -> [u32; 8] { [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]] }
+
+test "in no stage does one unit write what another touches" {
+    let w = World.new()
+    let floor = w.box(v3(60.0, 1.0, 60.0))
+    let _ = w.add(BodyDesc { shape: floor, kind: .Static, pos: v3(0.0, -0.5, 0.0) })
+    let (small, ball, plate) = (w.box(v3(0.4, 0.4, 0.4)), w.sphere(0.2), w.box(v3(6.0, 0.3, 6.0)))
+    // A heap that falls onto a deck moved by hand; a plate with more on it than there are colours; chains, one of them on the deck.
+    let deck = w.add(BodyDesc { shape: plate, kind: .Kinematic, pos: v3(10.0, 0.5, 0.0) })
+    for i in 0..300u32 { let _ = w.add(BodyDesc { shape: if i % 3 == 0 { ball } else { small }, pos: v3(8.0 + (i % 7).to_f32() * 0.5, 1.2 + (i / 49).to_f32() * 0.5, (i / 7 % 7).to_f32() * 0.5 - 1.5) }) }
+    let _ = w.add(BodyDesc { shape: plate, pos: v3(-10.0, 0.5, 0.0) })
+    for i in 0..144u32 { let _ = w.add(BodyDesc { shape: small, pos: v3(-12.6 + (i % 12).to_f32() * 0.45, 1.0, (i / 12).to_f32() * 0.45 - 2.5) }) }
+    for c in 0..12u32 {
+        let last = if c == 0 { deck } else { NONE }
+        for i in 0..12u32 {
+            let b = w.add(BodyDesc { shape: small, pos: v3(c.to_f32() * 1.5 - 8.0, 2.0 + i.to_f32() * 0.5, 9.0) })
+            if last != NONE { let _ = w.join(JointDesc { a: last, b, at: v3(c.to_f32() * 1.5 - 8.0, 1.75 + i.to_f32() * 0.5, 9.0) }) }
+            last = b
+        }
+    }
+    let shared: u64 = 0
+    for t in 0..60u32 {
+        w.move_to(deck, v3(10.0 + t.to_f32() * 0.01, 0.5, 0.0), QI)
+        provide { std.tasks.PoolTasks } { w.step() }
+        assert w.s.clashes() == 0
+        if w.s.lanes.len() > 0 && w.s.joint_lanes.len() > 0 { shared += 1 }
+    }
+    assert shared > 30 && w.stats.colors > 8
+    // The look is a real one: two colours at once would be seen.
+    let mixed: u64 = 0
+    for i in 0..w.s.stages.len() - 1 {
+        let (a, b) = (w.s.stages[i], w.s.stages[i + 1])
+        if a.op is .Contacts && b.op is .Contacts {
+            w.s.stages[i] = Stage { op: a.op, lo: a.lo, hi: b.hi, grain: 8 }
+            mixed += w.s.clashes()
+            w.s.stages[i] = a
+        }
+    }
+    assert mixed > 0
 }

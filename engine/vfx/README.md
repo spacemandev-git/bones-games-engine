@@ -9,16 +9,20 @@ Build with `tools/blood build vfx_demo.main -o build/vfx_demo`, then run with `B
 | Settings | Result |
 |---|---|
 | `VFX_DO=list` | presets and every word it knows |
-| `VFX_DO=describe VFX_SAY="blue ice explosion with lingering mist"` | `build/NAME.vfx`, its contact sheet `build/vfx_NAME.png`, measurements, and the words it did not understand |
+| `VFX_DO=describe VFX_SAY="the boss lands"` | `build/NAME.vfx`, its sheet `build/vfx_NAME.png`, what was guessed or not understood, what is wrong, and the line for the game. One too small to see is made larger at once |
 | `VFX_DO=refine VFX=explosion VFX_SAY="slower, more sparks, warmer"` | the same for a changed effect |
-| `VFX_DO=review VFX=fire` (`gallery VFX=a,b,c`, `print VFX=fire`) | contact sheet and measurements (four moments of each; the text) |
+| `VFX_DO=review VFX=fire` | the sheet (its first six frames; its life by day and by night; from play distance by day and by moonlight, in the pixels of a 960x540 picture; its outline), numbers, and complaints, the worst first, each with a sentence for `refine` |
+| `VFX_DO=faults VFX=a,b,c` | the complaints alone, a line each; `VFX_SAY=mend` tries every cure |
+| `VFX_DO=film VFX=fire VFX_OUT=x.avi` | three seconds at 60 pictures a second; `x.png`: 24 frames one by one, to see flicker |
+| `VFX_DO=gallery VFX=a,b,c`, `print VFX=fire` | the third frame and four moments of each; the text |
+| `VFX_DO=words VFX_SAY=file.txt` | what each line of a file becomes; nothing is drawn |
 | `VFX_DO=compare VFX=fire VFX_REF=...` | differences in words and a sentence to `refine` with |
 | `VFX_DO=fit VFX_REF=...` | rebuilds the effect it is shown: picks, adds, swaps, removes and recolours layers, then tunes them; `build/fit.vfx`, `build/vfx_fit.png` (reference above, effect below) and what it did |
 | `VFX_DO=frames VFX=fire` | single frames, and the settings to use them as a reference |
 
-`VFX` is a preset or a `.vfx` file. `VFX_REF` is `a.png,b.png`, `frame_#.png` (a film cut into pictures), an `.avi`, or one sheet (`VFX_GRID=4x3` unless it came from `review`). What you do not say, `fit` guesses: `VFX_TIMES="0.1 0.4 1"` or `VFX_FPS`, `VFX_EMPTY` (the view without the effect), `VFX_CAMERA="5 1.2"` (distance, height). Give `VFX_EMPTY` whenever the effect is already there in the first frame. `VFX_TRIES` limits a fit (1000), `VFX=NAME` starts it from that effect, `VFX=nothing` from none, `VFX_OUT` is where to save.
+`VFX` is a preset, a name of `library/effects` or a `.vfx` file. `VFX_REF` is `a.png,b.png`, `frame_#.png` (a film cut into pictures), an `.avi`, or one sheet (`VFX_GRID=4x3` unless it came from `review`). What you do not say, `fit` guesses: `VFX_TIMES="0.1 0.4 1"` or `VFX_FPS`, `VFX_EMPTY` (the view without the effect), `VFX_CAMERA="5 1.2"` (distance, height). Give `VFX_EMPTY` whenever the effect is already there in the first frame. `VFX_TRIES` limits a fit (1000), `VFX=NAME` starts it from that effect, `VFX=nothing` from none, `VFX_OUT` is where to save.
 
-Work in this order: `describe`, open the sheet, `refine`; for a reference, `fit`, then `compare` and `refine` what is left. Sentences: `with`/`and`/commas add, `without`/`no` remove, `ring of fire` arranges, a clause that names a thing changes only that. Exact changes mix in: `smoke.life 2..4`, `sparks.count *0.5`, `all.hue +40`.
+Work in this order: `describe`, open the sheet, `refine`; for a reference, `fit`, then `compare` and `refine` what is left. Sentences: `with`/`and`/commas add, `without`/`no` remove, `ring of fire` arranges, a clause that names a thing changes only that. A sentence may also say what happens: `the sword hits metal`, `a barrel breaks`, `the hero picks up a coin`. What one names outright counts first, then what happens, then what it happens with; the tables are in `senses.blood`, and a new file of `library/effects` needs a row in `LIBRARY` there. `Said.shelf` names the library files a sentence leads to: read them and call `Effect.describe_from`; until then something of the engine's own stands in (`Kit.effect` does all this). Exact changes mix in: `smoke.life 2..4`, `sparks.count *0.5`, `all.hue +40`.
 
 ## In a game
 
@@ -50,13 +54,15 @@ layer smoke sprites       sprites trails meshes | slash beam bolt decal light fl
 
 A mistake is answered with its line, what is wrong and what to write. Metres, seconds, degrees; +Y is the direction it is placed along.
 
-- **When** `delay`, `burst N over S`, `every S times N`, `rate`, `until`, `from LAYER death|trail|hit N`
+- **When** `delay` (negative with a `rate`: the loop begins full, as if it had run so long already), `burst N over S`, `every S times N`, `rate`, `until`, `from LAYER death|trail|hit N`
 - **Where** `shape point|sphere|cone|ring|disc|box|line|mesh X Y Z` (bolts in a `sphere` strike out in all directions), `shell`, `offset`, `surface`
 - **Motion** `dir`, `spread`, `speed`, `out`, `swirl`, `inherit`, `ride`, `life`, `gravity`, `drag`, `wind`, `noise STRENGTH SIZE RATE`, `vortex`, `pull STRENGTH X Y Z`, `collide ground|scene bounce|stick|die 0.3`
 - **Looks** `look` (glow smoke fireball flame spark star ring glyph rune leaf chip bubble drop snow wisp splash swirl heat shock orb rock shard petal scorch crack splat blade energy dust), `facing camera|motion|flat|upright`, `size`, `grow`, `aspect`, `stretch`, `angle`, `spin`, `color` (lit), `glow` (light), `alpha`, `cover` (0 additive, 1 opaque), `erode`, `lit`, `soft`, `detail`, `ramp`, `flicker`, `vary`, `front`, `trail`
 - **Others** `arc`, `width`, `chaos`, `branches`, `reach`, `shake`
 
-Smoke throws a soft shadow of the sun on the scene and takes the light of other effects: of their `light` layers, or of their glowing particles if they have none. The look `dust` is a haze with no outline: use hundreds of small sprites a second at an `alpha` near 0.15, not a few dense ones. The cloud as a whole is bright at its rim when the sun is behind it, and it thins out within six metres of the camera. `heat` and `shock` bend the scene behind them. `struct Layer` documents each field.
+Smoke throws a soft shadow of the sun on the scene and takes the light of other effects: of their `light` layers, or of their glowing particles if they have none. The look `dust` is a haze with no outline: use hundreds of small sprites a second at an `alpha` near 0.15, not a few dense ones. The cloud as a whole is bright at its rim when the sun is behind it, and it thins out within six metres of the camera (small puffs: five times their size). By night smoke, dust, snow and water stay visible by the light of sky and moon, so give them no `glow`. `heat` and `shock` bend the scene behind them. `splash` is a clear film of water with a bright rim, `drop` a clear drop, or an opaque one of slime or paint with `erode 1`; `shard` is glass that flashes as it turns. `flame` is one tongue: a fire is five to seven of them with `life 1000`, `ride 1`, `facing upright` and `color #000000`, or the fire's own lamp lights the flames flat yellow. What has `life 1000` opens in 0.3 seconds. Pieces smaller than ten centimetres throw no shadow. Meshes that face `motion` lie along their flight. `struct Layer` documents each field.
+
+In a [drawn look](../style/README.md) the same effect is drawn as the look draws: flat tones, a rim, a line round the whole, a few pictures a second. Nothing in the effect says so. `heat` is left out there and `shock` is a ring; a layer that adds light hides what is behind it as far as it is bright, or it would be lost on white paper. Between two pictures sprites stand still in the world, though not in the first tenth of a second of an effect; what a turn of the camera brings into view may come one picture late. All sprites are sorted then.
 
 ## Numbers
 
@@ -108,6 +114,7 @@ While every sprite layer that plays only adds light (`cover 0`, no look that sho
 - `collide scene` uses the depth of the last frame: what the camera does not see is not hit, and it is not repeatable if the camera moves differently.
 - Smoke is shadowed through a coarse 16³ grid per effect, 64 effects at once. Its shadow falls on the scene from the sun only, not from lamps, is dotted when seen close, and does not fall on the smoke of other effects.
 - Glow without a `light` layer lights the smoke of other effects, not the scene. Bolts and beams are not counted.
+- A complaint is a measurement, not taste. White over a quarter of the picture for three frames; under 20 pixels at play distance (2.5 times as far as the camera that holds it, 12 to 34 m); whole in its first frame, or cut off within two; light on the floor over three times as wide; under 15 % left by moonlight; matter over 60 % as bright by night as by day; a loop that takes over a second to fill. A candle is small and will be called so.
 - Words are matched by rule, not understood; look at `not understood`.
 - `fit` tunes, removes, adds, swaps and recolours layers of the nearest presets, of `VFX` or from nothing. Its `refine` sentence names only the tuned knobs: take `build/fit.vfx` for the rest.
 - `fit` wants a still camera. What moves in every frame, or is there from the first one, ends up in the view it guesses: give `VFX_EMPTY`. Tested on made films only, no camera footage.

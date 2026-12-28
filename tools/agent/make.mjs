@@ -3,8 +3,8 @@
 import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync, copyFileSync, renameSync, statSync, realpathSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join, dirname, basename } from 'node:path'
-import { ROOT, Refusal, exec, inside, output, rel, game, slashed, bare } from './core.mjs'
-import { build } from './build.mjs'
+import { ROOT, Refusal, exec, inside, output, rel, game, slashed, bare, lock } from './core.mjs'
+import { build, native } from './build.mjs'
 import { blocksOf } from './organ.mjs'
 import { STYLE, choiceFile } from './style.mjs'
 import { doubts, shapes, sizes } from './scale.mjs'
@@ -32,6 +32,7 @@ export function source(kind, w) {
 }
 /// Runs a program of ours in a fresh folder of the session, so that sessions never share files. Returns { code, text, made }.
 export async function program(ctx, g, args = [], env = {}, timeout = 300000) {
+  native()
   const exe = await build(ctx, g, false), dir = join(ctx.session.dir, 'work', `${g}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`); mkdirSync(join(dir, 'build'), { recursive: true })
   const clean = Object.fromEntries(Object.keys(process.env).filter(k => /^(BONES_|VFX)/.test(k)).map(k => [k, undefined])), assets = join(ROOT, 'games', g, 'assets')
   const r = await exec(exe, args.map(slashed), { ...ctx, cwd: dir, timeout, env: { ...clean, ...(existsSync(assets) ? { BONES_ASSETS: assets } : {}), ...env } })
@@ -173,6 +174,18 @@ export const scenesOf = g => { const d = join(ROOT, 'games', g, 'assets'); retur
 const firstScene = g => scenesOf(game(g))[0]
 const vec = (s, n) => { const v = s.split(',').map(Number); if (v.length !== n || v.some(x => !Number.isFinite(x))) throw new Refusal(`"${s}" is not ${n} numbers with commas`); return v }
 
+/// Whether a game has a maker of its own that can be looked at: `pub fn survey_of(n: u64) -> survey.World`.
+const makerOf = g => readdirSync(join(ROOT, 'games', g)).some(f => f.endsWith('.blood') && /^pub fn survey_of\(/m.test(readFileSync(join(ROOT, 'games', g, f), 'utf8')))
+/// Looks at the seeds of a game's own maker: a small program round it, which is taken away again.
+const surveyed = (ctx, g, args) => lock(`survey-${g}`, async () => {
+  const name = `survey_of_${g}`.slice(0, 40), dir = join(ROOT, 'games', name), put = (f, t) => writeFileSync(join(dir, f), t); rmSync(dir, { recursive: true, force: true }); mkdirSync(dir)
+  try {
+    put('package.blood', `Package {\n    name: "${name}"\n    entry: "${name}.main"\n    caps: [.Scheduler, .Fs, .Env, .Stdio]\n    deps: [Dep { name: "${g}", caps: [.Scheduler, .Fs], allow_ffi: true }, Dep { name: "world_tool", caps: [.Scheduler, .Fs, .Env, .Stdio] }, Dep { name: "survey", caps: [.Scheduler] }]\n}\n`)
+    put(`main.blood`, `namespace ${name}\n\nfn main() -> u8 {\n    provide { std.sys.Host, std.tasks.PoolTasks } {\n        try { let _ = world_tool.run("${g}", std.os.args(), { _, some => for s in mut some { provide { std.tasks.Tasks.Deterministic } { s.look(${g}.survey_of(s.seed)) } } })? } catch { world_tool.Failed { why } => {\n            std.sys.Stdio.eprintln("error: $why")\n            return 1\n        } }\n        0\n    }\n}\n`)
+    return await program(ctx, name, args)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+}, { signal: ctx.signal })
+
 /// The demo shows hills when a recipe is wrong; here that is a failure.
 const checkedLand = r => { if (/^(mistake: )?terrain: /m.test(r.text)) r.code ||= 1; return r }
 
@@ -301,14 +314,24 @@ export const MAKE = {
     }
   },
   vfx: {
-    about: 'Particle effects: list (words it knows), describe (--say, gives an effect and its review), refine (an effect plus --say), review, gallery, print, compare and fit (against --ref pictures).',
-    args: { do: act(['list', 'describe', 'refine', 'review', 'gallery', 'print', 'frames', 'compare', 'fit'], 'what to do'), what: what('preset, library name or .vfx file; several with commas for review and gallery'), say: SAY, ref: { type: 'string', about: 'reference pictures: one contact sheet, or files with commas' }, times: { type: 'string', about: 'seconds of the reference frames, "0,0.1,0.4"' }, grid: { type: 'string', about: 'columns,rows of a contact sheet' }, tries: { type: 'number', about: 'for fit, default 300' }, save: { ...SAVE, about: SAVE.about + ', .vfx' }, out: OUT },
+    about: 'Particle effects: describe (--say "the boss lands", gives an effect and its review), refine (an effect plus --say), review (a sheet and what is wrong; --game beside a person, --style NAME in an art style, --film out.avi or .png frame by frame), gallery, faults (what is wrong with many), list (words it knows), print, compare and fit (against --ref pictures).',
+    args: { do: act(['list', 'describe', 'refine', 'review', 'gallery', 'faults', 'print', 'frames', 'compare', 'fit'], 'what to do'), what: what('preset, library name or .vfx file; several with commas for review, gallery and faults'), say: SAY, game: { type: 'boolean', about: 'for review: in a game, beside two people, by day and by moonlight' }, style: { type: 'string', about: 'for review: the same in an art style, "cel" or "pencil line=3"' }, film: { type: 'string', about: 'for review: three seconds as an .avi under build/, or 24 frames one by one as a .png' }, ref: { type: 'string', about: 'reference pictures: one contact sheet, or files with commas' }, times: { type: 'string', about: 'seconds of the reference frames, "0,0.1,0.4"' }, grid: { type: 'string', about: 'columns,rows of a contact sheet' }, tries: { type: 'number', about: 'for fit, default 300' }, save: { ...SAVE, about: SAVE.about + ', .vfx' }, out: OUT },
     run: async (ctx, a) => {
-      const env = { ...HEADLESS, BONES_SIZE: '480x270', VFX_DO: a.do === 'print' ? 'print' : a.do, BONES_LAZY: '1' }, to = a.save && saving(a.save, '.vfx')
+      const env = { ...HEADLESS, BONES_SIZE: '480x270', VFX_DO: a.do, BONES_LAZY: '1', VFX_SHELF: join(ROOT, 'library/effects') }, to = a.save && saving(a.save, '.vfx')
       if (a.do === 'describe') env.VFX_SAY = need(a, 'say', 'the effect in words'); else if (a.do !== 'list' && !(a.do === 'fit' && !a.what)) env.VFX = need(a, 'what', 'a preset, a library name or a .vfx file').split(',').map(w => source('vfx', w.trim()) ?? w.trim()).join(',')
       if (a.do === 'refine') env.VFX_SAY = need(a, 'say', 'the change in words'); if (a.do === 'compare' || a.do === 'fit') env.VFX_REF = need(a, 'ref', 'the reference pictures').split(',').map(f => inside(f.trim(), ROOT, 'ref')).join(',')
       if (a.times) env.VFX_TIMES = a.times; if (a.grid) env.VFX_GRID = a.grid; if (a.tries) env.VFX_TRIES = String(a.tries)
+      if ((a.game || a.style || a.film) && a.do !== 'review') throw new Refusal('--game, --style and --film are for review', 'bones vfx review NAME --game')
+      if (a.film) { const o = output(a.film, a.film.endsWith('.avi') ? '.avi' : '.png'); return answer(await program(ctx, 'vfx_demo', [], { ...env, VFX_DO: 'film', VFX_OUT: o }, 600000), [o]) }
+      // In a game: the effect as text, whatever it was, and the stage plays it.
+      if (a.game || a.style) {
+        const one = await program(ctx, 'vfx_demo', [], { ...env, VFX_DO: 'print', VFX: env.VFX.split(',')[0] }); if (one.code || !/^effect /m.test(one.text)) return answer({ ...one, code: 1 })
+        const f = ctx.session.path('shots', `stage-${Date.now().toString(36)}.vfx`), o = shot(ctx, 'vfx-game', a.out); writeFileSync(f, one.text.slice(one.text.search(/^effect /m)) + '\n')
+        try { const r = await program(ctx, 'vfx_stage', [], { ...HEADLESS, BONES_SIZE: '960x540', BONES_FRAMES: '1500', BONES_LAZY: '1', VFX: f, VFX_OUT: o, ...(a.style ? { BONES_STYLE: a.style } : {}) }); r.text = r.text.split('\n').filter(l => !/^(level|theme) ?\w*:|^theme /.test(l)).join('\n'); return answer(r, [o]) } finally { rmSync(f, { force: true }) }
+      }
       const r = await program(ctx, 'vfx_demo', [], env, 600000); if (/cannot|\[bones gpu\]/.test(r.text)) r.code ||= 1
+      // The folder it wrote to is gone; the paths stand below.
+      r.text = r.text.replace(/^wrote build\/.*\n?/gm, '')
       const made = r.made.find(f => f.endsWith('.vfx')); if (to) { if (made) copyFileSync(made, to); else if (a.do === 'print') writeFileSync(to, r.text + '\n') }
       const pic = r.made.findIndex(f => f.endsWith('.png')); if (a.out && pic >= 0) { const o = output(a.out, '.png'); copyFileSync(r.made[pic], o); r.made[pic] = o } return answer(r, r.made, to)
     }
@@ -341,7 +364,7 @@ export const MAKE = {
     }
   },
   level: {
-    about: 'Levels for 2D games from a short text and a seed, seen from above (roguelike, dungeon, cave, farm, island) or from the side (platformer), each proved by playing it: guide (how to write one), new (a text to begin from: crypt, cave, farm, isle, ridge, drawn), check (faults with line and closest word, then the first levels), show (one level: letters with row and column, what stands where, what was left out, how it is won, and a picture with that way), many (over many seeds: how long, how full, how different, which failed and why).',
+    about: 'Levels for 2D games from a short text and a seed, seen from above (roguelike, dungeon, cave, farm, island) or from the side (platformer), each proved by playing it: guide (how to write one), new (a text to begin from: crypt, cave, farm, isle, ridge, drawn), check (faults with line and closest word, then the first levels and what is dull about them), show (one level: letters with row and column, what stands where, what was left out, how it is won, and a picture with that way), many (over many seeds: how long, how full, how different, which failed and why, what is dull and what to write instead).',
     args: { do: act(['guide', 'new', 'check', 'show', 'many'], 'what to do'), what: what('a .level file; for new: crypt cave farm isle ridge drawn'), seed: { type: 'string', about: 'for show: a number or words, default 1' }, seeds: { type: 'number', about: 'for many: how many, default 200' }, hero: { type: 'string', about: 'from the side: the numbers of your sprite.Feel and sprite.Walker, "speed=105 jump=52 w=10 h=14 cell=16"; or keep them in the text, in a line // hero: speed=105 …' }, pick: { type: 'string', about: 'decides picks of the text, as a game may with rules.choose: "mood:flooded", several with commas' }, game: { type: 'string', about: 'for new: the game whose assets get the text' }, save: { ...SAVE, about: SAVE.about + ', .level, for new' }, out: OUT },
     run: async (ctx, a) => {
       if (a.do === 'guide') return { text: readFileSync(join(ROOT, 'engine/gen/README.md'), 'utf8').trim() }
@@ -355,6 +378,18 @@ export const MAKE = {
       const f = source('', /[/\\]/.test(w) ? w : `./${w}`), more = [...a.hero ? [`hero=${a.hero}`] : [], ...a.pick ? [`pick=${a.pick}`] : []]
       if (a.do === 'show') { const out = shot(ctx, 'level', a.out), r = await program(ctx, 'sprite_tool', ['level', 'show', f, `seed=${a.seed ?? 1}`, ...more, `out=${out}`]); return answer(r, [out]) }
       return answer(await program(ctx, 'sprite_tool', ['level', a.do, f, ...a.do === 'many' ? [`seeds=${a.seeds ?? 200}`] : [], ...more]))
+    }
+  },
+  world: {
+    about: 'Many seeds of any maker of 3D worlds beside each other, and in words what is wrong and what is dull, worst first, each with how many seeds, an example and what to change: ways, stairs, doors, rooms, rivers, roads, trees, dead ends, seeds that look alike. A body walks them.',
+    args: { do: act(['many'], 'what to do'), what: what('words ("river village with an inn", "flooded crypt", castle, city), a .scene or .pieces file, a recipe file, or a game with a `survey_of`; without one its first scene'), seeds: { type: 'string', about: 'how many, or which: 24, 100..123, 5,9,12. Default 24' }, seed: { type: 'string', about: 'only this one, in large' }, at: { type: 'string', about: 'with seed: look at this spot, x,y,z as a finding names it' }, maker: { type: 'string', choices: ['dungeon', 'village', 'house', 'castle', 'land', 'city', 'harbour', 'station'], about: 'when the words alone would choose another' }, pair: { type: 'string', about: 'PNG file under build/ for the two seeds most alike, in large' }, body: { type: 'string', choices: ['yes', 'no'], about: 'no: only `nav` looks for ways, quicker' }, out: OUT },
+    run: async (ctx, a) => {
+      const w = a.what?.trim() ?? ''; if (!w && !a.maker) throw new Refusal('"many" needs what: words, a file or a game', 'bones world many "river village" --seeds 12'); if (a.at && !a.seed) throw new Refusal('--at needs --seed', 'a finding names both')
+      const out = shot(ctx, 'world', a.out), pair = a.pair && output(a.pair, '.png'), more = [...a.seed ? [`seed=${a.seed}`] : [`seeds=${a.seeds ?? 24}`], ...a.at ? [`at=${a.at}`] : [], ...a.body === 'no' ? ['body=no'] : [], ...pair ? [`pair=${pair}`] : [], `out=${out}`]
+      const g = !a.maker && /^[a-z][a-z0-9_]*$/.test(w) && existsSync(join(ROOT, 'games', w, 'package.blood')) ? w : '', own = g && makerOf(g)
+      if (own) return answer(await surveyed(ctx, g, more), [out, pair].filter(Boolean))
+      const f = g ? sceneOf(g) : /[/\\]/.test(w) || /\.(scene|pieces)$/.test(w) ? source('', /[/\\]/.test(w) ? w : `./${w}`) : ''
+      return answer(await program(ctx, 'world_tool', [...f ? [`file=${f}`] : w ? w.replaceAll('=', ' ').split(/\s+/) : [], ...a.maker ? [`maker=${a.maker}`] : [], ...more], { BONES_PROJECT: ROOT, ...f.endsWith('.scene') ? await blocksOf(ctx, f) : {} }), [out, pair].filter(Boolean))
     }
   },
   scene: {

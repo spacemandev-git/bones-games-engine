@@ -1,0 +1,205 @@
+/// Pictures of a world without a graphics card: every triangle, one light, the same for every maker, so that worlds are compared and not renderers.
+namespace survey
+
+/// Triangles by where they lie on the map, so that a view passes over what it cannot see.
+struct Cell { lo: math.Vec3, hi: math.Vec3, from: u64, to: u64 }
+struct Laid { cells: Vec<Cell> = [], order: Vec<u32> = [] }
+fn lay(w: World) -> Laid {
+    let b = w.bounds()
+    if w.tris.len() == 0 { return Laid {} }
+    let side = 6.0f32.max((b.max.x - b.min.x).max(b.max.z - b.min.z) / 60.0)
+    let nx = ((b.max.x - b.min.x) / side).floor().to_u64() + 1
+    let nz = ((b.max.z - b.min.z) / side).floor().to_u64() + 1
+    let of: Vec<u32> = Vec.with_capacity(w.tris.len())
+    let count: Vec<u64> = Vec.filled(nx * nz + 1, 0u64)
+    for t in w.tris {
+        let (x, z) = ((t.a.x + t.b.x + t.c.x) / 3.0 - b.min.x, (t.a.z + t.b.z + t.c.z) / 3.0 - b.min.z)
+        let k = std.num.min((z / side).to_u64(), nz - 1) * nx + std.num.min((x / side).to_u64(), nx - 1)
+        of.push(k.to_u32())
+        count[k + 1] += 1
+    }
+    for k in 0..nx * nz { count[k + 1] += count[k] }
+    let next = count.clone()
+    let o = Laid { cells: [Cell { lo: math.Vec3.splat(1.0e9), hi: math.Vec3.splat(-1.0e9), from: count[k], to: count[k + 1] } for k in 0..nx * nz], order: Vec.filled(w.tris.len(), 0u32) }
+    for i in 0..of.len() {
+        let (k, t) = (of[i].to_u64(), w.tris[i])
+        o.order[next[k]] = i.to_u32()
+        next[k] += 1
+        o.cells[k].lo = o.cells[k].lo.min(t.a.min(t.b).min(t.c))
+        o.cells[k].hi = o.cells[k].hi.max(t.a.max(t.b).max(t.c))
+    }
+    o
+}
+
+const NOTHING: u8 = 255
+/// What is seen in each pixel: its colour in the light, what it belongs to, and how far it is (from above: how high it lies).
+struct Shot { w: u64, h: u64, ink: Vec<u32>, of: Vec<u8>, far: Vec<f32> }
+fn Shot.new(w: u32, h: u32, far: f32) -> Shot {
+    let n = w.to_u64() * h.to_u64()
+    Shot { w: w.to_u64(), h: h.to_u64(), ink: Vec.filled(n, 0u32), of: Vec.filled(n, NOTHING), far: Vec.filled(n, far) }
+}
+@derive(Copy) struct Dot { x: f64, y: f64, q: f64 }
+/// Fills a triangle; the larger `q` lies in front. Neighbours share their edges to the last bit, so no slit opens between them.
+fn Shot.fill(mut s: Shot, a: Dot, b: Dot, c: Dot, ink: u32, of: u8) {
+    let area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)
+    if area.abs() < 0.000000001 { return }
+    let (w, h) = (s.w.to_f64() - 1.0, s.h.to_f64() - 1.0)
+    let (x0, x1) = ((a.x.min(b.x).min(c.x) - 0.5).ceil().max(0.0), (a.x.max(b.x).max(c.x) - 0.5).floor().min(w))
+    let (y0, y1) = ((a.y.min(b.y).min(c.y) - 0.5).ceil().max(0.0), (a.y.max(b.y).max(c.y) - 0.5).floor().min(h))
+    if x0 > x1 || y0 > y1 { return }
+    let k = 1.0 / area
+    let (du, dv) = ((b.y - c.y) * k, (c.y - a.y) * k)
+    let px = x0 + 0.5
+    for j in y0.to_u64()..=y1.to_u64() {
+        let py = j.to_f64() + 0.5
+        let u = ((b.x - px) * (c.y - py) - (c.x - px) * (b.y - py)) * k
+        let v = ((c.x - px) * (a.y - py) - (a.x - px) * (c.y - py)) * k
+        let row = j * s.w + x0.to_u64()
+        for i in 0..=(x1 - x0).to_u64() {
+            let (p, r) = (u + du * i.to_f64(), v + dv * i.to_f64())
+            let t = 1.0 - p - r
+            if p < -0.0000001 || r < -0.0000001 || t < -0.0000001 { continue }
+            let q = (p * a.q + r * b.q + t * c.q).to_f32()
+            if q > s.far[row + i] {
+                s.far[row + i] = q
+                s.ink[row + i] = ink
+                s.of[row + i] = of
+            }
+        }
+    }
+}
+fn lit(ink: u32, k: f32) -> u32 {
+    let e = k.max(0.0).sqrt()
+    let out: u32 = 0
+    for i in [16u32, 8, 0] { out = out * 256 + ((ink >> i & 255).to_f32() * e + 0.5).min(255.0).to_u32() }
+    out
+}
+const SUN: math.Vec3 = math.Vec3 { x: 0.46, y: 0.81, z: 0.36 }
+/// Sun and sky outside; inside a lamp in the walker's hand. Both sides of a triangle are lit, for makers wind them as they like.
+fn light(n: math.Vec3, look: math.Vec3, closed: bool, of: Of) -> f32 {
+    let face = n.dot(look).abs()
+    if closed { return 0.22 + 0.62 * face + 0.16 * (n.y * 0.5 + 0.5) }
+    if of == .Water { return 0.75 + 0.25 * (1.0 - face) }
+    0.34 + 0.72 * n.dot(SUN).max(0.0) + 0.16 * (n.y * 0.5 + 0.5) + 0.1 * face
+}
+
+/// An eye and what it looks at. `wide`: half the width that is seen at one metre; 0.84 is a view of 80 degrees.
+@derive(Copy) struct Eye { at: math.Vec3, to: math.Vec3, wide: f32 = 0.84 }
+const NEAR: f32 = 0.06
+fn World.look(w: World, l: Laid, e: Eye, wide: u32, high: u32) -> Shot {
+    let s = Shot.new(wide, high, 0.0)
+    let front = e.to.sub(e.at).normalize_or_zero()
+    let side = front.cross(math.Vec3.Y).normalize_or_zero()
+    let up = side.cross(front)
+    let half = wide.to_f32() * 0.5
+    let f = half / e.wide
+    // A cell is seen when the ball around it reaches into the cone of the view.
+    let (tan, tall) = (e.wide, high.to_f32() * 0.5 / f)
+    let (kx, ky) = ((1.0 + tan * tan).sqrt(), (1.0 + tall * tall).sqrt())
+    for c in l.cells {
+        if c.from == c.to { continue }
+        let mid = c.lo.add(c.hi).scale(0.5).sub(e.at)
+        let r = c.hi.sub(c.lo).length() * 0.5
+        let z = mid.dot(front)
+        if z < -r || mid.dot(side).abs() > z.max(0.0) * tan + r * kx || mid.dot(up).abs() > z.max(0.0) * tall + r * ky { continue }
+        for i in c.from..c.to {
+            let t = w.tris[l.order[i].to_u64()]
+            let (a, b, d) = (t.a.sub(e.at), t.b.sub(e.at), t.c.sub(e.at))
+            let q = [v3(a.dot(side), a.dot(up), a.dot(front)), v3(b.dot(side), b.dot(up), b.dot(front)), v3(d.dot(side), d.dot(up), d.dot(front))]
+            if q[0].z < NEAR && q[1].z < NEAR && q[2].z < NEAR { continue }
+            let n = b.sub(a).cross(d.sub(a)).normalize_or_zero()
+            if n.dot(a) > 0.0 { n = n.neg() }
+            let ink = lit(t.ink, light(n, a.normalize_or_zero(), w.closed, t.of))
+            let of = t.of.number()
+            if q[0].z >= NEAR && q[1].z >= NEAR && q[2].z >= NEAR {
+                s.fill(seen(q[0], f, half, high), seen(q[1], f, half, high), seen(q[2], f, half, high), ink, of)
+                continue
+            }
+            let poly: Vec<Dot> = []
+            for k in 0..3u64 {
+                let (p, r2) = (q[k], q[(k + 1) % 3])
+                if p.z >= NEAR { poly.push(seen(p, f, half, high)) }
+                if (p.z >= NEAR) != (r2.z >= NEAR) {
+                    let cut = p.mix(r2, (NEAR - p.z) / (r2.z - p.z))
+                    poly.push(seen(v3(cut.x, cut.y, NEAR), f, half, high))
+                }
+            }
+            for k in 2..poly.len() { s.fill(poly[0], poly[k - 1], poly[k], ink, of) }
+        }
+    }
+    for i in 0..s.far.len() { s.far[i] = if s.far[i] > 0.0 { 1.0 / s.far[i] } else { 1.0e9 } }
+    s
+}
+@inline fn seen(p: math.Vec3, f: f32, half: f32, high: u32) -> Dot {
+    let q = 1.0 / p.z.to_f64()
+    Dot { x: half.to_f64() + f.to_f64() * p.x.to_f64() * q, y: high.to_f64() * 0.5 - f.to_f64() * p.y.to_f64() * q, q }
+}
+/// The map as it is drawn: which part of the world, and how many pixels a metre is.
+@derive(Copy) struct Chart { x0: f32, z0: f32, scale: f32 }
+fn Chart.at(c: Chart, p: math.Vec3) -> (f32, f32) { ((p.x - c.x0) * c.scale, (p.z - c.z0) * c.scale) }
+/// From straight above, north (-z) up. With `cut` only the storey under that height, its walls as lines where the cut goes through them.
+fn World.above(w: World, c: Chart, wide: u32, high: u32, cut: Option<f32>) -> Shot {
+    let s = Shot.new(wide, high, -1.0e9)
+    let top = cut ?? 1.0e9
+    let walls: Vec<(f32, f32, f32, f32)> = []
+    for t in w.tris {
+        let (lo, hi) = (t.a.y.min(t.b.y).min(t.c.y), t.a.y.max(t.b.y).max(t.c.y))
+        if lo > top || (cut is .Some(_) && hi < top - 3.2) { continue }
+        let n = t.b.sub(t.a).cross(t.c.sub(t.a)).normalize_or_zero()
+        if hi > top {
+            // Where the cut goes through a wall.
+            let ends: Vec<(f32, f32)> = []
+            for (p, q) in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] { if (p.y > top) != (q.y > top) { ends.push(c.at(p.mix(q, (top - p.y) / (q.y - p.y)))) } }
+            if ends.len() == 2 && t.of != .Ground { walls.push((ends[0].0, ends[0].1, ends[1].0, ends[1].1)) }
+            if n.y.abs() > 0.4 { continue }
+        }
+        if n.y < 0.0 { n = n.neg() }
+        let (p, q, r) = (c.at(t.a), c.at(t.b), c.at(t.c))
+        s.fill(Dot { x: p.0.to_f64(), y: p.1.to_f64(), q: t.a.y.to_f64() }, Dot { x: q.0.to_f64(), y: q.1.to_f64(), q: t.b.y.to_f64() }, Dot { x: r.0.to_f64(), y: r.1.to_f64(), q: t.c.y.to_f64() }, lit(t.ink, light(n, math.Vec3.Y, false, t.of)), t.of.number())
+    }
+    for (x0, y0, x1, y1) in walls {
+        let n = (x1 - x0).abs().max((y1 - y0).abs()).ceil().max(1.0).min(4000.0)
+        for k in 0..=n.to_u32() {
+            let (x, y) = (x0 + (x1 - x0) * k.to_f32() / n, y0 + (y1 - y0) * k.to_f32() / n)
+            for (dx, dy) in [(0.0f32, 0.0f32), (1.0, 0.0), (0.0, 1.0)] {
+                if x + dx < 0.0 || y + dy < 0.0 || x + dx >= wide.to_f32() || y + dy >= high.to_f32() { continue }
+                let i = (y + dy).to_u64() * s.w + (x + dx).to_u64()
+                s.ink[i] = 0x2a2622
+                s.of[i] = Of.Built.number()
+            }
+        }
+    }
+    s
+}
+/// Air and lines at edges, then every four pixels into one.
+fn Shot.picture(s: Shot, top: bool, closed: bool) -> scene.Canvas {
+    let o = scene.Canvas.new((s.w / 2).to_u32(), (s.h / 2).to_u32(), scene.Ink { r: 0, g: 0, b: 0 })
+    let (lo, hi) = (1.0e9f32, -1.0e9f32)
+    if top { for i in 0..s.far.len() { if s.of[i] != NOTHING {
+        lo = lo.min(s.far[i])
+        hi = hi.max(s.far[i])
+    } } }
+    let sum: Vec<u32> = Vec.filled(o.px.len(), 0u32)
+    for y in 0..s.h / 2 * 2 { for x in 0..s.w / 2 * 2 {
+        let i = y * s.w + x
+        let c = [(s.ink[i] >> 16 & 255).to_f32(), (s.ink[i] >> 8 & 255).to_f32(), (s.ink[i] & 255).to_f32()]
+        if s.of[i] == NOTHING {
+            // Out of a level under a roof nothing should be seen: what is empty there shines.
+            let t = y.to_f32() / s.h.to_f32()
+            c = if top { [34.0, 37.0, 43.0] } else if closed { [255.0, 40.0, 190.0] } else { [150.0 + 60.0 * t, 185.0 + 35.0 * t, 225.0 + 5.0 * t] }
+        } else if top {
+            let k = 0.80 + 0.25 * (s.far[i] - lo) / (hi - lo).max(4.0)
+            for q in 0..3u64 { c[q] = c[q] * k }
+        } else {
+            let d = s.far[i]
+            let edge = (if x + 1 < s.w { (s.far[i + 1] - d).abs() } else { 0.0 }).max(if y + 1 < s.h { (s.far[i + s.w] - d).abs() } else { 0.0 })
+            let dark: f32 = if edge > 0.06 * d + 0.05 { 0.72 } else { 1.0 }
+            let (air, sky): (f32, [f32; 3]) = if closed { (d / (d + 26.0), [20.0, 20.0, 26.0]) } else { (d * d / (d * d + 420.0 * 420.0), [196.0, 212.0, 226.0]) }
+            for q in 0..3u64 { c[q] = c[q] * dark * (1.0 - air) + sky[q] * air }
+        }
+        let j = (y / 2 * (s.w / 2) + x / 2) * 4
+        for q in 0..3u64 { sum[j + q] += c[q].clamp(0.0, 255.0).to_u32() }
+    } }
+    for i in 0..sum.len() { if i % 4 != 3 { o.px[i] = ((sum[i] + 2) / 4).to_u8() } }
+    o
+}
