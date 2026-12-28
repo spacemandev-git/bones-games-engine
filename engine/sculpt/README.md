@@ -19,6 +19,7 @@ Why it is made this way: [ways.md](../../notes/next/sculpt/ways.md).
 `wear cuirass chestplate backplate slot=chest layer=armour hides=chest,belly` in a text with a `body` puts parts together to one piece. `let (one, note) = r.piece("cuirass")?` is the recipe of that piece alone, laid round the same body; make it, call `sculpt.bare_bones` on each level, turn it and write it with `gltf.noted(bytes, "gear", "\"$note\"")`. From the command line: `sculpt export FILE --piece cuirass --save build/cuirass.glb`.
 - The body is at rest, the file faces +Z, the piece has a map of its own and only the joints it hangs on with those above them, under our names; no clips.
 - `asset.extras.gear` says `slot=chest layer=armour hides=chest,belly`. Slots: head face neck chest shoulders arms hands waist legs feet back main_hand off_hand. Layers: cloth (0 to 6 mm over the skin), armour (from 8 mm), cloak. Hides: hair beard ears face head neck chest belly hips upper_arms forearms hands thighs shins feet, one side alone as `hand_l`.
+- `body=` after that: how wide the body it was laid round is, see `girth.blood`, so that a game can fit it to another.
 - A triangle of the wearer goes if all its corners are hidden, so a piece should reach 20 mm beyond the edge of what it hides.
 
 ## How it works, and its three interfaces
@@ -42,10 +43,17 @@ Each file begins with the promises of its interface. Whoever keeps them can work
 | A, words and guide | `words.blood`, `read.blood`, `faults.blood`, `guide.blood` | |
 | B, shapes | `distance.blood`, `bounds.blood` | |
 | C, mesh and map | `net.blood`, `grid.blood`, `thin.blood`, `zones.blood`, `far.blood`, `unwrap.blood`, `lay.blood`, `bake.blood`, `module.blood`, `rim.blood` | |
-| D, painter | `paint.blood`, `marks.blood` | the fields of `Place` |
-| E, bodies and hands | `body.blood` | |
+| D, painter | `paint.blood`, `marks.blood`, `form.blood`, `years.blood` | the fields of `Place` |
+| E, bodies and hands | `body.blood` | a hand or a glove goes in where a text says `flesh` (`Form.Body`, the field `Body.g`); the word `glove` is kept free for it |
 
 `recipe.blood` belongs to nobody alone: add fields at the end of their struct, each with a default under which old recipes stay what they were. The same for `read.blood` while A has not begun: B, D and E add the line in `words.blood` that lists their word and the one that reads it, nothing else. Need a change in a file of others? Ask its owner, or put it into a commit of its own and say so. The same text gives the same bytes: after a change that should not alter the picture compare the sums of the examples.
+
+## Paint, what the tool does by itself
+Beside released figures ours looked clean and even, and counts of the bare colour map said why. So, unless a text says otherwise:
+- Every face larger than a hand carries scratches, runs and stains, `field=` 0 to 2 on a line `mat`. They have places in space (`years.blood`), so the left is never the right.
+- Colours are two thirds as strong as written, and white leaves room for the light on rims; `strong` keeps a colour as it is, for one small thing.
+- Gaps behind plates and between parts are nearly black, whole masses shade one another, and no two rims are worn alike.
+- Roughness goes with all of it. Nothing gets darker towards the ground, only where a thing stands.
 
 ## Several things on one map, and pieces that meet
 `module wall wall_stones wall_foot at=(0,0,0) wide=1` makes the parts it names one of several things in a file: walls, a gate, a crate, all on one square of maps, so a whole street of them is one set of pictures on the card. [masonry.txt](../../library/sculpts/masonry.txt) has seven. A scene takes one by name: `model file=masonry.glb part=wall`.
