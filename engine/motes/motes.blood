@@ -1,0 +1,767 @@
+/// The compute shaders of `vfx` once more for the processor, for devices that have none (`rhi.caps().compute` is false, as in WebGL2): births, motion and hits (`SIM`),
+/// what is in sight, its colours and its order (`GATHER`, `SORT`), and the smoke's own shade (`SHADE`). The records it reads and writes are theirs, word for word, and so are the
+/// formulas: whoever changes one of the two changes the other. `games/vfx_test` compares them.
+namespace motes
+
+/// Floats of a definition and of a run, and particles of a block: as in `vfx`.
+const DEF: u64 = 448
+const RUN: u64 = 32
+const LEVELS: u64 = 4
+const DT: f32 = 0.016666668
+const POINTS: u64 = 24
+const HIT: u32 = 1
+const DIED: u32 = 2
+const REST: u32 = 4
+const TURN: f32 = 6.2831853
+const NONE: u32 = 0xffffffff
+/// The numbers of a definition that stand before its curves.
+const HEAD: u64 = 64
+
+/// `P` of the shaders.
+@derive(Copy) struct Mote { at: math.Vec3, age: f32, v: math.Vec3, life: f32, seed: u32, angle: f32, run: u32, flags: u32 }
+const NOBODY: Mote = Mote { at: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, age: 0.0, v: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, life: 0.0, seed: 0, angle: 0.0, run: 0, flags: 0 }
+/// `Run` of the shaders, with names.
+@derive(Copy) struct Run {
+    def: u64, base: u64, cap: u64, from: u32, end: u32, up: u32, fresh: bool, trail: u32
+    scale: f32, grid: f32, seed: u32, shown: f32
+    /// How far a layer that lasts has opened.
+    open: f32
+    x: math.Vec3, y: math.Vec3, z: math.Vec3, at: math.Vec3, was: math.Vec3
+    tint: math.Vec3, alpha: f32
+}
+/// What the sprites are chosen and ordered for.
+@derive(Copy) struct Sight {
+    /// `view_proj`, and the numbers of `proj` that say how wide it sees and whether it is parallel.
+    vp: math.Mat4
+    eye: math.Vec3
+    wide: f32
+    high: f32
+    /// `proj[3][3]` and `proj[2][2]`.
+    flat: f32 = 0.0
+    deep: f32 = 0.0
+    /// Towards the sun.
+    sun: math.Vec3
+    /// Seconds before the last tick that is drawn.
+    ago: f32 = 0.0
+    /// Something hides what is behind it, so the order counts.
+    layered: bool = true
+    /// Smoke grids in use.
+    grids: u32 = 0
+}
+@derive(Copy) struct Wind { x: f32 = 0.0, z: f32 = 0.0, gust: f32 = 0.0 }
+/// One effect's smoke: 16 cells a side.
+const SIDE: i32 = 16
+const CELLS: u64 = 4096
+/// A light as `BonesLight` has it.
+@derive(Copy) struct Lamp { pos: math.Vec3, range: f32, color: math.Vec3, kind: f32, dir: math.Vec3, cone: f32 }
+
+pub struct Motes {
+    pool: Vec<Mote> = []
+    /// The last points of the trails.
+    hist: Vec<f32> = []
+    defs: Vec<f32> = []
+    runs: Vec<f32> = []
+    land: Vec<f32> = []
+    curl: Vec<f32> = []
+    /// Sprites that `look` found.
+    count: u64 = 0
+    /// Steps of `rehearse` that are done.
+    dry: u32 = 0
+    keys: Vec<u32> = []
+    loose: Vec<u32> = []
+    /// `bounds` of the shaders: the room of each grid in 1/64 m.
+    bounds: Vec<i32> = []
+    /// Sun, sky and density of every cell of every grid, and what each effect gives off, as one lamp: how bright, and where times how much, eight numbers.
+    shade: Vec<f32> = []
+    glow: Vec<f32> = []
+    grid: Vec<f32> = []
+    sums: Vec<f32> = []
+    state: u32 = 0
+}
+
+@overflow(wrap) fn hash(x: u32) -> u32 {
+    let s = x * 747796405 + 2891336453
+    let w = ((s >> ((s >> 28) + 4)) ^ s) * 277803737
+    (w >> 22) ^ w
+}
+@overflow(wrap) fn mixed(a: u32, b: u32) -> u32 { hash(hash(a) ^ (b * 2654435769)) }
+fn unit(h: u32) -> f32 { (h >> 8).to_f32() / 16777216.0 }
+@inline(never) fn hash01(a: u32, b: u32) -> f32 { unit(mixed(a, b)) }
+fn lerp(a: f32, b: f32, k: f32) -> f32 { a * (1.0 - k) + b * k }
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+fn bits(x: f32) -> u32 { x.to_bits() }
+/// A number as a half, as `pack2x16float` writes it.
+@inline(never) fn half(x: f32) -> u32 {
+    let b = x.to_bits()
+    let sign = (b >> 16) & 0x8000
+    let e = (b >> 23) & 255
+    if e >= 143 { return sign | 0x7bff }
+    if e <= 112 { return sign }
+    sign | (((b & 0x7fffffff) - 0x38000000 + 0x1000) >> 13)
+}
+
+@inline(never) @overflow(wrap) fn read(words: [f32], slot: u64) -> Run {
+    let w = words[slot * RUN..slot * RUN + RUN]
+    Run {
+        def: bits(w[0]).to_u64() * DEF, base: bits(w[1]).to_u64(), cap: bits(w[2]).to_u64(), from: bits(w[3])
+        end: bits(w[4]), up: bits(w[5]), fresh: bits(w[6]) == 1, trail: bits(w[7])
+        scale: w[8], grid: w[9], seed: bits(w[10]), shown: w[11], open: w[27]
+        x: v3(w[12], w[13], w[14]), y: v3(w[16], w[17], w[18]), z: v3(w[20], w[21], w[22]), at: v3(w[15], w[19], w[23])
+        was: v3(w[24], w[25], w[26]), tint: v3(w[28], w[29], w[30]), alpha: w[31]
+    }
+}
+@inline(never) fn Run.turn(r: Run, v: math.Vec3) -> math.Vec3 { r.x.scale(v.x).add(r.y.scale(v.y)).add(r.z.scale(v.z)) }
+
+
+@inline(never) @overflow(wrap) fn head(defs: [f32], at: u64) -> [f32; 64] {
+    let o = [0.0f32; 64]
+    for i in 0..HEAD { o[i] = defs[at + i] }
+    o
+}
+@inline(never) fn size_of(d: [f32], seed: u32) -> f32 { lerp(d[2], d[3], hash01(seed, 91)) }
+/// How large a particle is now.
+@inline(never) fn wide(d: [f32], p: Mote, scale: f32) -> f32 { size_of(d, p.seed) * lut(d, 1, 3, p.age / p.life) * scale }
+/// One value of a row of a definition, at `t` of a life.
+@inline(never) @overflow(wrap) fn lut(d: [f32], row: u64, part: u64, t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0) * 31.0
+    let i = x.to_u64()
+    let b = 64 + row * 128 + part
+    let k = x - i.to_f32()
+    lerp(d[b + i * 4], d[b + std.num.min(i + 1, 31) * 4], k)
+}
+
+//# Births
+@inline(never) fn Motes.roll(mut m: Motes) -> f32 {
+    m.state = hash(m.state)
+    unit(m.state)
+}
+fn Motes.pick(mut m: Motes, lo: f32, hi: f32) -> f32 { lerp(lo, hi, m.roll()) }
+@inline(never) fn Motes.ball(mut m: Motes) -> math.Vec3 {
+    let z = m.roll() * 2.0 - 1.0
+    let a = m.roll() * TURN
+    let r = std.f32.max(1.0 - z * z, 0.0).sqrt()
+    v3(r * a.cos(), z, r * a.sin())
+}
+@inline(never) fn Motes.around(mut m: Motes, d: math.Vec3, angle: f32) -> math.Vec3 {
+    if angle >= 3.1415 { return m.ball() }
+    let c = lerp(1.0, angle.cos(), m.roll())
+    let s = std.f32.max(1.0 - c * c, 0.0).sqrt()
+    let a = m.roll() * TURN
+    let u = d.cross(if d.y.abs() > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }).normalize_or_zero()
+    d.scale(c).add(u.scale(a.cos()).add(d.cross(u).scale(a.sin())).scale(s))
+}
+@inline(never) @overflow(wrap) fn Motes.birth(mut m: Motes, r: Run, seed: u32, part: f32, parent: Option<(math.Vec3, math.Vec3)>, wind: Wind) -> Mote {
+    let d = head(m.defs, r.def)
+    m.state = seed
+    let ext = v3(d[13], d[14], d[15])
+    let shell = d[19]
+    let o = math.Vec3.ZERO
+    let n = v3(0.0, 1.0, 0.0)
+    let dir = v3(d[8], d[9], d[10])
+    let wide = d[11]
+    match d[12].to_u32() {
+        1 => {
+            n = m.ball()
+            let e = if ext.y == 0.0 && ext.z == 0.0 { math.Vec3.splat(ext.x) } else { ext }
+            o = n.mul(e).scale(lerp(m.roll().pow(0.3333), 1.0, shell))
+        }
+        2 => {
+            let a = m.roll() * TURN
+            let k = m.roll().sqrt()
+            n = v3(a.cos(), 0.0, a.sin())
+            o = n.scale(ext.x * lerp(k, 1.0, shell))
+            dir = dir.add(n.scale(k * std.f32.min(wide, 1.4).tan())).normalize_or_zero()
+            wide = 0.0
+        }
+        3 => {
+            let a = m.roll() * TURN
+            n = v3(a.cos(), 0.0, a.sin())
+            let b = m.ball()
+            o = n.scale(ext.x).add(b.scale(m.roll().pow(0.3333) * ext.y))
+        }
+        4 => {
+            let a = m.roll() * TURN
+            n = v3(a.cos(), 0.0, a.sin())
+            o = n.scale(ext.x * lerp(m.roll().sqrt(), 1.0, shell))
+        }
+        5 => {
+            let (x, y) = (m.roll(), m.roll())
+            o = v3(x * 2.0 - 1.0, y * 2.0 - 1.0, m.roll() * 2.0 - 1.0).mul(ext)
+            n = o.add(math.Vec3.splat(0.00001)).normalize_or_zero()
+        }
+        6 => {
+            o = ext.scale(m.roll())
+            n = m.around(ext.add(math.Vec3.splat(0.00001)).normalize_or_zero(), 1.5707963)
+        }
+        7 => {
+            let s = (m.land[5].to_u64() + d[60].to_u64()) * 4
+            let many = m.land[s + 1]
+            let k = (m.land[s].to_u64() + 2 * std.num.min((m.roll() * many).to_u64(), many.to_u64() - 1)) * 4
+            o = v3(m.land[k], m.land[k + 1], m.land[k + 2])
+            n = v3(m.land[k + 4], m.land[k + 5], m.land[k + 6])
+        }
+        _ => { n = m.ball() }
+    }
+    o = o.add(v3(d[16], d[17], d[18]))
+    let rl = (o.x * o.x + o.z * o.z).sqrt()
+    let way = m.around(dir, wide)
+    let v = way.scale(m.pick(d[4], d[5]))
+    v = v.add(n.scale(m.pick(d[6], d[7])))
+    if rl > 0.0001 { v = v.add(v3(o.z, 0.0, -o.x).scale(m.pick(d[32], d[33]) / rl)) }
+    let span = if r.fresh && parent.is_none() && d[52] > 0.0 { d[52] } else { DT }
+    let early = (1.0 - part) * span
+    let (base, own) = if parent is .Some(q) { q } else { (r.was.add(r.at.sub(r.was).scale(part)), r.at.sub(r.was).scale(1.0 / DT)) }
+    let vel = r.turn(v).scale(r.scale).add(own.scale(d[23]))
+    let life = m.pick(d[0], d[1])
+    let angle = m.pick(d[36], d[37]) * std.f32.PI / 180.0
+    let born = base.add(r.turn(o).scale(r.scale))
+    let p = Mote { at: born.add(vel.scale(early)), age: early, v: vel, life, seed, angle, run: 0, flags: 0 }
+    if span > DT { m.ahead(mut p, born, d, r.scale, wind) }
+    p
+}
+/// A particle of a layer with a negative delay is as old at the start as if it had been born then: where weight, drag and wind had taken it, without noise.
+@inline(never) @overflow(wrap) fn Motes.ahead(m: Motes, mut p: Mote, born: math.Vec3, d: [f32], scale: f32, wind: Wind) {
+    let k = std.f32.max(d[21] + d[22], 0.01)
+    let e = (-k * p.age).exp()
+    let last = v3(wind.x * d[22], -d[20] * scale, wind.z * d[22]).scale(1.0 / k)
+    let rest = p.v.sub(last)
+    p.at = born.add(last.scale(p.age)).add(rest.scale((1.0 - e) / k))
+    p.v = last.add(rest.scale(e))
+    let mode = d[48].to_u32()
+    let low = m.height(p.at.x, p.at.z)
+    if mode & 3 != 1 || p.at.y >= low { return }
+    p.at.y = low + size_of(d, p.seed) * scale * 0.35
+    if mode >> 2 == 2 { p.life = -1.0 } else {
+        p.flags = REST
+        p.v = math.Vec3.ZERO
+    }
+}
+
+//# The ground
+@overflow(wrap) fn Motes.cell(m: Motes, x: i32, z: i32) -> f32 {
+    let n = m.land[0].to_i32()
+    m.land[(8 + std.num.clamp(z, 0, n - 1) * n + std.num.clamp(x, 0, n - 1)).to_u64()]
+}
+@inline(never) @overflow(wrap) fn Motes.height(m: Motes, x: f32, z: f32) -> f32 {
+    if m.land.len() < 8 { return 0.0 }
+    if m.land[0] < 2.0 { return m.land[4] }
+    let gx = ((x - m.land[2]) / m.land[1]).clamp(0.0, m.land[0] - 1.0)
+    let gz = ((z - m.land[3]) / m.land[1]).clamp(0.0, m.land[0] - 1.0)
+    let (i, k) = (gx.to_i32(), gz.to_i32())
+    let (fx, fz) = (gx - i.to_f32(), gz - k.to_f32())
+    lerp(lerp(m.cell(i, k), m.cell(i + 1, k), fx), lerp(m.cell(i, k + 1), m.cell(i + 1, k + 1), fx), fz)
+}
+
+//# Swirling air: the curl of a noise that repeats every eight metres of a layer's scale, on 32 points a side. `BAKE` draws the same into a texture.
+@overflow(wrap) fn slope(x: i32, y: i32, z: i32, s: u32) -> math.Vec3 {
+    let h = mixed((x & 3).to_u32() + (y & 3).to_u32() * 157 + (z & 3).to_u32() * 24611, s)
+    let up = unit(h) * 2.0 - 1.0
+    let a = unit(hash(h)) * TURN
+    let r = (1.0 - up * up).sqrt()
+    v3(r * a.cos(), r * a.sin(), up)
+}
+fn ease(f: f32) -> f32 { f * f * f * (f * (f * 6.0 - 15.0) + 10.0) }
+/// The noise on 32 points along axis `a` and the one after the last, which is the first again: `t` and `u` say where the line lies on the two axes that follow. Along a line the
+/// four planes of slopes it crosses stay the same, so what they give is put together once.
+@inline(never) @overflow(wrap) fn line(slopes: [math.Vec3], a: u64, t: u64, u: u64, mut out: [f32]) {
+    let (ft, fu) = (((t & 7).to_f32() + 0.5) / 8.0, ((u & 7).to_f32() + 0.5) / 8.0)
+    let (kt, ku) = (ease(ft), ease(fu))
+    let step: [u64; 3] = [1, 4, 16]
+    let (sa, st, su) = (step[a], step[(a + 1) % 3], step[(a + 2) % 3])
+    // Of each plane: what it gives where the line meets it, and what is added a cell further on.
+    let (base, rise) = ([0.0f32, 0.0, 0.0, 0.0], [0.0f32, 0.0, 0.0, 0.0])
+    for p in 0..4u64 { for c in 0..4u64 {
+        let (i, j) = (c & 1, c >> 1)
+        let q = slopes[p * sa + ((t / 8 + i) & 3) * st + ((u / 8 + j) & 3) * su]
+        let g = [q.x, q.y, q.z]
+        let w = (if i == 1 { kt } else { 1.0 - kt }) * (if j == 1 { ku } else { 1.0 - ku })
+        base[p] += w * (g[(a + 1) % 3] * (ft - i.to_f32()) + g[(a + 2) % 3] * (fu - j.to_f32()))
+        rise[p] += w * g[a]
+    } }
+    for i in 0..32u64 {
+        let (p, f) = (i / 8, (i & 7).to_f32() / 8.0)
+        let q = (p + 1) & 3
+        out[i] = lerp(base[p] + rise[p] * f, base[q] + rise[q] * (f - 1.0), ease(f))
+    }
+    out[32] = out[0]
+}
+@inline(never) @overflow(wrap) fn climbs(mut out: [f32], at: u64, step: u64, line: [f32], k: f32) { for i in 0..32u64 { out[at + i * step] += (line[i + 1] - line[i]) * k } }
+@inline(never) @overflow(wrap) fn curls() -> Vec<f32> {
+    let slopes: Vec<Vec<math.Vec3>> = [[slope(i & 3, i >> 2 & 3, i >> 4, 31 + s) for i in 0i32..64i32] for s in 0..3u32]
+    let out: Vec<f32> = Vec.filled(32 * 32 * 32 * 3, 0.0f32)
+    let now = Vec.filled(33u64, 0.0f32)
+    let step: [u64; 3] = [3, 96, 3072]
+    // Of axis a: what it adds to the axis before it is the slope of the one after it, and to that one the slope of the first taken off.
+    for a in 0..3u64 { for u in 0..32u64 { for t in 0..32u64 { for k in 1..3u64 {
+        line(slopes[(a + k) % 3], a, t, u, mut now)
+        climbs(mut out, t * step[(a + 1) % 3] + u * step[(a + 2) % 3] + (a + 3 - k) % 3, step[a], now, if k == 1 { 8.0 } else { -8.0 })
+    } } } }
+    out
+}
+/// The table made as `BAKE` says it, point by point, beside the quick one.
+test "the quick curl is that of the noise" {
+    let slopes: Vec<Vec<math.Vec3>> = [[slope(i & 3, i >> 2 & 3, i >> 4, 31 + s) for i in 0i32..64i32] for s in 0..3u32]
+    let t = curls()
+    for n in 0..200u32 {
+        let h = hash(n)
+        let (x, y, z) = (h & 31, h >> 5 & 31, h >> 10 & 31)
+        let p = v3(x.to_f32() + 0.5, y.to_f32() + 0.5, z.to_f32() + 0.5).scale(0.125)
+        let e = 0.0625f32
+        let (ex, ey, ez) = (v3(e, 0.0, 0.0), v3(0.0, e, 0.0), v3(0.0, 0.0, e))
+        let want = [rise(p, ey, slopes[2]) - rise(p, ez, slopes[1]), rise(p, ez, slopes[0]) - rise(p, ex, slopes[2]), rise(p, ex, slopes[1]) - rise(p, ey, slopes[0])]
+        for k in 0..3u64 { assert (t[((z * 32 + y) * 32 + x).to_u64() * 3 + k] - want[k]).abs() < 0.0001 }
+    }
+}
+fn rise(p: math.Vec3, v: math.Vec3, slopes: [math.Vec3]) -> f32 { (noise(p.add(v), slopes) - noise(p.sub(v), slopes)) * 8.0 }
+fn noise(p: math.Vec3, slopes: [math.Vec3]) -> f32 {
+    let (ix, iy, iz) = (p.x.floor(), p.y.floor(), p.z.floor())
+    let sum: f32 = 0.0
+    for c in 0i32..8i32 {
+        let (i, j, k) = (c & 1, c >> 1 & 1, c >> 2)
+        let (x, y, z) = (p.x - ix - i.to_f32(), p.y - iy - j.to_f32(), p.z - iz - k.to_f32())
+        let g = slopes[(((ix.to_i32() + i) & 3) + ((iy.to_i32() + j) & 3) * 4 + ((iz.to_i32() + k) & 3) * 16).to_u64()]
+        let w = ease(1.0 - x.abs()) * ease(1.0 - y.abs()) * ease(1.0 - z.abs())
+        sum += w * (g.x * x + g.y * y + g.z * z)
+    }
+    sum
+}
+/// Three numbers between eight places of a table: `at` says how far on the two next to each other lie along x, y and z, and `f` how much of the second counts.
+@inline(never) @overflow(wrap) fn blend(t: [f32], at: [u64; 6], f: [f32; 3]) -> math.Vec3 {
+    let o = [0.0f32, 0.0, 0.0]
+    for c in 0..8u64 {
+        let (a, b, g) = (c & 1, c >> 1 & 1, c >> 2)
+        let w = (if a == 1 { f[0] } else { 1.0 - f[0] }) * (if b == 1 { f[1] } else { 1.0 - f[1] }) * (if g == 1 { f[2] } else { 1.0 - f[2] })
+        let to = at[a] + at[2 + b] + at[4 + g]
+        let q = t[to..to + 3]
+        for k in 0..3u64 { o[k] += q[k] * w }
+    }
+    v3(o[0], o[1], o[2])
+}
+@inline(never) @overflow(wrap) fn swirl(t: [f32], p: math.Vec3) -> math.Vec3 {
+    let (v, at, f, wide) = ([p.x, p.y, p.z], [0u64; 6], [0.0f32; 3], 3u64)
+    for k in 0..3u64 {
+        let x = v[k] * 32.0 - 0.5
+        let i = x.floor()
+        f[k] = x - i
+        at[k * 2] = (i.to_i32() & 31).to_u64() * wide
+        at[k * 2 + 1] = (i.to_i32() + 1 & 31).to_u64() * wide
+        wide *= 32
+    }
+    blend(t, at, f)
+}
+
+//# A tick
+/// One step of 1/60 s. `runs` are the records of this tick, `list` the blocks to go through, a run's own in a row, and `level` where each level of parents begins in it.
+@overflow(wrap) fn Motes.tick(mut m: Motes, runs: [f32], list: [u32], level: [u32], time: f32, wind: Wind) {
+    m.runs = runs.to_vec()
+    for k in 0..LEVELS { for i in level[k].to_u64()..level[k + 1].to_u64() {
+        // The first block of a run stands for all of them.
+        if list[i] >> 12 == 0 { m.run((list[i] & 0xfff), time, wind) }
+    } }
+}
+/// What is the same for all particles of a run in one tick.
+@derive(Copy) struct Air { drag: f32, turn: (f32, f32), up: math.Vec3, moved: math.Vec3, to: math.Vec3, gust: f32 }
+@overflow(wrap) fn Motes.run(mut m: Motes, slot: u32, time: f32, wind: Wind) {
+    let r = read(m.runs, slot.to_u64())
+    let d = head(m.defs, r.def)
+    if m.pool.len() < r.base + r.cap { m.pool.append_move(Vec.filled(r.base + r.cap - m.pool.len(), NOBODY)) }
+    if r.fresh { for i in r.base..r.base + r.cap { m.pool[i] = NOBODY } }
+    if r.trail != NONE && m.hist.len() < (r.trail.to_u64() + r.cap * POINTS) * 4 { m.hist.append_move(Vec.filled((r.trail.to_u64() + r.cap * POINTS) * 4 - m.hist.len(), 0.0f32)) }
+    if d[24] > 0.0 && m.curl.is_empty() { m.curl = curls() }
+    let w = Air { drag: (-d[21] * DT).exp(), turn: (d[27] * DT).sin_cos(), up: r.y.normalize_or_zero(), moved: r.at.sub(r.was).scale(d[35]), to: r.at.add(r.turn(v3(d[29], d[30], d[31])).scale(r.scale)), gust: time }
+    if !r.fresh { for i in r.base..r.base + r.cap {
+        let p = m.pool[i]
+        if p.life <= 0.0 || p.age >= p.life {
+            if p.flags & (HIT | DIED) != 0 { m.pool[i].flags = p.flags & ~(HIT | DIED) }
+            continue
+        }
+        p.flags = p.flags & ~(HIT | DIED)
+        m.step(mut p, r, d, w, wind)
+        m.pool[i] = p
+        if r.trail != NONE && p.flags & DIED == 0 { m.note(r, i - r.base, p, false, d) }
+    } }
+    if r.up == 0 {
+        for o in r.from..r.end {
+            let s = o.to_u64() % r.cap
+            let p = m.birth(r, mixed(r.seed, o), ((o - r.from).to_f32() + 0.5) / (r.end - r.from).to_f32(), .None, wind)
+            p.run = slot
+            m.pool[r.base + s] = p
+            if r.trail != NONE { m.note(r, s, p, true, d) }
+        }
+        return
+    }
+    let q = read(m.runs, r.up.to_u64() - 1)
+    let (on, per) = (d[49].to_u32(), d[50].to_u64())
+    for i in 0..std.num.min(q.cap, (r.cap + per - 1) / per) {
+        let p = m.pool[q.base + i]
+        if on == 1 { if p.age >= p.life { continue } } else if p.flags & (if on == 0 { DIED } else { HIT }) == 0 { continue }
+        for j in 0..std.num.min(per, r.cap - i * per) {
+            let n = j.to_u32()
+            if on == 1 && (p.flags >> 8) != ((n.to_f32() + hash01(p.seed, n)) / per.to_f32() * p.life / DT).to_u32() { continue }
+            let c = m.birth(r, mixed(p.seed, n + 7919), hash01(p.seed, n + 31), .Some((p.at, p.v)), wind)
+            c.run = slot
+            m.pool[r.base + i * per + j] = c
+            if r.trail != NONE { m.note(r, i * per + j, c, true, d) }
+        }
+    }
+}
+@overflow(wrap) fn Motes.note(mut m: Motes, r: Run, s: u64, p: Mote, born: bool, d: [f32]) {
+    let b = (r.trail.to_u64() + s * POINTS) * 4
+    let every = std.num.max(d[51].to_u32(), 1)
+    let t = p.flags >> 8
+    if !born && t % every != 0 { return }
+    let (lo, hi) = if born { (0u64, POINTS) } else { (((t / every).to_u64() % POINTS), ((t / every).to_u64() % POINTS) + 1) }
+    for i in lo..hi {
+        m.hist[b + i * 4] = p.at.x
+        m.hist[b + i * 4 + 1] = p.at.y
+        m.hist[b + i * 4 + 2] = p.at.z
+        m.hist[b + i * 4 + 3] = if born { 0.0 } else { 1.0 }
+    }
+}
+@inline(never) @overflow(wrap) fn Motes.step(m: Motes, mut p: Mote, r: Run, d: [f32], w: Air, wind: Wind) {
+    p.age += DT
+    p.flags += 256
+    if p.age >= p.life {
+        p.flags = p.flags | DIED
+        return
+    }
+    if p.flags & REST != 0 { return }
+    let sc = r.scale
+    let (x, v) = (p.at, p.v)
+    let acc = v3(0.0, -d[20] * sc, 0.0)
+    if d[24] > 0.0 {
+        let q = x.scale(1.0 / (d[25] * sc * 8.0)).add(v3(0.13, 0.71, 0.37).scale(w.gust * d[26] * 0.25))
+        acc = acc.add(swirl(m.curl, q).add(swirl(m.curl, q.scale(2.03).add(math.Vec3.splat(0.4))).scale(0.5)).scale(d[24] * sc))
+    }
+    if d[28] != 0.0 {
+        let to = w.to.sub(x)
+        acc = acc.add(to.scale(d[28] * sc / std.f32.max(to.length(), 0.05 * sc)))
+    }
+    if d[22] > 0.0 { acc = acc.add(v3(wind.x, 0.0, wind.z).scale(1.0 + wind.gust * (w.gust * 1.7 + x.x * 0.13 + x.z * 0.11).sin()).sub(v).scale(d[22])) }
+    v = v.add(acc.scale(DT)).scale(w.drag)
+    x = x.add(v.scale(DT)).add(w.moved)
+    if d[27] != 0.0 {
+        let (si, c) = w.turn
+        let rel = x.sub(r.at)
+        let ax = w.up.scale(rel.dot(w.up))
+        let ra = rel.sub(ax)
+        x = r.at.add(ax).add(ra.scale(c)).add(w.up.cross(ra).scale(si))
+        v = v.scale(c).add(w.up.cross(v).scale(si)).add(w.up.scale(w.up.dot(v) * (1.0 - c)))
+    }
+    p.angle += lerp(d[38], d[39], hash01(p.seed, 17)) * std.f32.PI / 180.0 * DT
+    let how = d[48].to_u32()
+    // What the last picture shows as solid only the graphics card knows: there is the ground instead.
+    if how & 3 > 0 {
+        let rad = size_of(d, p.seed) * sc * 0.35
+        let deep = m.height(x.x, x.z) + rad - x.y
+        if deep > 0.0 {
+            let n = v3(0.0, 1.0, 0.0)
+            if m.land.len() > 8 && m.land[0] >= 2.0 {
+                let e = std.f32.max(m.land[1], 0.25)
+                n = v3(m.height(x.x - e, x.z) - m.height(x.x + e, x.z), 2.0 * e, m.height(x.x, x.z - e) - m.height(x.x, x.z + e)).normalize_or_zero()
+            }
+            let (vn, act) = (v.dot(n), how >> 2)
+            x = x.add(n.scale(deep))
+            if vn < 0.0 {
+                if vn < -0.25 * sc || act > 0 { p.flags = p.flags | HIT }
+                if act == 2 { p.age = p.life } else if act == 1 {
+                    p.flags = p.flags | REST
+                    v = math.Vec3.ZERO
+                } else {
+                    let b = d[34]
+                    let jit = v3(hash01(p.seed, p.flags), hash01(p.seed, p.flags + 1), hash01(p.seed, p.flags + 2)).sub(math.Vec3.splat(0.5)).scale(0.5 * -vn * b)
+                    v = v.sub(n.scale(vn)).scale(0.35 + 0.6 * b).sub(n.scale(vn * b)).add(jit)
+                    if v.length() < 0.15 * sc && n.y > 0.7 {
+                        p.flags = p.flags | REST
+                        v = math.Vec3.ZERO
+                    }
+                }
+            }
+        }
+    }
+    p.at = x
+    p.v = v
+}
+
+/// The first `n` particles as the shaders read them.
+@overflow(wrap) pub fn Motes.pool_words(m: Motes, n: u64, mut out: [u32]) -> u32 {
+    for i in 0..n {
+        let p = if i < m.pool.len() { m.pool[i] } else { NOBODY }
+        copy(mut out[i * 12..i * 12 + 12], [bits(p.at.x), bits(p.at.y), bits(p.at.z), bits(p.age), bits(p.v.x), bits(p.v.y), bits(p.v.z), bits(p.life), p.seed, bits(p.angle), p.run, p.flags])
+    }
+    n.to_u32() * 12
+}
+/// Density of the cells of the first grids as halves in blue, 64 words a row of 16.
+@overflow(wrap) fn Motes.dense_words(m: Motes, slots: u64, mut out: [u32]) -> u32 {
+    for i in 0..slots * CELLS {
+        let o = (i >> 4) * 64 + (i & 15) * 2
+        out[o] = 0
+        out[o + 1] = half(m.shade[i * 4 + 2])
+    }
+    slots.to_u32() * 16384
+}
+
+//# What is drawn
+@inline(never) @overflow(wrap) fn copy(mut to: [u32], from: [u32]) { for k in 0..std.num.min(to.len(), from.len()) { to[k] = from[k] } }
+@inline(never) fn seen(v: math.Mat4, x: math.Vec3) -> math.Vec4 { v.x_axis.scale(x.x).add(v.y_axis.scale(x.y)).add(v.z_axis.scale(x.z)).add(v.w_axis) }
+/// Chooses what is in sight, works out its colours, and writes it as `S` of the shaders in order from far to near: sixteen words each, as many as there is room for. The third of the last
+/// four is free, and the two before say which grid shades it and which light is its own.
+@overflow(wrap) fn Motes.look(mut m: Motes, list: [u32], lamps: [Lamp], s: Sight, mut to: [u32]) {
+    let room = to.len() / 16
+    m.count = 0
+    m.keys.clear()
+    let out: Vec<u32> = std.mem.take(mut m.loose)
+    let keys: Vec<u32> = std.mem.take(mut m.keys)
+    let v = s.vp
+    for b in list { if b >> 12 == 0 {
+        let slot = b & 0xfff
+        let r = read(m.runs, slot.to_u64())
+        if r.shown < 0.0 { continue }
+        let d = m.defs[r.def..r.def + DEF]
+        let look = d[40].to_u32()
+        let facing = d[41].to_u32()
+        let (vary, flicker, stretch) = (d[58], d[54], d[43])
+        let up = r.y.normalize_or_zero()
+        let own = (if r.grid >= 0.0 { r.grid } else { r.shown.abs() - 2.0 }).to_i32()
+        let lit = d[45] > 0.0
+        let near: Vec<Lamp> = if lit { m.reach(lamps, r, own, s.grids) } else { [] }
+        for i in r.base..std.num.min(r.base + r.cap, m.pool.len()) {
+            let p = m.pool[i]
+            if p.life <= 0.0 || p.age >= p.life || p.run != slot { continue }
+            let t = p.age / p.life
+            let size = wide(d, p, r.scale)
+            let fast = p.v.length()
+            let e = size * std.f32.max(d[42], 1.0) * 1.5 + fast * stretch
+            if e <= 0.0 { continue }
+            let c = seen(v, p.at)
+            if c.w <= -e || c.x.abs() >= c.w + s.wide * e + e || c.y.abs() >= c.w + s.high * e + e { continue }
+            if m.count >= room { break }
+            let x = p.at
+            if s.ago > 0.0 {
+                let rides = if p.age >= DT && p.flags & REST == 0 { d[35] * 60.0 } else { 0.0 }
+                x = x.sub(p.v.add(r.at.sub(r.was).scale(rides)).scale(std.f32.min(s.ago, p.age)))
+            }
+            let dist = s.eye.distance(x)
+            if s.flat > 0.0 { dist = (1.0 - seen(v, x).z / c.w) * s.flat / s.deep }
+            // What opens upright rises from its foot.
+            size *= r.open
+            if facing == 3 { x.y -= (1.0 / std.f32.max(r.open, 0.05) - 1.0) * size * d[42] }
+            let axis = math.Vec3.ZERO
+            let turn = p.angle
+            if facing == 1 {
+                axis = p.v.scale(1.0 / std.f32.max(fast, 0.0001) * (fast * stretch * 0.5 + 0.001))
+                turn = 0.0
+            } else if facing == 2 { axis = up }
+            let tint = if vary > 0.0 { varied(r.tint, p.seed, vary) } else { r.tint }
+            let alpha = if flicker > 0.0 { r.alpha * (1.0 - flicker * hash01(p.seed, (p.age * 24.0).to_u32() + 100)) } else { r.alpha }
+            let (rgb, way, sun) = if lit { m.light(x, near, r.grid.to_i32(), s) } else { (0u32, 0x7f00u32, 0xffffu32) }
+            if out.len() < (m.count + 1) * 16 { out.append_move(Vec.filled(16384, 0u32)) }
+            copy(mut out[m.count * 16..m.count * 16 + 16], [bits(x.x), bits(x.y), bits(x.z), bits(size), bits(axis.x), bits(axis.y), bits(axis.z), bits(turn), half(tint.x) | (half(tint.y) << 16), half(tint.z) | (half(alpha) << 16), p.seed, (r.def / DEF).to_u32(), rgb, way, sun, bits(t)])
+            keys.push(if look == 17 || look == 18 { 0 } else { (65535.0 * (1.0 - ((1.0 + std.f32.max(dist - d[56] * r.scale, 0.0)).log2() / 11.0).clamp(0.0, 1.0))).to_u32() })
+            m.count += 1
+        }
+    } }
+    // From the farthest on, equal ones as they came: two rounds of eight bits.
+    let order = [i.to_u32() for i in 0..keys.len()]
+    if s.layered {
+        let spare: Vec<u32> = Vec.filled(keys.len(), 0u32)
+        deal(keys, order, mut spare, 0)
+        deal(keys, spare, mut order, 8)
+    }
+    for i in 0..m.count { copy(mut to[i * 16..i * 16 + 16], out[order[i].to_u64() * 16..order[i].to_u64() * 16 + 16]) }
+    m.loose = out
+    m.keys = keys
+}
+@inline(never) fn varied(tint: math.Vec3, seed: u32, vary: f32) -> math.Vec3 {
+    let (x, y, z) = (hash01(seed, 41) * 2.0 - 1.0, hash01(seed, 42) * 2.0 - 1.0, hash01(seed, 43) * 2.0 - 1.0)
+    v3(x, y, z).add(math.Vec3.splat(x + y)).scale(0.35 * vary).add(math.Vec3.ONE).max(math.Vec3.splat(0.05)).mul(tint)
+}
+/// The lamps that reach a run, and those that other effects are: each of its particles asks these few.
+@inline(never) @overflow(wrap) fn Motes.reach(m: Motes, lamps: [Lamp], r: Run, own: i32, grids: u32) -> Vec<Lamp> {
+    let room = Vec.filled(6u64, 1000000000.0f32)
+    for i in r.base..std.num.min(r.base + r.cap, m.pool.len()) { if m.pool[i].life > m.pool[i].age { widen(mut room, 0, m.pool[i].at, 0.0) } }
+    let (lo, hi) = (v3(room[0], room[1], room[2]), v3(-room[3], -room[4], -room[5]))
+    let near = [l for l in lamps if l.pos.distance_sq(l.pos.clamp(lo, hi)) <= l.range * l.range]
+    for i in 0..std.num.min(grids.to_u64(), m.glow.len() / 8) {
+        let g = m.glow[i * 8..i * 8 + 8]
+        if i.to_i32() != own && g[7] > 0.0 { near.push(Lamp { pos: v3(g[4], g[5], g[6]).scale(1.0 / g[7]), range: 1000000000.0, color: v3(g[0], g[1], g[2]), kind: 0.0, dir: math.Vec3.ZERO, cone: 0.0 }) }
+    }
+    near
+}
+@inline(never) fn dimmed(l: Lamp, d: math.Vec3) -> f32 {
+    if l.kind <= 0.5 { return 1.0 }
+    let to = lerp(l.cone, 1.0, if l.kind > 1.0 { (l.kind - 1.0) * 2.0 } else { 0.3 })
+    let k = ((l.dir.dot(d) - l.cone) / (to - l.cone)).clamp(0.0, 1.0)
+    k * k * (3.0 - 2.0 * k)
+}
+/// What falls on a sprite, as `S.d` keeps it: the light of the lamps, the way it comes, and what the smoke itself lets through of sun and sky. The shadow of all else asks the graphics
+/// card for, from where the sunlight enters the grid; how far that is stands behind the two as a half.
+@inline(never) fn Motes.light(m: Motes, x: math.Vec3, lamps: [Lamp], slot: i32, s: Sight) -> (u32, u32, u32) {
+    let sum = math.Vec3.ZERO
+    let way = math.Vec3.ZERO
+    for l in lamps {
+        let v = l.pos.sub(x)
+        let r2 = v.dot(v)
+        let q = r2 / (l.range * l.range)
+        if q > 1.0 { continue }
+        let w = 1.0 - q * q
+        let e = v.normalize_or_zero()
+        let k = w * w / std.f32.max(r2, 0.25) * dimmed(l, e.scale(-1.0))
+        sum = sum.add(l.color.scale(k))
+        way = way.add(e.scale(k * (l.color.x + l.color.y + l.color.z) * 0.33))
+    }
+    let dir = if way.length_sq() > 0.000000001 { way.normalize_or_zero() } else { v3(0.0, 1.0, 0.0) }
+    let (sun, sky, far) = if slot >= 0 && slot < s.grids.to_i32() { m.inside(x, slot.to_u64(), s.sun) } else { (1.0f32, 1.0f32, 0.0f32) }
+    (rgb9(sum), signed(dir.x) | (signed(dir.y) << 8) | (signed(dir.z) << 16), eight(sun) | (eight(sky) << 8) | (half(far) << 16))
+}
+fn eight(x: f32) -> u32 { (x.clamp(0.0, 1.0) * 255.0 + 0.5).to_u32() }
+fn signed(x: f32) -> u32 { (x.clamp(-1.0, 1.0) * 127.0 + 127.5).to_u32() + 129 & 255 }
+/// `pack_rgb` of the shaders: nine bits a colour and a power of two for all.
+fn nine(x: f32) -> u32 { (std.f32.min(x, 511.0) + 0.5).to_u32() }
+fn rgb9(c: math.Vec3) -> u32 {
+    let most = std.f32.max(std.f32.max(c.x, c.y), std.f32.max(c.z, 0.000001))
+    let e = most.log2().ceil().clamp(-15.0, 16.0)
+    let k = 511.0 / e.exp2()
+    nine(c.x * k) | (nine(c.y * k) << 9) | (nine(c.z * k) << 18) | ((e + 15.0).to_u32() << 27)
+}
+
+//# The shade of smoke in itself
+@overflow(wrap) fn Motes.box_of(m: Motes, slot: u64) -> (math.Vec3, math.Vec3) {
+    let b = slot * 8
+    (v3(m.bounds[b].to_f32(), m.bounds[b + 1].to_f32(), m.bounds[b + 2].to_f32()).scale(1.0 / 64.0), v3(m.bounds[b + 4].to_f32(), m.bounds[b + 5].to_f32(), m.bounds[b + 6].to_f32()).scale(1.0 / 64.0))
+}
+/// Sun and sky at a place in a grid, and how far it is from there to where the sunlight comes in.
+@inline(never) @overflow(wrap) fn Motes.inside(m: Motes, x: math.Vec3, slot: u64, sun: math.Vec3) -> (f32, f32, f32) {
+    let (lo, hi) = m.box_of(slot)
+    let (v, l, h, s) = ([x.x, x.y, x.z], [lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z], [sun.x, sun.y, sun.z])
+    let (at, f, wide, far) = ([0u64; 6], [0.0f32; 3], 4u64, 1000000000.0f32)
+    for k in 0..3u64 {
+        far = std.f32.min(far, ((if s[k] > 0.0 { h[k] } else { l[k] }) - v[k]).abs() / std.f32.max(s[k].abs(), 0.0001))
+        let q = ((v[k] - l[k]) / std.f32.max(h[k] - l[k], 0.01)).clamp(0.03125, 0.96875) * 16.0 - 0.5
+        let i = q.to_u64()
+        f[k] = q - i.to_f32()
+        at[k * 2] = i * wide
+        at[k * 2 + 1] = std.num.min(i + 1, 15) * wide
+        wide *= 16
+    }
+    let c = blend(m.shade[slot * CELLS * 4..(slot + 1) * CELLS * 4], at, f)
+    (c.x, c.y, far + 0.05)
+}
+/// Fills the grids of what smokes and adds up the light of what glows; `slots` of them are in use, and `sun` is the way to it.
+@inline(never) @overflow(wrap) fn Motes.smoke(mut m: Motes, list: [u32], slots: u64, sun: math.Vec3, eye: math.Vec3) {
+    if slots == 0 { return }
+    m.shade = Vec.filled(slots * CELLS * 4, 0.0f32)
+    m.grid = Vec.filled(slots * CELLS, 0.0f32)
+    m.glow = Vec.filled(slots * 8, 0.0f32)
+    m.bounds = Vec.filled(1024, 0i32)
+    // The least of x, y and z, and of what they are with their sign turned.
+    let room: Vec<f32> = Vec.filled(slots * 6, 15000000.0f32)
+    for round in 0..2u32 {
+        for b in list { if b >> 12 == 0 {
+            let r = read(m.runs, (b & 0xfff).to_u64())
+            let d = m.defs[r.def..r.def + DEF]
+            let slot = std.f32.max(r.grid, 0.0).to_u64()
+            let own = std.f32.max(r.shown.abs() - 2.0, 0.0).to_u64()
+            let smokes = r.grid >= 0.0 && slot < slots
+            let shines = round == 0 && r.shown.abs() >= 2.0 && own < slots
+            if !shines && !smokes { continue }
+            for i in r.base..std.num.min(r.base + r.cap, m.pool.len()) {
+                let p = m.pool[i]
+                if p.life <= 0.0 || p.age >= p.life { continue }
+                let s = wide(d, p, r.scale)
+                if smokes { if round == 0 { if s > 0.0 { widen(mut room, slot * 6, p.at, s) } } else {
+                    let (lo, hi) = m.box_of(slot)
+                    thicken(mut m.grid[slot * CELLS..(slot + 1) * CELLS], d, p, r.alpha, s, lo, hi)
+                } }
+                if shines && p.at.distance_sq(eye) <= 3600.0 { shine(mut m.glow[own * 8..own * 8 + 8], d, p, r, s) }
+            }
+        } }
+        if round == 0 { for i in 0..slots { for k in 0..6u64 {
+            let v = (room[i * 6 + k] * 64.0).floor().to_i32()
+            m.bounds[i * 8 + k + k / 3] = if k < 3 { v } else { 0 - v }
+        } } }
+    }
+    for slot in 0..slots { if m.bounds[slot * 8] <= m.bounds[slot * 8 + 4] {
+        for (part, dir, weight) in [(0u64, sun, 1.0f32), (1, v3(0.0, 1.0, 0.0), 0.4), (1, v3(0.795557, 0.55689, 0.238667), 0.3), (1, v3(-0.655385, 0.573462, -0.491539), 0.3)] { m.through(slot, dir, part, weight) }
+    } }
+}
+@inline(never) @overflow(wrap) fn widen(mut room: [f32], at: u64, x: math.Vec3, s: f32) {
+    let v = [x.x, x.y, x.z, -x.x, -x.y, -x.z]
+    for k in 0..6u64 { room[at + k] = std.f32.min(room[at + k], v[k] - s) }
+}
+/// What a particle gives off: the colour, and the place weighed by it.
+@inline(never) @overflow(wrap) fn shine(mut o: [f32], d: [f32], p: Mote, r: Run, s: f32) {
+    let t = p.age / p.life
+    let k = lut(d, 0, 3, t) * r.alpha * s * s
+    let (tint, at) = ([r.tint.x, r.tint.y, r.tint.z], [p.at.x, p.at.y, p.at.z, 1.0])
+    let sum: f32 = 0.0
+    for i in 0..3u64 {
+        let c = std.f32.min(lut(d, 1, i, t) * tint[i] * k, 16.0)
+        o[i] += c
+        sum += c
+    }
+    for i in 0..4u64 { o[4 + i] += at[i] * sum }
+}
+/// The side of a cell.
+@inline(never) fn cell_of(lo: math.Vec3, hi: math.Vec3) -> math.Vec3 { hi.sub(lo).max(math.Vec3.splat(0.01)).scale(1.0 / 16.0) }
+@inline(never) @overflow(wrap) fn thicken(mut o: [f32], d: [f32], p: Mote, alpha: f32, s: f32, lo: math.Vec3, hi: math.Vec3) {
+    let t = p.age / p.life
+    let k = lut(d, 0, 3, t) * alpha * lut(d, 2, 1, t) * holds(d[40] == 28.0, lut(d, 2, 0, t))
+    if k <= 0.0 { return }
+    let c = cell_of(lo, hi)
+    // Dust holds the light back in its first half metre, so that seen against the sun its rim is the bright part.
+    let w = std.f32.min((if d[40] == 28.0 { 3.5f32 } else { 2.2 }) / (c.x * c.y * c.z) / 8.0 * k * s * s, 1000.0)
+    let (at, cell) = ([p.at.x - lo.x, p.at.y - lo.y, p.at.z - lo.z], [c.x, c.y, c.z])
+    for q in 0..8u64 {
+        let to = 0u64
+        for k in 0..3u64 { to += spot(at[k] + (if q >> k & 1 == 1 { s * 0.45 } else { s * -0.45 }), cell[k]) << (4 * k) }
+        o[to] += w
+    }
+}
+/// What is left of a particle that thins out: dust goes as its picture does.
+fn holds(dust: bool, erode: f32) -> f32 {
+    if !dust { return 1.0 - 0.7 * erode }
+    let k = ((0.75 - erode) / 0.8).clamp(0.0, 1.0)
+    k * k * (3.0 - 2.0 * k)
+}
+@inline(never) fn spot(x: f32, cell: f32) -> u64 { (x / cell).clamp(0.0, 15.0).to_u64() }
+/// How much light comes to every cell from `dir`: eleven looks along the way. Each look goes the same number of cells on from all of them.
+@inline(never) @overflow(wrap) fn Motes.through(mut m: Motes, slot: u64, dir: math.Vec3, part: u64, weight: f32) {
+    let (lo, hi) = m.box_of(slot)
+    let cell = cell_of(lo, hi)
+    let len = std.f32.max(std.f32.min(cell.x, std.f32.min(cell.y, cell.z)), cell.length() * 0.4)
+    m.sums = Vec.filled(CELLS, 0.0f32)
+    for i in 1..12u32 {
+        let k = len * i.to_f32()
+        let (dx, dy, dz) = (hop(dir.x * k / cell.x), hop(dir.y * k / cell.y), hop(dir.z * k / cell.z))
+        let many = 16 - dx.abs()
+        if many <= 0 { break }
+        for q in 0..256i32 {
+            let (y, z) = ((q & 15) + dy, (q >> 4) + dz)
+            if (y | z) & ~15 != 0 { continue }
+            let to = (q * 16 + std.num.max(0, -dx)).to_u64()
+            let from = slot * CELLS + ((z * 16 + y) * 16 + std.num.max(0, dx)).to_u64()
+            add(mut m.sums[to..to + many.to_u64()], m.grid[from..from + many.to_u64()])
+        }
+    }
+    for i in 0..CELLS {
+        let o = (slot * CELLS + i) * 4
+        m.shade[o + part] += left(m.sums[i] * len) * weight
+        m.shade[o + 2] = std.f32.min(m.grid[slot * CELLS + i], 1000.0)
+    }
+}
+@inline(never) fn hop(x: f32) -> i32 { (0.5 + x).floor().to_i32() }
+@inline(never) @overflow(wrap) fn add(mut to: [f32], from: [f32]) { for i in 0..std.num.min(to.len(), from.len()) { to[i] += from[i] } }
+/// What is left of light that went through so much.
+@inline(never) fn left(tau: f32) -> f32 { if tau == 0.0 { 1.0 } else { 0.6 * (-tau * 0.7).exp() + 0.4 * (-tau * 0.12).exp() } }
+/// Puts the places `from` into `to` by eight bits of their keys, equal ones as they came.
+@inline(never) @overflow(wrap) fn deal(keys: [u32], from: [u32], mut to: [u32], shift: u32) {
+    let at: Vec<u32> = Vec.filled(257, 0u32)
+    for k in keys { at[((k >> shift) & 255).to_u64() + 1] += 1 }
+    for i in 1..257u64 { at[i] += at[i - 1] }
+    for o in from {
+        let k = ((keys[o.to_u64()] >> shift) & 255).to_u64()
+        to[at[k].to_u64()] = o
+        at[k] += 1
+    }
+}

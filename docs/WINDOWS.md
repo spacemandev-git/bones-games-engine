@@ -17,6 +17,7 @@ There is no Bones for Windows to install yet: games are built for it on Linux. B
 - Windows 10 from version 1903, or Windows 11 (reported by a user, see above).
 - A processor with AVX2: Intel from 2013, AMD from 2015.
 - A graphics driver with Vulkan. The newest one from NVIDIA, AMD or Intel brings it. Without Vulkan the game says so and ends.
+- For [films](../engine/video/README.md#what-plays-where): nothing on most PCs. Windows N and KN need Microsoft's "Media Feature Pack", from the settings under optional features. Without it the game runs, and leaves its films out.
 - Microsoft's Visual C++ runtime, which many games have installed already. If Windows says that `VCRUNTIME140.dll` is missing,
   [this installer](https://aka.ms/vs/17/release/vc_redist.x64.exe) brings it.
 

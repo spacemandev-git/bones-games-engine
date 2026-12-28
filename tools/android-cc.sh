@@ -11,10 +11,10 @@ cc=$(echo "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/clang)
 rsp=; for a; do case $a in @*) rsp=$a ;; esac; done
 [ -n "$rsp" ] || exec "$cc" "$@"
 e=$(cd "$(dirname "$0")/../engine" && pwd); o=$BONES_ANDROID_OBJECTS; mkdir -p "$o"; sdl=$e/plat/third_party/sdl3/android-arm64; wgpu=$e/rhi/third_party/wgpu/android-arm64
-objects=; for f in plat/native/platform plat/native/pads plat/native/link plat/native/net plat/native/android rhi/native/gpu; do
-  n=$o/$(basename "$f").o; [ "$n" -nt "$e/$f.c" ] && [ "$n" -nt "$e/plat/native/bones_plat.h" ] && [ "$n" -nt "$0" ] ||
+objects=; for f in plat/native/platform plat/native/pads plat/native/link plat/native/net plat/native/android rhi/native/gpu rhi/native/film rhi/native/film_android; do
+  n=$o/$(basename "$f").o; [ "$n" -nt "$e/$f.c" ] && [ "$n" -nt "$e/plat/native/bones_plat.h" ] && [ "$n" -nt "$e/rhi/native/film.h" ] && [ "$n" -nt "$e/rhi/native/film_due.h" ] && [ "$n" -nt "$0" ] ||
     "$cc" --target=aarch64-linux-android28 -std=gnu17 -O2 -fPIC -fvisibility=hidden -Wno-unused-parameter -I"$e/plat/native" -I"$sdl/include" -I"$wgpu/include" -c "$e/$f.c" -o "$n"
   objects="$objects $n"; done
 printf '{ global: SDL_main; local: *; };\n' > "$o/names.ver"
 # shellcheck disable=SC2086 # the folder of a build has no spaces: tools/agent/android.mjs sees to it
-exec "$cc" "$@" $objects -shared -Wl,-soname,libmain.so -Wl,--version-script="$o/names.ver" -Wl,--no-undefined "$wgpu/lib/libwgpu_native.a" "$sdl/lib/libSDL3.so" -landroid -llog -lm -ldl
+exec "$cc" "$@" $objects -shared -Wl,-soname,libmain.so -Wl,--version-script="$o/names.ver" -Wl,--no-undefined "$wgpu/lib/libwgpu_native.a" "$sdl/lib/libSDL3.so" -landroid -lmediandk -llog -lm -ldl

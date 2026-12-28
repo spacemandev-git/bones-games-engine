@@ -1,0 +1,150 @@
+namespace video
+
+/// Where a video stands. `Waits`: the browser lets nothing sound before the first touch, and `Play.wait` asked to begin only then.
+@derive(Copy, Eq) pub enum State { Loading, Still, Waits, Playing, Ended, Failed }
+/// How to play it.
+@derive(Copy) pub struct Play {
+    pub looped: bool = false
+    /// False plays without sound, and then every browser begins at once.
+    pub sound: bool = true
+    /// Browsers forbid sound before the player has touched or pressed something. False begins without sound then, which comes with the first touch; true waits for it.
+    pub wait: bool = false
+    /// False only loads it, so that `play` begins at once.
+    pub begin: bool = true
+    /// The picture follows the seconds given to `follow` and not the clock, and all that is drawn waits for it: the same moment is the same picture, for tests and films. Without sound.
+    pub exact: bool = false
+}
+/// A film from a file. `picture` is the one of this moment as a screen shows it, for `ui.Painter.set_texture`; for things in the world see `gfx.Frame.print`.
+pub struct Video {
+    pub file: str
+    pub how: Play
+    pub state: State = State.Loading
+    /// Pixels, 0 until the file has said so.
+    pub w: u32 = 0
+    pub h: u32 = 0
+    /// How long it is and where it stands, in seconds. 0 while nobody knows how long it is.
+    pub length: f32 = 0.0
+    pub at: f32 = 0.0
+    pub picture: rhi.Texture = rhi.Texture {}
+    /// Goes up with every new picture.
+    pub pictures: u32 = 0
+    /// True in the one frame in which it came to its end.
+    pub ended: bool = false
+    /// The browser keeps it silent until the player touches or presses something.
+    pub hushed: bool = false
+    /// Why it does not play, or "".
+    pub problem: str = ""
+    id: u32
+    speed: f32 = 1.0
+    wants: bool = false
+    /// What an `exact` one shows.
+    shown: f32 = -1.0
+    counts: bool = false
+    left: f32 = -1.0
+    right: f32 = -1.0
+    both: bool = false
+}
+const STOP: u32 = 0
+const PLAY: u32 = 1
+const PAUSE: u32 = 2
+const SEEK: u32 = 3
+const SPEED: u32 = 4
+const EARS: u32 = 5
+fn tell(v: Video, what: u32, a: f32, b: f32, c: f32) needs { rhi.Host } { rhi.Host.video_do(v.id, what, a, b, c) }
+
+/// Opens a video of the game's files, `.mp4` or `.webm`. Never fails: one that is missing or that this machine cannot play says so in `state` and `problem`, and shows nothing.
+pub fn Video.open(file: str, how: Play) -> Video needs { rhi.Host } {
+    let id = rhi.Host.video_open(std.bytes.of_str(file), (if how.looped { 1 } else { 0 }) | (if how.sound { 0 } else { 2 }) | (if how.wait { 4 } else { 0 }) | (if how.exact { 8 } else { 0 }))
+    let v = Video { file: file.clone(), how, id }
+    if how.begin { v.play() }
+    v
+}
+/// One that shows nothing.
+pub fn Video.none() -> Video { Video { file: "", how: Play {}, id: 0 } }
+/// Gives back all it holds.
+pub fn Video.close(move v: Video) needs { rhi.Host } {
+    tell(v, STOP, 0.0, 0.0, 0.0)
+    if v.picture.id != 0 { rhi.destroy_texture(v.picture) }
+}
+/// Begins, goes on, or after the end begins anew.
+pub fn Video.play(mut v: Video) needs { rhi.Host } {
+    v.wants = true
+    if v.state == .Ended { v.seek(0.0) }
+    if !v.how.exact { tell(v, PLAY, 0.0, 0.0, 0.0) }
+}
+pub fn Video.pause(mut v: Video) needs { rhi.Host } {
+    v.wants = false
+    if !v.how.exact { tell(v, PAUSE, 0.0, 0.0, 0.0) }
+}
+/// Whether it was told to play, though it may still load.
+pub fn Video.plays(v: Video) -> bool { v.wants && v.state != .Failed && v.state != .Ended }
+pub fn Video.seek(mut v: Video, seconds: f32) needs { rhi.Host } {
+    v.at = seconds.max(0.0)
+    if v.state == .Ended { v.state = .Still }
+    if !v.how.exact { tell(v, SEEK, v.at, 0.0, 0.0) }
+}
+/// 0.25 to 4 times as fast.
+pub fn Video.set_speed(mut v: Video, times: f32) needs { rhi.Host } {
+    v.speed = times.clamp(0.25, 4.0)
+    if !v.how.exact { tell(v, SPEED, v.speed, 0.0, 0.0) }
+}
+/// How loud it is in each ear. `one`: both channels together in each, for a thing in the world (`mixer.Mixer.reach` says how loud). Free to call in every frame.
+pub fn Video.set_ears(mut v: Video, left: f32, right: f32, one: bool) needs { rhi.Host } {
+    if (left - v.left).abs() < 0.002 && (right - v.right).abs() < 0.002 && one == v.both { return }
+    v.left = left
+    v.right = right
+    v.both = one
+    if v.how.sound { tell(v, EARS, left, right, if one { 1.0 } else { 0.0 }) }
+}
+/// Natively, where the game mixes: fills `out` with the film's next samples, left and right in turn, 48000 a second, as loud as `set_ears` said. The first is heard `lead` samples from now, and the pictures go by that; less
+/// than 0 says that nobody hears it. `kit` does this with `mixer.Mixer.guests` and `join`. False: there is none, always so in browsers, which play it themselves.
+pub fn Video.sound(v: Video, lead: i32, mut out: [f32]) -> bool needs { rhi.Host } { rhi.Host.video_sound(v.id, lead, mut out) > 0 }
+/// Call once a frame, before anything is drawn with it: says how things stand and puts the picture of this moment into `picture`. True when that is a new one. `dt` counts for an `exact` one alone.
+pub fn Video.follow(mut v: Video, dt: f32) -> bool needs { rhi.Host } {
+    v.ended = false
+    if v.state == .Failed { return false }
+    // An exact one counts from the first call, however long the file takes to come: so the same frame of a game always shows the same moment.
+    if v.how.exact && v.wants && v.state != .Ended {
+        if v.counts { v.at += dt * v.speed }
+        v.counts = true
+    }
+    let f: [f32; 6] = [0.0; 6]
+    let s = rhi.Host.video_facts(v.id, mut f)
+    if s >= 5 {
+        v.state = .Failed
+        let text: [u8; 200] = [0u8; 200]
+        let n = rhi.Host.video_why(v.id, mut text)
+        v.problem = std.text.from_utf8_slice(text[0..n.to_u64()]) ?? "it does not play"
+        return false
+    }
+    v.hushed = f[5] > 0.0
+    v.length = f[2]
+    let (w, h) = (f[0].to_u32(), f[1].to_u32())
+    if w == 0 || h == 0 || s == 0 { return false }
+    if w != v.w || h != v.h || v.picture.id == 0 {
+        if v.picture.id != 0 { rhi.destroy_texture(v.picture) }
+        v.w = w
+        v.h = h
+        v.shown = -1.0
+        v.picture = rhi.texture(rhi.TextureDesc { w, h, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_RENDER | rhi.TEX_COPY_DST | rhi.TEX_COPY_SRC })
+    }
+    let new = false
+    if v.how.exact {
+        let over = v.length > 0.0 && v.at >= v.length
+        if over && v.how.looped { v.at %= v.length }
+        v.ended = over && !v.how.looped && v.state != .Ended
+        v.state = if over && !v.how.looped { .Ended } else if v.wants { .Playing } else { .Still }
+        if v.at != v.shown && rhi.Host.video_show(v.id, v.picture.id, v.at) != 0 {
+            v.shown = v.at
+            new = true
+        }
+    } else {
+        let was = v.state
+        v.at = f[3]
+        v.state = match s { 1 => .Still, 2 => .Waits, 3 => .Playing, _ => .Ended }
+        v.ended = v.state == .Ended && was != .Ended
+        new = rhi.Host.video_show(v.id, v.picture.id, -1.0) != 0
+    }
+    if new { v.pictures += 1 }
+    new
+}

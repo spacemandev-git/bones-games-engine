@@ -21,6 +21,9 @@ pub const PAD_BACK: u32 = 4
 pub const PAD_START: u32 = 6
 pub const PAD_L3: u32 = 7
 pub const PAD_R3: u32 = 8
+/// The shoulders, as `ui` names them too.
+pub const PAD_LB: u32 = 9
+pub const PAD_RB: u32 = 10
 pub const PAD_L1: u32 = 9
 pub const PAD_R1: u32 = 10
 /// The triggers, pressed.
@@ -131,6 +134,8 @@ pub struct Kit {
     pub batch: gfx.Batch
     /// The sky, or nothing when `KitDesc.sky` is off.
     pub air: Vec<sky.Sky>
+    /// Worlds and stars of a game in space, one or none: see `Kit.space` and the blocks `planet`, `asteroids` and `nebula` of a scene.
+    pub cosmos: Vec<Cosmos> = []
     /// Used instead of the sky's own when `KitDesc.sky` is off; of these, `sun_width`, `contact`, `roofs` and `mirror` count always. A level writes its `sun` and `sky` blocks here when it is built: set yours after `Level.follow` said true.
     pub env: gfx.Environment = gfx.Environment {}
     volume: Option<gfx.Baked> = Option.None
@@ -260,12 +265,17 @@ pub struct Kit {
     caught: bool = false
     sounds: Vec<Known> = []
     bursts: Vec<Burst> = []
+    awaited: Vec<Awaited> = []
     /// For chance in the rules: `logic.Rng.new(k.seed, "loot")`. Another number at every start, and always 1 for tools, tests and pictures: two playtests of one game are the same game.
     /// `SEED=4` before the command, or `?SEED=4` in a browser, asks for one.
     pub seed: u64 = 1
+    /// What blows still do to the picture, see `Kit.hit`.
+    felt: Felt = Felt {}
     /// Names asked for in vain, told once each.
     missed: Vec<str> = []
     inks: Inks = Inks {}
+    /// Marks on things in the world, and what the player holds the camera still for, see `signs.blood`.
+    signs: Signs = Signs {}
     song: Option<mixer.Voice> = Option.None
     /// Characters made so far: what was asked for, and the models.
     casts: Vec<(str, cast.Cast, Vec<u32>)> = []
@@ -277,6 +287,8 @@ pub struct Kit {
     /// A picture has been shown that is no loading screen: from now on a stop is seen.
     showing: bool = false
     drawn: bool = true
+    /// Whether the game shows screens from files, see `Screens.show`; none before its first picture.
+    has_screens: Option<bool> = Option.None
     /// `tools/dev.sh` runs it: its window is seldom the active one, and must go on.
     edited: bool = false
     /// How the window is shared out between several players.
@@ -291,6 +303,9 @@ pub struct Kit {
     left_now: Vec<u64> = []
     right_keys: Vec<(str, u32)> = []
     cameras: Vec<Extra> = []
+    /// Videos, see `Kit.roll`, `screen` and `clip`; the numbers these give stand for places here.
+    pub videos: Vec<Showing> = []
+    films: Films = Films {}
     hidden: Vec<(u64, u32)> = []
     /// What this frame draws, how much of it has begun, and what is being drawn.
     due: Vec<Shown> = []
@@ -465,15 +480,16 @@ fn Kit.fingers(mut k: Kit) {
     if !k.ui.touch { return }
     if k.ui.touch_button("pause", .Pause, .Top, 0.0, 12.0, 44.0) { return k.go(.Pause) }
     if !k.desc.touch_controls { return }
-    let n: u32 = 0
+    let n = k.press_abilities()
     for b in k.settings.bindings.list {
-        if b.action == "left" || b.action == "right" || b.action == "forward" || b.action == "back" { continue }
-        // Above the corner, where games show a speed or a count.
-        let (dx, dy, size): (f32, f32, f32) = if n == 0 { (22.0, 88.0, 84.0) } else if n < 3 { (40.0 + n.to_f32() * 78.0, 96.0, 66.0) } else { (28.0 + (n % 3).to_f32() * 78.0, 106.0 + (n / 3).to_f32() * 78.0, 66.0) }
+        if b.action == "left" || b.action == "right" || b.action == "forward" || b.action == "back" || k.signs.row.contains(b.action) { continue }
+        let (dx, dy, size) = thumb_place(n)
         if k.ui.touch_word(b.label, .BottomRight, dx, dy, size) { k.actions.hold(b.action) }
         n += 1
     }
 }
+/// Where the n-th button for the right thumb stands: above the corner, where games show a speed or a count.
+fn thumb_place(n: u32) -> (f32, f32, f32) { if n == 0 { (22.0, 88.0, 84.0) } else if n < 3 { (40.0 + n.to_f32() * 78.0, 96.0, 66.0) } else { (28.0 + (n % 3).to_f32() * 78.0, 106.0 + (n / 3).to_f32() * 78.0, 66.0) } }
 fn sign(s: str, word: str) -> str { if word.is_empty() { "" } else { "$s$word" } }
 /// Where the player pushes, x right and y ahead, no longer than 1.
 pub fn Kit.move_stick(k: Kit) -> math.Vec2 { k.actions.stick("move_x", "move_y") }
@@ -495,7 +511,7 @@ fn Kit.lay(mut k: Kit, p: ui.Pad) {
 fn Kit.equip(mut k: Kit) needs { rhi.Host } {
     if !k.unequipped { return }
     k.unequipped = false
-    if k.desc.sky && k.air.is_empty() { k.air.push(open_sky(mut k.frame)) }
+    if k.desc.sky && k.air.is_empty() && k.cosmos.is_empty() { k.air.push(open_sky(mut k.frame)) }
     k.frame.equip()
     k.fx.equip()
     k.pools.equip()
@@ -521,6 +537,7 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
     k.began = std.perf.now_ns()
     if held.drawn() { if k.put_on() && k.dress.worn.is_empty() { k.loading() } }
     if held.takes() && k.wanted.len() > 0 { k.fetch_takes() }
+    if held.effects() && held.senses() && k.awaited.len() > 0 { k.fetch_effects() }
     k.ui.wear(k.desc.letters)
     if k.reel.is_some() { k.quality.fix(2) }
     k.settings.steer(mut k.quality)
@@ -548,7 +565,10 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
     k.lights.clear()
     k.lit_figures = 0
     let pad = k.hold_pads()
+    // Screens hear a key only where they are drawn: a tool that skips pictures must not skip that one, nor any while a window is open.
+    if !k.drawn && k.has_screens != .Some(false) && !k.agent.recording() && !k.agent.senses() { k.drawn = k.has_screens.is_some() && k.aside || k.pad.hit.any({ h => h }) || k.app.input.events.any { e => e.kind == app.EV_KEY_DOWN || e.kind == app.EV_BUTTON_DOWN || e.kind == app.EV_TOUCH_DOWN } }
     if unseen { for h in mut k.pad.hit { h = false } }
+    if held.videos() { k.play_videos() }
     if !k.seats.is_empty() { k.gather() }
     let playing = k.menu == .Play
     if playing && k.desc.stick_points && !k.aside {
@@ -609,6 +629,10 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
         k.left = std.num.min(k.left, EARLY - k.early)
         k.early += k.left
     }
+    if held.videos() && k.rolling() {
+        k.left = 0
+        k.stage_time = 0.0
+    }
     // Recorded pictures show the tick that was just played, not the one before.
     k.clock.alpha = k.agent.alpha(k.clock.alpha)
     if k.desc.mouse_look && open != k.caught && !k.app.headless {
@@ -637,6 +661,8 @@ fn Kit.goal(k: Kit) -> f64 {
 }
 fn Kit.look(mut k: Kit, dt: f32, mouse: bool, pad: Option<u64>) {
     if !k.desc.mouse_look { return }
+    // The mouse and the stick aim at a wheel.
+    if k.signs.wheel + 1 == k.app.frame { return }
     let speed = 0.3 + 1.4 * k.settings.sensitivity
     let i = k.app.input
     let (sx, sy) = (k.actions.value("look_x"), k.actions.value("look_y"))
@@ -735,11 +761,13 @@ pub fn Kit.tick(mut k: Kit) -> bool {
 /// The same for a game that counts the ticks itself, because they go on while a menu is open: call it at the start of each. `Lobby.tick` does.
 /// Without it `k.actions` never hears a key, and effects stand still.
 pub fn Kit.step(mut k: Kit) {
+    k.signs.ticking = true
     k.fresh = false
     k.ticks += 1
     k.actions.step()
     for p in 0..k.seats.len() { if p != k.me { k.seats[p].actions.step() } }
     let _ = k.fx.tick()
+    if held.hits() { k.felt.step(k.ticks) }
 }
 /// How far the picture lies between the last two ticks, 0..1. Draw what moves, and film it, at `was.mix(now, k.alpha())`: on a
 /// screen of 60 pictures a second it is 1, on others motion stays even.
@@ -903,11 +931,12 @@ pub fn Kit.shake_of(mut k: Kit, pad: u64, name: str, power: f32) {
     if !k.shaker.play(name, pad, power) { k.agent.note("shake", "no shake is called $name; there are ${std.text.join([x.clone() for x in app.SHAKES], ", ")}") }
 }
 
-/// Teaches the kit an effect: the name of a preset, or words such as `small puff of dust`.
+/// Teaches the kit an effect: the name of a preset or of a file of library/effects (`hit_impact`), or words: `small puff of dust`, `the boss lands`. `bones vfx describe` shows what they become.
 pub fn Kit.effect(mut k: Kit, name: str, words: str) {
     let e = vfx.preset(words) ?? {
         let said = vfx.Effect.describe(words)
-        if !said.unknown.is_empty() { k.app.log("effect $name: not understood: ${std.text.join(said.unknown, ", ")}; see it with `bones vfx describe \"$words\"`") }
+        if !said.unknown.is_empty() { k.app.log("effect $name: not understood: ${std.text.join(said.unknown, ", ")}; see it with `bones vfx describe \"$words\"`${if held.senses() { "" } else { "; this build knows plain words only, for no file of the game said more when it was built" }}") }
+        if held.senses() && !said.shelf.is_empty() { k.awaited.push(Awaited { name: name.clone(), words: words.clone(), files: [] }) }
         said.effect
     }
     k.add_effect(name, e)
@@ -924,8 +953,10 @@ pub fn Kit.burst_as(mut k: Kit, name: str, at: vfx.Place) -> vfx.Playing {
 //# Drawing
 /// False on frames a tool only simulates; the frame is then finished already.
 pub fn Kit.drawing(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
+    k.signs.ticking = false
     k.agent.zone_end()
     if k.drawn {
+        if k.has_screens.is_none() { k.has_screens = .Some(false) }
         k.settle_theme()
         // Before anybody's display is laid out.
         k.arrange()
@@ -957,7 +988,7 @@ fn Kit.lens(mut k: Kit) -> gfx.Camera {
     // A flat game: nobody has aimed this camera, and it shows nobody.
     let idle = v == (seq.View {})
     if std.os.target() is .Wasm {} else { if idle { k.agent.films(.None, { _, _ => false }) } }
-    v.eye = v.eye.add(k.fx.shake(v.eye))
+    v = k.shaken(v)
     if v.wide > 0.0 { v.wide *= k.agent.vary("fov", v.fov) / v.fov } else { v.fov = k.agent.vary("fov", v.fov) }
     v.eye.y += k.agent.vary("eye", 0.0)
     k.agent.view(gfx.Camera { snap: k.desc.snap, ..v.camera() })
@@ -965,8 +996,10 @@ fn Kit.lens(mut k: Kit) -> gfx.Camera {
 /// Text in every language, see `ui.Canvas.speak`: call it each drawn frame when the interface is complete, right before `show`
 /// (or `open_scene`, or `show_flat`). Games that only write Latin, Greek and Cyrillic leave it out and stay smaller.
 pub fn Kit.speak(mut k: Kit) needs { rhi.Host, plat.Plat } {
+    if held.signs() { k.put_signs() }
     if k.reel.is_none() && !k.app.veiled { k.menus() }
     k.ui.finish()
+    if held.videos() && k.rolling() { k.show_roll() }
     k.ui.canvas.speak()
     k.spoke = true
 }
@@ -987,6 +1020,7 @@ pub fn Kit.keep(mut k: Kit, move now: Kit) {
     k.frame = now.frame
     k.batch = now.batch
     k.air = now.air
+    k.cosmos = now.cosmos
     k.pools = now.pools
     k.cover = now.cover
     k.woods = now.woods
@@ -1003,6 +1037,8 @@ pub fn Kit.keep(mut k: Kit, move now: Kit) {
     k.cameras = now.cameras
     k.rooms = now.rooms
     k.wall = now.wall
+    k.videos = now.videos
+    k.films = now.films
     k.dull = now.dull
     k.frame.renew()
     if k.air.len() > 0 { k.air[0].renew() }
@@ -1048,6 +1084,11 @@ fn Kit.weather_for(mut k: Kit, w: u32, h: u32, cam: gfx.Camera) -> gfx.Environme
         e.fog_hues = k.env.fog_hues
         e.fog_near = k.env.fog_near
         e.fog_far = k.env.fog_far
+    }
+    if held.space() && !k.cosmos.is_empty() {
+        e.open = true
+        e.fog_density = 0.0
+        e.fog_hues = false
     }
     if k.air_now is .Some(a) { e.wetness = std.f32.max(e.wetness, a.wet) }
     if k.worn_look is .Some(q) {
@@ -1103,6 +1144,7 @@ fn Kit.taller(mut k: Kit, by: (f32, f32)) {
 pub fn Kit.clear_things(mut k: Kit, mut c: rhi.Cmd) {
     if c.words.len() != k.solid_to && k.tall.is_none() { k.tall = .Some((1.0e9, 0.0)) }
     for s in k.air { s.draw(mut c) }
+    if held.space() { for s in k.cosmos { s.space.draw(mut c) } }
     k.seam = k.frame.seam(c)
     c.end()
     k.frame.begin_late(mut c)
@@ -1173,6 +1215,7 @@ pub fn Kit.close_scene(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, plat.Plat }
 /// `sprite.Painter`: call it instead of `show`.
 pub fn Kit.show_flat(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, plat.Plat } {
     k.ui.whole()
+    if held.signs() { if !k.spoke { k.put_signs() } }
     k.renew_images()
     if k.reel is .Some(r) {
         if !k.spoke { k.ui.finish() }
@@ -1190,12 +1233,14 @@ pub fn Kit.show_flat(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, plat.Plat } {
         // The title fades in over the finished world.
         if !k.app.veiled { k.menus() }
         k.ui.finish()
+        if held.videos() && k.rolling() { k.show_roll() }
     }
     k.spoke = false
     k.cursor.draw(mut k.ui.canvas, k.ui.scale, k.ui.theme.accent)
     k.app.keyboard(k.ui.wants_keyboard())
     // Only when something is wrong: a run replayed with pictures must report the same as one without.
-    if k.agent.on {
+    // A page for players has no tool that listens, and is 16 kB smaller without this.
+    if k.agent.on && held.link() {
         let wrong = std.text.join([p.text.clone() for p in k.ui.check()], "; ")
         if !wrong.is_empty() { k.agent.note("interface", wrong) }
     }
@@ -1215,7 +1260,7 @@ pub fn Kit.show_flat(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, plat.Plat } {
     k.app.end()
 }
 /// Sound follows the camera. Music starts with the first round.
-fn Kit.listen(mut k: Kit) needs { plat.Plat } {
+fn Kit.listen(mut k: Kit) needs { rhi.Host, plat.Plat } {
     k.turn_to(k.first())
     k.mix.listener = ear_at(k.view)
     k.mix.others.clear()
@@ -1227,6 +1272,7 @@ fn Kit.listen(mut k: Kit) needs { plat.Plat } {
     k.mix.set_bus(mixer.EFFECTS, s.effects)
     k.mix.set_bus(mixer.AMBIENCE, s.effects)
     k.mix.set_bus(mixer.SPEECH, s.voices)
+    if held.videos() && !k.videos.is_empty() { k.hear_videos() }
     if !k.agent.on { return k.mix.pump(k.app.dt) }
     let v: Vec<f32> = Vec.filled((k.app.dt * mixer.SR).round().to_u64() * 2, 0.0f32)
     k.mix.render(mut v)

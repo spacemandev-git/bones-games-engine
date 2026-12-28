@@ -1,0 +1,371 @@
+/// Shots judged by what the shooter saw: the server remembers where things were, as pages that each lie between two of its snapshots, and
+/// every input says which moment its player's screen showed. The idea is Bernier's ("Latency Compensating Methods in Client/Server In-game
+/// Protocol Design and Optimization", 2001).
+namespace net
+
+/// Moments are counted in parts of a tick.
+const PARTS: u64 = 64
+/// Most ticks that can be remembered.
+const RECALL: u32 = 60
+
+/// `ServerDesc.recall` for a world of `rate` ticks a second whose members get a snapshot every `every` ticks: as late as `realm.Visit` shows
+/// others, three ticks for the input to wait its turn, and `line` milliseconds for the way there and back. Whoever has a worse line than that
+/// must aim ahead by the rest.
+pub fn fair(rate: u32, every: u32 = 1, line: u32 = 250) -> u32 { std.num.clamp(every * 2 + 5 + (line * rate + 999) / 1000, 1, RECALL) }
+
+/// How large the things of a kind are for shots. Upright, standing on their `Place`.
+@derive(Copy, bind.Pack) pub struct Hull {
+    /// Metres: a round body of this radius.
+    pub radius: f32 = 0.4
+    pub height: f32 = 1.8
+    /// Both above 0: a box instead, for doors, shields and cars. `wide` from its left to its right, `deep` from its front to its back; it turns with `Place.turn`.
+    pub wide: f32 = 0.0
+    pub deep: f32 = 0.0
+    /// Its lower end is so far above its place.
+    pub up: f32 = 0.0
+    /// Metres. Whoever moves further than this in one tick was put there: on the way they are in the old place, and nowhere between.
+    pub leap: f32 = 5.0
+}
+/// What a shot met.
+@derive(Copy) pub struct Hit {
+    pub id: u32 = 0
+    pub kind: u8 = 0
+    pub owner: u32 = 0
+    /// How far along the way from start to end: 0 to 1. In `Server.ball`: how far from the middle, as a part of the radius.
+    pub part: f32 = 0.0
+    pub at: [f32; 3] = [0.0, 0.0, 0.0]
+    /// Metres above the place it stood on: over 1.5 it was the head.
+    pub up: f32 = 0.0
+    /// From which side: 0 its front, half a turn its back, positive on its left. A shield held in front takes what comes with `side.abs() < 1.0`.
+    pub side: f32 = 0.0
+    /// It has left the world since. On the shooter's screen it stood there, so the shot ends in it, and there is nobody to hurt.
+    pub gone: bool = false
+}
+
+/// How something stood at the end of the tick before a page, `a`, and at the page's own, `b`.
+@derive(Copy) struct Mark {
+    a: [f32; 4] = [0.0, 0.0, 0.0, 0.0], b: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    hull: Hull, id: u32, slot: u32, born: u32, owner: u32, layer: u32, kind: u8
+    /// 0: there all the time. 1: only from `b` on. 2: only before it. 3: in `a` until it is in `b`.
+    how: u8 = 0
+}
+/// A circle around a mark from `a` to `b`, all that most shots ever look at.
+@derive(Copy, bind.Pack) struct Round { x: f32, z: f32, r: f32 }
+@derive(std.Default, bind.Pack) struct Past { since: u32 = 0, tick: u32 = 0, rounds: Vec<Round> = [], marks: Vec<Mark> = [], values: Vec<i32> = [] }
+@derive(bind.Pack) struct Trail {
+    hulls: Vec<Hull> = []
+    /// Hulls that single things have, by slot, and for which thing there.
+    own: Vec<(u32, Hull)> = []
+    /// A ring, `newest` the last that was written.
+    pages: Vec<Past> = []
+    newest: u64 = 0
+    /// For each slot its place in the newest page.
+    where: Vec<u32> = []
+}
+
+/// From now on things of this kind are remembered for `ServerDesc.recall` ticks, and shots meet them. Say it before the first member comes, or
+/// as each comes: again costs nothing. Whoever was there before is taken for less late than they are.
+pub fn Server.hull(mut s: Server, kind: u8, h: Hull) {
+    if s.trail.hulls.is_empty() { s.trail.hulls = Vec.filled(256, Hull { radius: 0.0 }) }
+    s.trail.hulls[kind.to_u64()] = h
+    s.stage.recalls = true
+}
+/// Gives one thing a hull of its own until it is told another: somebody who crouches. For things that `put` has made.
+pub fn Server.hull_of(mut s: Server, id: u32, h: Hull) {
+    let i = s.ids.find(id)
+    if i == NONE { return }
+    while s.trail.own.len() <= i.to_u64() { s.trail.own.push((0, Hull {})) }
+    s.trail.own[i.to_u64()] = (s.stage.things[i.to_u64()].first, h)
+    s.stage.recalls = true
+}
+@inline fn solid(h: Hull) -> bool { h.radius > 0.0 || h.wide > 0.0 && h.deep > 0.0 }
+/// Around its place, however it turns.
+@inline fn Hull.reach(h: Hull) -> f32 { if h.wide > 0.0 && h.deep > 0.0 { (h.wide * h.wide + h.deep * h.deep).sqrt() * 0.5 } else { h.radius } }
+
+/// Writes down where everything is at the end of this tick.
+fn Server.remember(mut s: Server) {
+    let n = s.stage.shape.count.to_u64()
+    let most = s.desc.recall.to_u64() + 2
+    if s.trail.pages.is_empty() { for _ in 0..most { s.trail.pages.push(Past {}) } }
+    let old = s.trail.newest
+    // Nobody saw anything before the first page, so all that is in it was there.
+    let first = s.trail.pages[old].tick == 0
+    let since = if first { s.tick - std.num.min(s.tick, 1) } else { s.trail.pages[old].tick }
+    if since == s.tick { return }
+    let new = (old + 1) % most
+    let page = std.mem.take(mut s.trail.pages[new])
+    page.since = since
+    page.tick = s.tick
+    page.rounds.clear()
+    page.marks.clear()
+    page.values.clear()
+    while s.trail.where.len() < s.stage.things.len() { s.trail.where.push(NONE) }
+    // Those who left meanwhile stood there until now.
+    for k in 0..s.trail.pages[old].marks.len() {
+        let m = s.trail.pages[old].marks[k]
+        if m.how == 2 { continue }
+        if s.stage.things[m.slot.to_u64()].first == m.born { continue }
+        s.trail.where[m.slot.to_u64()] = NONE
+        page.add(Mark { a: m.b, how: 2, ..m })
+        for f in 0..n { page.values.push(s.trail.pages[old].values[k * n + f]) }
+    }
+    let many = s.trail.hulls.len()
+    for i in 0..s.stage.things.len() {
+        let t = s.stage.things[i]
+        if !t.live { continue }
+        let hull = if i < s.trail.own.len() && s.trail.own[i].0 == t.first { s.trail.own[i].1 } else if many > 0 { s.trail.hulls[t.kind.to_u64()] } else { continue }
+        if !solid(hull) { continue }
+        let b: [f32; 4] = [t.at.x, t.at.y, t.at.z, t.at.turn]
+        let m = Mark { a: b, b, hull, id: t.id, slot: i.to_u32(), born: t.first, owner: t.owner, layer: t.at.layer, kind: t.kind, how: if first { 0 } else { 1 } }
+        let w = s.trail.where[i]
+        if w != NONE && s.trail.pages[old].marks[w.to_u64()].born == t.first {
+            m.a = s.trail.pages[old].marks[w.to_u64()].b
+            let (x, y, z) = (m.b[0] - m.a[0], m.b[1] - m.a[1], m.b[2] - m.a[2])
+            let far = hull.leap * (s.tick - std.num.min(since, s.tick)).to_f32()
+            m.how = if x * x + y * y + z * z > far * far { 3 } else { 0 }
+        }
+        s.trail.where[i] = page.marks.len().to_u32()
+        page.add(m)
+        for f in 0..n { page.values.push(s.stage.values[i * n + f]) }
+    }
+    s.trail.pages[new] = page
+    s.trail.newest = new
+}
+fn Past.add(mut p: Past, m: Mark) {
+    let (x, z) = ((m.b[0] - m.a[0]) * 0.5, (m.b[2] - m.a[2]) * 0.5)
+    p.rounds.push(Round { x: m.a[0] + x, z: m.a[2] + z, r: (x * x + z * z).sqrt() + m.hull.reach() })
+    p.marks.push(m)
+}
+/// The page in which a moment lies, and how far through it. A moment before all pages is the beginning of the oldest.
+fn Trail.page(t: Trail, moment: f64) -> (u64, f32) {
+    let n = t.pages.len()
+    let k = t.newest
+    for _ in 1..n {
+        if moment > t.pages[k].since.to_f64() || t.pages[k].since == 0 { break }
+        let before = (k + n - 1) % n
+        if t.pages[before].tick != t.pages[k].since { break }
+        k = before
+    }
+    if t.pages[k].tick <= t.pages[k].since { return (k, 1.0) }
+    let (from, to) = (t.pages[k].since.to_f64(), t.pages[k].tick.to_f64())
+    (k, ((moment - from) / (to - from)).clamp(0.0, 1.0).to_f32())
+}
+/// How much of a page is over before what is new in it counts as there.
+const DONE: f32 = 0.9999
+@inline fn Mark.there(m: Mark, f: f32) -> bool { m.how == 0 || m.how == 3 || (m.how == 1) == (f >= DONE) }
+/// Where it stood `f` of the way through its page; it turns the shorter way.
+@inline fn Mark.when(m: Mark, f: f32) -> [f32; 4] {
+    if m.how == 3 { return if f >= DONE { m.b } else { m.a } }
+    let turn = m.b[3] - m.a[3]
+    turn -= (turn / std.f32.TAU).round() * std.f32.TAU
+    [m.a[0] + (m.b[0] - m.a[0]) * f, m.a[1] + (m.b[1] - m.a[1]) * f, m.a[2] + (m.b[2] - m.a[2]) * f, m.a[3] + turn * f]
+}
+
+/// By how many ticks the screen of a member was late when they gave the input that `input` handed out last: 1 at least, for this tick is not
+/// done yet, and `ServerDesc.recall` at most. Believed only as far as it can be: nothing the member had not been sent, and never back
+/// in time. Keep the number with a shell that flies on, for `fly`. Who is no member sees the world as it is: 1.
+pub fn Server.late(s: Server, uid: u32) -> f32 {
+    let i = s.uids.find(uid).to_u64()
+    if i >= s.viewers.len() || !s.stage.recalls { return 1.0 }
+    let now = s.tick.to_u64() * PARTS
+    ((now - std.num.min(s.viewers[i].moment, now)).to_f32() / PARTS.to_f32()).clamp(1.0, s.desc.recall.to_f32())
+}
+/// Where a thing was `late` ticks ago, between two ticks as screens show it. None: it was not there, or its kind has no `hull`.
+pub fn Server.was(s: Server, id: u32, late: f32) -> Option<Place> {
+    let (k, f, i) = s.find_mark(id, late)?
+    let m = s.trail.pages[k].marks[i]
+    let p = m.when(f)
+    .Some(Place { x: p[0], y: p[1], z: p[2], turn: p[3], layer: m.layer })
+}
+/// The numbers of a thing `late` ticks ago, as `Client.sample` gives them for it.
+pub fn Server.sample(s: Server, id: u32, late: f32) -> Option<Vec<f32>> {
+    let (k, f, i) = s.find_mark(id, late)?
+    let n = s.stage.shape.count.to_u64()
+    let out: Vec<f32> = Vec.filled(n, 0.0f32)
+    let m = s.trail.pages[k].marks[i]
+    let before = (k + s.trail.pages.len() - 1) % s.trail.pages.len()
+    let from: Option<u64> = if m.how == 0 { s.trail.pages[before].marks.find_index({ o => o.slot == m.slot && o.born == m.born }) } else { .None }
+    for q in 0..n {
+        let to = s.trail.pages[k].values[i * n + q].to_f32()
+        let was = if from is .Some(j) { s.trail.pages[before].values[j * n + q].to_f32() } else { to }
+        out[s.stage.shape.order[q].to_u64()] = if q < s.stage.shape.often.to_u64() { was + (to - was) * f } else { to }
+    }
+    .Some(out)
+}
+fn Server.find_mark(s: Server, id: u32, late: f32) -> Option<(u64, f32, u64)> {
+    if s.trail.pages.is_empty() { return .None }
+    let (k, f) = s.trail.page(s.tick.to_f64() - late.max(1.0).to_f64())
+    let i = s.trail.pages[k].marks.find_index({ m => m.id == id && m.there(f) })?
+    .Some((k, f, i))
+}
+
+/// A shot that arrives at once: what stood first between two points when `uid` pulled the trigger, on their screen. `from`: where they
+/// are now, for that is what their own screen showed. `to`: as far as it goes, or where your walls end it. `wide`: the shot's own radius.
+/// Things of their own do not count, nor what is in another layer than they look into.
+pub fn Server.shot(s: Server, uid: u32, from: [f32; 3], to: [f32; 3], wide: f32 = 0.0) -> Option<Hit> {
+    let m = s.tick.to_f64() - s.late(uid).to_f64()
+    s.sweep(uid, m, m, from, to, wide)
+}
+/// One tick of a shell: what it met on its way from its last place to its next, among the others as they were `late` ticks ago and moved
+/// meanwhile. `late` is what `Server.late` said when it was fired, the same for its whole flight.
+pub fn Server.fly(s: Server, uid: u32, late: f32, from: [f32; 3], to: [f32; 3], wide: f32 = 0.0) -> Option<Hit> {
+    let m = s.tick.to_f64() - late.clamp(1.0, s.desc.recall.to_f32()).to_f64()
+    s.sweep(uid, m - 1.0, m, from, to, wide)
+}
+/// Everything that a ball touched `late` ticks ago, the nearest first: a blast, a blow with a fist. Give 1 for what everybody sees at once.
+pub fn Server.ball(s: Server, uid: u32, late: f32, at: [f32; 3], radius: f32) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    if s.trail.pages.is_empty() || !(radius > 0.0) { return out }
+    let layer = s.layer_of(uid)
+    let (k, f) = s.trail.page(s.tick.to_f64() - late.clamp(1.0, s.desc.recall.to_f32()).to_f64())
+    for i in 0..s.trail.pages[k].rounds.len() {
+        let c = s.trail.pages[k].rounds[i]
+        let (x, z) = (c.x - at[0], c.z - at[2])
+        if !(x * x + z * z <= (c.r + radius) * (c.r + radius)) { continue }
+        let m = s.trail.pages[k].marks[i]
+        if m.layer != layer || uid != 0 && m.owner == uid || !m.there(f) { continue }
+        let p = m.when(f)
+        let q = local(p, at)
+        // The nearest point of its hull.
+        let near = q
+        near[1] = q[1].clamp(m.hull.up, m.hull.up + m.hull.height)
+        if m.hull.wide > 0.0 && m.hull.deep > 0.0 {
+            near[0] = q[0].clamp(-m.hull.wide * 0.5, m.hull.wide * 0.5)
+            near[2] = q[2].clamp(-m.hull.deep * 0.5, m.hull.deep * 0.5)
+        } else {
+            let r = (q[0] * q[0] + q[2] * q[2]).sqrt()
+            let cut = if r > m.hull.radius { m.hull.radius / r } else { 1.0 }
+            near[0] = q[0] * cut
+            near[2] = q[2] * cut
+        }
+        let (dx, dy, dz) = (q[0] - near[0], q[1] - near[1], q[2] - near[2])
+        let far = (dx * dx + dy * dy + dz * dz).sqrt()
+        if far > radius { continue }
+        out.push(m.hit(s, far / radius, outward(p, near), near[1], q))
+    }
+    out.sort_by({ a, b => if a.part < b.part || a.part == b.part && a.id < b.id { .Less } else { .Greater } })
+    out
+}
+fn Server.layer_of(s: Server, uid: u32) -> u32 {
+    let i = s.uids.find(uid).to_u64()
+    if i < s.viewers.len() { s.viewers[i].eye.layer } else { 0 }
+}
+/// A point as a body sees it that stands at `p` and is turned by `p[3]`: x to its right, z behind it.
+@inline fn local(p: [f32; 4], at: [f32; 3]) -> [f32; 3] {
+    let (x, z) = (at[0] - p[0], at[2] - p[2])
+    if p[3] == 0.0 { return [x, at[1] - p[1], z] }
+    let (sin, cos) = (p[3].sin(), p[3].cos())
+    [x * cos - z * sin, at[1] - p[1], x * sin + z * cos]
+}
+@inline fn outward(p: [f32; 4], q: [f32; 3]) -> [f32; 3] {
+    let (sin, cos) = (p[3].sin(), p[3].cos())
+    [p[0] + q[0] * cos + q[2] * sin, p[1] + q[1], p[2] - q[0] * sin + q[2] * cos]
+}
+fn Mark.hit(m: Mark, s: Server, part: f32, at: [f32; 3], up: f32, from: [f32; 3]) -> Hit {
+    let t = s.stage.things[m.slot.to_u64()]
+    Hit { id: m.id, kind: m.kind, owner: m.owner, part, at, up, side: if from[0] == 0.0 && from[2] == 0.0 { 0.0 } else { (-from[0]).atan2(-from[2]) }, gone: t.first != m.born }
+}
+/// From the moment `m0` at `from` to `m1` at `to`, piece by piece through the pages between.
+fn Server.sweep(s: Server, uid: u32, m0: f64, m1: f64, from: [f32; 3], to: [f32; 3], wide: f32) -> Option<Hit> {
+    if s.trail.pages.is_empty() || !((to[0] - from[0]).abs() + (to[1] - from[1]).abs() + (to[2] - from[2]).abs() < 1000000.0) { return .None }
+    let layer = s.layer_of(uid)
+    let n = s.trail.pages.len()
+    let (k, f0) = s.trail.page(m0)
+    // The moment before a page begins is the end of the one before it: nobody has left yet, and nobody has come.
+    let t0: f32 = 0.0
+    loop {
+        let tick = s.trail.pages[k].tick.to_f64()
+        let last = m1 <= tick || k == s.trail.newest
+        let t1 = if last || m1 <= m0 { 1.0f32 } else { ((tick - m0) / (m1 - m0)).to_f32() }
+        let f1 = if last { s.trail.page(m1).1 } else { 1.0f32 }
+        if s.trail.pages[k].meet(s, uid, layer, (t0, t1), (f0, f1), from, to, wide.max(0.0)) is .Some(h) { return .Some(h) }
+        if last { return .None }
+        k = (k + 1) % n
+        t0 = t1
+        f0 = 0.0
+    }
+}
+/// The first thing met from `t.0` to `t.1` of the way, while the page goes from `f.0` to `f.1`.
+fn Past.meet(p: Past, s: Server, uid: u32, layer: u32, t: (f32, f32), f: (f32, f32), from: [f32; 3], to: [f32; 3], wide: f32) -> Option<Hit> {
+    let (a, b) = (between(from, to, t.0), between(from, to, t.1))
+    let (dx, dz) = (b[0] - a[0], b[2] - a[2])
+    let l = dx * dx + dz * dz
+    let per = if l > 0.0 { 1.0 / l } else { 0.0 }
+    let (best, found) = (2.0f32, Hit {})
+    for i in 0..p.rounds.len() {
+        let c = p.rounds[i]
+        let (x, z) = (c.x - a[0], c.z - a[2])
+        let w = ((x * dx + z * dz) * per).clamp(0.0, 1.0)
+        let (ex, ez) = (x - dx * w, z - dz * w)
+        if !(ex * ex + ez * ez <= (c.r + wide) * (c.r + wide)) { continue }
+        let m = p.marks[i]
+        // Who comes or leaves with this page's end is there, or not, for the whole piece: only a shot at that very moment meets the new.
+        if m.layer != layer || uid != 0 && m.owner == uid || !m.there(if f.0 == f.1 { f.1 } else { f.0 }) { continue }
+        let (pa, pb) = (m.when(f.0), m.when(if m.how == 3 { f.0 } else { f.1 }))
+        // As it sees it: the shot moves, and it stands still. How it turns meanwhile is taken from the middle.
+        let turn = (pa[3] + pb[3]) * 0.5
+        pa[3] = turn
+        pb[3] = turn
+        let (qa, qb) = (local(pa, a), local(pb, b))
+        let q = m.hull.enter(qa, qb, wide)
+        if q > 1.0 { continue }
+        let part = t.0 + (t.1 - t.0) * q
+        if part < best || part == best && m.id < found.id {
+            best = part
+            let at = between(qa, qb, q)
+            found = m.hit(s, part, between(from, to, part), at[1], at)
+        }
+    }
+    if best <= 1.0 { .Some(found) } else { .None }
+}
+@inline fn between(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] { [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t] }
+/// Where a line from `a` to `b` comes into the hull, 0 to 1; 2: nowhere. 0: it begins inside.
+fn Hull.enter(h: Hull, a: [f32; 3], b: [f32; 3], wide: f32) -> f32 {
+    let span = slab((0.0, 1.0), a[1], b[1], h.up - wide, h.up + h.height + wide)
+    if h.wide > 0.0 && h.deep > 0.0 {
+        span = slab(span, a[0], b[0], -h.wide * 0.5 - wide, h.wide * 0.5 + wide)
+        span = slab(span, a[2], b[2], -h.deep * 0.5 - wide, h.deep * 0.5 + wide)
+    } else {
+        let (dx, dz, r) = (b[0] - a[0], b[2] - a[2], h.radius + wide)
+        let (l, m, c) = (dx * dx + dz * dz, a[0] * dx + a[2] * dz, a[0] * a[0] + a[2] * a[2] - r * r)
+        if l < 0.00000001 { if c > 0.0 { return 2.0 } } else {
+            let q = m * m - l * c
+            if q < 0.0 { return 2.0 }
+            let root = q.sqrt()
+            span = (span.0.max((-m - root) / l), span.1.min((root - m) / l))
+        }
+    }
+    if span.0 <= span.1 { span.0 } else { 2.0 }
+}
+/// What is left of a stretch of the way between two planes.
+@inline fn slab(span: (f32, f32), a: f32, b: f32, low: f32, high: f32) -> (f32, f32) {
+    let d = b - a
+    if d.abs() < 0.0000001 { return if a >= low && a <= high { span } else { (1.0, 0.0) } }
+    let (p, q) = ((low - a) / d, (high - a) / d)
+    (span.0.max(p.min(q)), span.1.min(p.max(q)))
+}
+
+/// Reads the moments behind the inputs of a report: `count` of them, none when the client sent none.
+fn read_moments(mut d: Reader, now: u32, count: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if count == 0 || d.left() < 16 { return out }
+    let tick = now.to_u64() * PARTS
+    // Always in the past, so 16 bits are enough to know which moment is meant.
+    let m = tick - std.num.min((tick + 65536 - d.get(16)) & 65535, tick)
+    out.push(m)
+    for _ in 1..count {
+        m = std.num.clamp(m.to_i64() + PARTS.to_i64() + std.num.clamp(d.signed(), -1000000, 1000000), 0, tick.to_i64()).to_u64()
+        out.push(m)
+    }
+    out
+}
+/// What the client's side of it writes.
+fn write_moments(mut w: Writer, moments: [u64]) {
+    for i in 0..moments.len() { if i == 0 { w.put(moments[0] & 65535, 16) } else { w.signed(moments[i].to_i64() - moments[i - 1].to_i64() - PARTS.to_i64()) } }
+}
+/// Bytes the server keeps to look back.
+pub fn Server.memory_of_past(s: Server) -> u64 {
+    let sum = s.trail.where.cap() * 4 + s.trail.own.cap() * 40
+    for p in s.trail.pages { sum += 128 + p.rounds.cap() * 12 + p.marks.cap() * 88 + p.values.cap() * 4 }
+    sum
+}

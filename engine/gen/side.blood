@@ -9,18 +9,30 @@ fn doorstep(rows: [Vec<u8>]) -> (i32, i32) {
 }
 /// The other way round: what led up leads down.
 fn mirrored(rows: [Vec<u8>]) -> Vec<Vec<u8>> { [[(match v[v.len() - 1 - i] { '<' => '>', '>' => '<', c => c }) for i in 0..v.len()] for v in rows] }
-/// The tension wanted at a place of the way, both in hundredths: a line through the numbers of `tension`.
-fn Maker.pull(m: Maker, way: i32, part: i32) -> i32 {
-    let n = if way < 0 { 0 } else { m.r.plan[way.to_u64()].tension.len().to_i32() }
-    if n == 0 { return 20 + part * 6 / 10 }
-    let q: view Want = m.r.plan[way.to_u64()]
-    if n == 1 { return q.tension[0] }
+/// A line through some numbers in hundredths, at `part` hundredths of its length.
+fn along(list: [i32], part: i32) -> i32 {
+    let n = list.len().to_i32()
+    if n == 1 { return list[0] }
     let at = std.num.clamp(part, 0, 100) * (n - 1)
     let i = std.num.min(at / 100, n - 2).to_u64()
-    q.tension[i] + (q.tension[i + 1] - q.tension[i]) * (at - i.to_i32() * 100) / 100
+    list[i] + (list[i + 1] - list[i]) * (at - i.to_i32() * 100) / 100
+}
+/// The tension wanted at a place of the way, both in hundredths: a line through the numbers of `tension`.
+fn Maker.pull(m: Maker, way: i32, part: i32) -> i32 {
+    if way < 0 || m.r.plan[way.to_u64()].tension.is_empty() { return 20 + part * 6 / 10 }
+    along(m.r.plan[way.to_u64()].tension, part)
+}
+/// The row where the feet should be there: after the line `height`, else about the middle.
+fn Maker.level_at(m: Maker, part: i32) -> i32 {
+    let line: Vec<i32> = []
+    for q in m.r.plan { if (q.what is .Height) && m.lv.when(q.when) && !q.height.is_empty() { line = q.height.clone() } }
+    if line.is_empty() { return m.lv.h * 3 / 5 }
+    let (low, top) = (m.lv.h - 4, std.num.min(6, m.lv.h / 3))
+    low - (low - top) * along(line, part) / 100
 }
 /// The way through a level while it is laid: the next free column, the row where the feet stand, what was laid last.
-struct Trail { x: i32 = 0, y: i32 = 0, base: Vec<i32> = [], used: Vec<u64> = [], ground: u8 = 0, plank: u8 = 0, depth: u32 = 0 }
+/// `last` is the piece of the way before this one.
+struct Trail { x: i32 = 0, y: i32 = 0, base: Vec<i32> = [], used: Vec<u64> = [], ground: u8 = 0, plank: u8 = 0, depth: u32 = 0, last: i32 = -1 }
 /// Lays a drawing with its `<` at the feet, or its `>` where it has none, and goes on behind it.
 fn Maker.set(mut m: Maker, mut t: Trail, rows: [Vec<u8>], maybe: u8, role: str, name: str, tension: i32, mut d: seed.Dice) {
     let (a, b) = doorstep(rows)
@@ -52,7 +64,7 @@ fn Maker.takes(m: Maker, t: Trail, a: i32, b: i32, w: i32, h: i32, until: i32) -
 /// Lays the start, the way and the goal. False when not even that fits.
 fn Maker.trail(mut m: Maker, reach: Reach) -> str {
     let d = m.s.of("trail", 0).dice()
-    let t = Trail { y: m.lv.h * 3 / 5, base: Vec.filled(m.lv.w.to_u64(), -1i32) }
+    let t = Trail { base: Vec.filled(m.lv.w.to_u64(), -1i32) }
     for k in m.r.kinds { if k.flags & SOLID != 0 && t.ground == 0 { t.ground = k.letter }; if k.flags & TOP != 0 && t.plank == 0 { t.plank = k.letter } }
     if t.ground == 0 { t.ground = t.plank }
     let plain: Vec<Vec<u8>> = [Vec.filled(8, m.g.floor), Vec.filled(8, t.ground)]
@@ -71,6 +83,10 @@ fn Maker.trail(mut m: Maker, reach: Reach) -> str {
         }
     }
 
+    t.y = m.level_at(0)
+    // What `via=` names stands on the way at even distances, more or less.
+    let (via, via_at): (Vec<str>, Vec<i32>) = (if way < 0 { [] } else { m.r.plan[way.to_u64()].via.clone() }, [])
+    for i in 0..via.len().to_i32() { let n = via.len().to_i32(); via_at.push(m.lv.w * (i + 1) / (n + 1) - m.lv.w / 14 + d.between(-m.lv.w / (6 * n + 4), m.lv.w / (6 * n + 4))) }
     // The first and the last piece are chosen before the rest, so that there is room for them.
     let (calm, high) = (m.pull(way, 0), m.pull(way, 100))
     let (first, last) = (m.choose(t, reach, "start", start, calm, m.lv.w, mut d), m.choose(t, reach, "goal", goal, high, m.lv.w, mut d))
@@ -107,6 +123,26 @@ fn Maker.trail(mut m: Maker, reach: Reach) -> str {
             if !bad.is_empty() { m.lacks(q.line, "branch ends=${q.ends}: $bad") }
             continue
         }
+        let stop = soonest(via_at)
+        if stop < via.len() && t.x >= via_at[stop] {
+            let pull = m.pull(way, part)
+            let k = m.choose(t, reach, via[stop], "", pull, until - (t.y - to).abs() * 2, mut d)
+            if k >= 0 {
+                let rows = m.cut(k, reach, pull, mut d)
+                if m.takes(t, doorstep(rows).0, doorstep(rows).1, rows[0].len().to_i32(), rows.len().to_i32(), until - (t.y - to).abs() * 2) {
+                    let p = m.r.pieces[(k / 2).to_u64()].clone()
+                    m.set(mut t, rows, p.maybe, via[stop], p.name, std.num.clamp(pull, p.tension.lo, p.tension.hi), mut d)
+                    t.used.push(k.to_u64() / 2)
+                    t.last = k / 2
+                    count += 1
+                    via_at[stop] = std.i32.MAX
+                    continue
+                }
+            }
+            // No room up or down for it here: a little farther on, perhaps.
+            via_at[stop] = t.x + 4
+            if via_at[stop] > end - 8 { via_at[stop] = std.i32.MAX; m.lacks(line, "via=${via[stop]}: no piece of it found room; make the level wider or higher, or the piece smaller") }
+        }
         let pull = m.pull(way, part)
         let k = if count >= most { -1 } else { m.choose(t, reach, "way", "", pull, if hand { until - (t.y - to).abs() * 2 - 4 } else { until }, mut d) }
         if k >= 0 {
@@ -118,12 +154,15 @@ fn Maker.trail(mut m: Maker, reach: Reach) -> str {
             if (far <= 20 || until - t.x > 24) && m.takes(t, doorstep(rows).0, doorstep(rows).1, rows[0].len().to_i32(), rows.len().to_i32(), if hand { until - (t.y - to).abs() * 2 } else { until }) {
                 m.set(mut t, rows, maybe, "way", name, tension, mut d)
                 t.used.push(k.to_u64() / 2)
+                t.last = k / 2
                 count += 1
                 off = std.num.max(off, far)
                 continue
             }
         }
-        if (until - t.x) % 2 == 0 && t.y != to { t.y += if t.y < to { 1 } else { -1 } }
+        // Level ground, in low steps towards what comes next or to where the way should lie.
+        let on = if hand { to } else { m.level_at(part) }
+        if (until - t.x) % 2 == 0 && (hand && t.y != on || (t.y - on).abs() > 2) { t.y += if t.y < on { 1 } else { -1 } }
         m.pave(mut t)
     }
     if count < rooms.lo { m.lacks(line, "way of ${rooms.lo} pieces: only $count found room; make the level wider, such as size=${std.num.min(m.r.w * 5 / 4, SIDE_MOST)}x${m.r.h}, or ask for fewer") }
@@ -132,7 +171,12 @@ fn Maker.trail(mut m: Maker, reach: Reach) -> str {
     m.set(mut t, tail, m.maybe(last), "goal", goal, high, mut d)
     m.lv.goal = m.landmark(g, doorstep(tail).0, false)
     m.plan.nodes.push(Node { role: "goal", name: goal, at: m.lv.goal })
-    if doorstep(tail).1 < 0 { t.y = m.lv.rooms[g].y + doorstep(tail).0 }
+    if doorstep(tail).1 < 0 {
+        // Behind the goal the ground goes on as high as the drawing ends, so that there is no hole beside it.
+        let i: u64 = 0
+        while i + 1 < tail.len() && m.lv.means(tail[i + 1][tail[0].len() - 1]) & (SOLID | TOP) == 0 { i += 1 }
+        t.y = m.lv.rooms[g].y + i.to_i32()
+    }
     while t.x < m.lv.w { m.pave(mut t) }
     m.field = t.base
     ""
@@ -153,21 +197,23 @@ fn Maker.cut(m: Maker, k: i32, reach: Reach, pull: i32, mut d: seed.Dice) -> Vec
     let rows = p.stretch_out(reach, up, hard, mut d)
     if k % 2 == 0 { rows } else { mirrored(rows) }
 }
-/// The piece that comes nearest to a tension and fits: its number doubled, one more when it is mirrored; -1 for none. What was laid lately waits.
+/// The piece that comes nearest to a tension and fits: its number doubled, one more when it is mirrored; -1 for none. What was laid lately waits, and what was laid often too; the same never comes twice running where there is another.
 fn Maker.choose(m: Maker, t: Trail, reach: Reach, role: str, other: str, pull: i32, until: i32, mut d: seed.Dice) -> i32 {
-    let (best, low) = (-1i32, std.i32.MAX)
+    let (best, low, spare) = (-1i32, std.i32.MAX, -1i32)
+    let (want, only) = (m.level_at((t.x + 8) * 100 / m.lv.w), m.r.pieces.filter({ p => p.roles.contains(role) && m.lv.when(p.when) }).len() < 2)
     for turned in [false, true] { for i in 0..m.r.pieces.len() {
         let p: view Piece = m.r.pieces[i]
         if !p.roles.contains(if turned { other } else { role }) || !m.lv.when(p.when) || p.once && t.used.contains(i) { continue }
         let off = std.num.max(std.num.max(p.tension.lo - pull, pull - p.tension.hi), 0) * 4 + d.between(0, 60) / std.num.max(p.weight, 1).to_i32()
-        for b in 0..std.num.min(t.used.len(), 3) { if t.used[t.used.len() - 1 - b] == i { off += 90 - b.to_i32() * 25 } }
+        for b in 0..t.used.len() { if t.used[t.used.len() - 1 - b] == i { off += 25 + std.num.max(65 - b.to_i32() * 20, 0) } }
         for turn in 0..(if p.turns { 2i32 } else { 1 }) {
             // Mirrored it needs the same room, and is entered where it was left.
             let (b, a) = if turn == 0 { let e = doorstep(p.rows); (e.1, e.0) } else { doorstep(p.rows) }
             // A gap that this hero does not clear even at its narrowest is not for it.
             if p.stretch.any({ s => s.reach > 0 && reach.gap(a - b) * s.reach / ALL < s.least }) || !m.takes(t, a, b, p.rows[0].len().to_i32(), p.rows.len().to_i32(), until) { continue }
-            // The way keeps to the middle of the height: what leads farther from it costs, what leads back is welcome.
-            let more = d.between(0, 30) + (if a >= 0 && b >= 0 { ((t.y - a + b - m.lv.h * 3 / 5).abs() - (t.y - m.lv.h * 3 / 5).abs()) * (t.y - m.lv.h * 3 / 5).abs() * 60 / m.lv.h } else { 0 })
+            if i.to_i32() == t.last && !only { continue }
+            // The way keeps to the height that is wanted: what leads farther from it costs, what leads back is welcome.
+            let more = d.between(0, 30) + (if a >= 0 && b >= 0 { ((t.y - a + b - want).abs() - (t.y - want).abs()) * std.num.max((t.y - want).abs(), 2) * 60 / m.lv.h } else { 0 })
             if off + more < low { low = off + more; best = i.to_i32() * 2 + turn }
         }
     }; if best >= 0 { break } }
@@ -215,6 +261,36 @@ fn Maker.aside(mut m: Maker, mut t: Trail, reach: Reach, q: Want, pull: i32, unt
     if !p.name.is_empty() { t.used.push(k.to_u64() / 2) }
     ""
 }
+/// Rock above: a hill over each stretch where a drawing has rock in its first row, so that the way leads into it; and elsewhere cliffs that hang down where there is room below them.
+fn Maker.cover(mut m: Maker, f: Fill, s: seed.Seed, high: i32) {
+    let (w, top): (i32, Vec<i32>) = (m.lv.w, Vec.filled(m.lv.w.to_u64(), -1i32))
+    // The first thing from above in each column, and whether it is the roof of a passage.
+    for x in 0..w { let y = 0i32; while y < m.lv.h && m.lv.at(x, y) == m.g.floor { y += 1 }; top[x.to_u64()] = y }
+    let roof: Vec<bool> = Vec.filled(w.to_u64(), false)
+    for q in m.lv.rooms { for x in q.x..q.x + q.w {
+        let y = q.y
+        while y < q.y + q.h && m.lv.means(m.lv.at(x, y)) & SOLID != 0 { y += 1 }
+        if m.lv.has(x, q.y) && y > q.y && y + 1 < q.y + q.h && top[x.to_u64()] == q.y { roof[x.to_u64()] = true }
+    } }
+    let far = 0i32
+    let edge = [0i32 for _ in 0..w]
+    for x in 0..w { far = if roof[x.to_u64()] { far + 1 } else { 0 }; edge[x.to_u64()] = far }
+    far = 0
+    for x in 0..w { let i = (w - 1 - x).to_u64(); far = if roof[i] { far + 1 } else { 0 }; edge[i] = std.num.min(edge[i], far) }
+    for x in 0..w {
+        let y = top[x.to_u64()]
+        if edge[x.to_u64()] > 0 {
+            for k in 1..std.num.min(edge[x.to_u64()] + noise(s, x, 1, 3) * 2 / 65536 - 1, f.width.hi) + 1 { if y - k >= 0 { m.lv.put(x, y - k, f.kind); if y - k > 0 { m.g.held[((y - k - 1) * w + x).to_u64()] = true } } }
+            continue
+        }
+        // Enough air below for a jump on whatever stands there, and at both sides.
+        let low = m.lv.h
+        for k in x - 3..=x + 3 { if k >= 0 && k < w { low = std.num.min(low, top[k.to_u64()] - high * 2 - 3) } }
+        let deep = f.width.lo + (f.width.hi - f.width.lo) * 3 * std.num.max(noise(s, x, 0, 13) - (ALL - f.share), 0) / std.num.max(f.share * 2, 1) + noise(s, x, 2, 3) * 4 / 65536 - 1
+        if noise(s, x, 0, 13) < ALL - f.share { continue }
+        for k in 0..std.num.min(std.num.min(deep, f.width.hi), low) { m.lv.put(x, k, f.kind) }
+    }
+}
 /// Ground below the pieces, now thick, now thin.
 fn Maker.bury(mut m: Maker, f: Fill, s: seed.Seed) {
     for x in 0..m.lv.w {
@@ -226,6 +302,7 @@ fn Maker.bury(mut m: Maker, f: Fill, s: seed.Seed) {
 }
 /// The cells that the hero's chest passes in the air on its proved way: coins that lie there can be had in passing.
 fn Builder.arcs<H: Hero>(mut b: Builder<H>) -> Vec<(i32, i32)> {
+    b.m.lv.way = []
     b.hero.enter(b.m.lv)
     b.hero.stand(b.m.lv.start.0, b.m.lv.start.1)
     for _ in 0..240u32 { if b.hero.pose().ground { break }; b.hero.step(0) }
@@ -234,6 +311,7 @@ fn Builder.arcs<H: Hero>(mut b: Builder<H>) -> Vec<(i32, i32)> {
         b.hero.step(p)
         let q = b.hero.pose()
         let c = (q.x.floor().to_i32(), (q.y - q.h * 0.5).floor().to_i32())
+        if b.m.lv.way.is_empty() || b.m.lv.way[b.m.lv.way.len() - 1] != c { b.m.lv.way.push(c) }
         if !q.ground && b.m.lv.open(c.0, c.1) && !out.contains(c) { out.push(c) }
     }
     out
@@ -254,7 +332,7 @@ fn Builder.side_on<H: Hero>(mut b: Builder<H>) -> Turn {
         1 => {
             let bad = b.m.trail(b.reach)
             if !bad.is_empty() { return .Bad(bad) }
-            for f in b.m.r.fills.clone() { if b.m.lv.when(f.when) { b.m.bury(f, b.m.s.of("fill", f.line.to_u64())) } }
+            for f in b.m.r.fills.clone() { if b.m.lv.when(f.when) { let s = b.m.s.of("fill", f.line.to_u64()); if f.op is .Roof { b.m.cover(f, s, b.reach.high) } else { b.m.bury(f, s) } } }
             b.climb = .Some(Climb.new(b.m.lv, b.reach, mut b.hero, false))
             b.m.stage = 2
         }

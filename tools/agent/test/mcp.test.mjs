@@ -6,13 +6,14 @@ import { connect } from 'node:net'
 import { statSync, existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, Session, alive, sleep, exec, lock } from '../core.mjs'
+import { OPS } from '../ops.mjs'
 import { start, Link, Runs, discard, forget } from '../link.mjs'
 import { build } from '../build.mjs'
 import { decode } from '../png.mjs'
 
 const all = []
 class Client {
-  constructor() { all.push(this); this.p = spawn(join(ROOT, 'tools/bones'), ['mcp'], { stdio: ['pipe', 'pipe', 'inherit'] }); this.id = 0; this.wait = new Map(); this.loose = []; this.bad = []; let b = ''; this.p.stdout.setEncoding('utf8').on('data', d => { b += d; let i; while ((i = b.indexOf('\n')) >= 0) { const l = b.slice(0, i); b = b.slice(i + 1); let m; try { m = JSON.parse(l) } catch { this.bad.push(l); continue } const w = this.wait.get(m.id); if (w) { this.wait.delete(m.id); w(m) } else this.loose.push(m) } }) }
+  constructor(...more) { all.push(this); this.p = spawn(join(ROOT, 'tools/bones'), ['mcp', ...more], { stdio: ['pipe', 'pipe', 'inherit'] }); this.id = 0; this.wait = new Map(); this.loose = []; this.bad = []; let b = ''; this.p.stdout.setEncoding('utf8').on('data', d => { b += d; let i; while ((i = b.indexOf('\n')) >= 0) { const l = b.slice(0, i); b = b.slice(i + 1); let m; try { m = JSON.parse(l) } catch { this.bad.push(l); continue } const w = this.wait.get(m.id); if (w) { this.wait.delete(m.id); w(m) } else this.loose.push(m) } }) }
   raw(t) { this.p.stdin.write(t + '\n') }
   ask(method, params) { const id = ++this.id; this.raw(JSON.stringify({ jsonrpc: '2.0', id, method, params })); return new Promise(ok => this.wait.set(id, ok)) }
   async tool(name, args) { const m = await this.ask('tools/call', { name, arguments: args }); return m.error ? { error: m.error } : { ...m.result, text: m.result.content[0].text } }
@@ -33,10 +34,38 @@ test('the handshake', async () => {
   assert.equal((await c.ask('tools/list')).error.code, -32002); const r = await c.init(); assert.equal(r.protocolVersion, '2025-03-26'); assert.ok(r.capabilities.tools); assert.equal(r.serverInfo.name, 'bones'); assert.deepEqual((await c.ask('ping')).result, {})
   const { tools } = (await c.ask('tools/list')).result; for (const n of ['new', 'check', 'test', 'lint', 'run', 'stop', 'screenshot', 'sheet', 'play', 'profile', 'build', 'list', 'api', 'docs', 'compare', 'playtest', 'assets']) assert.ok(tools.some(t => t.name === n), n)
   const hints = name => tools.find(t => t.name === name).annotations
-  for (const name of ['test', 'preflight', 'compare']) assert.equal(hints(name).readOnlyHint, false)
-  assert.equal(hints('organ').openWorldHint, true)
+  // A hint is written where it differs from what the protocol takes without it: not read-only, open world.
+  for (const name of ['test', 'preflight', 'compare']) assert.ok(!hints(name)?.readOnlyHint)
+  assert.deepEqual(tools.filter(t => t.annotations?.readOnlyHint).map(t => t.name).sort(), ['api', 'check', 'docs', 'guide', 'lint', 'list', 'log', 'state', 'status'])
+  assert.deepEqual(tools.filter(t => t.annotations?.openWorldHint === false).map(t => t.name).sort(), ['api', 'check', 'compare', 'docs', 'guide', 'lint', 'list', 'log', 'state', 'status', 'stop'])
+  assert.equal(hints('organ'), undefined); assert.deepEqual(hints('check'), { readOnlyHint: true, openWorldHint: false }); assert.deepEqual(hints('compare'), { openWorldHint: false })
   assert.deepEqual(hints('docs'), { readOnlyHint: true, openWorldHint: false })
   for (const t of tools) { assert.equal(t.inputSchema.type, 'object'); assert.equal(t.inputSchema.additionalProperties, false); assert.ok(t.description.length > 15) }
+})
+// The list is read by every session before its first word, so it is held to a size: it was 62,286 letters, then 59,300; `phone` and `go` came after that (2,300).
+// `world` and three options of `vfx` (2,100) were paid for by shorter texts: what many tools say alike, the arguments of `model`, no empty `required`.
+test('the list names every command and argument, and says a shared text once', async () => {
+  const { tools } = (await c.ask('tools/list')).result, size = JSON.stringify(tools).length
+  assert.deepEqual(tools.map(t => t.name), Object.keys(OPS)); assert.ok(size < 62000, `the list has ${size} letters`)
+  for (const t of tools) { assert.deepEqual(Object.keys(t.inputSchema.properties), Object.keys(OPS[t.name].args), t.name); for (const [k, v] of Object.entries(t.inputSchema.properties)) assert.ok(v.description.length > 2, `${t.name}.${k}`) }
+  // The steps of an input stand whole at `play`, the settings at `run`; the others say what it is, show one line and name that tool.
+  const at = (n, k) => tools.find(t => t.name === n).inputSchema.properties[k].description
+  assert.equal(at('play', 'input'), OPS.play.args.input.about); assert.equal(at('run', 'env'), OPS.run.args.env.about)
+  for (const n of ['screenshot', 'playtest', 'review']) { assert.match(at(n, 'play'), /, as at the tool play: hold W 2s, press Space/); assert.ok(at(n, 'play').length < 200) }
+})
+test('the short list has what every game needs, and one tool for every other command', async () => {
+  const f = new Client('--few'); await f.init(); const { tools } = (await f.ask('tools/list')).result, size = JSON.stringify(tools).length
+  assert.ok(size < 17000, `the short list has ${size} letters`); for (const n of ['guide', 'api', 'new', 'go', 'check', 'test', 'screenshot', 'playtest', 'run', 'play', 'stop', 'bones']) assert.ok(tools.some(t => t.name === n), n)
+  for (const n of Object.keys(OPS)) assert.ok(tools.some(t => t.name === n) || tools.find(t => t.name === 'bones').description.includes(n), n)
+  // The line is read as the command line reads it: quotes, guides, help, and a refusal that carries the line to write.
+  assert.match((await f.tool('bones', { command: 'list' })).text, /^games\n/); assert.match((await f.tool('bones', { command: 'help model' })).text, /^bones model DO/)
+  assert.match((await f.tool('bones', { command: 'model guide' })).text, /^A recipe is text/); assert.match((await f.tool('bones', { command: 'api --find "shake the camera"' })).text, /shake/i)
+  let r = await f.tool('bones', { command: 'modle look build/chair.txt' }); assert.equal(r.isError, true); assert.match(r.text, /near it: model\nDo: bones model look build\/chair\.txt/)
+  r = await f.tool('bones', { command: 'model export build/chair.txt -o build/chair.glb' }); assert.equal(r.isError, true); assert.match(r.text, /near it: --save\nDo: bones model export build\/chair\.txt --save build\/chair\.glb/)
+  r = await f.tool('bones', { command: 'share agent_demo' }); assert.equal(r.isError, true); assert.match(r.text, /Do: start it in a terminal: tools\/bones share agent_demo/)
+  r = await f.tool('bones', { command: 'playtest agent_demo --quick --keys "Enter, hold W 2s"' }); assert.equal(r.isError, true); assert.match(r.text, /Do: run it in a terminal: tools\/bones playtest agent_demo --quick --keys "Enter, hold W 2s"/)
+  // A tool that the short list leaves out is still answered by its name: a paper that names it stays right.
+  assert.match((await f.tool('list', {})).text, /^games\n/)
 })
 test('malformed input gets the right error and the server lives on', async () => {
   c.raw('{nope'); c.raw('[{"jsonrpc":"2.0","id":1,"method":"ping"}]'); c.raw('null'); c.raw('{"id":7000,"method":"ping"}'); c.raw('{"jsonrpc":"2.0","id":7001}'); c.raw('{"jsonrpc":"2.0","id":{"a":1},"method":"ping"}'); c.raw(''); c.raw('"text"'); c.raw('\u0000\u0001')
@@ -44,7 +73,7 @@ test('malformed input gets the right error and the server lives on', async () =>
   c.raw('{"jsonrpc":"2.0","method":"notifications/unknown"}'); c.raw('x'.repeat(5 << 20)); assert.match((await c.next(1))[0].error.message, /at most/); assert.deepEqual((await c.ask('ping')).result, {})
 })
 test('refusals say why and what to do', async () => {
-  const cases = [['screenshot', { game: 'nope' }, /no game "nope"[\s\S]*Do: pick one of/], ['screenshot', { game: '$(touch /tmp/bones-pwned)' }, /no game/], ['screenshot', {}, /needs "game"/], ['screenshot', { game: 'starter', frame: 'x' }, /must be a number/], ['screenshot', { game: 'starter', size: '1x1; ls' }, /not a picture size/], ['screenshot', { game: 'starter', out: '../../x.png' }, /outside/], ['screenshot', { game: 'starter', script: '/etc/passwd' }, /outside/], ['screenshot', { game: 'starter', env: { PATH: '/x' } }, /reads no setting/], ['compare', { a: '/etc/passwd', b: 'x' }, /outside/], ['compare', { a: 'AGENTS.md', b: 'AGENTS.md' }, /not a PNG/], ['new', { name: '../evil' }, /cannot be a game name/], ['test', { package: '--help' }, /no package/], ['state', {}, /not? .*running/], ['playtest', { game: 'starter' }, /agent/], ['play', { game: 'starter', input: 'dance' }, /"dance" is not a step/], ['docs', { query: 'zzzzqqqq' }, /nothing found/]]
+  const cases = [['screenshot', { game: 'nope' }, /no game "nope"[\s\S]*Do: all \d+ games: bones list/], ['screenshot', { game: '$(touch /tmp/bones-pwned)' }, /no game/], ['screenshot', {}, /needs "game"/], ['screenshot', { game: 'starter', frame: 'x' }, /must be a number/], ['screenshot', { game: 'starter', size: '1x1; ls' }, /not a picture size/], ['screenshot', { game: 'starter', out: '../../x.png' }, /outside/], ['screenshot', { game: 'starter', script: '/etc/passwd' }, /outside/], ['screenshot', { game: 'starter', env: { PATH: '/x' } }, /reads no setting/], ['compare', { a: '/etc/passwd', b: 'x' }, /outside/], ['compare', { a: 'AGENTS.md', b: 'AGENTS.md' }, /not a PNG/], ['new', { name: '../evil' }, /cannot be a game name/], ['test', { package: '--help' }, /no package/], ['state', {}, /not? .*running/], ['playtest', { game: 'starter' }, /agent/], ['play', { game: 'starter', input: 'dance' }, /"dance" is not a step/], ['docs', { query: 'zzzzqqqq' }, /nothing found/]]
   for (const [n, a, re] of cases) { const r = await c.tool(n, a); assert.equal(r.isError, true, `${n} ${JSON.stringify(a)}: ${r.text}`); assert.match(r.text, re) } assert.ok(!existsSync('/tmp/bones-pwned'))
 })
 test('a game is built, filmed, driven and closed over the protocol', async () => {

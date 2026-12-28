@@ -16,6 +16,8 @@ pub struct Ink {
     pub calm: f32 = 1.0
     /// So many pictures a second figures are drawn anew; 0 lets them move freely.
     pub beat: f32 = 0.0
+    /// So many pictures a second effects are drawn anew; 0 lets them move freely.
+    pub pulse: f32 = 0.0
 }
 
 /// What the light of a look may use, and what every shader with the prelude's light wears.
@@ -50,8 +52,10 @@ struct Ink {
 /// Where the middle of a rigid thing lies in the world: two alike that stand in different places can have their marks fall differently. In a figure each limb has its own.
 fn ink_origin(q: Ink) -> vec3f { return q.w - q.turn * q.at * q.unit; }
 struct InkWater { w: vec3f, foot: f32, n: vec3f, deep: f32, color: vec3f, foam: f32, under: vec3f, facing: f32, v: vec3f, shadow: f32, warm: vec3f, day: f32, cool: vec3f, time: f32, px: vec2f };
-fn ink_noon() -> f32 { return dot(bones.sun_color.rgb, vec3f(0.2126, 0.7152, 0.0722)) * bones.sun_dir.w * 0.3183 * max(bones.sun_dir.y, 0.0) + dot(bones_irradiance(vec3f(0, 1, 0), bones.eye.xyz), vec3f(0.2126, 0.7152, 0.0722)); }
-fn ink_day() -> f32 { return saturate(pow(max(ink_noon(), 1e-5) / 0.9, mix(0.02, 0.5, LOOK_NIGHTS))); }
+fn ink_noon() -> f32 { return dot(bones.sun_color.rgb, vec3f(0.2126, 0.7152, 0.0722)) * bones.sun_dir.w * 0.3183 * max(max(bones.sun_dir.y, 0.0), bones.roof_look.w * 0.7) + dot(bones_irradiance(vec3f(0, 1, 0), bones.eye.xyz), vec3f(0.2126, 0.7152, 0.0722)); }
+/// Below 1 only behind worlds in open space: there the sun shines and the sky is a night's.
+var<private> ink_dusk: f32 = 1.0;
+fn ink_day() -> f32 { return ink_dusk * saturate(pow(max(ink_noon(), 1e-5) / 0.9, mix(0.02, 0.5, LOOK_NIGHTS))); }
 /// Light of the world as the screen shows it, for what the look does not draw itself.
 fn ink_shown(c: vec3f) -> vec3f { let day = max(ink_noon(), 1e-5); let x = max(c, vec3f(0)) * (1.1 * ink_day() / day); let p = pow(x, vec3f(1.45)); return p / (p + 0.379) * 1.012; }
 fn ink_warm() -> vec3f { let c = bones.sun_color.rgb; return mix(vec3f(1), c / max(max(c.r, max(c.g, c.b)), 1e-5), 0.6) * LOOK_WARM * ink_day(); }
@@ -83,16 +87,48 @@ fn bones_light(surface: BonesSurface, world: vec3f, pixel: vec2f) -> vec3f {
 }
 /// `grid`: a corner jumps to the nearest point of a coarse picture. What is behind the eye stays where it is.
 fn ink_snapped(p: vec4f) -> vec4f { if (LOOK_GRID <= 0.0 || p.w < 0.05) { return p; } let h = vec2f(LOOK_GRID * bones.screen.x * bones.screen.w, LOOK_GRID) * 0.5; return vec4f(floor(p.xy / p.w * h + 0.5) / h * p.w, p.zw); }
-fn ink_ready(c: vec3f) -> vec3f { if (bones_inked) { return c; } bones_inked = true; if (bones_what == BONES_SKY) { return look_sky(ink_shown(c), bones_way); } return look_other(ink_shown(c)); }
+fn ink_ready(c: vec3f) -> vec3f { if (bones_inked) { return c; } bones_inked = true; if (bones_what == BONES_SKY) { let s = ink_shown(c); ink_dusk = 1.0 - 0.94 * bones.roof_look.w; return look_sky(s, bones_way); } return look_other(ink_shown(c)); }
 fn bones_haze(world: vec3f) -> vec4f { let h = bones_haze_true(world); return vec4f(ink_shown(h.rgb), h.a); }
 // A look that takes only the strength of the haze and not its colour made whole models vanish in WebGL2 (Chrome, Linux), without an error: the colour stays in use, and adds nothing.
-fn ink_air(c: vec3f, world: vec3f, haze: vec4f) -> vec3f { return look_air(ink_ready(c), world, haze) + min(haze.rgb, vec3f(0)); }
+// In open space nothing lies in a mist, however far off: to the look all of it is near.
+fn ink_air(c: vec3f, world: vec3f, haze: vec4f) -> vec3f { return look_air(ink_ready(c), mix(world, bones.eye.xyz, bones.roof_look.w), haze) + min(haze.rgb, vec3f(0)); }
 fn bones_fog(c: vec3f, world: vec3f) -> vec3f { return ink_air(c, world, bones_haze(world)); }
 fn bones_fog_solid(c: vec3f, world: vec3f) -> vec3f {
   let eye = bones_eye_of(world); let d = world - eye; let len = length(d); var h: vec4f; if (bones_sky_k.air.x <= 0.0) { h = bones_haze_from(eye, d, len); } else { let a = bones_air_before(bones.vp * vec4f(world, 1.0), len); h = vec4f(a.rgb / max(1.0 - a.a, 1e-5), 1.0 - a.a); }
   return ink_air(c, world, vec4f(ink_shown(h.rgb), h.a));
 }
-fn bones_weigh(c: vec3f) -> vec4f { let l = ink_ready(c); return vec4f(select(vec3f(0), clamp(l, vec3f(0), vec3f(64)), l == l), bones_line); }
+/// Alpha is what everything that is blended over the picture is multiplied by, see `rhi.in_scene`: it stays near 1, 15/16 where the page draws no line and 1 where it
+/// may (above 1 are the colours of `bones_written`). What `rhi.Blend.Marks` draws, the effects, multiplies it with what it lets through: lower still, it tells their shape.
+fn ink_lined() -> f32 { return 0.9375 + saturate(bones_line) * 0.0625; }
+/// A point of a flame, a puff of smoke, a spark: what `look_effect` is told, and gives as a colour of the screen and how much it hides.
+struct InkEffect {
+  glow: vec3f, cover: f32,       // light of its own, as strong as it is in the world; how much of what is behind its body hides
+  body: vec3f, a: f32,           // its body in the light of the place, as light of the world; how much of it is here,
+  peak: f32, halo: f32,          // and at most in all its life; 1 for a round glow, which has no shape of its own
+  uv: vec2f, px: vec2f,          // the place on its picture, -1..1; the pixel
+  w: vec3f, foot: f32,           // the place in the world; metres that a pixel covers there
+  seed: f32, wide: f32           // a number for each, 0..1; half its width in pixels
+};
+/// In how many tones effects are drawn, 1 for smoothly: three flat ones beside lines and big pixels, some more where paper shows.
+fn ink_tones() -> f32 { if (LOOK_TONES > 0.0) { return LOOK_TONES; } if (LOOK_LINE + LOOK_CELL > 0.0) { return 3.0; } return select(1.0, 4.0, LOOK_SHEET > 0.0); }
+@diagnostic(off, derivative_uniformity) fn ink_effect(q: InkEffect) -> vec4f {
+  let n = ink_tones(); let day = ink_shown(q.body);
+  // Light that is added would be lost on white paper: it hides what is behind it as far as it is bright.
+  if (n < 1.5) { let g = 1.0 - exp(-q.glow * q.a); let m = ink_most(g); let s = q.a * q.cover; let o = max(s, m); return vec4f((day * s * (1.0 - m) + g) / max(o, 1e-4), o); }
+  // Flat tones: a thing that fades grows smaller instead, and what never was more than a breath stays a flat wash.
+  let hard = LOOK_LINE + LOOK_CELL > 0.0; let s = q.a / max(q.peak, 1e-3); let dry = ink_noise(q.uv * vec2f(2.2, 11.0) + q.seed * 90.0); let torn = (dry * 0.6 + ink_noise(q.uv * 7.0 + q.seed * 50.0) * 0.4 - 0.5) * LOOK_SHEET;
+  let shape = ink_cut(s + torn * select(0.9, 0.4, hard), 0.30, select(0.10, 0.0, hard)); let e = ink_most(q.glow); let hue = q.glow / max(e, 1e-4);
+  let x = log2(1.0 + e * smoothstep(0.1, 0.9, s)) * 0.31 * n + torn * 0.8; let step_ = floor(x) + ink_cut(fract(x), 0.5, select(0.3, 0.0, hard));
+  // What is nearly all light and no body keeps the first tone while it shines at all, or a bubble would be gone.
+  let k = min(max(step_, step(q.cover, 0.2) * step(q.halo, 0.5) * ink_cut(e, 0.2, 0.0)) / n, 1.0);
+  let fire = mix(pow(hue, vec3f(mix(1.1, 0.25, k))) * mix(0.8, 1.0, k), vec3f(1), 0.55 * smoothstep(0.7, 1.0, k));
+  let v = ink_srgb(vec3f(ink_most(day))).r; let m = n * 2.0 + 1.0; let vs = (floor(v * m + torn * 1.5) + 0.5) / m; let body = ink_linear(ink_srgb(day) * (vs / max(v, 1e-3)));
+  // A dry brush leaves gaps in smoke, none in what is solid.
+  let lit = saturate(k * n); let own = max(q.cover, lit); let breath = smoothstep(0.03, 0.27, q.peak * own); var o = shape * own * breath; if (!hard) { o *= 1.0 - 0.8 * LOOK_SHEET * (1.0 - lit) * smoothstep(0.55, 0.35, dry) * smoothstep(1.0, 0.9, q.peak * q.cover); }
+  if (q.halo > 0.5 && q.wide > 6.0) { o = max(0.10 * ink_cut(s, 0.06, 0.0), o * mix(0.2, 1.0, smoothstep(0.7, 1.0, k))); }
+  return vec4f(mix(body, fire, select(lit, 1.0, q.cover < 0.05)), saturate(o));
+}
+fn bones_weigh(c: vec3f) -> vec4f { let l = ink_ready(c); return vec4f(select(vec3f(0), clamp(l, vec3f(0), vec3f(64)), l == l), ink_lined()); }
 """
 /// Helpers for both halves.
 const INK_BOTH: str = """
@@ -100,6 +136,7 @@ const INK_BOTH: str = """
 fn ink_srgb(c: vec3f) -> vec3f { let x = max(c, vec3f(0)); return select(1.055 * pow(x, vec3f(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3f(0.0031308)); }
 fn ink_linear(c: vec3f) -> vec3f { let x = max(c, vec3f(0)); return select(pow((x + 0.055) / 1.055, vec3f(2.4)), x / 12.92, x <= vec3f(0.04045)); }
 fn ink_grey(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
+fn ink_most(c: vec3f) -> f32 { return max(c.r, max(c.g, c.b)); }
 fn ink_hash(p: vec2f) -> f32 { var q = fract(p.xyx * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 fn ink_noise(p: vec2f) -> f32 { let i = floor(p); let f = p - i; let u = f * f * (3.0 - 2.0 * f); return mix(mix(ink_hash(i), ink_hash(i + vec2f(1, 0)), u.x), mix(ink_hash(i + vec2f(0, 1)), ink_hash(i + vec2f(1, 1)), u.x), u.y); }
 fn ink_hash3(p: vec3f) -> f32 { var q = fract(p * vec3f(0.1031, 0.1030, 0.0973)); q += dot(q, q.yxz + 33.33); return fract((q.x + q.y) * q.z); }
@@ -116,16 +153,19 @@ fn look_light(q: Ink) -> vec3f { let lit = ink_cut(q.facing, LOOK_BORDER, LOOK_S
 fn look_water(q: InkWater) -> vec3f { let k = exp(-q.deep * vec3f(0.9, 0.45, 0.4)); let lit = mix(q.cool, q.warm, q.shadow); return mix(q.under * k + q.color * lit * (1.0 - k), vec3f(0.9) * lit, step(0.12, q.foam)); }
 fn look_sky(c: vec3f, d: vec3f) -> vec3f { return c; }
 fn look_other(c: vec3f) -> vec3f { return c; }
+fn look_effect(q: InkEffect) -> vec4f { let c = ink_effect(q); return vec4f(look_other(c.rgb), c.a); }
 fn look_air(c: vec3f, w: vec3f, haze: vec4f) -> vec3f { return mix(c, haze.rgb, saturate(haze.a * LOOK_AIR)); }
 """
 /// The half on the finished picture.
 const INK_PAGE: str = """
 /// What the page is told of a pixel: the picture so far, how far away it is in metres (1e5: sky) and where it looks, seen from the eye (z towards it); how much
-/// of a line runs here, round things and between their sides; seconds, and the same held for 1/LOOK_BEAT.
-struct Page { c: vec3f, far: f32, uv: vec2f, px: vec2f, n: vec3f, line: f32, inner: f32, time: f32, beat: f32, foot: f32, place: vec3f };
+/// of a line runs here, round things and between their sides; seconds, and the same held for 1/LOOK_BEAT; how much of it an effect covers.
+struct Page { c: vec3f, far: f32, uv: vec2f, px: vec2f, n: vec3f, line: f32, inner: f32, time: f32, beat: f32, foot: f32, place: vec3f, effect: f32 };
 fn ink_beat() -> f32 { return select(params.x, floor(params.x * LOOK_BEAT) / max(LOOK_BEAT, 1e-3), LOOK_BEAT > 0.0); }
 fn page_c(uv: vec2f) -> vec3f { return textureSampleLevel(src, lin, uv, 0.0).rgb; }
-fn page_lined(uv: vec2f) -> f32 { return textureSampleLevel(src, lin, uv, 0.0).a; }
+/// How much of this place an effect covers: fire, smoke, sparks.
+fn page_effect(uv: vec2f) -> f32 { return saturate(1.0 - textureSampleLevel(src, lin, uv, 0.0).a / 0.9375); }
+fn page_lined(uv: vec2f) -> f32 { return saturate(textureSampleLevel(src, lin, uv, 0.0).a * 16.0 - 15.0); }
 /// One over the distance: level surfaces have an even slope in it, so a second difference is a border and never a slant.
 /// For a parallel camera it falls evenly in proportion instead, so that a step counts for as much as it does through a lens that sees things that large.
 fn page_near(p: vec2f) -> f32 {
@@ -173,13 +213,23 @@ fn page_lines(at: vec2f, wide: vec2f) -> vec2f {
     if (o.y > 0.0) { o.y *= min(min(page_lined(uv + vec2f(e.x, 0) * 1.6), page_lined(uv - vec2f(e.x, 0) * 1.6)), min(page_lined(uv + vec2f(0, e.y) * 1.6), page_lined(uv - vec2f(0, e.y) * 1.6))); } }
   return o;
 }
+/// The line round effects, `wide` pixels of a picture 1080 high.
+fn page_rim(uv: vec2f, wide: f32) -> f32 {
+  let e = max(wide * look.size.y / 2160.0, 0.9) * look.size.zw; var lo = 1.0; var hi = 0.0; var into = vec2f(0); var out = vec2f(0);
+  for (var i = 0; i < 4; i++) { let d = array<vec2f, 4>(vec2f(1, 0), vec2f(0, 1), vec2f(0.7, 0.7), vec2f(0.7, -0.7))[i] * e; let a = page_effect(uv + d); let b = page_effect(uv - d); if (min(a, b) < lo) { lo = min(a, b); out = select(d, -d, a > b); } if (max(a, b) > hi) { hi = max(a, b); into = select(-d, d, a > b); } }
+  let k = smoothstep(0.3, 0.55, hi - lo); if (k <= 0.0) { return 0.0; }
+  // A spark is hardly wider than its line and would be all ink: it has one only where nothing else sets it off from what is behind it.
+  let set_off = smoothstep(0.1, 0.35, ink_most(abs(page_c(uv + into) - page_c(uv + out)))); return k * mix(mix(1.0, LOOK_THIN * 0.5, set_off), 1.0, smoothstep(0.2, 0.5, min(page_effect(uv + into * 4.0), page_effect(uv + into * 7.0))));
+}
 fn effect(uv: vec2f, color: vec3f) -> vec3f {
   var q: Page; q.uv = uv; q.px = uv * look.size.xy; q.time = params.x; q.beat = ink_beat(); let scale = look.size.y / 1080.0; q.place = page_at(uv); q.far = -q.place.z; let big = page_scale(q.far); q.foot = big * look.lens.w * 2.0 / look.size.y; q.n = page_normal(uv);
   let b = q.beat * 7.0; let stray = (vec2f(ink_noise(q.px / (38.0 * scale) + b), ink_noise(q.px / (38.0 * scale) + 40.0 + b)) - 0.5) * 2.0 * LOOK_BREATH * scale;
   let press = mix(1.0, clamp(6.0 / max(big, 1.0), 0.35, 1.5) * (0.6 + 0.8 * ink_noise(q.px / (90.0 * scale) + b)), LOOK_SWELL); let at = uv + stray / look.size.xy;
   if (LOOK_LINE + LOOK_INNER > 0.0) { 
     // A line is never thicker than 2 cm of the world: far things get finer ones, folds sooner, and at last none, instead of drowning in ink.
-    let most = 0.02 / max(q.foot * scale, 1e-6); let wide = min(vec2f(LOOK_LINE, LOOK_INNER) * press, vec2f(1.0, 0.55) * select(most, 1e3, q.far > 9e4)); let l = page_lines(at, wide) * saturate(wide * scale); q.line = l.x; q.inner = l.y; } q.c = page_c(uv); return look_page(q);
+    let most = 0.02 / max(q.foot * scale, 1e-6); let wide = min(vec2f(LOOK_LINE, LOOK_INNER) * press, vec2f(1.0, 0.55) * select(most, 1e3, q.far > 9e4)); let l = page_lines(at, wide) * saturate(wide * scale); q.line = l.x; q.inner = l.y; }
+  // Effects hide the lines behind them, and have one round all that hangs together.
+  q.effect = page_effect(uv); if (LOOK_LINE > 0.0) { q.line = max(q.line * (1.0 - q.effect), page_rim(at, LOOK_LINE * press)); q.inner *= 1.0 - q.effect; } q.c = page_c(uv); return look_page(q);
 }
 """
 const INK_PAGE_PLAIN: str = """

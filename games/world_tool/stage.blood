@@ -1,0 +1,191 @@
+/// A scene file as a maker: its `place` rules, houses and land with other seeds. Seed 1 is the file as it stands.
+namespace world_tool
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+/// A scene with all its files, read once for all seeds.
+struct Stage { text: str, schemas: scene.Schemas, others: Vec<str> = [], models: Vec<(str, geo.Model, math.Aabb)> = [], missing: Vec<str> = [] }
+
+fn Stage.open(path: str, text: str, home: str) -> Stage needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { Failed } {
+    let s = Stage { text: text.clone(), schemas: kit.schemas() }
+    let _ = s.schemas.add_text(std.sys.Env.var("BLOCKS") ?? "")
+    let folder = std.path.parent(path) ?? "."
+    let d = scene.parse(text, s.schemas)
+    for f in d.includes() {
+        let more = read("$folder/$f")
+        d.link(scene.parse(more, s.schemas))
+        s.others.push(more)
+    }
+    if !d.problems.is_empty() { fail Failed { why: scene.problems_text(d.problems) } }
+    let flat = d.flatten(s.schemas)
+    for i in flat.items { if i.block("model") is .Some(b) {
+        let (f, with) = (b.raw("file").to_owned(), b.raw("with").to_owned())
+        if s.models.any({ m => m.0 == f }) || s.missing.contains(f) { continue }
+        if f.ends_with(".txt") {
+            let files = model.collect(f, model.Words {}, [with.clone()]) { n => model.File { name: n.clone(), bytes: asset(home, folder, n) } }
+            let k = try { model.build_files(f, files, with, model.choice_of([])?)? } catch { model.Bad { text } => {
+                say("note: $f: $text")
+                s.missing.push(f)
+                continue
+            } }
+            s.models.push((f, k.finish(model.Bake { ao_rays: 0, texture: 16 }), k.bounds()))
+        } else {
+            let m = (gltf.read_any(f, std.sys.Fs.read("$folder/$f") ?? [], gltf.Options {}) catch { e => {
+                say("note: $f: ${e.message}")
+                s.missing.push(f)
+                continue
+            } }).model
+            gltf.turn(mut m)
+            let b = math.Aabb.EMPTY
+            for q in gltf.baked(m) {
+                let c = q.bounds()
+                b = b.expand(c.min).expand(c.max)
+            }
+            s.models.push((f, m, b))
+        }
+    } }
+    s
+}
+fn asset(home: str, folder: str, name: str) -> Vec<u8> needs { std.sys.Fs } {
+    std.sys.Fs.read("$folder/$name") ?? if name.starts_with("library/") { std.sys.Fs.read(if home.is_empty() { name.clone() } else { "$home/$name" }) ?? [] } else { [] }
+}
+/// The number after `key` moved on by `by`, wherever it stands in a line.
+fn moved(line: str, key: str, by: u64) -> str {
+    let at = line.find(key) catch { _ => return line.clone() }
+    let (from, end) = (at + key.len(), at + key.len())
+    let b = std.bytes.of_str(line)
+    while end < b.len() && b[end] >= 48 && b[end] <= 57 { end += 1 }
+    let n = std.num.parse_u64(line[from..end]) catch { _ => return line.clone() }
+    "${line[0..from]}${(n + by) % 100000}${line[end..line.len()]}"
+}
+/// The text with other seeds. A scatter without a seed gets one. The answers written down for the old seed go.
+fn reseeded(text: str, by: u64) -> (str, u64) {
+    let (out, n): (Vec<str>, u64) = ([], 0)
+    let fresh = false
+    for raw in text.lines() {
+        let l = raw.trim()
+        if fresh && l.starts_with("spot ") { continue }
+        if !l.starts_with("spot ") { fresh = false }
+        if l.starts_with("place ") && l.contains("scatter ") {
+            n += 1
+            fresh = by > 0
+            out.push(if by == 0 { raw.clone() } else if raw.contains(" seed ") { moved(raw.clone(), " seed ", by) } else { "${raw.trim_end()} seed ${1 + by}" })
+        } else if l.starts_with("terrain ") || l.starts_with("building ") {
+            n += 1
+            out.push(if by == 0 { raw.clone() } else if raw.contains(" seed=") { moved(raw.clone(), " seed=", by) } else { "${raw.trim_end()} seed=${1 + by}" })
+        } else { out.push(raw.clone()) }
+    }
+    ("${std.text.join(out, "\n")}\n", n)
+}
+/// The turn about the upright of a placed thing, and its place.
+fn stand(m: math.Mat4) -> (math.Vec3, f32) { (m.w_axis.truncate(), std.f32.atan2(-(m.x_axis.z), m.x_axis.x)) }
+
+fn Stage.world(s: Stage, n: u64) -> survey.World needs { std.tasks.Tasks } {
+    let (text, some) = reseeded(s.text, std.num.max(n, 1) - 1)
+    if some == 0 { return survey.World.refused("nothing in this scene has a seed: a line such as `place scatter 40 in -20,-20,20,20 seed 1`, a terrain or a building has") }
+    let d = scene.parse(text, s.schemas)
+    for o in s.others { d.link(scene.parse(o, s.schemas)) }
+    let land = kit.land_of(d.flatten(s.schemas), s.schemas)
+    let houses = kit.extents(d.flatten(s.schemas), s.schemas)
+    let e = scene.Editor.new(d, s.schemas.clone())
+    let bad: Vec<scene.Problem> = []
+    let _ = e.settle({ f => s.box(houses, f) }, { x, z => land.height(x, z) }, mut bad)
+    let b = e.doc.build(s.schemas, { f => s.box(houses, f) }, { x, z => land.height(x, z) })
+    let w = survey.World { recipe: "the scene with its seeds moved on by ${std.num.max(n, 1) - 1}" }
+    for p in bad { w.notes.push(survey.Note { text: p.text(), wrong: true }) }
+    if land.on {
+        let cells = (land.size / 0.5).clamp(32.0, 384.0).to_u32()
+        let g = geo.Heights.from_fn(cells + 1, land.size / cells.to_f32()) { x, z => land.height(x + land.at.x, z + land.at.z) }
+        g.origin_x += land.at.x
+        g.origin_z += land.at.z
+        w.ground(g, 2)
+    }
+    for q in b.solids.all {
+        let i: view scene.Item = b.flat.items[q.item.to_u64()]
+        let k: view scene.Block = i.blocks[q.block.to_u64()]
+        let soft = b.flat.tagged(q.item, "soft") || b.flat.tagged(q.item, "ghost")
+        if k.word == "model" {
+            let f = k.raw("file").to_owned()
+            for m in s.models { if m.0 == f {
+                let at = i.world
+                if k.has("offset") || k.has("rot") {
+                    let r = s.schemas.vec(k, "rot").scale(0.0174532925)
+                    at = at.mul(math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(r.y).mul(math.Quat.from_rotation_x(r.x)).mul(math.Quat.from_rotation_z(r.z)), s.schemas.vec(k, "offset")))
+                }
+                w.model(m.1, at, .Thing)
+                if !soft { for g in gltf.baked(m.1) { w.solid(turned(g, at), math.Vec3.ZERO, math.Quat.IDENTITY) } }
+            } }
+            continue
+        }
+        let size = v3(q.unit.x_axis.truncate().length(), q.unit.y_axis.truncate().length(), q.unit.z_axis.truncate().length())
+        let g = turned(q.kind.mesh(size, 12), q.unit)
+        let color = s.schemas.color(k, "color")
+        g.color = []
+        for _ in 0..g.vertex_count() { for c in [color.x, color.y, color.z, 1.0] { g.color.push(c) } }
+        w.model(geo.Model { meshes: [g.clone()], materials: [geo.Material { albedo: math.Vec3.ONE }] }, math.Mat4.IDENTITY, .Built)
+        if !soft { w.solid(g, math.Vec3.ZERO, math.Quat.IDENTITY) }
+    }
+    let (goals, people, starts): (Vec<survey.Place>, Vec<survey.Place>, Vec<survey.Place>) = ([], [], [])
+    for i in b.flat.items {
+        let (pos, yaw) = stand(i.world)
+        let here = survey.Place { name: i.name.clone(), pos }
+        if i.block("building") is .Some(k) {
+            let h = town.House { kind: s.schemas.value(k, "kind"), style: s.schemas.value(k, "style"), seed: s.schemas.num(k, "seed").to_u32(), name: i.name.clone(), storeys: s.schemas.num(k, "storeys").to_u32(), ruined: s.schemas.num(k, "ruined") }
+            if h.problem() == "" {
+                let t = town.Town {}
+                t.join(h.build(), pos, yaw)
+                surveyed.town_in(mut w, t, false)
+            }
+        }
+        if i.block("spawn") is .Some(k) { if k.raw("who") == "player" || starts.len() == 0 { starts.push(here) } } else if i.block("goal").is_some() || i.block("pickup").is_some() || i.block("trigger").is_some() { goals.push(here) } else if i.block("npc").is_some() { people.push(here) }
+        if i.block("path") is .Some(k) {
+            let pts: Vec<math.Vec3> = []
+            for t in k.raw("points").to_owned().split(";") {
+                let c = [(std.num.parse_f64(x.trim()) catch { _ => 0.0 }).to_f32() for x in t.split(",")]
+                if c.len() < 2 { continue }
+                let p = i.world.transform_point3(if c.len() > 2 { v3(c[0], c[1], c[2]) } else { v3(c[0], 0.0, c[1]) })
+                pts.push(v3(p.x, land.height(p.x, p.z), p.z))
+            }
+            if pts.len() > 1 && !b.flat.tagged(b.flat.find(i.id) ?? 0, "plan") {
+                let l = survey.Line { kind: .Road, name: "the path ${i.name}", width: s.schemas.num(k, "width"), points: pts }
+                w.ribbon(l, 0.04, .Road)
+                w.lines.push(l)
+            }
+        }
+        if i.block("plants").is_some() && !w.notes.any({ q => q.text.starts_with("plants") }) { w.notes.push(survey.Note { text: "plants of the scene are not looked at" }) }
+        let what = if i.prefab != "" { i.prefab.clone() } else if i.block("model") is .Some(k) { k.raw("file").to_owned() } else { "" }
+        // Grass and rubble are meant to be there again and again.
+        let small = b.flat.tagged(b.flat.find(i.id) ?? 0, "ghost") || b.flat.tagged(b.flat.find(i.id) ?? 0, "soft") || s.box([], what) is .Some(q) && q.max.y - q.min.y < 0.8
+        if what != "" && !small { w.pieces.push(survey.Piece { name: what, pos }) }
+    }
+    // Errors of the scene's own critic. Whether one can stand and walk the survey asks a body.
+    let gone = s.missing.clone()
+    for f in scene.criticise(e.doc, s.schemas, b, { x, z => land.height(x, z) }, { f => !gone.contains(f) }, { p, q => b.walk.reaches(p, q) }, scene.Taste {}) { if f.severity == .Error && f.code != "spawn-blocked" && f.code != "unreachable" { w.notes.push(survey.Note { text: "${f.code}: ${f.what}", wrong: true }) } }
+    if starts.len() == 0 { return w }
+    let from = starts[0].pos
+    w.stops.push(survey.Place { name: "the start", pos: from })
+    for p in goals { w.places.push(survey.Place { name: p.name.clone(), pos: p.pos }) }
+    // To the farthest goal, or the farthest person when nothing is a goal.
+    let (far, best): (f32, Option<survey.Place>) = (0.5, .None)
+    for p in if goals.len() > 0 { goals } else { people } { if p.pos.distance(from) > far {
+        far = p.pos.distance(from)
+        best = .Some(survey.Place { name: p.name.clone(), pos: p.pos })
+    } }
+    if best is .Some(p) { w.stops.push(survey.Place { name: p.name.clone(), pos: p.pos }) }
+    w
+}
+fn Stage.box(s: Stage, houses: [(str, math.Aabb)], f: str) -> Option<math.Aabb> {
+    for m in s.models { if m.0 == f { return .Some(m.2) } }
+    for q in houses { if q.0 == f { return .Some(q.1) } }
+    .None
+}
+fn turned(g: geo.Mesh, at: math.Mat4) -> geo.Mesh {
+    let o = g.clone()
+    for i in 0..g.vertex_count() {
+        let (p, n) = (at.transform_point3(g.at(i)), at.transform_vector3(g.normal_at(i)).normalize_or_zero())
+        for (k, a, b) in [(0u64, p.x, n.x), (1u64, p.y, n.y), (2u64, p.z, n.z)] {
+            o.pos[i * 3 + k] = a
+            o.nrm[i * 3 + k] = b
+        }
+    }
+    o
+}

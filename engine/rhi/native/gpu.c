@@ -390,14 +390,15 @@ static const WGPUBlendState BL[] = { { { 0 } },
   { { WGPUBlendOperation_Max, WGPUBlendFactor_One, WGPUBlendFactor_One }, { WGPUBlendOperation_Max, WGPUBlendFactor_One, WGPUBlendFactor_One } },
   { { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_OneMinusSrc }, { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_OneMinusSrcAlpha } },
   { { WGPUBlendOperation_Add, WGPUBlendFactor_DstAlpha, WGPUBlendFactor_OneMinusSrcAlpha }, { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_One } },
-  { { WGPUBlendOperation_Add, WGPUBlendFactor_DstAlpha, WGPUBlendFactor_One }, { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_One } } };
+  { { WGPUBlendOperation_Add, WGPUBlendFactor_DstAlpha, WGPUBlendFactor_One }, { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_One } },
+  { { WGPUBlendOperation_Add, WGPUBlendFactor_One, WGPUBlendFactor_OneMinusSrcAlpha }, { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_OneMinusSrcAlpha } } };
 // Tells tools how far a start has come.
 static void count_pipe(void) { if (!drawn) bones_link_start(++compiled, 0); }
 static WGPURenderPipeline render_pipe(const uint32_t *d, size_t dn, const uint8_t *names, size_t nn, WGPUShaderModule v, WGPUShaderModule f, WGPUPipelineLayout L) { const uint32_t *p = d, *end = d + dn; uint32_t e0 = errcount;
 #define LEFT(n) SHORT((size_t)(end - p), (size_t)(n), "render_pipeline")
   LEFT(3); p++; uint32_t fs = *p++, nl = *p++; LEFT((size_t)nl + 11); p += nl;
   uint32_t topo = *p++, cull = *p++, front = *p++, df = *p++, dw = *p++, dc = *p++; int32_t bias = (int32_t)*p++; float slope = F(*p++); uint32_t samples = *p++, a2c = *p++, nc = *p++;
-  WGPUColorTargetState ct[8] = { 0 }; if (nc > 8) { bones_fail("render_pipeline: %u targets, at most 8", nc); return 0; } LEFT(nc * 3 + 1); for (uint32_t i = 0; i < nc; i++) { ct[i].format = fmt(*p++); uint32_t b = *p++; if (b) ct[i].blend = b < sizeof BL / sizeof *BL ? &BL[b] : (bones_fail("bad blend %u", b), NULL); ct[i].writeMask = *p++ & 15; }
+  WGPUColorTargetState ct[8] = { 0 }; if (nc > 8) { bones_fail("render_pipeline: %u targets, at most 8", nc); return 0; } LEFT(nc * 3 + 1); for (uint32_t i = 0; i < nc; i++) { ct[i].format = fmt(*p++); uint32_t b = *p++; if (b == 10 && !cut) b = 8; if (b) ct[i].blend = b < sizeof BL / sizeof *BL ? &BL[b] : (bones_fail("bad blend %u", b), NULL); ct[i].writeMask = *p++ & 15; }
   uint32_t nv = *p++; WGPUVertexBufferLayout vb[8] = { 0 }; WGPUVertexAttribute at[32] = { 0 }; uint32_t ai = 0; if (nv > 8) { bones_fail("render_pipeline: %u vertex buffers, at most 8", nv); return 0; }
   for (uint32_t i = 0; i < nv; i++) { LEFT(3); vb[i].arrayStride = *p++; vb[i].stepMode = *p++ ? WGPUVertexStepMode_Instance : WGPUVertexStepMode_Vertex; uint32_t na = *p++; if (na > 32 - ai) { bones_fail("render_pipeline: more than 32 vertex attributes"); return 0; } LEFT(na * 3); vb[i].attributeCount = na; vb[i].attributes = at + ai; for (uint32_t j = 0; j < na; j++, ai++) { at[ai].format = PICK(VF, *p, "vertex format"); p++; at[ai].offset = *p++; at[ai].shaderLocation = *p++; } }
 #undef LEFT
@@ -455,6 +456,7 @@ static PipeRec *pipe_now(uint32_t p) { PipeRec *r = by_hand ? get(PIPE, p) : NUL
 static PipeRec *pipe_single(uint32_t p) { PipeRec *r = get(PIPE, p); if (!r || !many_of(r)) return pipe_now(p); r = single_of(r); refresh(r); if (!r->r) { bones_fail("pipeline %u could not be compiled for one sample a pixel", p); return NULL; } return r; }
 // Pictures of one sample come from now on, or no more. Whether all that was drawn with is there for them: natively it is made when it is first used.
 uint32_t bones_gpu_single(uint32_t on) { ones = on; return 1; }
+uint32_t bones_gpu_aside(const uint32_t *w, size_t n) { (void)w; (void)n; return 0; } // only browsers have a second program
 static int lone(uint32_t id) { ViewRec *w = id & 0x80000000u ? NULL : get(VIEW, id); TexRec *t = get(TEX, w ? w->tex : id & 0x7fffffffu); return t && t->samples < 2; }
 #ifdef BONES_HOST_TEST
 int bones_gpu_made(uint32_t p) { PipeRec *r = get(PIPE, p); return r && (r->r || r->c); }
@@ -574,3 +576,4 @@ void bones_gpu_write_texture_f32(uint32_t t, const uint32_t *r, size_t rn, const
 // Before anything opens a window, so that the platform has a card to open it for.
 static void idle(void) { if (D && !lost) { mark(); poll_gpu(1); } }
 __attribute__((constructor)) static void hand_over(void) { bones_plat_card(open_card, bones_gpu_resize, bones_gpu_size, bones_gpu_lost, bones_gpu_present); bones_plat_card_move(bones_gpu_move); bones_plat_card_idle(idle); }
+// The calls whose names begin with `bones_gpu_video_` are in film.c.

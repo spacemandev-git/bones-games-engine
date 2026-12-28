@@ -6,6 +6,7 @@ For whoever changes this package. How to use it stands in [README.md](README.md)
 |---|---|
 | `gate.blood` | the server without sockets: whose packet it is, who is let in, limits, one tick in its parts |
 | `serve.blood` | sockets, settings, the loop, the status line, a clean end |
+| `lines.blood` | direct lines to browsers: cards in, cards out, packets to the gate |
 | `visit.blood` | the player's side, native and in browsers |
 | `accounts.blood`, `names.blood`, `pass.blood`, `limits.blood` | who somebody is, and what strangers may try |
 | `store.blood` | records, and the thread that saves them |
@@ -26,6 +27,7 @@ One session packet is one UDP packet, or one binary WebSocket message. Calls fro
 
 | Call | |
 |---|---|
+| 65528 | the card of a direct line, both ways, reliable; an empty one from the server: there are none here |
 | 65530 | a snapshot, `net.CALL_SNAPSHOT` |
 | 65531 | inputs, `Client.report` |
 | 65529 to a player | the gate's word, reliable. Byte 0 says how: 0 in, 1 no, 2 not now, 3 the server stops, 4 came in elsewhere. After 0 follow the id (u32), ticks a second (u8), ticks from one snapshot to the next (u8), and with accounts the length of a new ticket (u8, may be 0), the ticket, the name; after the others words for the player |
@@ -51,6 +53,27 @@ newest, asks there for a number to be said back, and once that came, answers the
 - `visit.blood` keeps the `Session` when a socket breaks and dials the socket again; it must not call `Session.dial` for that.
 - A program that was closed, or a browser page loaded anew, has lost the keys: it dials again, and `World.admit` gives the same person the same
   uid (and closes the older session). Keys are never written to disk.
+
+## A direct line beside the WebSocket
+1. In the world, the player's side (`net.Beside`) opens a data channel and tells its card. Older servers do not know the call and say nothing; after three cards it stops asking.
+2. `Realm.answer_cards` gives the card to `rtc.Host`, which makes a peer for this session's number and answers with ours. Where the browser says it is, is thrown away: it calls us. Both prints of certificates came through the session, so what
+   arrives on the line is from this visitor and nobody else.
+3. The first packet of the session on the line moves it there, `from` being `LINE | session id`, and the WebSocket is remembered as `home`. No question is asked first, unlike with a strange address: nobody else can be at the other end. The player's side
+   goes over once it has heard something over this WebSocket, or the server would know no way home.
+4. Either side that hears nothing on the line for a second goes home. `Session.moved` sends again what was on its way; numbers of packets see to it that nothing counts twice, and which way came first does not matter.
+5. A WebSocket that breaks meanwhile is dialled again while the line goes on, and becomes the new `home` with its first packet.
+
+## A recording
+`record.blood` writes, `replay.blood` plays, `net/tape.blood` has what both need of a `net.Server`.
+1. `Gate` tells its `Journal` before each call into the world: who asks to come in, enters, leaves, a message. After `World.tick` follows what each took with `input`: compared before and after, so `net.Server` itself knows nothing of a recording.
+   Queues, losses and confirmations are not written, for a world cannot see them; the moment on the screen, which `shot` goes by, is.
+2. The check of a tick is a handful of **plain sums** modulo a prime (`Server.sums`): sixteen heaps of things, each summed once as it is and once times the thing's id, and one sum for each number of `put`. If one thing differs, the quotient of the
+   two differences of its heap is its id, and the difference of the number's sum is what to add to get what it was. So 200 bytes a tick tell which thing, which number and both values, without a copy of the world. With more differences than heaps only the numbers are named.
+3. Once a second the bytes go through a queue to a thread that packs them (one zstd stream for each part, flushed) and appends them with length and checksum. The queue holds 20; when it is full, the recording ends. The world never waits.
+4. A part begins with `World.save`, `Server.keep` and the store. The store is not copied for that: the writing thread keeps one of its own and is told what changes. While a recording runs, the store is therefore in memory twice.
+5. The replay does what `Gate` does around each call (`look` before `enter`, `forget` after `leave`) and `Server.pass` instead of making snapshots. At the beginning of each later part it holds its own `World.save` against the recorded one.
+
+Whatever `Gate` comes to do to the world or its `net.Server` between two ticks has to be told to the journal and done in `Replay.step` as well: the test "a recorded session plays again to the same" fails otherwise only if its small world notices.
 
 ## Logging in
 **How a login and a tick stay apart.** A password costs about 15 ms of Argon2id, so its answer cannot be there when the session is welcomed. The

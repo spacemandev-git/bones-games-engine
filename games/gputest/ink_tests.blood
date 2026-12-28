@@ -87,3 +87,94 @@ test "people of planes say what is skin" {
         assert skin > 100 && cloth > skin * 2 && ground == 0
     }
 }
+/// The slab with `wash` over it, if any, drawn as smoke is.
+fn washed(mut k: kit.Kit, wash: Option<rhi.Pipeline>) -> Vec<u8> needs { rhi.Host, plat.Plat } {
+    for _i in 0..3u32 {
+        assert k.begin()
+        while k.tick() {}
+        k.batch.push(0, math.Mat4.from_translation(math.Vec3.new(0.0, -0.2, 0.0)))
+        let c = k.open_scene()
+        k.cast_shadows(mut c)
+        k.solids(mut c)
+        k.clear_things(mut c)
+        if wash is .Some(p) {
+            c.pipeline(p)
+            c.draw(3, 1)
+        }
+        k.close_scene(mut c)
+    }
+    assert rhi.take_error() == ""
+    rhi.read_pixels(rhi.SCREEN, k.app.w, k.app.h, true)
+}
+/// Pixels where the green of the ground shows through red, each half.
+fn mixed(px: [u8]) -> u32 {
+    let n: u32 = 0
+    for i in 0..px.len() / 4 { if px[i * 4] > 170 && px[i * 4 + 1] > 170 { n += 1 } }
+    n
+}
+/// Pixels with more than `least` red.
+fn reds(px: [u8], least: u8) -> u32 {
+    let n: u32 = 0
+    for i in 0..px.len() / 4 { if px[i * 4] > least { n += 1 } }
+    n
+}
+const PUFF: str = "duration 9\nlayer puff sprites\n  burst 12\n  shape sphere 0.4\n  look smoke\n  offset 0 0.8 0\n  life 9\n  size 0.7\n  color #ff3010\n  glow #ff5010*6\n  alpha 0:1 1:1\n"
+test "what is blended over ground without lines keeps its colour in a drawn look" {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
+        let k = kit.Kit.open(kit.KitDesc { title: "t", assets: "games/gputest/assets", sky: false, mouse_look: false, pause_away: false, style: "cel" })
+        still(mut k)
+        k.view.eye = math.Vec3.new(0.0, 1.2, 4.0)
+        let _ = k.batch.add_mesh(geo.box(math.Vec3.new(6.0, 0.2, 6.0)), geo.Material { rough: 0.9 })
+        k.batch.is_ground(0)
+        let _ = inked(mut k)
+        k.frame.wear(.Some(gfx.Ink { name: "tells", code: TELLS, set: numbers(k.worn()) }))
+        let red = over(k.frame, "@fragment fn fs() -> @location(0) vec4f { return vec4f(0.5, 0, 0, 0.5); }", .Premul, false)
+        let (_, ground, _) = told(washed(mut k, .None))
+        let px = washed(mut k, .Some(red))
+        // Half red over green ground is half as red as red is, 188 of 255 in the file. A line that the look leaves out took all of it.
+        assert ground > 1000 && mixed(px) >= ground
+    }
+}
+/// Pixels of which one colour at least differs by more than `by` of 255.
+fn lit_apart(a: Vec<u8>, b: Vec<u8>, by: i64) -> u64 {
+    let n: u64 = 0
+    for i in 0..a.len() / 4 {
+        let most: i64 = 0
+        for c in 0..3u64 { most = std.num.max(most, (a[i * 4 + c].to_i64() - b[i * 4 + c].to_i64()).abs()) }
+        if most > by { n += 1 }
+    }
+    n
+}
+/// Nothing but light: a pillar, which is a glow drawn out in length, and a bubble.
+const PILLAR: str = "effect pillar\nduration 60\nlayer column sprites\n burst 1\n offset 0 1.5 0\n life 60\n look glow\n facing upright\n size 0.75\n aspect 4\n glow #ffc040*4\n alpha 0:1 1:1\n cover 0\n"
+const BUBBLE: str = "effect bubble\nduration 60\nlayer shell sprites\n burst 1\n offset 0 1 0\n life 60\n look bubble\n size 1.1\n angle 0\n color #60b8ff\n glow #3098ff*0.9\n alpha 0:0.7 1:0.7\n cover 0.08\n"
+test "effects show in drawn styles, and a style hides nothing of them" {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
+        let k = kit.Kit.open(kit.KitDesc { title: "t", assets: "games/gputest/assets", sky: false, mouse_look: false, pause_away: false, style: "cel" })
+        still(mut k)
+        k.view.eye = math.Vec3.new(0.0, 1.2, 4.0)
+        let _ = k.batch.add_mesh(geo.box(math.Vec3.new(6.0, 0.2, 6.0)), geo.Material { rough: 0.9 })
+        k.batch.is_ground(0)
+        k.add_effect("puff", vfx.parse(PUFF).effect)
+        k.add_effect("pillar", vfx.parse(PILLAR).effect)
+        k.add_effect("bubble", vfx.parse(BUBBLE).effect)
+        for s in ["cel", "gouache", "old-rpg", "clay", "one-bit", "woodcut", "pencil"] {
+            k.fx.clear()
+            k.draw_as(s)
+            let empty = inked(mut k)
+            let _ = k.burst("puff", math.Vec3.new(0.0, 0.0, 0.0))
+            let full = inked(mut k)
+            // The puff is 200 pixels wide and more, and where styles have colours it is red.
+            let n = differ(empty, full)
+            assert k.worn().id == s && n > 6000
+            if s != "one-bit" && s != "woodcut" && s != "pencil" { assert reds(full, 200) > reds(empty, 200) + 2000 }
+            // Light without a body is there, too, and no smear.
+            let lights: Vec<(str, u64)> = [("pillar", 4000), ("bubble", 10000)]
+            for light in lights {
+                k.fx.clear()
+                let _ = k.burst(light.0, math.Vec3.new(0.0, 0.0, 0.0))
+                assert lit_apart(empty, inked(mut k), 40) > light.1
+            }
+        }
+    }
+}

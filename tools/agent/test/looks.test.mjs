@@ -28,3 +28,19 @@ for (const l of looks) test(l, () => {
   // Chrome refuses derivatives behind an `if` unless the function says that it means them.
   for (const m of code.matchAll(/^(.*?)\bfn\s+(\w+)[^\n]*(?:\n(?!\}|.*\bfn\s).*)*/gm)) if (/\b(fwidth|dpd[xy])\w*\(/.test(m[0])) assert.match(m[1], /derivative_uniformity/, `${m[2]} takes derivatives`)
 })
+
+// A look is not told that somebody is made of planes: it knows them by how matt they are, a number of engine/figure. Whoever moves one of the two must move the other.
+test('looks know people of planes by the roughness that engine/figure gives them', () => {
+  const figure = f => readFileSync(join(ROOT, `engine/figure/${f}.blood`), 'utf8'), body = (t, name) => t.match(new RegExp(`^fn ${name}\\([^]*?^}`, 'm'))?.[0] ?? assert.fail(`engine/figure has no ${name} any more: this test must learn where the materials are`)
+  const rough = t => names(t, /\brough: ([\d.]+)/g).map(Number), flat = rough(body(figure('facet_body'), 'flat_materials'))[0]
+  const [least] = names(text('faces.wgsl'), /fn look_mark_planes\(q: Ink\) -> bool \{[^}]*\bq\.rough > ([\d.]+)/g).map(Number), near = text('hand.wgsl').match(/fn hand_person\([^\n]*abs\(q\.rough - ([\d.]+)\) < ([\d.]+)/)?.slice(1).map(Number)
+  // Skin and hair of painted and lifelike people, the first and the sixth of each list, and strands: the rules for planes are not for them.
+  const weave = figure('weave'), soft = ['materials', 'painted_materials'].flatMap(n => { const r = rough(body(weave, n)); return [r[0], r[5]] }).concat(rough(body(weave, 'strand_material'))[0])
+  assert.ok(flat && least && near && soft.length === 5 && soft.every(Boolean), `not found: ${flat}, ${least}, ${near}`)
+  // A picture of the scene may keep roughness in 8 bits.
+  assert.ok(flat > least + 1 / 255, `flat_materials in facet_body.blood says ${flat}, look_mark_planes in faces.wgsl asks for more than ${least}: no look would know a face of planes`)
+  assert.ok(Math.abs(flat - near[0]) < near[1] - 1 / 510, `flat_materials in facet_body.blood says ${flat}, hand_person in hand.wgsl asks for ${near[0]}: clothes of people of planes would be things`)
+  for (const r of soft) assert.ok(r + 1 / 255 < least, `weave.blood has skin or hair of ${r}, which looks take for planes from ${least}`)
+  // One place asks for it. A number of its own in another look would be forgotten.
+  for (const f of readdirSync(LIB).filter(f => f.endsWith('.wgsl') && f !== 'faces.wgsl' && f !== 'hand.wgsl')) assert.doesNotMatch(text(f), /\bq\.rough *[<>]=? *0?\.9|step\( *0?\.9\d*, *q\.rough/, `${f}: ask look_mark_planes`)
+})

@@ -6,6 +6,7 @@ import { join, basename, dirname, relative } from 'node:path'
 import { ROOT, Refusal, exec, inside, output, rel, game } from './core.mjs'
 import { build } from './build.mjs'
 import { program, saving } from './make.mjs'
+import { choiceFile } from './style.mjs'
 import { load, save, sheet, encode } from './png.mjs'
 import { KINDS, kindOf, find } from './search.mjs'
 export { KINDS, find }
@@ -48,11 +49,16 @@ const advice = e => { const f = e.name + KINDS[e.kind].end; return {
   sounds: e.loops ? `scene file:\n    sound file=${f} range=20` : `scene file, so that the game knows it:\n    sound name=${e.name} file=${f} loop=no\nthen in code: k.hear("${e.name}") or k.hear_at("${e.name}", pos)`
 }[e.kind] }
 
+/// The art style that a model names, so that its picture follows a change there.
+const styleOf = (kind, name) => { const m = kind === 'models' && /^style\b[^#\n]*?\bart=([a-z0-9-]+)/m.exec(readFileSync(file(kind, name), 'utf8')), f = m && join(HOME, 'styles', m[1] + '.style'); return f && existsSync(f) ? readFileSync(f) : '' }
+/// What an entry was drawn from, in twelve letters: another one, and `index` draws it anew.
+export const hashOf = (kind, name, view = '') => createHash('sha256').update(readFileSync(file(kind, name))).update(view).update(styleOf(kind, name)).digest('hex').slice(0, 12)
+
 const shot = (ctx, name, out) => out ? output(out, '.png') : ctx.session.path('shots', `assets-${name}-${Date.now().toString(36)}.png`)
 const number = (re, t, what) => { const m = re.exec(t); if (!m) throw new Refusal(`${what} cannot be measured`, `the tool said:\n${t.slice(-600)}`); return m }
 /// Draws one entry and measures it. Effects go through `effects` below, several at a time.
 const DRAW = {
-  models: async (ctx, name, to) => { const r = await program(ctx, 'model_demo', ['thumb', file('models', name), to, '192']), m = number(/size (\S+) (\S+) (\S+) triangles (\d+)/, r.text, name); return { size: [+m[1], +m[2], +m[3]], triangles: +m[4] } },
+  models: async (ctx, name, to) => { const r = await program(ctx, 'model_demo', ['thumb', file('models', name), to, '192', `--choice=${choiceFile(ctx, {})}`]), m = number(/size (\S+) (\S+) (\S+) triangles (\d+)/, r.text, name); return { size: [+m[1], +m[2], +m[3]], triangles: +m[4] } },
   materials: async (ctx, name, to) => { const r = await program(ctx, 'studio', ['mat', 'show', file('materials', name), '', to, '', '512', '192']); return { size: +number(/([\d.]+) m a tile/, r.text, name)[1] } },
   decals: async (ctx, name, to) => { const r = await program(ctx, 'studio', ['mat', 'show', file('decals', name), '', to, '', '384', 'decal']); return { size: +number(/([\d.]+) m a tile/, r.text, name)[1] } },
   sounds: async (ctx, name, to) => {
@@ -60,12 +66,12 @@ const DRAW = {
     if (bad) throw new Refusal(`sound ${name}: ${bad[1]}`, `mend library/sounds/${name}.sfx`); return { seconds: loops ? +number(/ seconds ([\d.]+)/, text, name)[1] : +number(/: ([\d.]+) s,/, r.text, name)[1], ...(loops ? { loops } : {}) }
   }
 }
-/// Four moments of up to four effects come as one picture: the most telling square of each is cut out.
+/// The third frame and four moments of up to four effects come as one picture: the most telling square of each is cut out.
 async function effects(ctx, names) {
   const about = written('effects'), r = await program(ctx, 'vfx_demo', [], { BONES_HEADLESS: '1', BONES_SIZE: '480x270', BONES_LAZY: '1', VFX_DO: 'gallery', VFX: names.map(n => file('effects', n)).join(',') }), all = r.made.find(f => f.endsWith('vfx_gallery.png')); if (!all) throw new Refusal('the effects could not be drawn', r.text.slice(-800))
   const out = []; for (const [i, n] of names.entries()) {
     const [moment, side] = (about[n]?.view ?? '1 250').split(/\s+/).map(Number), text = readFileSync(file('effects', n), 'utf8'), loops = /^loop yes/m.test(text)
-    const c = await program(ctx, 'studio', ['crop', all, thumb('effects', n), String(4 + 484 * moment + 240 - side / 2), String(26 + 290 * i + Math.max(0, Math.min(270 - side, 150 - side / 2))), String(side), '192']); if (c.code) throw new Refusal(c.text); out.push({ seconds: +number(/^duration ([\d.]+)/m, text, n)[1], ...(loops ? { loops } : {}) })
+    const c = await program(ctx, 'studio', ['crop', all, thumb('effects', n), String(4 + 484 * (moment + 1) + 240 - side / 2), String(26 + 290 * i + Math.max(0, Math.min(270 - side, 150 - side / 2))), String(side), '192']); if (c.code) throw new Refusal(c.text); out.push({ seconds: +number(/^duration ([\d.]+)/m, text, n)[1], ...(loops ? { loops } : {}) })
   }
   rmSync(all, { force: true }); return out
 }
@@ -80,7 +86,7 @@ async function reindex(ctx, only) {
     for (const n of names) if (!words[n]) throw new Refusal(`library/words/${kind}.txt says nothing about ${n}`, `add a line "${n} | words people may use | one line about it"`)
     for (const n of Object.keys(words)) if (!names.includes(n)) throw new Refusal(`library/words/${kind}.txt speaks of ${n}, and there is no library/${kind}/${n}${end}`)
     for (const name of names) {
-      const w = words[name], hash = createHash('sha256').update(readFileSync(file(kind, name))).update(w.view ?? '').digest('hex').slice(0, 12), was = before.get(`${kind}/${name}`), e = { name, kind, title: title(name), words: w.words, about: w.about, hash }; entries.push(e)
+      const w = words[name], hash = hashOf(kind, name, w.view), was = before.get(`${kind}/${name}`), e = { name, kind, title: title(name), words: w.words, about: w.about, hash }; entries.push(e)
       for (const k of ['size', 'triangles', 'seconds', 'loops']) if (was?.[k] !== undefined) e[k] = was[k]
       if (was?.hash !== hash || !existsSync(thumb(kind, name))) { if (!only || only === kind) work.push(e); else if (was) e.hash = was.hash; else entries.pop() }
     }

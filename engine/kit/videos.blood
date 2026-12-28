@@ -1,0 +1,310 @@
+/// Films from files, by `engine/video`: over the whole screen, on things in the world, in the interface.
+///
+///     k.roll("intro.mp4")                                                                  // in `init`: the opening film. Any key, tap or button skips it
+///     let tv = k.screen("news.mp4", kit.Screen { at: math.Vec3.new(0.0, 1.2, -3.0) })      // once: a television. In a scene: `video file=news.mp4`
+///     if k.clip("jump.webm") is .Some(i) { k.ui.picture(i, 320.0, 180.0) }                 // every frame, in a page of the interface
+///
+/// Numbers of `screen` and `video` stand for `k.videos[n].video`, which plays, pauses and seeks.
+namespace kit
+
+/// A film over the whole screen.
+pub struct Roll {
+    /// A file of subtitles, `.srt` or `.vtt`, or "".
+    pub words: str = ""
+    /// Where a browser lets nothing sound before the first touch, true waits for it with a sign to touch, and false begins without sound, which comes with the first touch.
+    pub wait: bool = false
+    /// Any key, tap or button ends it.
+    pub skip: bool = true
+    pub gain: f32 = 1.0
+}
+/// A television, a cinema, a shop window: a flat screen that shows a video.
+@derive(Copy) pub struct Screen {
+    /// Its middle.
+    pub at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Radians about the vertical. At 0 it faces +Z.
+    pub yaw: f32 = 0.0
+    /// Metres. How high it is follows from the video.
+    pub wide: f32 = 1.6
+    /// How strongly it shines, 1 like white paper in the sun; 0 is lit like a painted wall.
+    pub glow: f32 = 1.0
+    /// A dark case round it, as a television has. False leaves the picture alone, which is seen from the front only.
+    pub case: bool = true
+    pub looped: bool = true
+    pub sound: bool = true
+    pub gain: f32 = 1.0
+    /// How far it is heard, in metres.
+    pub far: f32 = 20.0
+}
+/// One screen in the world. With `at` the kit draws it there in every frame, otherwise whoever hung it does.
+struct Hung { video: u64, picture: u32, case: Option<u32>, at: Option<math.Mat4> = Option.None, far: f32, thick: f32, gone: bool = false }
+/// A video of the game, wherever it is seen.
+pub struct Showing {
+    pub video: video.Video
+    pub gain: f32 = 1.0
+    /// Where its sound comes from; without it from the screen.
+    pub place: Option<mixer.Place> = Option.None
+    /// Its picture for things in the world, made only when there are any.
+    eye: gfx.Eye
+    models: Vec<u32> = []
+    lit: u32 = 0
+    /// Opened by a scene: it ends when that has shown no screen of it for a while. Until then it goes on, for a scene that is edited builds its things anew.
+    scenic: bool = false
+    seen: u64 = 0
+    /// Its place among the pictures of the interface, and the last frame in which the interface asked for it.
+    slot: u32 = 0
+    asked: u64 = 0
+    clip: bool = false
+    gone: bool = false
+    closed: bool = false
+}
+/// What `Kit` keeps of them.
+struct Films {
+    rolls: Vec<(str, Roll)> = []
+    hung: Vec<Hung> = []
+    /// The one that runs over the screen, and its subtitles.
+    now: Option<u64> = Option.None
+    lines: Vec<video.Line> = []
+    words: Option<scene.Watch> = Option.None
+    ended: Option<str> = Option.None
+    known: Vec<(str, u64)> = []
+    told: Vec<str> = []
+    /// Natively: where the film over the screen sounds, and whether it does so alone.
+    bus: Option<mixer.Bus> = Option.None
+    alone: bool = false
+}
+
+//# Over the whole screen
+/// Shows a film before anything else: said in `init` it is the opening film, later a cutscene. Meanwhile no time passes in the game, whose world is built behind it. Several run one after the other. One that
+/// cannot be played is left out, and the log says why.
+pub fn Kit.roll(mut k: Kit, file: str) { k.roll_with(file, Roll {}) }
+pub fn Kit.roll_with(mut k: Kit, file: str, move r: Roll) { k.films.rolls.push((file.clone(), move r)) }
+/// Whether a film is over the screen.
+pub fn Kit.rolling(k: Kit) -> bool { k.films.rolls.len() > 0 }
+/// The film that has just ended, whether seen or skipped; for one frame.
+pub fn Kit.rolled(k: Kit) -> Option<str> { k.films.ended.clone() }
+/// Ends the film that runs, as a key does.
+pub fn Kit.skip_roll(mut k: Kit) { k.end_roll() }
+fn Kit.end_roll(mut k: Kit) {
+    if k.films.rolls.is_empty() { return }
+    let file = k.films.rolls[0].0.clone()
+    let _ = k.films.rolls.remove(0) ?? (file.clone(), Roll {})
+    if k.films.now is .Some(i) { k.videos[i].gone = true }
+    k.films.now = .None
+    k.films.lines = []
+    k.films.words = .None
+    k.films.ended = .Some(move file)
+}
+
+//# In the world
+/// Hangs a screen into the world, once: the kit draws it from then on, and its sound comes from there. Several of one file show one video, which is read and decoded once.
+pub fn Kit.screen(mut k: Kit, file: str, s: Screen) -> u64 needs { rhi.Host, plat.Plat } {
+    let v = k.video(file, video.Play { looped: s.looped, sound: s.sound })
+    let n = k.hang_screen(v, s)
+    k.films.hung[n].at = .Some(math.Mat4.from_translation(s.at).mul(math.Mat4.from_rotation_y(s.yaw)))
+    v
+}
+fn Kit.hang_screen(mut k: Kit, v: u64, s: Screen) -> u64 needs { rhi.Host } {
+    let (h, rim) = (s.wide * 9.0 / 16.0, s.wide * 0.03)
+    let picture = k.video_mesh(v, monitor(s.wide, h), s.glow)
+    let case: Option<u32> = if s.case { .Some(k.batch.add_mesh(geo.box(math.Vec3.new(s.wide + rim * 2.0, h + rim * 2.0, s.wide * 0.05)), geo.Material { albedo: math.Vec3.splat(0.012), rough: 0.35 })) } else { .None }
+    k.videos[v].gain = s.gain
+    k.films.hung.push(Hung { video: v, picture, case, far: s.far, thick: s.wide * 0.027 })
+    k.films.hung.len() - 1
+}
+/// Draws screen `n` with its middle at `at`, and lets it sound from there. Of several with one video the nearest is heard.
+fn Kit.show_screen(mut k: Kit, n: u64, at: math.Mat4) {
+    let (v, picture, case, far) = (k.films.hung[n].video, k.films.hung[n].picture, k.films.hung[n].case, k.films.hung[n].far)
+    let thick = k.films.hung[n].thick
+    let (w, h) = (k.videos[v].video.w, k.videos[v].video.h)
+    // The mesh is made for 16:9 before anybody knows how high the picture is.
+    let at = at.mul(math.Mat4.from_scale(math.Vec3.new(1.0, if w == 0 { 1.0 } else { h.to_f32() / w.to_f32() * 16.0 / 9.0 }, 1.0)))
+    k.batch.push(picture, at)
+    if case is .Some(c) { k.batch.push(c, at.mul(math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, -thick)))) }
+    let pos = math.Vec3.new(at.w_axis.x, at.w_axis.y, at.w_axis.z)
+    let nearer = if k.videos[v].place is .Some(p) { k.videos[v].seen != k.app.frame || pos.distance(k.view.eye) < p.pos.distance(k.view.eye) } else { true }
+    if nearer { k.videos[v].place = .Some(mixer.Place { pos, near: 1.5, far }) }
+    k.videos[v].seen = k.app.frame
+}
+fn Kit.drop_screen(mut k: Kit, n: u64) needs { rhi.Host } {
+    let (v, picture, case) = (k.films.hung[n].video, k.films.hung[n].picture, k.films.hung[n].case)
+    k.films.hung[n].gone = true
+    k.videos[v].models.retain { m => m != picture }
+    k.batch.remove(picture)
+    if case is .Some(c) { k.batch.remove(c) }
+}
+/// A video of the game's files, for `video_mesh`, `clip` and `k.videos[n]`. The same file again is the same video.
+pub fn Kit.video(mut k: Kit, file: str, p: video.Play) -> u64 needs { rhi.Host, plat.Plat } {
+    for x in k.films.known { if x.0 == file && !k.videos[x.1].gone { return x.1 } }
+    let i = k.open_video(file, p)
+    k.films.known.push((file.clone(), i))
+    i
+}
+fn Kit.open_video(mut k: Kit, file: str, p: video.Play) -> u64 needs { rhi.Host, plat.Plat } {
+    let v = video.Video.open(k.path(file), video.Play { exact: k.at_once(), sound: p.sound && !k.at_once(), ..p })
+    k.videos.push(Showing { video: v, eye: gfx.Eye.new(0, 0) })
+    k.videos.len() - 1
+}
+/// A model for `Kit.batch` whose surface shows a video: `glow` 1 shines like a screen, 0 is lit like a painted wall. Any mesh does; the picture lies at 0..1 of its texture coordinates.
+pub fn Kit.video_mesh(mut k: Kit, v: u64, mesh: geo.Mesh, glow: f32) -> u32 needs { rhi.Host } {
+    let id = k.batch.add_live(mesh, geo.Material { rough: 0.35 }, glow)
+    k.batch.show_live(id, k.dark())
+    k.videos[v].models.push(id)
+    k.videos[v].lit = 0
+    id
+}
+
+/// The screen of a `video` block, whose middle is where its thing is.
+fn Level.screen_of(l: Level, mut k: Kit, g: scene.Block) -> u64 needs { rhi.Host, plat.Plat } {
+    let s = l.schemas
+    let file = g.raw("file").to_owned()
+    let (sound, had) = (s.yes(g, "sound"), k.videos.len())
+    let v = k.video(file, video.Play { looped: s.yes(g, "loop"), sound })
+    if k.videos.len() > had { k.videos[v].scenic = true }
+    k.videos[v].seen = k.app.frame
+    k.hang_screen(v, Screen { wide: s.num(g, "wide"), glow: s.num(g, "glow"), case: s.yes(g, "case"), gain: s.num(g, "gain"), far: s.num(g, "range") })
+}
+
+//# In the interface
+/// A video as a picture for `k.ui.picture` and `Canvas.image`, looped and silent: ask in every frame that shows it, for it stands still while nobody does. `None` until its first picture is there, and for a fourth picture of a
+/// video or a camera at once.
+pub fn Kit.clip(mut k: Kit, file: str) -> Option<ui.Image> needs { rhi.Host, plat.Plat } {
+    let i = k.video(file, video.Play { looped: true, sound: false })
+    if !k.videos[i].video.plays() { k.videos[i].video.play() }
+    k.videos[i].clip = true
+    k.video_image(i)
+}
+/// The picture of a video for the interface, playing or not.
+pub fn Kit.video_image(mut k: Kit, v: u64) -> Option<ui.Image> {
+    k.videos[v].asked = k.app.frame
+    let p = k.videos[v].video
+    if p.pictures == 0 { return .None }
+    let (view, w, h) = (p.picture.view(), p.w, p.h)
+    if k.videos[v].slot == 0 { k.videos[v].slot = k.free_slot()? }
+    .Some(k.paint.set_texture(k.videos[v].slot, view, w, h))
+}
+/// One of the three places that the interface has for pictures of videos and cameras.
+fn Kit.free_slot(k: Kit) -> Option<u32> {
+    for n in 1..4u32 { if !(k.cameras.any { c => c.slot == n }) && !(k.videos.any { v => v.slot == n }) { return .Some(n) } }
+    .None
+}
+
+//# Every frame
+/// Once a frame, before the game's own: takes the pictures of this moment, and while a film runs over the screen the player's keys as well.
+fn Kit.play_videos(mut k: Kit) needs { rhi.Host, plat.Plat } {
+    k.films.ended = .None
+    k.play_roll()
+    for i in 0..k.videos.len() {
+        if k.videos[i].gone { continue }
+        // A clip that no page shows any more.
+        if k.videos[i].clip && k.videos[i].video.plays() && k.app.frame > k.videos[i].asked + 2 { k.videos[i].video.pause() }
+        let new = k.videos[i].video.follow(k.app.dt)
+        if k.videos[i].video.state == .Failed && !k.films.told.contains(k.videos[i].video.file) {
+            k.films.told.push(k.videos[i].video.file.clone())
+            app.log("video: ${k.videos[i].video.file} does not play: ${k.videos[i].video.problem}")
+        }
+        let (w, h) = (k.videos[i].video.w, k.videos[i].video.h)
+        if k.videos[i].models.len() > 0 && k.videos[i].video.pictures > 0 && (new || k.videos[i].lit == 0) {
+            let picture = k.videos[i].video.picture
+            k.frame.print(mut k.videos[i].eye, picture, w, h)
+            let map = k.videos[i].eye.map
+            if k.videos[i].lit != map.id {
+                for m in k.videos[i].models { k.batch.show_live(m, map) }
+                k.videos[i].lit = map.id
+            }
+        }
+        if k.videos[i].scenic && k.app.frame > k.videos[i].seen + 120 { k.videos[i].gone = true }
+    }
+    for n in 0..k.films.hung.len() { if !k.films.hung[n].gone && k.films.hung[n].at is .Some(at) { k.show_screen(n, at) } }
+    // What ended gives its place back, but only when nothing drawn names it any more.
+    for i in 0..k.videos.len() { if k.videos[i].gone && !k.videos[i].closed {
+        k.videos[i].closed = true
+        if k.videos[i].slot > 0 { let _ = k.paint.set_texture(k.videos[i].slot, k.dark().view(), 1, 1) }
+        k.videos[i].slot = 0
+        let old = std.mem.replace(mut k.videos[i].video, video.Video.none())
+        old.close()
+    } }
+}
+fn Kit.play_roll(mut k: Kit) needs { rhi.Host, plat.Plat } {
+    if k.films.rolls.is_empty() { return }
+    // A tool that plays by the rules has no time for films.
+    if k.agent.on && !k.agent.senses() {
+        k.agent.note("video", "${k.films.rolls[0].0} left out")
+        return k.end_roll()
+    }
+    let i = k.films.now ?? k.open_video(k.films.rolls[0].0, video.Play { begin: k.at_once(), wait: k.films.rolls[0].1.wait })
+    if k.films.now.is_none() {
+        k.films.now = .Some(i)
+        k.films.lines = []
+        if !k.films.rolls[0].1.words.is_empty() { k.films.words = .Some(scene.Watch.new(k.path(k.films.rolls[0].1.words))) }
+        k.videos[i].gain = k.films.rolls[0].1.gain
+    }
+    if k.films.words is .Some(w) {
+        let file = w.clone()
+        if file.poll() is .Some(t) {
+            k.films.lines = video.subtitles(t)
+            k.films.words = .None
+        } else { k.films.words = .Some(move file) }
+    }
+    let (state, quiet) = (k.videos[i].video.state, k.videos[i].video.hushed || k.videos[i].video.state == .Waits)
+    // Later it stands still only because the game wants it to. Its first picture is on the card only when nothing waits for pipelines any more: a film that began earlier would run behind the loading screen.
+    if state == .Still && k.videos[i].video.pictures > 0 && k.videos[i].video.at <= 0.0 && !k.videos[i].video.plays() && !k.unseen() { k.videos[i].video.play() }
+    // Nothing that is pressed now is meant for the game. The first touch may be what a browser waits for before it lets anything sound: that one skips nothing.
+    let kept: Vec<app.Event> = []
+    k.app.input.keep_back(mut kept)
+    let pressed = (kept.any { e => e.kind == app.EV_KEY_DOWN || e.kind == app.EV_BUTTON_DOWN || e.kind == app.EV_TOUCH_DOWN }) || (k.pad.hit.any { h => h })
+    for h in mut k.pad.hit { h = false }
+    if state == .Failed || state == .Ended || pressed && k.films.rolls[0].1.skip && !quiet { k.end_roll() }
+}
+/// Draws the film that runs over all that is there, and its words.
+fn Kit.show_roll(mut k: Kit) {
+    let .Some(i) = k.films.now else {
+        if !k.films.rolls.is_empty() { k.ui.canvas.rect(ui.Rect { x: 0.0, y: 0.0, w: k.app.w.to_f32(), h: k.app.h.to_f32() }, ui.Paint { fill: ui.rgb(0) }) }
+        return
+    }
+    let (w, h) = (k.app.w.to_f32(), k.app.h.to_f32())
+    k.ui.canvas.rect(ui.Rect { x: 0.0, y: 0.0, w, h }, ui.Paint { fill: ui.rgb(0) })
+    if k.video_image(i) is .Some(p) {
+        let s = (w / p.w).min(h / p.h)
+        k.ui.canvas.image(p, ui.Rect { x: (w - p.w * s) * 0.5, y: (h - p.h * s) * 0.5, w: p.w * s, h: p.h * s }, ui.WHITE, 0.0)
+    }
+    // A sign that needs no words: a white triangle in a dark circle.
+    if k.videos[i].video.state == .Waits {
+        let r = w.min(h) * 0.08
+        k.ui.canvas.rect(ui.Rect { x: w * 0.5 - r, y: h * 0.5 - r, w: r * 2.0, h: r * 2.0 }, ui.Paint { fill: ui.rgba(0, 0.7), radius: r })
+        k.ui.canvas.polygon([w * 0.5 - r * 0.35, h * 0.5 - r * 0.5, w * 0.5 + r * 0.55, h * 0.5, w * 0.5 - r * 0.35, h * 0.5 + r * 0.5], ui.Paint { fill: ui.WHITE })
+    }
+    let say = video.said(k.films.lines, k.videos[i].video.at)
+    let u = k.ui.scale
+    if !say.is_empty() { k.ui.canvas.text(say, w * 0.1, h - (40.0 + 34.0 * (say.lines().count { _ => true }).to_f32()) * u, ui.TextStyle { size: 27.0 * u, align: .Center, outline: 0.12 }, w * 0.8) }
+}
+/// How loud each is, now that the ears of this picture are known. A film over the screen is heard alone.
+fn Kit.hear_videos(mut k: Kit) needs { rhi.Host, plat.Plat } {
+    let alone = k.rolling()
+    if std.os.target() is .Wasm {} else { return k.mix_videos(alone) }
+    if alone { k.mix.set_bus(mixer.MASTER, 0.0) }
+    for i in 0..k.videos.len() {
+        if k.videos[i].gone { continue }
+        let g = k.videos[i].gain
+        if k.films.now == .Some(i) { k.videos[i].video.set_ears(g * k.settings.master, g * k.settings.master, false) } else {
+            let (l, r) = k.mix.reach(mixer.EFFECTS, k.videos[i].place)
+            k.videos[i].video.set_ears(l * g, r * g, k.videos[i].place.is_some())
+        }
+    }
+}
+/// The same natively, where nobody but the game's own mixer lets them sound.
+fn Kit.mix_videos(mut k: Kit, alone: bool) needs { rhi.Host, plat.Plat } {
+    let bus = k.films.bus ?? k.mix.bus("films", mixer.MASTER)
+    k.films.bus = .Some(bus)
+    if alone != k.films.alone { k.mix.solo(bus, alone) }
+    k.films.alone = alone
+    if k.agent.on { return }
+    let (n, lead) = k.mix.guests(k.app.dt)
+    for i in 0..k.videos.len() {
+        if k.videos[i].gone || !k.videos[i].video.how.sound { continue }
+        let (g, over) = (k.videos[i].gain, k.films.now == .Some(i))
+        let (l, r) = if over { (1.0f32, 1.0f32) } else { k.mix.at_ears(k.videos[i].place) }
+        k.videos[i].video.set_ears(l * g, r * g, !over && k.videos[i].place.is_some())
+        let v: Vec<f32> = Vec.filled(n * 2, 0.0f32)
+        if k.videos[i].video.sound(lead, mut v) { k.mix.join(if over { bus } else { mixer.EFFECTS }, move v) }
+    }
+}

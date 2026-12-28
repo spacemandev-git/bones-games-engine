@@ -23,6 +23,7 @@ things that move) and **[packages-play.md](packages-play.md)** (people, sound, i
 | Dungeons, sewers, mines, bunkers, space stations with keys and doors | `dungeon` |
 | One map that all of these ask and claim places on, and roads between them · a land without an end | `worlds`: `Chart` · `Endless`, copy `games/show_endless` |
 | A house from a drawing of its floor plan | `floorplan`, `plans` |
+| Planets, rings, asteroids and nebulae to fly among, from a few words: `planet gas storm` in a scene | `space` |
 | A whole planet, from orbit to the ground | `globe` |
 | Sea, rivers, lakes, floating things | `water` |
 | Liquid, sand, smoke, fire you can pour | `fluid` |

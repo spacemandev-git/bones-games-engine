@@ -97,9 +97,10 @@ trousers and boots of the knee. `ease` is the distance from the skin: write `eas
 **Collars, buttons, pockets.** Any shirt or coat in `painted` and `real` takes `collar=crew|collar|stand|lapels`, `front=buttons|zip`, `pockets=chest|hips|both|pouch`,
 `rib=0.05` (knitted ends), `hang=1` (falls straight, not to the waist) and `tuck=yes`: `wear longsleeve collar=collar front=buttons pockets=chest` is a work shirt.
 
-**An earlier look**: `drawn as=0.7` keeps the broad, level shoulders, narrow cloaks and wide arms people had before 0.8.
+**An earlier look**: `drawn as=0.7` keeps the broad, level shoulders, narrow cloaks and wide arms people had before 0.8. `drawn as=0.8` keeps the face, the hair and the body of low-poly people before 0.9, and gives `seed` and `person:N` the very people they had.
 
-**By chance**: `seed 12` fills in whatever the recipe does not mention. `look real`, `seed 12` is already somebody.
+**By chance**: `seed 12` fills in whatever the recipe does not mention. `look real`, `seed 12` is already somebody. In `look facet` the age and the sex you write rule what is dealt:
+`body age=70 sex=female`, `seed 12` has the face, the grey and the cut of an old woman.
 
 ## Proportions: a person of 7 to 7.5 heads
 
@@ -209,11 +210,11 @@ pose relaxed
 
 - Colours of life are dull. Take clothes from the plain words (`charcoal navy olive sand denim`), and one garment with a clear colour.
 - Faces: a `shape`, then two or three numbers. In every look `jaw chin nose cheeks brow lip eye`; in `real` and `facet` also `mouth` (its width), `broad` (the nose) and `hump` (the bridge of the nose, below 0
-  bent in). Only in `facet`: `round` (full cheeks), `long` (the lower face), `smile`, `anger`. Only in `real`: `wide` (cheekbones), `slant` and `open` (the eyes), `corners` (of the mouth), and
-  `grin curl bare` for its own smile. `check` names every number the look does not draw.
+  bent in). In `real` and `facet`: `wide` (cheekbones), `slant` and `open` (the eyes), `corners` (of the mouth), `long` (the lower face).
+  Only in `facet`: `temple back slope` (the skull), `middle fore` (the profile), `apart hood high` (eyes and brows), `tip` (the nose), `round` (full cheeks), `smile`, `anger`. Only in `real`: `grin curl bare` for its own smile. `check` names every number the look does not draw.
 - Unshaven in `real` is `face stubble=0.7`; `beard stubble` sets single tufts, for a figure seen from some way off.
 - Lips take their colour from the skin; `colours lips=` is for paint on them. Leave `eye cheeks nose` out for children: `age=9` sets them, with the larger skull.
-- Hair: `hair NAME` with any of the cuts, and numbers on the same line. `length`, `volume`, `part`, `fringe` first; then `layers` (steps in the length), `rough` (uncombed), `wisps` (loose hairs),
+- Hair: `hair NAME` with any of the cuts, and numbers on the same line. `hair bald` is a bare scalp, `hair balding` (`facet`) leaves a wreath from temple to temple. `length`, `volume`, `part`, `fringe` first; then `layers` (steps in the length), `rough` (uncombed), `wisps` (loose hairs),
   `short` (the sides), `over` (over the ears), `open` (how far the fringe parts). `ponytail`, `bun` and `braid` are drawn back: `tied` is the height of the knot (0.04 at the nape, 0.2 at the crown), `tie`
   the colour of the band. `ring` makes ringlets of that radius (0.004 to 0.008; larger ones show the scalp), `puff` a round head of tight coils of that depth.
 - Skin between `#5a3a28` and `#e3b596`; hair is darker than you think: blond is `#a5834f`.
@@ -441,7 +442,7 @@ without `kit`, `gltf.read_any` and `learn` as above, then `clip.part(rig, 2.0, 9
 `cast.Actor.new(mut batch, g.cast)` makes it live. It has every [socket](CHARACTER_WORDS.md#names), measured on its own skin. Hair, tails, ears and capes swing if their joints are
 called so. It has one level of detail, its skirt swings but does not feel the legs, and recipes cannot dress it.
 
-The other way, `bones character export ranger --move wave,jump --save build/ranger.glb` writes skin, skeleton and clips for other programs; in code `Cast.export`. Cloaks and hair hang still there,
+The other way, `bones character export ranger --move wave,jump --save build/ranger.glb` writes skin, skeleton and clips for other programs. The file faces +Z, as glTF wants it; `cast.adopt`, `learn` and a level read it as it is. In code `Cast.export` gives the model as the engine has it, facing -Z: for other programs call `gltf.turn(mut m)` before `gltf.write(m)`. Cloaks and hair hang still there,
 and the paint of `painted` and the shine of hair are the engine's own.
 
 ## What it cannot do

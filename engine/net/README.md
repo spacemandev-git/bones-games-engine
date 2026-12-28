@@ -39,6 +39,34 @@ for w in std.mem.take(mut s.outbox) { .. }      // what `tell` has for them
 - **`Shape`** says how many bits a number needs and which are `rare` (name, clothes): those travel only when they change.
 - **Clients** call `Client.show(mut seen)` once a frame for everything in view; it allocates nothing once `seen` has grown.
 
+**Shots by what the shooter saw** (`recall.blood`). Others stand on a screen where they were some ticks ago, so a shot that was on target there finds them gone on the server. Say which kinds can be hit, and the server remembers them for `ServerDesc.recall` ticks:
+```blood
+s.hull(PLAYER, net.Hull { radius: 0.4, height: 1.8 })   // before the first member comes. `wide` and `deep` make a box; `hull_of(id, ..)` for one who crouches
+if s.shot(uid, from, to) is .Some(h) { .. }             // at once: h.id, h.up (over 1.5: the head), h.side (a shield in front), h.part, h.gone
+let late = s.late(uid)                                  // when a shell is fired; keep it
+if s.fly(uid, late, was, now, 0.1) is .Some(h) { .. }   // each tick of its flight
+for h in s.ball(uid, late, at, 3.0) { .. }              // all within a radius: a blow, a blast
+```
+`from` is where the shooter stands after their step in this tick: their own figure is shown now, only others late. Their own things are never hit. Move what flies first, then take the inputs, so a new shell sets out in the next tick; the shooter's game draws it at once, from the picture of the trigger (`Client.drawn`).
+- With `Client.drive` and `report` (or `realm.Visit`) a game has nothing to do for it. An input carries its moment in about 3 bytes a report, and only if the server has a `hull`.
+- A client is believed no further than it can be: nothing newer than it was sent, never back in time, and `recall` ticks at most (`net.fair(rate)` sets it for 250 ms there and back; 12 ticks at 20 a second). Whoever lies gains only what a slow line has honestly.
+- The price: somebody can be hit who has just stepped behind a wall. A smaller `recall` softens it, and those on slow lines must then aim ahead.
+- Walls are yours: end `to` where they stop the shot. Things that move and stop shots want a `hull` too. `Place.turn` turns boxes. A shot also meets what is hidden from the shooter.
+
+**What only some may know** (`veil.blood`).
+```blood
+shape: net.Shape.of([net.Field {}, net.Field {}, net.Field { to: .Owner }, net.Field { to: .Group }, net.Field { to: .Key(3) }])
+s.keys(uid, 1 << 3)                                     // a healer sees health
+s.put_at(id, TRAP, owner, net.Place { x, z, key: 3 }, fields)   // there only for the owner, the group and who holds the key
+s.hide(uid, id, true)                                   // not in sight of this one: a wall, fog
+```
+Who may not know reads 0, or the nearest the field can be, and gets the packets they would get if it were 0: same bytes, same time. Neither that it changed, nor the length, the order, a number or what has to wait gives it away. Who may know from now on gets the value as it is, never the old one.
+`veil_tests.blood` looks for leaks: two worlds that differ only in what a player may not know, thrown together by chance, must send that player the same packets. Eight mistakes built in on purpose are each found.
+- **Ids are open.** Give hidden things ids that tell nothing, no count of all things.
+- **Yours to keep quiet:** what you `tell`, a number that follows from a hidden one, and how long your tick takes. A shot at a hidden thing hits it.
+- A key taken away takes the thing from the screen; what a player has seen they know.
+- **Rooms:** with rollback every machine has the whole state, so nothing can be hidden. With `authoritative` the host knows all.
+
 **Viewers.** Any number can watch a match through a relay; the host sends each packet once. They are not in the room and cannot slow it down.
 ```blood
 let _ = o.present(round << 32 | tick, state)            // host: up to 1080 bytes; `Rollback.state_at` gives states that will not change any more
@@ -74,6 +102,7 @@ Find nondeterminism first: `RollbackDesc { sync_test: 7 }` rolls back every tick
 | an invitation | none, or one that answers a question of 20 bytes | most pairs of networks | the same |
 
 Direct lines are WebRTC data channels, between browsers, native games, or one of each. They save the way over the relay, a lost packet holds up no later one, and a match goes on when the relay is gone. Each line is tried for 15 s, and again after 4 s, 8 s, up to a minute; until it stands, and when it falls silent for 0.6 s, packets take the relay. `Wire.lines_open` says how many stand.
+**What finds no such line, or does not look for one, gets a line to the relay:** when a game sends more than a few packets a second over the relay, its machine opens a data channel to the relay itself beside the WebSocket. The relay learns nothing new, the others neither. After 0.6 s of silence packets take both ways, after a second the WebSocket alone, and a new line is tried later. `Wire.beside_relay` says whether it stands. It needs a relay of 0.9 that can be reached by UDP; every other goes on as before.
 
 ### One link for everybody
 ```sh
@@ -129,6 +158,8 @@ Replication, `net_bench`: 50,000 things on 1,700 x 1,700 m, everybody walking, r
 | 2,000 spread out; in the square | 15, 9.1; 29, 22 ms | 245; 898 | 28; 89 KB |
 | 4,000 spread out; in the square | 18, 13; 47, 38 ms | 250; 910 | 28; 106 KB |
 
+Shots by the shooter's screen, 1,000 players, 200 shots a tick: 0.38 ms on one thread, 1.9 MB. At 50 to 200 ms and 2 % loss 99.3 % and more of those count that were on target on the screen, and under 0.4 % of those beside; 99.0 and 0.6 % with a snapshot in every second tick only. Two of eight numbers hidden: 4 % more work a tick, no more bytes ([how it was measured](../../notes/next/net/fair.md)).
+
 On one thread the first two take 21 to 24 and 27 to 31 ms; the version before took 84 to 92 and 96 to 100 ms, with 827 bytes. A client reads a snapshot in 14 to 25 us with 220 in view and in 42 to 103 us with 420.
 500 in one square with 1,000 bytes, 80 ms and 1 % loss: what a client has of its neighbours is 0.6 ticks old on average, 10 at most. Somebody who comes into a crowd sees the nearest first and the last a few snapshots later.
 [`net_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/net_demo) of v0.4.0 at 1920x1080: 1.1 ms GPU for the whole frame, shadows included, on an M4 Max at full clock (measured as in `engine/gfx/README.md`).
@@ -145,6 +176,9 @@ Both relays ran at once on a 20-core ARM Linux machine whose load was 44, over l
 Viewers get the show in rounds of 20 ms, 32 sockets at a time, and players' packets go in between.
 
 Real processes: two native, native and browser, and three natives with a late joiner whose host was killed all ended on equal hashes.
+
+**Recording.** What a world took and showed can be written down tick by tick and played again: `Intake`, `Server.sums` and `odd`, `Server.keep` and `restore`, all in `tape.blood`. [realm](../realm/README.md#a-recording-to-find-a-fault) does it with two flags; a server without `realm` can use the
+parts. A program that does not record holds nothing of it.
 
 ## Sessions: one player, one dedicated server, encrypted
 A `Session` is one connection between a player and a server that thousands share. A `Porter` is the server's door. Neither knows sockets or clocks; `engine/realm` brings those.
@@ -212,6 +246,7 @@ Pretended players, without sockets: `tools/blood build session_cost.main -o buil
    Caddy: `relay.example.com { reverse_proxy 127.0.0.1:47790 }`. nginx: `proxy_pass http://127.0.0.1:47790; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection upgrade; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`
    and `worker_connections` of twice the clients. Games then use `BONES_RELAY=wss://relay.example.com`. Native games speak `ws://` only: for them, also forward plain port 80.
    For direct lines it has to answer UDP itself, which no such proxy passes on: start it with `--lan` and let only UDP through the firewall to that port. Without that it says nothing about addresses, and players need another STUN server (`RoomDesc.stun`).
+   The same port then takes direct lines of players to the relay. It knows its own public address; behind a router or in a container say it with `--address`, exactly as for a [realm](../realm/README.md#direct-lines-for-browsers). `--address none` turns them off.
 3. `--proxy` names the header with the caller's address. The relay takes the last address in it, and only from connections that come from `--proxy-from` (this machine). Without `--proxy` such headers are ignored, and everyone behind a proxy counts as one address.
 4. Reckon with viewers x show: 1,024 viewers of 30 KB/s need 31 MB/s, a 250 Mbit/s line.
 
@@ -221,6 +256,7 @@ Pretended players, without sockets: `tools/blood build session_cost.main -o buil
 | players, viewers in one room | 16, 1,024 | `--viewers` |
 | connections from one address (IPv6: one /64 network) | 32 | `--per-address`; raise it for a school or an event |
 | a player sends, a viewer, all viewers of a room | 1 MB/s, 4 KB/s, 64 KB/s, each message counted 100 bytes larger | |
+| direct lines to the relay | one for each player, another after 2 s at the earliest | |
 | to get into a room, to be silent | 5 s, 30 s (viewers are pinged) | |
 
 Memory: an idle connection under 1 KB. A player who does not read: up to 256 KB of packets in the relay and 256 KB in the system; packets over that are dropped and `net` repairs them.
@@ -236,7 +272,7 @@ Whoever is turned away is told why: the log of the game, the WebSocket's close r
 - **Cheating.** In rollback every machine knows the whole state, a player can wait up to `max_prediction` ticks to see what others do before answering, and one who tells each of the others different inputs splits the match; `Desync` then names somebody who may be honest.
 - **Floods.** Memory has limits (8 newcomers at a time, 32 MB of unread mail, 6 inputs per packet; the relay's are above), so somebody without the code cannot fill it. For each member at most 20 MB of reliable `tell` wait (40 MB with the room's own messages); beyond that `tell` returns false. The host drops who confirms nothing for a minute. Reliable mail that a game does not read waits with its sender after 4,096 messages or 32 MB from one member, so none is lost while no more than 128 MB lie unread in all (`room.mail_lost`). Many addresses together can still take all places of a relay, and one address with the code all 16 of its room.
 - **Large shows.** One packet of the show holds 1080 bytes and is not repeated when lost; larger states must be split by the game. The relay does not send what a viewer missed.
-- What goes through the relay goes by TCP, where a loss shows up as delay for all that follows. Native clients speak `ws://` only, so `wss://` works only from browsers. On Windows two players on one PC were tried, by UDP and through the relay, but not two computers.
+- What goes through a relay that cannot be reached by UDP goes by TCP, where a loss shows up as delay for all that follows. Viewers always come that way. Native clients speak `ws://` only, so `wss://` works only from browsers. On Windows two players on one PC were tried, by UDP and through the relay, but not two computers.
 - Not tried: two physical machines on a LAN, and `net-two.sh` with windows (the test machine had no display; headless is what ran).
 - Several games started at once may sit still for 30 to 40 s before the match begins: macOS holds one of them up while it compiles shaders, and the others wait in the lobby.
 - A player who is connected and sends no inputs, or never agrees that somebody else is gone, holds a match up for `RoomDesc.patience` (20 s), then it goes on without them. Back in, they get 10 s, then 5 s, and after that they only watch until the next match. Counted is also a match that runs below a quarter of its speed; above that a slow player slows everybody, for as long as they like. A host who stops the match is not dropped by the others, and somebody with a new token starts afresh.

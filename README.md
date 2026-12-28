@@ -115,10 +115,10 @@ All five are made the same way: you say it in words, the agent writes it, looks 
 ## Quick start
 
 You need macOS on Apple silicon with Xcode's command line tools, Node 20.14 or newer, `cmake`, and LLVM's `lld` for browser builds: `brew install node cmake lld`.
-On Linux: Clang 16 or newer, Node 20.14 or newer, `cmake`, `lld` 23 for browser builds, `zip` for releases, a Vulkan driver, and the development packages of X11 or Wayland and of sound. On Debian and Ubuntu, before you begin:
+On Linux: Clang 16 or newer, Node 20.14 or newer, `cmake`, `make`, `lld` 23 for browser builds, `zip` for releases, a Vulkan driver, and the development packages of X11 or Wayland and of sound. On Debian and Ubuntu, before you begin:
 
 ```sh
-sudo apt install git curl clang lld cmake unzip zip xz-utils binutils pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libudev-dev libdbus-1-dev
+sudo apt install git curl clang lld cmake make unzip zip xz-utils binutils pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libudev-dev libdbus-1-dev
 ```
 
 Node and `lld` are often older there: [Linux](docs/LINUX.md) says where to get them, and what to do without administrator rights. `tools/fetch-native.sh` names the packages of Fedora and Arch if something is missing.
@@ -244,7 +244,7 @@ replays, playtests and rollback need. [A complete small game](skills/bones/refer
 
 ## Features
 
-**A library to start from**: 87 models, 70 materials, 46 effects and 124 sounds in [`library/`](library), each a short text you may change. Ask for them in everyday words:
+**A library to start from**: 97 models, 70 materials, 46 effects and 124 sounds in [`library/`](library), each a short text you may change. Ask for them in everyday words:
 
 ```sh
 tools/bones assets search "something to sit on"
@@ -259,11 +259,13 @@ Each name links to a README with the API by example, and with measured costs and
 - **[gi](engine/gi/README.md)**: bounce light and reflections in changing scenes, without ray tracing hardware.
 - **[mat](engine/mat/README.md)**: 66 surfaces computed from recipes, more from a description (“old mossy brick, wet”), surface shaders and screen effects.
 - **[wgsl](engine/wgsl/README.md)**: turns shaders into the language of WebGL2, for browsers without WebGPU. Games never call it.
+- **[motes](engine/motes/README.md)**: moves the particles of `vfx` on the processor, for browsers without WebGPU. Games never call it.
 - **[rays](engine/rays/README.md)**: sun shadows and reflections traced by the graphics card. Experimental, native only, with a library you build yourself: [docs/RAY_TRACING.md](docs/RAY_TRACING.md).
 - **[vgeo](engine/vgeo/README.md)**: meshes of millions of triangles at the detail the screen can show. Also a mesh simplifier and impostors.
 - **[fewer](engine/fewer/README.md)**: the simplifier behind it. Heavy models in a batch get their levels of detail from it by themselves, while the game runs.
 
 ### World building
+- **[space](engine/space/README.md)**: planets, moons, rings, asteroids, nebulae and stars to fly among, from a few words.
 - **[globe](engine/globe/README.md)**: a whole planet, from orbit down to the ground, from a seed or from map data in files.
 - **[terrain](engine/terrain/README.md)**: land from a sentence or a list of steps, with erosion, rivers and lakes; brushes; large worlds in tiles.
 - **[foliage](engine/foliage/README.md)**: trees, bushes, grass and flowers grown from recipes and planted by rule, one tree or a forest to the horizon (`Woods`). In a scene a line of words does it: `plants say="autumn birch forest"`.
@@ -275,6 +277,7 @@ Each name links to a README with the API by example, and with measured costs and
 - **[pieces](engine/pieces/README.md)**: towns, castles and stations from pieces that fit together. A set of pieces is a text you write; every place has a way to its top, and players build on while the game runs.
 - **[worlds](engine/worlds/README.md)**: one map of a finite land that every maker reads and writes: places by wish, claims, roads with bridges, villages on land that is there. And [a land without an end](engine/worlds/ENDLESS.md), made round the player while they walk, with regions, roads and places, to dig in and to fell trees: [`show_endless`](games/show_endless).
 - **[dungeon](engine/dungeon/README.md)**: levels under a roof from a recipe or a sentence: crypt, sewer, mine, bunker or space station, with storeys, locks and keys, foes and lamps. Rooms drawn by hand in letters may stand in it, and a gate leads in from a land. [`isle_demo`](games/isle_demo) has an island, a village and a crypt on one map.
+- **[survey](engine/survey/README.md)**: many seeds of any of these makers in one sheet, walked by a body, and in words what is wrong and what is dull: `tools/bones world many "river village"`. [surveyed](engine/surveyed/README.md) puts them into its form.
 - **[floorplan](engine/floorplan/README.md)**: a drawing of a floor plan read into walls, doors and rooms, then built as a house to walk through.
 - **[plans](engine/plans/README.md)**: such a plan as plain numbers, shared by `floorplan` and `town`.
 - **[city](engine/city/README.md)**: roads, bridges, blocks and traffic, generated or read from an OpenStreetMap extract.
@@ -310,6 +313,7 @@ Each name links to a README with the API by example, and with measured costs and
 - **[mixer](engine/mixer/README.md)**: sounds from words, footsteps and impacts by material, engines, composed music that follows the action, sound with a place in the world, rooms, buses, and analysis in words and pictures for agents that cannot hear.
 
 ### UI and 2D
+- **[video](engine/video/README.md)**: films from files, as an opening, as a cutscene with subtitles, on a television in the world or in a page; `tools/bones video add film.mov my_game` makes what plays in every browser and on every system. A game without one carries nothing of it.
 - **[ui](engine/ui/README.md)**: text, bars, menus, settings, dialogue and touch controls; letters that are turned, bent or dance; large text, high contrast and colour-blind palettes; a check that finds layout faults. Texts in several languages from one table, `k.texts(TABLE)`, with a choice in the settings; the menus come in English, and `tools/bones words my_game --lang ar` lists what a language lacks. One call, `speak`, and it writes every language, from Arabic to Thai.
 - **[sprite](engine/sprite/README.md)**: 2D games with square, isometric and hex tiles, lights with shadows, platform movement, physics and paths.
 - **[letters](engine/letters/README.md)**: text shaping, from joined Arabic to Devanagari and Thai, with places for the caret; compared with another shaper word by word in 34 scripts, but not yet looked at by people who read them. Glyphs and places only: it draws nothing.
@@ -401,7 +405,7 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). The first pa
 | Linux, x86-64 and arm64 | Native: every demo runs on an NVIDIA GB10 (arm64) through Vulkan, most were also run on an RTX 5090 (x86-64). Tried without a window so far. Most run in Chromium there too: [docs/LINUX.md](docs/LINUX.md). |
 | Windows, x86-64 | New: tried on one PC, with an RTX 5080 and Windows 10, through Vulkan; Windows 11 works, as a user reports. Games are built for it on Linux; there is no Bones to install there yet: [docs/WINDOWS.md](docs/WINDOWS.md). |
 | Browser: Safari | In Safari 27.3 on macOS 27.3 (M4 Max) `start_world`, `start_coop` and `start_split` showed their title screens through WebGPU, with four threads and without a GPU error, at 49 to 53 frames a second; nobody has played a game there. The five demos of the web site ran on their first and second visit at 55 to 60 ([docs/perf/safari-mac.md](docs/perf/safari-mac.md)). In its engine, WebKit, eight demos that the web site showed before 0.5 ran on macOS 27 (M4 Max) without a GPU error. **The first visit is slow**: Safari compiles shaders one at a time. In its engine on a Mac mini M4 the first picture of `start_third` came after 12 to 17 s, with 0.7.0 as with 0.8, and after 1.0 s at later visits ([more](docs/PERFORMANCE.md#the-first-visit-in-safaris-engine)); on a busy Mac it can take a minute. |
-| Browsers without WebGPU | Experimental, through WebGL2. 2D games and menus (`sprite`, `ui`) look the same. Every starter and show game runs. The grass that `cover` gives a scene grows there too; that of `foliage`, particles, fluids and bounced light are left out. On a computer without a graphics card they run small and slow: 3D starters show 2 to 14 pictures a second (Chromium, the processor of an M4, 1280x720). Tried in Chromium, in part in Safari 27 on a Mac and on a simulated iPhone; no real phone yet. [The list](engine/rhi/README.md#browsers-without-webgpu) |
+| Browsers without WebGPU | Experimental, through WebGL2. 2D games and menus (`sprite`, `ui`) look the same. Every starter and show game runs. The grass that `cover` gives a scene grows there too; that of `foliage`, fluids and bounced light are left out. On a computer without a graphics card they run small and slow: 3D starters show 2 to 14 pictures a second (Chromium, the processor of an M4, 1280x720). Tried in Chromium, in part in Safari 27 on a Mac and on a simulated iPhone; no real phone yet. [The list](engine/rhi/README.md#browsers-without-webgpu) |
 | Browser: Firefox | On Windows, with Firefox 162 and an RTX 5080, the five demos of the web site ran without a GPU error, and they came up on Linux too (Firefox 162, RTX 5090). It compiles shaders one after another at every visit, so with 0.5.0 the first picture of a 3D game could take 10 to 40 seconds there ([docs/perf/windows-browsers.md](docs/perf/windows-browsers.md)). Since 0.6.0 it makes first what is drawn: on Linux with an RTX 5090 the starter shows its first picture after 6.1 instead of 6.7 s, `start_blocks` after 5.0 instead of 6.8. On Windows with an RTX 5080 (Firefox 150) it is 12.6 instead of 17.6 s, and 8.3 instead of 19.2; what is left is compiled while the game runs, which then halts for up to 3 s at a time. Games that talk to others while nobody sees their page have a mend for Firefox that nobody has tried there yet. |
 | Phones | No demo has run live on a real one yet. |
 | Consoles | No. |
@@ -461,19 +465,19 @@ The package READMEs name further limits.
 
 ## Packages
 
-80 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+85 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
 | Foundation | `rhi` graphics card · `plat` window, input, files, sound, network · `app` main loop · `input` keys, fingers, pads · `geo` meshes, ground, rays · `fewer` meshes with fewer triangles · `par` threads · `sorting` lists in order · `seed` one seed for a whole game · `gfx` renderer · `held` what a browser build leaves out · `kept` results from an earlier run |
-| Look | `sky` `gi` `rays` `mat` `press` `vgeo` `vfx` `wgsl` |
-| World | `globe` `stage` `terrain` `voxel` `foliage` `town` `worlds` `pieces` `dungeon` `gen` `plans` `floorplan` `city` `water` `scene` |
+| Look | `sky` `gi` `rays` `mat` `press` `vgeo` `vfx` `motes` `wgsl` |
+| World | `space` `globe` `stage` `terrain` `voxel` `foliage` `town` `worlds` `pieces` `dungeon` `gen` `plans` `floorplan` `city` `water` `scene` `survey` `surveyed` |
 | Motion | `phys` `vehicle` `cloth` `ruin` `fluid` `anim` `cast` `figure` |
 | Play | `kit` `logic` `nav` `net` `lobby` `rtc` `p256` `ws` `realm` `organ` `graft` `nerve` `wasm` `residents` |
-| Senses | `mixer` `ui` `sprite` `art` `draw` `style` `puppet` `standee` `letters` `lines` `seq` `theatre` |
+| Senses | `mixer` `video` `ui` `sprite` `art` `draw` `style` `puppet` `standee` `letters` `lines` `seq` `theatre` |
 | Making | `model` `live` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` `pilot` `tester` |
 
-How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 41 other suites), `tools/blood lint`.
+How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 44 other suites), `tools/blood lint`.
 Use `tools/blood` instead of `blood`: it limits how many compilers run at once.
 
 ## Contributing

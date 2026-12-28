@@ -2,7 +2,7 @@
 // of one that is not there and says so in a log. `bones check` says it before the game runs, and only where it is certain: a name put together while the game runs is not guessed at.
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { basename, join, sep } from 'node:path'
-import { ROOT, rel } from './core.mjs'
+import { ROOT, rel, nearest } from './core.mjs'
 import { find } from './search.mjs'
 
 const read = f => { try { return readFileSync(f, 'utf8') } catch { return '' } }
@@ -116,13 +116,36 @@ function on(b, c, type) {
   const loop = own && c.in && new RegExp(`\\bfor\\s+(?:mut\\s+)?${own}\\s+in\\s+(?:mut\\s+)?([\\w.]+)`).exec(c.file.code.slice(c.in.from, c.at)); return !!loop && !!b.types.get(loop[1].split('.').at(-1))?.has(type)
 }
 
-/// The names nearest to a word: a slip of the finger, a shared part, or the same beginning. At most three.
-export function nearest(word, list) {
-  const w = String(word).toLowerCase(), ends = s => s.replace(/^.*\//, '').replace(/\.\w+$/, ''), bits = s => ends(s.toLowerCase()).split(/[^a-z0-9]+/).filter(x => x.length > 2), mine = bits(w)
-  const far = (a, b) => { let o = [], p = Array.from({ length: b.length + 1 }, (_, i) => i); for (let i = 1; i <= a.length; i++) { const q = [i]; for (let j = 1; j <= b.length; j++) { q[j] = Math.min(p[j] + 1, q[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) q[j] = Math.min(q[j], o[j - 2] + 1) } o = p; p = q } return p[b.length] }
-  const score = n => { const a = ends(w), z = ends(n.toLowerCase()), d = far(a, z), slip = d <= Math.max(1, Math.floor(Math.max(a.length, z.length) / 3)) ? 3 - d / 4 : 0; return Math.max(slip, bits(n).filter(x => mine.some(y => x === y || far(x, y) <= 1 && x.length > 4 || x.length > 3 && y.startsWith(x) || y.length > 3 && x.startsWith(y))).length * 1.5) }
-  return [...new Set(list)].map(n => [n, score(n)]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1] || a[0].length - b[0].length).slice(0, 3).map(x => x[0])
+export { nearest }
+
+/// What people say for a word the engine has: { kind: { said: the engine's word } }. By meaning, where the nearest by letters misleads (`sunset` is not `dust`).
+/// Small on purpose: only words that many use. A test holds every right side to what the engine knows.
+const SAID = {
+  look: { golden_hour: 'sunset sundown dusk evening afternoon golden', blue_hour: 'twilight nightfall gloaming', dawn: 'sunrise morning daybreak', fair: 'day daytime noon midday sunny clear daylight summer bright default', overcast: 'cloudy clouds grey gray dull', mist: 'fog foggy haze hazy misty', snowfall: 'snow snowy snowing blizzard', rain: 'rainy raining drizzle wet', storm: 'thunder thunderstorm lightning stormy', moonlit: 'moon moonlight full_moon', dark_night: 'midnight dark black pitch_black', night: 'evening_dark nighttime starry stars', autumn: 'fall', tropical: 'jungle beach island', dust: 'sandstorm dusty', desert: 'hot arid dunes', noir: 'black_and_white monochrome film_noir' },
+  shape: { box: 'cube block cuboid rect rectangle square crate brick', sphere: 'ball orb globe round', cylinder: 'pillar column pole disc disk rod barrel', cone: 'spike pyramid', capsule: 'pill', dome: 'hemisphere half_sphere', wedge: 'ramp slope incline', tube: 'pipe ring hollow', rock: 'stone boulder' },
+  cover: { meadow: 'heather moor field flowers prairie', grass: 'green turf', dry: 'savanna steppe parched', forest: 'woods woodland', earth: 'dirt mud soil', sand: 'beach desert dunes', snow: 'ice winter frost', stones: 'rock rocks gravel pebbles rocky', none: 'bare nothing empty off' },
+  camera: { distance: 'dist zoom range far back', height: 'up above y_offset', pitch: 'tilt angle elevation', yaw: 'heading turn_to rotation', fov: 'field_of_view zoom_fov lens', side: 'offset shoulder_offset x_offset', follow: 'lag smooth smoothing damping', recenter: 'recentre auto_center', wide: 'ortho orthographic size' },
+  rig: { orbit: 'third third_person follow behind', first: 'fps first_person eyes', top: 'topdown top_down overhead above birdseye', iso: 'isometric', side: 'sidescroller side_scroller 2d platformer', chase: 'car vehicle racing', shoulder: 'over_shoulder over_the_shoulder aim', fly: 'free freecam noclip spectator', fixed: 'static still' },
+  sound: { bell: 'ding chime ring gong_small', coin: 'pickup collect pling plink', explosion: 'boom blast bang kaboom', whoosh: 'swoosh swish woosh', blip: 'beep bleep tick', click: 'tap press button', hurt: 'ouch pain damage hit_taken', powerup: 'levelup level_up upgrade fanfare win victory', error: 'wrong fail denied buzz buzzer lose', splash: 'water plop', growl: 'bark roar snarl', punch: 'hit thud smack whack', sword: 'slash clang blade', door: 'gate', creak: 'squeak', land: 'landing', jump: 'hop leap', laser: 'pew shot_scifi', gunshot: 'shot gun fire_gun', sparkle: 'magic twinkle shimmer', applause: 'clap cheer', horn: 'honk', zap: 'electric shock spark', pop: 'bubble plop_small', crickets: 'night_insects', birds: 'birdsong chirp tweet', wind: 'breeze gust', fire: 'flames campfire crackle', stream: 'river brook creek', waves: 'sea ocean surf', drum: 'beat', alarm: 'warning', heartbeat: 'pulse' },
+  creature: { horse: 'unicorn pony donkey mule zebra', hound: 'dog puppy', cat: 'kitten kitty', stag: 'deer elk moose reindeer', bull: 'cow ox bison buffalo', boar: 'pig hog', hare: 'rabbit bunny', caiman: 'crocodile alligator croc', songbird: 'bird sparrow robin', raptor: 'eagle hawk falcon', heron: 'crane stork', tiger: 'panther leopard jaguar', dragon: 'wyvern drake' },
+  move: { roll: 'backflip flip somersault tumble', dodge: 'dash sidestep evade', punch: 'attack strike slash swing', death: 'die dead', dance_step: 'dance', cheer: 'celebrate victory', pick_up: 'pickup grab take collect', wave: 'greet hello', crouch: 'duck sneak', hit: 'hurt flinch', cower: 'scared afraid', think: 'ponder wonder' },
+  // A block of a scene by another name, and a field of one: only told where the block has the right word.
+  block: { light: 'lamp lantern torch bulb pointlight point_light spotlight', model: 'gltf glb object prop', spawn: 'start player_start spawnpoint spawn_point playerstart', sound: 'audio sfx', effect: 'particles particle vfx fx emitter', terrain: 'ground land landscape heightmap', plants: 'trees tree foliage forest vegetation bushes', water: 'lake sea pond river ocean', pickup: 'coin item collectible collectable', npc: 'person villager character human', trigger: 'zone area sensor', goal: 'finish exit target', sky: 'weather atmosphere skybox', sun: 'moon daylight sunlight', building: 'house hut', decal: 'sticker stain', path: 'road trail street', camera: 'view cam', body: 'collider physics rigidbody collision', cover: 'grass', vehicle: 'car truck' },
+  field: { offset: 'at pos position place translate', color: 'colour col tint', size: 'scale dimensions dims extents', rot: 'rotation rotate angle', range: 'radius reach distance', power: 'intensity brightness strength', glow: 'emissive emission', alpha: 'opacity transparency', rough: 'roughness', metal: 'metallic metalness', say: 'text words says line', who: 'name character person', file: 'path src source' }
 }
+const MEANT = Object.fromEntries(Object.entries(SAID).map(([k, t]) => [k, new Map(Object.entries(t).flatMap(([right, said]) => said.split(' ').map(w => [w, right])))]))
+/// The engine's word for what was said, or nothing: `meant('look', 'sunset')` is `golden_hour`. Spaces, dashes and case do not count.
+export const meant = (kind, word) => MEANT[kind]?.get(String(word).trim().toLowerCase().replace(/[\s-]+/g, '_'))
+/// The engine's own words of a kind, as `check` reads them: `listed('look')`.
+export const listed = kind => LISTS[kind]?.() ?? []
+/// A colour by its everyday name, as the six signs a recipe takes.
+export const COLOURS = { red: '#d32f2f', green: '#3f9b3f', blue: '#2f6fd3', yellow: '#f2d024', orange: '#f28c1e', purple: '#8e44ad', violet: '#8e44ad', pink: '#f48fb1', white: '#ffffff', black: '#111111', grey: '#808080', gray: '#808080', brown: '#7b4a26', cyan: '#22c3d6', magenta: '#d62fb0', gold: '#e3b23c', silver: '#c0c4c8', beige: '#d9c7a3', teal: '#1f8f8a', navy: '#1c2f5e', lime: '#9bd62f', maroon: '#7a1f2b', olive: '#6b7a2a', turquoise: '#2fc7b8', tan: '#c8a36b', cream: '#f3e9cf' }
+/// The right words of a kind that the table knows: `rights('shape')` is box, sphere, cylinder …
+export const rights = kind => Object.keys(SAID[kind] ?? {})
+/// Every pair of the table, for its test: [kind, said, right].
+export const meanings = () => Object.entries(MEANT).flatMap(([k, m]) => [...m].map(([said, right]) => [k, said, right]))
+/// The nearest by meaning first, then those by letters.
+const close_ = (kind, word, list) => { const m = meant(kind, word); return m && list.includes(m) ? [m, ...nearest(word, list).filter(x => x !== m)].slice(0, 3) : nearest(word, list) }
 
 // What the engine knows by name, read from where it says so.
 const engine = f => read(join(ROOT, 'engine', f)), quoted = t => [...t.matchAll(/"([^"\n]+)"/g)].map(m => m[1])
@@ -134,7 +157,9 @@ const LISTS = {
   effect: once(() => [...(/const PRESETS[^\n]*/.exec(engine('vfx/presets.blood'))?.[0] ?? '').matchAll(/\("(\w+)"/g)].map(m => m[1])),
   creature: once(() => [...`${engine('figure/creature.blood').match(/const CREATURES[^\n]*/)?.[0]}${/const BEASTS[^=]*= \[([\s\S]*?)\n\]/.exec(engine('figure/wild_names.blood'))?.[1]}`.matchAll(/\("(\w+)",/g)].map(m => m[1])),
   car: once(() => walk(join(ROOT, 'engine/vehicle')).flatMap(f => [...read(f).matchAll(/\bCarDesc \{\s*name: "([^"]+)"/g)].map(m => m[1].replace(/[ -]/g, '_')))),
-  plant: once(() => quoted(/const PRESETS[^\n]*/.exec(engine('foliage/recipe.blood'))?.[0] ?? ''))
+  plant: once(() => quoted(/const PRESETS[^\n]*/.exec(engine('foliage/recipe.blood'))?.[0] ?? '')),
+  rig: once(() => quoted(/const RIG_KINDS[^\n]*/.exec(engine('seq/rig.blood'))?.[0] ?? '')),
+  rigField: once(() => quoted(/const RIG_FIELDS[^\n]*/.exec(engine('seq/rig.blood'))?.[0] ?? ''))
 }
 /// The words that name a material: { word: material }, a word of two parts under both ways to write it.
 const stuffs = once(() => { const out = new Map(), one = w => w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w; for (const m of engine('mat/library.blood').matchAll(/^== ([^=\n]+?)(?:=([^=\n]*?))?\s*(?:==)?$/gm)) { const n = m[1].trim(); out.set(n.split(/[\s_]+/).map(one).join(' '), n); for (const w of (m[2] ?? '').split(/\s+/).filter(Boolean)) out.set(one(w), n) } return { out, one } })
@@ -153,6 +178,20 @@ function blocks(f) {
   return out
 }
 const MAKES = { sound: 'k.sound("NAME", "words")', effect: 'k.effect("NAME", "words")', decal: 'k.add_decal("NAME", recipe)', gesture: 'h.learn("NAME", recipe)' }
+/// The actions every `kit.Kit` has before a game binds its own.
+const ACTIONS = ['forward', 'back', 'left', 'right', 'move_x', 'move_y', 'look_x', 'look_y']
+/// What is wrong with the words of a camera, and the text put right where that is certain: { why, write }.
+export function camera(text) {
+  const kinds = LISTS.rig(), fields = LISTS.rigField(), w = text.trim().split(/\s+/).filter(Boolean); if (!kinds.length || !fields.length) return
+  if (!w.length) return { why: `a camera starts with its kind: ${kinds.join(', ')}` }
+  const fix = [...w]; let why = ''
+  if (!kinds.includes(w[0])) { const n = close_('rig', w[0], kinds); why = `there is no camera "${w[0]}"; ${n.length ? 'near it: ' + n.join(', ') : 'there are ' + kinds.join(', ')}`; if (!n.length) return { why }; fix[0] = n[0] }
+  for (let i = 1; i < w.length; i += 2) {
+    if (!fields.includes(w[i])) { const n = close_('camera', w[i], fields); why ||= `a${/^[aeio]/.test(fix[0]) ? 'n' : ''} ${fix[0]} camera has no "${w[i]}"; ${n.length ? 'near it: ' + n.join(', ') : 'it has ' + fields.slice(0, 12).join(', ') + ' …'}`; if (!n.length) return { why }; fix[i] = n[0] }
+    if (w[i + 1] === undefined || !/^[-+]?(\d+\.?\d*|\.\d+)$/.test(w[i + 1])) return { why: why || `"${w[i]}" needs a number after it${w[i + 1] === undefined ? '' : `, not "${w[i + 1]}"`}` }
+  }
+  return why ? { why, write: fix.join(' ') } : undefined
+}
 /// The names in a game that point to nothing: one line each, `FILE:LINE KIND: what is not there; what there is, or what makes it`.
 export const lost = g => names(g).lost
 /// The same, and the people it names, whom the engine's own reader knows: { lost, people: [{ text, at }] }.
@@ -170,7 +209,10 @@ export function names(g) {
   for (const c of b.calls) {
     const n = c.name, kit = () => on(b, c, 'Kit'), level = () => on(b, c, 'Level'), hero = () => on(b, c, 'Hero')
     if (!c.on) continue
-    if (n === 'sound' || n === 'add_sound') teach('sound', val(c, 0)); else if (n === 'effect' || n === 'add_effect') teach('effect', val(c, 0)); else if (n === 'add_decal') teach('decal', val(c, 0))
+    if (n === 'bind' && c.args.length === 4 || n === 'add' && c.args.length === 2 && /(^|\.)(actions|acts|a)$/.test(c.on)) teach('action', val(c, 0))
+    else if (['pressed', 'held', 'released', 'buffered', 'consume'].includes(n) && c.args.length === 1 && /\.actions$/.test(c.on) && on(b, { ...c, on: c.on.replace(/\.actions$/, '') }, 'Kit')) ask('action', val(c, 0))
+    else if (n === 'parse' && /(^|\.)RigDesc$/.test(c.on)) ask('camera', val(c, 0))
+    else if (n === 'sound' || n === 'add_sound') teach('sound', val(c, 0)); else if (n === 'effect' || n === 'add_effect') teach('effect', val(c, 0)); else if (n === 'add_decal') teach('decal', val(c, 0))
     else if ((n === 'hear' || n === 'hear_at' || n === 'play') && kit()) ask('sound', val(c, 0))
     else if ((n === 'burst' || n === 'burst_as') && kit()) ask('effect', val(c, 0)); else if (n === 'mark' && kit()) ask('decal', val(c, 0)); else if (n === 'track' && c.args.length === 2 && (hero() || on(b, c, 'Ride'))) ask('decal', val(c, 1))
     else if ((n === 'learn' || n === 'learn_whole') && c.args.length > 1) { teach('gesture', val(c, 0)); if (n === 'learn_whole' && hero()) for (const x of val(c, 1).all) if (/^\w+$/.test(x.text)) ask('move', { all: [x] }) }
@@ -185,7 +227,7 @@ export function names(g) {
     else if (n === 'model' && level() && c.args.length === 1) ask('stock', val(c, 0)); else if (['at_goal', 'slide', 'route', 'camera', 'find', 'spawn_of'].includes(n) && level()) ask('place', val(c, 0)); else if (n === 'spawn' && hero()) ask('place', val(c, 1))
     else if (n === 'preset' && /(^|\.)vfx$/.test(c.on)) ask('preset', val(c, 0)); else if (n === 'preset' && /(^|\.)foliage$/.test(c.on)) ask('plant', val(c, 0)); else if (n === 'named' && /(^|\.)sky\.Look$/.test(c.on)) ask('look', val(c, 0)); else if (n === 'describe' && /(^|\.)mat\.Material$/.test(c.on)) ask('material', val(c, 0))
   }
-  for (const m of b.files) for (const d of m.code.matchAll(/\bKitDesc\s*\{/g)) { const a = d.index + d[0].length - 1; for (const p of parts(m.code.slice(a + 1, close(m.code, a) - 1))) { const q = /^(look|letters)\s*:\s*([\s\S]*)$/.exec(p); if (q) ask(q[1] === 'look' ? 'look' : 'face', values(b, q[2], m, a)) } }
+  for (const m of b.files) for (const d of m.code.matchAll(/\bKitDesc\s*\{/g)) { const a = d.index + d[0].length - 1; for (const p of parts(m.code.slice(a + 1, close(m.code, a) - 1))) { const q = /^(look|letters|camera)\s*:\s*([\s\S]*)$/.exec(p); if (q) ask({ look: 'look', letters: 'face', camera: 'camera' }[q[1]], values(b, q[2], m, a)) } }
   // What a scene teaches, by the names `kit.Level` gives: its own, or else the file or the words.
   const plain = x => x && !x.includes('$')
   for (const s of scenes) {
@@ -203,9 +245,15 @@ export function names(g) {
   for (const kind of ['sound', 'effect', 'decal', 'gesture']) each(kind, (x, uses) => {
     const k = few(known[kind] ?? []); if (k.includes(x.text) || / /.test(x.text) && /^(voxel|wreck) /.test(x.text)) return; if (open[kind] && elsewhere(x.text, uses)) return
     const end = { sound: '.sfx', effect: '.vfx', decal: '.mat' }[kind], have = end && shelf().some(e => e.name === x.text && e.kind === kind + 's'), n = nearest(x.text, k)
-    say(x.file.f, x.line, kind, `no ${kind} is called "${x.text}"${n.length ? `; near it: ${n.join(', ')}` : k.length ? `; there are ${k.slice(0, 6).join(', ')}${k.length > 6 ? ` and ${k.length - 6} more` : ''}` : ''}. ${have ? `The library has one: bones assets use "${kind} ${x.text}" ${g}` : `Make it: ${MAKES[kind].replace('NAME', x.text)}`}`)
+    say(x.file.f, x.line, kind, `no ${kind} is called "${x.text}"${n.length ? `; near it: ${n.join(', ')}` : k.length ? `; there are ${k.slice(0, 6).join(', ')}${k.length > 6 ? ` and ${k.length - 6} more` : ''}` : ''}. ${have && kind === 'effect' ? `The library has one: k.effect("${x.text}", "${x.text}")` : have ? `The library has one: bones assets use "${kind} ${x.text}" ${g}` : `Make it: ${MAKES[kind].replace('NAME', x.text)}`}`)
   })
-  for (const [kind, list] of [['look', LISTS.look()], ['move', LISTS.move()], ['shake', LISTS.shake()], ['preset', LISTS.effect()], ['plant', LISTS.plant()], ['car', LISTS.car()], ['creature', LISTS.creature()]]) if (list.length) each(kind, x => { if (!list.includes(kind === 'car' ? x.text.replace(/[ -]/g, '_') : x.text)) { const n = nearest(x.text, list); say(x.file.f, x.line, kind === 'preset' ? 'effect' : kind, `there is no ${kind} "${x.text}"; ${n.length ? 'near it: ' + n.join(', ') : 'there are ' + list.join(', ')}`) } })
+  for (const [kind, list] of [['look', LISTS.look()], ['move', LISTS.move()], ['shake', LISTS.shake()], ['preset', LISTS.effect()], ['plant', LISTS.plant()], ['car', LISTS.car()], ['creature', LISTS.creature()]]) if (list.length) each(kind, x => { if (!list.includes(kind === 'car' ? x.text.replace(/[ -]/g, '_') : x.text)) { const n = close_(kind, x.text, list); say(x.file.f, x.line, kind === 'preset' ? 'effect' : kind, `there is no ${kind} "${x.text}"; ${n.length ? 'near it: ' + n.join(', ') : 'there are ' + list.join(', ')}`) } })
+  // An action that nobody bound is never pressed: the game runs, and the key does nothing.
+  if ((known.action ?? []).length) each('action', (x, uses) => {
+    const k = few([...known.action, ...ACTIONS]); if (k.includes(x.text) || open.action && elsewhere(x.text, uses)) return
+    const n = nearest(x.text, k); say(x.file.f, x.line, 'action', `no action is called "${x.text}"; ${n.length ? 'near it: ' + n.join(', ') : 'there are ' + k.slice(0, 8).join(', ')}. Bind it before k.ready(): k.bind("${x.text}", "${x.text[0].toUpperCase()}${x.text.slice(1).replaceAll('_', ' ')}", app.KEY_E, kit.PAD_X)`)
+  })
+  each('camera', x => { const c = camera(x.text); if (c) say(x.file.f, x.line, 'camera', c.why + (c.write ? `. Write: "${c.write}"` : '')) })
   each('face', x => { const own = files.filter(f => /^fonts\/.*\.ttf$/.test(f)).map(f => basename(f, '.ttf')); if (!LISTS.face().includes(x.text) && !own.includes(x.text)) say(x.file.f, x.line, 'font', `there is no fonts/${x.text}.ttf in the game's assets, nor a face of that name; ${nearest(x.text, [...own, ...LISTS.face()]).length ? 'near it: ' + nearest(x.text, [...own, ...LISTS.face()]).join(', ') : 'there are ' + [...own, ...LISTS.face()].join(', ')}`) })
   // Where all pictures come from files, a clip has its name from there: it stands in there, in the name of a file or somewhere in the code.
   const drawn = once(() => files.join('\n') + files.filter(f => /\.(json|aseprite|ase|atlas|txt|tsj|tsx|tmx|tmj|draw)$/i.test(f)).map(f => readFileSync(join(assets, f), 'latin1')).join('\n'))

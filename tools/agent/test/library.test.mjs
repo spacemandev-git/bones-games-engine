@@ -2,13 +2,12 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT } from '../core.mjs'
 import { load } from '../png.mjs'
-import { KINDS, find, index, written } from '../library.mjs'
+import { KINDS, find, hashOf, index, written } from '../library.mjs'
 
 const dir = join(ROOT, 'build/library-test'), assets = join(ROOT, 'games/agent_demo/assets'), had = existsSync(assets), wait = new Map(); let p, id = 0
 const ask = (method, params) => new Promise(ok => { wait.set(++id, ok); p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n') })
@@ -25,7 +24,7 @@ test('the index is up to date, and every entry has a file, words and a picture',
   for (const [kind, { end }] of Object.entries(KINDS)) {
     const l = all.filter(e => e.kind === kind), names = readdirSync(join(ROOT, 'library', kind)).filter(f => f.endsWith(end)).map(f => f.slice(0, -end.length)).sort(), w = written(kind); assert.ok(l.length >= least[kind], kind); assert.deepEqual(l.map(e => e.name), names)
     for (const e of l) {
-      assert.equal(createHash('sha256').update(readFileSync(join(ROOT, 'library', kind, e.name + end))).update(w[e.name].view ?? '').digest('hex').slice(0, 12), e.hash, `${kind}/${e.name} changed: bones assets index`)
+      assert.equal(hashOf(kind, e.name, w[e.name].view), e.hash, `${kind}/${e.name} changed: bones assets index`)
       assert.deepEqual([e.about, e.words], [w[e.name].about, w[e.name].words], `${kind}/${e.name}: bones assets index`); assert.ok(e.words.length > 2 && e.about.length > 8 && e.title, e.name); assert.ok(kind === 'models' ? e.triangles > 0 && e.size.every(x => x > 0) : kind === 'materials' || kind === 'decals' ? e.size > 0 : e.seconds > 0, e.name)
       const im = load(join(ROOT, 'library/thumbs', kind, e.name + '.png')); assert.equal(im.w, 192, e.name); assert.ok(new Set(im.px).size > 8, `${e.name} is empty`)
     }
@@ -39,7 +38,7 @@ test('plain words find what is meant', () => {
   assert.equal(top('car')[0], 'model car'); assert.deepEqual(find(index(), 'qqqq'), []); assert.deepEqual(find(index(), 'something for the'), []); assert.ok(find(index(), 'rain sound').every(h => h.entry.kind === 'sounds')); assert.equal(find(index(), 'materials').length, index().filter(e => e.kind === 'materials').length)
 })
 test('search and show answer with words and a picture over the protocol', async () => {
-  const t = (await ask('tools/list')).result.tools.find(t => t.name === 'assets'); assert.deepEqual(t.inputSchema.required, ['do']); assert.equal(t.annotations.readOnlyHint, false)
+  const t = (await ask('tools/list')).result.tools.find(t => t.name === 'assets'); assert.deepEqual(t.inputSchema.required, ['do']); assert.ok(!t.annotations?.readOnlyHint)
   const r = await assetsOp('search', { say: 'something to sit on' }); assert.ok(!r.bad, r.text); assert.match(r.text, /model stool: .* triangles\)/); assert.equal(r.pictures, 1)
   const none = await assetsOp('search', { what: 'qqqq' }); assert.ok(none.bad); assert.match(none.text, /Do: try other words/)
   const s = await assetsOp('show', { what: 'crate' }); assert.match(s.text, /model file=crate\.txt/); assert.equal(s.pictures, 1); assert.match((await assetsOp('show', { what: 'crat' })).text, /did you mean crate/); assert.match((await assetsOp('show', { what: 'blast_small' })).text, /say which: "effect blast_small"/); assert.match((await assetsOp('show', { what: 'sound blast_small' })).text, /k\.hear\("blast_small"\)/)

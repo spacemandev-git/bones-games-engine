@@ -6,11 +6,12 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { basename, join } from 'node:path'
 import { ROOT, Session, rel } from '../core.mjs'
 import { MAKE, program } from '../make.mjs'
+import { choiceFile } from '../style.mjs'
 import { SIZES, boxes, hints, shapes } from '../scale.mjs'
 
 const ctx = { session: new Session('test-scale') }, dir = join(ROOT, 'build', `scale-test-${process.pid}`), file = join(dir, 'it.txt'); mkdirSync(dir, { recursive: true }); after(() => rmSync(dir, { recursive: true, force: true }))
 const model = a => MAKE.model.run(ctx, a), checked = async text => { writeFileSync(file, text); return (await model({ do: 'check', what: rel(file) })).text }
-const made = async f => { const o = join(dir, `${basename(f)}.obj`); rmSync(o, { force: true }); await program(ctx, 'model_demo', ['obj', f, o], { BONES_PROJECT: ROOT }); return boxes(readFileSync(o, 'utf8')) }
+const made = async f => { const o = join(dir, `${basename(f)}.obj`); rmSync(o, { force: true }); await program(ctx, 'model_demo', ['obj', f, o, `--choice=${choiceFile(ctx, {})}`], { BONES_PROJECT: ROOT }); return boxes(readFileSync(o, 'utf8')) }
 const BASE = 'model it\nbase: box (0.4,0.1,0.4) at=(0,0.05,0)\npost: cylinder 0.02 0.8 at=(0,0.5,0)\n'
 
 test('a part whose numbers were most likely meant otherwise is told with what was read and what to write', async () => {

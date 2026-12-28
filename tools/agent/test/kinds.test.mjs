@@ -8,6 +8,7 @@ import { OPS } from '../ops.mjs'
 import { Runs } from '../link.mjs'
 import { playtest } from '../playtest.mjs'
 import { scratch, sweep } from './scratch.mjs'
+import { load, compare } from '../png.mjs'
 
 // A world needs a server: world.test.mjs. The game without a kind is games/starter with a link added, so it is not here: games/starter has none.
 const games = [...Object.keys(kinds()).filter(k => k !== 'world').map(k => `start_${k}`)]
@@ -17,6 +18,14 @@ describe('kinds', { concurrency: 4 }, () => { for (const g of games) test(`${g} 
   const ctx = { session: new Session(`test-kinds-${g}`) }, exe = await build(ctx, g, false), r = await playtest(ctx, g, { exe, draw: false }); console.log(r.text.split('\n').slice(0, 2).join('\n')); assert.ok(r.ok, r.text); assert.deepEqual(r.missed, [])
   if (steered.includes(g)) assert.doesNotMatch(r.text, /CALM=1/)
 }) })
+
+/// What the best run does not pass through: the title, as a player has it, and the closing screen of a round that was lost. Three short runs.
+test('a game on the kit shows its title with menus, and its closing screen when the round is lost', { timeout: 1800000 }, async () => {
+  const ctx = { session: new Session('test-kinds-start_tiles') }, shot = a => OPS.screenshot.run(ctx, { game: 'start_tiles', size: '320x180', ...a }), differ = (a, b) => compare(load(a.images.at(-1)), load(b.images.at(-1)), 8).changed
+  const title = await shot({ menus: true, frame: 60 }), entered = await shot({ menus: true, play: 'Enter, wait 1s' }); assert.ok(differ(entered, title) > 0.05, 'with menus the title comes first, and Enter begins the round')
+  const lost = await shot({ until: 'lost' }); assert.ok(lost.ok, lost.text); assert.match(lost.text, /^\S+\.png: start_tiles at frame \d+ \(\d+\.\d s\), the round ended: "Lost in the dark, 0 stars"; this is its closing screen, as a player has it$/m)
+  assert.ok(differ(lost, entered) > 0.05, 'the closing screen lies over the game')
+})
 
 /// `--empty`: made here, for no folder of games/ has them. All goals are reached, their own tests pass, and the shared world lets a crowd in.
 describe('empty', { concurrency: 4 }, () => {

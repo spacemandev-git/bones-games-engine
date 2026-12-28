@@ -5,30 +5,71 @@
 //   node tools/wasm/held.mjs --make      makes held/PART.o anew: after a new Blood, when tools/test/size.mjs says so (clang 23)
 //   node tools/wasm/held.mjs --names ARGS...  for --make: called in the place of the linker
 // held/PART.o says `false` under the very name of `held.PART`. The linker meets it first, takes it for all calls, and drops what lies behind them.
-import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdirSync } from 'node:fs'; import { join, dirname } from 'node:path'; import { spawnSync } from 'node:child_process'; import { fileURLToPath } from 'node:url'
+import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdirSync, rmSync } from 'node:fs'; import { join, dirname } from 'node:path'; import { spawnSync } from 'node:child_process'; import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url)), root = join(here, '../..')
+const read = f => readFileSync(join(root, f), 'utf8'), table = (text, name) => { const at = text.indexOf(`const ${name}:`), end = text[text.indexOf('= ', at) + 2] === '[' ? /\]\n/g : /"\n/g; end.lastIndex = at; return text.slice(at, end.exec(text).index + 1) }
+let words
+/** Whether `Effect.describe` understands a sentence by the things an effect is made of alone, without what happens and without the library (engine/vfx/senses.blood). In doubt it does not. */
+export function plain(say) {
+  words ??= (() => {
+    const w = read('engine/vfx/words.blood'), s = read('engine/vfx/senses.blood'), split = t => t.split(' '), first = (t, n = 0) => [...t.matchAll(/^ {4}\((.*)\),$/gm)].flatMap(m => split([...m[1].matchAll(/"([^"]*)"/g)][n][1])), one = (t, n) => split(/"([^"]*)"/.exec(table(t, n))[1])
+    return { presets: new Set([...table(read('engine/vfx/presets.blood'), 'PRESETS').matchAll(/\("(\w+)"/g)].map(m => m[1])), things: new Set(first(table(w, 'THINGS'))),
+      known: new Set([...first(table(w, 'THINGS')), ...first(table(w, 'ELEMENTS'), 1), ...first(table(w, 'MODS')), ...one(w, 'LOUDER'), ...one(w, 'QUIETER'), ...one(w, 'FILLER'), ...[...table(read('engine/vfx/text.blood'), 'COLORS').matchAll(/\("(\w+)"/g)].flatMap(m => [m[1], m[1] + 'en']), ...split('puff more less with without then plus while but and also no')]),
+      raw: new Set([...one(s, 'RAW'), 'footstep']), told: new Set([...one(s, 'WHENS'), ...one(s, 'PLACES'), ...one(s, 'HERE')]), pairs: [...first(table(s, 'SENSES')), ...first(table(s, 'STUFFS')), ...[...table(s, 'LIBRARY').matchAll(/\("(\w+)", "/g)].map(m => m[1])].filter(p => p.includes('_')) }
+  })()
+  let text = say.trim().toLowerCase(); if (words.presets.has(text)) return true
+  for (const p of words.known) if (p.includes('_')) text = text.replaceAll(p.replaceAll('_', ' '), p)
+  const bare = w => w.length > 3 && w.endsWith('s') && !words.known.has(w) ? w.slice(0, -1) : w
+  return text.split(/[,;.]|\b(?:with|without|then|plus|while|but|and|also|no|minus)\b/).every(part => {
+    const own = part.split(/[^a-z0-9_]+/).filter(Boolean), said = own.map(bare), flat = `_${said.join('_')}__${own.join('_')}_`
+    return said.every(w => words.known.has(w) && !words.told.has(w)) && !words.pairs.some(p => !words.known.has(p) && flat.includes(`_${p}`)) && (!said.some(w => words.raw.has(w)) || said.some(w => words.things.has(w) && w !== 'footstep'))
+  })
+}
+/** Whether the code or the scene `text` teaches an effect in words that are not plain, or in words that cannot be read here. */
+const tells = text => [...text.matchAll(/\.effect\s*\(([^\n]*)/g)].some(m => { const both = /^\s*"[^"$\\]*"\s*,\s*"([^"$\\]*)"\s*\)/.exec(m[1]); return both ? !plain(both[1]) : !/^[^(),]*(\([^()]*\)[^(),]*)*\)/.test(m[1]) })
+  || [...text.matchAll(/\beffect(?=\s+[\w-]+\s*=|\s+["$])([^\n]*)/g)].some(m => { if (/\bfile=/.test(m[1])) return false; const of = n => new RegExp(`\\b${n}=(?:\\\\?"([^"$\\\\]*)\\\\?"|([\\w-]+)(?!\\S))`).exec(m[1]), s = /\bsay=/.test(m[1]) ? of('say') : of('name'); return !s || !plain(s[1] ?? s[2]) })
+  || /\bword:\s*"effect"|\bEffect\.describe/.test(text)
 /** The words that ask for a part. One anywhere in a scene or in the code of the game is enough, comments aside: too much costs only size. */
 export const PARTS = {
   // A release gets its pack from tools/pack.sh, which says so by BONES_PACKED=1: no file of the game does.
   houses: /\bbuildings?\b/, castles: /\b(castles?|palaces?|kinds_of_house)\b/i, ruined: /\bruined\b/, wrecks: /\bbreaks\b|\bwrecks?\b/i, wheels: /\bvehicles?\b/, people: /\bnpc\b/, painted: /\b(painted|courier|falconer|ferryman)\b|\bcast\.(names|described)\b/,
-  stuffs: /\b(materials?|decals?|worn)\b|\.mat\b/, models: /\.(glb|gltf|fbx|obj|stl|ply)\b/i, takes: /\.bvh\b|\.(learn_file|recorded)\s*\(/i, images: /\.(png|jpe?g|webp|bmp|gif)\b/i, png: /\.png\b/i, jpeg: /\.jpe?g\b/i, webp: /\.(webp|gif|bmp|qoi|ppm)\b/i, fbx: /\.fbx\b/i, obj: /\.obj\b/i, ply: /\.ply\b/i, packs: /\.pack\b|\bpack:|\bStoreDesc\.pack\b/i, sounds: /\.(wav|qoa|ogg)\b/i, greens: /\bcover\b|\.grows\s*\(/, woods: /\bplants(?=\s+[\w-]+\s*=|\s+["$])|\bword:\s*"plants"/, pictures: /\bstandees?\b|\.doll\s*\(/i,
+  // Low-poly people: the look, the ready ones, and villagers like `smith-3` by their trade, which code may put together from two texts. `older` is their head of 0.7 and 0.8.
+  facets: /\b(facet|fighter|archer|mender|veteran|wayfarer|wanderer|rambler)\b(?!:)|\b(folk|baker|smith|farmer|fisher|trader|guard|child|herder|carpenter|weaver|innkeeper|porter|elder|scribe|florist|woodcutter|townsman|townswoman)(?=["-])|\bcast\.(names|described|TRADES|towns\w+|folk|folk_of)\b/, older: /\bdrawn\b/, beings: /\b(animal_head|golems?)\b|\bcast\.described\b/,
+  stuffs: /\b(materials?|decals?|worn)\b|\.mat\b/, models: /\.(glb|gltf|fbx|obj|stl|ply)\b/i, takes: /\.bvh\b|\.(learn_file|recorded)\s*\(/i, images: /\.(png|jpe?g|webp|bmp|gif)\b/i, png: /\.png\b/i, jpeg: /\.jpe?g\b/i, webp: /\.(webp|gif|bmp|qoi|ppm)\b/i, fbx: /\.fbx\b/i, obj: /\.obj\b/i, ply: /\.ply\b/i, packs: /\.pack\b|\bpack:|\bStoreDesc\.pack\b/i, sounds: /\.(wav|qoa|ogg)\b/i, streams: /\badd_stream\b/, greens: /\bcover\b|\.grows\s*\(/, woods: /\bplants(?=\s+[\w-]+\s*=|\s+["$])|\bword:\s*"plants"/, pictures: /\bstandees?\b|\.doll\s*\(/i,
+  // A name put together in code has its ending somewhere; `k.videos` is where a game reaches one that it has.
+  videos: /\.(mp4|m4v|mov|webm)\b/i,
   // A game that is missed here still has its models and people, but all at once. `Track.build(` is a game's own; `s.build(` is the stage's only in a game that has one.
   making: /(?<!\b[A-Z]\w*)\.(model|build|ask)\s*\(|\b(Kit|Stage|Models)\.(model|build|ask)\s*\(|\.scene\b|(?<!\.)\bentity\b/, dressing: /\.(actor|cast)\s*\(|\bnpc\b/,
   // A model takes a style when the code hands it one, so the code names the package.
   styles: /\bstyle\.[a-z]*(Choice|Style|gather|pick)\b|\bart=/i,
   // A game in an art style: the line of a scene, or the words in the code.
   drawn: /\bstyle\s+art=|\bstyle:\s*"[a-z]|\.draw_as\s*\(/,
+  // Effects by words: the call in the code, or the block of a scene.
+  effects: /\.effect\s*\(|\beffect(?=\s+[\w-]+\s*=|\s+["$])|\bword:\s*"effect"/,
+  // The same where they tell what happens, or name a file of library/effects.
+  senses: { test: tells },
   // Letters by their name, by a theme that has them, or by a number: a `font:` that is worked out may be either.
   // A drawing of `draw` is painted once, with words like `font=serif` in its recipe, so letters that come later would come too late.
   serif: /\b(SERIF|Parchment)\b|(?<![.\w])draw\.(pictures|paint|paint_in)\s*\(|\bthemes\s*\(|\b(body|strong|display|font)\b\s*[:=]?\s*3\b|\bfont:(?!\s*(\d|(ui\.)?(SANS|BOLD|HEAVY)\b))/, heavy: /\b(HEAVY|Redline)\b|(?<![.\w])draw\.(pictures|paint|paint_in)\s*\(|\bthemes\s*\(|\b(body|strong|display|font)\b\s*[:=]?\s*2\b|\bfont:(?!\s*(\d|(ui\.)?(SANS|BOLD|SERIF)\b))/,
   // A game that uses the raw link itself, or a build whose caller asks for it below. Grafts cannot open it.
   link: /\blink_(recv|send)\s*\(/,
-  scenes: /\.air\b|\.show\s*\(|\bopen_(scene|view)\b|\bgfx\b|(?<!\bapp)\.frame\b/ }
+  // The marks are called by the code of a game, by `kit` or by `ui`, or named in a screen of `ui.Screens`: `mark over=door`.
+  signs: /^\s*mark\s+[\w{"]|\.((prompt|number|marker|says)_at|bar_over|(prompt|bar|number|marker|says)_on)\s*\(/m,
+  // A screen of `ui.Screens` that is written in, from `assets/NAME.ui` or a text of the code.
+  ui_fields: /^\s*field\b/m, ui_abilities: /^\s*abilities\s+[\w{]/m, ui_wheels: /^\s*wheel\s+[\w{]/m,
+  // `Kit.hit` is not asked for by its name, for there are others: nobody calls it without a `kit.Hit`.
+  hits: /\bkit\.Hit\b|\.(hits|landing)\s*\(/,
+  // Worlds and nebulae: a block of a scene, at the start of its line, with words behind it or nothing; in the code a text that begins with one and a field, for `"rings"` alone is any
+  // word; the look of open space; or the calls.
+  space: /(^[ \t]*|"[ \t]+)(planet|moon|rings|asteroids|nebula|stars)(?=[ \t]+([\w-]+(=|[ \t]|["\r\n]|$)|[#"$])|[ \t]*["\r\n]|[ \t]*$)|"(planet|moon|rings|asteroids|nebula|stars)(?=[ \t]+([\w-]+=|#))|\blook=space\b|\blook:\s*"space"|\.space\s*\(\s*"|\bspace\.(Space|Planet|Belt|Rings|Backdrop)\b|\.cosmos\b|\bword:\s*"(planet|moon|rings|asteroids|nebula|stars)"/m,
+  scenes: /\.air\b|(?<!\bscreens)\.show\s*\(|\bopen_(scene|view)\b|\bgfx\b|(?<!\bapp)\.frame\b/ }
 /** These come as files when they are drawn all the same, so what is added later brings none of them. */
 const LETTERS = ['serif', 'heavy']
 /** What only the code of the game itself can ask for: no scene and no other file that players bring leads there. */
-const OWN = ['takes', 'link']
+const OWN = ['takes', 'link', 'hits', 'streams', 'signs', 'ui_abilities', 'ui_wheels']
+/** What a mod does without unless the game itself has it: 70 kB for sentences that plain words (`big puff of dust`) or a file of the mod can replace, and the worlds of a game in space. */
+const DEAR = ['senses', 'space']
 /** What picture readers an asset needs by what is in it, for names lie: a `.png` may be a JPEG, and most models hold no picture at all. */
 const PICTURES = ['png', 'jpeg', 'webp'], heads = [[/^\x89PNG/, 'png'], [/^\xff\xd8/, 'jpeg'], [/^(RIFF....WEBP|GIF|BM|qoif|P[36]\s)/s, 'webp']]
 const inside = [[/image\/png|\x89PNG/, 'png'], [/image\/jpe?g|\xff\xd8\xff/, 'jpeg'], [/image\/(webp|gif|bmp)|RIFF....WEBP/s, 'webp']]
@@ -39,6 +80,8 @@ function pictures(f) {
 }
 /** Code that reads what it is handed, wherever that is from. */
 const READS = /\bart\.read\s*\(|\bheld\.picture\b|\.dropped\s*\(|(?<![.\w])(image|gltf)\.[a-z]\w*\s*\(/
+/** A text in code as the engine will read it: in `look facet\nanimal_head kind=fox` the `n` would hide the word behind it from the patterns. */
+const spoken = text => text.replace(/\\(.)/g, (all, c) => 'nrt'.includes(c) ? '\n' : all)
 const files = dir => existsSync(dir) ? readdirSync(dir).flatMap(n => { const p = `${dir}/${n}`; return statSync(p).isDirectory() ? files(p) : [p] }) : []
 /** Every file of the game, of the games and organs it is built from, and of their assets, or null for a game that is not in this checkout. */
 export function sources(game, base = root) {
@@ -60,7 +103,7 @@ export function named(game, base = root) {
   const lies = end => all.some(f => /\/assets\//.test(f) && f.toLowerCase().endsWith(end))
   const staged = all.some(f => /package\.blood$/.test(f) && /"stage"/.test(readFileSync(f, 'utf8')))
   for (const f of all) {
-    const text = /\.(blood|scene|add)$/.test(f) && !/[/_]tests?\.blood$/.test(f) ? readFileSync(f, 'utf8').replace(/(^|\s)\/\/.*$/gm, '') : '', name = f.slice(base.length + 1)
+    const text = /\.(blood|scene|add|ui)$/.test(f) && !/[/_]tests?\.blood$/.test(f) ? spoken(readFileSync(f, 'utf8').replace(/(^|\s)\/\/.*$/gm, '')) : '', name = f.slice(base.length + 1)
     // What players add later may name anything that a file can name.
     const open = /\/assets\/grafts\//.test(f) || /\bgraft\.|\brealm\./.test(text)
     const all_of = parts => { for (const p of parts) why[p] ??= name }
@@ -71,9 +114,9 @@ export function named(game, base = root) {
     // The display face of a game may be called by the name of a theme (engine/ui/faces.blood), and is another file.
     const plain = text.replace(/(\bletters:\s*|\.wear\()"[^"]*"/g, '')
     // A theme and a recipe may lie in a text file, and a recipe may say `look painted` where no scene and no code does.
-    const theme = /\/assets\/.*\.(txt|theme|json)$/.test(f) && statSync(f).size < 1e6 ? readFileSync(f, 'utf8') : ''
-    if (theme) for (const p of ['styles', 'painted', ...LETTERS]) if (!why[p] && PARTS[p].test(theme)) why[p] = name
-    for (const [part, words] of Object.entries(PARTS)) if (!why[part] && (open && !LETTERS.includes(part) && !OWN.includes(part) || words.test(LETTERS.includes(part) ? plain : part === 'making' && !staged ? text.replace(/\.build\s*\(/g, '(') : text) || /\/assets\//.test(f) && words.test(name))) why[part] = name
+    const theme = /\/assets\/.*\.(txt|theme|json)$/.test(f) && statSync(f).size < 1e6 ? spoken(readFileSync(f, 'utf8')) : ''
+    if (theme) for (const p of ['styles', 'painted', 'facets', 'older', 'beings', ...LETTERS]) if (!why[p] && PARTS[p].test(theme)) why[p] = name
+    for (const [part, words] of Object.entries(PARTS)) if (!why[part] && (open && !LETTERS.includes(part) && !OWN.includes(part) && !DEAR.includes(part) || words.test(LETTERS.includes(part) ? plain : part === 'making' && !staged ? text.replace(/\.build\s*\(/g, '(') : text) || /\/assets\//.test(f) && words.test(name))) why[part] = name
   }
   return why
 }
@@ -92,8 +135,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
   } else if (what === '--make') {
     // A game made with the kit asks for nearly all, and one that loads through `asset` for the rest.
-    const from = Date.now()
-    for (const g of ['start_third', 'gltf_demo']) { const r = spawnSync('tools/build-web.sh', [g, 'build/web/held'], { cwd: root, stdio: 'inherit', env: { ...process.env, BONES_THREADS: '0', BONES_NAMES: '1', BONES_WITHOUT: '' } }); if (r.status !== 0) process.exit(r.status ?? 1) }
+    const from = Date.now(), shows = 'test_held_1', dir = join(root, 'games', shows)
+    // No game of ours shows a screen from a file, so one is made for as long as this takes. Its name is one that Git leaves out.
+    mkdirSync(dir, { recursive: true }); process.on('exit', () => rmSync(dir, { recursive: true, force: true }))
+    writeFileSync(join(dir, 'package.blood'), `Package {\n    name: "${shows}"\n    entry: "${shows}.main"\n    deps: [Dep { name: "ui" }]\n    ffi: Ffi { symbols: ["bones_start", "bones_frame"] }\n}\n`)
+    writeFileSync(join(dir, `${shows}.blood`), `namespace ${shows}\npub struct Game { u: ui.Ui, s: ui.Screens = ui.Screens {} }\n@derive(ui.Shown) pub struct Facts { name: str = "" }\npub fn main() -> u8 { 0 }
+@export("bones_start") pub fn web_start() -> u64 { std.hot.box_new(Game { u: ui.Ui.new() }) }
+@export("bones_frame") pub fn web_frame(h: u64) {\n    let g: Game = std.hot.box_take(h)\n    g.s.show(mut g.u, "ask", Facts {})\n    std.hot.box_put(h, move g)\n}\n`)
+    for (const g of ['start_third', 'gltf_demo', shows]) { const r = spawnSync('tools/build-web.sh', [g, 'build/web/held'], { cwd: root, stdio: 'inherit', env: { ...process.env, BONES_THREADS: '0', BONES_NAMES: '1', BONES_WITHOUT: '' } }); if (r.status !== 0) process.exit(r.status ?? 1) }
     const old = Object.keys(PARTS).filter(p => { const f = join(here, 'held', p + '.o'); return !existsSync(f) || statSync(f).mtimeMs < from - 2000 })
     if (old.length) { console.error(`held: nothing calls ${old.map(p => 'held.' + p).join(', ')}, or the build was kept from before (then delete build/web/ld)`); process.exit(1) }
   } else if (what === '--why') { const why = named(rest[0]); for (const p in PARTS) console.log(`${p.padEnd(8)} ${why[p] ?? '-'}`) }

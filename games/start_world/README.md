@@ -3,7 +3,7 @@
 ![The last stone lands, and everybody cheers](still.webp)
 
 A ring of fallen stones on a hill. Take hold of a rope and pull: one person needs 45 seconds for a stone, two half of that. Three ropes lead to each stone, with
-room for twelve. On the last bit it falls by itself: it lands, rocks, throws up dust and shakes the ground. When all seven stand everybody cheers and there is a feast, and after 45 seconds they lie down again. WASD or arrows walk, E takes hold, Q waves, Enter talks to those near you.
+room for twelve. On the last bit it falls by itself: it lands, rocks, throws up dust and shakes the ground. When all seven stand everybody cheers and there is a feast, and after 45 seconds they lie down again. WASD or arrows walk, E takes hold, Q waves, F throws an apple to whoever is in front of you, Enter talks to those near you.
 
 ```sh
 tools/bones run start_world --window       # a server on this machine, and you in it
@@ -32,6 +32,7 @@ those who are near; `see` and `Body.step` draw it. Raise `VERSION` when the rule
 
 ## What it shows about shared worlds
 - Players send wishes, and the server decides. Your own steps are seen at once and corrected if the server disagrees.
+- An apple is caught by whom it meets on the thrower's screen, however slow their line: `s.hull` and `s.fly` in `rules.blood`. How many you have in the pocket only you are told: `to: .Owner` in `world_desc`.
 - Everybody is told of those within 45 m, of the 150 nearest at most, and hears those within 22 m. Words have a price, so a few cannot drown the rest.
 - With a name and a password your place and the number of your stones are kept. Guests need nothing and leave nothing behind, so strangers cannot fill the disk,
   and there is nothing to gain from making many accounts.

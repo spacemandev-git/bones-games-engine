@@ -49,6 +49,7 @@ impl realm.World for Town {
 - **Talking to many.** `s.tell(uid, call, data, true)` arrives once and in order; without `true` it may get lost. Tell those near, never everybody: a thousand who talk to
   a thousand are a million words. Whoever's line fills up with reliable words is taken for too slow and has to leave. What must not be missed goes by `tell`, not by `put`: a number that changes twice between two snapshots is seen once.
 - **Shape.** `net.Shape` says how large numbers get, which are `rare` and which must be seen `soon`. It saves bytes, and shows actions with the next snapshot: [net](../net/README.md).
+- **Hits and secrets.** `s.hull(kind, ..)` and `s.shot` judge a shot by what the shooter's screen showed; `net.Field { to: .Owner }`, `net.Place.key` and `s.hide` keep from a player what they may not know: [net](../net/README.md).
 - **Traits are pure.** A `World` reaches no files, clocks or sockets. Hand work for them to the program around it.
 - **Rules in a package of their own** (so that the client has them too) cannot implement `World` there without depending on `realm`, and Blood implements a trait only beside the trait
   or the type. Wrap them in the server's package: `pub struct Town { rules: town_rules.Town }`, and implement `World` for that.
@@ -66,6 +67,7 @@ v.flush(now)
 ```
 `v.state()` and `v.words()` say how it stands, in words for the player. When UDP is not answered it goes on over WebSocket by itself; when the address changes or the socket breaks the
 session goes on and nobody in the world notices; when the server begins again it comes back. In browsers `udp://` means `ws://`, and pages of `https://` need `wss://`.
+A browser gets a **direct line** beside its WebSocket by itself (see [below](#direct-lines-for-browsers)); `v.direct()` says whether it goes by UDP or such a line just now.
 Others are shown two snapshots and two ticks late, by what the server says about its snapshots; a `net.ClientDesc` as the last argument changes that. `v.leave(now)` says goodbye.
 The key belongs in your game: with it, nobody else can pose as your server.
 
@@ -80,6 +82,8 @@ The key belongs in your game: with it, nobody else can pose as your server.
 | `--data realm-data` | `REALM_DATA` | folder of the key and the world, readable by its owner only |
 | `--origins https://play.example.org` | `REALM_ORIGINS` | web pages that may connect, with commas between them. Keeps other people's pages away, not programs |
 | `--proxy X-Forwarded-For`, `--proxy-from 127.0.0.1` | `REALM_PROXY`, `REALM_PROXY_FROM` | believe this header about who is calling, from this address only |
+| `--address WHERE` | `REALM_ADDRESS` | where browsers reach the UDP port: an address or a name (`:PORT` when it is another), `stun:NAME:PORT` to ask, `none` for WebSockets only. Without it: this machine's own public addresses |
+| `--record FOLDER`, `--record-words` | `REALM_RECORD`, `REALM_RECORD_WORDS=1` | write down what goes into the world, to find a fault later: [below](#a-recording-to-find-a-fault). Off by default |
 | `--stats FILE`, `--json` | `REALM_STATS`, `REALM_JSON=1` | numbers for machines, see below |
 
 The first start makes `realm-data/server.key` and prints its public part. **Keep a copy of that file:** with another key no game that is already out there gets in.
@@ -116,7 +120,7 @@ CapabilityBoundingSet=
 [Install]
 WantedBy=multi-user.target
 ```
-A container (written down, **not tried**). The binary needs a glibc at least as new as that of the machine it was built on, and nothing of graphics. Use the host's network: behind Docker's own, visitors may all seem to come from one address.
+A container (written down, **not tried**). The binary needs a glibc at least as new as that of the machine it was built on, and nothing of graphics. Use the host's network: behind Docker's own, visitors may all seem to come from one address, and browsers need `--address` for a direct line.
 ```dockerfile
 FROM debian:stable-slim
 COPY build/plaza-server /usr/local/bin/plaza-server
@@ -128,9 +132,57 @@ ENTRYPOINT ["/usr/local/bin/plaza-server", "--lan", "--data", "/data"]
 # docker run --network host --stop-timeout 60 --ulimit nofile=65536 -v plaza:/data plaza
 ```
 - **For browsers on `https://` pages** put a TLS proxy before it (the server speaks `ws://` only): `play.example.org { reverse_proxy 127.0.0.1:24700 }` in Caddy, and `--proxy X-Forwarded-For`.
-  Leave UDP open past the proxy for native games.
+  Leave UDP open past the proxy, for native games and for the direct lines of browsers: start it with `--lan` and let only UDP through the firewall to that port.
 - **On Linux with a firewall** raise `net.netfilter.nf_conntrack_max`: a flood of connections fills that table before the server sees any of it, and then the whole machine loses packets ([ws](../ws/README.md)).
 - **A new version of the game:** raise `RealmDesc.version`. Older games are told that they are another version, and ask again now and then.
+
+### Direct lines for browsers
+A WebSocket hands over everything in order, so one lost packet holds up all that come after it. Once a browser is in the world, it also opens a WebRTC data channel to the server's **UDP port, the one native games use**, and its
+session moves there. The WebSocket stays open: after a second without a word everything goes over it again, and a new line is tried after 5 s, later more rarely. Nobody leaves the world for that and no input counts twice.
+Games change nothing. The first words of the server say what it found; `--json` counts `direct`, the lines that stand.
+
+| Your server | What to do |
+|---|---|
+| has a public IPv4 address of its own (most rented machines) | `--lan`, and let UDP through the firewall |
+| at home or in an office, behind a router | forward the UDP port to it, and `--address stun:stun.example.org:3478` (that server learns your address; it is asked once a minute, so a new address at night does no harm) or `--address my-name.example.org` (looked up once, at the start). When the router gives it another port outside: `NAME:PORT` |
+| in a container with a network of its own, or in a cloud that maps addresses | publish the port for UDP as well (`-p 24700:24700 -p 24700:24700/udp`), and `--address` with the address of the machine outside |
+| only behind a proxy or a tunnel that passes no UDP | nothing: browsers stay on the WebSocket. `--address none` saves them the attempt |
+| you do not want it | `--address none` |
+
+A wrong address does no harm: whoever does not get through within 12 s stays on the WebSocket, and asks again half a minute later, then more and more rarely. A server without a public address tells its private ones only to visitors
+from private networks. IPv4 only. In code: `RealmDesc.address`, and `RealmDesc.stun` for whom to ask when neither the owner nor the machine knows an address.
+
+### A recording, to find a fault
+"Yesterday evening everybody's gold was gone" cannot be found by trying. With `--record FOLDER` the server writes down what goes into the world, and the same program plays it again, without sockets and hundreds of times as fast:
+```sh
+build/plaza-server --lan --record film                                   # as always, and it records
+build/plaza-server --replay film                                         # the last run again, held against the recording tick by tick
+build/plaza-server --replay film --replay-to 81234 --replay-near         # only up to that tick, from the last whole state before it
+build/plaza-server --replay film --replay-thing 17                       # what thing 17 looked like whenever it changed; --replay-json for programs
+```
+In the folder are the inputs of each tick, who came and went, their messages, the store as it was at the start, and for each tick a check of all that `put` showed, of what was saved and, with `--record-words`, of what was told to players. If the replay comes out otherwise, it stops
+at the first tick that does, and says what: `tick 217: thing 3: number 0: 48113 in the recording, 71020 now` (exit status 3). Number 0 is the first of the `put`. When many things differ at once, only their numbers are named.
+- **It only works for a world that always does the same with the same inputs.** The usual culprits are a clock (`std.perf.now_ns` too), chance that is not the world's own, and a world that begins otherwise each time. Draw a seed in `open` and keep it in the store. Play
+  it twice: when `now` is another number the second time, it is a clock or chance; when it is the same, this program is not the one that recorded.
+- **To begin in the middle** the world must be able to give all it knows: `fn save(w: Town) -> Vec<u8> { net.packed(w) }` and `fn load(mut w: Town, b: [u8]) -> bool { w = net.unpacked<Town>(b) ?? return false; true }`, for data that derives `bind.Pack`. The
+  server asks every five minutes, and the replay notices when `save` leaves something out. Without it a recording is kept from the start, and ends when it is full.
+- **How much is kept:** the last 60 minutes and 500 MB (`--record-minutes`, `--record-mb`), older runs for 7 days (`--record-days`); they are deleted when the server starts or a new part begins. When the disk is full or too slow, the recording ends and the world goes on. After a crash all but the last second or two is there.
+- **It is data about people**: who was where and did what. The folder can be read by its owner only. Say in your privacy notice that you record, for how long and why, and do not leave it on without need. Addresses, passwords, keys, tickets and everything else that `realm` keeps about accounts are
+  never in it. Names, messages and records of the store are left out too, unless you start it with `--record-words`: the world then gets zeros of the same length when it is played, and the replay says how many, for what comes after may differ for that reason alone.
+  A game can say better what is harmless, and must cut out secrets of its own:
+```blood
+    fn record(t: Town, what: realm.Piece, mut data: Vec<u8>, words: bool) -> bool {
+        match what {
+            .Word { call } => words || call != SAY          // wishes always, chat only by the owner's word
+            .Row { key } => words || key.starts_with("house/")
+            _ => words                                      // the hello of who comes in, and what `save` gave
+        }
+    }
+```
+- **A test out of it:** put the one `.rec` file with the fault beside your tests, open it with `realm.Replay.open`, and `step` through it.
+- Take inputs in `tick` and nowhere else, or they are not in the recording. Worlds of several [zones](ZONES.md) cannot be recorded yet, nor can what a program around the world puts into it from outside.
+
+**What it costs:** 1,000 players who walk, wave and talk: 376 KB for 51 seconds, 26 MB an hour; 0.05 to 0.2 ms of a tick, no difference in the server's processor; played again in 0.12 s. If all of them turned with the mouse all the time, it would be 226 MB an hour (reckoned up from 300 players in 10 s). [start_world](../../games/start_world) with 40 players of its crowd: 60 KB in 26 s, 9 µs a tick.
 
 ## Measured
 With [tools/swarm](../../tools/swarm/README.md): real encrypted connections over loopback, half UDP and half WebSocket, on a machine with 24 cores that other work kept busy
@@ -144,6 +196,9 @@ at the same time. Times are mostly waiting for a core; bytes and errors do not s
 | to each player, half and 99 % | 2.4, 2.9 KB/s | 16.4, 18.6 KB/s |
 | a neighbour's action is seen after, half and 99 % | 88, 140 ms | 102, 256 ms |
 | shown something wrong, lost words or presses | none | none |
+
+A thousand browsers on direct lines took 0.35 of a core, on their WebSockets 0.34, on UDP 0.24. What the line does for them, on a way of 100 ms there and back with 5 % of the packets lost: half of their inputs count
+within 142 ms instead of 267, and nothing stands still ([all of it](../../notes/next/net/line.md)).
 
 `--snapshot-every 2` saves traffic, not much work: it is not the way to more players. Saving is measured below: a power cut costs about a second, and 1,200 kills at random moments halved no trade.
 
@@ -163,8 +218,12 @@ at the same time. Times are mostly waiting for a core; bytes and errors do not s
 | words that wait for a visitor whose line is slow | `limits.waiting` 512 KB | sent away, counted as `slow` |
 | silence | 2 s, 20 s | no more snapshots, out of the world |
 | a WebSocket that belongs to nobody | 10 s | hung up on |
+| direct lines | one for each visitor, and another after 2 s at the earliest; 16 begin in one step | the card is not answered, their game asks again later |
+| what goes to an address that a line was asked for | nothing to one that only a card names; to one that writes, as many bytes as came, until it has shown that it knows the password | waits |
+| what waits on one direct line | 256 KB, one message 4 KB, 128 KB of unfinished ones | dropped |
+| a direct line in somebody else's name | none: a line carries only the session that asked for it | dropped, counted as `nonsense` |
 
-Tests: `gate_tests.blood`, `rude_tests.blood`, `visit_tests.blood`, `engine/net/rude_tests.blood`; [swarm](../../tools/swarm/README.md) sends 13 kinds of hostile clients beside honest players over real sockets.
+Tests: `gate_tests.blood`, `rude_tests.blood`, `visit_tests.blood`, `engine/net/rude_tests.blood`; [swarm](../../tools/swarm/README.md) sends 16 kinds of hostile clients beside honest players over real sockets.
 How it works inside: [INSIDE.md](INSIDE.md). The sockets have limits of their own: [ws](../ws/README.md#limits). What the encryption protects and what not: [net](../net/README.md).
 
 ## What it does not do
@@ -177,6 +236,7 @@ How it works inside: [INSIDE.md](INSIDE.md). The sockets have limits of their ow
 - It does not catch up: ticks that a slow world misses are left out and counted. In a world of one process the inputs that players sent meanwhile are then dropped, so their own figures are put back
   by a step or more after a stall. Worlds of [several zones](ZONES.md) already catch up; one process does not.
 - The world is not in charge of cheating in your rules: check every wish in `mail` and `tick`.
+- **Direct lines for browsers** were tried with Chromium and Firefox in networks that a computer acted out, not yet with Safari, a real router or a phone. The code under them ([rtc](../rtc/README.md)) nobody has audited; the session's own encryption lies inside.
 - No IPv6 and no `wss://` in the server; native games speak `ws://` and UDP only. The packets are encrypted anyway.
 - `Visit` lives in the same package as the server, so a client's `package.blood` has to grant what a server needs. The web build does not contain the server's code. On macOS a server links the graphics frameworks.
 - Measured on Linux. On macOS with 300 players for some seconds, server and players on one machine: news at least every 63 ms for 99 %, longest wait 252 ms. On Windows a server does not start yet: Blood has no signals there, and `serve` waits for them.

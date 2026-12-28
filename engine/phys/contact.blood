@@ -1,6 +1,9 @@
 namespace phys
 
 // Four contacts are solved side by side. A block is LANES * F floats: field f of lane l is at f * 4 + l.
+// All points of a contact push along one normal, so a pass need not go through both bodies for each: it works out how the two move against each other at the
+// middle of the contact (speed and spin along the surface and the normal), changes only that, and gives both bodies the sum at the end. The numbers from `F_TWIST` to
+// `F_SOFT` say what a unit of push changes in it.
 const F_N: u64 = 0
 const F_T: u64 = 3
 const F_U: u64 = 6
@@ -13,18 +16,26 @@ const F_MT: u64 = 24
 const F_MU2: u64 = 25
 const F_MW: u64 = 26
 const F_LEVER: u64 = 27
+/// From each centre of mass to the middle of the contact.
 const F_CA: u64 = 28
 const F_CB: u64 = 31
-const F_BOUNCE: u64 = 34
+/// What a twist about the normal does to the speed along T, U and N and to the spin about T and U.
+const F_TWIST: u64 = 34
+/// What pushes along T and U do to the speed along N and to the spin about T and U.
+const F_RUB_T: u64 = 39
+const F_RUB_U: u64 = 42
 /// Bias rate, mass scale and impulse scale of the soft contact.
-const F_SOFT: u64 = 35
-const F_P: u64 = 38
-/// Per point: lever on a (3), on b (3), gap, mass, first approach speed.
-const P_SIZE: u64 = 9
-const F_COUNT: u64 = 74
-const BLOCK: u64 = 296
-/// Impulse words per block: 4 normals, 2 along the surface, 1 about the normal; two floats a word.
-const WORDS: u64 = 16
+const F_SOFT: u64 = 45
+const F_P: u64 = 48
+/// Per point: where it is along T and U from the middle, gap, mass, and what a push does to the speed along N and the spin about T and U.
+const P_SIZE: u64 = 7
+const F_COUNT: u64 = 76
+const BLOCK: u64 = 304
+/// Shared words of a block that bounces: how much, and each point's first approach speed.
+const B_WORDS: u64 = 10
+/// Shared words per block, two floats each: the pushes at 4 points, 2 along the surface, 1 about the normal, all along the normal in this tick, then the gaps at 4 points now.
+const WORDS: u64 = 24
+const W_GAP: u64 = 16
 /// Words of motion per body: velocity, spin, how far it moved this tick, how far it turned.
 const STATE: u64 = 6
 
@@ -55,48 +66,64 @@ const LANES0: Lanes = Lanes { a: [0; 4], b: [0; 4], wa: 0, wb: 0, points: 0, at:
 @inline(always) fn pack(a: f32, b: f32) -> u64 { a.to_bits().to_u64() | (b.to_bits().to_u64() << 32) }
 @inline(always) fn low(u: u64) -> f32 { std.f32.from_bits((u & 0xffffffff).to_u32()) }
 @inline(always) fn high(u: u64) -> f32 { std.f32.from_bits((u >> 32).to_u32()) }
+/// Two shared words as four floats, and back. The bytes stay in a register.
+@inline(always) fn four(a: u64, b: u64) -> simd<f32, 4> {
+    let t = [0u8; 16]
+    std.simd.f64x2.store(std.simd.f64x2.from_array([std.f64.from_bits(a), std.f64.from_bits(b)]), mut t, 0)
+    std.simd.f32x4.load(t, 0)
+}
+@inline(always) fn halves(v: simd<f32, 4>) -> (u64, u64) {
+    let t = [0u8; 16]
+    std.simd.f32x4.store(v, mut t, 0)
+    let d = std.simd.f64x2.to_array(std.simd.f64x2.load(t, 0))
+    (d[0].to_bits(), d[1].to_bits())
+}
+/// The first floats of four words, and the second ones.
+@inline(always) fn apart(a: u64, b: u64, c: u64, d: u64) -> (simd<f32, 4>, simd<f32, 4>) {
+    let (x, y) = (std.simd.f32x4.to_array(four(a, b)), std.simd.f32x4.to_array(four(c, d)))
+    (std.simd.f32x4.from_array([x[0], x[2], y[0], y[2]]), std.simd.f32x4.from_array([x[1], x[3], y[1], y[3]]))
+}
+/// Four words of pairs, one from each lane.
+@inline(always) fn paired(x: simd<f32, 4>, y: simd<f32, 4>) -> [u64; 4] {
+    let (p, q) = (std.simd.f32x4.to_array(x), std.simd.f32x4.to_array(y))
+    let (a, b) = (halves(std.simd.f32x4.from_array([p[0], q[0], p[1], q[1]])), halves(std.simd.f32x4.from_array([p[2], q[2], p[3], q[3]])))
+    [a.0, a.1, b.0, b.1]
+}
 @inline(always) fn pair_of(st: [Atomic<u64>], ids: [u32; 4], j: u64) -> (simd<f32, 4>, simd<f32, 4>) {
-    let (a, b, c, d) = (st[ids[0].to_u64() * STATE + j].load(.Relaxed), st[ids[1].to_u64() * STATE + j].load(.Relaxed), st[ids[2].to_u64() * STATE + j].load(.Relaxed), st[ids[3].to_u64() * STATE + j].load(.Relaxed))
-    (std.simd.f32x4.from_array([low(a), low(b), low(c), low(d)]), std.simd.f32x4.from_array([high(a), high(b), high(c), high(d)]))
+    apart(st[ids[0].to_u64() * STATE + j].load(.Relaxed), st[ids[1].to_u64() * STATE + j].load(.Relaxed), st[ids[2].to_u64() * STATE + j].load(.Relaxed), st[ids[3].to_u64() * STATE + j].load(.Relaxed))
 }
 @inline(always) fn load_speed(st: [Atomic<u64>], ids: [u32; 4]) -> (W3, W3) {
-    let (vx, vy) = pair_of(st, ids, 0)
-    let (vz, wx) = pair_of(st, ids, 1)
+    // The last word first: it lies in the list, so the others do, and only one look is needed.
     let (wy, wz) = pair_of(st, ids, 2)
+    let (vz, wx) = pair_of(st, ids, 1)
+    let (vx, vy) = pair_of(st, ids, 0)
     (W3 { x: vx, y: vy, z: vz }, W3 { x: wx, y: wy, z: wz })
 }
 @inline(always) fn load_shift(st: [Atomic<u64>], ids: [u32; 4]) -> (W3, W3) {
-    let (vx, vy) = pair_of(st, ids, 3)
-    let (vz, wx) = pair_of(st, ids, 4)
     let (wy, wz) = pair_of(st, ids, 5)
+    let (vz, wx) = pair_of(st, ids, 4)
+    let (vx, vy) = pair_of(st, ids, 3)
     (W3 { x: vx, y: vy, z: vz }, W3 { x: wx, y: wy, z: wz })
 }
 @inline(always) fn save_speed(st: [Atomic<u64>], ids: [u32; 4], may: u32, v: W3, w: W3) {
-    let (vx, vy, vz) = (std.simd.f32x4.to_array(v.x), std.simd.f32x4.to_array(v.y), std.simd.f32x4.to_array(v.z))
-    let (wx, wy, wz) = (std.simd.f32x4.to_array(w.x), std.simd.f32x4.to_array(w.y), std.simd.f32x4.to_array(w.z))
+    let (x, y, z) = (paired(v.x, v.y), paired(v.z, w.x), paired(w.y, w.z))
     for l in 0..4u64 {
         if may & (1u32 << l.to_u32()) == 0 { continue }
         let o = ids[l].to_u64() * STATE
-        st[o].store(pack(vx[l], vy[l]), .Relaxed)
-        st[o + 1].store(pack(vz[l], wx[l]), .Relaxed)
-        st[o + 2].store(pack(wy[l], wz[l]), .Relaxed)
+        st[o + 2].store(z[l], .Relaxed)
+        st[o + 1].store(y[l], .Relaxed)
+        st[o].store(x[l], .Relaxed)
     }
 }
-@inline(always) fn load_push(imp: [Atomic<u64>], o: u64) -> simd<f32, 4> {
-    let (a, b) = (imp[o].load(.Relaxed), imp[o + 1].load(.Relaxed))
-    std.simd.f32x4.from_array([low(a), high(a), low(b), high(b)])
-}
+@inline(always) fn load_push(imp: [Atomic<u64>], o: u64) -> simd<f32, 4> { four(imp[o].load(.Relaxed), imp[o + 1].load(.Relaxed)) }
 @inline(always) fn save_push(imp: [Atomic<u64>], o: u64, v: simd<f32, 4>) {
-    let a = std.simd.f32x4.to_array(v)
-    imp[o].store(pack(a[0], a[1]), .Relaxed)
-    imp[o + 1].store(pack(a[2], a[3]), .Relaxed)
+    let (a, b) = halves(v)
+    imp[o].store(a, .Relaxed)
+    imp[o + 1].store(b, .Relaxed)
 }
-/// `(R - 1)ᵀ n` for the small turn whose quaternion has vector part `q`: how a lever's reach along `n` changes.
-@inline(always) fn swing_of(q: W3, n: W3) -> W3 {
-    let w = std.simd.f32x4.sqrt(f4max(splat(1.0) - w_dot(q, q), splat(0.0)))
-    let t = w_scale(w_cross(n, q), splat(2.0))
-    w_add(w_scale(t, w), w_cross(t, q))
-}
+/// How the reach along `n` of a lever changes with the small turn whose quaternion has vector part `q`: `(R - 1)ᵀ n`, without its part that grows with the square of the turn. For what
+/// rolls that part is wrong: another point of it touches by then. With it a wheel at 15 radians a second seemed to rise 11 mm within a tick, so a car sank 4 mm into the road.
+@inline(always) fn swing_of(q: W3, n: W3) -> W3 { w_scale(w_cross(n, q), splat(2.0)) }
 
 @derive(Copy) struct Soft { bias: f32, mass: f32, keep: f32 }
 /// A spring given by its frequency and damping ratio, as the factors of an implicit step (Catto).
@@ -109,58 +136,112 @@ fn soft(hertz: f32, zeta: f32, h: f32) -> Soft {
     Soft { bias: o / a1, mass: a2 * a3, keep: a3 }
 }
 
-/// Writes manifold `m` into lane `l` of block data `d`.
-fn fill_lane(mut d: [f32], l: u64, m: Manifold, a: Slot, b: Slot, sf: Soft) {
-    let (n, t) = (m.n, perp(m.n))
-    let u = n.cross(t)
-    put3(mut d, F_N, l, n)
-    put3(mut d, F_T, l, t)
-    put3(mut d, F_U, l, u)
+/// What `fill_block` works from, for each of four lanes.
+@derive(Copy) struct Draft { at: [[f32; 4]; 12], off: [[f32; 4]; 3], slip: [[f32; 4]; 3], share: [f32; 4], have: [[f32; 4]; 4], jn: [[f32; 4]; 4], jt: [[f32; 4]; 3], jw: [f32; 4], v: [[f32; 4]; 12], bounce: [f32; 4] }
+const DRAFT0: Draft = Draft { at: [[0.0; 4]; 12], off: [[0.0; 4]; 3], slip: [[0.0; 4]; 3], share: [0.0; 4], have: [[0.0; 4]; 4], jn: [[0.0; 4]; 4], jt: [[0.0; 4]; 3], jw: [0.0; 4], v: [[0.0; 4]; 12], bounce: [0.0; 4] }
+@inline(always) fn lane3(mut r: [[f32; 4]], k: u64, l: u64, v: math.Vec3) {
+    r[k][l] = v.x
+    r[k + 1][l] = v.y
+    r[k + 2][l] = v.z
+}
+@inline(always) fn wide(r: [[f32; 4]], k: u64) -> W3 { W3 { x: std.simd.f32x4.from_array(r[k]), y: std.simd.f32x4.from_array(r[k + 1]), z: std.simd.f32x4.from_array(r[k + 2]) } }
+/// Puts manifold `m` between `a` and `b` into lane `l`.
+fn draft(mut r: Draft, mut d: [f32], l: u64, m: Manifold, a: Slot, b: Slot, sf: Soft) {
+    assert d.len() == BLOCK && l < 4 && m.count <= 4
+    put3(mut d, F_N, l, m.n)
     d[F_IMA * 4 + l] = a.im
     d[F_IMB * 4 + l] = b.im
     put_sym(mut d, F_IA, l, a.ii)
     put_sym(mut d, F_IB, l, b.ii)
     d[F_MU * 4 + l] = m.friction
-    d[F_BOUNCE * 4 + l] = m.bounce
     d[F_SOFT * 4 + l] = sf.bias
     d[F_SOFT * 4 + 4 + l] = sf.mass
     d[F_SOFT * 4 + 8 + l] = sf.keep
-    let (ca, cb) = (V0, V0)
-    let count = m.count.to_u64()
-    let r = [V0; 4]
+    for k in 0..m.count.to_u64() {
+        lane3(mut r.at, k * 3, l, m.at[k])
+        d[(F_P + k * P_SIZE + 2) * 4 + l] = m.s[k]
+        r.have[k][l] = 1.0
+        r.jn[k][l] = m.jn[k]
+    }
+    for k in m.count.to_u64()..4 { d[(F_P + k * P_SIZE + 2) * 4 + l] = 0.0 }
+    r.share[l] = 1.0 / fmax(m.count.to_f32(), 1.0)
+    lane3(mut r.off, 0, l, m.off)
+    lane3(mut r.slip, 0, l, m.slip)
+    lane3(mut r.jt, 0, l, m.jt)
+    r.jw[l] = m.jw
+    r.bounce[l] = m.bounce
+    lane3(mut r.v, 0, l, a.v)
+    lane3(mut r.v, 3, l, a.w)
+    lane3(mut r.v, 6, l, b.v)
+    lane3(mut r.v, 9, l, b.w)
+}
+@inline(always) fn save3(mut d: [f32], f: u64, v: W3) {
+    std.simd.f32x4.store_slice(v.x, mut d, f * 4)
+    std.simd.f32x4.store_slice(v.y, mut d, f * 4 + 4)
+    std.simd.f32x4.store_slice(v.z, mut d, f * 4 + 8)
+}
+@inline(always) fn save1(mut d: [f32], f: u64, v: simd<f32, 4>) { std.simd.f32x4.store_slice(v, mut d, f * 4) }
+/// Finishes a block from its draft: axes, middle, and what each push does. `bo` gets what bouncing needs; empty if nothing does.
+fn fill_block(r: Draft, mut d: [f32], imp: [Atomic<u64>], bo: [Atomic<u64>]) {
+    assert d.len() == BLOCK && imp.len() == WORDS
+    let zero = splat(0.0)
+    let n = load3(d, F_N)
+    // Any direction along the surface, as `perp`.
+    let flat = f4max(n.x, zero - n.x) > splat(0.57735)
+    let t = W3 { x: std.simd.f32x4.select(flat, n.y, zero), y: std.simd.f32x4.select(flat, zero - n.x, n.z), z: std.simd.f32x4.select(flat, zero, zero - n.y) }
+    t = w_scale(t, splat(1.0) / std.simd.f32x4.sqrt(f4max(w_dot(t, t), splat(1.0e-20))))
+    let u = w_cross(n, t)
+    save3(mut d, F_T, t)
+    save3(mut d, F_U, u)
+    let p = [wide(r.at, 0), wide(r.at, 3), wide(r.at, 6), wide(r.at, 9)]
+    let share = std.simd.f32x4.from_array(r.share)
+    let mid = w_scale(w_add(w_add(p[0], p[1]), w_add(p[2], p[3])), share)
+    let (ca, cb) = (w_add(mid, wide(r.slip, 0)), w_add(mid, wide(r.off, 0)))
+    save3(mut d, F_CA, ca)
+    save3(mut d, F_CB, cb)
+    let im = load(d, F_IMA * 4) + load(d, F_IMB * 4)
+    let (at, au, an, bt, bu, bn) = (w_cross(ca, t), w_cross(ca, u), w_cross(ca, n), w_cross(cb, t), w_cross(cb, u), w_cross(cb, n))
+    let (qat, qau, qan, qbt, qbu, qbn) = (w_sym(d, F_IA, at), w_sym(d, F_IA, au), w_sym(d, F_IA, an), w_sym(d, F_IB, bt), w_sym(d, F_IB, bu), w_sym(d, F_IB, bn))
+    // Spin that a push at the middle gives, and that a twist gives.
+    let (st, su, sn) = (w_add(qat, qbt), w_add(qau, qbu), w_add(qan, qbn))
+    let (zt, zu, zn) = (w_add(w_sym(d, F_IA, t), w_sym(d, F_IB, t)), w_add(w_sym(d, F_IA, u), w_sym(d, F_IB, u)), w_add(w_sym(d, F_IA, n), w_sym(d, F_IB, n)))
+    save1(mut d, F_MT, w_inv(im + w_dot(at, qat) + w_dot(bt, qbt)))
+    save1(mut d, F_MU2, w_inv(im + w_dot(au, qau) + w_dot(bu, qbu)))
+    save1(mut d, F_MW, w_inv(w_dot(n, zn)))
+    save3(mut d, F_TWIST, W3 { x: w_dot(n, st), y: w_dot(n, su), z: w_dot(n, sn) })
+    save1(mut d, F_TWIST + 3, w_dot(t, zn))
+    save1(mut d, F_TWIST + 4, w_dot(u, zn))
+    save3(mut d, F_RUB_T, W3 { x: w_dot(an, qat) + w_dot(bn, qbt), y: w_dot(t, st), z: w_dot(u, st) })
+    save3(mut d, F_RUB_U, W3 { x: w_dot(an, qau) + w_dot(bn, qbu), y: w_dot(t, su), z: w_dot(u, su) })
+    let (k00, k01, k02) = (im + w_dot(an, qan) + w_dot(bn, qbn), w_dot(t, sn), w_dot(u, sn))
+    let (k11, k12, k22) = (w_dot(t, zt), w_dot(u, zt), w_dot(u, zu))
+    let lever = zero
+    let (va, wa, vb, wb) = (wide(r.v, 0), wide(r.v, 3), wide(r.v, 6), wide(r.v, 9))
+    let (v, w) = (w_sub(w_add(vb, w_cross(wb, cb)), w_add(va, w_cross(wa, ca))), w_sub(wb, wa))
+    if !bo.is_empty() { save_push(bo, 0, std.simd.f32x4.from_array(r.bounce)) }
     for k in 0..4u64 {
-        let o = F_P + k * P_SIZE
-        if k >= count {
-            for f in 0..P_SIZE { d[(o + f) * 4 + l] = 0.0 }
-            continue
-        }
-        let (ra, rb) = (m.at[k].add(m.slip), m.at[k].add(m.off))
-        r[k] = ra
-        ca = ca.add(ra)
-        cb = cb.add(rb)
-        put3(mut d, o, l, ra)
-        put3(mut d, o + 3, l, rb)
-        d[(o + 6) * 4 + l] = m.s[k]
-        let (xa, xb) = (ra.cross(n), rb.cross(n))
-        let k_ = a.im + b.im + xa.dot(sv(a.ii, xa)) + xb.dot(sv(b.ii, xb))
-        d[(o + 7) * 4 + l] = if k_ > 0.0 { 1.0 / k_ } else { 0.0 }
-        d[(o + 8) * 4 + l] = n.dot(b.v.add(b.w.cross(rb)).sub(a.v).sub(a.w.cross(ra)))
+        let f = F_P + k * P_SIZE
+        let have = std.simd.f32x4.from_array(r.have[k])
+        let e = w_sub(p[k], mid)
+        let (x, y) = (w_dot(e, t) * have, w_dot(e, u) * have)
+        let (c0, c1, c2) = (k00 + y * k01 - x * k02, k01 + y * k11 - x * k12, k02 + y * k12 - x * k22)
+        save1(mut d, f, x)
+        save1(mut d, f + 1, y)
+        save1(mut d, f + 3, w_inv(c0 + y * c1 - x * c2) * have)
+        save3(mut d, f + 4, W3 { x: c0, y: c1, z: c2 })
+        lever = lever + std.simd.f32x4.sqrt(x * x + y * y) * share
+        save_push(imp, k * 2, std.simd.f32x4.from_array(r.jn[k]))
+        let gap = load(d, (f + 2) * 4) - splat(SLOP)
+        save1(mut d, f + 2, gap)
+        save_push(imp, W_GAP + k * 2, gap)
+        if !bo.is_empty() { save_push(bo, 2 + k * 2, w_dot(n, v) + y * w_dot(t, w) - x * w_dot(u, w)) }
     }
-    let inv = 1.0 / count.to_f32()
-    ca = ca.scale(inv)
-    cb = cb.scale(inv)
-    let lever: f32 = 0.0
-    for k in 0..count { lever += r[k].sub(ca).length() * inv }
-    put3(mut d, F_CA, l, ca)
-    put3(mut d, F_CB, l, cb)
-    for (f, x) in [(F_MT, t), (F_MU2, u)] {
-        let (xa, xb) = (ca.cross(x), cb.cross(x))
-        let k_ = a.im + b.im + xa.dot(sv(a.ii, xa)) + xb.dot(sv(b.ii, xb))
-        d[f * 4 + l] = if k_ > 0.0 { 1.0 / k_ } else { 0.0 }
-    }
-    let kw = n.dot(sv(a.ii, n)) + n.dot(sv(b.ii, n))
-    d[F_MW * 4 + l] = if kw > 0.0 { 1.0 / kw } else { 0.0 }
-    d[F_LEVER * 4 + l] = lever
+    save1(mut d, F_LEVER, lever)
+    let jt = wide(r.jt, 0)
+    save_push(imp, 8, w_dot(jt, t))
+    save_push(imp, 10, w_dot(jt, u))
+    save_push(imp, 12, std.simd.f32x4.from_array(r.jw))
+    save_push(imp, 14, zero)
 }
 @inline(always) fn put3(mut d: [f32], f: u64, l: u64, v: math.Vec3) {
     d[f * 4 + l] = v.x
@@ -177,140 +258,160 @@ fn fill_lane(mut d: [f32], l: u64, m: Manifold, a: Slot, b: Slot, sf: Soft) {
     d[o + 20] = m.yz
 }
 
-/// Applies last step's pushes at once.
-fn contacts_warm(d: [f32], q: Lanes, st: [Atomic<u64>], imp: [Atomic<u64>], o: u64) {
+/// Takes back from lane `l` of a block what the solver pushed.
+fn Manifold.pushed(mut m: Manifold, imp: [Atomic<u64>], l: u64) {
+    assert imp.len() == WORDS && l < 4
+    // The axes T and U as `fill_block` has them: sooner worked out again than read from there.
+    let n = m.n
+    let t = if n.x.abs() > 0.57735 { v3(n.y, 0.0 - n.x, 0.0) } else { v3(0.0, n.z, 0.0 - n.y) }
+    t = t.scale(1.0 / fmax(t.dot(t), 1.0e-20).sqrt())
+    for z in 0..4u64 { m.jn[z] = one(imp, z * 2, l) }
+    m.jt = t.scale(one(imp, 8, l)).add(n.cross(t).scale(one(imp, 10, l)))
+    m.jw = one(imp, 12, l)
+    m.hit = one(imp, 14, l)
+}
+@inline(always) fn one(imp: [Atomic<u64>], o: u64, l: u64) -> f32 {
+    let u = imp[o + l / 2].load(.Relaxed)
+    if l & 1 == 0 { low(u) } else { high(u) }
+}
+
+/// The motion of both bodies of a block.
+@derive(Copy) struct Both { va: W3, wa: W3, vb: W3, wb: W3 }
+@inline(always) fn both_of(q: Lanes, st: [Atomic<u64>]) -> Both {
     let (va, wa) = load_speed(st, q.a)
     let (vb, wb) = load_speed(st, q.b)
+    Both { va, wa, vb, wb }
+}
+/// Gives both bodies the push `p` at the middle and the twist `m`, in the axes T, U and N.
+@inline(always) fn both_pushed(d: [f32], q: Lanes, st: [Atomic<u64>], s: Both, p: W3, m: W3) {
     let (n, t, u) = (load3(d, F_N), load3(d, F_T), load3(d, F_U))
-    let (ta, tb) = (W3 { x: splat(0.0), y: splat(0.0), z: splat(0.0) }, W3 { x: splat(0.0), y: splat(0.0), z: splat(0.0) })
-    let f = w_add(w_scale(t, load_push(imp, o + 8)), w_scale(u, load_push(imp, o + 10)))
-    let tw = load_push(imp, o + 12)
-    let total = f
-    ta = w_mad(w_cross(load3(d, F_CA), f), n, tw)
-    tb = w_mad(w_cross(load3(d, F_CB), f), n, tw)
+    let f = w_mad(w_mad(w_scale(t, p.x), u, p.y), n, p.z)
+    let g = w_mad(w_mad(w_scale(t, m.x), u, m.y), n, m.z)
+    save_speed(st, q.a, q.wa, w_mad(s.va, f, splat(0.0) - load(d, F_IMA * 4)), w_sub(s.wa, w_sym(d, F_IA, w_add(w_cross(load3(d, F_CA), f), g))))
+    save_speed(st, q.b, q.wb, w_mad(s.vb, f, load(d, F_IMB * 4)), w_add(s.wb, w_sym(d, F_IB, w_add(w_cross(load3(d, F_CB), f), g))))
+}
+/// Applies last step's pushes at once.
+fn contacts_warm(d: [f32], q: Lanes, st: [Atomic<u64>], imp: [Atomic<u64>]) {
+    assert d.len() == BLOCK && imp.len() == WORDS && q.points <= 4
+    let zero = splat(0.0)
+    let (sum, mt, mu) = (zero, zero, zero)
     for k in 0..q.points.to_u64() {
-        let p = w_scale(n, load_push(imp, o + k * 2))
-        total = w_add(total, p)
-        ta = w_add(ta, w_cross(load3(d, F_P + k * P_SIZE), p))
-        tb = w_add(tb, w_cross(load3(d, F_P + k * P_SIZE + 3), p))
+        let j = load_push(imp, k * 2)
+        sum = sum + j
+        mt = mt + load(d, (F_P + k * P_SIZE + 1) * 4) * j
+        mu = mu - load(d, (F_P + k * P_SIZE) * 4) * j
     }
-    va = w_mad(va, total, splat(0.0) - load(d, F_IMA * 4))
-    vb = w_mad(vb, total, load(d, F_IMB * 4))
-    wa = w_sub(wa, w_sym(d, F_IA, ta))
-    wb = w_add(wb, w_sym(d, F_IB, tb))
-    save_speed(st, q.a, q.wa, va, wa)
-    save_speed(st, q.b, q.wb, vb, wb)
+    both_pushed(d, q, st, both_of(q, st), W3 { x: load_push(imp, 8), y: load_push(imp, 10), z: sum }, W3 { x: mt, y: mu, z: load_push(imp, 12) })
 }
 
 /// One pass of the soft-contact solver. With `bias` it also pushes overlaps apart; without, it takes the extra speed out again.
-fn contacts_solve(d: [f32], q: Lanes, st: [Atomic<u64>], imp: [Atomic<u64>], o: u64, bias: bool, inv_h: f32) {
-    let (va, wa) = load_speed(st, q.a)
-    let (vb, wb) = load_speed(st, q.b)
-    let (da, qa) = load_shift(st, q.a)
-    let (db, qb) = load_shift(st, q.b)
-    let n = load3(d, F_N)
-    let (ima, imb) = (load(d, F_IMA * 4), load(d, F_IMB * 4))
+fn contacts_solve(d: [f32], q: Lanes, st: [Atomic<u64>], imp: [Atomic<u64>], bias: bool, inv_h: f32) {
+    assert d.len() == BLOCK && imp.len() == WORDS && q.points <= 4
+    let s = both_of(q, st)
+    let (n, t, u, ca, cb) = (load3(d, F_N), load3(d, F_T), load3(d, F_U), load3(d, F_CA), load3(d, F_CB))
     let zero = splat(0.0)
     let jn = [zero; 4]
     let total = zero
     let points = q.points.to_u64()
     for k in 0..points {
-        jn[k] = load_push(imp, o + k * 2)
+        jn[k] = load_push(imp, k * 2)
         total = total + jn[k]
     }
+    let (v, w) = (w_sub(w_add(s.vb, w_cross(s.wb, cb)), w_add(s.va, w_cross(s.wa, ca))), w_sub(s.wb, s.wa))
+    let (vn, wt, wu) = (w_dot(n, v), w_dot(t, w), w_dot(u, w))
     // Friction first, so the normals have the last word.
-    {
-        let (t, u, ca, cb) = (load3(d, F_T), load3(d, F_U), load3(d, F_CA), load3(d, F_CB))
-        let (j1, j2, jw) = (load_push(imp, o + 8), load_push(imp, o + 10), load_push(imp, o + 12))
-        let limit = load(d, F_MU * 4) * total
-        let spin = jw - load(d, F_MW * 4) * w_dot(n, w_sub(wb, wa))
-        let most = limit * load(d, F_LEVER * 4)
-        spin = f4max(zero - most, f4min(most, spin))
-        let dw = spin - jw
-        wa = w_sub(wa, w_sym(d, F_IA, w_scale(n, dw)))
-        wb = w_add(wb, w_sym(d, F_IB, w_scale(n, dw)))
-        let slip = w_sub(w_add(vb, w_cross(wb, cb)), w_add(va, w_cross(wa, ca)))
-        let a1 = j1 - load(d, F_MT * 4) * w_dot(t, slip)
-        let a2 = j2 - load(d, F_MU2 * 4) * w_dot(u, slip)
-        let len2 = a1 * a1 + a2 * a2
-        let over = len2 > limit * limit
-        let k = std.simd.f32x4.select(over, limit / std.simd.f32x4.sqrt(f4max(len2, splat(1.0e-20))), splat(1.0))
-        a1 = a1 * k
-        a2 = a2 * k
-        let p = w_add(w_scale(t, a1 - j1), w_scale(u, a2 - j2))
-        va = w_mad(va, p, zero - ima)
-        vb = w_mad(vb, p, imb)
-        wa = w_sub(wa, w_sym(d, F_IA, w_cross(ca, p)))
-        wb = w_add(wb, w_sym(d, F_IB, w_cross(cb, p)))
-        save_push(imp, o + 8, a1)
-        save_push(imp, o + 10, a2)
-        save_push(imp, o + 12, spin)
-    }
-    let apart = w_dot(n, w_sub(db, da))
-    let (ga, gb) = (swing_of(qa, n), swing_of(qb, n))
+    let (j1, j2, jw) = (load_push(imp, 8), load_push(imp, 10), load_push(imp, 12))
+    let limit = load(d, F_MU * 4) * total
+    let most = limit * load(d, F_LEVER * 4)
+    let spin = f4max(zero - most, f4min(most, jw - load(d, F_MW * 4) * w_dot(n, w)))
+    let dw = spin - jw
+    let z = load3(d, F_TWIST)
+    let a1 = j1 - load(d, F_MT * 4) * (w_dot(t, v) + z.x * dw)
+    let a2 = j2 - load(d, F_MU2 * 4) * (w_dot(u, v) + z.y * dw)
+    let len2 = a1 * a1 + a2 * a2
+    let k = std.simd.f32x4.select(len2 > limit * limit, limit / std.simd.f32x4.sqrt(f4max(len2, splat(1.0e-20))), splat(1.0))
+    a1 = a1 * k
+    a2 = a2 * k
+    save_push(imp, 8, a1)
+    save_push(imp, 10, a2)
+    save_push(imp, 12, spin)
+    let (d1, d2) = (a1 - j1, a2 - j2)
+    let (rt, ru) = (load3(d, F_RUB_T), load3(d, F_RUB_U))
+    vn = vn + z.z * dw + rt.x * d1 + ru.x * d2
+    wt = wt + load(d, F_TWIST * 4 + 12) * dw + rt.y * d1 + ru.y * d2
+    wu = wu + load(d, F_TWIST * 4 + 16) * dw + rt.z * d1 + ru.z * d2
+    let (push, mt, mu) = (zero, zero, zero)
     let (rate, ms, keep) = (load(d, F_SOFT * 4), load(d, F_SOFT * 4 + 4), load(d, F_SOFT * 4 + 8))
+    // How the gap grows with the bodies' shift, at the middle and along T and U. Nothing moves between this pass and the next with `bias`, which finds the gaps ready.
+    let (g0, gt, gu) = (zero, zero, zero)
+    if !bias {
+        let (da, qa) = load_shift(st, q.a)
+        let (db, qb) = load_shift(st, q.b)
+        let (ga, gb) = (swing_of(qa, n), swing_of(qb, n))
+        let g = w_sub(gb, ga)
+        g0 = w_dot(n, w_sub(db, da)) + w_dot(cb, gb) - w_dot(ca, ga)
+        gt = w_dot(t, g)
+        gu = w_dot(u, g)
+    }
     for k in 0..points {
         let f = F_P + k * P_SIZE
-        let (ra, rb) = (load3(d, f), load3(d, f + 3))
-        let s = load(d, (f + 6) * 4) + apart + w_dot(rb, gb) - w_dot(ra, ga)
-        let open = s > zero
-        let vn = w_dot(n, w_sub(w_add(vb, w_cross(wb, rb)), w_add(va, w_cross(wa, ra))))
-        let mass = load(d, (f + 7) * 4)
+        let (x, y, mass, c) = (load(d, f * 4), load(d, f * 4 + 4), load(d, f * 4 + 12), load3(d, f + 4))
+        let near = vn + y * wt - x * wu
         let next = if bias {
+            let s = load_push(imp, W_GAP + k * 2)
+            let open = s > zero
             let b = std.simd.f32x4.select(open, s * splat(inv_h), f4max(rate * f4min(s + splat(SLOP), zero), splat(-3.0)))
-            let m = std.simd.f32x4.select(open, splat(1.0), ms)
-            let e = std.simd.f32x4.select(open, zero, keep)
-            jn[k] - mass * m * (vn + b) - e * jn[k]
+            jn[k] - mass * std.simd.f32x4.select(open, splat(1.0), ms) * (near + b) - std.simd.f32x4.select(open, zero, keep) * jn[k]
         } else {
-            let b = std.simd.f32x4.select(open, s * splat(inv_h), zero)
-            jn[k] - mass * (vn + b)
+            let s = load(d, f * 4 + 8) + g0 + x * gt + y * gu
+            save_push(imp, W_GAP + k * 2, s)
+            jn[k] - mass * (near + f4max(s, zero) * splat(inv_h))
         }
         next = f4max(next, zero)
-        let p = w_scale(n, next - jn[k])
-        va = w_mad(va, p, zero - ima)
-        vb = w_mad(vb, p, imb)
-        wa = w_sub(wa, w_sym(d, F_IA, w_cross(ra, p)))
-        wb = w_add(wb, w_sym(d, F_IB, w_cross(rb, p)))
-        save_push(imp, o + k * 2, next)
+        let j = next - jn[k]
+        vn = vn + c.x * j
+        wt = wt + c.y * j
+        wu = wu + c.z * j
+        push = push + j
+        mt = mt + y * j
+        mu = mu - x * j
+        save_push(imp, k * 2, next)
         jn[k] = next
     }
     if !bias {
         // What this substep pushed in all, for events.
-        let sum = load_push(imp, o + 14)
+        let sum = load_push(imp, 14)
         for k in 0..points { sum = sum + jn[k] }
-        save_push(imp, o + 14, sum)
+        save_push(imp, 14, sum)
     }
-    save_speed(st, q.a, q.wa, va, wa)
-    save_speed(st, q.b, q.wb, vb, wb)
+    both_pushed(d, q, st, s, W3 { x: d1, y: d2, z: push }, W3 { x: mt, y: mu, z: dw })
 }
 
 /// After the last substep: points that hit fast and were pushed on leave with their share of that speed.
-fn contacts_bounce(d: [f32], q: Lanes, st: [Atomic<u64>], imp: [Atomic<u64>], o: u64) {
-    let e = load(d, F_BOUNCE * 4)
-    let zero = splat(0.0)
+fn contacts_bounce(d: [f32], q: Lanes, st: [Atomic<u64>], imp: [Atomic<u64>], bo: [Atomic<u64>]) {
+    assert d.len() == BLOCK && bo.len() == B_WORDS && imp.len() == WORDS && q.points <= 4
+    let (e, zero) = (load_push(bo, 0), splat(0.0))
     if !std.simd.boolx4.any(e > zero) { return }
-    let (va, wa) = load_speed(st, q.a)
-    let (vb, wb) = load_speed(st, q.b)
+    let s = both_of(q, st)
     let n = load3(d, F_N)
-    let (ima, imb) = (load(d, F_IMA * 4), load(d, F_IMB * 4))
-    let sum = load_push(imp, o + 14)
+    let (v, w) = (w_sub(w_add(s.vb, w_cross(s.wb, load3(d, F_CB))), w_add(s.va, w_cross(s.wa, load3(d, F_CA)))), w_sub(s.wb, s.wa))
+    let (vn, wt, wu) = (w_dot(n, v), w_dot(load3(d, F_T), w), w_dot(load3(d, F_U), w))
+    let (push, mt, mu) = (zero, zero, zero)
     for k in 0..q.points.to_u64() {
         let f = F_P + k * P_SIZE
-        let (ra, rb) = (load3(d, f), load3(d, f + 3))
-        let first = load(d, (f + 8) * 4)
-        let j = load_push(imp, o + k * 2)
-        let on = (first < splat(-1.0)) & (j > zero) & (e > zero)
-        let vn = w_dot(n, w_sub(w_add(vb, w_cross(wb, rb)), w_add(va, w_cross(wa, ra))))
-        let next = std.simd.f32x4.select(on, f4max(j - load(d, (f + 7) * 4) * (vn + e * first), zero), j)
-        let p = w_scale(n, next - j)
-        va = w_mad(va, p, zero - ima)
-        vb = w_mad(vb, p, imb)
-        wa = w_sub(wa, w_sym(d, F_IA, w_cross(ra, p)))
-        wb = w_add(wb, w_sym(d, F_IB, w_cross(rb, p)))
-        save_push(imp, o + k * 2, next)
-        sum = sum + next - j
+        let (x, y, c, first) = (load(d, f * 4), load(d, f * 4 + 4), load3(d, f + 4), load_push(bo, 2 + k * 2))
+        let old = load_push(imp, k * 2)
+        let on = (first < splat(-1.0)) & (old > zero) & (e > zero)
+        let next = std.simd.f32x4.select(on, f4max(old - load(d, f * 4 + 12) * (vn + y * wt - x * wu + e * first), zero), old)
+        let j = next - old
+        vn = vn + c.x * j
+        wt = wt + c.y * j
+        wu = wu + c.z * j
+        push = push + j
+        mt = mt + y * j
+        mu = mu - x * j
+        save_push(imp, k * 2, next)
     }
-    save_push(imp, o + 14, sum)
-    save_speed(st, q.a, q.wa, va, wa)
-    save_speed(st, q.b, q.wb, vb, wb)
+    save_push(imp, 14, load_push(imp, 14) + push)
+    both_pushed(d, q, st, s, W3 { x: zero, y: zero, z: push }, W3 { x: mt, y: mu, z: zero })
 }

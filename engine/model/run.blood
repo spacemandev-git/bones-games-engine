@@ -72,7 +72,7 @@ fn Builder.line(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad }
             if b.finish_of(m) is .None { fail b.no_material(l.no, m, finish_names()) }
             b.mat = m.clone()
         }
-        if a.word("color") is .Some(c) { b.tone = .Some(c.clone()) }
+        if a.colour()? is .Some(c) { b.tone = .Some(c.clone()) }
         for i in 0..a.items.len() { if !a.used[i] && a.items[i].0.is_empty() { if a.items[i].1 is .Word { v: w } { if age_word(w) is .Some(x) {
             b.age = x
             a.used[i] = true
@@ -157,7 +157,7 @@ fn Builder.copies(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad
             if b.finish_of(m) is .None { fail b.no_material(l.no, m, finish_names()) }
             b.mat = m.clone()
         }
-        if a.word("color") is .Some(c) { b.tone = .Some(c.clone()) }
+        if a.colour()? is .Some(c) { b.tone = .Some(c.clone()) }
         b.keep = a.keep(b.keep)?
         a.finish()?
         b.parent = i.to_i32()
@@ -179,6 +179,8 @@ fn Builder.copies(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad
         let ax = axis_word(w) ?? 3
         if ax == 3 { fail fault(l.no, "mirror takes x, y or z") }
         let at = a.key("at", 0.0)?
+        // About the middle of a part, wherever that is.
+        for key in ["in", "on"] { if a.word(key) is .Some(w) { at += axis_of(b.here().inverse().mul(b.logic[b.latest(w, l.no)?]).translation, ax) } }
         a.finish()?
         b.once(l, math.Transform.IDENTITY, "_a", [])
         let m = math.Transform.from_scale(with_axis(math.Vec3.ONE, ax, -1.0))
@@ -457,15 +459,18 @@ fn Builder.part(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad }
         return
     }
     let own = l.shape == "copy" && !a.has("mat") && !a.has("color")
+    let fade = b.fade(mut a)?
     let look: u32 = if own { 0 } else { b.look(mut a)? }
     let (s, line_up) = b.make(mut a)?
     if !own { b.repaint(mut s, look) }
-    b.settle(l.name, mut a, move s, line_up)?
+    b.settle(l.name, mut a, move s, line_up, fade)?
 }
 /// What every new body goes through: changes, place, pivot, surface settings.
-fn Builder.settle(mut b: Builder, name: str, mut a: Args, move s: Solid, line_up: Option<math.Transform>) needs { std.tasks.Tasks } fails { Bad } {
+fn Builder.settle(mut b: Builder, name: str, mut a: Args, move s: Solid, line_up: Option<math.Transform>, fade: Option<Fade>) needs { std.tasks.Tasks } fails { Bad } {
     let p = Part { name: "" }
     b.change(mut a, mut s, mut p.smooth)?
+    if fade is .Some(f) { s.shade_along(f) }
+    b.brush(mut a, mut s, fade is .Some(_))?
     let light = a.key("tint", 1.0)?
     if light != 1.0 {
         s.full_tint()
@@ -517,7 +522,7 @@ fn Builder.instance(mut b: Builder, def: Line, name: str, mut a: Args) needs { s
     }
     let i = b.empty(name, mut a)?
     if a.word("mat") is .Some(m) { b.mat = m.clone() }
-    if a.word("color") is .Some(c) { b.tone = .Some(c.clone()) }
+    if a.colour()? is .Some(c) { b.tone = .Some(c.clone()) }
     b.keep = a.keep(b.keep)?
     a.finish()?
     b.parent = i.to_i32()
@@ -553,6 +558,7 @@ fn Builder.stop(mut b: Builder) -> Bad {
 fn Builder.blob(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad } {
     if l.body.len() == 0 { fail fault(l.no, "a blob needs indented lumps below it: ball, limb, box, cylinder or torus") }
     let a = b.args(l)?
+    let fade = b.fade(mut a)?
     let look = b.look(mut a)?
     let keep = b.save()
     b.in_clay = true
@@ -579,15 +585,19 @@ fn Builder.blob(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad }
     if chips[0] > 0.0 { c.chip(chips[0], chips[1].to_u32()) }
     let box = c.bounds()
     let d = box.max.sub(box.min)
-    let cell = a.key("cell", fmax(d.x, fmax(d.y, d.z)) / (if b.v.sides > 0 { fmin(b.v.sides.to_f32() * 1.5, 44.0) } else { 44.0 } * b.detail))?
+    let few = b.coarse()
+    let cell = a.key("cell", if few { fmax(d.x, fmax(d.y, d.z)) / 30.0 } else { 0.0 })?
+    if few { cell = fmax(cell, fmax(d.x, fmax(d.y, d.z)) / 40.0) } else if !a.has("cell") { cell = fmax(d.x, fmax(d.y, d.z)) / (if b.v.sides > 0 { fmin(b.v.sides.to_f32() * 1.5, 44.0) } else { 44.0 } * b.detail) }
     if cell <= 0.0 { fail fault(l.no, "cell must be above 0") }
     let loose = a.key("simplify", 0.05)?
+    let lumps = c.lumps.len()
     let s = b.fire(move c, cell, loose)?
     if s.faces() == 0 { fail fault(l.no, "blob `${brief(l.name)}` comes out empty; are its lumps bigger than cell=${digits(cell)}?") }
+    if few { b.fold(mut s, lumps) }
     s.paint(look)
     a.items.push(("smooth", .Num { v: a.key("smooth", if chips[0] > 0.0 { 24.0 } else { 60.0 })? }))
     a.used.push(false)
-    b.settle(l.name, mut a, move s, .None)?
+    b.settle(l.name, mut a, move s, .None, fade)?
 }
 fn Builder.combine(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad } {
     let a = b.args(l)?
@@ -636,9 +646,15 @@ fn Builder.edit(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad }
         b.change(mut a, mut s, mut smooth)?
         b.refit(s)
         if a.has("mat") || a.has("color") {
+            let fade = b.fade(mut a)?
             let look = b.look(mut a)?
             b.repaint(mut s, look)
+            if fade is .Some(f) {
+                s.tint.clear()
+                s.shade_along(f)
+            }
         }
+        b.brush(mut a, mut s, false)?
         let prints = std.mem.take(mut a.prints)
         b.stamp(mut s, prints, a.no)?
         b.kit.parts[i].keep = a.keep(b.kit.parts[i].keep)?
@@ -777,6 +793,12 @@ fn assembled(r: Recipe, move b: Builder, choice: style.Choice) -> (Kit, Tape) ne
         fail Bad { text: "the recipe makes no parts, only shapes that it or a recipe which uses it can place; add a line such as `a: $s`" }
     }
     if b.kit.parts.len() == 0 { fail Bad { text: "the recipe makes no parts; start with a line such as `body: box (1, 1, 1) mat=oak`" } }
+    if b.coarse() && b.whole == 0.0 {
+        // Now that its size is known, everything once more with the number of faces that this makes of it.
+        let size = fmax(longest(b.kit.bounds()), 0.000001)
+        return assembled(r, Builder { given: std.mem.take(mut b.given), asked_files: b.asked_files, tape: std.mem.take(mut b.tape), fired: std.mem.take(mut b.fired), whole: size }, choice)?
+    }
+    if b.coarse() { b.leave_out() }
     if stand {
         let down = v3(0.0, -b.kit.bounds().min.y, 0.0)
         for i in 0..b.kit.parts.len() { if b.kit.parts[i].parent < 0 { b.kit.parts[i].place.translation = b.kit.parts[i].place.translation.add(down) } }

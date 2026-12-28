@@ -12,6 +12,8 @@ struct Maker {
     price: Vec<u8> = []
     /// The cells before the last fill that blocks, those that can be reached now, and the next room to look after; -1 when all is mended.
     old: Vec<u8> = [], feet: Vec<bool> = [], mend: i32 = -1
+    /// What nobody can get to still looks as if one could.
+    open_yet: bool = true
     /// Cells where the things of a line may stand.
     spots: Vec<(i32, i32)> = []
     /// From the side: the cells that the hero passes in the air on its proved way, in this order.
@@ -118,7 +120,9 @@ fn Maker.prices(mut m: Maker, f: Fill, s: seed.Seed) -> bool {
         let (x, y) = (k.to_i32() % w, k.to_i32() / w)
         let rim = std.num.min(std.num.min(x, w - 1 - x), std.num.min(y, h - 1 - y))
         m.price.push(if stream { if m.g.held[k] || m.g.room[k] { 0 } else { (2 + noise(s, x, y, 9) / 2600).to_u8() } } else if !m.yields(f, k) || !m.passes(f.tests, k) { 0 } else {
-            (1 + noise(s, x, y, f.size) / 6000 + noise(fine, x, y, std.num.max(f.size / 3, 2)) / 12000 + (if f.from == 0 && rim < 4 { (4 - rim) * 14 } else { 0 })).to_u8()
+            // Hills hold it up, so that it gets bays and tongues. Land keeps off the rim of the map.
+            let (hill, own) = (noise(s, x, y, f.size) >> 8, noise(fine, x, y, std.num.max(f.size / 3, 2)) >> 8)
+            if f.from == 0 && f.first && rim < 2 + noise(fine, x + 500, y, 9) * 9 / 65536 { 0 } else { (1 + hill * hill / 2000 + own * own / 6000 + (if f.from == 0 && rim < 5 { (5 - rim) * 14 } else { 0 })).to_u8() }
         })
     }
     true
@@ -145,6 +149,30 @@ fn Maker.mended(mut m: Maker) -> bool {
     }
     m.mend = -1
     false
+}
+/// What nobody can get to becomes like what stands round it: trees, rock, sea. Not what is kept, nor what a line `prove` asks about: that has to be found out.
+fn Maker.close_off(mut m: Maker) {
+    let (l, feet): (Level, Vec<i32>) = (m.lv.clone(), m.lv.steps([m.lv.start]))
+    let asked = [q.clone() for q in l.rooms if m.r.proves.any({ p => p.of == q.role || p.of == q.name || (p.what is .Rooms) })]
+    let seen: Vec<bool> = [feet[k] >= 0 || m.g.held[k] || !l.open(k.to_i32() % l.w, k.to_i32() / l.w) for k in 0..l.cells.len()]
+    for k in 0..seen.len() {
+        if seen[k] { continue }
+        let (list, i, round, keep): (Vec<u64>, u64, Vec<i32>, bool) = ([k], 0, Vec.filled(256, 0i32), false)
+        seen[k] = true
+        while i < list.len() {
+            let (x, y) = (list[i].to_i32() % l.w, list[i].to_i32() / l.w)
+            i += 1
+            for q in asked { let (cx, cy) = (q.x + q.w / 2, q.y + q.h / 2); keep = keep || (x, y) == (cx, cy) }
+            for s in SIDES {
+                if !l.has(x + s.1, y + s.2) { continue }
+                let n = ((y + s.2) * l.w + x + s.1).to_u64()
+                if !seen[n] { seen[n] = true; list.push(n) } else if l.means(l.cells[n]) & SOLID != 0 { round[l.cells[n].to_u64()] += 1 }
+            }
+        }
+        let best: u64 = 0
+        for c in 0..256u64 { if round[c] > round[best] { best = c } }
+        if best > 0 && !keep { for c in list { m.lv.cells[c] = best.to_u8() } }
+    }
 }
 /// Some lakes, woods or lands, each in one piece: they grow from a point, first where the noise is low. One a slice; true while there are more.
 fn Maker.lakes(mut m: Maker, f: Fill, s: seed.Seed) -> bool {

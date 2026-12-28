@@ -1,0 +1,90 @@
+/// A bot's direct line beside its WebSocket, as a browser has one: `rtc` on a UDP socket of its own, through the same weather as other packets.
+namespace swarm
+
+const CALL_CARD: u16 = 65528
+/// As in `net.Beside`: a line that says nothing for so long is given up, one that does not stand after so long too, and then comes a rest, here a short one.
+const SILENT_MS: u64 = 1000
+const TRY_MS: u64 = 12000
+struct Straight {
+    line: Line
+    /// One, once the first line was wanted.
+    peer: Vec<rtc.Peer> = []
+    open: bool = false
+    /// It dies in silence at this moment; 0: not this one.
+    dies: u64 = 0
+    heard: u64 = 0
+    began: u64 = 0
+    again: u64 = 0
+}
+fn Straight.new(p: Plan, seed: u64) -> Straight { Straight { line: Line.new(false, p.weather, seed) } }
+fn dice_of(mut r: net.Rng) -> [u8; 32] {
+    let d: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { d[i] = (r.next() >> 40 & 255).to_u8() }
+    d
+}
+/// Whether packets go this way now.
+fn Straight.up(s: Straight, now: u64) -> bool { s.open && now <= s.heard + SILENT_MS }
+/// Hands the socket what the line has to say. A dead one says nothing.
+fn Straight.flush(mut s: Straight, fd: std.os.Fd, now: u64) needs { std.sys.Net } {
+    if s.peer.is_empty() { return }
+    let out: Vec<rtc.Packet> = []
+    s.peer[0].flush(now, mut out)
+    if s.dies != 0 && now >= s.dies { return }
+    for x in out { let _ = s.line.send(fd, now, x.data) }
+}
+/// The packets that came on the line.
+fn Straight.take(mut s: Straight, fd: std.os.Fd, now: u64, port: u16, mut got: Vec<Vec<u8>>) needs { std.sys.Net } {
+    if s.peer.is_empty() { return }
+    let raw: Vec<Vec<u8>> = []
+    let _ = s.line.receive(fd, now, mut raw)
+    if s.dies != 0 && now >= s.dies { return }
+    for d in raw { let _ = s.peer[0].receive(now, 0x7f000001, port.to_u32(), d) }
+    for m in std.mem.take(mut s.peer[0].mail) {
+        s.heard = now
+        got.push(m.data.clone())
+    }
+    if s.peer[0].state is .Open && !s.open {
+        s.open = true
+        s.heard = now
+    }
+}
+/// Ends it without a word, as a browser does that finds it silent.
+fn Straight.drop(mut s: Straight, now: u64, rest: u64) {
+    s.peer.clear()
+    s.open = false
+    s.dies = 0
+    s.again = now + rest
+}
+
+/// Begins, watches and ends the lines of one bot.
+fn straighten(p: Plan, now: u64, k: u64, id: rtc.Identity, mut bots: Vec<Bot>, mut lanes: Vec<Option<std.os.Fd>>, mut poll: std.sys.Poller, mut t: Tally) needs { std.sys.Net, std.sys.Poll } {
+    if !bots[k].straight { return }
+    if bots[k].life is .In && bots[k].lane.peer.is_empty() && now >= bots[k].lane.again && bots[k].line.stage is .Ready {
+        let .Some(fd) = dial(false, p.port, 256 + bots[k].uid / 30 + 1) else {
+            bots[k].lane.again = now + 1000
+            return
+        }
+        std.sys.Poll.register_fd(mut poll, std.os.Fd.borrow(fd), std.sys.Token { raw: k + bots.len() }, std.sys.Interest.of(.Readable)) catch { std.sys.IoError { .. } => t.note("the poller takes no more") }
+        let old = std.mem.replace(mut lanes[k], .Some(move fd))
+        if move old is .Some(f) { std.sys.Net.close_quiet(move f) }
+        let dice = dice_of(mut bots[k].r)
+        let peer = rtc.Peer.new(id, true, dice)
+        bots[k].lane.line.begin()
+        bots[k].lane.began = now
+        // A third of them dies after a while: nothing comes and goes any more, and nobody says so.
+        if p.churn > 0.0 && bots[k].r.below(3) == 0 { bots[k].lane.dies = now + 1000 + bots[k].r.below(4000) }
+        let _ = bots[k].session.tell(CALL_CARD, peer.card().pack(), true)
+        bots[k].lane.peer.push(move peer)
+    }
+    if bots[k].lane.peer.is_empty() { return }
+    let stood = bots[k].lane.open
+    let closed = bots[k].lane.peer[0].state is .Closed(_)
+    if closed || stood && !bots[k].lane.up(now) || !stood && now > bots[k].lane.began + TRY_MS || !(bots[k].life is .In) {
+        if stood && bots[k].life is .In { t.fell += 1 } else if !stood && bots[k].life is .In && bots[k].lane.dies == 0 { t.unmet += 1 }
+        let rest = 500 + bots[k].r.below(1500)
+        bots[k].lane.drop(now, rest)
+        hang_up(k, mut lanes, mut poll)
+        // What was lost on it is sent again, and they learn that we are back here.
+        bots[k].session.moved()
+    }
+}

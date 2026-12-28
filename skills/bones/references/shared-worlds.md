@@ -46,6 +46,19 @@ What goes wrong at first:
 - `World` cannot open files, clocks or sockets. Work of that kind belongs to the program around it.
 - After an update of the engine a new library may be missing: `tools/blood pkg fetch`.
 
+### Shots that count where they were aimed
+Others are shown 0.2 s late and more. Say once what can be hit, and every shot is judged by what the shooter's screen showed:
+```blood
+s.hull(PERSON, net.Hull { radius: 0.4, height: 1.8 })                         // before anybody comes
+if q & FIRE != 0 { if s.shot(uid, [me.x, 1.6, me.z], end) is .Some(h) { world.hurt(h.id) } }   // after the shooter's own step; `end`: where a wall stops it
+```
+What flies: keep `s.late(uid)` with it when it is fired, then ask `s.fly(uid, late, was, now)` in every tick, and let the shooter's game draw it at once. A blow or a blast: `s.ball`. `games/start_world` throws apples so.
+Somebody can be hit who has just stepped behind a wall: `ServerDesc.recall` says how many ticks back that may be.
+
+### What only some may know
+In `Shape`, `net.Field { to: .Owner }` is told to the thing's owner alone; `.Group` to their group, `.Key(3)` to whoever has it by `s.keys(uid, 1 << 3)`. Everybody else reads 0, and nothing in the packets tells that there is more.
+A whole thing: `net.Place { key: 3, .. }` for traps and spies, `s.hide(uid, id, true)` for one player who cannot see it. Give hidden things ids that tell nothing. What you `tell` you hide yourself. **In a room with rollback every machine knows everything: no hidden cards there.**
+
 **For others**: `tools/blood build my_world.main -o build/my_world`, then `build/my_world serve --lan --data FOLDER`. `FOLDER/server.key` is what makes it your server: one copy apart, guarded like a password, not in ordinary backups.
 32 players from one address are let in, the next ones are told why not; `--per-address` raises it. `build/my_world crowd 120` sends a crowd there.
 Limits of your own by address: `who.place` in `admit`, one number for all who call from the same address. Guests come back as somebody new, so count them by `place`, not by `uid`.

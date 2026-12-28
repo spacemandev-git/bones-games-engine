@@ -1,0 +1,307 @@
+namespace realm
+
+// Playing a recording again: the same program, the same world, nobody there. What came in is given to the world as it came, tick by tick and as fast
+// as the machine can, and what it shows is held against the check of each tick.
+
+/// How a recording is played; set by `--replay` and its like.
+pub struct ReplayDesc {
+    /// The folder of a recording, its last run, or one file. Empty: nothing is replayed, the server serves.
+    pub from: str = ""
+    /// Another run than the last one.
+    pub run: u64 = 0
+    /// Play up to this tick. 0: to the end.
+    pub to: u32 = 0
+    /// Write what this thing looks like in every tick in which it changed; 0: none.
+    pub thing: u32 = 0
+    /// Start with the last whole state before `to`, not with the first.
+    pub near: bool = false
+    /// Answer in JSON.
+    pub json: bool = false
+}
+/// What did not come out as it was recorded.
+@derive(std.Json) pub struct Fault {
+    pub tick: u32
+    /// "thing 7", "things", "inputs", "words", "store" or "state".
+    pub what: str
+    pub text: str
+}
+/// A recording that is being played.
+pub struct Replay {
+    pub game: str = ""
+    pub version: u32 = 0
+    pub tick_rate: u32 = 0
+    /// Seconds since 1970, when the part began that is played now.
+    pub began: u64 = 0
+    /// Whether it holds what people wrote.
+    pub words: bool = false
+    pub server: net.Server
+    pub store: Store
+    pub tick: u32 = 0
+    pub ticks: u64 = 0
+    pub faults: Vec<Fault> = []
+    /// Pieces that are blank in the recording: what comes after them may differ for that reason alone.
+    pub blanks: u64 = 0
+    pub first_blank: u32 = 0
+    /// How many messages and records of the store were left out when it was recorded, up to the part that is played.
+    pub left_out: u64 = 0
+    /// Why it cannot be read on; empty when it ended as it should or was cut off by a crash.
+    pub trouble: str = ""
+    parts: Vec<Vec<u8>>
+    next: u64 = 0
+    tape: net.Slip = net.Slip { data: [] }
+    intake: net.Intake = net.Intake {}
+    /// Whether the world has begun.
+    begun: bool = false
+    coming: u32 = 0
+}
+/// The bytes of one part, unpacked: all pieces that are whole.
+fn unreel(raw: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let unzip = std.compress.zstd.Decoder.with_options(std.compress.zstd.DecodeOptions { max_out: 1 << 32 })
+    let at: u64 = 0
+    while at + 12 <= raw.len() {
+        let n = std.bytes.load_u32_le(raw, at).to_u64()
+        if at + 12 + n > raw.len() { break }
+        let z = raw[at + 12..at + 12 + n]
+        if std.hash.xxh64(z, 0) != std.bytes.load_u64_le(raw, at + 4) { break }
+        try { unzip.push(z, mut out)? } catch { _ => break }
+        at += 12 + n
+    }
+    out
+}
+/// Opens the recording that `game.replay` names, for a world with these settings: the last run in a folder, `run` of it, or one file. In a test:
+/// ```
+/// let r = realm.Replay.open(realm.RealmDesc { replay: realm.ReplayDesc { from: "tests/sunday.rec" }, ..town_desc() })?
+/// while r.step(mut town) { assert town.gold() >= 0 }
+/// ```
+pub fn Replay.open(game: RealmDesc) -> Replay needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, Trouble } {
+    let d = game.replay
+    let files: Vec<str> = []
+    if d.from.ends_with(".rec") { files.push(d.from.clone()) } else {
+        let all = parts_of(d.from)?
+        if all.is_empty() { fail Trouble { why: "${d.from} holds no recording" } }
+        let run = if d.run != 0 { d.run } else { all[all.len() - 1].0 }
+        for p in all { if p.0 == run { files.push(p.2.clone()) } }
+        if files.is_empty() { fail Trouble { why: "there is no run $run in ${d.from}" } }
+    }
+    Replay.of([std.sys.Fs.read(f)? for f in files], game)?
+}
+/// What stands at the beginning of a part.
+struct Head { game: str, version: u32, tick_rate: u32, began: u64, first: bool, words: bool, tick: u32, saved: u64, round: u64, left_out: u64 }
+fn read_head(mut t: net.Slip) -> Head fails { Trouble } {
+    if t.byte() != REC_START { fail Trouble { why: "this is no recording" } }
+    let v = t.varint()
+    if v != REC_VERSION { fail Trouble { why: "this recording is of another version of Bones ($v, not $REC_VERSION)" } }
+    let game = text_of(t.piece())
+    let (version, tick_rate, began) = (t.varint(), t.varint(), t.varint())
+    let (first, words) = (t.byte() == 1, t.byte() == 1)
+    let (tick, saved, round, left_out) = (t.varint(), t.varint(), t.varint(), t.varint())
+    if t.bad { fail Trouble { why: "the recording breaks off in its first line" } }
+    Head { game, version: low32(version), tick_rate: low32(tick_rate), began, first, words, tick: low32(tick), saved, round, left_out }
+}
+fn low32(v: u64) -> u32 { (v & 0xffffffff).to_u32() }
+fn text_of(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+/// Plays the parts of one run that lie in memory: for tests that carry their recording with them.
+pub fn Replay.of(move parts: Vec<Vec<u8>>, game: RealmDesc) -> Replay needs { std.sys.Random } fails { Trouble } {
+    let d = game.replay
+    let r = Replay { server: net.Server.new(game.server_desc()), store: Store.in_memory()?, parts }
+    if d.near && d.to != 0 {
+        for i in 0..r.parts.len() {
+            let t = net.Slip { data: unreel(first_piece(r.parts[i])) }
+            let h = read_head(mut t)?
+            if h.tick < d.to && (i == 0 || !h.first) { r.next = i }
+        }
+    }
+    r
+}
+fn first_piece(raw: [u8]) -> [u8] {
+    if raw.len() < 12 { return raw }
+    raw[0..std.num.min(12 + std.bytes.load_u32_le(raw, 0).to_u64(), raw.len())]
+}
+fn Replay.fault(mut r: Replay, move what: str, move text: str) { r.faults.push(Fault { tick: r.tick, what, text }) }
+/// Opens the next part: the first makes the world as it was, later ones are held against it. False: there is none.
+fn Replay.turn_over<W: World>(mut r: Replay, mut w: W) -> bool fails { Trouble } {
+    if r.next >= r.parts.len() { return false }
+    r.tape = net.Slip { data: unreel(r.parts[r.next]) }
+    r.next += 1
+    // Not even its first piece is whole.
+    if r.tape.data.is_empty() { return false }
+    let h = read_head(mut r.tape)?
+    let (state, server) = if h.first { (Vec.new<u8>(), Vec.new<u8>()) } else { (r.tape.piece(), r.tape.piece()) }
+    let rows: Vec<(str, Vec<u8>)> = []
+    for _ in 0..r.tape.varint() {
+        rows.push((text_of(r.tape.piece()), r.tape.piece()))
+        if r.tape.bad { fail Trouble { why: "the recording breaks off in the store" } }
+    }
+    r.game = h.game
+    r.version = h.version
+    r.tick_rate = h.tick_rate
+    r.began = h.began
+    r.words = h.words
+    r.left_out = h.left_out
+    r.intake = net.Intake {}
+    if r.begun {
+        // The world has come here by itself. If its own state is another now, then it leaves something out of `save`, or takes something in that is not in the recording.
+        let now = W.save(w)
+        if W.record(w, .State, mut now, h.words) && now != state { r.fault("state", "World.save gives something else than in the recording, first at byte ${apart(now, state)} of ${state.len()}") }
+        return true
+    }
+    r.begun = true
+    r.tick = h.tick
+    for x in rows { let _ = r.store.set(x.0, x.1) }
+    r.store.saved = h.saved
+    r.store.round = h.round
+    r.store.taped = true
+    if h.first {
+        W.open(mut w, mut r.store)
+    } else {
+        if !W.load(mut w, state) { fail Trouble { why: "the world does not take its own state back (World.load), and the beginning of this run is not there any more" } }
+        if !r.server.restore(server) { fail Trouble { why: "what was shown cannot be read: has RealmDesc.server changed?" } }
+    }
+    true
+}
+fn apart(a: [u8], b: [u8]) -> u64 {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n { if a[i] != b[i] { return i } }
+    n
+}
+/// Plays one tick, and all that came before it. False: the recording is over, or cannot be read on (`trouble`).
+pub fn Replay.step<W: World>(mut r: Replay, mut w: W) -> bool {
+    loop {
+        if r.tape.left() == 0 {
+            let more = try { r.turn_over(mut w)? } catch { Trouble { why, .. } => {
+                r.trouble = why
+                false
+            } }
+            if !more { return false }
+            continue
+        }
+        let what = r.tape.byte()
+        if what == REC_TICK { return r.play(mut w) }
+        if what == REC_ADMIT { r.admit(mut w) } else if what == REC_ENTER {
+            let uid = low32(r.tape.varint())
+            r.server.look(uid, 0.0, 0.0)
+            W.enter(mut w, mut r.server, mut r.store, uid)
+        } else if what == REC_LEAVE {
+            let uid = low32(r.tape.varint())
+            W.leave(mut w, mut r.server, mut r.store, uid)
+            r.server.forget(uid)
+        } else if what == REC_MAIL {
+            let uid = low32(r.tape.varint())
+            let c = r.tape.varint()
+            let whole = r.tape.byte() == 1
+            let data = r.tape.piece()
+            if !whole { r.blank() }
+            if !r.tape.bad { W.mail(mut w, mut r.server, mut r.store, uid, net.Mail { from: uid, call: (c / 2 & 0xffff).to_u16(), reliable: c % 2 == 1, data }) }
+        } else if what == REC_WISHES { let _ = W.wishes(mut w) } else {
+            r.trouble = "the recording cannot be read on after tick ${r.tick}"
+            return false
+        }
+        if r.tape.bad {
+            r.trouble = "the recording breaks off after tick ${r.tick}"
+            return false
+        }
+    }
+}
+fn Replay.blank(mut r: Replay) {
+    if r.blanks == 0 { r.first_blank = r.tick + 1 }
+    r.blanks += 1
+}
+fn Replay.admit<W: World>(mut r: Replay, mut w: W) {
+    let uid = low32(r.tape.varint())
+    let bits = r.tape.byte()
+    if r.tape.left() < 8 {
+        r.tape.bad = true
+        return
+    }
+    let place = std.bytes.load_u64_le(r.tape.data, r.tape.at)
+    r.tape.at += 8
+    let name = text_of(r.tape.piece())
+    let whole = r.tape.byte() == 1
+    let extra = r.tape.piece()
+    if r.tape.bad { return }
+    if !whole && !extra.is_empty() { r.blank() }
+    let role: Role = if bits / 4 == 1 { .Moderator } else if bits / 4 == 2 { .Admin } else { .Player }
+    // Whom the world then let in follows in the recording. If it says something else now, that shows.
+    let _ = W.admit(mut w, mut r.store, Login { uid, name, guest: bits & 1 == 1, fresh: bits & 2 == 2, role, extra, place })
+}
+/// The tick itself.
+fn Replay.play<W: World>(mut r: Replay, mut w: W) -> bool {
+    let tick = low32(r.tape.varint())
+    let saved = r.tape.varint()
+    let round = saved + r.tape.varint()
+    let (words, changes) = (r.tape.u32(), r.tape.u32())
+    let sums = [r.tape.u32() for _ in 0..r.server.sums().len()]
+    if !r.intake.give(mut r.server, mut r.tape) {
+        r.trouble = "the recording breaks off after tick ${r.tick}"
+        return false
+    }
+    r.tick = tick
+    r.ticks += 1
+    r.store.saved = saved
+    r.store.round = round
+    r.server.tick = tick
+    W.tick(mut w, mut r.server, mut r.store, tick)
+    let lazy = r.intake.clear(mut r.server)
+    if lazy != 0 { r.fault("inputs", "the world took fewer inputs of $lazy than it did") }
+    for o in r.server.odd(sums) {
+        let of = if o.id == 0 { "things" } else { "thing ${o.id}" }
+        let values = if o.was.is_empty() { "" } else { ": ${o.was} in the recording, ${o.now} now" }
+        r.fault(of, "${o.what}$values")
+    }
+    if words_of(r.server, r.words) != words { r.fault("words", "the world told players something else, or others") }
+    if r.changed(w) != changes { r.fault("store", "the world kept something else") }
+    r.server.pass()
+    true
+}
+/// The same check of what changed in the store as `Journal.changes`.
+fn Replay.changed<W: World>(mut r: Replay, w: W) -> u32 {
+    let j = Journal { words: r.words }
+    j.changes(w, mut r.store)
+}
+/// Runs a recording to its end, or to `d.to`, and says how it went, in words or as JSON. The exit status: 0 it came out the same, 3 it did not, 1 it could not be played.
+fn replay<W: World>(d: RealmDesc, mut w: W) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
+    let p = d.replay
+    let r = try { Replay.open(d)? } catch {
+        std.sys.IoError { kind, path } => {
+            say("replay: ${kind.message()}: $path")
+            return 1
+        }
+        Trouble { why, .. } => {
+            say("replay: $why")
+            return 1
+        }
+    }
+    let began = std.sys.Clock.now()
+    let was = ""
+    let track: Vec<str> = []
+    while (p.to == 0 || r.tick < p.to) && r.step(mut w) {
+        if p.thing != 0 {
+            let now = r.server.describe(p.thing)
+            if now != was {
+                track.push("tick ${r.tick}: ${if now.is_empty() { "not there" } else { now.clone() }}")
+                was = now
+            }
+        }
+        // The first tick that differs is what matters; after it everything may.
+        if !r.faults.is_empty() { break }
+    }
+    let ms = (std.sys.Clock.now() - began) / 1000000
+    if r.ticks > 0 && (r.game != d.game || r.version != d.version) { say("replay: this is a recording of ${r.game} ${r.version}, and this program is ${d.game} ${d.version}: where they differ, so may what comes out") }
+    let rate = std.num.max(r.tick_rate, 1).to_u64()
+    if p.json {
+        print(std.json.encode(Told { game: r.game.clone(), version: r.version, tick: r.tick, ticks: r.ticks, seconds: r.ticks / rate, ms, faults: r.faults.clone(), blanks: r.blanks, first_blank: r.first_blank, left_out: r.left_out, trouble: r.trouble.clone(), track }))
+    } else {
+        for t in track { print(t) }
+        say("replay: ${r.ticks} ticks, ${r.ticks / rate} s of ${r.game}, in $ms ms; now at tick ${r.tick} with ${r.server.count()} things")
+        for f in r.faults { say("replay: tick ${f.tick}: ${f.what}: ${f.text}") }
+        if !r.trouble.is_empty() { say("replay: ${r.trouble}") }
+        if r.blanks > 0 { say("replay: ${r.blanks} pieces are blank, the first before tick ${r.first_blank}, because people may have written them. What differs after that may differ for this reason alone") }
+        if r.left_out > 0 && !r.faults.is_empty() { say("replay: ${r.left_out} messages and records of the store were left out when this was recorded, for the same reason") }
+        if r.faults.is_empty() && r.trouble.is_empty() { say("replay: every tick came out as it was recorded") }
+    }
+    if !r.trouble.is_empty() && r.ticks == 0 { 1 } else if r.faults.is_empty() { 0 } else { 3 }
+}
+/// To where another program reads it, not among the messages.
+fn print(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) catch { std.sys.IoError { .. } => {} } }
+@derive(std.Json) struct Told { game: str, version: u32, tick: u32, ticks: u64, seconds: u64, ms: u64, faults: Vec<Fault>, blanks: u64, first_blank: u32, left_out: u64, trouble: str, track: Vec<str> }
