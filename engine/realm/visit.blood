@@ -52,6 +52,13 @@ pub struct Visit {
     session: net.Session
     handle: i32 = 0
     udp: bool = false
+    /// The line beside the WebSocket, and whether the server knows the WebSocket there is now: only then may the line be used, or there would be no way back.
+    beside: net.Beside = net.Beside {}
+    homed: bool = false
+    /// Packets go beside the WebSocket now.
+    side: bool = false
+    /// Look for such a line natively, too. Browsers always do; native games have UDP. For tests.
+    pub lined: bool = false
     ip: u32 = 0
     port: u32 = 0
     now: VisitState = .Calling
@@ -124,6 +131,9 @@ fn Visit.greet(mut v: Visit, now: u64) needs { plat.Net } {
     v.session = net.Session.dial(key, v.game, v.version, hello, dice, now)
 }
 fn Visit.hang_up(mut v: Visit) needs { plat.Net } {
+    v.beside.close(v.clock)
+    v.homed = false
+    v.side = false
     if v.handle > 0 { plat.Net.close(v.handle) }
     v.handle = 0
 }
@@ -157,6 +167,7 @@ pub fn Visit.pump(mut v: Visit, now: u64) needs { plat.Net } {
         if v.handle <= 0 { return }
     }
     v.take_in(now)
+    if !v.udp { v.take_beside(now) }
     v.read_mail(now)
     if v.now == .Over || v.handle <= 0 { return }
     if v.session.state is .Closed(why) {
@@ -178,6 +189,7 @@ pub fn Visit.pump(mut v: Visit, now: u64) needs { plat.Net } {
             v.again = now + 1000
             plat.Net.close(v.handle)
             v.handle = plat.Net.ws(v.socket_url())
+            v.homed = false
             if v.handle <= 0 { v.lose(now, "The connection was lost.") }
         }
         return
@@ -196,15 +208,30 @@ fn Visit.take_in(mut v: Visit, now: u64) needs { plat.Net } {
         if n < 0 { return }
         if v.udp && (from[0] != v.ip || from[1] != v.port) { continue }
         v.bytes_in += n.to_u64()
-        let _ = v.session.receive(now, v.buffer[0..n.to_u64()])
+        if v.session.receive(now, v.buffer[0..n.to_u64()]) && !v.udp && !v.session.tried() { v.homed = true }
     }
+}
+/// What came on the line beside the WebSocket, and what is to be done about it. One is looked for while we are in the world, and given up when it
+/// says nothing for a second.
+fn Visit.take_beside(mut v: Visit, now: u64) needs { plat.Net } {
+    if !v.lined && !(std.os.target() is .Wasm) { return }
+    v.beside.gap = v.every.to_u64() * 1000 / v.rate.to_u64()
+    let lost = v.beside.update(now, v.uid != 0)
+    if v.beside.take_card() is .Some(card) { let _ = v.session.tell(CALL_CARD, std.bytes.of_str(card), true) }
+    while v.beside.read(now) is .Some(data) {
+        v.bytes_in += data.len()
+        let _ = v.session.receive(now, data)
+    }
+    // What went into it last did not arrive: it goes again now, over the WebSocket.
+    if v.beside.silent(now) || lost { v.session.moved() }
+    v.side = v.beside.up() && (v.homed || plat.Net.state(v.handle) != 1)
 }
 fn Visit.read_mail(mut v: Visit, now: u64) needs { plat.Net } {
     let mail = std.mem.take(mut v.session.mail)
     // A packet brings what is unreliable first, so the first snapshot may come before the welcome.
     for m in mail { if m.call == CALL_GATE && !m.data.is_empty() && m.data[0] == GATE_IN { v.gate_says(now, m.data) } }
     for m in move mail {
-        if m.call == net.CALL_SNAPSHOT { let _ = v.client.read(m.data) } else if m.call == CALL_GATE {
+        if m.call == net.CALL_SNAPSHOT { let _ = v.client.read(m.data) } else if m.call == CALL_CARD { v.beside.answer(now, m.data) } else if m.call == CALL_GATE {
             if !m.data.is_empty() && m.data[0] != GATE_IN { v.gate_says(now, m.data) }
         } else if v.uid != 0 { v.mail.push(move m) }
     }
@@ -258,14 +285,14 @@ pub fn Visit.log_out(mut v: Visit) {
 /// Last in the frame: sends inputs and words.
 pub fn Visit.flush(mut v: Visit, now: u64) needs { plat.Net } {
     if v.handle <= 0 { return }
-    if !v.udp && plat.Net.state(v.handle) != 1 { return }
+    if !v.udp && !v.side && plat.Net.state(v.handle) != 1 { return }
     if v.uid != 0 && v.client.sent() != v.reported {
         v.reported = v.client.sent()
         let _ = v.session.tell(net.CALL_INPUTS, v.client.report(), false)
     }
     let out: Vec<Vec<u8>> = []
     v.session.flush(now, mut out)
-    for p in out { if plat.Net.send(v.handle, v.ip, v.port, p) == 0 { v.bytes_out += p.len() } }
+    for p in out { if if v.side { v.beside.send(now, p) } else { plat.Net.send(v.handle, v.ip, v.port, p) == 0 } { v.bytes_out += p.len() } }
 }
 pub fn Visit.state(v: Visit) -> VisitState { v.now.clone() }
 /// The state in words for the player; empty while all is well.
@@ -279,11 +306,13 @@ pub fn Visit.words(v: Visit) -> str {
 }
 /// Round trip to the server in milliseconds.
 pub fn Visit.ping(v: Visit) -> u32 { v.session.rtt.to_u32() }
-/// Over UDP rather than a WebSocket.
-pub fn Visit.direct(v: Visit) -> bool { v.udp }
+/// Over UDP, or over a line of WebRTC, rather than a WebSocket: a lost packet holds up nothing.
+pub fn Visit.direct(v: Visit) -> bool { v.udp || v.side }
 /// Says goodbye, so that the world does not wait for us to come back.
 pub fn Visit.leave(mut v: Visit, now: u64) needs { plat.Net } {
     v.session.close("goodbye")
+    // A browser that closes a line at once may leave out what was said last.
+    v.side = v.side && plat.Net.state(v.handle) != 1
     v.flush(now)
     v.hang_up()
     v.end("")

@@ -1,0 +1,67 @@
+/// Direct lines to browsers, on a server's UDP socket and beside their WebSockets: what every kind of server needs around `rtc.Host`. The server takes the card
+/// of a visitor's line in a message of its own, and answers with what `meet` gives.
+namespace ws
+
+pub struct Lines {
+    pub host: rtc.Host
+    /// Our own addresses are for everybody, or only for those who are in the same network.
+    named: bool = false
+    port: u16
+    /// Whom to ask how the internet sees us, when no address of ours is public.
+    asks: bool = false
+    out: Vec<rtc.Packet> = []
+}
+/// `address`: where browsers reach UDP port `port`, as `Reach.of` takes it. `stun`: whom to ask, as "stun:NAME:PORT", when `address` is empty and this machine has no
+/// public address; "" is nobody. `.Err` says what is wrong with them.
+pub fn Lines.open(address: str, stun: str, port: u16, lan: bool, most: u64) -> Result<Lines, str> needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs } {
+    let chance = std.sys.Random.bytes(32) catch { std.os.Errno { .. } => return .Err("the system gives no random numbers") }
+    let entropy: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { entropy[i] = chance[i] }
+    let host = rtc.Host.new(entropy)
+    host.most = most
+    let r = Reach.of(address, port, lan)?
+    if lan && address.is_empty() && !stun.is_empty() && !r.ips.any({ a => rtc.is_public(a) }) { r = Reach.of(stun, port, lan)? }
+    for a in r.ips { host.places.push(rtc.Address { ip: a, port: r.port.to_u32() }) }
+    if r.ask != 0 { host.ask(rtc.Address { ip: (r.ask >> 16).to_u32(), port: (r.ask & 0xffff).to_u32() }) }
+    .Ok(Lines { host, named: r.named, port, asks: r.ask != 0 })
+}
+/// For the owner, at the start.
+pub fn Lines.words(l: Lines) -> str {
+    if l.asks { return "browsers get a direct line by UDP as soon as the internet has said where it sees us" }
+    if l.host.places.is_empty() { return "browsers come by WebSocket only" }
+    if l.host.places.all({ a => a.ip == 0x7f000001 }) { return "only browsers on this machine get a direct line by UDP; for others, --lan" }
+    let there = [a.text() for a in l.host.places if l.named || rtc.is_public(a.ip)]
+    if there.is_empty() { "this machine has no public address of its own: browsers outside this network come by WebSocket only, until --address says where they reach UDP port ${l.port}" } else { "browsers get a direct line by UDP at ${std.text.join(there, ", ")}" }
+}
+/// Whether there are any lines here, now or as soon as we were told how the internet sees us.
+pub fn Lines.on(l: Lines) -> bool { l.asks || !l.host.places.is_empty() }
+/// Whether a visitor from `address` (see `Server.address_of`) is told this address of ours: one of a home network helps only those who are in it.
+pub fn tells(named: bool, address: u64, a: rtc.Address) -> bool { named || rtc.is_public(a.ip) || address >> 32 == 0xffff && !rtc.is_public((address & 0xffffffff).to_u32()) }
+
+/// The answer to the card of visitor `key`: ours, or nothing at all for "no lines here". `.None`: say nothing.
+pub fn Lines.meet(mut l: Lines, now: u64, key: u64, address: u64, card: [u8]) -> Option<Vec<u8>> {
+    l.learn()
+    let named = l.named
+    if !l.host.places.any({ a => tells(named, address, a) }) { return if l.asks { .None } else { .Some([]) } }
+    l.host.meet(now, key, card, { a => tells(named, address, a) })
+}
+/// How the internet sees us, once somebody has said so: with the port that a router forwards by the same number, and with the one it shows.
+fn Lines.learn(mut l: Lines) {
+    let .Some(a) = l.host.seen else { return }
+    for p in [rtc.Address { ip: a.ip, port: l.port.to_u32() }, a] { if !l.host.places.contains(p) {
+        l.host.places.retain({ q => !rtc.is_public(q.ip) || q.ip == a.ip })
+        l.host.places.push(p)
+    } }
+}
+/// Takes a datagram for which `rtc.is_ours` holds. Then look into `host.mail`.
+pub fn Lines.take(mut l: Lines, now: u64, from: u64, data: [u8]) -> bool { l.host.take(now, (from >> 16).to_u32(), (from & 0xffff).to_u32(), data) }
+/// Gives the socket what the lines have to say: all of them, or only those where something happened since the last time. Its bytes.
+pub fn Lines.post(mut l: Lines, now: u64, mut s: Server, all: bool) -> u64 {
+    if all { l.host.flush(now, mut l.out) } else { l.host.hurry(now, mut l.out) }
+    let sent: u64 = 0
+    for p in std.mem.take(mut l.out) {
+        sent += p.data.len()
+        let _ = s.udp_send(place(p.ip, p.port.to_u16()), p.data)
+    }
+    sent
+}

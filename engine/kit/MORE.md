@@ -58,7 +58,7 @@ k.roll("intro.mp4")                                                             
 let tv = k.screen("news.mp4", kit.Screen { at: math.Vec3.new(0.0, 1.2, -3.0) })      // once; in a scene: `video file=news.mp4 wide=1.6`
 if k.clip("jump.webm") is .Some(i) { k.ui.picture(i, 320.0, 180.0) }                 // every frame, in a page
 ```
-So far in browsers only. Which files play, what happens before the first touch, and the rest: [video](../video/README.md).
+`tools/bones video add film.mov my_game` makes the files. In browsers, on Linux and Windows, and written but untried for macOS, iPhone and Android. Which files play, what happens before the first touch, and the rest: [video](../video/README.md).
 
 ## Things that break
 `kit.Voxels` is a world of cells ([voxel](../voxel/README.md)), `kit.Wrecks` buildings that bear their weight and come down ([ruin](../ruin/README.md)). Both bring drawing, collision, dust and noise.
@@ -87,7 +87,7 @@ the rest of itself, cracks, and tips into the hole; powder tears its walls, rubb
 `step` is `land.before(mut world, [me]); world.step(); land.after(mut world)`: write it out when something else has a part in the same tick. `burden`, `fires`, `flow` in its `MapDesc` make spans creak, wood burn and
 water run ([what each does](../voxel/README.md)); flames, smoke, light, dust and sound come by themselves, and pieces that come to rest straight are land again (`settle: false` leaves them lying); what comes to rest on a player's head breaks up there. Building is `land.map.set`.
 
-`kit.blueprint(house)` is the text `ruin` builds it from, to change before `wrecks.add`. A castle is thirteen structures side by side (`kit.blueprints`): keep, walls, towers and gate, 15,800 pieces, each of which can fall without the others. Rooms, walls, windows, floors, stairs, hipped roofs and chimneys are those of the house. Its outer doors are shut
+`kit.blueprint(house)` is the text `ruin` builds it from, to change before `wrecks.add`. A castle is 10 to 25 structures side by side (`kit.blueprints`): keep, walls, towers and gates, 11,000 to 25,000 pieces, each of which can fall without the others. Rooms, walls, windows, floors, stairs, hipped roofs and chimneys are those of the house. Its outer doors are shut
 until something breaks them in: three blows of 1,000 J or two of 2,000, `wrecks.ruins.hit(mut world, at, dir, joules)`. Curved and broken roofs become straight; porches, dormers and furniture stay behind. A cottage has about 800 pieces and is ready in 0.1 s, a house of three storeys 3,000 in 0.3 s, a castle in 1 s: make them while loading. [`wreck_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/wreck_demo) of v0.4.0 is a street of five, 11,000 pieces: blowing up two in the same tick costs 12 ms in that tick on an M4, a tower of the castle 11 to 14. All houses share one copy of each material. It adds 0.6 MB to the wasm of every game with `kit.Level`, before packing.
 
 ## Low-poly hills, coloured fog, cars one can look into

@@ -40,3 +40,7 @@ test('what only looks is not put back, and what a call reads beside the thing it
   const both = await asked(put('t.ear.hear({ n => n.to_f32() + t.foe.hp })')), good = /write it like this: (.*)\n +(.*)/.exec(both); assert.ok(good, both); assert.equal(await asked(put(good[1], good[2])), '')
   const one = await asked(HEAD + 'fn r(mut t: Two) { t.ear.hear({ n => n.to_f32() + t.foe.hp }) }\n'), line = /write it like this: (.*)/.exec(one); assert.ok(line, one); assert.equal(await asked(HEAD + line[1] + '\n'), '')
 })
+test('a constant list gets its length', async () => {
+  const say = await asked('const NAMES: [str] = ["a, b", "c"]\nfn n() -> u64 { NAMES.len() }\n'), line = /write it like this: (.*)/.exec(say); assert.equal(line?.[1], 'const NAMES: [str; 2] = ["a, b", "c"]', say)
+  assert.equal(await asked(line[1] + '\nfn n() -> u64 { NAMES.len() }\n'), '')
+})

@@ -54,12 +54,13 @@ encryption none              # only for games with rooms or servers, see below
 - **The edges:** `kit` keeps its interface clear of notch, round corners and home bar. A game with `ui` alone says `g.ui.keep_clear(g.app.edges)` before `begin`, and one that paints its signs itself adds the pixels of `app.App.edges`.
 - **Fingers:** `KitDesc.touch_controls` has a stick on the left, the camera on the right and a button for each action, from the first picture on.
 - **Sound** opens beside the game, a moment after the first picture. It is silenced by the switch or button on the side of the phone, and music that plays goes on beside the game.
+- **Films** play with what iOS has ([video](../engine/video/README.md#what-plays-where)): `.mp4` with H.264 or H.265, no `.webm`. Not tried yet.
 - **Gamepads** come through Apple's GameController: those that iOS knows, without their gyro. Not tried yet.
 - **Saves** are in the app's own folder. iCloud keeps a copy, and they go with the app when it is deleted.
 - **Threads** are real where `main` of the game provides `PoolTasks`.
 
 ## A simulator is not a phone
-The graphics card of the simulator draws nothing whose count the card wrote itself. Bones notices and draws as in a browser without WebGPU, with one line in the log: no particles, plainer light. **So a picture from the simulator is not what a phone shows.** For that look at the native build on the Mac; `BONES_GPU=small` shows on any machine what the simulator will.
+The graphics card of the simulator draws nothing whose count the card wrote itself. Bones notices and draws as in a browser without WebGPU, with a few lines in the log: fewer particles where there are many, plainer light. **So a picture from the simulator is not what a phone shows.** For that look at the native build on the Mac; `BONES_GPU=small` shows on any machine what the simulator will.
 
 The simulator also hides the keyboard of the Mac from a game, for a phone in the hand has none; `SIMCTL_CHILD_BONES_KEYS=1` leaves it.
 

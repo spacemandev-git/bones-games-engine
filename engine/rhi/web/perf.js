@@ -128,7 +128,7 @@ export function start({ origin = performance.timeOrigin, early = [], begun = 0 }
     /** The game runs: how to ask the host for the rest. Gives `perf`. */
     join: c => { ctx = c; const D = device = c.device
       // webgl.js has a device of plain objects, whose commands run at `submit`.
-      if (D.webgl) { devices(D); queues(D.queue); hook(D.context, 'getCurrentTexture', real => function () { picture(); return real.call(this) }); hook(D, 'createCommandEncoder', real => function (d) { const E = real.call(this, d); encoders(E); for (const f of ['beginRenderPass', 'beginComputePass']) hook(E, f, real => function (d) { const P = real.call(this, d); passes(P); return P }); return E }) }
+      if (D.webgl) { Object.assign(plainly, { createBuffer: D.createBuffer, createCommandEncoder: D.createCommandEncoder, submit: D.queue.submit, finish() { return this.finish() } }); devices(D); queues(D.queue); hook(D.context, 'getCurrentTexture', real => function () { picture(); return real.call(this) }); hook(D, 'createCommandEncoder', real => function (d) { const E = real.call(this, d); encoders(E); for (const f of ['beginRenderPass', 'beginComputePass']) hook(E, f, real => function (d) { const P = real.call(this, d); passes(P); return P }); return E }) }
       // The panel, unless a tool measures: BONES_OVERLAY=0. A game in a worker passes what it needs to the page, which shows it.
       const source = { recent: n => frames.slice(-n), info, all: whole, errors: c.errors, slots: SLOTS }; if (c.source) c.source(source)
       else if (typeof document !== 'undefined' && !/[?&]BONES_OVERLAY=0/.test(location.search)) panel(source).catch(e => console.warn('[bones] no panel: ' + (e.message || e)))

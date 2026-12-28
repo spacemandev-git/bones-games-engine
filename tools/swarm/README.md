@@ -1,11 +1,11 @@
 # swarm: thousands of test players for a world server
 
-Real players with real sockets and sessions, half over UDP and half over WebSocket, against a real `realm.serve`, all in Blood. Each of them
+Real players with real sockets and sessions, half over UDP and half over WebSocket, some of these with a direct line beside it (`direct=2`: every second) that may die in silence, against a real `realm.serve`, all in Blood. Each of them
 walks, waves and talks, and checks what it is told against what the others know of themselves.
 
 ```sh
 tools/test/realm.sh short                   # 300 players who come, go, break off and move to other sockets: 20 s, part of tools/test.sh
-tools/test/realm.sh foes                    # 13 kinds of hostile clients in turn beside honest players: 3 min; KINDS="replay named" for some
+tools/test/realm.sh foes                    # 16 kinds of hostile clients in turn beside honest players: 4 min; KINDS="replay named" for some
 tools/test/realm.sh long                    # 30 min (MINUTES=n), fails when the server's memory keeps growing; siege: the same under attack
 
 tools/blood build swarm.main -o build/swarm

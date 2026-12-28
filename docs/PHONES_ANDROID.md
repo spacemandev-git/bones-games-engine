@@ -51,6 +51,7 @@ in seconds. Gradle would add a second build system, a daemon and downloads from 
 - **Another app in front:** as in [PHONES.md](PHONES.md). The system takes the window away and gives another later; Bones moves its picture over. When the system ended the game meanwhile it starts from the beginning, so save at every step that counts.
 - **The keyboard** comes when a field asks and never covers it: the system moves the picture up. Suggestions, corrections and emoji work, Return puts it away, and a finger on the field brings it back. One class of ours, `engine/plat/native/SDLInputConnection.java`, stands in for SDL's, which loses the text there.
 - **Emoji** and scripts that no font of the game has come from the system, for games that call `Canvas.speak` or `k.speak()`.
+- **Films** play with what Android has ([video](../engine/video/README.md#what-plays-where)): `.mp4` with H.264 and `.webm`, straight from the package. Not tried yet.
 - **Saves** are in the app's own folder. Google keeps a copy with the player's account, and they go with the app when it is deleted.
 - **Network:** a game built on `net` asks for `INTERNET`, others for nothing. To find a room in the same network a phone must hear a call to all, and some switch that off to save power: then let a PC open the room, or use a relay.
 

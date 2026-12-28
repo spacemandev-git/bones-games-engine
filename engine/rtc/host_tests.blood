@@ -1,0 +1,136 @@
+namespace rtc
+
+const HERE: u32 = 0xcb007105
+/// Browsers, each at an address of its own, before one `Host`. Packets take no time.
+struct Hall { h: Host, all: Vec<Peer> = [], now: u64 = 5000, lost: Vec<u64> = [], got: Vec<(u64, u64)> = [] }
+fn Hall.new() -> Hall {
+    let h = Host.new([7u8; 32])
+    h.places = [Address { ip: HERE, port: 24700 }, Address { ip: 0x0a000001, port: 24700 }]
+    Hall { h }
+}
+fn place_of(k: u64) -> u32 { 0xc6336400 + k.to_u32() }
+fn Hall.join(mut l: Hall, key: u64) -> bool {
+    let k = l.all.len()
+    let p = Peer.new(Identity.new([(k + 1).to_u8(); 32]), true, [(k + 100).to_u8(); 32])
+    // What the host must not believe.
+    p.place(.Own, 0x08080808, 53)
+    let card = l.h.meet(l.now, key, p.card().pack(), { a => is_public(a.ip) })
+    if card is .Some(c) { let _ = p.meet(l.now, Card.read(c) catch { BadCard { .. } => return false }) }
+    l.all.push(p)
+    card is .Some(_)
+}
+fn Hall.run(mut l: Hall, ms: u64) {
+    for _ in 0..ms / 10 {
+        l.now += 10
+        for k in 0..l.all.len() {
+            let out: Vec<Packet> = []
+            l.all[k].flush(l.now, mut out)
+            for p in out { if p.ip == HERE && !l.lost.contains(k) { let _ = l.h.take(l.now, place_of(k), 7000, p.data) } }
+        }
+        let out: Vec<Packet> = []
+        l.h.flush(l.now, mut out)
+        for p in out {
+            // Never a word to where a card points.
+            assert p.ip != 0x08080808
+            if p.ip < 0xc6336400 { continue }
+            let k = (p.ip - 0xc6336400).to_u64()
+            if k < l.all.len() && !l.lost.contains(k) { let _ = l.all[k].receive(l.now, HERE, 24700, p.data) }
+        }
+        for m in std.mem.take(mut l.h.mail) { l.got.push((m.0, m.1.len())) }
+    }
+}
+test "many browsers behind one socket are kept apart, and leave nothing behind when they go" {
+    let l = Hall.new()
+    for k in 0..12u64 { assert l.join(1000 + k) }
+    l.run(1000)
+    for k in 0..12u64 {
+        assert l.h.open(1000 + k) && l.all[k].state is .Open
+        assert l.all[k].send(letters(k + 1, k)) && l.h.send(1000 + k, letters(50 + k, k))
+    }
+    l.run(50)
+    assert l.got.len() == 12 && l.got.all({ g => g.1 == g.0 - 999 })
+    for k in 0..12u64 { assert l.all[k].mail.len() == 1 && l.all[k].mail[0].data.len() == 50 + k }
+    // One says goodbye, one falls silent, one is sent away.
+    l.all[3].close("bye")
+    l.lost.push(4)
+    l.h.drop(1005)
+    assert !l.h.send(1005, [1])
+    l.run(3000)
+    assert l.all[5].state is .Closed(_) && l.h.count() == 10 && !l.h.open(1003)
+    l.run(15000)
+    assert l.h.count() == 9 && l.h.doors.len() == 9 && l.h.names.len() == 9 && l.h.keys.len() == 9
+    l.got.clear()
+    for k in 0..12u64 { let _ = l.all[k].send([k.to_u8()]) }
+    l.run(50)
+    assert l.got.len() == 9
+}
+test "the card of a host names only what it may, and a visitor has one connection at a time" {
+    let l = Hall.new()
+    assert l.join(1)
+    let c = Card.read(l.h.all[0].peer.card().pack())?
+    assert c.places.len() == 1 && c.places[0].ip == HERE
+    // Said twice, as mail may be: the same answer.
+    let again = l.h.meet(l.now, 1, l.all[0].card().pack(), { _ => true })
+    assert again == .Some(c.pack()) && l.h.count() == 1
+    // Another card a moment later is too soon; after a rest it takes the place of the first.
+    assert !l.join(1) && l.h.refused == 1
+    l.run(3000)
+    assert l.h.open(1) && l.join(1) && !l.h.open(1)
+    l.run(3000)
+    assert l.h.open(1) && l.h.count() == 1 && l.all[0].state is .Closed(_) && l.all[2].state is .Open
+    // Nonsense, and more than there is room for.
+    assert l.h.meet(l.now, 9, b"hello", { _ => true }) is .None
+    l.h.most = 3
+    assert l.join(2) && l.join(3) && !l.join(4)
+    l.h.most = 100
+    let n: u64 = 0
+    for k in 5..40u64 { if l.join(k) { n += 1 } }
+    assert n == NEW_ONES - 2
+}
+test "whoever writes in the name of another address cuts nobody off, and strangers get no answer" (seed: u64) {
+    let l = Hall.new()
+    assert l.join(1) && l.join(2)
+    l.run(1000)
+    let d = Dice { s: seed }
+    // The second visitor knows the password of their own connection, and writes as if from the address of the first.
+    let q = begin(ASK, [9u8; 12], 128)
+    put(mut q, USERNAME, std.bytes.of_str("${l.h.all[1].peer.name()}:${l.all[1].name()}"))
+    let tie: [u8; 8] = [1u8; 8]
+    put(mut q, PRIORITY, tie[0..4])
+    put(mut q, CONTROLLING, tie)
+    put_seal(mut q, std.bytes.of_str(l.h.all[1].peer.card().pwd))
+    put_mark(mut q)
+    assert l.h.take(l.now, place_of(0), 7000, q)
+    for _ in 0..300u32 {
+        let b = d.spoil(q)
+        let _ = l.h.take(l.now, 0x05050505, 5, b)
+        let _ = l.h.take(l.now, place_of(0), 7000, letters(d.below(200), d.below(99)))
+    }
+    let out: Vec<Packet> = []
+    l.h.flush(l.now, mut out)
+    let to_stranger: u64 = 0
+    for p in out { if p.ip == 0x05050505 { to_stranger += p.data.len() } }
+    assert to_stranger <= 300 * q.len()
+    l.got.clear()
+    assert l.all[0].send([1, 2, 3]) && l.h.send(1, [4])
+    l.run(500)
+    assert l.got.contains((1, 3)) && l.all[0].mail.len() == 1
+}
+test "a server that is asked says how the internet sees us" {
+    let l = Hall.new()
+    let s = Address { ip: 0x01010101, port: 3478 }
+    l.h.ask(s)
+    let out: Vec<Packet> = []
+    l.h.flush(l.now, mut out)
+    assert out.len() == 1 && out[0].ip == s.ip && l.h.seen is .None
+    let .Some(a) = stun_answer(out[0].data, 0x02020202, 4242) else {
+        assert false
+        return
+    }
+    assert !l.h.take(l.now, s.ip, 1, a) && l.h.take(l.now, s.ip, s.port, a)
+    assert l.h.seen == .Some(Address { ip: 0x02020202, port: 4242 })
+    out.clear()
+    l.h.flush(l.now + 1000, mut out)
+    assert out.is_empty()
+    assert is_public(HERE) && !is_public(0x0a010203) && !is_public(0x7f000001) && !is_public(0xc0a80102) && !is_public(0xac1f0001) && is_public(0xac200001) && !is_public(0x64400001) && !is_public(0xa9fe0101)
+}

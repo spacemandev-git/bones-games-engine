@@ -12,7 +12,7 @@ const beside = (files, to) => {
   return [inner, ...[...games, join(ROOT, 'engine/ui/packs')].flatMap(d => existsSync(d) ? readdirSync(d, { recursive: true }).filter(f => /\.(ttf|otf)$/i.test(f)).map(f => join(d, f)) : []).filter(f => f !== to)]
 }
 const words = s => (s ?? '').split(/[\n,]+/).map(w => w.trim()).filter(Boolean)
-const list = about => ({ type: 'string', many: true, about: `${about}; several with spaces between, or with commas` })
+const list = about => ({ type: 'string', many: true, about: `${about}; several with spaces or commas` })
 export const FONT = {
   font: {
     about: 'Fonts for games: cut IN.ttf OUT.ttf leaves only the letters that the texts of a game can need, with everything shaping makes of them; show FONT tells size, contents and what the licence says. engine/letters/README.md shows how a game loads its own font.',
