@@ -21,6 +21,7 @@ Write Blood, run commands and judge the pictures. One game runs natively and in 
 | places and roads on one map · a town from pieces · levels from a text (roguelike, platformer) | package `worlds` · `tools/bones pieces guide` · `tools/bones guide levels` |
 | a particle effect | `tools/bones vfx describe --say "blue magic burst with sparks"` |
 | to play together, few or many | [rooms and servers](references/shared-worlds.md) |
+| an app for iPhone or Android | `tools/bones phone check my_game`, then `tools/bones help phone` |
 | mods · training data · all other uses | [mods](references/mods.md) · [data](references/world-data.md) · [every use](references/start.md#which-use-is-this) |
 
 More starters in `tools/bones help new`.
@@ -57,7 +58,7 @@ tools/bones screenshot my_game --web  # in a browser, as players have it
 ```
 **Before your first line of Blood** run `tools/bones guide blood`: one screen, what differs from Rust, Swift and TypeScript. `tools/blood`, never `blood`.
 
-**Done**: `go` says PASS (check clean, tests pass, the playtest reaches the goal), the browser picture shows the game without errors, and you mended the worst thing you saw, more than once.
+**Done**: `go` says PASS, the browser picture shows the game without errors, and you mended the worst thing you saw, more than once.
 
 **Say early what Bones cannot do**: [limits](references/limits.md). An engine fault becomes an issue your user agreed to, never a pull request.
 

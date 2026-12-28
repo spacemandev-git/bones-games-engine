@@ -18,6 +18,7 @@ Making a game or asset? Start here. Changing the engine, tools, library, docs or
 | places and roads on one map · a town from pieces · levels from a text (roguelike, platformer) | package `worlds` · `tools/bones pieces guide` · `tools/bones guide levels` |
 | a particle effect | `tools/bones vfx describe --say "blue magic burst with sparks"` |
 | to play together, few or many | [rooms and servers](skills/bones/references/shared-worlds.md) |
+| an app for iPhone or Android | `tools/bones phone check my_game`, then `tools/bones help phone` |
 | mods · training data · all other uses | [mods](skills/bones/references/mods.md) · [data](skills/bones/references/world-data.md) · [every use](skills/bones/references/start.md#which-use-is-this) |
 
 More starters in `tools/bones help new`.
