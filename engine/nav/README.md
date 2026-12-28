@@ -51,6 +51,20 @@ M4, other work running on all cores, so medians are pessimistic. Arena of 160 x 
 
 Building and 60 ticks of `nav` in `games/same`, before and after the work on 0.5: 118 → 116 ms (as wasm on one thread, NVIDIA GB10 (20 arm64 cores, Linux, shared with other work), Node 24, median of five).
 
+**Short ways** (up to 8 m to each side) on ten rough lands, against the corners that see each other, before → after the string and its estimates were mended for 0.9: more than a tenth longer one way than back 43 → 0 of 17,551; longer than they had to be by a tenth 47 → 0, by a hundredth 129 → 18 of 35,102.
+
+What that costs, one fast core of an Intel Core Ultra 9 285K (Linux, shared machine), median and slowest search in µs, before → after:
+
+| | short, up to 8 m to each side | from end to end |
+|---|---|---|
+| maze of 40 m | 0.59 → 0.66, 12 → 27 | 3.9 → 5.0, 22 → 41 |
+| arena of 160 m | 0.57 → 0.62, 9 → 13 | 20 → 30, 83 → 132 |
+| rough land of 200 m | 1.2 → 1.4, 445 → 550 | 179 → 242, 567 → 727 |
+| rough valley of 512 m | 1.6 → 1.8, 291 → 400 | 1,389 → 1,666, 2,653 → 3,168 |
+| 200 m of `worlds.Endless` | 0.53 → 0.58, 1.0 → 1.1 | 13 → 18, 97 → 177 |
+
+A tick with 2,000 walkers in the arena who choose new goals every second, all on that one core: 1.08 → 1.35 ms, a shared route 1.22 → 1.32 ms.
+
 Against a 10 cm grid of any-angle paths: mean length 1.003, worst 1.10; routes 1.002. Demo at 1080p, least seen on a shared GPU: town 2 ms opaque, 0.3 late; arena 2.9 opaque, 0.1 late.
 
 Taking the ground as triangles, one core of an Intel Core Ultra 9 285K (Linux, shared machine), before → after: `games/same`'s town 10.1 → 9.0 ms, the arena 118 → 117, a valley of 512 m with voxels of 0.3 m 311 → 334 (3 % more polygons). Memory within 1 %, `height` and a crowd's tick as before.
@@ -63,6 +77,8 @@ Taking the ground as triangles, one core of an Intel Core Ultra 9 285K (Linux, s
 - `finer` works by whole tiles, so a small box makes up to four tiles finer. A tile has at most 144 voxels a side.
 - Walkers on one mesh share its size; bake one per size. Baked polygons keep `Walker.radius` from walls, so bigger bodies scrape.
 - Agents squeeze by up to a quarter of their radius in a jam. A gap 2 m wide lets fewer than two people a second through.
+- A long way may be some decimetres longer than it has to be: after 256 ways to portals a search trusts its estimates instead of walking every corner.
+- `route_left` and `Field.distance` bend round one corner between the last known one and the asker. Where there are more they say a few hundredths too little, on rough land in about 3 spots of 100.
 - A path to a goal that is cut off searches all the ground it can reach.
 - Drivers and flyers do not avoid each other or the crowd. `Mesh.drive` searches over poses and is the dearest call here: plan once, then `pursue`.
 - A mesh from `Mesh.open` knows what lies inside its window. Paths lead no farther, and whoever is left outside has no ground until it is set down again. Where the land is dug or heaped under somebody, they stand on the new ground, and slide to the nearest walkable place within 24 m. `worlds.Ways` keeps one filled.

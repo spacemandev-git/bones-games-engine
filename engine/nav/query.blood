@@ -46,35 +46,56 @@ pub fn Path.found(p: Path) -> bool { p.turns.len() > 0 && !p.partial }
 }
 fn Reach.start(p: math.Vec3, g: f32, at: u32) -> Reach { Reach { g, apex: p, left: p, right: p, left_at: at, right_at: at, at: p } }
 @derive(Copy) enum Bend { Straight, Left, Right }
-/// Narrows the view by the next portal, unless the string must bend round one of its corners first.
-/// A side that still lies on the apex takes any corner. That is asked first: the same corner differs in its last bit from tile to tile, and then
-/// `side_of` would keep it there for good, and every detour after it would pass for a straight line.
-fn Reach.narrow(v: Reach, right: math.Vec3, left: math.Vec3, id: u32) -> (Reach, Bend) {
-    let q = v
+/// Does something `off` to one side of a line lie more than a millimetre beside it? The last bits of a corner do not bend a string.
+fn beyond(off: f32, apex: math.Vec3, side: math.Vec3) -> bool { off > 0.0 && off * off > 0.000001 * ((side.x - apex.x) * (side.x - apex.x) + (side.z - apex.z) * (side.z - apex.z)) }
+/// Who stands on a portal sees half a circle through it, and a way that winds round the corner soon leaves that half: such a portal bounds nothing.
+fn stood_on(p: math.Vec3, a: math.Vec3, b: math.Vec3) -> bool { flat_same(p, nearest_on(p, a, b)) }
+/// Narrows the view by the next portal, unless the string must bend round one of its corners first: its right side may be of this very portal then.
+/// A side that still lies on the apex takes any corner that is not past the other side. That is asked first: the same corner differs in its last bit from
+/// tile to tile, and then `side_of` would keep it there for good, and every detour after it would pass for a straight line.
+fn Reach.narrow(mut v: Reach, right: math.Vec3, left: math.Vec3, id: u32) -> Bend {
     let (r, l) = (flat_same(v.apex, v.right), flat_same(v.apex, v.left))
+    if r && l && stood_on(v.apex, right, left) { return .Straight }
     if r || side_of(v.apex, v.right, right) >= 0.0 {
-        if !r && side_of(v.apex, v.left, right) > 0.0 && !l { return (v, .Left) }
-        q.right = right
-        q.right_at = id
+        if beyond(side_of(v.apex, v.left, right), v.apex, v.left) && !l { return .Left }
+        v.right = right
+        v.right_at = id
     }
     if l || side_of(v.apex, v.left, left) <= 0.0 {
-        if !l && side_of(v.apex, q.right, left) < 0.0 && !flat_same(v.apex, q.right) { return (v, .Right) }
-        q.left = left
-        q.left_at = id
+        if beyond(-side_of(v.apex, v.right, left), v.apex, v.right) && !flat_same(v.apex, v.right) { return .Right }
+        v.left = left
+        v.left_at = id
     }
-    (q, .Straight)
+    .Straight
 }
-fn Reach.bend(v: Reach, b: Bend) -> Reach {
-    let (p, k) = if b is .Left { (v.left, v.left_at) } else { (v.right, v.right_at) }
-    Reach { at: v.at, turn: if b is .Left { 1.0 } else { -1.0 }, ..Reach.start(p, v.g + v.apex.distance(p), k) }
+/// Goes on from the corner on that side.
+fn Reach.bend(mut v: Reach, b: Bend) {
+    let (p, k, turn) = if b is .Left { (v.left, v.left_at, 1.0f32) } else { (v.right, v.right_at, -1.0f32) }
+    v.g += v.apex.distance(p)
+    v.apex = p
+    v.left = p
+    v.right = p
+    v.left_at = k
+    v.right_at = k
+    v.turn = turn
 }
-/// Cost of the way to a point just beyond the portal `a..b`.
+/// The side round which the way to a point on the last portal bends, if it is not in view. Seen edge on, a portal can lie outside on both.
+fn Reach.toward(v: Reach, p: math.Vec3) -> Bend {
+    let r = !flat_same(v.apex, v.right) && side_of(v.apex, v.right, p) < 0.0
+    let l = !flat_same(v.apex, v.left) && side_of(v.apex, v.left, p) > 0.0
+    if r && !(l && v.round(v.left, p) < v.round(v.right, p)) { .Right } else if l { .Left } else { .Straight }
+}
+/// Cost of the way to a point on the last portal, bending at most once more: never more than the way there takes.
+/// A side on the apex may say anything here: round it is as far as straight on.
+fn Reach.across(v: Reach, p: math.Vec3) -> f32 {
+    let (r, l) = (side_of(v.apex, v.right, p) < 0.0, side_of(v.apex, v.left, p) > 0.0)
+    if r && !l { v.round(v.right, p) } else if l && !r { v.round(v.left, p) } else if r { v.round(v.right, p).min(v.round(v.left, p)) } else { v.g + v.apex.distance(p) }
+}
+fn Reach.round(v: Reach, c: math.Vec3, p: math.Vec3) -> f32 { v.g + v.apex.distance(c) + c.distance(p) }
+/// The same for a point anywhere beyond. One behind the apex is outside on both sides, so what is asked is where the way crosses the opening, not which corner it lies beyond.
 fn Reach.onto(v: Reach, p: math.Vec3) -> f32 {
-    if !flat_same(v.apex, v.right) && !flat_same(v.apex, v.left) {
-        if side_of(v.apex, v.right, p) < 0.0 { return v.g + v.apex.distance(v.right) + v.right.distance(p) }
-        if side_of(v.apex, v.left, p) > 0.0 { return v.g + v.apex.distance(v.left) + v.left.distance(p) }
-    }
-    v.g + v.apex.distance(p)
+    if side_of(v.apex, v.right, p) >= 0.0 && side_of(v.apex, v.left, p) <= 0.0 && side_of(v.right, v.left, p) <= 0.0 { return v.g + v.apex.distance(p) }
+    v.round(through(v.apex, p, v.left, v.right), p)
 }
 /// Leaves the ground at `at` on `a..b`, lands on `c..d`.
 fn Reach.leap(v: Reach, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3, cost: f32, id: u32) -> Reach {
@@ -83,7 +104,7 @@ fn Reach.leap(v: Reach, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3, 
 }
 
 /// One way to have come through a link. Search nodes are links, numbered through the whole mesh.
-@derive(Copy) struct Label { shut: bool = false, least: f32, at_a: f32, at_b: f32, from: u32, link: u32, poly: u32, node: u32, next: u32, reach: Reach, a: math.Vec3, b: math.Vec3 }
+@derive(Copy) struct Label { shut: bool = false, exact: bool, least: f32, at_a: f32, at_b: f32, from: u32, link: u32, poly: u32, node: u32, next: u32, reach: Reach, a: math.Vec3, b: math.Vec3 }
 @derive(Copy) struct Portal { right: math.Vec3, left: math.Vec3, id: u32 }
 @derive(Copy) struct Entry { f: f32, r: u32 }
 /// Working memory for searches. Keep one per thread and use it again; the answers never depend on it.
@@ -147,23 +168,55 @@ fn Search.begin(mut s: Search, nodes: u64) {
 }
 /// Labels kept on one node: a wide portal can be reached round several corners, each best for one end of it.
 const LABELS: u32 = 4
+/// Ways filed in one search before it stops walking corners for exact costs. In a long search they cost a third more time, and what they would save is lost in its length.
+const EXACT: u64 = 256
+/// Makes the three costs of label `id` exact, which `Reach.across` may put too low where the string bends more than once.
+fn Search.exact(mut s: Search, l: Label, id: u32) -> Label {
+    Label { exact: true, at_a: s.walk(l, l.a, id), at_b: s.walk(l, l.b, id), least: s.walk(l, nearest_on(l.reach.apex, l.a, l.b), id), ..l }
+}
+/// Cost of the way to a point on the portal of label `id`.
+fn Search.walk(mut s: Search, l: Label, p: math.Vec3, id: u32) -> f32 {
+    let v = l.reach
+    let b = v.toward(p)
+    if !(b is .Straight) {
+        v.bend(b)
+        s.wind(mut v, l.from, Portal { right: p, left: p, id })
+    }
+    v.g + v.apex.distance(p)
+}
+fn Label.as_good(o: Label, l: Label) -> bool { o.least <= l.least + 0.001 && o.at_a <= l.at_a + 0.001 && o.at_b <= l.at_b + 0.001 }
 /// Files a way to a node unless one already there is as good at both ends of the portal `a..b` and between.
+/// Costs begin as estimates that are never too high. They are made exact only where a way would be refused or closed for good:
+/// walking the corners for all took twice the time.
 fn Search.reach(mut s: Search, node: u32, poly: u32, link: u32, from: u32, key: f32, v: Reach, a: math.Vec3, b: math.Vec3) {
     let n = node.to_u64()
-    let least = v.onto(nearest_on(v.apex, a, b))
-    let (at_a, at_b) = (v.onto(a), v.onto(b))
     let first = if s.stamp[n] == s.mark { s.head[n] } else { NOWHERE }
+    let l = Label { least: v.across(nearest_on(v.apex, a, b)), at_a: v.across(a), at_b: v.across(b), exact: from == NOWHERE, from, link, poly, node, next: first, reach: v, a, b }
     let count: u32 = 0
     let i = first
     while i != NOWHERE {
         let k = i.to_u64()
         let o = s.pool[k]
-        if o.least <= least + 0.001 && o.at_a <= at_a + 0.001 && o.at_b <= at_b + 0.001 { return }
-        if !o.shut && least <= o.least && at_a <= o.at_a && at_b <= o.at_b { s.pool[k].shut = true } else { count += 1 }
         i = o.next
+        if o.as_good(l) {
+            if s.used > EXACT { return }
+            if !o.exact {
+                o = s.exact(o, k.to_u32())
+                s.pool[k] = o
+            }
+            if o.as_good(l) { return }
+            if !l.exact { l = s.exact(l, s.used.to_u32()) }
+            if o.as_good(l) { return }
+        } else if !o.shut && l.least <= o.least && l.at_a <= o.at_a && l.at_b <= o.at_b {
+            if !l.exact && s.used <= EXACT { l = s.exact(l, s.used.to_u32()) }
+            if l.least <= o.least && l.at_a <= o.at_a && l.at_b <= o.at_b {
+                s.pool[k].shut = true
+                continue
+            }
+        }
+        count += 1
     }
     if count >= LABELS { return }
-    let l = Label { least, at_a, at_b, from, link, poly, node, next: first, reach: v, a, b }
     if s.used == s.pool.len() { for _i in 0..std.num.max(s.pool.len(), 256) { s.pool.push(l) } }
     s.pool[s.used] = l
     s.stamp[n] = s.mark
@@ -176,12 +229,19 @@ fn Search.reach(mut s: Search, node: u32, poly: u32, link: u32, from: u32, key: 
 fn Search.onward(mut s: Search, i: u32, right: math.Vec3, left: math.Vec3) -> Reach {
     let id = s.used.to_u32()
     let v = s.pool[i.to_u64()].reach
-    let (q, bend) = v.narrow(right, left, id)
-    if bend is .Straight { return q }
-    // It bends: start again from the corner through the portals since.
-    let c = v.bend(bend)
+    let b = v.narrow(right, left, id)
+    if !(b is .Straight) {
+        v.bend(b)
+        s.wind(mut v, i, Portal { right, left, id })
+    }
+    v
+}
+/// From a corner where the string bends on through the portals since, those of label `i` and before, and then through `last`. Every further bend begins again behind the portal
+/// of its corner, and that is a later one each time: both sides start on the apex, `narrow` never bends round one that is there, and only later portals move them. So it ends.
+fn Search.wind(mut s: Search, mut c: Reach, i: u32, last: Portal) {
+    if c.left_at == last.id { return }
     s.row.clear()
-    s.row.push(Portal { right, left, id })
+    s.row.push(last)
     let k = i
     while k != c.left_at {
         let o = s.pool[k.to_u64()]
@@ -191,16 +251,13 @@ fn Search.onward(mut s: Search, i: u32, right: math.Vec3, left: math.Vec3) -> Re
     let n = s.row.len()
     while n > 0 {
         let e = s.row[n - 1]
-        let (q, bend) = c.narrow(e.right, e.left, e.id)
-        if bend is .Straight {
-            c = q
-            n -= 1
-        } else {
-            c = c.bend(bend)
+        let b = c.narrow(e.right, e.left, e.id)
+        n -= 1
+        if !(b is .Straight) {
+            c.bend(b)
             while n < s.row.len() && s.row[n].id != c.left_at { n += 1 }
         }
     }
-    c
 }
 
 /// Extra cost in metres of entering a polygon, or below 0 when it is barred.
@@ -301,7 +358,7 @@ fn Mesh.search(m: Mesh, mut s: Search, from: Spot, goal: Spot, f: Filter) -> Pat
             s.reach(m.link_base[t] + k, l.to, k, i, q.onto(goal.pos), q, l.c, l.d)
         }
     }
-    let p = Path { partial: !arrived, epoch: m.epoch, cost: if arrived { cost } else { s.pool[best.to_u64()].least } }
+    let p = Path { partial: !arrived, epoch: m.epoch, cost: if arrived { cost } else { s.exact(s.pool[best.to_u64()], best).least } }
     let i = best
     while i != NOWHERE {
         let v = s.pool[i.to_u64()]
@@ -367,27 +424,28 @@ fn Mesh.pull_stretch(m: Mesh, mut p: Path, from: math.Vec3, to: math.Vec3, i: u6
             let e = m.link_of(p, k)
             (e.b, e.a)
         }
-        // As in `Reach.narrow`: a side on the apex takes any corner, and a tie bends nothing. Who starts on a tile border has its two ends on one line.
-        let (at_r, at_l) = (flat_same(f.apex, f.right), flat_same(f.apex, f.left))
-        if at_r || side_of(f.apex, f.right, r) >= 0.0 {
-            if at_r || side_of(f.apex, f.left, r) <= 0.0 {
-                f.right = r
-                f.right_at = k
-            } else {
+        if k < j && flat_same(f.apex, f.right) && flat_same(f.apex, f.left) && stood_on(f.apex, r, l) {
+            k += 1
+            continue
+        }
+        // As in `Reach.narrow`. Who starts on a tile border has its two ends on one line.
+        if flat_same(f.apex, f.right) || side_of(f.apex, f.right, r) >= 0.0 {
+            if !flat_same(f.apex, f.left) && beyond(side_of(f.apex, f.left, r), f.apex, f.left) {
                 k = m.corner(mut p, f.left, f.left_at) + 1
                 f = Funnel.at(f.left, f.left_at)
                 continue
             }
+            f.right = r
+            f.right_at = k
         }
-        if at_l || side_of(f.apex, f.left, l) <= 0.0 {
-            if at_l || side_of(f.apex, f.right, l) >= 0.0 {
-                f.left = l
-                f.left_at = k
-            } else {
+        if flat_same(f.apex, f.left) || side_of(f.apex, f.left, l) <= 0.0 {
+            if !flat_same(f.apex, f.right) && beyond(-side_of(f.apex, f.right, l), f.apex, f.right) {
                 k = m.corner(mut p, f.right, f.right_at) + 1
                 f = Funnel.at(f.right, f.right_at)
                 continue
             }
+            f.left = l
+            f.left_at = k
         }
         k += 1
     }
