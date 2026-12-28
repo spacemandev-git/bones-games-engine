@@ -11,7 +11,7 @@ gltf.turn(mut o.model)                            // files face +Z, everything i
 let bytes = gltf.write(o.model)?
 ```
 From the command line: `tools/bones sculpt guide`, `look`, `export`. The figure behind a line `body` comes from `cast.build` and `Cast.export`; `games/studio/sculpt.blood` shows it. A game takes the finished `.glb` and does not name this package. Designs of our own: `library/sculpts`.
-Numbers: on 12 cores of a busy machine a first look at our examples takes 6 to 8 s and at a figure in 88 parts 12 to 17 s, an export 10 to 40 s. Limits: 400 parts, 6 m in the text's own size (`scale=` for more), one square of maps; no faces and no bare hands of its own.
+Numbers: on 12 cores of a busy machine a first look at our examples takes 6 to 8 s and at a figure in 88 parts 12 to 17 s, an export 10 to 40 s. Limits: 400 parts, 6 m in the text's own size (`scale=` for more), one square of maps; no faces of its own.
 
 Why it is made this way: [ways.md](../../notes/next/sculpt/ways.md).
 
@@ -21,6 +21,12 @@ Why it is made this way: [ways.md](../../notes/next/sculpt/ways.md).
 - `asset.extras.gear` says `slot=chest layer=armour hides=chest,belly`. Slots: head face neck chest shoulders arms hands waist legs feet back main_hand off_hand. Layers: cloth (0 to 6 mm over the skin), armour (from 8 mm), cloak. Hides: hair beard ears face head neck chest belly hips upper_arms forearms hands thighs shins feet, one side alone as `hand_l`.
 - `body=` after that: how wide the body it was laid round is, see `girth.blood`, so that a game can fit it to another.
 - A triangle of the wearer goes if all its corners are hidden, so a piece should reach 20 mm beyond the edge of what it hides.
+
+## Hands
+`flesh` gets hands with five fingers by itself, in a part `NAME_hands`; `hand nails=MATERIAL` makes them a part of your own, and `glove thick=0.004 cuff=0.06,0.01 seams` puts gloves on them, with `plates=steel` a gauntlet (part `NAME_plates`). They follow age, sex and build of the line `body`. Without a `body` one right hand stands alone, with a skeleton of its own: `library/sculpts/gauntlet.txt`.
+- Fingers bend at the joints of our skeleton. In a pose `grip hand_r 70`, `fist`, `open`, `point` or `rest`, which is what a hand does without a line; with `hold` each finger closes until it touches the thing.
+- A glove never fills the gap between two fingers: there it is pressed flat, however thick it is.
+- A suit ends at the wrist as soon as a part has a `hand` or `glove`. Cut the hands off your flesh yourself, for a vest, and none are made.
 
 ## How it works, and its three interfaces
 There is no fine model that is baked down. The shape is a function, and the mesh and every texel ask it.
@@ -44,7 +50,7 @@ Each file begins with the promises of its interface. Whoever keeps them can work
 | B, shapes | `distance.blood`, `bounds.blood` | |
 | C, mesh and map | `net.blood`, `grid.blood`, `thin.blood`, `zones.blood`, `far.blood`, `unwrap.blood`, `lay.blood`, `bake.blood`, `module.blood`, `rim.blood` | |
 | D, painter | `paint.blood`, `marks.blood`, `form.blood`, `years.blood` | the fields of `Place` |
-| E, bodies and hands | `body.blood` | a hand or a glove goes in where a text says `flesh` (`Form.Body`, the field `Body.g`); the word `glove` is kept free for it |
+| E, bodies and hands | `body.blood`, `hands.blood` | |
 
 `recipe.blood` belongs to nobody alone: add fields at the end of their struct, each with a default under which old recipes stay what they were. The same for `read.blood` while A has not begun: B, D and E add the line in `words.blood` that lists their word and the one that reads it, nothing else. Need a change in a file of others? Ask its owner, or put it into a commit of its own and say so. The same text gives the same bytes: after a change that should not alter the picture compare the sums of the examples.
 

@@ -4,4 +4,4 @@
 - Package `sculpt`: the same as functions. Plain data without a graphics card, the same bytes on every machine. A game takes the finished `.glb` and does not name the package.
 
 ### Known limits
-- Faces and bare hands are not made by `sculpt`: it dresses the body that `character` makes.
+- Faces are not made by `sculpt`: it dresses the body that `character` makes.
