@@ -79,7 +79,7 @@ if d.mouth is .Some(m) {
 `shape` draws the way in and its stones, also in `s.solid`. To cut the hole into the ground is up to the land.
 
 ## In steps
-`r.build()` takes 6 to 50 ms, seldom more. While a game goes on, let a `par.Later` do it: a `Builder` makes the same level in steps.
+`r.build()` takes 6 to 50 ms, or more. While a game goes on, let a `par.Later` do it: a `Builder` makes the same level in steps.
 
 ```blood
 let row: par.Later<dungeon.Builder> = par.Later.new()
