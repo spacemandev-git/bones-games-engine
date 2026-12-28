@@ -3,7 +3,7 @@
 - A style's shader can draw effects itself with `look_effect(q: InkEffect)`; its page knows them by `q.effect` and `page_effect(uv)`.
 
 ### Fixed
-- In drawn styles, smoke and explosions painted grass, leaves and near ground black, shock waves left dark squares there, and fire lost its glow. Glass, rain and see-through things of a game's own had the same fault.
+- In drawn styles, smoke and explosions painted grass, leaves and near ground black, shock waves left dark squares there, and fire lost its glow. `fire_ring` had no flames at all. Glass, rain and see-through things of a game's own had the same fault.
 - `one-bit` and `woodcut` show effects by day; before, they were white on white.
 
 ### Changed
