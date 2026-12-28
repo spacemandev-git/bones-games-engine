@@ -38,11 +38,13 @@ build 1                      # one more for every upload
 icon icon.png                # 1024x1024; without the line icon.png beside it, else a picture of the game
 orientation landscape        # or portrait, or any
 start #0b0b10                # the colour of the screen while the game loads
-start_picture start.png      # in the middle of it
+start_picture start.png      # in the middle of it; without the line the icon
 encryption none              # only for games with rooms or servers, see below
 ```
 
 ## What is different on a phone
+- **The start:** the first one after an install compiles the shaders: 11 s for `start_third` in the simulator, later starts 0.8 s. Until the game's first whole picture its icon or `start_picture` stands there, from the
+  second second on with a ring that turns. The log says `[bones] first picture after N s`. How long a real phone takes is not measured yet.
 - **The keyboard** comes when a text field waits and goes after it, and the picture moves up so that the field stays above it. `kit` does that; a game without it calls `app.App.keyboard(ui.wants_keyboard())` after `Ui.finish`.
   Return ends the line, once, and the keyboard goes; a finger on the field brings it back. All fields of `ui` have one line.
   Autocorrection works as in any app; with a real keyboard at the phone it is off, because SDL could not take the old word away. Emoji and Chinese are drawn by iOS itself where a game asks for text in every language (`speak`).
