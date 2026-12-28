@@ -1,0 +1,65 @@
+namespace sculpt
+
+// Short words of the package, and the frame of whoever looks at a thing.
+fn v2(x: f32, y: f32) -> math.Vec2 { math.Vec2 { x, y } }
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+fn cross2(a: math.Vec2, b: math.Vec2, c: math.Vec2) -> f32 { (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) }
+fn unit(x: f32) -> f32 { x.clamp(0.0, 1.0) }
+fn mixf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = unit((x - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+fn part_of(p: math.Vec3, k: u32) -> f32 { if k == 0 { p.x } else if k == 1 { p.y } else { p.z } }
+fn with_part(p: math.Vec3, k: u32, x: f32) -> math.Vec3 { v3(if k == 0 { x } else { p.x }, if k == 1 { x } else { p.y }, if k == 2 { x } else { p.z }) }
+fn box_away(p: math.Vec3, lo: math.Vec3, hi: math.Vec3) -> f32 { v3((lo.x - p.x).max(p.x - hi.x).max(0.0), (lo.y - p.y).max(p.y - hi.y).max(0.0), (lo.z - p.z).max(p.z - hi.z).max(0.0)).length() }
+fn linear(c: math.Vec3) -> math.Vec3 { v3(geo.from_srgb(c.x), geo.from_srgb(c.y), geo.from_srgb(c.z)) }
+fn byte(x: f32) -> u8 { (unit(x) * 255.0 + 0.5).to_u8() }
+@derive(Copy) struct Axes { right: math.Vec3, up: math.Vec3, back: math.Vec3 }
+fn axes(yaw: f32, pitch: f32) -> Axes {
+    let k: f32 = 0.017453292
+    let (sy, cy) = (yaw * k).sin_cos()
+    let (sp, cp) = (pitch * k).sin_cos()
+    let back = v3(sy * cp, sp, -(cy * cp))
+    let right = v3(-cy, 0.0, -sy)
+    Axes { right, up: right.cross(back.scale(-1.0)), back }
+}
+fn turn_of(n: [f32]) -> math.Quat {
+    if n.len() < 3 { return math.Quat.IDENTITY }
+    let k: f32 = 0.017453292
+    math.Quat.from_axis_angle(math.Vec3.Y, n[1] * k).mul(math.Quat.from_axis_angle(math.Vec3.X, n[0] * k)).mul(math.Quat.from_axis_angle(math.Vec3.Z, n[2] * k))
+}
+fn spline(p: [math.Vec3], r: [f32], each: u64) -> (Vec<math.Vec3>, Vec<f32>) {
+    let (o, q): (Vec<math.Vec3>, Vec<f32>) = ([], [])
+    let n = p.len()
+    for i in 0..n - 1 {
+        let (a, b, c, d) = (p[if i == 0 { 0 } else { i - 1 }], p[i], p[i + 1], p[std.num.min(i + 2, n - 1)])
+        for k in 0..each {
+            let t = k.to_f32() / each.to_f32()
+            let (t2, t3) = (t * t, t * t * t)
+            o.push(a.scale(-0.5 * t3 + t2 - 0.5 * t).add(b.scale(1.5 * t3 - 2.5 * t2 + 1.0)).add(c.scale(-1.5 * t3 + 2.0 * t2 + 0.5 * t)).add(d.scale(0.5 * t3 - 0.5 * t2)))
+            q.push(mixf(r[i], r[i + 1], t))
+        }
+    }
+    o.push(p[n - 1])
+    q.push(r[n - 1])
+    (o, q)
+}
+/// The turn that brings the pair of ways `a`, `b` onto `c`, `d`: the first exactly, the second as near as it goes.
+fn framed(a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3) -> math.Quat {
+    let e = c.normalize_or_zero()
+    let q = math.Quat.from_rotation_arc(a.normalize_or_zero(), e)
+    let f = q.mul_vec3(b)
+    f = f.sub(e.scale(f.dot(e))).normalize_or_zero()
+    let g = d.sub(e.scale(d.dot(e))).normalize_or_zero()
+    math.Quat.from_axis_angle(e, std.f32.atan2(e.dot(f.cross(g)), f.dot(g))).mul(q)
+}
+/// The rotation in a transform without shear.
+fn turn_in(t: math.Transform) -> math.Quat {
+    let s = v3(t.x_axis.length(), t.y_axis.length(), t.z_axis.length())
+    if t.x_axis.cross(t.y_axis).dot(t.z_axis) < 0.0 { s.x = -s.x }
+    if s.x == 0.0 || s.y == 0.0 || s.z == 0.0 { return math.Quat.IDENTITY }
+    let (x, y, z) = (t.x_axis.scale(1.0 / s.x), t.y_axis.scale(1.0 / s.y), t.z_axis.scale(1.0 / s.z))
+    let q = if x.x + y.y + z.z > 0.0 { math.Quat.from_xyzw(y.z - z.y, z.x - x.z, x.y - y.x, 1.0 + x.x + y.y + z.z) } else if x.x > y.y && x.x > z.z { math.Quat.from_xyzw(1.0 + x.x - y.y - z.z, x.y + y.x, z.x + x.z, y.z - z.y) } else if y.y > z.z { math.Quat.from_xyzw(x.y + y.x, 1.0 + y.y - x.x - z.z, y.z + z.y, z.x - x.z) } else { math.Quat.from_xyzw(z.x + x.z, y.z + z.y, 1.0 + z.z - x.x - y.y, x.y - y.x) }
+    q.normalize_or_identity()
+}

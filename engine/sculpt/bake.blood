@@ -1,0 +1,161 @@
+namespace sculpt
+
+// From the unwrapped mesh to its maps: which texel belongs to which triangle, where that lies on the shape, what the painter says, and four pictures.
+
+@derive(Copy) struct Job { mesh: u32, tri: u32, x: u32, y: u32 }
+/// The corners of all triangles one after the other, with the two ways the map runs at each.
+struct Corners { p: Vec<math.Vec3> = [], n: Vec<math.Vec3> = [], uv: Vec<math.Vec2> = [], t: Vec<math.Vec3> = [], b: Vec<math.Vec3> = [] }
+fn Corners.of(m: geo.Model) -> Corners {
+    let c = Corners {}
+    for g in m.meshes {
+        let (p, n) = ([g.at(i) for i in 0..g.vertex_count()], [g.normal_at(i).normalize_or_zero() for i in 0..g.vertex_count()])
+        let (t, b): (Vec<math.Vec3>, Vec<math.Vec3>) = (Vec.filled(p.len(), math.Vec3.ZERO), Vec.filled(p.len(), math.Vec3.ZERO))
+        let uv = [v2(g.uv[i * 2], g.uv[i * 2 + 1]) for i in 0..p.len()]
+        for f in 0..g.idx.len() / 3 {
+            let (i, j, k) = (g.idx[f * 3].to_u64(), g.idx[f * 3 + 1].to_u64(), g.idx[f * 3 + 2].to_u64())
+            let (e1, e2, d1, d2) = (p[j].sub(p[i]), p[k].sub(p[i]), uv[j].sub(uv[i]), uv[k].sub(uv[i]))
+            let det = d1.x * d2.y - d1.y * d2.x
+            if det.abs() < 0.000000000001 { continue }
+            let tu = e1.scale(d2.y).sub(e2.scale(d1.y)).scale(1.0 / det).normalize_or_zero()
+            let tv = e2.scale(d1.x).sub(e1.scale(d2.x)).scale(1.0 / det).normalize_or_zero()
+            for q in [i, j, k] {
+                t[q] = t[q].add(tu)
+                b[q] = b[q].add(tv)
+            }
+        }
+        for k in g.idx {
+            let i = k.to_u64()
+            c.p.push(p[i])
+            c.n.push(n[i])
+            c.uv.push(uv[i])
+            c.t.push(t[i])
+            c.b.push(b[i])
+        }
+    }
+    c
+}
+struct Maps { images: Vec<geo.Image>, bright: f32, texel: f32, used: f32 }
+/// Asks and paints every texel of `o`, whose mesh `i` is part `own[i]`.
+fn Recipe.bake(mut r: Recipe, o: geo.Model, own: [u64], side: u32, shade: f32) -> Maps needs { std.tasks.Tasks } {
+    let (lo, hi) = r.box_of()
+    // Openness is felt on a grid of all parts.
+    let far = Grid.of(lo.sub(math.Vec3.splat(0.05)), hi.add(math.Vec3.splat(0.05)), (hi.sub(lo).length() / 420.0).max(0.002))
+    fill(mut far, r, -1, 0.002)
+    let c = Corners.of(o)
+    let n = side.to_f32()
+    let first: Vec<u64> = []
+    let start: u64 = 0
+    for g in o.meshes {
+        first.push(start)
+        start += g.idx.len() / 3
+    }
+    let jobs: Vec<Job> = []
+    let taken: Vec<u8> = Vec.filled(side.to_u64() * side.to_u64(), 0u8)
+    let (size, wide) = (0.0f32, 0.0f32)
+    for i in 0..o.meshes.len() { for f in first[i]..first[i] + o.meshes[i].idx.len() / 3 {
+        let q = [c.uv[f * 3].scale(n), c.uv[f * 3 + 1].scale(n), c.uv[f * 3 + 2].scale(n)]
+        let area = cross2(q[0], q[1], q[2])
+        size += c.p[f * 3 + 1].sub(c.p[f * 3]).cross(c.p[f * 3 + 2].sub(c.p[f * 3])).length()
+        wide += area.abs()
+        if area.abs() < 0.0000001 { continue }
+        let (a, b) = (q[0].min(q[1]).min(q[2]), q[0].max(q[1]).max(q[2]))
+        for y in (a.y - 1.0).max(0.0).to_u32()..std.num.min((b.y + 1.0).to_u32() + 1, side) { for x in (a.x - 1.0).max(0.0).to_u32()..std.num.min((b.x + 1.0).to_u32() + 1, side) {
+            let at = v2(x.to_f32() + 0.5, y.to_f32() + 0.5)
+            let (u, v) = (cross2(q[1], q[2], at) / area, cross2(q[2], q[0], at) / area)
+            let k = (y * side + x).to_u64()
+            if taken[k] != 0 || u < -0.001 || v < -0.001 || u + v > 1.001 { continue }
+            taken[k] = 1
+            jobs.push(Job { mesh: i.to_u32(), tri: f.to_u32(), x, y })
+        } }
+    } }
+    let dot = (size / wide.max(1.0)).sqrt()
+    r.dot = dot
+    for s in mut r.mats { if s.weave > 0.0 { s.drawn = smooth(1.4, 3.0, s.weave / dot) } }
+    let done: Vec<Texel> = Vec.filled(jobs.len(), Texel {})
+    par.chunks(mut done, 1024) { b, mut out => for i in 0..out.len() {
+        let j = jobs[b * 1024 + i]
+        out[i] = r.texel_at(c, far, own[j.mesh.to_u64()], j, n, dot, shade)
+    } }
+    let px = side.to_u64() * side.to_u64()
+    let (col, tilt, orm, glow): (Vec<math.Vec3>, Vec<math.Vec3>, Vec<math.Vec3>, Vec<math.Vec3>) = (Vec.filled(px, math.Vec3.splat(0.2)), Vec.filled(px, v3(0.0, 0.0, 1.0)), Vec.filled(px, v3(1.0, 0.8, 0.0)), Vec.filled(px, math.Vec3.ZERO))
+    let bright: f32 = 0.0
+    for i in 0..jobs.len() {
+        let k = (jobs[i].y * side + jobs[i].x).to_u64()
+        col[k] = done[i].color
+        tilt[k] = done[i].tilt
+        orm[k] = done[i].orm
+        glow[k] = done[i].glow
+        bright = bright.max(done[i].glow.x.max(done[i].glow.y).max(done[i].glow.z))
+    }
+    // Round each patch its rim goes on for a few texels.
+    let w = side.to_u64()
+    for _ring in 0..4u32 {
+        let next = taken.clone()
+        for y in 1..w - 1 { for x in 1..w - 1 {
+            let k = y * w + x
+            if taken[k] != 0 { continue }
+            for q in [k - 1, k + 1, k - w, k + w] { if taken[q] != 0 {
+                col[k] = col[q]
+                tilt[k] = tilt[q]
+                orm[k] = orm[q]
+                glow[k] = glow[q]
+                next[k] = 1
+                break
+            } }
+        } }
+        taken = move next
+    }
+    let img: Vec<geo.Image> = [geo.Image { w: side, h: side, srgb: true, pixels: Vec.filled(px * 4, 255u8) }, geo.Image { w: side, h: side, srgb: false, pixels: Vec.filled(px * 4, 255u8) }, geo.Image { w: side, h: side, srgb: false, pixels: Vec.filled(px * 4, 255u8) }]
+    if bright > 0.0 { img.push(geo.Image { w: side, h: side, srgb: true, pixels: Vec.filled(px * 4, 255u8) }) }
+    for k in 0..px { for a in 0..3u32 {
+        let i = k * 4 + a.to_u64()
+        img[0].pixels[i] = byte(geo.to_srgb(unit(part_of(col[k], a))))
+        img[1].pixels[i] = byte(part_of(tilt[k], a) * 0.5 + 0.5)
+        img[2].pixels[i] = byte(part_of(orm[k], a))
+        if bright > 0.0 { img[3].pixels[i] = byte(geo.to_srgb(part_of(glow[k], a) / bright)) }
+    } }
+    Maps { images: move img, bright, texel: dot, used: jobs.len().to_f32() / px.to_f32() }
+}
+/// One texel: the place of its middle on the triangle, moved straight onto the fine surface, measured and painted.
+fn Recipe.texel_at(r: Recipe, c: Corners, far: Grid, k: u64, j: Job, n: f32, dot: f32, shade: f32) -> Texel {
+    let f = j.tri.to_u64() * 3
+    let uv = [c.uv[f].scale(n), c.uv[f + 1].scale(n), c.uv[f + 2].scale(n)]
+    let area = cross2(uv[0], uv[1], uv[2])
+    let at = v2(j.x.to_f32() + 0.5, j.y.to_f32() + 0.5)
+    let (u, v) = (cross2(uv[1], uv[2], at) / area, cross2(uv[2], uv[0], at) / area)
+    let w = 1.0 - u - v
+    let p = c.p[f].scale(u).add(c.p[f + 1].scale(v)).add(c.p[f + 2].scale(w))
+    let s = c.n[f].scale(u).add(c.n[f + 1].scale(v)).add(c.n[f + 2].scale(w)).normalize_or_zero()
+    // From a little outside straight in, to the fine surface.
+    let reach: f32 = if r.parts[k].worn { 0.026 } else { 0.012 }
+    let h = reach
+    for _k in 0..40u32 {
+        let d = r.distance(k, p.add(s.scale(h)), 0.0)
+        if d.abs() < 0.00015 { break }
+        h -= d * 0.6
+        if h < -reach { h = 0.0; break }
+    }
+    let e = p.add(s.scale(h))
+    let (ta, tb) = (c.t[f].scale(u).add(c.t[f + 1].scale(v)).add(c.t[f + 2].scale(w)), c.b[f].scale(u).add(c.b[f + 1].scale(v)).add(c.b[f + 2].scale(w)))
+    ta = ta.sub(s.scale(ta.dot(s))).normalize_or_zero()
+    tb = tb.sub(s.scale(tb.dot(s))).sub(ta.scale(tb.dot(ta))).normalize_or_zero()
+    let fine = r.lean(k, e, 0.0, (dot * 0.6).max(0.0004))
+    let sum = fine
+    for g in [(-0.3f32, -0.3f32), (0.3, -0.3), (-0.3, 0.3), (0.3, 0.3)] { sum = sum.add(r.lean(k, e.add(ta.scale(g.0 * dot)).add(tb.scale(g.1 * dot)), 0.0, (dot * 0.35).max(0.0004))) }
+    fine = sum.normalize_or_zero()
+    if fine.length_sq() < 0.5 { fine = s }
+    let tilt = v3(fine.dot(ta), fine.dot(tb), fine.dot(s).max(0.08)).normalize_or_zero()
+    let q = r.place(far, k, e, s, fine)
+    // Four looks inside the texel, so that borders of colour are soft.
+    let t = Texel { color: math.Vec3.ZERO, orm: math.Vec3.ZERO }
+    let last: u64 = 0xffffffff
+    let one = Texel {}
+    for g in [(-0.27f32, -0.27f32), (0.27, -0.27), (-0.27, 0.27), (0.27, 0.27)] {
+        let i = r.mat_on(k, e.add(ta.scale(g.0 * dot)).add(tb.scale(g.1 * dot)), q)
+        if i != last { one = r.mats[i].paint(q); last = i }
+        t.color = t.color.add(one.color.scale(0.25))
+        t.orm = t.orm.add(one.orm.scale(0.25))
+        t.glow = t.glow.add(one.glow.scale(0.25))
+    }
+    Texel { color: t.color.scale(q.shade(shade)), tilt, ..t }
+}

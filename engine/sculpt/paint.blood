@@ -1,0 +1,93 @@
+namespace sculpt
+
+// The painter: what a material looks like at a place. See place.blood for what it is told.
+//
+// Rules that hold for every material:
+// 1. Nothing repeats evenly. 2. Dirt sits where water and shade are, with a torn edge. 3. Wear in three sizes: old thin patches, rubbed rims, chips.
+// 4. What is finer than two texels fades into plain colour. 5. No light with a direction.
+
+fn Age.at(s: Age, p0: math.Vec3) -> f32 {
+    let p = if s.mirror { v3(p0.x.abs(), p0.y, p0.z) } else { p0 }
+    if s.below > -1.0e8 { return s.strong * (1.0 - smooth(s.below * 0.3, s.below, p.y)) }
+    if !s.near { return s.strong }
+    let (ab, ap) = (s.b.sub(s.a), p.sub(s.a))
+    let t = unit(ap.dot(ab) / ab.length_sq().max(1.0e-9))
+    s.strong * (1.0 - smooth(s.r * 0.35, s.r, ap.sub(ab.scale(t)).length()))
+}
+/// The colour, roughness and metal of a place, from what it is made of and how it lies: edges rub bright, hollows keep dirt.
+pub fn Mat.paint(m0: Mat, at: Place) -> Texel {
+    let (p, n, curve, hollow, open, low, line, seam, tint, flow, aged) = (at.at, at.out, at.edge, at.hollow, at.open, at.low, at.rim, at.seam, at.tint, at.flow, at.aged)
+    let m = m0.clone()
+    if m.dirt > 0.0 { m.dirt += aged[0] }
+    if m.wear > 0.0 { m.wear += aged[1] }
+    let rough = m.rough
+    let metal = m.metal
+    let q = p.scale(1.0 / m.size)
+    let (big, small, fine) = (model.fractal(q, 11), model.fractal(q.scale(3.7), 12), model.noise3(p.scale(420.0), 13))
+    let tiny = model.fractal(q.scale(11.0), 14)
+    // Across the flow quickly, along it slowly: streaks.
+    let a = flow.dot(p)
+    let across = p.sub(flow.scale(a))
+    let huge = model.fractal(q.scale(0.35), 15)
+    let c = m.color.scale(1.0 + tint * 0.45 + huge * 0.35 + small * 0.12 + big * 0.12 + tiny * 0.14 + fine * 0.05)
+    if m.dirt > 0.0 {
+        // Broad soft stains, a warm and a cool one.
+        let stain = smooth(0.02, 0.20, huge + big * 0.5 + model.noise3(across.scale(38.0).add(flow.scale(a * 2.0)), 16) * 0.35)
+        c = c.mix(c.mul(v3(0.50, 0.46, 0.40)), stain * 0.60 * m.dirt)
+        c = c.mix(c.mul(v3(0.66, 0.74, 0.82)), smooth(0.04, 0.22, -huge - big * 0.4) * 0.5 * m.dirt)
+    }
+    if m.mottle > 0.0 { c = c.mix(m.second, unit(smooth(-0.15, 0.55, big + small * 0.5 + tiny * 0.45) * m.mottle)) }
+    if m.blotch > 0.0 { c = c.mix(m.fourth, unit(smooth(-0.02, 0.26, model.fractal(q.scale(0.62), 18) + small * 0.35 + tiny * 0.25) * m.blotch)) }
+    if m.spots > 0.0 { c = c.mix(m.third, smooth(0.62 - m.spots * 0.4, 0.70 - m.spots * 0.4, model.fractal(q.scale(2.3), 17) * 0.8 + tiny * 0.55 + fine * 0.12) * 0.9 * unit(0.35 + low * 0.5 + hollow * 2.0 + (1.0 - open) * 1.2)) }
+    if m.weave > 0.0 {
+        let (a, b) = (((p.x + p.y * 0.5) * 3.14159 / m.weave).sin(), ((p.y - p.x * 0.5 + p.z) * 3.14159 / m.weave).sin())
+        c = c.scale(1.0 + 0.45 * a * b * m.drawn * smooth(-0.35, 0.3, big + tiny * 0.4))
+    }
+    if m.wear > 0.0 {
+        // Rims rub bright, broken by where hands and stones were.
+        // Large: where hands, sand and rain were for years the paint is thin, in torn patches.
+        let old = model.fractal(q.scale(0.8), 43) + tiny * 0.45 + small * 0.25 + aged[1] * 0.35 + curve * 0.4
+        c = c.mix(c.mix(m.worn, 0.55), smooth(0.24, 0.34, old) * 0.55 * unit(m.wear))
+        let k = unit(smooth(0.03, 0.13, curve + small * 0.04 + big * 0.03 + tiny * 0.03) * m.wear)
+        c = c.mix(m.worn, k)
+        rough = mixf(rough, rough * 0.75, k)
+        // Chips: small flakes off along the rims, to what lies under the paint.
+        let flake = model.noise3(p.scale(190.0), 41) * 0.6 + model.noise3(p.scale(420.0), 42) * 0.4
+        let chip = smooth(0.46, 0.54, flake + curve * 0.8 + big * 0.16 + aged[1] * 0.25 - 0.10) * smooth(0.02, 0.10, curve + aged[1] * 0.05)
+        c = c.mix(m.dirty.scale(1.6), chip * 0.8 * unit(m.wear))
+        let s = model.noise3(v3(p.x * 30.0 + p.y * 160.0, p.y * 40.0 - p.z * 150.0, p.z * 40.0 + p.x * 90.0), 21)
+        c = c.mix(m.worn, smooth(0.70, 0.8, s) * smooth(0.0, 0.5, big) * m.wear * 0.5)
+    }
+    if m.dirt > 0.0 {
+        // A soft shade of dirt lies in hollows and under what stands out. Fine streaks run down, small stains sit near the lower rims.
+        let grit = model.fractal(p.scale(34.0), 32)
+        let shade = smooth(0.18, 0.95, (1.0 - open) * 0.95 + hollow * 1.5 + tiny * 0.12)
+        let run = smooth(0.18, 0.62, model.noise3(across.scale(230.0).add(flow.scale(a * 7.0)), 31) + big * 0.4) * (1.0 - n.dot(flow).abs())
+        let stain = smooth(0.12, 0.50, grit + big * 0.5 + aged[0] * 0.5 + low * 0.25 - 0.10)
+        let speck = smooth(0.40, 0.58, model.fractal(p.scale(90.0), 33)) * smooth(-0.2, 0.4, big + low * 0.4 + aged[0])
+        // The shade that runs in from rims and seams, in clouds.
+        let rim = (1.0 - smooth(0.0, 0.030, line + (big + small * 0.6) * 0.012)) * (0.55 + 0.45 * smooth(-0.3, 0.4, big + tiny * 0.6))
+        c = c.scale(1.0 - 0.34 * rim * m.dirt)
+        let k = unit((shade + (run * (0.10 + low * 0.35 + aged[0] * 0.3) + stain * (0.10 + low * 0.30 + aged[0] * 0.6) + low * 0.10 + speck * 0.4) * (1.0 - shade)) * m.dirt)
+        c = c.mix(m.dirty, k)
+        rough = mixf(rough, 0.9, k)
+        metal *= 1.0 - k * 0.8
+    }
+    if m.wash > 0.0 {
+        let k = unit(smooth(0.05, 0.6, hollow * 1.6 + seam * 0.9 + (1.0 - open) * 0.8) * smooth(-0.12, 0.22, huge + big * 0.45 + tiny * 0.25) * m.wash)
+        c = c.mix(m.fifth, k)
+    }
+    if seam > 0.0 { c = c.mix(m.dirty.scale(0.25), seam); rough = mixf(rough, 0.9, seam); metal *= 1.0 - seam }
+    if aged[2] > 0.0 {
+        // Burnt: straw, then blue, then soot towards the middle.
+        let k = unit(aged[2] + (big + small) * 0.25 * aged[2])
+        c = c.mix(c.mul(v3(1.15, 0.80, 0.45)), smooth(0.05, 0.35, k)).mix(v3(0.05, 0.055, 0.09), smooth(0.35, 0.65, k) * 0.7).mix(v3(0.012, 0.011, 0.010), smooth(0.6, 0.95, k) * 0.85)
+        rough = mixf(rough, 0.8, smooth(0.5, 0.9, k))
+    }
+    if aged[3] > 0.0 {
+        let k = unit(aged[3] * (0.7 + big * 0.6))
+        c = c.scale(1.0 - 0.45 * k)
+        rough = mixf(rough, 0.12, k)
+    }
+    Texel { color: c, orm: v3(open, rough, metal), glow: if m.glow > 0.0 { m.color.scale(m.glow) } else { math.Vec3.ZERO } }
+}

@@ -1,0 +1,169 @@
+namespace sculpt
+
+// From the shape to a light mesh for each part: a net with sharp corners, less what nobody can see, thinned out.
+
+/// A net over the surface of a part, one point a cell, drawn onto the surface.
+fn Recipe.net(r: Recipe, k: u64, cell: f32, least: f32) -> model.Solid needs { std.tasks.Tasks } {
+    let g = Grid.of(r.parts[k].lo, r.parts[k].hi, cell)
+    fill(mut g, r, k.to_i32(), least)
+    let s = model.Solid {}
+    let (nx, ny, nz) = (g.nx, g.ny, g.nz)
+    let id: Vec<u32> = Vec.filled(nx * ny * nz, 0xffffffffu32)
+    let cuts: Vec<Vec<math.Vec3>> = []
+    for z in 0..nz - 1 { for y in 0..ny - 1 { for x in 0..nx - 1 {
+        let i = (z * ny + y) * nx + x
+        let v = [g.d[i], g.d[i + 1], g.d[i + nx], g.d[i + nx + 1], g.d[i + nx * ny], g.d[i + nx * ny + 1], g.d[i + nx * ny + nx], g.d[i + nx * ny + nx + 1]]
+        let (some, each) = (false, true)
+        for q in v { if q < 0.0 { some = true } else { each = false } }
+        if !some || each { continue }
+        let (sum, n) = (math.Vec3.ZERO, 0.0f32)
+        let cut: Vec<math.Vec3> = []
+        for e in 0..12u64 {
+            let ax = e / 4
+            let (b, c) = (e & 1, e >> 1 & 1)
+            let a = if ax == 0 { b * 2 + c * 4 } else if ax == 1 { b + c * 4 } else { b + c * 2 }
+            let z_ = a + (1u64 << ax)
+            if (v[a] < 0.0) == (v[z_] < 0.0) { continue }
+            let t = v[a] / (v[a] - v[z_])
+            let p = v3((a & 1).to_f32(), (a >> 1 & 1).to_f32(), (a >> 2 & 1).to_f32())
+            let q = with_part(p, ax.to_u32(), t)
+            sum = sum.add(q)
+            n += 1.0
+            cut.push(g.place(x, y, z).add(q.scale(cell)))
+        }
+        id[i] = s.p.len().to_u32()
+        s.p.push(g.place(x, y, z).add(sum.scale(cell / n)))
+        cuts.push(move cut)
+    } } }
+    // Where the sides of a cell lean differently its point goes to where they meet: corners and rims come out straight and sharp.
+    par.chunks(mut s.p, 512) { b, mut out => for i in 0..out.len() {
+        let c = out[i]
+        let (xx, xy, xz, yy, yz, zz) = (0.04f32, 0.0f32, 0.0f32, 0.04f32, 0.0f32, 0.04f32)
+        let q = math.Vec3.ZERO
+        for p0 in cuts[b * 512 + i] {
+            // First onto the surface: distances between corners of the grid do not run evenly.
+            let p = p0
+            for _k in 0..2u32 { p = p.sub(r.lean(k, p, least, cell * 0.08).scale(r.distance(k, p, least).clamp(-cell * 0.4, cell * 0.4))) }
+            let m = r.lean(k, p, least, cell * 0.08)
+            let d = m.dot(p.sub(c))
+            xx += m.x * m.x; xy += m.x * m.y; xz += m.x * m.z; yy += m.y * m.y; yz += m.y * m.z; zz += m.z * m.z
+            q = q.add(m.scale(d))
+        }
+        let (a, e, f) = (yy * zz - yz * yz, xz * yz - xy * zz, xy * yz - xz * yy)
+        let det = xx * a + xy * e + xz * f
+        if det.abs() < 1.0e-9 { continue }
+        let x = v3(a * q.x + e * q.y + f * q.z, e * q.x + (xx * zz - xz * xz) * q.y + (xy * xz - xx * yz) * q.z, f * q.x + (xy * xz - xx * yz) * q.y + (xx * yy - xy * xy) * q.z).scale(1.0 / det)
+        let l = x.length()
+        out[i] = c.add(if l > cell * 0.9 { x.scale(cell * 0.9 / l) } else { x })
+    } }
+    for z in 1..nz - 1 { for y in 1..ny - 1 { for x in 1..nx - 1 {
+        let i = (z * ny + y) * nx + x
+        let a = g.d[i] < 0.0
+        let step = [1u64, nx, nx * ny]
+        for ax in 0..3u64 {
+            if (g.d[i + step[ax]] < 0.0) == a { continue }
+            let (u, w) = (step[(ax + 1) % 3], step[(ax + 2) % 3])
+            let c = [id[i], id[i - u], id[i - u - w], id[i - w]]
+            if a { s.quad(c[0], c[1], c[2], c[3], 0) } else { s.quad(c[3], c[2], c[1], c[0], 0) }
+        }
+    } } }
+    s.clean()
+    s
+}
+/// What nobody can see goes: places right under another part, but for a rim of `keep` metres that shows when plates move.
+fn Recipe.bared(r: Recipe, k: u64, s: model.Solid, cell: f32) -> model.Solid {
+    let n = s.p.len()
+    let lean: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+    for f in 0..s.faces() { let (c, m) = (s.face(f), s.normal(f)); for i in c { lean[i.to_u64()] = lean[i.to_u64()].add(m) } }
+    let hid: Vec<bool> = []
+    let tight: Vec<bool> = Vec.filled(n, false)
+    let early: Vec<bool> = []
+    for i in 0..n {
+        let m = lean[i].normalize_or_zero()
+        let h = false
+        for d in [0.007f32, 0.015, 0.024] { if !h && r.distance_all(s.p[i].add(m.scale(d)), k, 1.0e9) < 0.0 { h = true; if d < 0.01 { tight[i] = true } } }
+        hid.push(h)
+    }
+    // Into a wide gap one sees deeper than into a narrow one.
+    for ring in 0..(0.045 / cell).to_u32() + 1 {
+        if ring == (0.016 / cell).to_u32() + 1 { early = hid.clone() }
+        let next = hid.clone()
+        for f in 0..s.faces() {
+            let c = s.face(f)
+            let open = false
+            for i in c { if !hid[i.to_u64()] { open = true } }
+            if open { for i in c { next[i.to_u64()] = false } }
+        }
+        hid = move next
+    }
+    let o = model.Solid { p: s.p.clone() }
+    for f in 0..s.faces() {
+        let c = s.face(f)
+        let h = true
+        for i in c { if !hid[i.to_u64()] && !(early.len() > 0 && early[i.to_u64()] && tight[i.to_u64()]) { h = false } }
+        if h { continue }
+        if c.len() == 4 { o.quad(c[0], c[1], c[2], c[3], 0) } else { o.tri(c[0], c[1], c[2], 0) }
+    }
+    o.clean()
+    o
+}
+/// How far the light mesh of a part may be off, as a share of what others may: heads and hands are looked at first.
+fn Part.care(s: Part) -> f32 {
+    let b = s.bone
+    (if b == "head" || b == "jaw" { 0.35 } else if b == "hand" || b == "index" || b == "fingers" || b == "ring" || b == "pinky" || b.starts_with("thumb") { 0.45 } else { 1.0 }) / (s.fine * s.fine)
+}
+/// The parts that have triangles of their own; the others are marks on the part below them.
+fn Recipe.whole(r: Recipe) -> Vec<u64> { [k for k in 0..r.parts.len() if !r.parts[k].flush] }
+fn Recipe.box_of(r: Recipe) -> (math.Vec3, math.Vec3) {
+    let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+    for k in r.whole() { lo = lo.min(r.parts[k].lo); hi = hi.max(r.parts[k].hi) }
+    (lo, hi)
+}
+/// A light solid for each of `whole`, all of them together at most `most` triangles, and how far they may be off, metres.
+fn Recipe.light(r: Recipe, whole: [u64], most: u64) -> (Vec<model.Solid>, f32) needs { std.tasks.Tasks } {
+    let nets: Vec<model.Solid> = []
+    let cells: Vec<f32> = []
+    for k in whole {
+        let b = r.parts[k].hi.sub(r.parts[k].lo)
+        let cell = (b.x.max(b.y).max(b.z) / 110.0).clamp(0.0012, 0.008)
+        if r.parts[k].over >= 0 { cell = cell.min(r.parts[k].thick * 0.4) }
+        // Round rims need cells smaller than they are.
+        for l in r.parts[k].lumps { if l.form == .Slab && l.round > 0.0 { cell = cell.min((l.round * 0.45).max(0.0025)) } }
+        cells.push(cell)
+        nets.push(r.net(k, cell, 0.007))
+    }
+    par.chunks(mut nets, 1) { i, mut out => { out[0] = r.bared(whole[i], out[0], cells[i]) } }
+    let (limit, few): (f32, Vec<model.Solid>) = (0.0006, [])
+    for _k in 0..14 {
+        few = nets.clone()
+        par.chunks(mut few, 1) { i, mut out => {
+            // Eyes go to heads and hands first: there the shape may err less.
+            out[0].decimate(8, limit * r.parts[whole[i]].care())
+        } }
+        let n: u64 = 0
+        for s in few { n += s.triangles() }
+        if n <= most { break }
+        limit *= 1.35
+    }
+    (move few, limit)
+}
+/// The solids as meshes with smooth normals, and which part each is.
+fn Recipe.plain(r: Recipe, whole: [u64], few: [model.Solid]) -> (geo.Model, Vec<u64>) {
+    let plain = geo.Model { name: r.name.clone(), materials: [geo.Material {}] }
+    let own: Vec<u64> = []
+    for i in 0..few.len() {
+        let s = few[i].clone()
+        if s.faces() == 0 { continue }
+        s.triangulate()
+        let g = geo.Mesh { name: r.parts[whole[i]].name.clone() }
+        let n = s.corner_normals(180.0)
+        let of: Vec<math.Vec3> = Vec.filled(s.p.len(), math.Vec3.Y)
+        for c in 0..s.idx.len() { of[s.idx[c].to_u64()] = n[c] }
+        for j in 0..s.p.len() { let _ = g.add(s.p[j], of[j], 0.0, 0.0); for _x in 0..4u32 { g.color.push(1.0) } }
+        g.idx = s.idx.clone()
+        plain.nodes.push(geo.Node { name: g.name.clone(), local: math.Transform.IDENTITY, mesh: plain.meshes.len().to_i32() })
+        plain.meshes.push(move g)
+        own.push(whole[i])
+    }
+    (move plain, move own)
+}
