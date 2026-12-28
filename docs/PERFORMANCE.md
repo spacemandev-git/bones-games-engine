@@ -7,8 +7,8 @@ What a game should reach, how to find out what holds it up, and what to do about
 3. [What is usually slow, and what to do](#what-is-usually-slow-and-what-to-do). Change one thing, then measure again.
 4. [Quality](#quality), [loading](#loading), [size](#size) and [the worker](#the-game-in-a-worker): what the engine does by itself, and what it costs.
 
-[0.8.0 beside 0.7.0](#080-beside-070) says what an update brings, and what it costs; [Beside three.js](#beside-threejs) where Bones is ahead of it and where behind.
-Older versions: [0.7.0 beside 0.6.0](#070-beside-060), [0.6.0 beside 0.5.0](#060-beside-050), and [the five demos in 0.5](#the-five-demos-in-05), the numbers of the web site's demos.
+[0.9 beside 0.8.0](#09-beside-080) says what an update brings, and what it costs; [Beside three.js](#beside-threejs) where Bones is ahead of it and where behind.
+Older versions: [0.8.0 beside 0.7.0](#080-beside-070), [0.7.0 beside 0.6.0](#070-beside-060), [0.6.0 beside 0.5.0](#060-beside-050), and [the five demos in 0.5](#the-five-demos-in-05), the numbers of the web site's demos.
 At the end: [what was measured before 0.5](#what-was-measured-before-05), and [the format of `perf()`](#the-format-of-perf) for programs that read it.
 
 Games named here that are not in `games/` are in [v0.4.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games).
@@ -22,6 +22,69 @@ Aims, not measurements: a game in Chrome on an Apple M4.
 | Frames after the first picture | 95 % within 16.7 ms at 60 Hz on an M4 at the size of its screen (up to 3024x1964 pixels), worst pause under 50 ms |
 | Page thread | under 4 ms of a frame |
 | Climbing | no pause over 33 ms when the quality changes |
+
+## 0.9 beside 0.8.0
+Each table names the state of 0.9 that it saw. **Bold** is worse than before.
+
+### Twelve games with 0.9
+**The untouched starters start as fast as with 0.8.0, and their pictures cost the graphics card the same.** The page's thread has more to do where many lamps burn. The twelve games that `tools/bones new` makes for one machine, each built with both versions, 0.8.0 → 0.9 (9d2cd1544). 28 December 2026, a DGX Spark (Linux arm64, 20 cores, NVIDIA GB10), Chromium, 1280x720, quality held at Ultra (`BONES_QUALITY=3`), standing still. The middle of three rounds in turns. All of them keep the 60 pictures a second of the screen, with both versions. Each version makes its own starters, so a difference can come from the game as well as from the engine: people have finer heads and clothes in 0.9.
+
+| Game | First picture, second visit, s | The page's thread, at the end, ms a frame | The graphics card, ms a frame |
+| --- | --- | --- | --- |
+| starter | **0.91 → 0.92** | 0.84 → 0.84 | **2.61 → 2.64** |
+| start_first | 0.86 → 0.85 | **0.80 → 0.89** | **1.89 → 1.92** |
+| start_third | 0.98 → 0.97 | **1.79 → 1.91** | **2.96 → 3.01** |
+| start_side | 0.87 → 0.86 | **0.95 → 1.20** | **1.80 → 1.90** |
+| start_top | **0.77 → 0.80** | **1.19 → 1.41** | **1.95 → 2.00** |
+| start_boat | 1.20 → 1.20 | **1.45 → 1.67** | **3.61 → 3.64** |
+| start_flight | 1.23 → 1.23 | **1.27 → 1.32** | **2.79 → 2.90** |
+| start_race | 1.06 → 1.06 | 1.12 → 1.09 | 3.61 → 3.18 |
+| start_tiles | 0.33 → 0.33 | **0.47 → 0.48** | 0.04 → 0.04 |
+| start_blocks | 0.96 → 0.92 | **1.08 → 1.09** | 1.73 → 1.70 |
+| start_coop | 0.97 → 0.95 | **1.19 → 1.52** | 2.34 → 2.26 |
+| start_world | 0.96 → 0.95 | **1.98 → 2.53** | **3.07 → 3.12** |
+
+- **Lamps cost the page's thread more.** The shadows of lamps flickered in 0.8.0, for a shadow could be kept that no longer fitted. Now every lamp in sight is looked at again in every picture. That is most of the difference in `start_world` and `start_coop`.
+- **The small differences of the thread say little.** In `start_top` and `start_boat` all parts of the thread are longer by the same share, the browser's own too, so the core was slower then and not the game.
+- **A first visit can take longer**: with nothing kept, `start_third` shows its first picture after 1.35 instead of 1.21 s, for its people are finer.
+- **How 0.8.0 was measured was at fault.** The tool closed the first visit after a second, often before the game had written down what the second one reads. So first pictures fell into two groups, and `start_top` seemed to start later. Both are gone with a first visit of four seconds.
+
+### Browsers without WebGPU, 0.9
+**The graphics card needs about half as long as with 0.8.0.** The card's time for a picture, 1920x1080, Chromium on Linux, RTX 5090, 28 December 2026, medians of rounds by turns:
+
+| Game | WebGL2 before | WebGL2 now | WebGPU |
+| --- | --- | --- | --- |
+| start_third | 3.55 ms | 1.90 ms | 1.00 ms |
+| starter | 2.25 ms | 1.21 ms | not comparable: its grass is left out over WebGL2 |
+
+At 3840x2160 `start_third` takes 2.86 ms instead of 5.95.
+
+Windows, Chrome 159, RTX 5080, Direct3D 11, a first visit, medians of five:
+
+| Game | First picture | Slowest picture after it |
+| --- | --- | --- |
+| starter | 8.63 → 6.85 s | **414 → 539 ms** |
+| start_third | 7.16 → 6.97 s | 414 → 162 ms |
+
+The price: about the fifth picture takes some 144 ms, at later visits too, where the slowest in `start_third` was 36.
+
+### Bytes of 0.9
+**Eight of the twelve starters are smaller over the line than with 0.8.0, four are larger.** `game.wasm`, MB, one thread, Linux arm64, 0.8.0 → 0.9 (9d2cd1544):
+
+| Game | As it is | With `gzip -9` | Packed |
+| --- | --- | --- | --- |
+| starter | 5.85 → 5.37 | 2.28 → 2.12 | −7 % |
+| start_first | 7.43 → 6.88 | 2.94 → 2.76 | −6 % |
+| start_third | 8.22 → 8.21 | **3.25 → 3.30** | +1.5 % |
+| start_side | 7.40 → 6.91 | 2.93 → 2.77 | −5 % |
+| start_top | **11.59 → 11.91** | **4.58 → 4.80** | +5 % |
+| start_boat | 3.93 → 3.81 | 1.48 → 1.46 | −2 % |
+| start_flight | 3.93 → 3.82 | 1.48 → 1.46 | −2 % |
+| start_race | 4.01 → 3.90 | 1.51 → 1.49 | −2 % |
+| start_tiles | 1.68 → 1.62 | 0.68 → 0.66 | −3 % |
+| start_blocks | 5.21 → 5.11 | 2.05 → 2.04 | −1 % |
+| start_coop | **12.36 → 12.75** | **4.84 → 5.09** | +5 % |
+| start_world | **11.63 → 12.09** | **4.59 → 4.86** | +6 % |
 
 ## 0.8.0 beside 0.7.0
 Each table names the state of 0.8 that it saw. **Bold** is worse than before.
@@ -46,7 +109,7 @@ Each table names the state of 0.8 that it saw. **Bold** is worse than before.
 
 - **The page's thread takes up to a tenth longer**: 10 % in `start_top` and `start_blocks`, 7 % in `starter` and `start_side`, 0 to 5 % in seven others; `start_flight` needs 2 % less. All of it is far below the 16.7 ms of a picture.
 - **The card** has 27 % less to do in `start_blocks` and 6 % less in `start_first`; 8 % more in `start_top` and 6 % more in `start_world`. The rest is within 4 %, which may be chance.
-- **`start_top` starts later.** Five visits in one browser: 0.42 → 0.46 s; the very first visit: 1.70 → 1.99 s. The cause is not known.
+- **`start_top` starts later.** Five visits in one browser: 0.42 → 0.46 s; the very first visit: 1.70 → 1.99 s. It was the way of measuring, [as was found later](#twelve-games-with-09).
 - **The column of first pictures says little beyond that.** They fall into two groups with both versions, and the middle says mostly which group came more often. So neither the 0.68 → 1.03 of `start_top` nor the 1.32 → 0.96 of `start_race` is what a visit gains or loses.
 
 ### The first visit in Safari's engine
@@ -1609,4 +1672,4 @@ itself into the browser's WebGPU classes and `requestAnimationFrame`. Beside the
 - `zones: [[name, at, ms, depth]]`, what the game itself timed with `agent.zone_start` and `zone_end`; every game on `engine/kit` does;
 - `spans: {slot: [at, ms]}`, when each pass ran, in the page's time. The GPU's clock has no known zero: it is laid so that no work begins before it was submitted.
 
-`quality` is null in a game without `app.Quality`. `gpu` is null and `passes` empty where the browser gives no timestamps (Safari, WebGL2). A frame whose GPU times are on their way comes with the next call.
+`quality` is null in a game without `app.Quality`. `gpu` is null and `passes` empty where the browser gives no timestamps (Safari); over WebGL2 Chromium gives them with `BONES_PROFILE=1`. A frame whose GPU times are on their way comes with the next call.
