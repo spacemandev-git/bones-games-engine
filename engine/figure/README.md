@@ -14,6 +14,5 @@ hero.tick(cast.Act { go: anim.Move { forward: 1.4 } }, 1.0 / 60.0) { x, z => 0.0
 
 In `package.blood`: `Dep { name: "figure", caps: [.Scheduler] }`. Tests: `tools/test.sh figure`.
 
-**On trial:** `face_tries.blood` holds three other heads for `look facet`, chosen by `face try=a|b|c` ([pictures and what they lack](../../notes/next/faces/tries.md)). They are near only, and
-one of them will replace the present head or none: do not build a game on them.
-`face_sculpt.blood` holds a fourth, `face try=d`, laid over a measured head, with all three levels ([what it is and what it lacks](../../notes/next/faces/sculpt.md)).
+**The head of `look facet`** is in `face_carved.blood` (corners, planes, what makes a person) and `face_cage.blood` (how the space round it bends for a person); hair, hats and beards hold on to it through
+`Kin.warp`. [How it is made, and what is weak](../../notes/next/faces/head.md). The head of 0.8, for `drawn as=0.8`, is in `facet_body.blood`.

@@ -16,7 +16,7 @@ try {
   game('driven', { 'main.blood': 'plat.Plat.link_recv(0, mut line)' })
   expect('driven', 'link')
   game('level', { 'assets/a.scene': 'entity a\n  building kind=house\n  npc who=smith-1\n', 'assets/bell.WAV': '' })
-  expect('level', 'houses people sounds making dressing')
+  expect('level', 'houses people facets sounds making dressing')
   game('code', { 'main.blood': 'let s = "entity b\\n  vehicle name=truck"; let m = "tower.glb"; let h = town.House { kind: "castle", ruined: 0.5 }' })
   expect('code', 'castles ruined wheels models png jpeg webp making')
   game('parts', { 'main.blood': '' }, 'Dep { name: "code" }'); expect('parts', 'castles ruined wheels models png jpeg webp making')
@@ -33,7 +33,8 @@ try {
   for (const [i, [code, parts]] of [['font: ui.BOLD, size: 3.0', ''], ['font: 1', ''], ['font: ui.SERIF', 'serif'], ['let d = draw.pictures(text, "")?', 'serif heavy'], ['draw.paint_in(r, s, c)', 'serif heavy'], ['g.draw.paint(1)', ''], ['theme: "Parchment"', 'serif'], ['theme: "Redline"', 'heavy'], ['letters: "Parchment"', ''], ['font: 2', 'heavy'], ['font: pick(k)', 'serif heavy'], ['ui.themes()', 'serif heavy'],
     ['let s = "a\\n  plants kinds=oak spacing=7"', 'woods'], ['t.push("  plants say=\\"birch forest\\"")', 'woods'], ['t.push("  plants $args")', 'woods'], ['let l = scene.Line { word: "plants" }', 'woods'], ['let r = worlds.Rules { plants: [worlds.Plant {}] }\nlet plants = grow()\nfor p in s.plants { n += plants.len() }\nput(plants, 3)\nlet g = root.of("plants", 1)', ''],
     ['let c = style.Choice {}', 'styles'], ['style.gather(t)', 'styles'], ['model.build(r) // art=x', ''], ['let m = k.model(r, "")', 'making'], ['g.k.models.ask(mut b, mut s, m)', 'making'], ['let t = Track.build(mut k)\nfn Track.build(mut k: kit.Kit) {}\na.entity("rival", at)', ''], ['kit.Kit.model(mut k, R, "")', 'making'], ['k.actor(n, o)', 'dressing'], ['let f = "dance.BVH"', 'takes'], ['h.learn_file(mut k, "dance", f, kit.Take {})', 'takes'],
-    ['k.standee("a", "tree", at)', 'pictures'], ['let s = "standee look=tree"', 'pictures'], ['k.doll("guard", sprite.Doll {})', 'pictures'], ['a.crown(1.0, 2.0)', '']].entries()) { game(`word${i}`, { 'main.blood': code }); expect(`word${i}`, parts) }
+    ['k.standee("a", "tree", at)', 'pictures'], ['let s = "standee look=tree"', 'pictures'], ['k.doll("guard", sprite.Doll {})', 'facets pictures'],
+    ['cast.make("look facet", o)', 'facets'], ['let who = "${pick(["baker", "elder"])}-$n"', 'facets'], ['let s = "npc who=smith-3"', 'people facets dressing'], ['// facet\nlet guard = 1\nchild.step()\n"guard: box"', ''], ['cast.described(t, "", 1)', 'painted facets'], ['extra: "drawn as=0.8"', 'older'], ['a.crown(1.0, 2.0)', '']].entries()) { game(`word${i}`, { 'main.blood': code }); expect(`word${i}`, parts) }
   // What a picture is, its first bytes say; what a model holds, its contents. Written as latin1, for these are bytes.
   { const raw = (g, f, s) => { const p = join(home, 'games', g, 'assets', f); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, s, 'latin1') }
     for (const [i, [files, code, parts]] of [[{ 'a.jpg': '\xff\xd8\xff\xe0' }, '', 'images jpeg'], [{ 'a.png': '\x89PNG\r\n' }, 'let a = "a.png"', 'images png'], [{ 'a.png': '\xff\xd8\xff\xe0' }, '', 'images png jpeg'], [{ 'photo.dat': 'RIFF\n\n\n\nWEBPVP8 ' }, '', 'webp'],
@@ -44,7 +45,7 @@ try {
   { const parts = env => execFileSync(process.execPath, ['tools/wasm/held.mjs', 'start_tiles'], { env: { ...process.env, ...env }, encoding: 'utf8' }).trim().split(' '), page = parts({ BONES_PACKED: '' }), pack = parts({ BONES_PACKED: '1' }); if (!page.includes('packs') || pack.join() !== page.filter(p => p !== 'packs').join()) fail(`held.mjs without a pack: ${page}, with one: ${pack}`) }
   game('staged', { 'main.blood': 'let m = s.build(R, "")' }, 'Dep { name: "stage" }'); expect('staged', 'making')
   game('theme', { 'main.blood': '', 'assets/own.txt': 'theme Mine\nstrong 3\ndisplay 1\n' }); expect('theme', 'serif')
-  game('folk', { 'main.blood': 'k.model(t, "")', 'assets/folk/smith.txt': 'body height=1.8\nlook painted\n' }); expect('folk', 'painted making')
+  game('recipe', { 'main.blood': 'k.model(t, "")', 'assets/folk/smith.txt': 'body height=1.8\nlook painted\n' }); expect('recipe', 'painted making')
 } finally { rmSync(home, { recursive: true }) }
 
 // host.js has a line that says whether there is a pack.
@@ -111,7 +112,7 @@ if (!asked.length) { const env = { ...process.env, BONES_THREADS: '0', BONES_STO
     if (!on) plain = b.length
     else if (b.length < plain + 50000) fail('the tool link no longer leaves the player build')
   }
-  for (const [g, parts, what] of [['start_side', 'houses castles', 'houses'], ['start_side', 'takes', 'takes'], ['start_side', 'woods', 'plants'], ['start_tiles', 'scenes', 'scenes'], ['start_boat', 'making dressing', 'making'], ['start_boat', 'dressing', 'dressing'], ['gltf_demo', 'packs', 'packs'], ['gltf_demo', 'obj ply', 'obj']]) { const sizes = []
+  for (const [g, parts, what] of [['starter', 'facets older', 'facets'], ['start_third', 'older', 'older'], ['start_side', 'houses castles', 'houses'], ['start_side', 'takes', 'takes'], ['start_side', 'woods', 'plants'], ['start_tiles', 'scenes', 'scenes'], ['start_boat', 'making dressing', 'making'], ['start_boat', 'dressing', 'dressing'], ['gltf_demo', 'packs', 'packs'], ['gltf_demo', 'obj ply', 'obj']]) { const sizes = []
     for (const without of [parts, '']) { const [code, said] = await build(g, out, { ...env, BONES_WITHOUT: without }); if (code) fail(`${g} does not build:\n${said}`); else sizes.push(statSync(`${out}/game.wasm`).size) }
     if (!(sizes[1] > sizes[0])) fail(`${g} with ${what} has ${sizes[1]} bytes, without them ${sizes[0]}: an old file came back, or only one object asks for held.${parts.split(' ')[0]}`) } }
 console.log(bad.length ? `size: ${bad.length} wrong` : 'size: ok'); process.exit(bad.length ? 1 : 0)
