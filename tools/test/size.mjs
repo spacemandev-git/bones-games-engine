@@ -26,6 +26,9 @@ try {
   game('tiles', { 'main.blood': 'fn show(n: u32) {}\nif k.app.frame > 2 { k.show_flat(mut c) }' }); expect('tiles', '')
   for (const [i, way] of ['let clouds = k.air[0]', 'k.show()', 'kit.Kit.show(mut k)', 'let c = k.open_view(v)', 'let c = k.open_scene()', 'land.show(mut k)', 'let f = k.frame', 'gfx.Frame.new()'].entries()) { game(`scene${i}`, { 'main.blood': way }); expect(`scene${i}`, 'scenes') }
   for (const [g, has] of [['start_tiles', false], ['show_sprites', false], ['start_side', true], ['start_top', true], ['show_worlds', true]]) if (!!named(g).scenes !== has) fail(`held.mjs ${has ? 'takes' : 'does not take'} ${g} for a 2D game: ${named(g).scenes}`)
+  // A screen from a file is no scene, and brings what is written in only when it has such a place.
+  game('screen', { 'assets/bag.ui': 'window "Bag"\n  // field name\n  text "field"\n', 'main.blood': 'g.screens.show(mut g.k, "bag", g.bag)' }); expect('screen', '')
+  game('ask', { 'assets/ask.ui': 'window "Who?"\n  field name\n' }); expect('ask', 'ui_fields')
   expect('elsewhere', Object.keys(PARTS).join(' '))
   game('mods', { 'assets/grafts/list.txt': '' }); expect('mods', Object.keys(PARTS).filter(p => p !== 'serif' && p !== 'heavy' && p !== 'link' && p !== 'takes').join(' '))
   game('mods2', { 'assets/grafts/list.txt': '', 'main.blood': 'h.learn_file(mut k, "dance", f, kit.Take {})' }); expect('mods2', Object.keys(PARTS).filter(p => p !== 'serif' && p !== 'heavy' && p !== 'link').join(' '))

@@ -5,7 +5,7 @@
 //   node tools/wasm/held.mjs --make      makes held/PART.o anew: after a new Blood, when tools/test/size.mjs says so (clang 23)
 //   node tools/wasm/held.mjs --names ARGS...  for --make: called in the place of the linker
 // held/PART.o says `false` under the very name of `held.PART`. The linker meets it first, takes it for all calls, and drops what lies behind them.
-import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdirSync } from 'node:fs'; import { join, dirname } from 'node:path'; import { spawnSync } from 'node:child_process'; import { fileURLToPath } from 'node:url'
+import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdirSync, rmSync } from 'node:fs'; import { join, dirname } from 'node:path'; import { spawnSync } from 'node:child_process'; import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url)), root = join(here, '../..')
 /** The words that ask for a part. One anywhere in a scene or in the code of the game is enough, comments aside: too much costs only size. */
@@ -28,7 +28,9 @@ export const PARTS = {
   link: /\blink_(recv|send)\s*\(/,
   // Only the code of a game calls the marks.
   signs: /\.(prompt_at|bar_over|number_at|marker|says_at)\s*\(/,
-  scenes: /\.air\b|\.show\s*\(|\bopen_(scene|view)\b|\bgfx\b|(?<!\bapp)\.frame\b/ }
+  // A screen of `ui.Screens` that is written in, from `assets/NAME.ui` or a text of the code.
+  ui_fields: /^\s*field\b/m,
+  scenes: /\.air\b|(?<!\bscreens)\.show\s*\(|\bopen_(scene|view)\b|\bgfx\b|(?<!\bapp)\.frame\b/ }
 /** These come as files when they are drawn all the same, so what is added later brings none of them. */
 const LETTERS = ['serif', 'heavy']
 /** What only the code of the game itself can ask for: no scene and no other file that players bring leads there. */
@@ -66,7 +68,7 @@ export function named(game, base = root) {
   const lies = end => all.some(f => /\/assets\//.test(f) && f.toLowerCase().endsWith(end))
   const staged = all.some(f => /package\.blood$/.test(f) && /"stage"/.test(readFileSync(f, 'utf8')))
   for (const f of all) {
-    const text = /\.(blood|scene|add)$/.test(f) && !/[/_]tests?\.blood$/.test(f) ? spoken(readFileSync(f, 'utf8').replace(/(^|\s)\/\/.*$/gm, '')) : '', name = f.slice(base.length + 1)
+    const text = /\.(blood|scene|add|ui)$/.test(f) && !/[/_]tests?\.blood$/.test(f) ? spoken(readFileSync(f, 'utf8').replace(/(^|\s)\/\/.*$/gm, '')) : '', name = f.slice(base.length + 1)
     // What players add later may name anything that a file can name.
     const open = /\/assets\/grafts\//.test(f) || /\bgraft\.|\brealm\./.test(text)
     const all_of = parts => { for (const p of parts) why[p] ??= name }
@@ -98,8 +100,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
   } else if (what === '--make') {
     // A game made with the kit asks for nearly all, and one that loads through `asset` for the rest.
-    const from = Date.now()
-    for (const g of ['start_third', 'gltf_demo']) { const r = spawnSync('tools/build-web.sh', [g, 'build/web/held'], { cwd: root, stdio: 'inherit', env: { ...process.env, BONES_THREADS: '0', BONES_NAMES: '1', BONES_WITHOUT: '' } }); if (r.status !== 0) process.exit(r.status ?? 1) }
+    const from = Date.now(), shows = 'test_held_1', dir = join(root, 'games', shows)
+    // No game of ours shows a screen from a file, so one is made for as long as this takes. Its name is one that Git leaves out.
+    mkdirSync(dir, { recursive: true }); process.on('exit', () => rmSync(dir, { recursive: true, force: true }))
+    writeFileSync(join(dir, 'package.blood'), `Package {\n    name: "${shows}"\n    entry: "${shows}.main"\n    deps: [Dep { name: "ui" }]\n    ffi: Ffi { symbols: ["bones_start", "bones_frame"] }\n}\n`)
+    writeFileSync(join(dir, `${shows}.blood`), `namespace ${shows}\npub struct Game { u: ui.Ui, s: ui.Screens = ui.Screens {} }\n@derive(ui.Shown) pub struct Facts { name: str = "" }\npub fn main() -> u8 { 0 }
+@export("bones_start") pub fn web_start() -> u64 { std.hot.box_new(Game { u: ui.Ui.new() }) }
+@export("bones_frame") pub fn web_frame(h: u64) {\n    let g: Game = std.hot.box_take(h)\n    g.s.show(mut g.u, "ask", Facts {})\n    std.hot.box_put(h, move g)\n}\n`)
+    for (const g of ['start_third', 'gltf_demo', shows]) { const r = spawnSync('tools/build-web.sh', [g, 'build/web/held'], { cwd: root, stdio: 'inherit', env: { ...process.env, BONES_THREADS: '0', BONES_NAMES: '1', BONES_WITHOUT: '' } }); if (r.status !== 0) process.exit(r.status ?? 1) }
     const old = Object.keys(PARTS).filter(p => { const f = join(here, 'held', p + '.o'); return !existsSync(f) || statSync(f).mtimeMs < from - 2000 })
     if (old.length) { console.error(`held: nothing calls ${old.map(p => 'held.' + p).join(', ')}, or the build was kept from before (then delete build/web/ld)`); process.exit(1) }
   } else if (what === '--why') { const why = named(rest[0]); for (const p in PARTS) console.log(`${p.padEnd(8)} ${why[p] ?? '-'}`) }
