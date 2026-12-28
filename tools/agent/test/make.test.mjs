@@ -58,6 +58,13 @@ test('a level text is begun, checked, shown and tried over many seeds, and a fau
   assert.match(b.text, /mine\.level: line 22: a line does not begin with 'romo'; did you mean 'room'\?\n    romo way size=6x5\.\.11x8/)
   writeFileSync(join(ROOT, f), t + 'prove way>=900\n'); const n = await tool('level', { do: 'many', what: f, seeds: 9 }); assert.ok(n.bad); assert.match(n.text, /seed 1: no level that can be played after 20 tries; the last time: the way to the goal has \d+ steps instead of 900[\s\S]*9 of 9 failed/)
 })
+test('many seeds of a 3D maker stand in one sheet, with what is wrong, by words, by a recipe and by a scene', async () => {
+  const r = await tool('world', { do: 'many', what: 'inn', seeds: '3', pair: 'build/make-test/pair.png' }); assert.ok(!r.bad, r.text); assert.equal(r.pictures, 2); assert.match(r.text, /^inn \(house\): 3 of 3 seeds made[\s\S]*HOW ALIKE[\s\S]*3 seeds in/)
+  const f = 'build/make-test/pit.txt'; writeFileSync(join(ROOT, f), 'dungeon The Pit\nstyle mine\n'); assert.match((await tool('world', { do: 'many', what: f, seeds: '2,7' })).text, /2 of 2 seeds made/)
+  const s = await tool('world', { do: 'many', what: 'start_first', seeds: '2' }); assert.match(s.text, /^ruin\.scene: 2 of 2 seeds made/)
+  const one = await tool('world', { do: 'many', what: 'inn', seed: '2', at: '0,1,0' }); assert.equal(one.pictures, 1); assert.match(one.text, /inn \(house\), seed 2\n[\s\S]*recipe: /)
+  assert.match((await tool('world', { do: 'many', what: 'inn', seeds: 'lots' })).text, /seeds?.*lots|"lots" is no seed/); assert.match((await tool('world', { do: 'many', what: 'inn', at: '1,2,3' })).text, /--at needs --seed/); assert.match((await tool('world', { do: 'many' })).text, /needs what/)
+})
 test('a level from the side is made for the hero that the text or the option names', async () => {
   const f = 'build/make-test/side.level'; await tool('level', { do: 'new', what: 'platformer', save: f }); assert.match((await tool('level', { do: 'check', what: f })).text, /hero: speed=105\.00 jump=52\.00[^\n]*steps of 3 cells/)
   writeFileSync(join(ROOT, f), '// hero: speed=150 jump=70\n' + readFileSync(join(ROOT, f), 'utf8')); assert.match((await tool('level', { do: 'check', what: f })).text, /hero: speed=150\.00 jump=70\.00[^\n]*steps of 4 cells/)
