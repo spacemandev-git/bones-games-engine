@@ -97,9 +97,10 @@ trousers and boots of the knee. `ease` is the distance from the skin: write `eas
 **Collars, buttons, pockets.** Any shirt or coat in `painted` and `real` takes `collar=crew|collar|stand|lapels`, `front=buttons|zip`, `pockets=chest|hips|both|pouch`,
 `rib=0.05` (knitted ends), `hang=1` (falls straight, not to the waist) and `tuck=yes`: `wear longsleeve collar=collar front=buttons pockets=chest` is a work shirt.
 
-**An earlier look**: `drawn as=0.7` keeps the broad, level shoulders, narrow cloaks and wide arms people had before 0.8.
+**An earlier look**: `drawn as=0.7` keeps the broad, level shoulders, narrow cloaks and wide arms people had before 0.8. `drawn as=0.8` keeps the face and the hair of low-poly people before 0.9, and gives `seed` and `person:N` the very people they had.
 
-**By chance**: `seed 12` fills in whatever the recipe does not mention. `look real`, `seed 12` is already somebody.
+**By chance**: `seed 12` fills in whatever the recipe does not mention. `look real`, `seed 12` is already somebody. In `look facet` the age and the sex you write rule what is dealt:
+`body age=70 sex=female`, `seed 12` has the face, the grey and the cut of an old woman.
 
 ## Proportions: a person of 7 to 7.5 heads
 
@@ -209,11 +210,11 @@ pose relaxed
 
 - Colours of life are dull. Take clothes from the plain words (`charcoal navy olive sand denim`), and one garment with a clear colour.
 - Faces: a `shape`, then two or three numbers. In every look `jaw chin nose cheeks brow lip eye`; in `real` and `facet` also `mouth` (its width), `broad` (the nose) and `hump` (the bridge of the nose, below 0
-  bent in). Only in `facet`: `round` (full cheeks), `long` (the lower face), `smile`, `anger`. Only in `real`: `wide` (cheekbones), `slant` and `open` (the eyes), `corners` (of the mouth), and
-  `grin curl bare` for its own smile. `check` names every number the look does not draw.
+  bent in). In `real` and `facet`: `wide` (cheekbones), `slant` and `open` (the eyes), `corners` (of the mouth), `long` (the lower face).
+  Only in `facet`: `temple back slope` (the skull), `middle fore` (the profile), `apart hood high` (eyes and brows), `tip` (the nose), `round` (full cheeks), `smile`, `anger`. Only in `real`: `grin curl bare` for its own smile. `check` names every number the look does not draw.
 - Unshaven in `real` is `face stubble=0.7`; `beard stubble` sets single tufts, for a figure seen from some way off.
 - Lips take their colour from the skin; `colours lips=` is for paint on them. Leave `eye cheeks nose` out for children: `age=9` sets them, with the larger skull.
-- Hair: `hair NAME` with any of the cuts, and numbers on the same line. `length`, `volume`, `part`, `fringe` first; then `layers` (steps in the length), `rough` (uncombed), `wisps` (loose hairs),
+- Hair: `hair NAME` with any of the cuts, and numbers on the same line. `hair bald` is a bare scalp, `hair balding` (`facet`) leaves a wreath from temple to temple. `length`, `volume`, `part`, `fringe` first; then `layers` (steps in the length), `rough` (uncombed), `wisps` (loose hairs),
   `short` (the sides), `over` (over the ears), `open` (how far the fringe parts). `ponytail`, `bun` and `braid` are drawn back: `tied` is the height of the knot (0.04 at the nape, 0.2 at the crown), `tie`
   the colour of the band. `ring` makes ringlets of that radius (0.004 to 0.008; larger ones show the scalp), `puff` a round head of tight coils of that depth.
 - Skin between `#5a3a28` and `#e3b596`; hair is darker than you think: blond is `#a5834f`.
@@ -340,7 +341,27 @@ fn bearer(text: str) -> cast.Cast fails { cast.Bad } {
 Animals on two legs are people with other parts: `text fox` and `text giant` show `ears`, `tail`, `fur on=…`, `horns`, `face snout=0.09`.
 
 Animals on four legs, birds and dragons come from `beast form=…` and a few lines more, in the looks facet, painted and real. Ready ones are `wolf`, `horse`, `cat`, `bear`, `dragon`,
-`songbird` and a dozen others; the [README of cast](../engine/cast/README.md) lists forms and lines.
+`songbird` and a dozen others (`character list animals` shows them); the [README of cast](../engine/cast/README.md) lists forms and lines.
+
+The loop is the one of people. In place of a name you may write what you want in words, or give the file that `describe --save` wrote:
+
+```sh
+tools/bones character describe "a brown cow" --save build/cow.txt      # the recipe: change its lines
+tools/bones character sheet build/cow.txt                              # from all sides, its levels, a walk, a gallop, and as it looks at 40 pixels
+tools/bones character sheet "red fox, wolf, a black cat" --view three,side
+tools/bones character check build/cow.txt                              # triangles, how thick legs are when it is small, what goes into the ground
+tools/bones character film "a wolf" --move uphill                      # walk run gallop turn uphill, or a move of its own: attack, eat, rest …
+tools/bones character export build/cow.txt --save build/cow.glb        # with the clips stand, walk and run; others with --move
+```
+
+A colour in the name of a kind belongs to it: `red fox`, `black bear`, `grey wolf`, `brown cow`, `white tiger`, `blue tit` have the coat of that kind, `a purple fox` is dyed. Seed 1 is the kind as the book has it;
+every other seed has a build, ears, tail and coat of its own, all written in the recipe: `describe "a cat" --seed 2` shows four. `giant spider`, `crab`, `scorpion` and the names below are made too.
+What there is not (`snake`, `shark`, `gorilla`, an unknown word alone) is refused, with the nearest that there is. In a program the same stands in `cast.described(…).refused`; `cast.animal_kinds()` lists all kinds.
+
+Views of an animal are `three side front back other behind top portrait face profile nape feet`. A name that is a person too, as `fox`, gives the person: `"a fox"` is the animal.
+
+Since 0.9 legs and heads are larger, a fox, a cat and an eagle have bodies of their own, and ruffs, manes and tails are masses of hair with a torn hem. Animals of older games get this by themselves;
+`drawn as=0.8` in the recipe keeps what was. If `check` says that a leg is under two pixels when the animal is small, `legs thick=1.2` is the cure.
 
 Bodies with another skeleton have recipes of their own kind, and their own walk: `thornback` (four to twelve legs, armoured), `gustling` (a feathered young beast), `grumm` (a brute on its knuckles).
 Change one by its lines, or begin with its text: `cast.creature_recipe("thornback")`.

@@ -1187,7 +1187,7 @@ render_demo         0.52 s  60.0      16.7    16.7    0.80    0.94  nothing
 
 Read it from the end. *Held up by* is one of
 - **the GPU**: pictures are late and it needs most of the frame. The line names the dearest pass. A browser goes on asking for frames while the GPU falls behind, so look at *picture done after* too:
-  over a tenth of a second is a queue. It ends at three pictures, since the engine leaves out a turn then;
+  over a tenth of a second is a queue. It ends at three pictures on a screen of 60 Hz and at six on one of 144, since the engine leaves out a turn then;
 - **the page thread**: the game, or the host writing commands, uploading, submitting. Zones say which part of the game (`agent.zone_start`; `engine/kit` has five);
 - **loading**: it is smooth, but the first picture came late (over 4 s, on a first visit 10);
 - **pacing**: the usual frame is fast enough and some are not. The pauses say what ran in them;

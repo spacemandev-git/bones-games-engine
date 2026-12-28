@@ -5,6 +5,8 @@
 #   finds the libraries themselves when a game starts, so a player needs none of them, and one with only X11 or only ALSA is fine.
 #   Linux also gets third_party/sysroot: the C library of Debian 11 (glibc 2.31), which tools/pack.sh links releases against.
 # tools/fetch-native.sh windows: the libraries for 64-bit Windows, all prebuilt, from any system; on Windows itself also without the word. See docs/WINDOWS.md.
+# tools/fetch-native.sh ios: on a Mac with Xcode, the libraries for iPhone and iPad and for their simulator, beside those of the Mac. See docs/PHONES.md.
+# tools/fetch-native.sh android: the libraries for 64-bit Android phones, all prebuilt, from any system. Google's own tools are not among them. See docs/PHONES_ANDROID.md.
 set -eu
 case "$(uname -s)" in MINGW*|MSYS*) [ $# -gt 0 ] || set -- windows ;; esac
 # Git for Windows brings no unzip, but the tar of Windows itself reads zip files.
@@ -12,7 +14,7 @@ command -v unzip >/dev/null || case "$(uname -s)" in MINGW*|MSYS*) unzip() { "$S
 sum() { if command -v shasum >/dev/null; then shasum -a 256 -c -; else sha256sum -c -; fi; }
 cd "$(dirname "$0")/../engine"; mkdir -p rhi/third_party plat/third_party; sdl=$PWD/plat/third_party/sdl3; cd rhi/third_party
 if [ -d sdl3 ] && [ ! -d "$sdl" ]; then mv sdl3 "$sdl"; echo "SDL3 moved to engine/plat/third_party."
-  case "${1:-$(uname -s)}" in windows) d=windows ;; Darwin) d=macos-arm64 ;; *) d=linux ;; esac
+  case "${1:-$(uname -s)}" in windows) d=windows ;; android) d=android-arm64 ;; Darwin) d=macos-arm64 ;; *) d=linux ;; esac
   if [ -d "$sdl/$d" ] && [ -d "wgpu/$d" ]; then echo "Everything is ready; run this again to fetch it all anew."; exit; fi; fi
 packages() { echo "$1" >&2; cat >&2 <<'TEXT'
 Install these development packages and run this again:
@@ -22,8 +24,29 @@ Install these development packages and run this again:
 TEXT
 }
 ver=v29.0.1.1
+v=3.4.14; sdl_sum=30d4aa2b3037718142b32dffd4e72f917ebb6cc5227150e7bb9c45efb2153aeb
+if [ "${1:-}" = ios ]; then
+  # What is missing is said before anything is fetched. An Xcode that is installed but not chosen with xcode-select will do.
+  [ -n "${DEVELOPER_DIR:-}" ] || xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1 || for x in /Applications/Xcode*.app; do [ ! -d "$x/Contents/Developer" ] || export DEVELOPER_DIR="$x/Contents/Developer"; done
+  for k in iphoneos iphonesimulator; do xcrun --sdk $k --show-sdk-path >/dev/null 2>&1 || { echo "missing: Xcode with the SDK of iOS. The Command Line Tools alone do not have it: docs/PHONES.md says how to get it." >&2; exit 1; }; done
+  for p in curl unzip cmake; do command -v $p >/dev/null || { echo "missing: $p. Run: brew install $p" >&2; exit 1; }; done
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-$v/SDL3-$v.tar.gz" -o "$tmp/sdl.tgz"; echo "$sdl_sum  $tmp/sdl.tgz" | sum; tar xzf "$tmp/sdl.tgz" -C "$tmp"
+  while read -r d k a h; do
+    curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/$ver/$a" -o "$tmp/$a"; echo "$h  $tmp/$a" | sum
+    rm -rf "wgpu/$d" "$sdl/$d"; mkdir -p "wgpu/$d"; unzip -qo "$tmp/$a" -d "wgpu/$d"; rm -f "wgpu/$d"/lib/*.dylib; echo "wgpu-native $ver ready in engine/rhi/third_party/wgpu/$d"
+    # Blood's own code asks for iOS 17.4. Without HIDAPI and the sensors, for an app that names Bluetooth or the motion of the phone has to tell the App Store what for; gamepads come through Apple's GameController.
+    cmake -S "$tmp/SDL3-$v" -B "$tmp/$d" -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=$k -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.4 -DCMAKE_BUILD_TYPE=Release -DSDL_STATIC=ON -DSDL_SHARED=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_CAMERA=OFF -DSDL_RENDER=OFF -DSDL_HIDAPI=OFF -DSDL_SENSOR=OFF -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_PREFIX="$sdl/$d" > "$tmp/cmake.txt" 2>&1 || { cat "$tmp/cmake.txt" >&2; exit 1; }
+    cmake --build "$tmp/$d" -j "$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >/dev/null && cmake --install "$tmp/$d" >/dev/null; echo "SDL $v ready in engine/plat/third_party/sdl3/$d"
+  done <<LIST
+ios-arm64 iphoneos wgpu-ios-aarch64-release.zip e36c9913b9e5095a530fa9121c50b16a4e3dd020e1eebf601f2f47ce24d56941
+ios-sim-arm64 iphonesimulator wgpu-ios-aarch64-simulator-release.zip 750e706765bef3744313745194774d095c916fc21d2a0e7d4d7b0bc4d0c92789
+LIST
+  exit
+fi
 case "${1:-$(uname -sm)}" in
   windows) a=wgpu-windows-x86_64-msvc-release.zip; d=windows; h=7e67d7445c42aeb85e30f88930fd8d7d83ee769e3390aeb1ada75ebf3cf78132 ;;
+  android) a=wgpu-android-aarch64-release.zip; d=android-arm64; h=721741f1b05a20c1738166bedf7a5efb2ba4b382da689526d3fc33de22bdd573 ;;
   "Darwin arm64") a=wgpu-macos-aarch64-release.zip; d=macos-arm64; h=a5797a37b1adf720bcd5dcffb291edbbd5b7b14be0a3874c28e6393a655a7a3e ;;
   "Linux x86_64") a=wgpu-linux-x86_64-release.zip; d=linux; h=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a ;;
   "Linux aarch64") a=wgpu-linux-aarch64-release.zip; d=linux; h=015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a ;;
@@ -32,7 +55,7 @@ esac
 # What is missing is said before anything is fetched. SDL looks closer at the headers later.
 miss=; need() { for p in "$@"; do command -v "$p" >/dev/null || miss="$miss, $p"; done; }
 header() { for p in $(echo "${CMAKE_PREFIX_PATH:-}" | tr ':;' '  '); do set -- "$1" "$2" "${3:-} -I$p/include"; done; echo "#include <$1>" | $cc ${3:-} -E - >/dev/null 2>&1 || pkg-config --exists "$2" 2>/dev/null; }
-need curl unzip; [ "$d" = windows ] || need cmake
+need curl unzip; case "$d" in windows|android-arm64) ;; *) need cmake ;; esac
 if [ "$d" = linux ]; then
   need ar xz; cc=${CC:-$(command -v cc || command -v gcc || command -v clang || true)}
   if [ -z "$cc" ]; then miss="$miss, a C compiler"; else
@@ -49,12 +72,19 @@ curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/$ver/$a" -o 
 echo "$h  $tmp/$a" | sum
 mkdir -p "wgpu/$d" && unzip -qo "$tmp/$a" -d "wgpu/$d" && rm -f "wgpu/$d"/lib/*.dylib "wgpu/$d"/lib/*.so "wgpu/$d"/lib/*.pdb "wgpu/$d/include/webgpu/wgpu_rays.h"
 echo "wgpu-native $ver ready in engine/rhi/third_party/wgpu/$d"
-v=3.4.14
 if [ "$d" = windows ]; then
   curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-$v/SDL3-devel-$v-VC.zip" -o "$tmp/sdl.zip"
   echo "2fe279e70d426e9c644b625acb3083eb3cfb263a92f2c5718aff18d24a8b6e96  $tmp/sdl.zip" | sum
   unzip -qo "$tmp/sdl.zip" -d "$tmp"; rm -rf "$sdl/windows"; mkdir -p "$sdl/windows/lib"; cp -R "$tmp/SDL3-$v/include" "$sdl/windows/"; cp "$tmp/SDL3-$v/lib/x64/SDL3.dll" "$tmp/SDL3-$v/lib/x64/SDL3.lib" "$sdl/windows/lib/"
   echo "SDL $v ready in engine/plat/third_party/sdl3/windows"; exit
+fi
+if [ "$d" = android-arm64 ]; then
+  # The library, its headers and the Java half of it, which opens the window: nothing of ours is written in Java. The .aar is a zip.
+  curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-$v/SDL3-devel-$v-android.zip" -o "$tmp/sdl.zip"
+  echo "e41691e75433b2a0a75685781bed2160fe4a85f75f3803f7f43d1811e212e3ef  $tmp/sdl.zip" | sum
+  unzip -qo "$tmp/sdl.zip" -d "$tmp/sdl"; unzip -qo "$tmp/sdl/SDL3-$v.aar" -d "$tmp/aar"; rm -rf "$sdl/$d"; mkdir -p "$sdl/$d/lib"; m=$tmp/aar/prefab/modules
+  cp -R "$m/SDL3-Headers/include" "$sdl/$d/"; cp "$m/SDL3-shared/libs/android.arm64-v8a/libSDL3.so" "$tmp/aar/classes.jar" "$sdl/$d/lib/"
+  echo "SDL $v ready in engine/plat/third_party/sdl3/$d"; exit
 fi
 if [ "$d" = linux ]; then
   # Three packages of Debian 11, unpacked and not installed. Files take the place of links, because Blood reads no package with links in it.
@@ -74,7 +104,7 @@ LIST
   rm -rf sysroot "$tmp/sysroot/etc" "$tmp/sysroot/usr/share"; cp -RL "$tmp/sysroot" sysroot; echo "glibc 2.31 ready in third_party/sysroot"
 fi
 curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-$v/SDL3-$v.tar.gz" -o "$tmp/sdl.tgz"
-echo "30d4aa2b3037718142b32dffd4e72f917ebb6cc5227150e7bb9c45efb2153aeb  $tmp/sdl.tgz" | sum
+echo "$sdl_sum  $tmp/sdl.tgz" | sum
 tar xzf "$tmp/sdl.tgz" -C "$tmp"
 # SDL is built with this machine's headers. What glibc 2.38 added must stay out of it, or no older system could start a game: strlcpy and
 # its family, and the C23 forms of strtol and scanf that new headers put in place of the old ones.

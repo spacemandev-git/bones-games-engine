@@ -1,7 +1,7 @@
-/// A studio for people made from recipes. It reads the recipe while it runs, so an edit needs no new build.
+/// A studio for people, animals and creatures made from recipes. It reads the recipe while it runs, so an edit needs no new build.
 ///
 ///   RECIPE=file    recipes: one, or several with a line `=== name` before each. In a .blood file the text between """ counts
-///   WHO=ranger     a ready character instead
+///   WHO=ranger     a ready character or creature instead
 ///   FILE=a.glb     a rigged model from elsewhere instead; MAP=file says which joint is which, HEIGHT=1.8 how tall it is
 ///   LEARN=a.glb    the first character does the moves of this file, by their names or, as `learned`, the one that LEARN_CLIP names or the first; LEARN_MAP=a.map
 ///   EXPORT=a.glb   writes the first character as glTF, with the clips in MOVES
@@ -11,6 +11,7 @@
 ///                  weight), `say.Good_morning_my_friend` (spoken from second 0, `_` for a space), `blink` (seconds from the beginning of
 ///                  the next blink), `gaze.-40.10` (looks 40 degrees to its right and 10 up from second 0)
 ///   COLS=4         cells in a row
+///   ASK=who         WHO="ranger|fox|a brown cow": the recipe of each, by name or in words
 ///   ASK=describe     TEXT="an old smith|a black cat" as recipes; SEED and LOOK as for random
 ///   ASK=words|check|random|text   prints instead of drawing; MOVES=run,sit or all: what `check` goes through
 /// Without OUT it is a window: drag to turn, wheel to come near, space for the next move. The recipe is read again whenever it changes.
@@ -28,6 +29,9 @@ pub struct Game {
     /// The file that is being fetched.
     asked: u32 = NOTHING
     casts: Vec<cast.Cast> = []
+    beasts: Vec<cast.Creature> = []
+    /// For every name: a person or a creature.
+    kin: Vec<Kin> = []
     models: Vec<Vec<u32>> = []
     cells: Vec<Cell> = []
     out: str = ""
@@ -36,6 +40,11 @@ pub struct Game {
     held: u32 = 0
     px: Vec<u8> = []
     actor: Vec<cast.Actor> = []
+    being: Vec<cast.Being> = []
+    /// What the creature fills standing, how steep its ground is, and how many times larger than for people the studio is.
+    stood: Vec<math.Vec3> = []
+    slope: f32 = 0.0
+    size: f32 = 1.0
     /// For the window.
     text: str = ""
     turn: f32 = 0.4
@@ -74,13 +83,24 @@ fn file(path: str) -> str needs { plat.Plat } {
 }
 fn Game.load(mut g: Game, list: [(str, str)]) -> str needs { rhi.Host } {
     g.casts = []
+    g.beasts = []
+    g.kin = []
     g.models = []
     g.names = []
     for r in list {
         let why = try {
-            let c = cast.build(r.0, r.1, cast.Options { seed: g.casts.len().to_u32() + 1 })?
-            g.models.push([g.batch.add(m) for m in c.models])
-            g.casts.push(move c)
+            let seed = g.kin.len().to_u32() + 1
+            if cast.creature_kind(r.1).is_empty() {
+                let c = cast.build(r.0, r.1, cast.Options { seed })?
+                g.models.push([g.batch.add(m) for m in c.models])
+                g.kin.push(Kin { wild: false, at: g.casts.len() })
+                g.casts.push(move c)
+            } else {
+                let c = cast.creature_from(r.0, r.1, cast.Options { seed })?
+                g.models.push([g.batch.add(m) for m in c.models])
+                g.kin.push(Kin { wild: true, at: g.beasts.len() })
+                g.beasts.push(move c)
+            }
             g.names.push(r.0.clone())
             ""
         } catch { cast.Bad { why } => "${r.0}: ${why}" }
@@ -108,6 +128,7 @@ fn Game.take_in(mut g: Game, path: str) needs { rhi.Host, plat.Plat } {
         app.log("size\t${c.height}\t${c.rig.len()}\t${c.triangles(0)}")
         g.models.push([g.batch.add(k) for k in c.models])
         g.casts.push(c.clone())
+        g.kin.push(Kin { wild: false, at: 0 })
         g.names.push(name.clone())
         g.clips = got.moves.clone()
         ""
@@ -159,10 +180,12 @@ fn Game.learn(mut g: Game, path: str) needs { plat.Plat } {
 fn Game.send_out(mut g: Game, path: str) needs { plat.Plat } {
     let moves = [n.trim().clone() for n in setting("MOVES", "").split(",") if !n.trim().is_empty()]
     let why = try {
-        let m = g.casts[0].export(moves)?
+        let wild = g.kin[0].wild
+        if wild && moves.is_empty() { for n in ["stand", "walk", "run"] { moves.push(n.clone()) } }
+        let m = if wild { g.beasts[0].export(moves)? } else { g.casts[0].export(moves)? }
         let bytes = gltf.write(m)?
         if plat.Plat.file_write(path, bytes) != 0 { fail cast.Bad { why: "cannot write ${path}" } }
-        app.log("wrote\t${g.casts[0].triangles(0)}\t${m.skeletons[0].joints.len()}\t${m.clips.len()}\t${bytes.len()}")
+        app.log("wrote\t${if wild { g.beasts[0].triangles(0) } else { g.casts[0].triangles(0) }}\t${m.skeletons[0].joints.len()}\t${m.clips.len()}\t${bytes.len()}")
         ""
     } catch {
         cast.Bad { why } => why
@@ -232,17 +255,30 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat } {
         let n = number(setting("SEED", "1"), 1.0).to_u32() + i
         app.log("=== ${n}\n${cast.random(n, setting("LOOK", "real"), setting("STYLE", "folk"))}")
     } }
-    if ask == "text" { for n in setting("WHO", "ranger").split(",") { app.log(cast.recipe(n) catch { cast.Bad { why } => "wrong\t${why}" }) } }
+    if ask == "text" { for n in setting("WHO", "ranger").split(",") {
+        let t = try { recipe_of(n, "", 1)?.0 } catch { cast.Bad { why } => "wrong\t${why}" }
+        app.log(t)
+    } }
+    if ask == "who" { for n in setting("WHO", "ranger").split("|") {
+        let why = try {
+            let (text, missed) = recipe_of(n, setting("LOOK", ""), number(setting("SEED", "1"), 1.0).to_u32())?
+            app.log("=== ${n.trim()}\n${text}\ntold\t${n.trim()}\t${missed}")
+            if cast.creature_kind(text).is_empty() && cast.creature_names().any({ k => k == n.trim() }) { app.log("both\t${n.trim()}") }
+            ""
+        } catch { cast.Bad { why } => why }
+        if !why.is_empty() { give_up(why) }
+    } }
     if ask == "describe" {
         let at = number(setting("SEED", "1"), 1.0).to_u32()
         for t in setting("TEXT", "").split("|") {
             let who = cast.described(t, setting("LOOK", ""), at)
+            if !who.refused.is_empty() { give_up(refusal(who.refused)) }
             app.log("=== ${at}\n${who.recipe}")
             app.log("told\t${at}\t${if who.animal { "animal" } else { "person" }}\t${std.text.join(who.missed, ", ")}")
             at += 1
         }
     }
-    if ask == "words" || ask == "random" || ask == "text" || ask == "describe" {
+    if ask == "words" || ask == "random" || ask == "text" || ask == "who" || ask == "describe" {
         g.app.quit = true
         return g
     }
@@ -257,7 +293,7 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat } {
         if list.is_empty() { give_up("no recipe in ${path}") }
     } else {
         for n in setting("WHO", "ranger").split(",") {
-            let t = cast.recipe(n) catch { cast.Bad { why } => {
+            let t = try { recipe_of(n, "", 1)?.0 } catch { cast.Bad { why } => {
                 give_up(why)
                 ""
             } }
@@ -266,21 +302,26 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat } {
     }
     let why = if from.is_empty() { g.load(list) } else { "" }
     if !why.is_empty() { give_up(why) }
-    if app.env("LEARN") is .Some(path) { if !g.casts.is_empty() { g.learn(path) } }
+    if app.env("LEARN") is .Some(path) { if !g.casts.is_empty() { g.learn(path) } else if !g.beasts.is_empty() { give_up("a creature has a skeleton of its own and takes no moves from a file") } }
     let to = setting("EXPORT", "")
-    if !to.is_empty() && !g.casts.is_empty() {
+    if !to.is_empty() && !g.kin.is_empty() {
         g.send_out(to)
         g.app.quit = true
         return g
     }
-    if (g.casts.is_empty() && g.asked == NOTHING) || (!why.is_empty() && !g.out.is_empty()) {
+    if (g.kin.is_empty() && g.asked == NOTHING) || (!why.is_empty() && !g.out.is_empty()) {
         g.app.quit = true
         return g
     }
     if ask == "check" {
-        for i in 0..g.casts.len() {
+        for i in 0..g.kin.len() {
+            let k = g.kin[i]
             let why = try {
-                check(cast.build(list[i].0, list[i].1, cast.Options { seed: i.to_u32() + 1, whole: true })?, g.casts[i], g.names[i], cast.from_text(list[i].0, list[i].1, cast.Options {})?.heads(), setting("MOVES", ""))
+                if k.wild {
+                    check_beast(g.beasts[k.at], g.names[i], list[i].1.contains("painted") || list[i].1.contains("real"), setting("MOVES", ""))
+                    continue
+                }
+                check(cast.build(list[i].0, list[i].1, cast.Options { seed: i.to_u32() + 1, whole: true })?, g.casts[k.at], g.names[i], cast.from_text(list[i].0, list[i].1, cast.Options {})?.heads(), setting("MOVES", ""))
                 let r = Report { name: g.names[i].clone() }
                 for u in cast.unused(list[i].1)? { r.say("look", u) }
                 ""
@@ -301,8 +342,16 @@ fn speed(name: str) -> f32 { if name.starts_with("walk") { 1.4 } else if name.st
 fn asked(name: str) -> u32 { if name.starts_with("face.") { 1 } else if name.starts_with("say.") { 2 } else if name == "blink" { 3 } else if name.starts_with("gaze.") { 4 } else { 0 } }
 /// Lets a fresh actor live up to the moment a cell shows.
 fn Game.begin_cell(mut g: Game, c: Cell) needs { plat.Plat } {
-    let i = std.num.min(c.who, g.casts.len() - 1)
-    let a = cast.Actor.on(g.casts[i], g.models[i])
+    let i = std.num.min(c.who, g.kin.len() - 1)
+    g.actor = []
+    g.being = []
+    g.slope = 0.0
+    g.size = 1.0
+    if g.kin[i].wild {
+        g.begin_beast(c, i)
+        return
+    }
+    let a = cast.Actor.on(g.casts[g.kin[i].at], g.models[i])
     a.walker.yaw = 3.14159
     let kind = asked(c.move_name)
     let name = if kind == 0 { c.move_name.clone() } else { "" }
@@ -419,13 +468,16 @@ fn Game.draw(mut g: Game, s: Shot, level: u64, fov: f32) needs { rhi.Host } {
     let q = math.Quat.from_rotation_y(s.turn * 0.0174533)
     let on = math.Vec3.new(s.to.x, 0.0, s.to.z)
     g.batch.clear()
-    g.batch.push(g.floor, anim.Xf { p: on, q }.to_mat4())
+    let k = g.size
+    let ground = if g.slope != 0.0 { anim.Xf { p: math.Vec3.new(on.x, g.slope * on.z, on.z), q: math.Quat.from_rotation_x(-g.slope.atan()).mul(q), s: k } } else { anim.Xf { p: on, q, s: k } }
+    g.batch.push(g.floor, ground.to_mat4())
     for a in g.actor { a.draw_level(mut g.batch, level) }
+    for b in g.being { b.draw_level(mut g.batch, level) }
     g.batch.upload()
-    let env = gfx.Environment { sun_dir: anim.rot(q, math.Vec3.new(-0.55, 0.75, 0.62)), sun_color: math.Vec3.new(4.6, 4.0, 3.3), zenith: math.Vec3.new(0.30, 0.36, 0.48), horizon: math.Vec3.new(0.50, 0.50, 0.52), ground: math.Vec3.new(0.20, 0.17, 0.15), fog_density: 0.0, shadow_distance: 12.0 }
+    let env = gfx.Environment { sun_dir: anim.rot(q, math.Vec3.new(-0.55, 0.75, 0.62)), sun_color: math.Vec3.new(4.6, 4.0, 3.3), zenith: math.Vec3.new(0.30, 0.36, 0.48), horizon: math.Vec3.new(0.50, 0.50, 0.52), ground: math.Vec3.new(0.20, 0.17, 0.15), fog_density: 0.0, shadow_distance: 12.0 * k }
     let lights = [
-        gfx.Light { pos: on.add(anim.rot(q, math.Vec3.new(2.6, 2.6, -2.4))), range: 9.0, color: math.Vec3.new(26.0, 34.0, 46.0) }
-        gfx.Light { pos: on.add(anim.rot(q, math.Vec3.new(-3.0, 2.2, -2.2))), range: 9.0, color: math.Vec3.new(34.0, 22.0, 12.0) }
+        gfx.Light { pos: on.add(anim.rot(q, math.Vec3.new(2.6, 2.6, -2.4).scale(k))), range: 9.0 * k, color: math.Vec3.new(26.0, 34.0, 46.0).scale(k * k) }
+        gfx.Light { pos: on.add(anim.rot(q, math.Vec3.new(-3.0, 2.2, -2.2).scale(k))), range: 9.0 * k, color: math.Vec3.new(34.0, 22.0, 12.0).scale(k * k) }
     ]
     g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye, target: s.to, fov }, env, lights)
     let c = rhi.Cmd.new()
@@ -448,7 +500,7 @@ const HOLD: u32 = 6
 fn Game.sheet(mut g: Game) needs { rhi.Host, plat.Plat } {
     let c = Cell { who: g.cells[g.at].who, view: g.cells[g.at].view.clone(), level: g.cells[g.at].level, move_name: g.cells[g.at].move_name.clone(), t: g.cells[g.at].t }
     if g.held == 0 { g.begin_cell(c) }
-    let s = shot(g.actor[0], c.view)
+    let s = if g.being.is_empty() { shot(g.actor[0], c.view) } else { g.frame_beast(c.view) }
     g.draw(s, c.level, 0.32)
     g.held += 1
     if g.held < HOLD { return }
@@ -479,14 +531,21 @@ fn Game.live(mut g: Game) needs { rhi.Host, plat.Plat } {
         let t = file(path)
         if !t.is_empty() && t != g.text {
             g.text = t.clone()
-            let old = g.casts.len()
+            let old = g.kin.len()
             let why = g.load(recipes(t, "it"))
             if !why.is_empty() { app.log(why) } else if old > 0 { app.log("read again") }
-            if !g.casts.is_empty() { g.actor = [] }
+            if !g.kin.is_empty() {
+                g.actor = []
+                g.being = []
+            }
         }
     } }
     if g.asked != NOTHING { g.take_in(setting("FILE", "")) }
-    if g.casts.is_empty() { return }
+    if g.kin.is_empty() { return }
+    if g.kin[0].wild {
+        g.live_beast()
+        return
+    }
     if g.actor.is_empty() {
         g.actor = [cast.Actor.on(g.casts[0], g.models[0])]
         g.actor[0].walker.yaw = 3.14159

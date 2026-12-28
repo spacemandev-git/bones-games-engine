@@ -43,7 +43,7 @@ const WHITE_HAIR: math.Vec3 = math.Vec3 { x: 0.60, y: 0.585, z: 0.56 }
 fn Hue.at(d: Hue, p: math.Vec3, end: f32, tone: f32) -> math.Vec3 {
     let c = d.c.mix(d.tip, 0.45 * end * end)
     if d.grey > 0.0 {
-        let side = anim.smooth(0.030, 0.062, p.x.abs()) * anim.smooth(0.190, 0.120, p.y)
+        let side = anim.smooth(0.0, 0.085, p.x.abs()) * anim.smooth(0.235, 0.075, p.y)
         c = c.mix(WHITE_HAIR, (d.grey * 1.25 - 0.25 + 0.75 * side * std.f32.min(d.grey * 3.0, 1.0)).clamp(0.0, 1.0))
     }
     if d.through > 0.0 { c = c.mix(d.bare, d.through * anim.smooth(0.55, 0.0, end)) }
@@ -72,6 +72,8 @@ struct Comb {
     thick: f32 = 0.016
     /// How much the ends of hanging hair follow the chest.
     chest: f32 = 0.0
+    /// Its ends are the hairline.
+    drawn: bool = false
     /// Each plane has a tone of its own, as if chipped out.
     chips: bool = false
 }
@@ -121,20 +123,27 @@ fn Sculpt.flow(mut s: Sculpt, b: Body, k: Comb, d: Hue, seed: u32, level: u64, w
     // would come through their middles.
     // A skull that is high by itself, as a child's, needs less of that.
     let top = b.plain_of(b.scalp(v3(0.0, 0.2284, 0.004))).y
-    let (dome, room) = (std.f32.min(0.7 * std.f32.max(0.2284 - top, 0.0), 0.0165), [0.0f32, 0.0025, 0.0065][level])
+    let (dome, room) = (std.f32.min(0.7 * std.f32.max(0.2284 - top, 0.0), 0.0165) * [1.0f32, 1.0, 0.3][level], [0.0f32, 0.0025, 0.0065][level])
     let (n, m) = (k.strands.len(), k.rows.len())
     let (over, under): (Vec<u32>, Vec<u32>) = ([], [])
     let (plain, loose): (Vec<math.Vec3>, Vec<bool>) = ([], [])
     for i in 0..n { for r in 0..m {
+        // Only what hangs lower than the jaw goes round its corner; a short nape stays at the neck.
+        let hangs = k.strands[i].at(1.0, k.step, k.thick, 0.0, dome).0.y < 0.004
         let swell = wave * anim.smooth(0.25, 0.5, k.rows[r]) * (if (r.to_i32() + k.strands[i].lock) % 2 == 0 { 1.0 } else { -1.0 })
         let (p, q, free) = k.strands[i].at(k.rows[r], k.step, k.thick, swell + room, dome)
         let hold = head.mix(chest, k.chest * anim.smooth(-0.02, -0.12, p.y))
-        let (x, y) = (at_head(b, b.soft(p)), at_head(b, b.soft(q)))
+        let wide = if hangs { b.past_jaw(b.soft(q)) } else { math.Vec3.ZERO }
+        // Over the forehead hair grows out of the skin: an edge that stood off would draw a black line there.
+        if level == 0 && p.z < -0.012 && (if k.drawn { r + 1 == m } else { r == 0 && !k.closed && !k.parted }) { p = scalp_at(p.sub(HAIR_MID), -0.0055) }
+        let (x, y) = (at_head(b, b.soft(p).add(wide)), at_head(b, b.soft(q).add(wide)))
         if free > 0.0 {
             let was = x
             x = b.clear(x, trunk, 0.036)
             y = y.add(x.sub(was))
         }
+        // From afar the mass runs out to a point at its corners, which saves six triangles.
+        if level > 1 && !k.closed && !k.parted && (i == 0 || i + 1 == n) && (r == 0 || r + 1 == m) { y = x }
         over.push(c.pt(x, hold))
         under.push(c.pt(y, hold))
         plain.push(p)
@@ -161,10 +170,12 @@ fn Sculpt.flow(mut s: Sculpt, b: Body, k: Comb, d: Hue, seed: u32, level: u64, w
         c.plane([over[x], under[x], under[y], over[y]], d.at(plain[x], 1.0, 0.60))
     }
     if !k.closed {
+        // Beside a face a dark edge would look like a gap before the cheek.
+        let edge: f32 = if k.parted { 0.88 } else { 0.66 }
         for r in 0..e {
-            c.plane([over[r + 1], over[r], under[r], under[r + 1]], d.at(plain[r], 0.5, 0.66))
+            c.plane([over[r + 1], over[r], under[r], under[r + 1]], d.at(plain[r], 0.5, edge))
             let x = (n - 1) * m + r
-            c.plane([over[x], over[x + 1], under[x + 1], under[x]], d.at(plain[x], 0.5, 0.66))
+            c.plane([over[x], over[x + 1], under[x + 1], under[x]], d.at(plain[x], 0.5, edge))
         }
         // Roots along a line of their own.
         for i in 0..wide {
@@ -211,6 +222,13 @@ fn Carving.tuft(mut c: Carving, b: Body, way: [math.Vec3], wide: [f32], deep: f3
 }
 /// From a point of the plain head to the body.
 fn Body.scalp(b: Body, p: math.Vec3) -> math.Vec3 { at_head(b, b.soft(p)) }
+/// How far hair beside the jaw has to go outwards to hang before its corner, also when that is much wider than the head above it.
+fn Body.past_jaw(b: Body, p: math.Vec3) -> math.Vec3 {
+    if !b.kin.on || p.x.abs() < 0.030 { return math.Vec3.ZERO }
+    let jaw = b.kin.warp(v3(0.0555, 0.007, 0.006))
+    let near = anim.smooth(jaw.y + 0.085, jaw.y + 0.035, p.y) * anim.smooth(0.095, 0.045, jaw.z - p.z) * anim.smooth(0.075, 0.035, p.z - jaw.z)
+    v3(std.f32.max(jaw.x + 0.006 - p.x.abs(), 0.0) * near * p.x.signum(), 0.0, 0.0)
+}
 /// Back again, nearly: for tones that go by the place on the head.
 fn Body.plain_of(b: Body, p: math.Vec3) -> math.Vec3 { p.sub(b.head_at()).scale(1.0 / b.head) }
 /// A place on the plain head by (degrees, height, lift).
@@ -252,6 +270,51 @@ fn Carving.dome(mut c: Carving, b: Body, p: math.Vec3, up: math.Vec3, r: f32, ta
         for i in 1..n.to_u64() - 1 { c.plane(if q.1 { [l[0], l[i], l[i + 1], l[i + 1]] } else { [l[0], l[i + 1], l[i], l[i]] }, d.at(p, 0.6, tone * 1.14), q.1) }
     }
 }
+/// A spike on the point `p` of the plain head: four sides, a bend at 45 % of its way, and a tip. `go` is its way with its length, `x` half its width.
+fn Carving.spike(mut c: Carving, b: Body, p: math.Vec3, go: math.Vec3, x: math.Vec3, d: Hue, tone: f32, hold: Bones, simple: bool) {
+    let up = p.sub(HAIR_MID).normalize_or_zero()
+    let y = x.cross(go).normalize_or_zero().scale(x.length() * 0.62)
+    let low = p.sub(up.scale(0.012))
+    let bend = p.add(go.scale(0.45)).add(up.scale(0.05 * go.length()))
+    let tip = c.pt(b.scalp(p.add(go)), hold)
+    let rings: Vec<Vec<u32>> = []
+    for q in [(low, 1.12f32), (bend, 0.70)] {
+        if simple && rings.len() == 1 { continue }
+        rings.push([c.pt(b.scalp(q.0.add(e.scale(q.1))), hold) for e in [x, y, x.scale(-1.0), y.scale(-1.0)]])
+    }
+    for i in 0..4u64 {
+        let (j, shade) = ((i + 1) % 4, [1.10f32, 0.92, 0.74, 0.84][i])
+        let e = rings[rings.len() - 1].clone()
+        c.plane([e[i], tip, e[j], e[j]], d.at(p, 0.85, tone * shade))
+        if !simple { c.plane([rings[0][i], rings[1][i], rings[1][j], rings[0][j]], d.at(p, 0.35, tone * shade * 0.90)) }
+    }
+    let l = rings[0].clone()
+    c.plane([l[0], l[1], l[2], l[3]], d.at(p, 0.0, 0.5), true)
+}
+/// Few big spikes over the top of the head in rows that stand upright and lean to the forehead, the front ones longest.
+fn Sculpt.spikes(mut s: Sculpt, b: Body, k: Hairdo, d: Hue, level: u64) {
+    let head = Bones.one(b.j(J_HEAD))
+    let rows: Vec<(f32, f32, u32, f32)> = if level == 0 { [(-0.081, 0.046, 4, 0.062), (-0.042, 0.054, 4, 0.058), (0.004, 0.050, 3, 0.054), (0.046, 0.034, 2, 0.046)] } else if level == 1 { [(-0.074, 0.044, 3, 0.062), (-0.012, 0.040, 2, 0.058)] } else { [(-0.050, 0.046, 3, 0.046)] }
+    for r in 0..rows.len() {
+        let q = rows[r]
+        for i in 0..q.2 {
+            let n = r.to_u32() * 7 + i
+            let (r1, r2) = (anim.chance(83 + k.seed, n), anim.chance(84 + k.seed, n))
+            let u = if q.2 == 1 { 0.0f32 } else { i.to_f32() / (q.2 - 1).to_f32() * 2.0 - 1.0 }
+            let x = u * q.1 + 0.008 * (r1 - 0.5)
+            let z = q.0 + 0.018 * u * u + 0.008 * (r2 - 0.5)
+            let dir = v3(x, (0.0135f32 - x * x * 0.9 - z * z * 0.9).max(0.0004).sqrt(), z)
+            let p = scalp_at(dir, 0.008 * k.full)
+            let up = p.sub(HAIR_MID).normalize_or_zero()
+            let go = up.scale(0.55).add(v3(u * 0.10 + (r2 - 0.5) * 0.30, 0.66, -0.42)).normalize_or_zero()
+            let long = (q.3 + 0.014 * (r1 - 0.5)) * k.long * k.full
+            let side = v3(1.0, 0.0, 0.35 * (r2 - 0.5)).cross(go).cross(go).scale(-1.0).normalize_or_zero()
+            let c = Carving {}
+            c.spike(b, p, go.scale(long), side.scale(if level == 0 { 0.0255f32 } else if level == 1 { 0.029 } else { 0.034 }), d, 0.90 + 0.24 * r1, head, level > 1)
+            s.carved(HAIR, c)
+        }
+    }
+}
 /// A plait along points of the body, metres: pieces that lie over each other in turn from the left and the right.
 fn Sculpt.plaited(mut s: Sculpt, path: [math.Vec3], mid: math.Vec3, thick: f32, n: u32, c: Hue, bones: |f32| -> Bones from {}) {
     for i in 0..n {
@@ -287,7 +350,7 @@ fn ends_at(e: [(f32, f32, f32, f32)], w: f32) -> (f32, f32, f32) {
     let k = ((w - e[i].0) / (e[i + 1].0 - e[i].0)).clamp(0.0, 1.0)
     (anim.lerp(e[i].1, e[i + 1].1, k), anim.lerp(e[i].2, e[i + 1].2, k), anim.lerp(e[i].3, e[i + 1].3, k))
 }
-fn mixed(a: (f32, f32, f32), b: (f32, f32, f32), w: f32) -> (f32, f32, f32) { (anim.lerp(a.0, b.0, w), anim.lerp(a.1, b.1, w), anim.lerp(a.2, b.2, w)) }
+fn strand_mix(a: (f32, f32, f32), b: (f32, f32, f32), w: f32) -> (f32, f32, f32) { (anim.lerp(a.0, b.0, w), anim.lerp(a.1, b.1, w), anim.lerp(a.2, b.2, w)) }
 /// A place on the other side of the head for `o` -1.
 fn knot_over(x: (f32, f32, f32), o: f32) -> (f32, f32, f32) { (x.0 * o, x.1, x.2) }
 fn Sculpt.fall(mut s: Sculpt, b: Body, k: Hairdo, f: Fall, d: Hue, level: u64) {
@@ -317,11 +380,11 @@ fn Sculpt.fall(mut s: Sculpt, b: Body, k: Hairdo, f: Fall, d: Hue, level: u64) {
         let first = f.face[0]
         // Beside the face the first piece of the way runs along the hairline, on each side as far as the parting leaves it.
         let one = ((k.part + 50.0 * o) * 0.5, first.1, first.2)
-        let a = if w <= 0.0 { one } else { mixed(one, knot_over(f.back[0], o), w) }
+        let a = if w <= 0.0 { one } else { strand_mix(one, knot_over(f.back[0], o), w) }
         let e = ends_at(f.ends, w)
         let r = anim.chance(71 + k.seed, (lock + 40).to_u32() * 2) - 0.5
         let low = (if level == 0 { f.jag * (r + (if q.2 { -0.35 } else { 0.35 })) } else { 0.0 })
-        let n = strand([a, mixed(knot_over(f.face[1], o), knot_over(f.back[1], o), w), mixed(knot_over(f.face[2], o), knot_over(f.back[2], o), w), (e.0 * o, e.1 + low, e.2)])
+        let n = strand([a, strand_mix(knot_over(f.face[1], o), knot_over(f.back[1], o), w), strand_mix(knot_over(f.face[2], o), knot_over(f.back[2], o), w), (e.0 * o, e.1 + low, e.2)])
         n.way = [root, n.way[0], n.way[1], n.way[2], n.way[3]]
         n.lift = [f.root * k.full, n.lift[0] * k.full, n.lift[1] * k.full, n.lift[2] * k.full, n.lift[3] * k.full]
         n.lead = q.2
@@ -332,6 +395,7 @@ fn Sculpt.fall(mut s: Sculpt, b: Body, k: Hairdo, f: Fall, d: Hue, level: u64) {
 }
 /// Degrees between locks on half a head, chosen so that one lock lies before the ear, one above it and one behind.
 const ROUND_NEAR: [f32; 7] = [13.0, 36.0, 55.0, 73.0, 108.0, 130.0, 154.0]
+const ROUND_BACK: [f32; 9] = [8.0, 23.0, 37.0, 50.0, 64.0, 82.0, 106.0, 132.0, 157.0]
 const ROUND_FAR: [f32; 3] = [38.0, 74.0, 118.0]
 /// From the crown all round. `ends` (degrees, height, lift) on half a head; lifts of the crown and of the way down.
 struct Whorl { ends: Vec<(f32, f32, f32)>, crown: f32 = 0.018, high: f32 = 0.020, side: f32 = 0.014, swirl: f32 = 20.0, jag: f32 = 0.03, step: f32 = 0.006, thick: f32 = 0.014, rough: f32 = 0.0, lean: f32 = 0.0, chips: bool = false }
@@ -343,8 +407,8 @@ fn round_at(e: [(f32, f32, f32)], a: f32) -> (f32, f32) {
 }
 /// The locks of a ring as (from, to, middle), degrees.
 const ROUND_CHIPS: [f32; 8] = [11.0, 31.0, 49.0, 66.0, 88.0, 111.0, 134.0, 157.0]
-fn ring_of(level: u64, chips: bool = false) -> Vec<(f32, f32)> {
-    let half: Vec<f32> = if chips && level == 0 { ROUND_CHIPS.to_vec() } else if level == 0 { ROUND_NEAR.to_vec() } else if level == 1 { ROUND_FAR.to_vec() } else { [62.0, 124.0] }
+fn ring_of(level: u64, chips: bool = false, back: bool = false) -> Vec<(f32, f32)> {
+    let half: Vec<f32> = if back && level == 0 { ROUND_BACK.to_vec() } else if chips && level == 0 { ROUND_CHIPS.to_vec() } else if level == 0 { ROUND_NEAR.to_vec() } else if level == 1 { ROUND_FAR.to_vec() } else { [62.0, 124.0] }
     let marks: Vec<f32> = [-half[half.len() - 1 - i] for i in 0..half.len()]
     // From afar the forehead would come through one plane from temple to temple.
     if level > 1 { marks.push(0.0) }
@@ -352,7 +416,7 @@ fn ring_of(level: u64, chips: bool = false) -> Vec<(f32, f32)> {
     [(marks[i], if i + 1 < marks.len() { marks[i + 1] } else { marks[0] + 360.0 }) for i in 0..marks.len()]
 }
 fn Sculpt.whorl(mut s: Sculpt, b: Body, k: Hairdo, f: Whorl, d: Hue, level: u64) {
-    let g = Comb { rows: if level == 0 && f.chips { [0.0, 0.17, 0.35, 0.53, 0.70, 0.86, 1.0] } else if level == 0 { [0.0, 0.26, 0.52, 0.78, 1.0] } else if level == 1 { [0.0, 0.35, 0.70, 1.0] } else { [0.0, 0.55, 1.0] }, closed: true, step: if level == 0 { f.step } else { 0.0 }, thick: f.thick, chips: f.chips }
+    let g = Comb { rows: if level == 0 && f.chips { [0.0, 0.17, 0.35, 0.53, 0.70, 0.86, 1.0] } else if level == 0 { [0.0, 0.26, 0.52, 0.78, 1.0] } else if level == 1 { [0.0, 0.35, 0.70, 1.0] } else { [0.0, 0.55, 1.0] }, closed: true, step: if level == 0 { f.step } else { 0.0 }, thick: f.thick, chips: f.chips, drawn: f.ends[0].2 < 0.006 }
     let root = scalp_at(v3(0.004, 1.0, 0.26), 0.0)
     let locks = ring_of(level, f.chips)
     for i in 0..locks.len() {
@@ -389,7 +453,7 @@ fn Sculpt.whorl(mut s: Sculpt, b: Body, k: Hairdo, f: Whorl, d: Hue, level: u64)
 struct Sweep { brow: f32 = 0.022, rim: f32 = 0.012, top: f32 = 0.017, side: f32 = 0.010, end: f32 = 0.009, jag: f32 = 0.05, step: f32 = 0.006, to: f32 = 0.0 }
 fn Sculpt.sweep(mut s: Sculpt, b: Body, k: Hairdo, f: Sweep, d: Hue, level: u64) {
     let cuts: Vec<f32> = if level == 0 { [-1.0, -0.80, -0.60, -0.38, -0.13, 0.13, 0.38, 0.60, 0.80, 1.0] } else if level == 1 { [-1.0, -0.62, -0.22, 0.22, 0.62, 1.0] } else { [-1.0, -0.5, 0.0, 0.5, 1.0] }
-    let g = Comb { rows: if level == 0 { [0.0, 0.14, 0.34, 0.58, 0.82, 1.0] } else if level == 1 { [0.0, 0.22, 0.60, 1.0] } else { [0.0, 0.45, 1.0] }, step: if level == 0 { f.step } else { 0.0 } }
+    let g = Comb { rows: if level == 0 { [0.0, 0.14, 0.34, 0.58, 0.82, 1.0] } else if level == 1 { [0.0, 0.22, 0.60, 1.0] } else { [0.0, 0.30, 0.70, 1.0] }, step: if level == 0 { f.step } else { 0.0 } }
     for i in 0..cuts.len() { for e in 0..(if level == 0 { 2u64 } else { 1 }) {
         if level == 0 && (i == 0 && e == 0 || i + 1 == cuts.len() && e == 1) { continue }
         let lock = if level > 0 { i.to_i32() } else { i.to_i32() - 1 + e.to_i32() }
@@ -415,10 +479,13 @@ fn Sculpt.sweep(mut s: Sculpt, b: Body, k: Hairdo, f: Sweep, d: Hue, level: u64)
 fn over_head(x: math.Vec3, y: math.Vec3, t: f32, front: f32) -> math.Vec3 { scalp_at(x.normalize_or_zero().scale(1.0 - t).add(y.normalize_or_zero().scale(t)).add(v3(0.0, 0.55 * front * (1.0 - (2.0 * t - 1.0) * (2.0 * t - 1.0)), 0.0)), 0.0) }
 /// From the whole hairline to a knot at `to`.
 fn Sculpt.gather(mut s: Sculpt, b: Body, k: Hairdo, to: (f32, f32), d: Hue, level: u64) {
-    let g = Comb { rows: if level == 0 { [0.0, 0.22, 0.44, 0.70, 1.0] } else if level == 1 { [0.0, 0.35, 0.70, 1.0] } else { [0.0, 0.5, 1.0] }, closed: true, step: if level == 0 { 0.0055 } else { 0.0 } }
+    // A child has a round forehead and no peak: skin would stand up in the hair on both sides of it. There hair also rises steeper from its line.
+    let child = std.f32.min(b.kin.kid * 1.5, 1.0)
+    let g = Comb { rows: if level == 0 { [0.0, 0.24, 0.50 + 0.04 * child, 0.78 + 0.10 * child, 1.0] } else if level == 1 { [0.0, 0.35, 0.70, 1.0] } else { [0.0, 0.5, 1.0] }, closed: true, drawn: true, step: if level == 0 { 0.0038 } else { 0.0 } }
     let end = on_scalp(to.0, to.1)
     let line = Hairline { side: std.f32.max(k.line.side, 0.50), nape: k.line.nape + 0.02, ..k.line }
-    let locks = ring_of(level)
+    let room = 0.005 * level.to_f32()
+    let locks = ring_of(level, false, true)
     for i in 0..locks.len() {
         let (from, until) = locks[i]
         let mid = (from + until) * 0.5
@@ -426,11 +493,16 @@ fn Sculpt.gather(mut s: Sculpt, b: Body, k: Hairdo, to: (f32, f32), d: Hue, leve
             let a = if e == 0 { from } else { until }
             let way = if a > 180.0 { a - 360.0 } else { a }
             let lead = if mid < 180.0 && mid > -7.0 { e == 0 } else { e == 1 }
-            let root = skull(anim.deg(way), line.at(anim.deg(way)), 0.0)
+            // Women have a round hairline with a peak, men one with corners at the temples.
+            let y0 = line.at(anim.deg(way))
+            if b.female > 0.5 { y0 = anim.lerp(y0, high(line.front + 0.030 - 0.055 * (1.0 - child) * bell(way, 13.0) - 0.36 * (1.0 - (way * 0.0175).cos()) - 0.16 * anim.smooth(44.0, 74.0, way.abs())), anim.smooth(76.0, 62.0, way.abs())) }
+            let root = skull(anim.deg(way), y0, 0.0)
             let (x, y) = (root.sub(HAIR_MID), end.sub(HAIR_MID))
             let front = anim.smooth(80.0, 30.0, way.abs())
-            // Over the head, not through it.
-            g.strands.push(Hank { way: [end, over_head(x, y, 0.72, front), over_head(x, y, 0.38, front), root], lift: [0.008 * k.full, 0.016 * k.full, (0.017 + 0.006 * front) * k.full, (0.0065 + 0.003 * front) * k.full], lead, lock: i.to_i32() })
+            // Over the head, not through it; on the way strands part to both sides.
+            let n = Hank { way: [end, over_head(x, y, 0.72, front), over_head(x, y, 0.38, front), root], lift: [0.008 * k.full, 0.016 * k.full, (0.0095 + (0.010 + 0.005 * child) * front + room) * k.full, (0.005 + 0.4 * room) * k.full], lead, lock: i.to_i32() }
+            if level < 2 { for q in 1..3u64 { n.way[q].x += root.x * front * [0.0f32, 0.55, 0.75][q] } }
+            g.strands.push(n)
         }
     }
     s.flow(b, g, d, k.seed, level, 0.0)
@@ -467,7 +539,7 @@ fn Sculpt.locks_on(mut s: Sculpt, b: Body, k: Hairdo, all: [([(f32, f32, f32); 3
 }
 
 /// The cuts with planes of their own.
-const FACET_CUTS: [str; 23] = ["crop", "buzz", "shaved", "swept", "back", "side", "quiff", "tousled", "bowl", "plain", "curls", "coils", "curtain", "parted", "chin", "bob", "layers", "long", "waves", "ponytail", "braid", "braids", "bun"]
+const FACET_CUTS: [str; 26] = ["bald", "balding", "crop", "choppy", "buzz", "shaved", "swept", "back", "side", "quiff", "tousled", "bowl", "plain", "curls", "coils", "curtain", "parted", "chin", "bob", "layers", "long", "waves", "ponytail", "braid", "braids", "bun"]
 /// Metres that such a cut hangs or stands when nobody says how long.
 fn natural(cut: str) -> f32 { if cut == "ponytail" || cut == "braid" { 0.28 } else if cut == "long" { 0.30 } else if cut == "layers" || cut == "waves" { 0.22 } else if cut == "parted" || cut == "bob" || cut == "chin" || cut == "curtain" { 0.12 } else { 0.046 } }
 /// Whether a cut lies over the ears: they would stand through it.
@@ -477,10 +549,11 @@ const EARS_FREE: [(f32, f32, f32); 7] = [(0.0, 0.70, 0.010), (40.0, 0.735, 0.010
 fn Sculpt.facet_hair(mut s: Sculpt, b: Body, k: Hairdo, level: u64) {
     let d = Hue { c: k.color, tip: k.tip, grey: k.grey }
     let cut = k.cut
-    if k.thin > 0.62 && natural(cut) < 0.10 && cut != "shaved" { return s.wreath(b, k, d, level) }
+    if cut == "bald" { return }
+    if cut == "balding" || k.thin > 0.62 && natural(cut) < 0.10 && cut != "shaved" { return s.wreath(b, k, d, level) }
     if cut == "shaved" || cut == "buzz" {
         let bare = cut == "shaved"
-        let c = if bare { Hue { c: k.color.mix(k.skin, 0.42), tip: k.color.mix(k.skin, 0.42), grey: k.grey * 0.6 } } else { d }
+        let c = if bare { Hue { c: k.color.mix(k.skin, 0.20), tip: k.color.mix(k.skin, 0.20), grey: k.grey * 0.6 } } else { d }
         let e: f32 = if bare { 0.0028 } else { 0.0055 }
         let top = if bare { 0.0035f32 } else { 0.0095 }
         let l = k.line
@@ -488,6 +561,11 @@ fn Sculpt.facet_hair(mut s: Sculpt, b: Body, k: Hairdo, level: u64) {
         return s.whorl(b, k, Whorl { ends: [(0.0, l.front, e), (30.0, l.front + 0.01 + deep, e), (46.0, l.temple + deep, e), (52.0, 0.63, e), (66.0, 0.47, e), (90.0, 0.55, e), (116.0, 0.36, e), (180.0, l.nape + 0.05, e)], crown: top, high: top, side: if bare { 0.003 } else { 0.006 }, swirl: 0.0, jag: 0.0, step: 0.0 }, c, level)
     }
     if cut == "crop" {
+        let l = k.line
+        s.whorl(b, k, Whorl { ends: [(0.0, l.front + 0.01, 0.003), (32.0, l.front, 0.004), (46.0, l.temple - 0.05, 0.006), (56.0, 0.61, 0.007), (66.0, 0.45, 0.004), (90.0, 0.545, 0.006), (118.0, 0.32, 0.010), (180.0, 0.14, 0.010)], crown: 0.010, high: 0.010, side: 0.009, swirl: 14.0, jag: 0.075, step: 0.0055 }, d, level)
+        return s.spikes(b, k, d, level)
+    }
+    if cut == "choppy" {
         s.whorl(b, k, Whorl { ends: EARS_FREE.to_vec(), crown: 0.022, high: 0.025, side: 0.012, swirl: 26.0, jag: 0.045, step: 0.006 }, d, level)
         if level == 0 { s.locks_on(b, k, [([(-44.0, 0.92, 0.018), (-26.0, 0.86, 0.033), (4.0, 0.785, 0.024)], 0.027, 1.10), ([(4.0, 0.93, 0.018), (20.0, 0.865, 0.033), (44.0, 0.785, 0.020)], 0.027, 0.95), ([(150.0, 0.975, 0.020), (70.0, 0.965, 0.034), (30.0, 0.915, 0.033)], 0.026, 1.04)], d) }
         return
@@ -514,7 +592,7 @@ fn Sculpt.facet_hair(mut s: Sculpt, b: Body, k: Hairdo, level: u64) {
         let h = Hairdo { line, cut: cut.clone(), ..k.clone() }
         return if cut == "quiff" {
             s.sweep(b, h, Sweep { brow: 0.052, rim: 0.022, top: 0.022, side: 0.006, end: 0.007, jag: 0.03, to: 0.06 }, d, level)
-        } else if cut == "back" { s.sweep(b, h, Sweep { brow: 0.017 - 0.006 * t, rim: 0.009 - 0.008 * t, top: 0.014, side: 0.009, step: 0.0045 }, d, level) } else { s.sweep(b, h, Sweep { brow: 0.030 - 0.010 * t, rim: 0.015, top: 0.021, side: 0.013, end: 0.013, jag: 0.10, step: 0.0075, to: -0.03 }, d, level) }
+        } else if cut == "back" { s.sweep(b, h, Sweep { brow: 0.017 - 0.006 * t, rim: 0.009 - 0.008 * t, top: 0.014, side: 0.009, step: 0.0045 }, d, level) } else { s.sweep(b, h, Sweep { brow: 0.025 - 0.008 * t, rim: 0.011, top: 0.019, side: 0.008, end: 0.008, jag: 0.055, step: 0.0055, to: -0.02 }, d, level) }
     }
     if cut == "bun" || cut == "ponytail" || cut == "braid" { return s.tied(b, k, d, level) }
     if cut == "braids" { return s.two_braids(b, k, d, level) }
@@ -523,8 +601,8 @@ fn Sculpt.facet_hair(mut s: Sculpt, b: Body, k: Hairdo, level: u64) {
     let f = match cut {
         "side" => Fall { face: [(0.0, l.front + 0.045 + 0.02 * k.thin, 0.024), (47.0, l.temple - 0.01 + 0.13 * k.thin, 0.015), (58.0, 0.62, 0.011)], back: [(172.0, 0.88, 0.022), (176.0, 0.62, 0.018), (178.0, 0.38, 0.013)], ends: [(0.0, 63.0, 0.46, 0.008), (0.16, 74.0, 0.545, 0.011), (0.34, 104.0, 0.545, 0.012), (0.42, 116.0, 0.36, 0.010), (1.0, 180.0, 0.17, 0.008)], root: 0.013, jag: 0.02 }
         "curtain" => Fall { face: [(0.0, l.front + 0.040, 0.034), (40.0, 0.735, 0.030), (56.0, 0.60, 0.024)], back: [(172.0, 0.88, 0.024), (176.0, 0.60, 0.022), (178.0, 0.36, 0.018)], ends: [(0.0, 65.0, 0.44, 0.016), (0.2, 80.0, 0.38, 0.026), (0.45, 116.0, 0.28, 0.022), (1.0, 180.0, 0.12, 0.014)], jag: 0.045 }
-        "chin" => Fall { face: [(0.0, l.front + 0.035, 0.022), (46.0, 0.76, 0.020), (62.0, 0.52, 0.022)], back: [(172.0, 0.87, 0.023), (176.0, 0.60, 0.024), (178.0, 0.34, 0.024)], ends: [(0.0, 60.0, -0.01, 0.022), (0.5, 116.0, -0.005, 0.026), (1.0, 180.0, 0.0, 0.020)], jag: 0.0, step: 0.0045 }
-        "bob" => Fall { face: [(0.0, l.front + 0.035, 0.022), (46.0, 0.77, 0.020), (62.0, 0.52, 0.024)], back: [(172.0, 0.87, 0.023), (176.0, 0.60, 0.026), (178.0, 0.34, 0.026)], ends: [(0.0, 54.0, 0.045, 0.018), (0.25, 82.0, 0.055, 0.030), (0.6, 130.0, 0.09, 0.024), (1.0, 180.0, 0.115, 0.012)], jag: 0.022 }
+        "chin" => Fall { face: [(0.0, l.front + 0.035, 0.022), (45.0, 0.75, 0.015), (56.0, 0.50, 0.012)], back: [(172.0, 0.87, 0.023), (176.0, 0.60, 0.024), (178.0, 0.34, 0.024)], ends: [(0.0, 47.0, -0.01, 0.008), (0.5, 116.0, -0.005, 0.026), (1.0, 180.0, 0.0, 0.020)], jag: 0.0, step: 0.0045 }
+        "bob" => Fall { face: [(0.0, l.front + 0.035, 0.022), (45.0, 0.76, 0.015), (56.0, 0.50, 0.012)], back: [(172.0, 0.87, 0.023), (176.0, 0.60, 0.026), (178.0, 0.34, 0.026)], ends: [(0.0, 45.0, 0.045, 0.006), (0.25, 80.0, 0.055, 0.030), (0.6, 130.0, 0.09, 0.024), (1.0, 180.0, 0.115, 0.012)], jag: 0.022 }
         "layers" => Fall { face: [(0.0, l.front + 0.040, 0.028), (46.0, 0.755, 0.026), (64.0, 0.50, 0.026)], back: [(172.0, 0.87, 0.027), (176.0, 0.58, 0.028), (176.0, 0.20, 0.030)], ends: [(0.0, 60.0, 0.02, 0.022), (0.2, 88.0, -0.10, 0.032), (0.45, 128.0, -0.24, 0.026), (1.0, 180.0, -0.27, 0.022)], jag: 0.11, step: 0.0085, chest: 0.5 }
         // In front it lies on the chest, over the shoulder it stops, behind it goes down the back.
         "long" => Fall { face: [(0.0, l.front + 0.035, 0.021), (47.0, 0.76, 0.018), (62.0, 0.46, 0.018)], back: [(172.0, 0.87, 0.022), (176.0, 0.54, 0.024), (176.0, 0.05, 0.024)], ends: [(0.0, 60.0, -0.56, 0.026), (0.16, 72.0, -0.50, 0.030), (0.33, 98.0, -0.17, 0.034), (0.52, 128.0, -0.50, 0.022), (0.7, 156.0, -0.66, 0.018), (1.0, 180.0, -0.72, 0.018)], jag: 0.07, chest: 0.75 }
@@ -544,23 +622,34 @@ fn Sculpt.curl_mass(mut s: Sculpt, b: Body, k: Hairdo, d: Hue, level: u64) {
     let near = level == 0
     if !near {
         let far: Vec<(f32, f32, f32)> = [(q.0, q.1 - 0.03, 0.026) for q in ground]
-        return s.whorl(b, k, Whorl { ends: far, crown: 0.034, high: 0.040, side: 0.038, swirl: 0.0, jag: 0.0, step: 0.0, rough: if level == 1 { 0.012 } else { 0.0 } }, d, level)
+        let in_lumps: f32 = if level == 1 { 0.010 } else { 0.0 }
+        s.whorl(b, k, Whorl { ends: far, crown: 0.034 - in_lumps, high: 0.040 - in_lumps, side: 0.038 - in_lumps, swirl: 0.0, jag: 0.0, step: 0.0, rough: if level == 1 { 0.012 } else { 0.0 } }, d, level)
+        // Four lumps keep the outline of curls at a middle distance.
+        if level == 1 { for q in [(-28.0f32, 0.90f32), (30.0, 0.86), (-140.0, 0.58), (146.0, 0.64)] {
+            let p = on_hair((q.0, q.1, 0.020 * k.full))
+            let c = Carving {}
+            c.dome(b, p, p.sub(HAIR_MID).normalize_or_zero(), 0.050 * k.full, 0.026 * k.full, 4, q.0, d, 1.06, head, true)
+            s.carved(HAIR, c)
+        } }
+        return
     }
-    let dark = Hue { c: d.c.scale(0.62), ..d }
-    s.whorl(b, k, Whorl { ends: ground.clone(), crown: 0.022, high: 0.024, side: 0.021, swirl: 0.0, jag: 0.0, step: 0.0 }, dark, 1)
-    for q in 0..5u32 {
-        let up = q.to_f32() / 4.0
-        let n = [12u32, 11, 8, 5, 1][q.to_u64()]
+    // Few large round lumps that sink into each other; what shows between them is hair too, only a shade deeper.
+    let deep = Hue { c: d.c.scale(0.82), ..d }
+    s.whorl(b, k, Whorl { ends: ground.clone(), crown: 0.026, high: 0.028, side: 0.024, swirl: 0.0, jag: 0.0, step: 0.0 }, deep, 1)
+    for q in 0..4u32 {
+        let up = q.to_f32() / 3.0
+        let n = [9u32, 8, 5, 1][q.to_u64()]
         for i in 0..n {
             let (r1, r2) = (anim.chance(51 + k.seed, q * 17 + i), anim.chance(52 + k.seed, q * 17 + i))
-            let a = (i.to_f32() + 0.5 * (q % 2).to_f32() + 0.35 * (r1 - 0.5)) / n.to_f32() * 360.0 - 180.0
-            let low = round_at(ground, a.abs()).0 + 0.05
-            let y = low + (0.985 - low) * (1.0 - (1.0 - up).pow(1.6))
-            let p = on_hair((a, y, (0.021 + 0.008 * up) * k.full))
+            let a = (i.to_f32() + 0.5 * (q % 2).to_f32() + 0.25 * (r1 - 0.5)) / n.to_f32() * 360.0 - 180.0
+            let brow = anim.smooth(75.0, 35.0, a.abs()) * (1.0 - up)
+            let low = round_at(ground, a.abs()).0 + 0.06 - 0.01 * brow
+            let y = std.f32.min(low + (0.985 - low) * (1.0 - (1.0 - up).pow(1.6)) + 0.055 * (r2 - 0.5) * (1.0 - brow), 0.985)
+            let p = on_hair((a, y, (0.014 + 0.010 * up - 0.006 * brow) * k.full))
             let out = p.sub(HAIR_MID).normalize_or_zero()
-            let size = (0.031 + 0.008 * r2) * k.full * (1.0 - 0.10 * up)
+            let size = (0.039 + 0.013 * r2) * k.full * (1.0 - 0.22 * brow)
             let c = Carving {}
-            c.dome(b, p, out.add(v3(0.0, 0.12, 0.0)).normalize_or_zero(), size, size * 0.86, 5, 6.28 * r1, d, 0.86 + 0.30 * r2, head, true)
+            c.dome(b, p, out.add(v3(0.0, 0.12, 0.0)).normalize_or_zero(), size, size * (0.72 - 0.16 * brow), 5, 6.28 * r1, d, 0.95 + 0.10 * r2, head)
             s.carved(HAIR, c)
         }
     }
@@ -569,12 +658,19 @@ fn Sculpt.curl_mass(mut s: Sculpt, b: Body, k: Hairdo, d: Hue, level: u64) {
 fn Sculpt.tied(mut s: Sculpt, b: Body, k: Hairdo, d: Hue, level: u64) {
     let head = Bones.one(b.j(J_HEAD))
     let bun = k.cut == "bun"
-    let to: (f32, f32) = if bun { (180.0f32, 0.88f32) } else if k.cut == "braid" { (180.0, 0.68) } else { (180.0, 0.70) }
-    s.gather(b, k, to, d, level)
+    let up_high = k.seed % 2 == 1
+    s.gather(b, k, (180.0, if bun || up_high { 0.96 } else { 0.70 }), d, level)
+    // A thin strand that got away lies on each cheek.
+    if b.female > 0.5 && level < 2 { for o in [-1.0f32, 1.0] {
+        let c = Carving {}
+        let way = [q for q in [(54.0f32, 0.80f32, 0.004f32, 0.0f32), (59.0, 0.60, 0.007, 0.0095), (60.0, 0.42, 0.006, 0.0075), (54.0, 0.22, 0.005, 0.0)] if level == 0 || q.1 != 0.42]
+        c.tuft(b, [b.scalp(on_hair((o * q.0, q.1, q.2))) for q in way], [q.3 * b.head for q in way], 0.005 * b.head, d, 1.0, 0.0, { _v => head })
+        s.carved(HAIR, c)
+    } }
     if bun {
-        // A wound knot: a wide ring, and a smaller one that rises out of it.
-        let o = on_hair((180.0, 0.905, 0.022))
-        let up = v3(0.0, 0.80, 0.60)
+        // A wound knot on top, where it is seen from the front too: a wide ring, and a smaller one that rises out of it.
+        let o = on_hair(if up_high { (180.0, 0.985, 0.026) } else { (180.0, 0.965, 0.018) })
+        let up = v3(0.0, 0.95, 0.30)
         for q in [(0.047f32, 0.026f32, 0.0f32, 1.0f32), (0.030, 0.024, 0.022, 1.12)] {
             if level > 0 && q.2 > 0.0 { continue }
             let c = Carving {}
@@ -584,7 +680,7 @@ fn Sculpt.tied(mut s: Sculpt, b: Body, k: Hairdo, d: Hue, level: u64) {
         return
     }
     let first = k.first
-    let at = tail_places(b, k.long)
+    let at = tail_places(b, k.long, up_high)
     if k.cut == "braid" {
         // It hangs from the nape: straight down from the knot.
         let mid = v3(0.0, at[0].y - 0.10, at[0].z - 0.30)
@@ -658,7 +754,7 @@ fn Sculpt.two_braids(mut s: Sculpt, b: Body, k: Hairdo, d: Hue, level: u64) {
 }
 /// What is left to an old man: a wreath from temple to temple round the back, lower with `thin`.
 fn Sculpt.wreath(mut s: Sculpt, b: Body, k: Hairdo, d: Hue, level: u64) {
-    let cuts: Vec<f32> = if level == 0 { [72.0, 90.0, 110.0, 132.0, 156.0, 180.0] } else if level == 1 { [74.0, 112.0, 180.0] } else { [80.0, 180.0] }
+    let cuts: Vec<f32> = if level == 0 { [72.0, 90.0, 110.0, 132.0, 156.0, 180.0] } else if level == 1 { [74.0, 112.0, 180.0] } else { [80.0, 128.0, 180.0] }
     let bare = ((k.thin - 0.62) / 0.38).clamp(0.0, 1.0)
     let g = Comb { rows: if level == 0 { [0.0, 0.30, 0.66, 1.0] } else { [0.0, 0.45, 1.0] }, step: if level == 0 { 0.0035 } else { 0.0 } }
     let d = Hue { bare: k.skin, through: 0.55, ..d }
@@ -680,7 +776,8 @@ fn Sculpt.wreath(mut s: Sculpt, b: Body, k: Hairdo, d: Hue, level: u64) {
         let high = anim.lerp(anim.lerp(0.62, 0.78, anim.smooth(72.0, 140.0, a)), anim.lerp(0.57, 0.68, anim.smooth(72.0, 140.0, a)), bare)
         let low = round_at([(0.0, 0.50, 0.0), (72.0, 0.44, 0.0), (90.0, 0.555, 0.0), (118.0, 0.33, 0.0), (180.0, 0.17, 0.0)], a).0
         let r = if level == 0 { 0.03 * (anim.chance(79 + k.seed, (q.1 + 3).to_u32()) - 0.5) + (if q.2 { -0.012 } else { 0.012 }) } else { 0.0 }
-        let in_front = 1.0 - 0.92 * anim.smooth(128.0, 80.0, a)
+        // From afar the head below has a few large planes: there it stands off all round.
+        let in_front = if level > 1 { 1.3 } else { 1.0 - 0.92 * anim.smooth(128.0, 80.0, a) }
         let n = strand([(q.0, high + r, 0.001), (q.0, anim.lerp(high, low, 0.35), 0.008 * full * in_front), (q.0, anim.lerp(high, low, 0.72), 0.018 * full * in_front), (q.0, low + r, 0.013 * full * in_front)])
         n.lead = q.2
         n.lock = q.1

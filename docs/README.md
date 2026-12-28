@@ -52,6 +52,8 @@ You talk to a coding agent, and it does the work? Give it the [skill](../skills/
 | | |
 | --- | --- |
 | [Linux](LINUX.md) | what a machine needs, and what has been tried |
+| [iPhone and iPad](PHONES.md) | new: a game as an app: start it in a simulator, judge it there, and make the file for the App Store |
+| [Android](PHONES_ANDROID.md) | new: the same commands for Android: an emulator or a phone, and the file for Google Play |
 | [Windows](WINDOWS.md) | new: games for Windows, built on Linux; what players need, and what has been tried on one PC |
 | [Browsers without WebGPU](../engine/rhi/README.md#browsers-without-webgpu) | experimental, through WebGL2: what runs, what is left out |
 | [Performance](PERFORMANCE.md) | how fast a game should be in a browser, how it finds its quality, and how to measure it |

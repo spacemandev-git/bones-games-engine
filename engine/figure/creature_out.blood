@@ -1,0 +1,119 @@
+/// What tools ask of a creature: which kind a recipe makes, how fast it goes, where its skin is, its proportions, and clips for other programs.
+namespace cast
+
+const CREATURE_KINDS: [str; 6] = ["beast", "crawler", "fledgling", "spirit", "brute", "plant"]
+/// The kind of body a recipe asks for, "" when it is the recipe of a person: `creature_from` or `build`.
+pub fn creature_kind(text: str) -> str {
+    for raw in text.lines() { for k in CREATURE_KINDS { if raw.trim() == k || raw.trim().starts_with("${k} ") { return k.clone() } } }
+    ""
+}
+/// How an animal is built, in metres, for judging it at a glance.
+@derive(Copy) pub struct Stature {
+    /// From the nose to the rump, and the depth of the trunk in its middle.
+    pub long: f32
+    pub trunk: f32
+    pub head: f32
+    /// How thick a leg is between knee and ankle, seen from the side; of its thinnest pair.
+    pub leg: f32
+}
+/// How it goes when somebody says "walk", "run", "gallop" or "turn"; nothing for other words.
+pub fn Creature.gait(c: Creature, name: str) -> Option<anim.Move> {
+    let k = c.height.sqrt()
+    match name {
+        "walk" => .Some(anim.Move { forward: k })
+        "run" => .Some(anim.Move { forward: 2.6 * k })
+        "gallop" | "sprint" => .Some(anim.Move { forward: 6.0 * k })
+        "turn" => .Some(anim.Move { forward: 0.0, turn: 1.3 })
+        "curve" => .Some(anim.Move { forward: k, turn: 0.7 })
+        "stand" => .Some(anim.Move { forward: 0.0 })
+        _ => .None
+    }
+}
+/// The corners of its skin at a level of detail as it stands now, in the world.
+pub fn Being.corners(b: Being, level: u64) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    let at = b.at()
+    for m in b.creature.models[level].meshes {
+        let all: Vec<u32> = [k.to_u32() for k in 0..m.vertex_count()]
+        for p in skinned(m, all, b.skin) { out.push(at.point(p)) }
+    }
+    out
+}
+/// Its joints in their parents, with what the feet and the tail did after the pose.
+fn Being.local(b: Being) -> Vec<anim.Xf> {
+    let r = b.creature.rig
+    [if r.parent[i] < 0 { b.world[i] } else { b.world[r.parent[i].to_u64()].inverse().mul(b.world[i]) } for i in 0..r.len()]
+}
+/// A tick on level ground that looks straight ahead: with a wandering look a loop would never close.
+fn Being.goes(mut b: Being, go: anim.Move) {
+    let ahead = b.at().point(v3(0.0, b.creature.height * 0.8, -50.0 * b.creature.height))
+    b.tick(Act { go, look: .Some(ahead) }, 1.0 / 60.0) { _x, _z => 0.0 }
+}
+/// One way of going (one stride, on the spot, so that it loops) or one of its moves as a clip.
+fn Creature.clip(c: Creature, name: str) -> geo.Clip fails { Bad } {
+    let b = Being.on(c, [])
+    let dt: f32 = 1.0 / 60.0
+    let poses: Vec<anim.Xf> = []
+    let went: Vec<anim.Motion> = []
+    let loops = false
+    let go = anim.Move { forward: 0.0 }
+    if c.gait(name) is .Some(m) {
+        go = m
+        loops = true
+    }
+    for _i in 0..180u32 { b.goes(go) }
+    let n: u64 = 0
+    if loops {
+        let moving = go.forward != 0.0 || go.turn != 0.0
+        let was = b.walk.phase
+        while moving && n < 600 {
+            b.goes(go)
+            n += 1
+            if b.walk.phase < was - 0.5 { break }
+            was = b.walk.phase
+        }
+        n = 0
+        was = b.walk.phase
+        while n < 600 {
+            for x in b.local() { poses.push(x) }
+            went.push(anim.Motion {})
+            n += 1
+            if n > 1 && (if moving { b.walk.phase < was - 0.5 } else { n > 240 }) { break }
+            was = b.walk.phase
+            b.goes(go)
+        }
+    } else {
+        b.play(name)?
+        let from = b.at().inverse()
+        let long: f32 = 0.0
+        for m in c.moves { if m.name == name { long = m.long } }
+        while n.to_f32() * dt <= long + 0.001 {
+            for x in b.local() { poses.push(x) }
+            let x = from.mul(b.at())
+            let ahead = anim.rot(x.q, math.Vec3.NEG_Z)
+            went.push(anim.Motion { x: x.p.x, z: x.p.z, yaw: std.f32.atan2(-ahead.x, -ahead.z) })
+            n += 1
+            b.goes(go)
+        }
+    }
+    let joints = c.rig.len()
+    let last = n - 1
+    let raw = anim.record(name, c.rig, std.num.max(last, 1).to_f32() * dt, loops) { t, mut p =>
+        let x = std.f32.min(t / dt, last.to_f32())
+        let i = std.num.min(x.to_u32().to_u64(), if last > 0 { last - 1 } else { 0 })
+        let k = std.num.min(i + 1, last)
+        // The end of a loop leads into its beginning.
+        let w = if loops { anim.smooth(last.to_f32() * 0.75, last.to_f32(), x) } else { 0.0 }
+        for j in 0..joints { p[j] = poses[i * joints + j].mix(poses[k * joints + j], x - i.to_f32()).mix(poses[j], w) }
+        went[if x - i.to_f32() > 0.5 { k } else { i }]
+    }
+    raw.pack(c.rig, 0.002 * c.height).to_clip(c.rig)
+}
+/// The creature as one model with a skeleton and clips, for `gltf.write` and other programs: level 0, and `moves` by the names of
+/// `Creature.move_names`, or "stand", "walk", "run" and "gallop", which loop on the spot.
+pub fn Creature.export(c: Creature, moves: [str]) -> geo.Model fails { Bad } {
+    let m = c.models[0].clone()
+    m.name = c.name.clone()
+    for name in moves { m.clips.push(c.clip(name)?) }
+    m
+}

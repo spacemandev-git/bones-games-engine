@@ -1,16 +1,20 @@
 # Bones on Windows
 
-Games run on 64-bit Windows through Vulkan (wgpu-native) and SDL3. This is new and was tried on one PC only:
+Games run on 64-bit Windows through Vulkan (wgpu-native) and SDL3. This is new. We tried it on one PC only:
 
 | Card | Processor | Driver | System |
 | --- | --- | --- | --- |
 | RTX 5080 | Ryzen 7 5800X | NVIDIA 617.42 and 621.47 | Windows 10 22H2, 64 GB |
 
+**Windows 11 works, as a user reports** ([issue 7](https://github.com/spacemandev-git/bones-games-engine/issues/7), 27 December 2026); we have not tried it ourselves. They built and ran 0.6.0 (`5919a5b`) there, and no step needed Linux:
+Windows 11 26H2, Ryzen 7 9800X3D, 32 GB, RTX 5080 with driver 610.88, a screen of 144 Hz, Blood 0.0.23. `starter` gave the same picture twice, bit for bit, and a small game of their own ran smoothly in a window.
+3044 of 3045 tests of packages and 18 of 20 suites passed. The three tests that failed were mended after 0.8, see [below](#screens-faster-than-60-hz-and-the-shell-of-git); nobody has run them again on that PC yet.
+
 There is no Bones for Windows to install yet: games are built for it on Linux. Bones can also be built and tested on Windows itself, by hand: see below. Live editing and the tools that play a game do not work there; those that make pictures, sprites and models do, since 0.6.0.
 
 ## What a player needs
 
-- Windows 10 from version 1903, or Windows 11 (not tried).
+- Windows 10 from version 1903, or Windows 11 (reported by a user, see above).
 - A processor with AVX2: Intel from 2013, AMD from 2015.
 - A graphics driver with Vulkan. The newest one from NVIDIA, AMD or Intel brings it. Without Vulkan the game says so and ends.
 - Microsoft's Visual C++ runtime, which many games have installed already. If Windows says that `VCRUNTIME140.dll` is missing,
@@ -41,8 +45,8 @@ Settings from the environment work as elsewhere; in PowerShell: `$env:BONES_HEAD
 Tried on a PC without Visual Studio and without administrator rights. Everything is a folder that you unpack:
 
 - Blood 0.0.25, the Windows archive of its [release](https://github.com/anomalyco/blood/releases). Blood calls its Windows version experimental.
-- Clang, `lld-link` and `wasm-ld`: `clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz` from [LLVM](https://github.com/llvm/llvm-project/releases). The `tar` of Windows 10 cannot open it; we unpacked it on Linux.
-- Microsoft's headers and libraries, the `SDK` folder of xwin from above. We copied the one made on Linux.
+- Clang, `lld-link` and `wasm-ld`: `clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz` from [LLVM](https://github.com/llvm/llvm-project/releases). The `tar` of Windows 10 cannot open it; we unpacked it on Linux. That of Windows 11 can, the user of issue 7 reports: 47 s.
+- Microsoft's headers and libraries, the `SDK` folder of xwin from above. We copied the one made on Linux. xwin has a program for Windows too, and the same user reports that `xwin --accept-license splat --output SDK` makes the folder there in 25 s (xwin 0.10.0).
 - [Portable Git](https://git-scm.com/download/win), which brings `sh`, and [Node](https://nodejs.org).
 
 In PowerShell, in a clone made with `git clone -c core.autocrlf=false`:
@@ -111,6 +115,14 @@ hand out), and the test of the plugin does not try a checkout of somebody else, 
 `web-profile` leaves out its case `a slow pass is the GPU`. That case overloads the graphics card on purpose, and Windows resets the driver when the card does not answer for about two seconds; every program then loses the card, and several resets within a minute can stop the PC.
 It happened on 27 December 2026, three times in eight seconds, while this suite ran; it had passed in every run of the days before. Whether the load itself was the cause is not known: it is meant to take 60 ms a picture, and on Linux, with another card of NVIDIA, the case ran 20 times without a hang. `BONES_OVERLOAD=1 sh tools/test.sh --fresh web-profile` runs it all the same: only on a PC that nobody is using.
 
+### Screens faster than 60 Hz, and the shell of Git
+
+Three tests failed on the PC of issue 7 and passed on ours, for two reasons:
+
+- **The shell of Git** gives `MSYSTEM` back to every program that is started without it, if it had it itself. A thinker ([RESIDENTS.md](RESIDENTS.md)) was therefore told one name more than it should be. Now it is not. The test always has the variable, wherever it is started.
+- **A screen of 144 Hz.** `web-profile` and `web-host` counted in pictures of 60 Hz. The profiler for browsers had a fault too: it could take a slow game on a fast screen for a slower screen, and call it smooth. Both suites now try 60, 120, 144 and 165 Hz on any PC,
+  with beats that the test makes up. Our screen has 60 Hz: on a real faster one nobody has run them since.
+
 ## What was tried
 
 With programs built on Linux. Games named here that are not in `games/` are in [v0.4.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games). In a window, on one screen of 3840x2160 with its scale at 125 %:
@@ -168,10 +180,10 @@ refuses a folder or a key that others on the machine can read, and Windows does 
 
 ## Not tried
 
-- Mouse, keyboard layouts, and screens faster than 60 pictures a second. The engine has no full screen of its own.
+- Mouse and keyboard layouts. Screens faster than 60 pictures a second, but for what issue 7 reports of one with 144 Hz. The engine has no full screen of its own.
 - What Windows says when the Visual C++ runtime is missing.
 - Gamepads, several screens, and what a loudspeaker sounds like: the sound output of the PC opened (WASAPI, 48000 Hz) and played silence at the right pace.
 - The default folder for saves.
-- Cards from AMD and Intel, laptops with two cards, and Windows 11.
+- Cards from AMD and Intel, and laptops with two cards. Windows 11 by ourselves.
 - Playing between two computers.
 - On Windows itself: `tools/pack.sh`, `tools/dev.sh` and live editing.

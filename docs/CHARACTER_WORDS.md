@@ -113,20 +113,19 @@ Lengths are metres on a person of 1.86.
 | | | |
 | --- | --- | --- |
 | `shape` | oval, round, long, square, heart, broad |  |
-| `try` | a, b, c, c2, d | another head, on trial; flat planes only |
 | `show` | word | a face it makes, as in anim.Face.named: laugh, blink_l+blink_r; for pictures |
-| `temple` | 0.7 to 1.3 | width of the skull; on trial |
-| `middle` | 0.7 to 1.3 | length from the eyes to the foot of the nose; on trial |
-| `slope` | -2 to 2 | how far the forehead leans back; on trial |
-| `fore` | -2 to 2 | how far the jaw stands out; on trial |
-| `back` | 0.7 to 1.3 | length of the skull behind the ears; on trial |
-| `apart` | -2 to 2 | eyes farther apart; on trial |
-| `hood` | -2 to 2 | lids that hang over; on trial |
-| `high` | -2 to 2 | brows higher over the eyes; on trial |
+| `temple` | 0.7 to 1.3 | width of the skull; flat planes only |
+| `middle` | 0.7 to 1.3 | length from the eyes to the foot of the nose; flat planes only |
+| `slope` | -2 to 2 | how far the forehead leans back; flat planes only |
+| `fore` | -2 to 2 | how far the jaw stands out; flat planes only |
+| `back` | 0.7 to 1.3 | length of the skull behind the ears; flat planes only |
+| `apart` | -2 to 2 | eyes farther apart; flat planes only |
+| `hood` | -2 to 2 | lids that hang over; flat planes only |
+| `high` | -2 to 2 | brows higher over the eyes; flat planes only |
 | `deal` | 0 to 4000000000 | the number that flat planes deal a face by; what the line says goes first, but not beside real=1; flat planes only |
 | `years` | 0 to 130 | with deal, how old that person is when the body does not say it; flat planes only |
 | `she` | 0 to 1 | with deal, 1 a woman; flat planes only |
-| `tip` | -2 to 2 | tip of the nose turned up; on trial |
+| `tip` | -2 to 2 | tip of the nose turned up; flat planes only |
 | `skin` | colour |  |
 | `eyes` | colour |  |
 | `hair` | colour | of brows and lashes |
@@ -138,7 +137,7 @@ Lengths are metres on a person of 1.86.
 | `cheeks` | 0 to 3 | fullness |
 | `brow` | 0 to 3 | strength |
 | `lip` | 0 to 2.5 | fullness |
-| `lash` | 0 to 1.5 | length; not in flat planes |
+| `lash` | 0 to 1.5 | length |
 | `anger` | -2 to 1.5 | brows drawn down, below 0 lifted; flat planes only |
 | `smile` | -1 to 1.5 | corners of the mouth lifted; flat planes only |
 | `round` | 0 to 2 | full cheeks and jaw; flat planes only |
@@ -149,13 +148,13 @@ Lengths are metres on a person of 1.86.
 | `stubble` | 0 to 1 | 0 to 1 |
 | `point` | 0 to 1 | 0 round to 1 pointed ears |
 | `real` | 0 to 1 | 0 the larger eyes of painted people, 1 eyes as in life; natural faces only |
-| `open` | 0.3 to 1.5 | how far the lids stand open, against 1; natural faces only |
-| `slant` | -4 to 4 | outer corners of the eyes higher, below 0 lower; natural faces only |
-| `wide` | 0.7 to 1.3 | width of the face at the cheekbones, against 1; natural faces only |
+| `open` | 0.3 to 1.5 | how far the lids stand open, against 1; not in painted people |
+| `slant` | -4 to 4 | outer corners of the eyes higher, below 0 lower; not in painted people |
+| `wide` | 0.7 to 1.3 | width of the face at the cheekbones, against 1; not in painted people |
 | `broad` | 0.4 to 2 | width of the nose, against 1; not in painted people |
 | `hump` | -2 to 2 | a nose bent out, below 0 bent in; not in painted people |
 | `mouth` | 0.5 to 1.6 | width of the mouth, against 1; not in painted people |
-| `corners` | -2 to 2 | corners of the mouth higher or lower at rest; natural faces only |
+| `corners` | -2 to 2 | corners of the mouth higher or lower at rest; not in painted people |
 | `odd` | 0 to 3 | how much the two sides differ, against 1; natural faces only |
 | `grin` | 0 to 2.5 | how far a smile goes outwards, against 1 |
 | `curl` | 0 to 2.5 | how far a smile goes up, against 1 |
@@ -213,7 +212,6 @@ Lengths are metres on a person of 1.86.
 | | | |
 | --- | --- | --- |
 | `cut` | word |  |
-| `mass` | bob, mop, long, wreath, flat | hair as one solid; on trial, flat planes only |
 | `color` | colour |  |
 | `tips` | colour | at the ends |
 | `length` | 0 to 0.8, short, chin, shoulder, long | metres, or short\|chin\|shoulder\|long |
@@ -1262,6 +1260,8 @@ A name marked with a look is built only in that look, or differs there.
 | `chin` | any | One edge at the chin |
 | `side` | any | Short sides, parted at the side |
 | `crop` | any | Short, with a rough top |
+| `choppy` | any | Short, big tufts that lie forward |
+| `bald` | any | A bare scalp |
 | `buzz` | any | A few millimetres all over |
 | `shaved` | any | Only a shadow on the skin |
 | `back` | any | Combed back from the forehead |
@@ -1279,7 +1279,8 @@ A name marked with a look is built only in that look, or differs there.
 | `ponytail` | any | Tied high at the back; it swings |
 | `bun` | any | Wound up behind |
 | `braid` | any | One braid behind; it swings |
-| `crop` | facet | Short, with a rough top |
+| `crop` | facet | Short sides, big spikes on top |
+| `balding` | facet | Bare on top, a wreath of hair from temple to temple |
 | `shaved` | facet | A shadow of hair |
 | `buzz` | facet | A few millimetres all over |
 | `swept` | facet | Combed to the back in broad ridges |

@@ -1,0 +1,20 @@
+#!/bin/sh
+# tools/android-cc.sh ARGS…: what BLOOD_CC names when a game is built for Android: the NDK's clang, which also makes what Blood 0.0.25 leaves out there.
+# - `Ffi` in a package.blood has links for macOS, Linux and Windows and none for Android, which takes only `common`. So the C files of `plat` and `rhi` and their
+#   libraries come in here.
+# - Android starts a library, not a program, and Blood lets nobody but the system call `main`, which gives a game its threads. So GAME.main is linked as a library, whose
+#   one name is `SDL_main` (engine/plat/native/android.c). Blood compiles everything so that it can lie in one.
+# When Blood has a link for Android, the first half goes. docs/PHONES_ANDROID.md, "What Blood lacks", has the example for its makers.
+# ANDROID_NDK_HOME names the NDK, BONES_ANDROID_OBJECTS a folder that keeps the compiled C files.
+set -eu
+cc=$(echo "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/clang)
+rsp=; for a; do case $a in @*) rsp=$a ;; esac; done
+[ -n "$rsp" ] || exec "$cc" "$@"
+e=$(cd "$(dirname "$0")/../engine" && pwd); o=$BONES_ANDROID_OBJECTS; mkdir -p "$o"; sdl=$e/plat/third_party/sdl3/android-arm64; wgpu=$e/rhi/third_party/wgpu/android-arm64
+objects=; for f in plat/native/platform plat/native/pads plat/native/link plat/native/net plat/native/android rhi/native/gpu; do
+  n=$o/$(basename "$f").o; [ "$n" -nt "$e/$f.c" ] && [ "$n" -nt "$e/plat/native/bones_plat.h" ] && [ "$n" -nt "$0" ] ||
+    "$cc" --target=aarch64-linux-android28 -std=gnu17 -O2 -fPIC -fvisibility=hidden -Wno-unused-parameter -I"$e/plat/native" -I"$sdl/include" -I"$wgpu/include" -c "$e/$f.c" -o "$n"
+  objects="$objects $n"; done
+printf '{ global: SDL_main; local: *; };\n' > "$o/names.ver"
+# shellcheck disable=SC2086 # the folder of a build has no spaces: tools/agent/android.mjs sees to it
+exec "$cc" "$@" $objects -shared -Wl,-soname,libmain.so -Wl,--version-script="$o/names.ver" -Wl,--no-undefined "$wgpu/lib/libwgpu_native.a" "$sdl/lib/libSDL3.so" -landroid -llog -lm -ldl
