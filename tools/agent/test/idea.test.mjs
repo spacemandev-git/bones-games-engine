@@ -149,11 +149,13 @@ test('a question about what the engine can do gets the sentences that state it, 
   for (const q of ['can it run on phones?', 'how many bodies can physics hold?', 'Does it run in Safari?', 'is there a visual editor?', 'which browsers are tried?']) assert.ok(asks(q), q)
   for (const q of ['how do I make the player jump higher?', 'can I make the camera shake?', 'two pirates look for gold on an island', 'lighting']) assert.ok(!asks(q), q)
   assert.match(facts('can it run on phones?')[0].text, /iPhone and Android/); assert.equal(facts('can it run on phones?')[0].file, 'skills/bones/references/limits.md')
-  for (const [q, says] of [['how many bodies can physics hold?', /5,000 awake bodies/], ['does it run on consoles?', /No consoles/], ['is there a visual editor?', /No visual editor/], ['how large can a world be?', /100 km/], ['does a replay still work after an update?', /do not go on from one version/], ['can it use a real gamepad?', /never with a real one/], ['is hardware ray tracing there in browsers?', /No browser has it/]]) {
+  for (const [q, says] of [['how many bodies can physics hold?', /5,000 awake bodies/], ['does it run on consoles?', /No consoles/], ['is there a visual editor?', /No visual editor/], ['how large can a world be?', /100 km/], ['does a replay still work after an update?', /do not go on from one version/], ['can it use a real gamepad?', /never with a real one/], ['is hardware ray tracing there in browsers?', /No browser has it/], ['can it play a video?', /play in browsers only so far/]]) {
     const t = await ask({ topic: q }); assert.match(t, says, q); assert.match(t, /^What the pages state about this, word for word/); assert.ok(t.length < 1800, `${q}: ${t.length} letters`); assert.match(t, /skills\/bones\/references\/limits\.md/)
   }
   // What no page states is not guessed, and a word is not another for sharing its first letters.
   for (const q of ['can it cook dinner?', 'can it do VR?']) assert.match(await ask({ topic: q }), /^No page states this, so do not promise it/, q)
+  // Asked as "can it", the calls for what is wished stand beside the statement, or beside its absence: a felt blow, a film, an app for a phone.
+  for (const [q, call] of [['can it show sparks where a sword hits?', 'k.hit("heavy", kit.Hit {'], ['can it play a video?', 'k.roll("intro.mp4")'], ['can it run on phones?', 'bones phone check my_game']]) { const t = await ask({ topic: q }); assert.ok(t.includes(call), `${q}: ${call}`); assert.doesNotMatch(t, /For the plan of a whole game/) }
   // A way is still a way: how something is done is answered by its calls, a topic by its page.
   assert.match(await ask({ topic: 'how do I make the player jump higher?' }), /^jumping: /); assert.match(await ask({ topic: 'lighting' }), /^lighting\n/)
 })
