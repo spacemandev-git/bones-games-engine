@@ -1,7 +1,7 @@
 namespace model
 
 /// A flat patch of triangles that face the same way.
-priv struct Chart { tri: Vec<u32> = [], axis: u32 = 0, lo: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }, size: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }, turned: bool = false, at: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 } }
+priv struct Chart { tri: Vec<u32> = [], axis: u32 = 0, lo: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }, size: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 } }
 fn onto(axis: u32, p: math.Vec3) -> math.Vec2 { if axis == 0 { v2(p.z, p.y) } else if axis == 1 { v2(p.x, p.z) } else { v2(p.x, p.y) } }
 
 /// Patches of a mesh: neighbours whose normals point along the same axis and side, laid flat along that axis.
@@ -100,8 +100,7 @@ fn measure(p: [math.Vec3], tri: [u32], mut o: Vec<Chart>, first: u64) {
         } }
         let d = hi.sub(lo)
         o[i].lo = lo
-        o[i].turned = d.y > d.x
-        o[i].size = if d.y > d.x { v2(d.y, d.x) } else { d }
+        o[i].size = d
     }
 }
 fn find(mut root: Vec<u32>, i0: u32) -> u32 {
@@ -111,25 +110,6 @@ fn find(mut root: Vec<u32>, i0: u32) -> u32 {
         i = root[i.to_u64()]
     }
     i
-}
-/// Places charts on shelves of a square of `side` texels at `density` texels per metre. False when they do not fit.
-fn shelve(mut c: Vec<Chart>, order: [u32], side: f32, density: f32, pad: f32) -> bool {
-    let (x, y, tall) = (pad, pad, 0.0f32)
-    for i in order {
-        let s = c[i.to_u64()].size.scale(density)
-        let (w, h) = (s.x + 1.0, s.y + 1.0)
-        if w + pad * 2.0 > side { return false }
-        if x + w + pad > side {
-            x = pad
-            y += tall + pad
-            tall = 0.0
-        }
-        if y + h + pad > side { return false }
-        c[i.to_u64()].at = v2(x + 0.5, y + 0.5)
-        x += w + pad
-        tall = fmax(tall, h)
-    }
-    true
 }
 fn sheet_of(n: u32, srgb: bool, fill: u8) -> geo.Image { geo.Image { w: n, h: n, srgb, pixels: Vec.filled(n.to_u64() * n.to_u64() * 4, fill) } }
 
@@ -162,16 +142,15 @@ priv fn tone_of(g: geo.Mesh, i: u64) -> math.Vec3 { if g.color.len() > 0 { v3(g.
 /// Unwraps the solid meshes of a model into one square of `side` texels, no two triangles sharing a spot, and paints
 /// colour, bumps, roughness, metal and glow into it: the solid part of a model becomes one material and, per moving
 /// node, one mesh. Skinned meshes stay skinned, with their joints, weights and shapes. See-through ones keep their own.
-pub fn atlas(m: geo.Model, side: u32) -> geo.Model {
+pub fn atlas(m: geo.Model, side: u32) -> geo.Model needs { std.tasks.Tasks } {
     let o = geo.Model { name: m.name.clone(), nodes: m.nodes.clone(), skeletons: m.skeletons.clone(), clips: m.clips.clone(), textures: m.textures.clone(), materials: m.materials.clone(), material_names: m.material_names.clone() }
     let solid = [m.materials.len() == 0 || !(m.materials[g.material.to_u64()].alpha is .Blend) for g in m.meshes]
     // Corners at the same place belong together, whatever their normals.
-    let parts: Vec<Vec<Chart>> = []
-    let all: Vec<Chart> = []
+    let (parts, all): (Vec<u64>, Vec<Patch>) = ([], [])
     for i in 0..m.meshes.len() {
         let g = m.meshes[i]
         if !solid[i] {
-            parts.push([])
+            parts.push(0)
             continue
         }
         let s = Solid { p: [g.at(k) for k in 0..g.vertex_count()] }
@@ -183,25 +162,25 @@ pub fn atlas(m: geo.Model, side: u32) -> geo.Model {
         }
         let tri: Vec<u32> = [id[k.to_u64()] for k in g.idx]
         let c = charts_of(s.p, tri)
-        for q in c { all.push(q.clone()) }
-        parts.push(move c)
+        for q in c {
+            let l = Patch { tri: q.tri.clone() }
+            for f in q.tri { for k in 0..3u64 { l.q.push(onto(q.axis, s.p[g.idx[f.to_u64() * 3 + k].to_u64()])) } }
+            l.settle()
+            all.push(move l)
+        }
+        parts.push(c.len())
     }
     if all.len() == 0 { return m.clone() }
+    // The tallest first. Tiny scraps still get a texel each.
     let order = [i.to_u32() for i in 0..all.len()]
-    let tall = [c.size.y for c in all]
+    let tall = [c.size.y + c.size.x * 0.25 for c in all]
     sorting.by(mut order) { (a: u32, b: u32) -> Ordering => if tall[a.to_u64()] != tall[b.to_u64()] { if tall[a.to_u64()] > tall[b.to_u64()] { Ordering.Less } else { Ordering.Greater } } else { a.cmp(b) } }
-    // The largest density that fits, by halving; tiny scraps still get a texel each.
-    let (n, pad) = (side.to_f32(), 2.0f32)
-    let widest: f32 = 0.0
-    for c in all { widest = fmax(widest, c.size.x) }
-    let (lo, hi) = (0.0f32, n / fmax(widest, 0.000001))
-    for _k in 0..18 {
-        let mid = (lo + hi) * 0.5
-        if shelve(mut all, order, n, mid, pad) { lo = mid } else { hi = mid }
-    }
-    let _ = shelve(mut all, order, n, lo, pad)
+    let (n, cell, sorted) = (side.to_f32(), if side > 512 { 2u64 } else { 1 }, [all[i.to_u64()].clone() for i in order])
+    let density = pack(mut sorted, side, cell) ?? 0.0
+    for i in 0..order.len() { all[order[i].to_u64()] = sorted[i].clone() }
     let (color, bump, orm, glow) = (sheet_of(side, true, 0), sheet_of(side, false, 128), sheet_of(side, false, 255), sheet_of(side, true, 0))
-    let done: Vec<u8> = Vec.filled(side.to_u64() * side.to_u64(), 0u8)
+    // How far each texel lies beside the patch whose colour it has, 0 inside.
+    let beside: Vec<f32> = Vec.filled(side.to_u64() * side.to_u64(), 2.1f32)
     let brightest: f32 = 0.0
     for i in 0..m.meshes.len() { if solid[i] {
         let e = m.materials[m.meshes[i].material.to_u64()].emissive
@@ -222,16 +201,16 @@ pub fn atlas(m: geo.Model, side: u32) -> geo.Model {
         }
         let look = m.materials[g.material.to_u64()]
         let t = geo.Mesh { name: g.name.clone(), material: made, firm: g.firm, morphs: [geo.Morph { name: h.name.clone(), pos: [], nrm: [] } for h in g.morphs] }
-        for _c in parts[i] {
+        for _c in 0..parts[i] {
             let c = all[next].clone()
             next += 1
             let fresh = Keys.new(c.tri.len() * 3)
-            for f in c.tri {
-                let v = [g.idx[f.to_u64() * 3].to_u64(), g.idx[f.to_u64() * 3 + 1].to_u64(), g.idx[f.to_u64() * 3 + 2].to_u64()]
-                for k in v {
-                    let q = onto(c.axis, g.at(k)).sub(c.lo).scale(lo)
-                    if c.turned { q = v2(q.y, q.x) }
-                    q = q.add(c.at)
+            let base = v2((c.x * cell).to_f32(), (c.y * cell).to_f32())
+            for i in 0..c.tri.len() {
+                let f = c.tri[i]
+                for j in 0..3u64 {
+                    let k = g.idx[f.to_u64() * 3 + j].to_u64()
+                    let q = c.q[i * 3 + j].scale(density).add(base)
                     let e = fresh.entry(k, t.vertex_count().to_u32())
                     if e.to_u64() == t.vertex_count() {
                         let _ = t.add(g.at(k), g.normal_at(k), q.x / n, q.y / n)
@@ -257,7 +236,7 @@ pub fn atlas(m: geo.Model, side: u32) -> geo.Model {
             onto_ways = corner_ways(t)
         }
         let at_corner: u64 = 0
-        for _c in parts[i] {
+        for _c in 0..parts[i] {
             let c = all[shown].clone()
             shown += 1
             for f in c.tri {
@@ -276,8 +255,9 @@ pub fn atlas(m: geo.Model, side: u32) -> geo.Model {
                     if area.abs() > 0.000001 { w = [cross2(spot[1], spot[2], at) / area, cross2(spot[2], spot[0], at) / area, cross2(spot[0], spot[1], at) / area] }
                     let inside = w[0] >= -0.001 && w[1] >= -0.001 && w[2] >= -0.001
                     let px = (y * side + x).to_u64()
-                    if done[px] == 2 || (!inside && done[px] == 1) { continue }
-                    // Texels around a patch repeat its edge, so that filtering never reaches the neighbour.
+                    if beside[px] == 0.0 { continue }
+                    // Texels around a patch repeat its edge, so that filtering never reaches the neighbour. Between two the nearer one counts.
+                    let gap: f32 = 0.0
                     if !inside {
                         let far: f32 = 2.2
                         for k in 0..3u64 {
@@ -291,9 +271,10 @@ pub fn atlas(m: geo.Model, side: u32) -> geo.Model {
                                 w[(k + 1) % 3] = t
                             }
                         }
-                        if far > 2.1 { continue }
+                        if far >= beside[px] { continue }
+                        gap = far
                     }
-                    done[px] = if inside { 2 } else { 1 }
+                    beside[px] = gap
                     let (tu, col) = (math.Vec2.ZERO, math.Vec3.ZERO)
                     for k in 0..3u64 {
                         tu = tu.add(uv[k].scale(w[k]))

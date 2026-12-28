@@ -7,6 +7,8 @@ namespace sculpt
 struct Body {
     /// Things to be held, by file.
     things: Vec<(str, geo.Model)> = []
+    /// How far its hands close of what they could: less between plates.
+    stiff: f32 = 1.0
     g: Grid, m: geo.Model, at: Vec<math.Vec3> = [], joints: Vec<u32> = [], weights: Vec<f32> = [], names: Vec<str> = [], where_: Vec<math.Vec3> = [], heads: Map<u64, u32> = Map.new(), next: Vec<u32> = [] }
 const REACH: f32 = 0.11
 fn to_tri(p: math.Vec3, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> f32 {
@@ -46,6 +48,8 @@ fn Body.of(move m: geo.Model, cell: f32) -> Body needs { std.tasks.Tasks } {
     let (nx, ny, o) = (g.nx, g.ny, g.o)
     par.chunks(mut g.d, nx * ny * 4) { b, mut out => {
         for d in mut out { d = REACH * REACH }
+        // How far the nearest triangle's plane is: of two that are equally near, at an edge, the steeper one knows the side.
+        let flat: Vec<f32> = Vec.filled(out.len(), 0.0f32)
         let (z0, deep) = (b * 4, out.len() / (nx * ny))
         let (za, zb) = (o.z + (z0.to_f32()) * cell - REACH, o.z + (z0 + deep).to_f32() * cell + REACH)
         for f in 0..tri.len() / 3 {
@@ -57,16 +61,19 @@ fn Body.of(move m: geo.Model, cell: f32) -> Body needs { std.tasks.Tasks } {
             let (y0, y1) = (((l.y - 0.045 - o.y) / cell).max(0.0).to_u64(), std.num.min(((h.y + 0.045 - o.y) / cell).to_u64() + 1, ny))
             let mid = a.add(c).add(e).scale(1.0 / 3.0)
             let r = a.distance(mid).max(c.distance(mid)).max(e.distance(mid))
+            let n = c.sub(a).cross(e.sub(a)).normalize_or_zero()
             for z in 0..deep { for y in y0..y1 { for x in x0..x1 {
                 let q = o.add(v3(x.to_f32(), y.to_f32(), (z0 + z).to_f32()).scale(cell))
                 let i = (z * ny + y) * nx + x
                 let far = q.distance(mid) - r
                 if far > 0.0 && far * far >= out[i] { continue }
                 let d = to_tri(q, a, c, e)
-                if d < out[i] { out[i] = d }
+                let h = q.sub(a).dot(n)
+                if d < out[i] * 0.9999 || (d <= out[i] * 1.0001 && h.abs() > flat[i].abs()) { out[i] = d.min(out[i]); flat[i] = h }
             } } }
         }
-        for d in mut out { d = d.sqrt() }
+        // Below nought for now: on the inner side of its nearest triangle.
+        for i in 0..out.len() { out[i] = if flat[i] < 0.0 { -out[i].sqrt() } else { out[i].sqrt() } }
     } }
     // What a flood from outside does not reach is inside.
     let n = g.d.len()
@@ -77,17 +84,17 @@ fn Body.of(move m: geo.Model, cell: f32) -> Body needs { std.tasks.Tasks } {
         let i = todo.pop() ?? 0
         let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny))
         for (ok, j) in [(x > 0, i - std.num.min(i, 1)), (x + 1 < nx, i + 1), (y > 0, i - std.num.min(i, nx)), (y + 1 < ny, i + nx), (z > 0, i - std.num.min(i, nx * ny)), (z + 1 < g.nz, i + nx * ny)] {
-            if ok && !wet[j] && g.d[j] > cell * 0.62 { wet[j] = true; todo.push(j) }
+            if ok && !wet[j] && g.d[j].abs() > cell * 0.62 { wet[j] = true; todo.push(j) }
         }
     }
-    // The skin itself is neither: there the sign comes from the side most neighbours are on.
+    // The skin itself is neither: there the nearest triangle tells the side.
     let d2 = g.d.clone()
-    for i in 0..n { if !wet[i] {
+    for i in 0..n { if wet[i] { g.d[i] = d2[i].abs() } else {
         let near = false
-        if d2[i] <= cell * 0.62 {
+        if d2[i].abs() <= cell * 0.62 {
             for j in [i + 1, i - std.num.min(i, 1), i + nx, i - std.num.min(i, nx), i + nx * ny, i - std.num.min(i, nx * ny)] { if j < n && wet[j] { near = true } }
         }
-        g.d[i] = if near { d2[i] * 0.0 } else { -d2[i] }
+        g.d[i] = if near { d2[i] } else { -d2[i].abs() }
     } }
     let s = Body { g: move g, at: move p, joints: move joints, weights: move weights, m: geo.Model {} }
     s.next = Vec.filled(s.at.len(), 0xffffffffu32)
@@ -171,6 +178,7 @@ fn Body.posed_with(s: Body, q: Pose, at: [math.Vec3], folds: [math.Quat]) -> (Ve
         let up = n.parent.to_i64()
         let base = if up >= 0 { by[up.to_u64()] } else { math.Quat.IDENTITY }
         let here = if up >= 0 { to[up.to_u64()].add(base.mul_vec3(at[i].sub(at[up.to_u64()]))) } else { at[i] }
+        if n.name == "hips" { here = here.add(q.shift) }
         let end = if n.name.ends_with("_l") { "_l" } else { "_r" }
         let own = base
         for t in q.turns {
@@ -195,6 +203,7 @@ fn Body.posed_with(s: Body, q: Pose, at: [math.Vec3], folds: [math.Quat]) -> (Ve
             }
             if i.to_i32() == b { own = math.Quat.from_rotation_arc(own.mul_vec3(pc.sub(pb)).normalize_or_zero(), g.a.sub(here).normalize_or_zero()).mul(own) }
         }
+        for g in q.plants { if g.0 == n.name { own = turn_of([g.1.x, g.1.y, g.1.z]) } }
         own = own.mul(folds[i])
         let (h, f, x, p) = (s.node("hand", end), s.node("fingers", end), s.node("index", end), s.node("pinky", end))
         if h >= 0 && f >= 0 && x >= 0 && p >= 0 {
@@ -304,6 +313,10 @@ fn Recipe.dress_as(r: Recipe, body: Body, mut m: geo.Model, own: [u64]) {
             let up = if p >= 0 { by[p.to_u64()].mul(round[p.to_u64()]) } else { math.Quat.IDENTITY }
             let z = up.conjugate().mul(by[i].mul(round[i]))
             c.tracks.push(geo.Track { node: first.to_u32() + i.to_u32(), path: .Rotation, times: [0.0, 1.0], values: [z.x, z.y, z.z, z.w, z.x, z.y, z.z, z.w] })
+            if q.shift != math.Vec3.ZERO && body.m.nodes[i].name == "hips" {
+                let v = if p >= 0 { up.conjugate().mul_vec3(to[i].sub(to[p.to_u64()])) } else { to[i] }
+                c.tracks.push(geo.Track { node: first.to_u32() + i.to_u32(), path: .Translation, times: [0.0, 1.0], values: [v.x, v.y, v.z, v.x, v.y, v.z] })
+            }
         }
         m.clips.push(move c)
         for h in q.holds {

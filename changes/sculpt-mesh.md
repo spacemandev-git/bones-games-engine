@@ -7,6 +7,9 @@
 - `sculpt`: several things in one text that share one set of maps, a line `module` for each: walls, windows, gates and corners that can be set beside each other in any order, without a joint to be seen. Example `library/sculpts/masonry.txt`.
 - Scenes: `model file=set.glb part=wall` takes one thing out of a file that holds several, at the origin, and its placement rules measure that part. The file is read once and the parts share its pictures on the card. In code `gltf.part` and `gltf.parts`.
 
+### Changed
+- `model.atlas`, `model export --atlas`: patches are packed by their outline and no longer by the box round it. They fill 62 to 77 % of the texture instead of 19 to 60 %, so the same size shows up to three times as many texels: the scales of the library's dragon are sharp now. `atlas` needs `std.tasks.Tasks`. `model.pack` does the same for whoever cuts a surface himself.
+
 ### Fixed
 - Scenes: the coarse levels of a model whose pictures lie beside it had none, and each level unpacked the same pictures again.
 - `sculpt`: parts of a mesh lay folded flat onto themselves and showed as dark shards. A step that would turn a triangle over is refused now, and `sculpt look` tells when more than a thousandth of the surface is folded.
