@@ -16,6 +16,8 @@ struct Shot {
     face: str = "neutral"
     /// Shoulder to shoulder before a long lens, heads at one height, or on the ground as far away as in play.
     far: bool = false
+    /// The mesh for far away: 1 or 2, whatever the distance.
+    level: Option<u64> = .None
     /// Pictures of a film, one every `every` frames: `out` then ends in -0.png, -1.png …; while it runs they turn their heads by `sweep` degrees and blink once.
     film: u64 = 1
     every: u32 = 3
@@ -38,6 +40,7 @@ fn Shot.read(line: str) -> Shot needs { plat.Plat } {
             "gaze" => s.gaze = number(value)
             "face" => s.face = value
             "far" => s.far = value == "1"
+            "level" => s.level = .Some(number(value).to_u64())
             "film" => s.film = number(value).to_u64()
             "every" => s.every = number(value).to_u32()
             "sweep" => s.sweep = number(value)
@@ -53,6 +56,8 @@ pub struct Portraits {
     casts: Vec<cast.Cast> = []
     models: Vec<Vec<u32>> = []
     actors: Vec<cast.Actor> = []
+    /// Animals, where a recipe begins with `beast`: a list of its own, for a look must not break them. They stand in one row, without `who`.
+    beasts: Vec<cast.Being> = []
     list: Vec<Shot> = []
     /// Which shot, frames since it began, and those since its look was there.
     at: u64 = 0
@@ -90,7 +95,7 @@ fn text_of(ticket: u32) -> Option<str> needs { plat.Plat } {
 }
 /// Makes the people once their recipes are there.
 fn Portraits.arrive(mut p: Portraits, mut k: kit.Kit) needs { rhi.Host, plat.Plat } {
-    if !p.casts.is_empty() { return }
+    if !p.casts.is_empty() || !p.beasts.is_empty() { return }
     if p.sheet is .Some(f) {
         let .Some(t) = text_of(f) else { return }
         for l in t.lines() { if !l.trim().is_empty() { p.list.push(Shot.read(l)) } }
@@ -102,6 +107,14 @@ fn Portraits.arrive(mut p: Portraits, mut k: kit.Kit) needs { rhi.Host, plat.Pla
             let end = q.find("\n") ?? continue
             let name = q[0..end].clone()
             let lines = [if l.starts_with("face ") && !words.is_empty() { "$l $words" } else { l.clone() } for l in q[end + 1..q.len()].clone().lines()]
+            if q[end + 1..q.len()].starts_with("beast ") {
+                let b = cast.creature_from(name, q[end + 1..q.len()].clone(), cast.Options {}) catch { cast.Bad { why } => {
+                    app.log("portraits: $name: $why")
+                    continue
+                } }
+                p.beasts.push(cast.Being.new(mut k.batch, move b))
+                continue
+            }
             let c = cast.build(name, std.text.join(lines, "\n"), cast.Options { seed: (p.casts.len() % 8 + 1).to_u32() }) catch { cast.Bad { why } => {
                 app.log("portraits: $name: $why")
                 continue
@@ -133,6 +146,11 @@ fn Portraits.stand(mut p: Portraits) {
         a.walker.yaw = std.f32.PI
         p.actors.push(a)
     }
+    for i in 0..p.beasts.len() {
+        p.beasts[i].walk.at = math.Vec3.new((i.to_f32() - (p.beasts.len() - 1).to_f32() * 0.5) * 1.5, 0.0, 2.0)
+        p.beasts[i].walk.yaw = std.f32.PI + (if p.at < p.list.len() { p.list[p.at].turn } else { 0.0 }) * 0.0174533
+        p.beasts[i].walk.reset()
+    }
     // Cloth and hair settle. Who leans on one leg has the head beside the place: close by, the eyes count.
     for _ in 0..60 { p.tick() }
     if !far { for i in 0..p.actors.len() {
@@ -149,6 +167,7 @@ fn Portraits.tick(mut p: Portraits) {
         let shut = (1.0 - ((ran - 0.5) * 6.0).abs()).clamp(0.0, 1.0)
         face = face.with(anim.BLINK_L, shut).with(anim.BLINK_R, shut)
     }
+    for b in mut p.beasts { b.tick(cast.Act {}, 1.0 / 60.0) { _x, _z => 0.0 } }
     for a in mut p.actors {
         let yaw = std.f32.PI + s.turn * 0.0174533
         a.walker.yaw = yaw
@@ -172,11 +191,15 @@ fn Portraits.play(mut p: Portraits, mut k: kit.Kit) needs { rhi.Host, plat.Plat 
     p.tick()
     k.view = p.view(s)
 }
-fn Portraits.draw(p: Portraits, mut k: kit.Kit) { for a in p.actors { a.draw(mut k.batch, k.view.eye) } }
+fn Portraits.draw(p: Portraits, mut k: kit.Kit) {
+    let level: Option<u64> = if p.at < p.list.len() { p.list[p.at].level } else { .None }
+    for a in p.actors { if level is .Some(n) { a.draw_level(mut k.batch, n) } else { a.draw(mut k.batch, k.view.eye) } }
+    for b in p.beasts { b.draw(mut k.batch, k.view.eye) }
+}
 /// After a frame: takes the picture when it is time, and goes on.
 fn Portraits.take(mut p: Portraits, mut k: kit.Kit) needs { rhi.Host, plat.Plat } {
     if !p.ends { return }
-    if p.casts.is_empty() {
+    if p.casts.is_empty() && p.beasts.is_empty() {
         p.age += 1
         if p.age > 600 {
             app.log("portraits: nobody came")

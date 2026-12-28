@@ -8,7 +8,9 @@ One small world in twenty-four hands: the light of the engine and 23 of the 24 l
 | --- | --- |
 | `BONES_STYLE="pencil line=3"` | begins with a look, and with other numbers; in a browser `?BONES_STYLE=…` |
 | `SHOW_PLACE=0` | begins in the yard, 1 in the valley, 2 in the hall, 3 with the eight people |
-| `SHOW_SHOT="who=0,3,4,7 turn=35"` | in the fourth place: films these four close, turned by 35 degrees; also `gaze= face=happy far=1`, in browsers too |
+| `SHOW_SHOT="who=0,3,4,7 turn=35"` | in the fourth place: films these four close, turned by 35 degrees; also `gaze= face=happy far=1 level=2`, in browsers too |
+| `SHOW_NIGHT=1` | in the fourth place: deep in the night between a warm and a cold lamp |
+| `SHOW_PEOPLE=FILE` | in the fourth place: recipes of your own, each behind a line `=== NAME`; animals too, whose recipe begins with `beast` |
 | `SHOW_HEAD="hood=1"` | in the fourth place: more words for the line `face` of each recipe in `assets/portraits.txt` |
 
 ## How it is made
