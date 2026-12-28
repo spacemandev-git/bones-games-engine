@@ -17,6 +17,7 @@ packages: logic, sprite
 about: turn game ideas into mechanics, engine calls and tests
 Start with `bones guide --idea "a forgiving platformer with heavy hits but no shake"`. Pick the techniques that serve the request.
 Inspect signatures with `bones docs sprite.Feel`, implement the smallest playable rule, then `bones test NAME` and `bones playtest NAME`.
+Blows, landings and pick-ups that are felt: `bones guide hits`.
 The complete list follows. Use `bones guide gameplay --short` for names only.
 
 ## lighting
@@ -238,7 +239,37 @@ bones vfx review hit_impact    --game, --style cel, --film x.png
 ```
 Once `k.effect("hit", "the sword hits metal")`, then `k.burst("hit", pos)`. In a scene: `effect name=fire`.
 Good: half a metre, brightest in 3 frames, over in 0.4 s, white only in the core. Bad: "huge white explosion": it hides who was hit.
+A blow, a shot, a blast, a landing or a pick-up needs more than an effect: `bones guide hits`.
 
+## hits
+packages: kit
+about: blows, shots, blasts, landings and pick-ups that are felt, with one call
+`k.hit(word, kit.Hit { pos, … })` plays all of it in one tick: an effect turned along the blow and scaled by its power, bits of what was hit, a lamp, a push of the camera, a sound at that place, the gamepad, a mark; weaker from afar.
+```blood
+k.hits("")                                         // once, before k.ready(): the first blow is not late, and the settings get their page
+// A sword meets a wooden dummy.
+let still = k.hit("heavy", kit.Hit { pos: at, dir: swing, of: "wood", who: d.who })
+g.hero.still = still                               // both stand still for these ticks, and nobody else does
+d.c.still = still
+// A shot ends where its ray does: place, side and stuff come from the ray.
+if g.level.world.ray(eye, ahead, 80.0, filter) is .Some(h) { let _ = k.hit("shot", kit.Hit.on(h, ahead)) }
+```
+| Word | For | Word | For |
+| --- | --- | --- | --- |
+| `light` `heavy` `critical` | blows by hand | `block` `parry` | a blow that was stopped |
+| `shot` | a bullet, an arrow | `break` | a thing that comes apart |
+| `blast` | near and far alike: it reaches 40 m | `pickup` `heal` | something good |
+| `land` `slam` | feet and heavy things: `hero.landing()` is the `Hit` | your own | a line in `k.hits` |
+
+- `dir` is the way of the blow. Without it nobody sees where it came from. `power` is 1; 0.5 is half of it, 4 the most.
+- `of`: `stone wood metal glass ice earth grass sand snow water flesh cloth magic`, or `air` when nothing breaks off. Nothing bleeds.
+- `who` is a number of yours above 0. Draw that one with `k.batch.push_tinted(m, at, k.flash(who, tint))` and add `k.flinch(who)` to its place; a `kit.Hero` does both by itself when `hero.who` is set.
+- `still` goes to `Hero.still`, `Chaser.still`, or a number that you count down where you move a thing. Never stop the whole game: others play on.
+- Let the blow land when the blade arrives and not with the key, or the stop feels like a late answer.
+- Another table, a line each: `k.hits("heavy stop=3 push=0.8\nstomp stop=6 cloud=hit_slam\nof slime bits=slime_burst sound=squish")`. `kit.HITS` and `kit.STUFFS` are the tables with every word explained; an effect or a sound of yours by a name in them is played in place of the built-in one.
+- Ten at once push the camera hardly further than one, and flashes after the first are dimmed. Players turn both down in the settings; "reduced motion" stops the shaking.
+- In a game over the net call it where the event is seen, on each machine. Only `still` belongs to the rules, and it is the same everywhere.
+- Look at it: `bones film NAME` in slow steps. Does one see where, how hard, from where and what was hit?
 ## sounds
 packages: mixer
 about: sounds from words, and what is wrong with a sound file
