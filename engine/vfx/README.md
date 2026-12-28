@@ -50,13 +50,13 @@ layer smoke sprites       sprites trails meshes | slash beam bolt decal light fl
 
 A mistake is answered with its line, what is wrong and what to write. Metres, seconds, degrees; +Y is the direction it is placed along.
 
-- **When** `delay`, `burst N over S`, `every S times N`, `rate`, `until`, `from LAYER death|trail|hit N`
+- **When** `delay` (negative with a `rate`: the loop begins full, as if it had run so long already), `burst N over S`, `every S times N`, `rate`, `until`, `from LAYER death|trail|hit N`
 - **Where** `shape point|sphere|cone|ring|disc|box|line|mesh X Y Z` (bolts in a `sphere` strike out in all directions), `shell`, `offset`, `surface`
 - **Motion** `dir`, `spread`, `speed`, `out`, `swirl`, `inherit`, `ride`, `life`, `gravity`, `drag`, `wind`, `noise STRENGTH SIZE RATE`, `vortex`, `pull STRENGTH X Y Z`, `collide ground|scene bounce|stick|die 0.3`
 - **Looks** `look` (glow smoke fireball flame spark star ring glyph rune leaf chip bubble drop snow wisp splash swirl heat shock orb rock shard petal scorch crack splat blade energy dust), `facing camera|motion|flat|upright`, `size`, `grow`, `aspect`, `stretch`, `angle`, `spin`, `color` (lit), `glow` (light), `alpha`, `cover` (0 additive, 1 opaque), `erode`, `lit`, `soft`, `detail`, `ramp`, `flicker`, `vary`, `front`, `trail`
 - **Others** `arc`, `width`, `chaos`, `branches`, `reach`, `shake`
 
-Smoke throws a soft shadow of the sun on the scene and takes the light of other effects: of their `light` layers, or of their glowing particles if they have none. The look `dust` is a haze with no outline: use hundreds of small sprites a second at an `alpha` near 0.15, not a few dense ones. The cloud as a whole is bright at its rim when the sun is behind it, and it thins out within six metres of the camera. `heat` and `shock` bend the scene behind them. `struct Layer` documents each field.
+Smoke throws a soft shadow of the sun on the scene and takes the light of other effects: of their `light` layers, or of their glowing particles if they have none. The look `dust` is a haze with no outline: use hundreds of small sprites a second at an `alpha` near 0.15, not a few dense ones. The cloud as a whole is bright at its rim when the sun is behind it, and it thins out within six metres of the camera (small puffs: five times their size). By night smoke, dust, snow and water stay visible by the light of sky and moon, so give them no `glow`. `heat` and `shock` bend the scene behind them. `splash` is a clear film of water with a bright rim, `drop` a clear drop, or an opaque one of slime or paint with `erode 1`; `shard` is glass that flashes as it turns. `flame` is one tongue: a fire is five to seven of them with `life 1000`, `ride 1`, `facing upright` and `color #000000`, or the fire's own lamp lights the flames flat yellow. What has `life 1000` opens in 0.3 seconds. Pieces smaller than ten centimetres throw no shadow. Meshes that face `motion` lie along their flight. `struct Layer` documents each field.
 
 ## Numbers
 
