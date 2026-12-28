@@ -93,6 +93,16 @@ pub trait World {
     fn tick(mut w: Self, mut s: net.Server, mut store: Store, tick: u32);
     /// What the world wants done about people, asked for after every tick of a realm with accounts.
     fn wishes(mut w: Self) -> Vec<Wish> { [] }
+
+    // For a recording (`--record`), each of them only if you want one:
+
+    /// What of this may be kept in a recording: true for all that `data` then holds, so cut out what must not be, such as text and always every secret. False:
+    /// only its length is kept, and playing the recording gives the world zeros in its place. `words` is the owner's word that names, chat and the like may stay.
+    fn record(w: Self, what: Piece, mut data: Vec<u8>, words: bool) -> bool { words }
+    /// Everything the world knows, for a recording that need not begin at the beginning. Empty: there is no such thing. For plain data that derives `bind.Pack` it is `net.packed(w)`.
+    fn save(w: Self) -> Vec<u8> { [] }
+    /// Takes over what `save` gave, as with `net.unpacked`. False: it cannot be read.
+    fn load(mut w: Self, data: [u8]) -> bool { false }
 }
 /// Things a world may want and cannot do itself. Who may ask for them in the game is the world's to decide: see `Login.role`. `uid` is always
 /// `Login.uid`, also when the world gave them another id.
@@ -188,12 +198,15 @@ struct Gate {
     refused: Refusals = Refusals {}
     /// Of those who are gone.
     past: Ways = Ways {}
+    journal: Journal = Journal {}
     spent: Phases = Phases {}
     inside: u64 = 0
 }
+/// What the world's `net.Server` is made of.
+fn RealmDesc.server_desc(d: RealmDesc) -> net.ServerDesc { net.ServerDesc { packet: std.num.min(d.server.packet, SNAPSHOT), recall: if d.server.recall == 0 { net.fair(d.tick_rate, std.num.max(d.snapshot_every, 1)) } else { d.server.recall }, ..d.server } }
 fn Gate.new(d: RealmDesc, secret: [u8; 32], entropy: [u8; 32], keys: (std.crypto.SipKey, std.crypto.SipKey)) -> Gate {
     Gate {
-        porter: net.Porter.new(net.PorterDesc { game: d.game.clone(), version: d.version, per_second: HANDSHAKES_A_TICK * d.tick_rate.to_u64(), per_address: std.num.max(d.per_address, 50), limits: d.limits }, secret, entropy), server: net.Server.new(net.ServerDesc { packet: std.num.min(d.server.packet, SNAPSHOT), recall: if d.server.recall == 0 { net.fair(d.tick_rate, std.num.max(d.snapshot_every, 1)) } else { d.server.recall }, ..d.server })
+        porter: net.Porter.new(net.PorterDesc { game: d.game.clone(), version: d.version, per_second: HANDSHAKES_A_TICK * d.tick_rate.to_u64(), per_address: std.num.max(d.per_address, 50), limits: d.limits }, secret, entropy), server: net.Server.new(d.server_desc())
         where: std.SecureMap.with_key<u64, u64>(keys.0), homes: std.SecureMap.with_key<u64, u64>(keys.0), places: std.SecureMap.with_key<u64, u64>(keys.1)
         veil: std.hash.blake3_derive_key("bones realm place 1", entropy)
         players: d.players, per_address: d.per_address, snapshot_every: std.num.max(d.snapshot_every, 1), rate: d.tick_rate.to_u8(), accounts: d.accounts is .Some(_)
@@ -332,6 +345,7 @@ fn Gate.out_of_world<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64) 
     if uid == 0 { return }
     g.guests[i].uid = 0
     g.inside -= 1
+    g.journal.person(REC_LEAVE, uid)
     W.leave(mut w, mut g.server, mut store, uid)
     g.server.forget(uid)
 }
@@ -354,6 +368,7 @@ fn Gate.admit<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u6
         g.send_off(i, now, GATE_LATER, g.shut.clone())
         return
     }
+    g.journal.admit(w, who)
     match W.admit(mut w, mut store, who) {
         .Err(why) => {
             g.refused.by_world += 1
@@ -390,6 +405,7 @@ fn Gate.admit<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u6
             let _ = g.guests[i].session.tell(CALL_GATE, note, true)
             // From here on the server knows them, so that `enter` can already tell them something.
             g.server.look(uid, 0.0, 0.0)
+            g.journal.person(REC_ENTER, uid)
             W.enter(mut w, mut g.server, mut store, uid)
         }
     }
@@ -423,6 +439,7 @@ fn Gate.ask(mut g: Gate, mut a: Accounts, mut store: Store, desk: LoginDesk, now
 }
 /// Does what the world wants done about people. Those who were let in and are not in the world yet are sent away too.
 fn Gate.grant<W: World>(mut g: Gate, mut w: W, mut store: Store, now: u64, wall: u64) {
+    if g.journal.on { g.journal.out.push_byte(REC_WISHES) }
     for x in W.wishes(mut w) {
         match x {
             .Away { uid, why } => g.away(mut w, mut store, now, uid, why)
@@ -451,7 +468,9 @@ fn Gate.step<W: World>(mut g: Gate, mut w: W, mut store: Store, now: u64) needs 
     let t1 = std.perf.now_ns()
     g.server.tick += 1
     let tick = g.server.tick
+    g.journal.begin(g.server)
     W.tick(mut w, mut g.server, mut store, tick)
+    g.journal.end(w, g.server, mut store)
     for v in g.guests { if v.uid != 0 { g.server.hurry(v.uid, SPARE_INPUTS) } }
     g.spent = Phases { hear: (t1 - t0) / 1000, world: (std.perf.now_ns() - t1) / 1000 }
 }
@@ -579,6 +598,7 @@ fn Gate.attend<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u
             g.guests[i].words -= std.num.min(1000, most)
             // One long message may go into debt.
             g.guests[i].word_bytes -= m.data.len().to_i64()
+            g.journal.mail(w, uid, m)
             W.mail(mut w, mut g.server, mut store, uid, net.Mail { from: uid, ..m })
         } else { kept.push(move m) }
     }

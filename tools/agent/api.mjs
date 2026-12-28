@@ -415,20 +415,12 @@ const purpose = {
   'app.Input': 'mouse pointer cursor where it is on the screen pixels button held finger',
   'ui.Ui.rect_of': 'where a widget is on the screen its box',
 }
-/// What is wished for and is not there, with how it is done by hand: asked for by `ask`, said by `say`. A row falls silent as soon as one of `in`
-/// (packages) has a public name with one of `names` in it, so that nothing here has to be taken out when the thing itself arrives.
-export const NONE = [
-  { ask: /\bdrag|\bdrop (it |them |a \w+ )?(on|onto|into)\b/i, names: ['drag', 'dragged', 'dragging', 'carried'], in: ['ui', 'kit'], what: 'dragging in the interface',
-    say: '`u.slot(..)` answers a click and no more. By hand: draw the cells yourself on `u.canvas` (what the canvas draws lies under all widgets), take the thing up when `k.app.input.button_pressed[1]` is true over its cell, carry it at `k.app.input.mouse_x`, `mouse_y` (pixels; divided by `u.scale` they are the units of `u.rect_of(name)`) while `button[1]` holds, and lay it down in the cell under the pointer when it lets go. Pad and finger need a way of their own: a press takes, a second lays down' },
-  { ask: /\bcool[- ]?downs?\b/i, names: ['cooldown', 'recharge'], in: ['ui'], what: 'a cool-down shown on a button or cell',
-    say: 'The rule is `logic.Cooldown.of(seconds)`: `c.step()` each tick, `c.take()` is true when it was ready and begins the wait again, `c.left` of `c.wait` ticks remain. Shown beside its button: `u.bar("dash", 1.0 - c.left.to_f32() / c.wait.to_f32(), .None, .Normal, "", 120.0)`, and the button only `if c.ready()`' },
+/// What is easier as words of a screen's text file than as the calls that a wish finds.
+const TEXTS = [
+  [/\bcool[- ]?downs?\b|\babilit(y|ies)\b|\bhot ?bar\b|\b(tool|weapon|radial|choice)s? (wheel|menu)|\bhealth bars?\b.*\b(over|above|foe|enem|thing|head)|\bbars? (over|above)\b|\bskill tree\b/i, 'abilities with cool-downs, a wheel, health bars and marks over things, a skill tree', 'abilities'],
+  [/\bdrag(ging|ged)?\b(?! of\b)|\binventory\b|\bbag\b|\bshop\b|\bwindow\b|\bhud\b/i, 'an inventory with dragging, a shop, a display', 'screens'],
 ]
-/// The rows of `NONE` that a wish asks for and that are still true.
-export function none(text) {
-  const words = n => n.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/)
-  const has = (pkgs, names) => pkgs.some(p => (all().by[p]?.items ?? []).some(x => words(last(x.name)).some(k => names.includes(k)) || x.fields.some(f => f.pub && f.name && words(f.name).some(k => names.includes(k)))))
-  return NONE.filter(r => r.ask.test(text) && !has(r.in, r.names))
-}
+export const texts = text => TEXTS.filter(([ask]) => ask.test(text)).map(([, what, topic]) => `As a text file, for every screen, finger and pad: ${what}: bones guide ${topic}`)
 const pieces = t => t.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map(stem)
 let index
 function find(text, limit = 12, among) {
@@ -537,7 +529,7 @@ export function api(names = [], every = false, more = true) {
 export const found = (text, limit = 6) => find(text, limit)
 export { told }
 export function finds(text, limit) {
-  const l = find(text, limit), no = none(text).map(r => `Not there yet: ${r.what}. ${r.say}.`)
+  const l = find(text, limit), no = texts(text)
   if (!l.length && !no.length) throw new Refusal(`nothing fits "${text.trim()}"`, 'try other words for what it does, or list a package: bones api kit')
   const way = topicFor(text); return [...no, ...(no.length && l.length ? ['Names with these words:'] : []), ...l.map(told), ...(way ? [`The way as a whole: bones guide ${way}`] : []), ...(l.length ? ['Example: bones api NAME'] : [])].join('\n')
 }
