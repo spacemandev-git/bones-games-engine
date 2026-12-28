@@ -112,7 +112,7 @@ export const UI = {
         const own = n !== 'hud' ? undefined : bloods(g).map(f => [rel(f), readFileSync(f, 'utf8').split('\n').findIndex(l => /\bfn Game\.hud\b/.test(l)) + 1]).find(x => x[1])
         return { text: `${n} is in ${g}: ${files.join(', ')}\n${e.about}${key ? `\nIt opens with ${key.toUpperCase()}.` : ''}\nHow it looks: games/${g}/assets/${as}.ui, seen with: bones ui look ${g}/${as}\nWhat it shows and does: games/${g}/${as}.blood. Put your own things into g.${as}.${own ? `\nThe game draws counters of its own in ${own[0]}:${own[1]}, Game.hud: take out there what ${as} shows now, or they lie on each other.` : ''}\nThen: bones check ${g}, bones screenshot ${g}${key ? ` --play "wait 1s, press ${key.toUpperCase()}, wait 1s"` : ''}` }
       }
-      const themes = a.theme ?? (a.all ? ALL.theme : 'Midnight'), sizes = a.size ?? (a.all ? ALL.size : 'wide'), out = a.out ? output(a.out, '.png') : ctx.session.path('shots', `ui-${Date.now().toString(36)}.png`)
+      const themes = a.theme ?? (a.all ? ALL.theme : 'Midnight'), sizes = a.size ?? (a.all ? ALL.size : 'wide'), out = a.out ? output(a.out, '.png') : ctx.session.path('shots', `ui-${Date.now().toString(36)}-${process.pid.toString(36)}.png`)
       if (a.do === 'list' && !words.length) {
         const r = await program(ctx, 'ui_tool', ['look', out, ...Object.values(all).map(e => e.file), `theme=${themes}`], { BONES_HEADLESS: '1' })
         return { text: `${Object.entries(all).map(([n, e]) => `${n}: ${e.about}`).join('\n')}\n\nadd one: bones ui add GAME NAME · see one: bones ui look NAME --all`, images: existsSync(out) ? [out] : [], ok: r.code === 0 || existsSync(out) }

@@ -197,11 +197,11 @@ mood happy
 ```recipe
 look real
 colours skin=#d8a585 hair=#6b4a30 eyes=#51687a main=#5b6e58 second=#3a3f46 trim=#d9cfba leather=#5a3f2c
-body age=41 sex=female build=average height=1.69 heads=7.3
-face shape=oval brow=0.9 lash=0.5 age=0.35 lip=0.9
+body age=32 sex=female build=average height=1.69 heads=7.3
+face shape=heart jaw=0.88 nose=0.88 brow=0.85 eye=1.05 lash=0.6 age=0.1 lip=1.15
 hair bob
 wear longsleeve color=trim ease=0.004
-wear jerkin color=main
+wear jerkin color=main ease=0.03
 wear trousers
 wear long_boots
 gear rucksack

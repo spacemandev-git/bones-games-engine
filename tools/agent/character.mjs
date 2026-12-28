@@ -9,7 +9,7 @@ import { brief } from './told.mjs'
 import { advised, elsewhere, lookOf, told as wearing } from './wear.mjs'
 
 const LOOKS = ['facet', 'painted', 'real'], STUDIO = 'character', DRAWN = { BONES_HEADLESS: '1', BONES_LAZY: '1', BONES_FRAMES: '100000' }, BLIND = { BONES_HEADLESS: '1', BONES_DRAW: '0', BONES_FRAMES: '100000' }
-const shot = (ctx, name, out) => out ? output(out, '.png') : ctx.session.path('shots', `character-${name}-${Date.now().toString(36)}.png`)
+const shot = (ctx, name, out) => out ? output(out, '.png') : ctx.session.path('shots', `character-${name}-${Date.now().toString(36)}-${process.pid.toString(36)}.png`)
 
 /// The recipes of a file: all of a .txt, with `=== name` before each when there are several, or the text between """ in a .blood file.
 export function recipes(text, name) {

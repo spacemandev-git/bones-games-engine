@@ -210,7 +210,7 @@ async function begin(ctx, a, args) {
 async function said(d, a, lines) {
   const f = home(a.game, 'since'), t = await d.sh(`logcat -d -v tag ${existsSync(f) ? `-T '${readFileSync(f, 'utf8').trim()}' ` : ''}-s bones:V SDL:W AndroidRuntime:E DEBUG:F libc:F`, { timeout: 60000 }), all = t.split('\n').filter(l => !/^-+ beginning|s_glBindAttribLocation|ANDROID: Parsing APK/.test(l)); return all.slice(-lines).map(l => l.replace(/^I\/bones\s*: ?/, '')).join('\n')
 }
-const shotFile = (ctx, a, out) => out ? output(out, '.png') : ctx.session.path('shots', `${a.game}-android-${Date.now().toString(36)}.png`)
+const shotFile = (ctx, a, out) => out ? output(out, '.png') : ctx.session.path('shots', `${a.game}-android-${Date.now().toString(36)}-${process.pid.toString(36)}.png`)
 /// What the screen shows, with everything of the system that lies over the game.
 async function film(ctx, d, a, out) {
   const f = shotFile(ctx, a, out), p = await new Promise((ok, no) => { const c = spawn(d.k.adb, ['-s', d.serial, 'exec-out', 'screencap', '-p'], { stdio: ['ignore', 'pipe', 'ignore'] }), l = []; c.stdout.on('data', x => l.push(x)); c.on('error', no); c.on('close', () => ok(Buffer.concat(l))) })

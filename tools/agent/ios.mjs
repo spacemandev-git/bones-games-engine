@@ -196,7 +196,7 @@ async function device(ctx, x, name, boot = true) {
 const running = (ctx, g) => Runs.list(ctx.session).filter(r => r.game === g && r.part === undefined && r.phone).at(-1)
 async function halt(ctx, x, a, d) { for (const r of Runs.list(ctx.session).filter(r => r.game === a.game && r.phone)) Runs.stop(ctx.session, r); await simctl(ctx, x, ['terminate', d.udid, a.id], { may: true }) }
 async function install(ctx, a, o) { const b = await build(ctx, a), d = await device(ctx, b.x, o.device); await halt(ctx, b.x, a, d); await simctl(ctx, b.x, ['install', d.udid, b.app]); return { ...b, d } }
-async function shot(ctx, x, a, d, out) { const f = out ? output(out, '.png') : ctx.session.path('shots', `${a.game}-ios-${Date.now().toString(36)}.png`); await simctl(ctx, x, ['io', d.udid, 'screenshot', '--type=png', f]); const im = load(f); if (a.orientation === 'landscape' && im.w < im.h && /^iPhone/.test(d.name)) save(f, upright(im)); const bad = suspicious(load(f)); return { ok: !bad, text: `${rel(f)}, ${d.name} with iOS ${d.os}${bad ? `\nPROBLEM ${bad}` : ''}`, images: [f] } }
+async function shot(ctx, x, a, d, out) { const f = out ? output(out, '.png') : ctx.session.path('shots', `${a.game}-ios-${Date.now().toString(36)}-${process.pid.toString(36)}.png`); await simctl(ctx, x, ['io', d.udid, 'screenshot', '--type=png', f]); const im = load(f); if (a.orientation === 'landscape' && im.w < im.h && /^iPhone/.test(d.name)) save(f, upright(im)); const bad = suspicious(load(f)); return { ok: !bad, text: `${rel(f)}, ${d.name} with iOS ${d.os}${bad ? `\nPROBLEM ${bad}` : ''}`, images: [f] } }
 
 // ---- the store
 /// What a store would send back, as far as a game says it itself: [what, what to do].

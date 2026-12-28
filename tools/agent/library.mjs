@@ -54,7 +54,7 @@ const styleOf = (kind, name) => { const m = kind === 'models' && /^style\b[^#\n]
 /// What an entry was drawn from, in twelve letters: another one, and `index` draws it anew.
 export const hashOf = (kind, name, view = '') => createHash('sha256').update(readFileSync(file(kind, name))).update(view).update(styleOf(kind, name)).digest('hex').slice(0, 12)
 
-const shot = (ctx, name, out) => out ? output(out, '.png') : ctx.session.path('shots', `assets-${name}-${Date.now().toString(36)}.png`)
+const shot = (ctx, name, out) => out ? output(out, '.png') : ctx.session.path('shots', `assets-${name}-${Date.now().toString(36)}-${process.pid.toString(36)}.png`)
 const number = (re, t, what) => { const m = re.exec(t); if (!m) throw new Refusal(`${what} cannot be measured`, `the tool said:\n${t.slice(-600)}`); return m }
 /// Draws one entry and measures it. Effects go through `effects` below, several at a time.
 const DRAW = {
