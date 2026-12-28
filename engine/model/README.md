@@ -52,14 +52,15 @@ gives colours by their role (`color=main`), how round and how rough things are, 
 `style art=used` makes things darker and more worn still, `style art=real` new and quiet, both with true curves.
 
 **Colour that shapes** (`shading.blood`): `color=[#4a3226,#a5764a]` runs from the foot of a part to its top and lies in the colours of its corners; `paint=(top,#6fae4a)` gives faces that
-look that way another colour. One part takes one of the two.
+look that way another colour; `paint=(odd,#8a5a33)` every other face round about, as the staves of a barrel. One part takes one of the two.
 
 **With few faces** (`coarse.blood`): a style with `coarse=1`, such as `low-poly`, builds differently instead of drawing differently. The recipe is run twice, for the size of the whole
 decides: a ball has 80, 32, 20 or 8 faces and something round 8, 6, 5 or 4 sides by their share of it, and what is about as wide as something round before it gets as many, so that a
 hoop lies flat on its barrel. No edge is softened that the recipe does not name (and `bevel=` and `round=` are one flat cut), curves are at most two pieces between points, a `blob` is
 folded into about 22 faces a lump. In the bake each face has one shade and no corner is added; all that is opaque is one material with its colours in the corners; metal is matt and
 darker in its own hue; glass stays glass. `coarse=2.5` and more is the same recipe for far away: `look`, `lods` and `export --lods` build those levels anew (`Kit.farther`) and do not
-thin them out. Parts that would cover no pixel go. The style as it was before 0.9 is `art=low-poly@1`.
+thin them out. Parts that would cover no pixel go. The word `far` in a recipe is 0 near by, 1 for a level with less than half of the triangles and 2 with a quarter or less, so that it can
+leave out what nobody sees there: `if far<2`, `repeat i if(far,0,16)`. In every other style it is 0. The style as it was before 0.9 is `art=low-poly@1`.
 
 **What a player sees** (`small.blood`): `report` draws the model's parts into a picture of 40 pixels, takes away what no square of three pixels fits into, and names the lines that
 lose most. It notes a loss above 15 % with few faces and above 45 % without. A kit of few faces also gets its triangles beside those of its kind (`BUDGET`, by the last word of its
