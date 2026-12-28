@@ -94,6 +94,6 @@ test('a picture of a page waits for the shaders that are being made, and an erro
 test('what recipes take from the library by name goes along with a game that has scenes', async () => {
   const put = (f, t) => { mkdirSync(join(at(f), '..'), { recursive: true }); writeFileSync(at(f), t) }, a = at('lib')
   put('lib/one.txt', 'model one\nstyle art=low-poly@1 main=red\nuse barrel   # of the library\nuse "own"\nuse parts/leg\nb: barrel\n'); put('lib/own.txt', 'model own\na: box 1\n'); put('lib/two.txt', '  style art="ours"\n# style art=real\nuse nothing_like_it\n')
-  assert.deepEqual(named(a), []); put('lib/a.scene', 'scene a\n'); assert.deepEqual(named(a), ['library/models/barrel.txt', 'library/styles/low-poly.style'])
+  assert.deepEqual(named(a), []); put('lib/a.scene', 'scene a\n'); assert.deepEqual(named(a), ['library/models/barrel.txt', 'library/styles/low-poly.style', 'library/styles/low-poly@1.style'])
   const r = await exec('node', ['tools/library-files.mjs', a, at('out')]); assert.equal(r.code, 0, r.all); assert.equal(readFileSync(at('out/library/models/barrel.txt'), 'utf8'), readFileSync(join(ROOT, 'library/models/barrel.txt'), 'utf8'))
 })

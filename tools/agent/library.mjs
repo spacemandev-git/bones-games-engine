@@ -51,6 +51,8 @@ const advice = e => { const f = e.name + KINDS[e.kind].end; return {
 
 /// The art style that a model names, so that its picture follows a change there.
 const styleOf = (kind, name) => { const m = kind === 'models' && /^style\b[^#\n]*?\bart=([a-z0-9-]+)/m.exec(readFileSync(file(kind, name), 'utf8')), f = m && join(HOME, 'styles', m[1] + '.style'); return f && existsSync(f) ? readFileSync(f) : '' }
+/// What an entry was drawn from, in twelve letters: another one, and `index` draws it anew.
+export const hashOf = (kind, name, view = '') => createHash('sha256').update(readFileSync(file(kind, name))).update(view).update(styleOf(kind, name)).digest('hex').slice(0, 12)
 
 const shot = (ctx, name, out) => out ? output(out, '.png') : ctx.session.path('shots', `assets-${name}-${Date.now().toString(36)}.png`)
 const number = (re, t, what) => { const m = re.exec(t); if (!m) throw new Refusal(`${what} cannot be measured`, `the tool said:\n${t.slice(-600)}`); return m }
@@ -84,7 +86,7 @@ async function reindex(ctx, only) {
     for (const n of names) if (!words[n]) throw new Refusal(`library/words/${kind}.txt says nothing about ${n}`, `add a line "${n} | words people may use | one line about it"`)
     for (const n of Object.keys(words)) if (!names.includes(n)) throw new Refusal(`library/words/${kind}.txt speaks of ${n}, and there is no library/${kind}/${n}${end}`)
     for (const name of names) {
-      const w = words[name], hash = createHash('sha256').update(readFileSync(file(kind, name))).update(w.view ?? '').update(styleOf(kind, name)).digest('hex').slice(0, 12), was = before.get(`${kind}/${name}`), e = { name, kind, title: title(name), words: w.words, about: w.about, hash }; entries.push(e)
+      const w = words[name], hash = hashOf(kind, name, w.view), was = before.get(`${kind}/${name}`), e = { name, kind, title: title(name), words: w.words, about: w.about, hash }; entries.push(e)
       for (const k of ['size', 'triangles', 'seconds', 'loops']) if (was?.[k] !== undefined) e[k] = was[k]
       if (was?.hash !== hash || !existsSync(thumb(kind, name))) { if (!only || only === kind) work.push(e); else if (was) e.hash = was.hash; else entries.pop() }
     }
