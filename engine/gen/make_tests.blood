@@ -31,8 +31,14 @@ fn many(level: str, seeds: u64, look: (Level) -> str) -> str {
     }
     if hashes.len() == seeds { "" } else { "only ${hashes.len()} of $seeds levels differ" }
 }
+/// Whether there is open ground that nobody gets to, but for what lies in a room.
+fn has_pocket(l: Level) -> bool {
+    for y in 0..l.h { for x in 0..l.w { if l.open(x, y) && !l.got(x, y) && l.room_at(x, y) < 0 { return true } } }
+    false
+}
 fn at(l: Level, name: str) -> Vec<(i32, i32)> { [(s.x, s.y) for s in l.spots if s.name == name] }
 fn told(s: str) -> bool { if !s.is_empty() { dbg(s.clone()) }; s.is_empty() }
+fn within(q: Room, c: (i32, i32)) -> bool { c.0 >= q.x && c.1 >= q.y && c.0 < q.x + q.w && c.1 < q.y + q.h }
 test "crypts: the key lies before its door, and nobody can go round" {
     assert told(many(CRYPT, SEEDS, { l =>
         let keys = at(l, "bone_key")
@@ -40,10 +46,12 @@ test "crypts: the key lies before its door, and nobody can go round" {
         if !walks(l, l.start, keys[0], true) { return "the key lies behind a lock" }
         if walks(l, l.start, l.goal, true) { return "there is a way round the lock" }
         for q in l.rooms { if !walks(l, l.start, l.middle(q.x, q.y, q.w, q.h), false) { return "${q.role} is cut off" } }
+        if l.rooms.filter({ q => q.role == "hall" }).len() != 1 { return "the hall" }
+        for q in l.rooms { if q.role == "treasure" && !at(l, "chest").any({ c => within(q, c) }) { return "a dead end for nothing" } }
         let rats = at(l, "rat")
         for i in 0..rats.len() { for j in 0..i { if (rats[i].0 - rats[j].0).abs() < 4 && (rats[i].1 - rats[j].1).abs() < 4 { return "rats too close" } } }
         // Water only where the pick says so.
-        if l.cells.contains('~') && l.picked("mood") != "flooded" && !l.rooms.any({ q => q.name == "shrine" }) { return "water in a dry crypt" }
+        if l.cells.contains('~') && l.picked("mood") != "flooded" && !l.rooms.any({ q => q.name == "shrine" || q.name == "crossing" }) { return "water in a dry crypt" }
         ""
     }))
 }
@@ -52,6 +60,8 @@ test "farms: what is drawn stays, and the fields can be ploughed" {
         let rows: Vec<(i32, str)> = [(6, "HHHHHH...."), (7, "HHHHHH..B."), (8, "HHHHHH...."), (9, "..__......")]
         for (y, row) in rows { for x in 0..10i32 { let c = row.byte(x.to_u64()); if l.at(52 + x, y) != (if c == 'B' { '.' } else { c }) { return "the yard was changed at ${52 + x},$y" } } }
         for y in 10..14i32 { for x in 50..64i32 { if l.at(x, y) != '.' && l.at(x, y) != '_' { return "the lawn was built on" } } }
+        if has_pocket(l) { return "grass that nobody gets to" }
+        for q in l.rooms { if q.role == "mine" && !at(l, "ore").any({ c => within(q, c) }) { return "a mine without ore" } }
         let open = 0i32
         for q in l.rooms { if q.role == "field" && walks(l, l.start, (q.x, q.y), false) { for y in q.y..q.y + q.h { for x in q.x..q.x + q.w { if l.at(x, y) == '.' { open += 1 } } } } }
         if open < 350 { return "only $open cells to plough" }
@@ -61,13 +71,18 @@ test "farms: what is drawn stays, and the fields can be ploughed" {
 }
 test "caves" {
     assert told(many(CAVE, SEEDS, { l =>
-        if at(l, "crystal").len() != 2 { return "crystals" }
+        for q in l.rooms { if q.role == "crystal" && at(l, "crystal").filter({ c => within(q, c) }).len() != 1 { return "not one crystal in each end" } }
         for c in at(l, "spider") { if l.at(c.0, c.1) != '.' && l.at(c.0, c.1) != '~' { return "a spider in the rock" } }
         ""
     }))
 }
 test "islands" {
     assert told(many(ISLE, SEEDS, { l =>
+        if has_pocket(l) { return "ground that nobody gets to" }
+        // One road joins the places: from the start one gets to the goal on it, and through rooms.
+        let dry = l.clone()
+        for y in 0..l.h { for x in 0..l.w { if l.at(x, y) != '_' && !l.rooms.any({ q => within(q, (x, y)) }) { dry.put(x, y, '~') } } }
+        if !walks(dry, l.start, l.goal, false) { return "the road is broken" }
         // One island: every bit of dry ground that is open hangs together, or is cut off by woods and mountains only.
         for c in at(l, "chest") { if !walks(l, l.start, c, false) { return "a chest out of reach" } }
         ""
@@ -90,8 +105,8 @@ test "slices make the same level as one go, and a seed always the same" {
 }
 test "wishes that cannot be had are named, and what must be is not given up" {
     // Too small for all of it: the level can be played, and says what is not in it.
-    let small = parse(CRYPT.replace("size=64x40", "size=48x30").replace("branch 1 ends=shrine chance=0.3", "branch 4 ends=shrine"))?.make(seed.Seed.new(3))
-    assert small.ok && small.left_out[0].starts_with("line 19, branch ends=shrine: one of them found no room; make it larger, such as size=60x37")
+    let small = parse(CRYPT.replace("size=64x40", "size=48x30").replace("branch 1 ends=shrine chance=0.4             // rare: people remember it", "branch 4 ends=shrine"))?.make(seed.Seed.new(3))
+    assert small.ok && small.left_out.any({ t => t.starts_with("line 27, branch ends=shrine: one of them found no room; make it larger, such as size=60x37") })
     let far = parse(CRYPT.replace("apart=4 from=start:8", "apart=20 from=start:60"))?.make(seed.Seed.new(3))
     assert far.ok && far.left_out.any({ t => t.contains("place rat: only") && t.contains("ask for fewer, for apart=10, or for less with near=") })
     // `prove` asks for more fields than there is room for.
@@ -111,22 +126,22 @@ test "rules may come from code as well" {
     assert r.fault().contains("did you mean 'crystal'?")
 }
 test "each word of a pick may have a way of its own" {
-    let r = parse(CRYPT.replace("  way start -> goal rooms=5..7\n", "  way start -> goal rooms=2 if=dry\n  way start -> goal rooms=7 if=flooded\n  way start -> goal if=collapsed\n"))?
+    let r = parse(CRYPT.replace("  way start -> goal rooms=4..6 via=hall       // the great hall: the one room that a player remembers\n", "  way start -> goal rooms=2 via=hall if=dry\n  way start -> goal rooms=7 via=hall if=flooded\n  way start -> goal via=hall if=collapsed\n"))?
     let count = [0u64, 0]
     for i in 0..2u64 {
         assert r.choose("mood", ["dry", "flooded"][i])
         for k in 1..=10u64 { let l = r.make(seed.Seed.new(k)); assert l.ok; count[i] += l.rooms.len() }
     }
-    assert count[1] > count[0] + 40
+    assert count[1] > count[0] + 30
 }
 test "a rare room stays rare, also when a thing belongs into it" {
-    let (r, had) = (parse(CRYPT.replace("place light", "place shrine altar 1 in=shrine on=A\nplace light"))?, 0u32)
+    let (r, had) = (parse(CRYPT.replace("loot relic each", "shrine altar 1"))?, 0u32)
     for n in 1..=100u64 {
         let l = r.make(seed.Seed.new(n))
         assert l.ok && !l.left_out.any { w => w.contains("altar") } && at(l, "altar").len().to_u32() == l.rooms.filter({ q => q.role == "shrine" }).len().to_u32()
         had += at(l, "altar").len().to_u32()
     }
-    assert had > 15 && had < 45
+    assert had > 25 && had < 55
 }
 test "a game may decide a pick itself, and the rest of the level stays the seed's" {
     let r = parse(CRYPT)?
@@ -144,8 +159,8 @@ test "how different the levels of a text are" {
     let (r, one) = (parse(CRYPT)?, parse(DRAWN)?)
     for n in 1..=60u64 { crypts.add(r.make(seed.Seed.new(n))); plain.add(one.make(seed.Seed.new(n))) }
     let t = crypts.text()
-    assert t.starts_with("60 of 60 levels can be played") && t.contains("mood dry") && t.contains("vault 100 %") && !t.contains("much alike")
-    assert middle_of(crypts.other).1 > 500 && plain.text().contains("much alike")
+    assert t.starts_with("60 of 60 levels can be played") && t.contains("mood dry") && t.contains("vault 100 %") && crypts.dull(r).is_empty()
+    assert middle_of(crypts.other).1 > 500 && plain.dull(one).any({ d => d.contains("much alike: mostly 100 %") })
     crypts.add(parse(FARM.replace("open field>=350", "open field>=9000"))?.make(seed.Seed.new(3)))
     assert crypts.text().contains("no level in 1: no level that can be played")
 }
