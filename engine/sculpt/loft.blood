@@ -6,8 +6,10 @@ namespace sculpt
 /// blade, 2 round, 4 and more a box, `squares` the same on the other side. Few numbers are spread evenly over the line.
 fn lofted(at: [math.Vec3], up: math.Vec3, wide: [f32], deep: [f32], back: [f32], square: [f32], squares: [f32]) -> Lump {
     let l = Lump { form: .Loft }
-    let n = (at.len() - 1) * 7
-    let (line, _r) = spline(at, Vec.filled(at.len(), 0.0f32), 7)
+    // Pieces so short that nobody, and no painter of worn edges, takes them for corners.
+    let fine: u64 = if at.len() > 7 { 8 } else { 48 / (at.len() - 1) }
+    let n = (at.len() - 1) * fine
+    let (line, _r) = spline(at, Vec.filled(at.len(), 0.0f32), fine)
     let reach: f32 = 0.0
     for i in 0..=n {
         let t = i.to_f32() / n.to_f32()
@@ -23,6 +25,8 @@ fn lofted(at: [math.Vec3], up: math.Vec3, wide: [f32], deep: [f32], back: [f32],
         if u.length() < 0.05 { u = v.cross(if v.x.abs() < 0.8 { math.Vec3.X } else { math.Vec3.Z }) }
         l.side.push(u.normalize_or_zero())
     }
+    let run: f32 = 0.0
+    for i in 0..line.len() { if i > 0 { run += line[i].distance(line[i - 1]) }; l.runs.push(run) }
     l.line = move line
     l.lo = math.Vec3.splat(1.0e9)
     l.hi = math.Vec3.splat(-1.0e9)
@@ -52,21 +56,50 @@ fn Lump.loft_away(l: Lump, p: math.Vec3) -> f32 {
     let u = l.side[i].mix(l.side[i + 1], t).normalize_or_zero()
     let v = u.cross(e.normalize_or_zero())
     let (x, y0) = (q.dot(u).abs(), q.dot(v))
-    let a = mixf(l.thick[i], l.thick[i + 1], t)
+    let a = smoothly(l.thick, i, t)
     let up = y0 >= 0.0
-    let b = if up { mixf(l.deep[i], l.deep[i + 1], t) } else { mixf(l.back[i], l.back[i + 1], t) }
+    let b = if up { smoothly(l.deep, i, t) } else { smoothly(l.back, i, t) }
     let m = if up { mixf(l.square[i], l.square[i + 1], t) } else { mixf(l.squares[i], l.squares[i + 1], t) }
     let d = oval(x, y0.abs(), a, b, m)
+    // Inside, the other half may be nearer; where they meet both say the same.
+    if d < 0.0 { d = d.max(oval(x, 0.0, a, if up { smoothly(l.back, i, t) } else { smoothly(l.deep, i, t) }, if up { mixf(l.squares[i], l.squares[i + 1], t) } else { mixf(l.square[i], l.square[i + 1], t) })) }
     // The sides lean where the form grows thinner, so they are nearer than the section says.
     let len = e.length().max(1.0e-6)
-    let lean = ((l.thick[i + 1] - l.thick[i]).abs().max((l.deep[i + 1] - l.deep[i]).abs()).max((l.back[i + 1] - l.back[i]).abs())) / len
+    let lean = rise(l.thick, i, t).max(rise(l.deep, i, t)).max(rise(l.back, i, t)) / len
     d /= (1.0 + lean * lean).sqrt()
-    // Straight ends.
-    let end = if i == 0 && free < 0.0 { -free * len } else if i + 2 == n && free > 1.0 { (free - 1.0) * len } else { -(p.distance(l.line[0]).min(p.distance(l.line[n - 1]))) }
+    // Straight ends: how far along the whole line, so that nothing jumps from piece to piece.
+    let on = l.runs[i] + len * if (i == 0 && free < 0.0) || (i + 2 == n && free > 1.0) { free } else { t }
+    let end = (-on).max(on - l.runs[n - 1])
     bevelled(d, end, l.round.max(0.0004))
+}
+/// Between numbers `i` and `i + 1` without a bend at either: where a surface bends, paint wears off.
+@inline fn smoothly(v: [f32], i: u64, t: f32) -> f32 {
+    let (b, c) = (v[i], v[i + 1])
+    let (a, d) = (if i == 0 { b + b - c } else { v[i - 1] }, if i + 2 < v.len() { v[i + 2] } else { c + c - b })
+    let u = t * t
+    (b + 0.5 * ((c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * u + (3.0 * (b - c) + d - a) * u * t)).max(0.0003)
+}
+/// How much the numbers change from one to the next at that place, never less than 0.
+@inline fn rise(v: [f32], i: u64, t: f32) -> f32 {
+    let n = v.len()
+    let (a, b) = (v[i + 1] - v[if i == 0 { 0 } else { i - 1 }], v[if i + 2 < n { i + 2 } else { n - 1 }] - v[i])
+    (mixf(a, b, t) * 0.5).abs()
 }
 /// How far (`x`, `y`), both 0 or more, is from an oval with the half widths `a` and `b`: `m` 1 has corners on the axes, 2 is round, more is a box.
 fn oval(x0: f32, y0: f32, a: f32, b: f32, m: f32) -> f32 {
+    if m < 2.0 {
+        // Towards a blade: between two flat sides and a round one, all three true distances.
+        let flat = (x0 * b + y0 * a - a * b) / v2(a, b).length()
+        if flat > 0.0 {
+            // Beyond its ends a side is as far as its corner.
+            let t = unit(((a - x0) * a + y0 * b) / (a * a + b * b))
+            flat = v2(x0 - a * (1.0 - t), y0 - b * t).length()
+        }
+        let (x, y) = (x0 / a, y0 / b)
+        let k = v2(x, y).length()
+        let round = if k < 1.0e-4 { -a.min(b) } else { (k * (k - 1.0) / v2(x / a, y / b).length()).max(-a.min(b)) }
+        return mixf(flat, round, (m - 1.0).max(0.0))
+    }
     let (x, y) = ((x0 / a).max(1.0e-5), (y0 / b).max(1.0e-5))
     let (px, py) = (x.pow(m), y.pow(m))
     let s = px + py
