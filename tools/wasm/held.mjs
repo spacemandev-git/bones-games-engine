@@ -35,14 +35,14 @@ export const PARTS = {
   // A release gets its pack from tools/pack.sh, which says so by BONES_PACKED=1: no file of the game does.
   houses: /\bbuildings?\b/, castles: /\b(castles?|palaces?|kinds_of_house)\b/i, ruined: /\bruined\b/, wrecks: /\bbreaks\b|\bwrecks?\b/i, wheels: /\bvehicles?\b/, people: /\bnpc\b/, painted: /\b(painted|courier|falconer|ferryman)\b|\bcast\.(names|described)\b/,
   // Low-poly people: the look, the ready ones, and villagers like `smith-3` by their trade, which code may put together from two texts. `older` is their head of 0.7 and 0.8.
-  facets: /\b(facet|fighter|archer|mender|veteran|wayfarer|wanderer|rambler)\b(?!:)|\b(folk|baker|smith|farmer|fisher|trader|guard|child|herder|carpenter|weaver|innkeeper|porter|elder|scribe|florist|woodcutter|townsman|townswoman)(?=["-])|\bcast\.(names|described|TRADES|towns\w+|folk|folk_of)\b/, older: /\bdrawn\b/, beings: /\b(animal_head|golems?)\b|\bcast\.described\b/,
+  facets: /^\s*gear\s+name=|\b(facet|fighter|archer|mender|veteran|wayfarer|wanderer|rambler)\b(?!:)|\b(folk|baker|smith|farmer|fisher|trader|guard|child|herder|carpenter|weaver|innkeeper|porter|elder|scribe|florist|woodcutter|townsman|townswoman)(?=["-])|\bcast\.(names|described|TRADES|towns\w+|folk|folk_of)\b/m, older: /\bdrawn\b/, beings: /\b(animal_head|golems?)\b|\bcast\.described\b/,
   stuffs: /\b(materials?|decals?)\b|\.mat\b|\bworn\b(?!\s*\(\s*\))/, models: /\.(glb|gltf|fbx|obj|stl|ply)\b/i, takes: /\.bvh\b|\.(learn_file|recorded)\s*\(/i, images: /\.(png|jpe?g|webp|bmp|gif)\b/i, png: /\.png\b/i, jpeg: /\.jpe?g\b/i, webp: /\.(webp|gif|bmp|qoi|ppm)\b/i, fbx: /\.fbx\b/i, obj: /\.obj\b/i, ply: /\.ply\b/i, packs: /\.pack\b|\bpack:|\bStoreDesc\.pack\b/i, sounds: /\.(wav|qoa|ogg)\b/i, streams: /\badd_stream\b/, greens: /\bcover\b|\.grows\s*\(/, woods: /\bplants(?=\s+[\w-]+\s*=|\s+["$])|\bword:\s*"plants"/, pictures: /\bstandees?\b|\.doll\s*\(/i,
   // A name put together in code has its ending somewhere; `k.videos` is where a game reaches one that it has.
   videos: /\.(mp4|m4v|mov|webm)\b/i,
   // A game that is missed here still has its models and people, but all at once. `Track.build(` is a game's own; `s.build(` is the stage's only in a game that has one.
-  making: /(?<!\b[A-Z]\w*)\.(model|build|ask)\s*\(|\b(Kit|Stage|Models)\.(model|build|ask)\s*\(|\.scene\b|(?<!\.)\bentity\b/, dressing: /\.(actor|cast)\s*\(|\bnpc\b/,
+  making: /(?<!\b[A-Z]\w*)\.(model|build|ask)\s*\(|\b(Kit|Stage|Models)\.(model|build|ask)\s*\(|\.scene\b|(?<!\.)\bentity\b/, dressing: /\.(actor|cast)\s*\(|\bnpc\b|^\s*gear\s+name=/m,
   // `wear` alone is a word of themes too; a game that wears things has the list of them, or fills `k.gear` itself.
-  gear: /\bnpc\b[^\n]*\bwears=|\.(un)?equip(_in)?\s*\(\s*[^)\s]|\bgear\.txt\b|\bk\.gear\b|\blogic\.Gear\b/,
+  gear: /\bnpc\b[^\n]*\bwears=|^\s*gear\s+name=|\.(un)?equip(_in)?\s*\(\s*[^)\s]|\bgear\.txt\b|\bk\.gear\b|\blogic\.Gear\b/m,
   // Its things may come from files: ready ones, or as they are. `gear.txt` is read below.
   forged: /=[^\n=]*\bfile\s+[\w./-]+\.\w+\b|\bk\.gear\s*=|\blogic\.Gear\b/,
   // They may be made from recipes, which brings the workshop of `model` with it, 380 kB packed. The files that a list names are made ready by tools/bake.sh and need neither

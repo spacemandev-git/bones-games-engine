@@ -397,7 +397,11 @@ g.hero.ready(mut g.k, ["gold helmet"])              // makes it ahead: a chest t
 Nothing else to do: what is worn moves with the body, throws its shadow, and what lies under it is not drawn. A blow or a walk goes on through a change. Until a new thing is made, a few pictures, the old one stays.
 A thing is made for one body, so ten guards of one recipe share theirs, and people of other heights or builds each have their own: about 0.08 MB a piece. A sculpted model with pictures of 1,024 takes about 20 MB on the graphics card, once. Beyond 96 pieces, those that nobody wore for half a minute are given away and made anew when somebody wants them.
 
-**In a scene:** `npc who=baker-3 wears="head=steel helmet; main hand=iron sword"`.
+**In a scene:** `npc who=baker-3 wears="head=steel helmet; main hand=iron sword"`. To be found: an entity with `gear name="steel helmet"` shows the thing itself, and with `pickup` below it `for q in g.level.take(g.hero.body.pos, 0.7) { g.bag.push(q.0.clone()) }` gives its name.
+
+**A blow** with what the main hand holds: `hero.learn("slash", kit.SLASH)` once, then `g.hero.act("slash")` when a key is pressed. Whom it hits is for your rules.
+
+**A new game begins bare** only if you say so, in `restart`: `g.bag.clear()` and `g.hero.wear(mut g.k, "")`; with the wardrobe `g.wardrobe_new([])`, where its bag is `g.wardrobe.has.bag`.
 
 **Your own model** (`file helmet.glb`): modelled around our figure, with its joints (`bones model guide`), it bends with the body. Without joints it sits on the one joint of its slot: head, hand, back. It grows with the height of who wears it. To slim and stout people it is fitted when its note `gear` says how wide the body it was made round is, half width and half depth in metres: `body=hips:0.172,0.110;chest:0.178,0.113`. Say `hides=hair` or `hides=nothing` when what lies under it should go or stay. A game that is built for players gets such files ready made and small.
 

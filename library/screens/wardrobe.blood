@@ -1,7 +1,7 @@
 namespace wardrobe
 
 @derive(ui.Shown) pub struct WardrobeSlot { slot: str, name: str, full: bool }
-@derive(ui.Shown) pub struct WardrobeThing { name: str, slot: str, armour: f32 }
+@derive(ui.Shown) pub struct WardrobeThing { name: str, full: bool, tells: str }
 /// What `assets/wardrobe.ui` shows. `Game.wardrobe_screen` fills it from what the hero has.
 @derive(ui.Shown) pub struct Wardrobe {
     armour: f32 = 0.0
@@ -12,11 +12,21 @@ namespace wardrobe
     @ui.Shown(skip) loaded: bool = false
     @ui.Shown(skip) open: bool = false
 }
-/// All that is saved: the bag, and what is worn as one line of text.
+/// All that is saved: the bag, and what is worn as one line of text. An empty name is a free place in the bag.
 @derive(logic.State) pub struct WardrobeSave { bag: Vec<str> = [], worn: str = "" }
 
 pub fn Wardrobe.sample() -> Wardrobe { Wardrobe { has: WardrobeSave { worn: "chest=jerkin; main hand=iron sword", bag: ["steel helmet", "gold helmet", "breastplate", "gauntlets", "greaves", "boots", "red cape", "great sword", "round shield"] } } }
 
+/// A new game: only `bag` in the bag and nothing worn, in the save too. Call it where a new game begins, such as `Game.restart`: `g.wardrobe_new(["iron sword"])`. Leave it out, and the hero keeps everything.
+fn Game.wardrobe_new(mut g: Game, bag: [str]) needs { plat.Plat } {
+    g.wardrobe.has = WardrobeSave { bag: [n.clone() for n in bag] }
+    g.wardrobe.loaded = true
+    let _ = logic.save("wardrobe", g.wardrobe.has, 1)
+}
+/// Into the first free place of the bag, so that nothing moves under the mouse.
+fn Wardrobe.keep(mut w: Wardrobe, things: [str]) {
+    for t in things { if w.has.bag.find_index({ n => n.is_empty() }) is .Some(i) { w.has.bag[i] = t.clone() } else { w.has.bag.push(t.clone()) } }
+}
 fn Game.wardrobe_screen(mut g: Game) needs { rhi.Host, plat.Plat } {
     if !g.wardrobe.loaded {
         let _ = logic.load("wardrobe", mut g.wardrobe.has)
@@ -26,17 +36,27 @@ fn Game.wardrobe_screen(mut g: Game) needs { rhi.Host, plat.Plat } {
     g.hero.wear(mut g.k, g.wardrobe.has.worn)
     let change = false
     if g.screens.did("put_on") is .Some(i) {
-        // What had to come off for it goes back into the bag.
-        if g.wardrobe.has.bag.try_remove(i) is .Some(thing) { for off in g.hero.equip(mut g.k, thing) { g.wardrobe.has.bag.push(off.clone()) } }
+        // What had to come off for it takes its place in the bag.
+        let thing = std.mem.take(mut g.wardrobe.has.bag[i])
+        g.wardrobe.keep(g.hero.equip(mut g.k, thing))
         change = true
     }
     if g.screens.did("take_off") is .Some(i) {
-        for off in g.hero.unequip(mut g.k, g.wardrobe.slots[i].slot) { g.wardrobe.has.bag.push(off.clone()) }
+        g.wardrobe.keep(g.hero.unequip(mut g.k, g.wardrobe.slots[i].slot))
         change = true
     }
     if change {
         g.wardrobe.has.worn = g.hero.worn()
         let _ = logic.save("wardrobe", g.wardrobe.has, 1)
+    }
+    let open = g.screens.is_open("wardrobe")
+    if open != g.wardrobe.open {
+        // The bag closes up when nobody looks, and has room for all that is worn.
+        g.wardrobe.has.bag.retain({ n => !n.is_empty() })
+        if open { for _q in logic.worn_list(g.hero.worn()) { g.wardrobe.has.bag.push("") } }
+        // While it is open a camera that goes round the hero shows the front, and the back again afterwards.
+        if g.k.rig.desc.kind is .Orbit { g.k.rig.face(g.hero.yaw + if open { std.f32.PI - 0.4 } else { 0.0 }, -0.12) }
+        g.wardrobe.open = open
     }
     let worn = g.wardrobe.has.worn.clone()
     g.wardrobe.armour = g.k.gear.sum(worn, "armour")
@@ -44,11 +64,7 @@ fn Game.wardrobe_screen(mut g: Game) needs { rhi.Host, plat.Plat } {
         let name = logic.worn_in(worn, s)
         WardrobeSlot { slot: s.clone(), name: if name.is_empty() { "-" } else { name.clone() }, full: !name.is_empty() }
     } for s in ["head", "chest", "hands", "legs", "feet", "back", "main hand", "off hand"]]
-    g.wardrobe.bag = [WardrobeThing { name: n.clone(), slot: g.k.gear.slot(n), armour: g.k.gear.number(n, "armour") } for n in g.wardrobe.has.bag]
-    // While it is open a camera that goes round the hero shows the front, and the back again afterwards.
-    let open = g.screens.is_open("wardrobe")
-    if open != g.wardrobe.open && g.k.rig.desc.kind is .Orbit { g.k.rig.face(g.hero.yaw + if open { std.f32.PI - 0.4 } else { 0.0 }, -0.12) }
-    g.wardrobe.open = open
+    g.wardrobe.bag = [WardrobeThing { name: if n.is_empty() { "-" } else { n.clone() }, full: !n.is_empty(), tells: std.text.join([q.clone() for q in [g.k.gear.slot(n), g.k.gear.numbers(n)] if !q.is_empty()], ", ") } for n in g.wardrobe.has.bag]
     // Under fingers there is no key, so a round button stands beside the one for pause.
     if g.k.playing() && !open && g.k.ui.touch_button("wardrobe", .Shield, .Top, 56.0, 12.0, 44.0) { g.screens.open(mut g.k, "wardrobe") }
     g.screens.show(mut g.k, "wardrobe", g.wardrobe)

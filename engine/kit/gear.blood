@@ -30,8 +30,8 @@ struct Shape { name: str, looks: cast.Options, skins: Vec<Flesh> = [], lines: Ve
 struct Sway { key: str, who: cast.Actor, same: Vec<i32>, was: Vec<math.Mat4> = [] }
 /// A body that shows only what is not covered. Its models, each with its `gfx.Batch.mark`, are made when nothing is being drawn, a mesh at a time; until all are there the old things are worn.
 struct Trim { key: str, body: u64, cover: Unseen, left: Vec<Vec<u32>> = [], models: Vec<(u32, u32)> = [], done: bool = false, used: u64 }
-/// A piece by its words, slot and body; without one while it is on its way, and for good when there is nothing to see or something was wrong. `used`: the frame in which somebody last asked for it.
-struct Made { key: str, used: u64 = 0, piece: Option<Piece> = Option.None, hides: Hidden = Hidden {}, done: bool = false }
+/// A piece by its words, slot and body; without one while it is on its way, and for good when there is nothing to see or something was wrong. `used`: the frame in which somebody last asked for it, `stays`: a scene shows it.
+struct Made { key: str, used: u64 = 0, stays: bool = false, piece: Option<Piece> = Option.None, hides: Hidden = Hidden {}, done: bool = false }
 /// Who asked for a piece: all of the body that it needs to know.
 struct Order { key: str, what: str, name: str, slot: str, hides: str, over: bool, shape: u32, rig: anim.Rig, sockets: Vec<cast.Socket>, eyes: f32, later: bool }
 /// A piece in the making: woven by `job` or brought by `file`, then `models`, then what it covers, then its models go to the graphics card one at a time.
@@ -230,15 +230,19 @@ fn Actor.armoured(a: Actor, k: Kit) -> bool {
 }
 /// Asks for one piece, unless it is there or on its way. `later`: nobody waits for it.
 fn Actor.put_on_order(mut a: Actor, mut k: Kit, slot: str, t: logic.Thing, armour: bool, later: bool) {
+    let _ = a.asks_for(mut k, slot, t, armour, later)
+}
+/// The same, and answers the key of the piece.
+fn Actor.asks_for(mut a: Actor, mut k: Kit, slot: str, t: logic.Thing, armour: bool, later: bool) -> str {
     let (hides, over) = (k.gear.fact(t.name, "hides"), armour && ["back", "neck", "waist"].any({ s => s == slot }))
     let key = "${t.what}|$slot|$hides|$over|${a.wears.shape}"
     if !later { a.wears.want.push((slot.clone(), key.clone())) }
     for m in mut k.rack.pieces { if m.key == key {
         m.used = k.app.frame
         if !later { k.rack.hurry(key) }
-        return
+        return key
     } }
-    if later && k.rack.ahead.any({ o => o.key == key }) { return }
+    if later && k.rack.ahead.any({ o => o.key == key }) { return key }
     for c in a.dressed {
         let o = Order { key: key.clone(), what: t.what.clone(), name: t.name.clone(), slot: slot.clone(), hides: hides.clone(), over, shape: a.wears.shape, rig: c.cast.rig.clone(), sockets: c.cast.sockets.clone(), eyes: c.cast.eyes, later }
         if later { k.rack.ahead.push(move o) } else {
@@ -246,8 +250,45 @@ fn Actor.put_on_order(mut a: Actor, mut k: Kit, slot: str, t: logic.Thing, armou
             k.rack.pieces.push(Made { key: key.clone(), used: k.app.frame })
             k.rack.asked.push(move o)
         }
-        return
+        return key
     }
+    key
+}
+/// A thing that nobody wears, as the block `gear` of a scene shows it. `low` is the middle of its lowest side as it was worn.
+struct Laid { name: str, at: math.Mat4, edition: u32 = 0, key: str = "", piece: Option<Piece> = Option.None, low: math.Vec3 = math.Vec3.ZERO }
+/// Draws it at a place, once it is there. `who`: for whom it is cut.
+fn Kit.show_laid(mut k: Kit, mut who: Actor, mut d: Laid, at: math.Mat4) {
+    if !k.rack.here { return }
+    if d.edition != k.rack.edition {
+        d.edition = k.rack.edition
+        d.piece = .None
+        let t = k.gear.find(d.name, true) catch { logic.Unworn { why } => {
+            d.key = ""
+            k.rack.said.push("gear: $why")
+            return
+        } }
+        d.key = who.asks_for(mut k, if t.slots.is_empty() { "main hand" } else { t.slots[0].clone() }, t, false, false)
+        who.wears.want.clear()
+    }
+    if d.key.is_empty() { return }
+    if d.piece.is_none() { for m in mut k.rack.pieces { if m.key == d.key {
+        // It stays as long as the game: nobody asks again.
+        m.stays = true
+        if !m.done { return }
+        d.piece = m.piece.clone()
+        if m.hides.reach.is_empty() { d.key = "" }
+        let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+        for r in m.hides.reach {
+            lo = lo.min(r.lo)
+            hi = hi.max(r.hi)
+        }
+        d.low = math.Vec3.new((lo.x + hi.x) * 0.5, lo.y, (lo.z + hi.z) * 0.5)
+    } } }
+    let .Some(p) = d.piece else { return }
+    let here = at.mul(d.at).mul(math.Mat4.from_translation(d.low.neg()))
+    let far = k.view.eye.distance(math.Vec3.new(at.w_axis.x, at.w_axis.y, at.w_axis.z))
+    let model = p.models[std.num.min(if far < 8.0 { 0 } else if far < 25.0 { 1 } else { 2 }, p.models.len() - 1)]
+    if p.rigid { k.batch.push(model, here.mul(p.by[0].1)) } else { k.batch.push_skinned(model, here, [j.1 for j in p.by]) }
 }
 /// Somebody waits now for a piece that was begun for later.
 fn Rack.hurry(mut r: Rack, key: str) {
@@ -457,7 +498,7 @@ const IDLE: u64 = 1800
 /// Looks at one piece in a frame.
 fn Kit.drop_piece(mut k: Kit, i: u64) needs { rhi.Host } {
     let m = k.rack.pieces[i]
-    if !m.done || k.rack.trims.any({ t => t.key.contains(m.key) }) {
+    if !m.done || m.stays || k.rack.trims.any({ t => t.key.contains(m.key) }) {
         k.rack.pieces[i].used = k.app.frame
         return
     }

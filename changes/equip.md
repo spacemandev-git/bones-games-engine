@@ -2,7 +2,7 @@
 - People change what they wear and hold while the game runs: `hero.equip(mut g.k, "steel helmet")`, `unequip`, `wear` for a whole outfit from one line of text that is saved and sent like any other, `ready` to make things ahead. The things are lines of `assets/gear.txt`: a name, facts for your rules, and what it looks like: words of a character's recipe, or a model of your own. Slots, two-handed things, and what does not go together are seen to. Guide: `bones guide equipment`.
 - A ready screen `wardrobe`: `bones ui add my_game wardrobe` puts a window with slots and bag beside the hero into a game, with a list of things and saving.
 - Armour that was made round one body is fitted to slim and stout people when its file says how wide that body was (`body=` in the note `gear`).
-- `npc wears="head=steel helmet; main hand=iron sword"` in a scene.
+- `npc wears="head=steel helmet; main hand=iron sword"` in a scene, and `gear name="steel helmet"` for a thing that lies about, with `pickup` to be taken.
 - `window "…" side=left` or `side=right` in a screen's file: the window stands at the edge and the game beside it stays clear.
 - Models that people wear are made ready when a game is built, so a change costs no more than a few pictures: a cuirass of 7.7 MB travels as 2.6 MB.
 
