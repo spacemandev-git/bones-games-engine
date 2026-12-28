@@ -14,7 +14,8 @@ t.binds                                    // what to bind: "uniform 0 2 B_scree
 - A texture and the sampler it is read with become one name. Names get prefixes, so words that GLSL keeps for itself (`half`, `sample`, `input`) do no harm.
 - Pictures keep their first row on top: the vertex stage turns y over, and depth from 0..1 to -1..1.
 - A compute shader becomes a fragment shader when each invocation writes only the texel of its own `global_invocation_id` with `textureStore`. It then has `paint GROUP BINDING N` lines,
-  one for each target, `work X Y Z`, the size of its workgroup, and the uniform `u_z`, the layer.
+  one for each target, `work X Y Z`, the size of its workgroup, and the uniform `u_z`, the layer. Where every layer of a texel is painted or none, whatever `id.z` is (`layers.blood` follows what
+  depends on it), it also has a line `layers N`: with `#define LAYERS` as its second line the text paints up to N layers in one draw, as many as the uniform `u_n` says.
 - What a constant switches off is left out, with the textures only it reads. `const WEBGL2 = false;` is read as true.
 - More lines of `binds`: `size GROUP BINDING NAME` and `levels GROUP BINDING NAME`, uniforms with what `textureDimensions` of a target and `textureNumLevels` say;
   `length GROUP BINDING BEFORE STRIDE NAME`, one with what `arrayLength` says.
