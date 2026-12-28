@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, Session } from '../core.mjs'
 import { check } from '../build.mjs'
+import { habit } from '../habits.mjs'
 import { scratch, sweep } from './scratch.mjs'
 
 const G = scratch('habits'), dir = join(ROOT, 'games', G), ctx = { session: new Session('test-habits') }; after(() => sweep())
@@ -44,4 +45,9 @@ test('what only looks is not put back, and what a call reads beside the thing it
 test('a constant list gets its length', async () => {
   const say = await asked('const NAMES: [str] = ["a, b", "c"]\nfn n() -> u64 { NAMES.len() }\n'), line = /write it like this: (.*)/.exec(say); assert.equal(line?.[1], 'const NAMES: [str; 2] = ["a, b", "c"]', say)
   assert.equal(await asked(line[1] + '\nfn n() -> u64 { NAMES.len() }\n'), '')
+})
+test('a direction made 1 long is called by the name that others use', () => {
+  const src = 'let want = to.sub(b.pos).normalize().scale(14.0)', want = ['let want = to.sub(b.pos).normalize_or_zero().scale(14.0)']
+  assert.deepEqual(habit('dot_call', 'normalize', '', src, '', 1), want); assert.deepEqual(habit('unbound', 'no method `.normalized` on `math.Vec3`', '', src.replace('ize()', 'ized()'), '', 1), want)
+  assert.equal(habit('dot_call', 'normal', '', 'a.normal()', '', 1), undefined)
 })

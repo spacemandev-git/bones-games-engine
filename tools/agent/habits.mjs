@@ -39,6 +39,8 @@ export function habit(code, why, d, src, file, line) {
     if (m && !/=\s*$/.test(m[1]) && !/\bfn\b[^{]*->/.test(src)) return [src.slice(0, m.index) + m[1] + 'let _ = try ' + m[2] + src.slice(m.index + m[0].length)]
     return REMOVE
   }
+  // The length of a direction made 1 has this name here.
+  if (/^(no .*)?`?\.?normalized?`?\b/.test(why) && src && /\.normalized?\(\)/.test(src)) return [src.replace(/\.normalized?\(\)/g, '.normalize_or_zero()')]
   // `[for x in xs { f(x) }]` is a list of one nothing. The message may stand where the list is used, further down.
   if (code === 'type_mismatch' && /found `(\(\)|\[\(\); 1\])`/.test(why)) {
     const turn = /^(.*)\[\s*for (.+? in [^{]+?)\s*\{\s*(.+?)\s*\}\s*\](.*)$/, all = lines(file); let k = line - 1; for (const least = k - 40; k >= 0 && k > least && !turn.test(all[k] ?? ''); k--);

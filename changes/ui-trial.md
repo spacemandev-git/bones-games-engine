@@ -1,7 +1,7 @@
 ### Added
 - A ready screen `abilities`: `bones ui add my_game abilities` puts four abilities with keys and cool-downs, a wheel of tools on Q and bars over foes into a game, with its keys bound.
 - Screens from text: an outermost box may name its place (`column top-left gap=6`), the kind of a text may stand before its words (`text small "…"`), and a wheel knows the part in use by its name as well as by its number.
-- `bones check` names an icon that does not exist in a file's own list, with its line, and writes `[for x in xs { f(x) }]` right.
+- `bones check` names an icon that does not exist in a file's own list, with its line. It writes `[for x in xs { f(x) }]` and `.normalize()` right.
 
 ### Changed
 - The plan of `bones new --idea`, `bones api --find` and the pages for whole games lead from "abilities", "tool wheel", "health bars over the enemies", "inventory" and "shop" to the text files and the ready screens.
