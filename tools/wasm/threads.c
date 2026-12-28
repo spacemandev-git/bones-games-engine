@@ -65,23 +65,24 @@ OUT(bones_hands) u32 bones_hands(void) { return busy() ? 1 : 1 + __atomic_load_n
 OUT(bones_crew) u32 bones_crew(u32 a, u32 b) { if (busy()) { take(a, b); return 0; } invite(a, b, CREW, bones_now()); take(a, b); end(); return 0; }
 // Waking a helper costs some microseconds, and on a busy machine a helper may hold a chunk while it waits for a core. So a
 // site of work that was done within SMALL ms the last time is begun alone, and helpers are asked when it takes longer after
-// all; and one where the page was slower with them several times running goes on alone for a while, unless it takes LONG ms.
+// all; so is one that had a single chunk, for which helpers would come in vain. One where the page was slower with them several times running goes on alone for a while, unless it takes LONG ms.
 // Sites are told apart by the address of their code; a mix-up only costs time, never changes a result.
 #define SMALL 0.03
 #define LONG 4.0
 // Every par.team calls this. All chunks are done when it returns, so there is never a next turn.
 OUT(bones_team) u32 bones_team(u32 a, u32 b, u32 code) {
   if (busy()) { take(a, b); return 0; }
-  u32 site = code & 1023; __typeof__(&sites[0]) s = &sites[site]; double began = bones_now(), asked = -1, after = s->alone ? LONG : SMALL; u32 mine = 0, r;
+  u32 site = code & 1023; __typeof__(&sites[0]) s = &sites[site]; double began = bones_now(), asked = -1, after = s->alone ? LONG : SMALL; u32 mine = 0, n = 0, r;
   if (s->alone) s->alone--;
   else if (!s->small) { asked = began; invite(a, b, site, began); }
-  do { r = bones_step(a, b); if (asked >= 0) mine += r > 0; else if (r > 1) { double t = bones_now(); if (t - began > after) { asked = t; invite(a, b, site, t); } } } while (r > 1);
-  double done = bones_now(); s->small = done - began < SMALL;
+  do { r = bones_step(a, b); n += r > 0; if (asked >= 0) mine += r > 0; else if (r > 1) { double t = bones_now(); if (t - began > after) { asked = t; invite(a, b, site, t); } } } while (r > 1);
+  double done = bones_now();
   if (asked >= 0) {
-    double all = end();
+    double all = end(); n += theirs;
     // Alone, the page would have needed its own time for their chunks too. Did it wait for longer than that?
     if (all - done <= (done - asked) * theirs / (mine ? mine : 1)) s->lost = 0; else if (++s->lost == 4) { s->lost = 0; s->alone = 100; }
   }
+  s->small = n == 1 || done - began < SMALL;
   return 0;
 }
 
