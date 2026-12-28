@@ -51,6 +51,9 @@ In an art style: `bones model look RECIPE --style comic-ink`, or `style art=comi
 gives colours by their role (`color=main`), how round and how rough things are, and the lines of our pictures: `model.build_text_with`, `model.ink_of`.
 `style art=used` makes things darker and more worn still, `style art=real` new and quiet, both with true curves.
 
+**Colour that shapes** (`shading.blood`): `color=[#4a3226,#a5764a]` runs from the foot of a part to its top and lies in the colours of its corners; `paint=(top,#6fae4a)` gives faces that
+look that way another colour. One part takes one of the two.
+
 **With few faces** (`coarse.blood`): a style with `coarse=1`, such as `low-poly`, builds differently instead of drawing differently. The recipe is run twice, for the size of the whole
 decides: a ball has 80, 32, 20 or 8 faces and something round 8, 6, 5 or 4 sides by their share of it, and what is about as wide as something round before it gets as many, so that a
 hoop lies flat on its barrel. No edge is softened that the recipe does not name (and `bevel=` and `round=` are one flat cut), curves are at most two pieces between points, a `blob` is

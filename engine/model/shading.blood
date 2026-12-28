@@ -1,0 +1,100 @@
+namespace model
+
+// Colour that shapes: a run of colours along a part, `color=[brown,green]`, and other colours for some of its faces, `paint=(top,white)`. The first lies in
+// the corners of the part, the second are finishes of their own that differ in nothing but colour. Both cost no material and no texture.
+
+/// A run of colours from the low to the high end of an axis. `base`: the colour that the material has meanwhile; the corners darken it.
+struct Fade { axis: u32, colours: Vec<math.Vec3>, base: math.Vec3 }
+const RUN: str = "color=[brown,green] runs from the foot of a part to its top, (z,brown,green) along another axis, with 2 to 8 colours"
+
+fn code_of(c: math.Vec3) -> str { style.hex(byte(geo.to_srgb(c.x)).to_u32() << 16 | byte(geo.to_srgb(c.y)).to_u32() << 8 | byte(geo.to_srgb(c.z)).to_u32()) }
+fn said(v: Value) -> str { if v is .Word { v: w } { w.clone() } else if v is .Text { v: w } { w.clone() } else { "" } }
+/// `color=(0.8,0.2,0.1)` as a code: red, green and blue from 0 to 1.
+fn as_code(v: Value) -> Option<Value> {
+    let .Some(n) = numbers(v) else { return .None }
+    if n.len() != 3 || !(v is .List { .. }) || n.any({ x => !(x >= 0.0 && x <= 1.0) }) { return .None }
+    .Some(.Text { v: style.hex(byte(n[0]).to_u32() << 16 | byte(n[1]).to_u32() << 8 | byte(n[2]).to_u32()) })
+}
+/// The one colour of `color=`, where a run of them has no place.
+fn Args.colour(mut a: Args) -> Option<str> fails { Bad } {
+    if a.find("color") is .Some(i) { if a.items[i].1 is .List { .. } { fail fault(a.no, "color takes one colour on a line of `${a.shape}`; $RUN, on the line of that part, of a blob, or on `edit`") } }
+    a.word("color")
+}
+/// Takes a run of colours out of a line, and leaves one that all of them can be made of by darkening it.
+fn Builder.fade(b: Builder, mut a: Args) -> Option<Fade> fails { Bad } {
+    let .Some(i) = a.find("color") else { return .None }
+    a.used[i] = false
+    let .List { items } = a.items[i].1.clone() else { return .None }
+    let f = Fade { axis: 1, colours: [], base: math.Vec3.splat(0.004) }
+    for k in 0..items.len() {
+        let w = said(items[k])
+        if k == 0 { if axis_word(w) is .Some(x) {
+            f.axis = x
+            continue
+        } }
+        if w.is_empty() { fail fault(a.no, "$RUN; ${describe(items[k])} is no colour") }
+        let .Some(c) = b.colour_of(w) else { fail fault(a.no, no_colour(b, w)) }
+        f.colours.push(c)
+        f.base = f.base.max(c)
+    }
+    if f.colours.len() == 0 || f.colours.len() > 8 { fail fault(a.no, RUN) }
+    let t = code_of(f.base)
+    f.base = colour(t) ?? f.base
+    a.items[i].1 = .Text { v: t }
+    if f.colours.len() < 2 { .None } else { .Some(f) }
+}
+/// Lays the run over a solid that stands as its line says, before it is placed.
+fn Solid.shade_along(mut s: Solid, f: Fade) {
+    let n = f.colours.len() - 1
+    if n > 1 { s.slices(f.axis, n.to_u32()) }
+    s.full_tint()
+    let box = s.bounds()
+    let (lo, len) = (axis_of(box.min, f.axis), fmax(axis_of(box.max, f.axis) - axis_of(box.min, f.axis), 0.000001))
+    for i in 0..s.p.len() {
+        let t = unit((axis_of(s.p[i], f.axis) - lo) / len) * n.to_f32()
+        let k = std.num.min(t.to_u64(), n - 1)
+        let c = f.colours[k].mix(f.colours[k + 1], t - k.to_f32())
+        s.tint[i] = s.tint[i].mul(v3(c.x / fmax(f.base.x, 0.0001), c.y / fmax(f.base.y, 0.0001), c.z / fmax(f.base.z, 0.0001)))
+    }
+}
+/// `paint=(top,white)` or `paint=[(top,white),(front,red)]`: faces that look that way, in the part's own frame, in another colour or material.
+fn Builder.brush(mut b: Builder, mut a: Args, mut s: Solid, faded: bool) fails { Bad } {
+    let .Some(i) = a.find("paint") else { return }
+    let how = "paint takes a side and a colour, such as paint=(top,white) or paint=[(top,white),(front,red)]; sides are top bottom left right front back, and sides for all but top and bottom"
+    if faded { fail fault(a.no, "one part takes a run of colours or paint=, not both") }
+    let .List { items } = a.items[i].1.clone() else { fail fault(a.no, how) }
+    let all: Vec<Value> = if items.len() > 0 && items[0] is .List { .. } { items } else { [.List { items }] }
+    for q in all {
+        let .List { items: two } = q else { fail fault(a.no, how) }
+        if two.len() != 2 { fail fault(a.no, how) }
+        let (side, tone) = (said(two[0]), said(two[1]))
+        let way = side_dir(side)
+        if way.length_sq() < 0.5 && side != "sides" || tone.is_empty() { fail fault(a.no, how) }
+        let seen: Vec<(u32, u32)> = []
+        for f in 0..s.faces() {
+            let n = s.normal(f)
+            if if side == "sides" { n.y.abs() > 0.6 } else { n.dot(way) < 0.6 } { continue }
+            let was = s.mat[f]
+            if b.kit.finishes[was.to_u64()].print >= 0 { continue }
+            let at: u64 = 0
+            while at < seen.len() && seen[at].0 != was { at += 1 }
+            if at == seen.len() { seen.push((was, b.in_colour(was, tone, a.no)?)) }
+            s.mat[f] = seen[at].1
+        }
+    }
+}
+/// A finish as that one, in another colour; or the material of that name.
+fn Builder.in_colour(mut b: Builder, look: u32, tone: str, no: u32) -> u32 fails { Bad } {
+    if b.finish_of(tone) is .Some(_) {
+        let q = Args { no, shape: "paint", items: [("mat", Value.Word { v: tone.clone() })], used: [false] }
+        return b.look(mut q)?
+    }
+    let .Some(c) = b.colour_of(tone) else { fail fault(no, no_colour(b, tone)) }
+    let f = b.kit.finishes[look.to_u64()].clone()
+    f.name = "${f.name}/${tone}"
+    for q in b.looks { if q.0 == f.name { return q.1 } }
+    f.mat.albedo = if style.ROLES.split(" ").contains(tone) { c } else { b.toned(f.mat, c) }
+    b.looks.push((f.name.clone(), b.kit.finishes.len().to_u32()))
+    b.kit.finishes.push(move f)
+    b.kit.finishes.len().to_u32() - 1
+}

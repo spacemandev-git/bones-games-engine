@@ -3,3 +3,7 @@
 
 ### Added
 - Styles for models: `coarse=1` builds with few faces, `coarse=2.5` and more the same recipe for far away. `bones model lods` and `export --lods` build the far levels of such a recipe anew, whole and coarser, instead of thinning them out; in code `Kit.farther`.
+- Colour that shapes: `color=[brown,green]` runs from the foot of a part to its top (`(z,a,b,c)` along another axis), and `paint=(top,white)` gives the faces that look up another colour or material. Both on parts, blobs and `edit`; neither costs a material. `color=(0.8,0.2,0.1)` is red, green and blue.
+
+### Fixed
+- `color=[a,b]` in a recipe was taken in silence and did nothing. Now it is a run of colours, and where it cannot be one (a group, `style`, a tool that cuts) the line says so.
