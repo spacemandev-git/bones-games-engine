@@ -8,7 +8,7 @@ let f = gfx.Frame.new()
 f.pack_textures()                        // right after: batches, trees, towns and ground now keep their textures in blocks
 ```
 
-That is all a game needs. Desktops get BC7, phones and Apple devices ASTC 4x4; on older phones, which have neither, the call does nothing. `app.packs()` is true with `BONES_PACK=1`, and the demos ask it. Alone:
+That is all a game needs, and in builds that can read models maps of 1024 and more are packed without it. Desktops get BC7, phones and Apple devices ASTC 4x4; on older phones, which have neither, the call does nothing. `app.packs()` is true with `BONES_PACK=1`, and the demos ask it. Alone:
 
 ```blood
 let p = press.Press.new([rhi.Format.BC7])                                              // what to compile now; others compile when first used

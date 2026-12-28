@@ -1,0 +1,134 @@
+namespace sculpt
+
+// Several things on one map, and pieces that meet.
+const YARD: str = """
+sculpt yard scale=2
+mat stone #8f8778 rough=0.9 wear=(0.6,#c4bca8) dirt=(0.8,#1c1a14) mottle=(0.8,#6f695c) size=0.2
+mat wood #5a3c22 rough=0.8
+module wall wall_stones wall_foot at=(0,0,0) wide=1
+module bend bend_stones bend_foot at=(2,0,0) left=(-0.25,0,0) right=(0,0,0.25) fits=wall
+module crate crate_boards at=(4,0,0)
+part wall_stones stone
+  box (0,0.3,0) size=(1.4,0.5,0.14) bevel=0.006
+  bricks from=front deep=0.006 wide=0.008 size=(0.2,0.1) (-0.68,0.5) (0.68,0.5) (0.68,0.14) (-0.68,0.14)
+part wall_foot stone
+  box (0,0.06,0) size=(1.4,0.12,0.18) bevel=0.012
+part bend_stones stone
+  box (1.8,0.3,0) size=(0.54,0.5,0.14) bevel=0.006 blend=0.0005
+  box (2,0.3,0.165) size=(0.14,0.5,0.47) bevel=0.006 blend=0.0005
+  bricks from=front at=(0,0,-0.07) deep=0.006 wide=0.008 size=(0.2,0.1) (1.55,0.5) (2.07,0.5) (2.07,0.14) (1.55,0.14)
+part bend_foot stone
+  box (1.8,0.06,0) size=(0.58,0.12,0.18) bevel=0.012 blend=0.0005
+  box (2,0.06,0.155) size=(0.18,0.12,0.49) bevel=0.012 blend=0.0005
+part crate_boards wood
+  box (4,0.1,0) size=(0.2,0.2,0.2) bevel=0.01
+"""
+fn yard() -> Recipe needs { std.tasks.Tasks } fails { Bad } { read(YARD, .None, [])? }
+/// The corners on the rims of a mesh at an end, once each, as they lie at the joint.
+fn corners_at(g: geo.Mesh, e: End) -> Vec<math.Vec3> {
+    let o: Vec<math.Vec3> = []
+    for q in rim_at(g, e) { for p in [q.0, q.1] { let w = e.there(p); if !o.any({ x => x.distance(w) < 0.00001 }) { o.push(w) } } }
+    o
+}
+/// Those of `a` that have nothing in `b` where they are.
+fn alone(a: [math.Vec3], b: [math.Vec3]) -> str { let o = ""; for p in a { if !b.any({ q => q.distance(p) < 0.00001 }) { o = "$o (${p.x},${p.y},${p.z})" } }; o }
+
+test "modules: each is a node at its own origin, at every level, on one map" {
+    provide { std.tasks.PoolTasks } {
+        let r = yard()?
+        let m = r.make(How { map: 256, most: 1500 })
+        assert m.said.is_empty() && m.model.textures.len() == 3 && m.far.len() == 2
+        for l in m.levels() {
+            assert [n.name.clone() for n in l.nodes if n.parent < 0] == ["wall", "bend", "crate"]
+            // Told in small, twice as large in the file.
+            assert l.nodes[l.nodes.len() - if l.nodes.len() > 3 { 2 } else { 1 }].local.translation.distance(v3(8.0, 0.0, 0.0)) < 0.00001
+            for g in l.meshes { for i in 0..g.vertex_count() { assert g.at(i).x.abs() < 1.01 && g.at(i).z.abs() < 0.6 } }
+        }
+        // The far ones are one mesh each.
+        assert m.far[0].meshes.len() == 3 && m.far[1].meshes.len() == 3
+    }
+}
+test "modules: ends meet corner for corner, at every level" {
+    provide { std.tasks.PoolTasks } {
+        let r = yard()?
+        let far = r.around()
+        let whole = r.whole()
+        let (few, off) = r.light(whole, 1500, far)
+        let (plain, own) = r.plain(whole, few)
+        for q in r.fitted(mut plain, own, off) { assert q.1 < 0.002 }
+        let o = r.unwrap(plain, own, 256, far)
+        let all: Vec<geo.Model> = [plain]
+        for l in r.levels(o, own, far) { let q = l.0.clone(); let _ = r.fitted(mut q, own, l.1); all.push(move q) }
+        assert all.len() == 3
+        let joint = r.ends(0)[1]
+        assert joint.first
+        for m in all { for (a, b) in [(0u64, 2u64), (1u64, 3u64)] {
+            let first = corners_at(m.meshes[a], joint)
+            assert first.len() > 3
+            assert alone(first, corners_at(m.meshes[a], r.ends(0)[0])) == ""
+            // Stones are not drawn out to the plinth, whose outline lies close by.
+            if b == 2 { for e in r.ends(1) { for p in corners_at(m.meshes[b], e) { assert p.z.abs() < 0.075 } } }
+            for e in r.ends(1) { assert alone(first, corners_at(m.meshes[b], e)) == "" }
+        } }
+    }
+}
+test "modules: bricks run on from one end into the next" {
+    provide { std.tasks.PoolTasks } {
+        let r = yard()?
+        let (left, right) = (r.ends(0)[0], r.ends(0)[1])
+        let (most, deep) = (0.0f32, 0.0f32)
+        for p in strewn(v3(0.44, 0.15, -0.072), v3(0.5, 0.49, -0.06), 600) {
+            // One place seen from the wall on the left and from the one on the right of the joint.
+            let d = r.distance(0, p, 0.0)
+            most = most.max((d - r.distance(0, p.sub(v3(1.0, 0.0, 0.0)), 0.0)).abs())
+            for e in r.ends(1) { if !e.right { most = most.max((d - r.distance(2, e.back(right.there(p)), 0.0)).abs()) } }
+            deep = deep.max(d)
+        }
+        assert left.out.x == -1.0 && most < 0.00002 && deep > 0.001
+    }
+}
+test "modules: a slip is told with its line" { provide { std.tasks.PoolTasks } {
+    for (bad, good, said) in [
+        ("module crate crate_boards", "module crate crate_bords", "line 6: `module crate` names `crate_bords`, and there is no such part; did you mean `crate_boards`?")
+        ("module crate crate_boards", "module crate crate_boards wall_foot", "line 6: `module crate`: `wall_foot` belongs to `wall` already")
+        ("fits=wall", "fits=wal", "line 5: `module bend` cannot fit `wal`: that is no module with wide= and without fits=; did you mean `wall`?")
+        (" fits=wall", "", "line 5: `module bend` has an end: fits= says beside which wall it is set")
+        ("module crate crate_boards at=(4,0,0)\n", "", "`crate_boards` belongs to no module: name it in a line `module`")
+        ("size=(1.4,0.5,0.14)", "size=(1.1,0.5,0.14)", "")
+        ("wall_foot at=(0,0,0) wide=1", "wall_foot at=(0,0,0) wide=1.4", "past its left cut: let its parts go on 168 mm, so that light and paint run on")
+    ] {
+        let w = why(YARD.replace(bad, good))
+        assert if said.is_empty() { w.is_empty() } else { w.contains(said) } || w == "want: $said"
+    }
+} }
+test "tile: borders that lie across from each other have the same corners, at every level" {
+    provide { std.tasks.PoolTasks } {
+        let r = read("sculpt x tile=0.6,0.4\nmat earth #808080\npart earth earth\n  box (0,-0.05,0) size=(0.9,0.1,0.6)\n  ball (0.26,0,0.05) r=(0.12,0.03,0.09) blend=0.02\n  ball (-0.1,0.01,-0.17) r=(0.08,0.02,0.05) cut blend=0.01\n  grain deep=0.002 wide=0.02\n", .None, [])?
+        let m = r.make(How { map: 128, most: 2500 })
+        assert m.far.len() == 2
+        let ends = r.tile_ends()
+        for l in m.levels() { for i in [0u64, 2u64] {
+            let (first, two) = (corners_at(l.meshes[0], ends[i]), corners_at(l.meshes[0], ends[i + 1]))
+            assert first.len() > 2 && alone(first, two) == ""
+        } }
+    }
+}
+test "a mesh that would need more triangles than it may have gets the fewest that still look like it, and says so" {
+    provide { std.tasks.PoolTasks } {
+        let r = read("sculpt x\nmat grey #808080\n${std.text.join(["part a$i grey\n  ball (${i.to_f32() * 0.05},0.1,0) r=0.03\n  box (${i.to_f32() * 0.05},0.1,0.03) size=(0.004,0.02,0.03)\n" for i in 0..12u32], "")}", .None, [])?
+        let m = r.make(How { map: 64, most: 30 })
+        assert m.triangles > 30 && m.triangles < 2000 && m.said.any({ s => s.starts_with("${m.triangles} triangles, not 30: ") })
+        for l in m.levels() { for g in l.meshes { assert g.idx.len() > 0 } }
+    }
+}
+test "boxes that end in one plane make a closed net without notches" {
+    provide { std.tasks.PoolTasks } {
+        let r = read("sculpt x\nmat grey #808080\npart a grey\n  box (0,0.2,0) size=(0.4,0.4,0.1)\n  box (0.25,0.2,0.15) size=(0.1,0.4,0.4)\n  box (0.1,0.05,0.1) size=(0.2,0.1,0.2)\n", .None, [])?
+        assert torn(r.net(0, r.cell(0), 0.007)) == 0
+        let (few, off) = r.light(r.whole(), 800, r.around())
+        assert torn(few[0]) == 0
+        // The middle of every side is as near to the shape as the mesh claims.
+        let s = few[0]
+        for c in 0..s.idx.len() { assert r.distance(0, s.p[s.idx[c].to_u64()].mix(s.p[s.idx[near(c, 1)].to_u64()], 0.5), 0.007).abs() < off * 3.0 + 0.001 }
+    }
+}

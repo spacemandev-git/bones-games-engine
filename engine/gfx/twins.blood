@@ -64,16 +64,29 @@ struct Look { size: vec4f, out: vec4f, meter: vec4f, local: vec4f, bloom: vec4f,
 @group(0) @binding(4) var bits: texture_storage_2d<rgba32uint, write>;
 @group(0) @binding(5) var sums: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(6) var grid_out: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(7) var list: texture_2d<u32>;
 fn level(p: vec2u) -> f32 { return clamp(log2(max(dot(textureLoad(src, vec2i(p), 0).rgb, vec3f(0.2126, 0.7152, 0.0722)), 1e-6)), -14.0, 8.0); }
-@compute @workgroup_size(1) fn expose(@builtin(global_invocation_id) id: vec3u) {
-  var bins: array<f32, 128>; let d = textureDimensions(src); let hop = max(d / vec2u(64u, 36u), vec2u(1)); var total = 0.0;
-  for (var y = hop.y / 2u; y < d.y; y += hop.y) { for (var x = hop.x / 2u; x < d.x; x += hop.x) { let q = (vec2f(vec2u(x, y)) + 0.5) / vec2f(d) * 2.0 - 1.0; var w = 1.0 - 0.6 * dot(q, q) * 0.5;
+// Every texel does one thing after the other and is done when the slowest is, so a loop that reads costs by its length, about 0.1 us a turn on a fast card, however few
+// texels run it: one that went through all samples of the picture took ten times what the compute shader takes. So here none goes further than 128 turns.
+// `rows`: what each row of samples weighs at each step of brightness, four steps a texel. `heaps`: the rows added up. `expose` walks the steps.
+@compute @workgroup_size(16, 9) fn rows(@builtin(global_invocation_id) id: vec3u) {
+  let d = textureDimensions(src); let hop = max(d / vec2u(64u, 36u), vec2u(1)); let y = hop.y / 2u + id.y * hop.y; let steps = vec4u(id.x * 4u) + vec4u(0u, 1u, 2u, 3u); var heap = vec4f(0);
+  if (y < d.y) { for (var x = hop.x / 2u; x < d.x; x += hop.x) { let q = (vec2f(vec2u(x, y)) + 0.5) / vec2f(d) * 2.0 - 1.0; var w = 1.0 - 0.6 * dot(q, q) * 0.5;
 //#written
   w *= textureLoad(src, vec2i(i32(x), i32(y)), 0).a;
 //#end
-  bins[u32(clamp((level(vec2u(x, y)) + 14.0) / 22.0 * 127.0, 0.0, 127.0))] += w; total += w; } }
+  heap += select(vec4f(0), vec4f(w), steps == vec4u(u32(clamp((level(vec2u(x, y)) + 14.0) / 22.0 * 127.0, 0.0, 127.0)))); } }
+  textureStore(bits, vec2i(id.xy), bitcast<vec4u>(heap));
+}
+@compute @workgroup_size(16, 1) fn heaps(@builtin(global_invocation_id) id: vec3u) {
+  var heap = vec4f(0); for (var y = 0; y < 72; y++) { heap += bitcast<vec4f>(textureLoad(list, vec2i(i32(id.x), y), 0)); }
+  textureStore(bits, vec2i(id.xy), bitcast<vec4u>(heap));
+}
+@compute @workgroup_size(1) fn expose(@builtin(global_invocation_id) id: vec3u) {
+  var total = 0.0; for (var i = 0; i < 32; i++) { total += dot(bitcast<vec4f>(textureLoad(list, vec2i(i, 0), 0)), vec4f(1)); }
   var skip = total * 0.4; var keep = total * 0.57; var sum = 0.0; var t = 0.0;
-  for (var i = 0u; i < 128u; i++) { var b = bins[i]; let s = min(b, skip); skip -= s; b = min(b - s, keep); keep -= b; sum += b * (f32(i) / 127.0 * 22.0 - 14.0); t += b; }
+  for (var i = 0; i < 32; i++) { let heap = bitcast<vec4f>(textureLoad(list, vec2i(i, 0), 0));
+    for (var k = 0; k < 4; k++) { var b = heap[k]; let s = min(b, skip); skip -= s; b = min(b - s, keep); keep -= b; sum += b * (f32(i * 4 + k) / 127.0 * 22.0 - 14.0); t += b; } }
   var want = clamp((-1.55 - sum / max(t, 1.0)) * look.meter.x, look.meter.y, look.meter.z); let old = meter.y;
 //#written
   if (total < 1.0) { want = old; }
@@ -96,49 +109,57 @@ fn level(p: vec2u) -> f32 { return clamp(log2(max(dot(textureLoad(src, vec2i(p),
 }
 """
 
-/// A texture of bits that is then copied into a buffer.
-fn bits_of(w: u32) -> rhi.Texture needs { rhi.Host } { rhi.texture(rhi.TextureDesc { w, h: 1, format: rhi.Format.RGBA32U, usage: rhi.TEX_BIND | rhi.TEX_STORAGE | rhi.TEX_COPY_SRC }) }
+/// A texture of bits that is then read by the next step or copied into a buffer.
+fn bits_of(w: u32, h: u32) -> rhi.Texture needs { rhi.Host } { rhi.texture(rhi.TextureDesc { w, h, format: rhi.Format.RGBA32U, usage: rhi.TEX_BIND | rhi.TEX_STORAGE | rhi.TEX_COPY_SRC }) }
 
 @derive(Copy) struct HarmonicsTwin { layout: rhi.Layout, pipe: rhi.Pipeline, bits: rhi.Texture, group: rhi.Group }
 fn HarmonicsTwin.new(src: rhi.View, lin: rhi.Sampler) -> HarmonicsTwin needs { rhi.Host } {
     let layout = rhi.layout([rhi.Slot.texture(0, rhi.COMPUTE, .Cube), rhi.Slot.sampler(1, rhi.COMPUTE), rhi.Slot.image_write(2, rhi.COMPUTE, .D2, rhi.Format.RGBA32U)])
-    let bits = bits_of(9)
+    let bits = bits_of(9, 1)
     HarmonicsTwin { layout, pipe: rhi.compute(rhi.shader("${CUBE_DIR}${HARMONICS_TWIN}"), "harmonics", [layout]), bits, group: rhi.group(layout, [rhi.Bind.view(0, src), rhi.Bind.sampler(1, lin), rhi.Bind.texture(2, bits)]) }
 }
 
-@derive(Copy) struct MeterTwin { layout: rhi.Layout, last: rhi.Layout, expose: rhi.Pipeline, splat: rhi.Pipeline, spread: rhi.Pipeline, bits: rhi.Texture, sums: rhi.Texture }
+@derive(Copy) struct MeterTwin { layout: rhi.Layout, last: rhi.Layout, steps: [rhi.Pipeline; 3], splat: rhi.Pipeline, spread: rhi.Pipeline, rows: rhi.Texture, heaps: rhi.Texture, bits: rhi.Texture, sums: rhi.Texture }
 fn MeterTwin.new() -> MeterTwin needs { rhi.Host } {
     let cs = rhi.COMPUTE
     // Two layouts, as a texture cannot be written and read by the same pass.
-    let layout = rhi.layout([rhi.Slot.uniform(0, cs), rhi.Slot.texture(1, cs, .D2), rhi.Slot.read(2, cs), rhi.Slot.image_write(4, cs, .D2, rhi.Format.RGBA32U), rhi.Slot.image_write(5, cs, .D2, HDR)])
+    let layout = rhi.layout([rhi.Slot.uniform(0, cs), rhi.Slot.texture(1, cs, .D2), rhi.Slot.read(2, cs), rhi.Slot.image_write(4, cs, .D2, rhi.Format.RGBA32U), rhi.Slot.image_write(5, cs, .D2, HDR), rhi.Slot.texture_uint(7, cs, .D2)])
     let last = rhi.layout([rhi.Slot.texture(3, cs, .D2), rhi.Slot.image_write(6, cs, .D3, HDR)])
     let s = rhi.shader(METER_TWIN)
     MeterTwin {
         layout
         last
-        expose: rhi.compute(s, "expose", [layout])
+        steps: [rhi.compute(s, "rows", [layout]), rhi.compute(s, "heaps", [layout]), rhi.compute(s, "expose", [layout])]
         splat: rhi.compute(s, "splat", [layout])
         spread: rhi.compute(s, "spread", [last])
-        bits: bits_of(1)
+        rows: bits_of(32, 72)
+        heaps: bits_of(32, 1)
+        bits: bits_of(1, 1)
         sums: rhi.texture(rhi.TextureDesc { w: GRID_W * GRID_D, h: GRID_H, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
     }
 }
-fn MeterTwin.groups(m: MeterTwin, uni: rhi.Buffer, src: rhi.View, meter: rhi.Buffer, grid: rhi.Texture) -> [rhi.Group; 2] needs { rhi.Host } {
-    [rhi.group(m.layout, [rhi.Bind.buffer(0, uni), rhi.Bind.view(1, src), rhi.Bind.buffer(2, meter), rhi.Bind.texture(4, m.bits), rhi.Bind.texture(5, m.sums)]), rhi.group(m.last, [rhi.Bind.texture(3, m.sums), rhi.Bind.texture(6, grid)])]
+/// For a step that reads one list and paints another.
+fn MeterTwin.step(m: MeterTwin, uni: rhi.Buffer, src: rhi.View, meter: rhi.Buffer, list: rhi.Texture, bits: rhi.Texture) -> rhi.Group needs { rhi.Host } {
+    rhi.group(m.layout, [rhi.Bind.buffer(0, uni), rhi.Bind.view(1, src), rhi.Bind.buffer(2, meter), rhi.Bind.texture(4, bits), rhi.Bind.texture(5, m.sums), rhi.Bind.texture(7, list)])
 }
-fn MeterTwin.record(m: MeterTwin, mut c: rhi.Cmd, what: Metering, groups: [rhi.Group; 2], meter: rhi.Buffer) {
+/// For `rows`, `heaps`, then `expose` and `splat`, then `spread`.
+fn MeterTwin.groups(m: MeterTwin, uni: rhi.Buffer, src: rhi.View, meter: rhi.Buffer, grid: rhi.Texture) -> [rhi.Group; 4] needs { rhi.Host } {
+    [m.step(uni, src, meter, m.heaps, m.rows), m.step(uni, src, meter, m.rows, m.heaps), m.step(uni, src, meter, m.heaps, m.bits), rhi.group(m.last, [rhi.Bind.texture(3, m.sums), rhi.Bind.texture(6, grid)])]
+}
+fn MeterTwin.record(m: MeterTwin, mut c: rhi.Cmd, what: Metering, groups: [rhi.Group; 4], meter: rhi.Buffer) {
     if !what.count && !what.expose && !what.local { return }
     c.compute(TIMER_EXPOSURE)
-    c.group(0, groups[0])
-    if what.count || what.expose {
-        c.pipeline(m.expose)
-        c.dispatch(1, 1, 1)
-    }
+    if what.count || what.expose { for i in 0..3u64 {
+        c.pipeline(m.steps[i])
+        c.group(0, groups[i])
+        c.dispatch([2u32, 2, 1][i], [8u32, 1, 1][i], 1)
+    } }
     if what.local {
         c.pipeline(m.splat)
+        c.group(0, groups[2])
         c.dispatch(GRID_W * GRID_D / 16, GRID_H / 9, 1)
         c.pipeline(m.spread)
-        c.group(0, groups[1])
+        c.group(0, groups[3])
         c.dispatch(GRID_W / 4, GRID_H / 4 + 1, GRID_D / 4)
     }
     c.end()
@@ -147,5 +168,5 @@ fn MeterTwin.record(m: MeterTwin, mut c: rhi.Cmd, what: Metering, groups: [rhi.G
 
 /// The shaders of this file with their entry points, for tools that read shaders.
 pub fn shaders() -> Vec<(str, Vec<str>)> {
-    [("$PRELUDE$CLUSTER_TOUCH$CLUSTER_TWIN", ["cluster"]), ("$CUBE_DIR$HARMONICS_TWIN", ["harmonics"]), (METER_TWIN.clone(), ["expose", "splat", "spread"])]
+    [("$PRELUDE$CLUSTER_TOUCH$CLUSTER_TWIN", ["cluster"]), ("$CUBE_DIR$HARMONICS_TWIN", ["harmonics"]), (METER_TWIN.clone(), ["rows", "heaps", "expose", "splat", "spread"])]
 }

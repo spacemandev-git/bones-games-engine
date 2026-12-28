@@ -57,8 +57,8 @@ export function output(p, ext) {
 }
 
 const dirs = d => existsSync(join(ROOT, d)) ? readdirSync(join(ROOT, d)).filter(n => existsSync(join(ROOT, d, n, 'package.blood'))).sort() : []
-/// Games are the packages that have an entry point.
-export const games = () => dirs('games').filter(n => /entry:/.test(readFileSync(join(ROOT, 'games', n, 'package.blood'), 'utf8')))
+/// Games are the packages that have an entry point. One that goes away while we look, as those of tests do, is none.
+export const games = () => dirs('games').filter(n => { try { return /entry:/.test(readFileSync(join(ROOT, 'games', n, 'package.blood'), 'utf8')) } catch (e) { if (e.code === 'ENOENT') return false; throw e } })
 export const packages = () => [...dirs('engine').map(n => 'engine/' + n), ...dirs('organs').map(n => 'organs/' + n), ...dirs('games').map(n => 'games/' + n)]
 /// What a package is, from its manifest or, failing that, the first comment of its main file.
 export function summary(p) {

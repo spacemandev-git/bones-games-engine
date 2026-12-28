@@ -16,6 +16,14 @@ const PATIENCE: u32 = 256
 const HELLO_MS: u64 = 5000
 /// The address of a room's viewers, all of them.
 const VIEWERS: u32 = 0xffffffff
+/// The relay itself: for a player's direct line beside their WebSocket. Then one byte says what it is, both ways.
+const SELF: u32 = 0xfffffffe
+/// The card of a line, and ours back, empty when there can be none.
+const WORD_CARD: u8 = 1
+/// "Are you there?" Goes back the way it came.
+const WORD_PULSE: u8 = 2
+/// The line is over: from now on by WebSocket.
+const WORD_HOME: u8 = 3
 
 pub struct Limits {
     /// Connections in all. An eighth of them is kept from viewers, so that players still get in.
@@ -51,13 +59,15 @@ fn Allowance.take(mut a: Allowance, cost: u64, now: u64) -> bool {
     true
 }
 /// Bytes `at` in `Hub.mail` for one connection.
-@derive(Copy) struct Letter { link: u64, at: u64, len: u64 }
+/// `loose`: between players, who repair what is lost: may go on a direct line.
+@derive(Copy) struct Letter { link: u64, at: u64, len: u64, loose: bool = false }
 
 /// Rooms and their members, without sockets: tell it who came (`enter`), what they said (`message`) and who left (`left`);
 /// send the `letters`, then hang up on those in `hang_up`, and give viewers the show with `showing` and `shown`.
 ///
 /// Inside WebSocket binary messages: a player first sends "BNR1" and the 8-byte room tag, a viewer "BNW1" and the
-/// first 8 bytes of the tag's SHA-256 hash, and is answered 0 and its number, a player also with the port for STUN, 2 bytes, 0 if there is none, and how many players were there already, 1 byte. Then every message is a 4-byte number and a packet: the receiver's going in (0: every
+/// first 8 bytes of the tag's SHA-256 hash, and is answered 0 and its number, a player also with the port for STUN, 2 bytes, 0 if there is none, and how many players were there already, 1 byte, and 1 more
+/// if there are direct lines to the relay. Then every message is a 4-byte number and a packet: the receiver's going in (0: every
 /// player in the room but us; `VIEWERS`: all viewers, from players only), the sender's coming out. Who is turned away gets 0, 0 and the reason.
 /// The relay is not told the room code, so it can drop packets but not forge them.
 struct Hub {
@@ -74,6 +84,10 @@ struct Hub {
     viewers: u64 = 0
     /// The UDP port at which players can ask how the internet sees them; 0 when they had better not.
     stun: u16 = 0
+    /// Players may have a direct line to us beside their WebSocket.
+    lines: bool = false
+    /// What players said to us and not to each other: who, which `WORD_`, and the rest. Take it out.
+    words: Vec<(u64, u8, Vec<u8>)> = []
     /// The next connection's number. A room keeps out the number of whoever was thrown out, also when the relay begins again: so `relay`
     /// begins anywhere, and nobody honest gets that number.
     next: u32 = 1
@@ -128,6 +142,10 @@ fn Hub.message(mut h: Hub, link: u64, data: [u8], now: u64) {
     if data.len() < 5 { return }
     let to = std.bytes.load_u32_le(data, 0)
     let watching = h.clients[i].stage == .Watching
+    if to == SELF {
+        if h.lines && !watching { h.words.push((link, data[4], data[5..].to_vec())) }
+        return
+    }
     let r = h.clients[i].room
     // What everybody gets is sent fifteen times: without this, sixteen friends could make two million letters a second out of tiny messages.
     if to == 0 && !watching && !h.clients[i].allowance.take(TOLL * h.rooms[r].players.len(), now) {
@@ -154,7 +172,7 @@ fn Hub.message(mut h: Hub, link: u64, data: [u8], now: u64) {
             h.mail.push_u32_le(h.clients[i].id)
             h.mail.push_bytes(data[4..])
         }
-        h.letters.push(Letter { link: h.clients[k].link, at, len: data.len() })
+        h.letters.push(Letter { link: h.clients[k].link, at, len: data.len(), loose: true })
         h.passed += 1
     }
 }

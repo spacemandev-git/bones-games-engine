@@ -39,7 +39,9 @@ pub struct Cooked {
 /// Colours shrink in linear light, those with opacity by how much of each pixel there is, and cut-outs keep their share; normals stay one long.
 /// `thrift`: how much squared error, summed over a block, may be spent to save one bit on the way to the player, when the file is packed once more. 8 takes a third
 /// off painted maps at about 45 decibels; 0 keeps every block as good as it gets. BC7 and ASTC 4x4 only.
-pub fn cook(pixels: [u8], w: u64, h: u64, format: Format, kind: Kind, effort: Effort, thrift: f32 = 0.0) -> Cooked needs { std.tasks.Tasks } fails { Bad } {
+/// `bumps`: for occlusion, roughness and metal beside a normal map in two numbers, as older phones have it, that map as RGBA. Its smaller levels cannot say how bumpy a place
+/// was, so roughness says it, as the shader of `gfx` would.
+pub fn cook(pixels: [u8], w: u64, h: u64, format: Format, kind: Kind, effort: Effort, thrift: f32 = 0.0, bumps: [u8] = []) -> Cooked needs { std.tasks.Tasks } fails { Bad } {
     check(pixels, w, h)?
     let n = format.side()
     let (cw, ch) = ((w + n - 1) / n * n, (h + n - 1) / n * n)
@@ -68,8 +70,9 @@ pub fn cook(pixels: [u8], w: u64, h: u64, format: Format, kind: Kind, effort: Ef
     } }
     let (levels, lw, lh): (Vec<Blocks>, u64, u64) = ([], cw, ch)
     let closeness: f32 = 0.0
+    let lean: Vec<f32> = if bumps.len() == pixels.len() && cw == w && ch == h { [v.to_f32() / 255.0 for v in bumps] } else { [] }
     loop {
-        let bytes = if levels.len() == 0 && cw == w && ch == h { pixels.to_vec() } else { to_bytes(now, kind.srgb()) }
+        let bytes = if levels.len() == 0 && cw == w && ch == h { pixels.to_vec() } else { to_bytes(if lean.is_empty() { now.clone() } else { roughened(now, lean) }, kind.srgb()) }
         let b = encode(bytes, lw, lh, format, kind, effort)?
         b.thrift(bytes, kind, thrift)
         if levels.len() == 0 { closeness = nearness(bytes, b.decode()?, format, kind) }
@@ -77,6 +80,7 @@ pub fn cook(pixels: [u8], w: u64, h: u64, format: Format, kind: Kind, effort: Ef
         if lw == 1 && lh == 1 { break }
         let (nw, nh) = (std.num.max(lw / 2, 1), std.num.max(lh / 2, 1))
         now = halved(now, lw, lh, nw, nh, kind)
+        if !lean.is_empty() { lean = halved(lean, lw, lh, nw, nh, .Data) }
         lw = nw
         lh = nh
     }
@@ -122,6 +126,17 @@ fn halved(v: [f32], w: u64, h: u64, nw: u64, nh: u64, kind: Kind) -> Vec<f32> {
     } }
     out
 }
+/// Occlusion, roughness and metal where the mean normals `lean` have come out short: a bumpy place is rough from afar.
+fn roughened(orm: [f32], lean: [f32]) -> Vec<f32> {
+    let o = orm.to_vec()
+    for i in 0..o.len() / 4 {
+        let n = [lean[i * 4] * 2.0 - 1.0, lean[i * 4 + 1] * 2.0 - 1.0, lean[i * 4 + 2] * 2.0 - 1.0]
+        let len = std.f32.clamp((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt(), 0.3, 1.0)
+        let r = o[i * 4 + 1]
+        o[i * 4 + 1] = std.f32.min(r * r * r * r + std.f32.min((1.0 - len) / len, 0.18), 1.0).sqrt().sqrt()
+    }
+    o
+}
 fn nearness(was: [u8], now: [u8], format: Format, kind: Kind) -> f32 {
     let used: Vec<(u64, u64)> = match kind { .Normal => [(0, 0), (1, if format.normal_y_in_alpha() { 3 } else { 1 })], .Mask => [(0, 0)], .ColorAlpha => [(0, 0), (1, 1), (2, 2), (3, 3)], _ => [(0, 0), (1, 1), (2, 2)] }
     let sum: f64 = 0.0
@@ -145,6 +160,15 @@ test "blocks that shall pack well do, and stay close" {
             sizes.push(std.compress.zstd.compress(one.texture.levels[0]).len())
         }
         assert sizes[1] * 10 < sizes[0] * 9
+    }
+}
+test "bumps that are too small to see become roughness where normals keep two numbers" {
+    let (orm, bumps): (Vec<u8>, Vec<u8>) = ([], [])
+    for i in 0..256u32 { for v in [255u8, 51, 0, 255] { orm.push(v) }; for v in (if i % 2 == 0 { [218u8, 128, 218, 255] } else { [37u8, 128, 218, 255] }) { bumps.push(v) } }
+    provide { std.tasks.PoolTasks } {
+        let k = cook(orm, 16, 16, .Etc2Rgb, .Data, .Quick, 0.0, bumps)?.texture
+        let (near, far) = (k.picture(0, 0, 0)?.decode()?, k.picture(1, 0, 0)?.decode()?)
+        assert (near[1].to_i32() - 51).abs() < 9 && (far[1].to_i32() - 166).abs() < 9
     }
 }
 test "cooking makes every level, whole blocks and right means" {

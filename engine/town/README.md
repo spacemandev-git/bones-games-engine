@@ -6,7 +6,7 @@ Buildings one can walk through, villages that follow the land, and islands that 
 let r = town.Town.describe("river village with a chapel")     // or Recipe.parse(text); r.text() prints it back
 let t = r.build(land)                                          // land: geo.Heights, left unchanged
 t.terrace(mut land)                                            // apply t.edits, then mesh the ground
-for s in t.check(.Some(land)) { app.log(s) }                   // blocked doors and roads, buried doors
+for s in t.check(.Some(land)) { app.log(s) }                   // what blocks a door or road, what nobody can walk into
 for l in t.left_out { app.log(l.why) }                         // buildings that found no room, and what would help
 let v = town.View.new(frame, t, town.ViewDesc {})              // textures, levels of detail, glass and doors
 v.update(frame, open)                                          // after Frame.begin; how far each door stands open, 0..1
@@ -30,12 +30,13 @@ village Thornbrook
 style alpine
 houses 20
 river yes
-wall yes
+lie ford
 building inn "The Gilded Goose" storeys 3 with balcony flowers
 building chapel style stone
 ```
 
-`Recipe.keep` holds rectangles of ground for the game's own use, such as a quay: no house or street stands there and streets end at the
+`lie` is how it lies: at a `bridge` or `ford`, along a `road`, round a `green`, at a `crossing`, on a `hill`; the seed chooses when nothing is said. Tracks lead off
+the map or to a farm. `Recipe.keep` holds rectangles of ground for the game's own use, such as a quay: no house or street stands there and streets end at the
 edge. `Pen.paving` lays worn setts there.
 
 Styles: timber, stone, alpine, mediterranean, temple, adobe, sky, nordic, colonial, brick. `islands 6` puts it on floating islands. Kinds: `KINDS_OF_HOUSE`; one alone: `House { kind: "inn", seed: 4 }.build()`.
@@ -44,8 +45,10 @@ Styles: timber, stone, alpine, mediterranean, temple, adobe, sky, nordic, coloni
 come down from the top, rubble lies at their feet and grass and saplings grow inside. Rooms, doorways and walls keep their places, and colliders follow what still stands.
 A palace cannot be ruined.
 
-**A castle** (`building castle`) is 37 m square: a keep of three furnished storeys, a yard with smithy and barn, four corner towers and a gatehouse. Its gate is two
-`doors` like any other; two stairs lead to a walk that runs all the way round through the towers.
+**A castle** (`building castle`, 37 to 45 m wide) has one of six plans, by seed or `plan`: `court`, `ring` (round), `wall` (the keep in the wall), `gate` (the keep as the gate), `double` (two walls) or
+`spur` (to a point). Every room, the walk on the walls and the top of the keep can be reached. `House.castle()` gives walls, towers and keep as numbers.
+
+**Where it stands**: `h.footing()` gives a box about it and its rooms at height 0, for whoever puts things around it or into it.
 
 **What a house is made of**, for a system that breaks walls, listens through them or looks for cover: `h.kit().structure()` gives `walls` (ends, height, thickness,
 finish, which rooms they part, and every `Cutout`), `floors` with stairwells cut away, `roofs` and `stairs`, as numbers in the space of the house.
@@ -128,12 +131,11 @@ CPU to update and record a frame: 0.4 to 0.7 ms. Building the 25-house village: 
 
 ## Limits
 
-- Stairs in houses are straight. Dormers and a palace's small turrets cannot be entered; its great tower and wider towers can. Interiors have no light bounce.
-- The far shell is still geometry, there are no flat impostors.
+- **To walk indoors**, bake `nav` with cells of 0.1 m or give `World.finer` there; at 0.15 m a house that stands askew loses rooms. Stairs in houses are straight. Dormers and a palace's small turrets cannot be entered; its great tower and wider towers can. Interiors have no light bounce, and the far shell is still geometry.
 - Drawn rooms are rectangles; walls run along the two axes. `from_plan` makes one storey, and flat roofs when the outline is no rectangle.
 - One river at most, on its own course; it does not join water the land already has. `build_on` digs none and bridges the river of the land instead.
 - On given ground a street may still have something of its own on it, or lie up to half a metre off the ground: 14 of 200 villages in `games/isle_demo`. `Town.check` names the place.
-- The wall of a village cannot be climbed, nor its gates closed; a castle's can. A castle needs 40 m of fairly level ground. Its brick walls are of cut stone between brick
+- The wall of a village cannot be climbed, nor its gates closed; a castle's can. A castle needs 40 to 46 m of fairly level ground. Its brick walls are of cut stone between brick
   towers, for the triangles: a castle has 0.17 (adobe), 0.66 (stone) or 1.1 million (brick) in full detail, of which `View` draws 0.28 million from the front.
 - A ruin is drawn whole, rooms and all, not in shells. Rubble is one low hull to walk over; loose stones do not collide. Nothing falls while one looks.
 

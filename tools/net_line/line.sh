@@ -4,7 +4,7 @@
 #   BURST=t150: instead, each line is dead for 150 ms at a time, both ways at once, LOSS percent of the time, whatever is sent. Of a burst that is counted in packets, whoever sends little while
 #   they wait, as TCP does, would only get out after seconds.
 #   Every connection has a line of its own: loss of one does not touch the others, and a burst hits one player.
-#   WHO="chromium firefox udp ws walkudp walkws" (at most 4) COUNT=6 players of each; SNAP=1 ticks between snapshots; CC=cubic at the server; LINE_BUILD the folder with net_line and line.wasm.
+#   WHO="chromium firefox wschromium wsfirefox udp ws walkudp walkws" (at most 4; ws… before a browser: without its direct line) CUT=14: UDP dies for good after so many seconds, 0: from the start; COUNT=6 players of each; SNAP=1 ticks between snapshots; CC=cubic at the server; LINE_BUILD the folder with net_line and line.wasm.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd); export LINE_BUILD=${LINE_BUILD:-$here/../../build/line}
 if [ "${1:-}" != inside ]; then mkdir -p "$1"; exec unshare -Urnpf --mount-proc --kill-child bash "$0" inside "$(cd "$1" && pwd)" "${@:2}"; fi
@@ -17,6 +17,8 @@ ip link add va type veth peer name vb; ip link set vb netns $far
 ip link set lo up; ip addr add $B/16 dev va; $S ip link set lo up; $S ip addr add $A/16 dev vb; for ((k = 1; k <= 4; k++)); do for ((i = 1; i <= count; i++)); do echo "addr add 10.9.$k.$i/16 dev vb"; done; done | $S ip -batch -
 for x in "|va" "$S|vb"; do ${x%|*} ethtool -K ${x#*|} tso off gso off gro off tx off >/dev/null 2>&1 || true; ${x%|*} ip link set ${x#*|} up gso_max_segs 1 txqueuelen 10000; done
 sysctl -qw net.ipv4.ip_local_port_range="$first $((first + ports - 1))" net.ipv4.tcp_congestion_control=cubic; $S sysctl -qw net.ipv4.tcp_congestion_control="${CC:-cubic}"
+# Firefox looks for ways only where the default route leads.
+ip route add default via $A; $S ip route add default via $B
 half=$(awk "BEGIN { print $rtt / 2 }"); way="delay ${half}ms"; [ "$jitter" = 0 ] || way="$way ${jitter}ms"
 fade=; case $burst in t*) fade=${burst#t} ;; esac
 if [ "$loss" != 0 ] && [ -z "$fade" ]; then if [ "$burst" = 1 ]; then way="$way loss $loss%"; else way="$way loss gemodel $(awk "BEGIN { r = 1 / $burst; l = $loss / 100; printf \"%.4f%% %.4f%%\", 100 * r * l / (1 - l), 100 * r }") 100% 0%"; fi; fi
@@ -28,8 +30,12 @@ lines() { # device, where the player's port stands: 20 as the sender's, 22 as th
   for ((i = 0; i < ports; i++)); do printf 'class add dev %s parent 1: classid 1:%x htb rate 10gbit quantum 60000\nqdisc add dev %s parent 1:%x handle %x: netem limit 10000 %s rate 100mbit\nfilter add dev %s parent 1: protocol ip prio 2 u32 match u16 %d 0xffff at %d flowid 1:%x\n' $1 $((i + 1)) $1 $((i + 1)) $((i + 256)) "$way" $1 $((first + i)) $2 $((i + 1)); done; }
 lines va 20 16 | tc -batch -; lines vb 22 12 | $S tc -batch -
 [ -z "$fade" ] || python3 $here/fade.py "$loss" "$fade" "$count" $ports "$way" $far 2> $out/fade.log & fader=$!
+# Without UDP: the lines that are told by the player's port take nothing any more, either way, those of TCP go on.
+no_udp() { dead va | tc -batch -; dead vb | $S tc -batch -; }
+dead() { for ((i = 0; i < ports; i++)); do printf 'qdisc change dev %s parent 1:%x handle %x: netem limit 10000 loss 100%% rate 100mbit\n' $1 $((i + 1)) $((i + 256)); done; }
+case "${CUT:-}" in "") ;; 0) no_udp ;; *) ( sleep $CUT; no_udp ) & ;; esac
 mkdir -p $out/data; chmod 700 $out/data
-$S $LINE_BUILD/net_line server $out/inputs.txt --lan --port 24700 --data $out/data --snapshot-every ${SNAP:-1} --stats $out/stats.txt 2> $out/server.log & server=$!
+$S $LINE_BUILD/net_line server $out/inputs.txt --lan --address $A --port 24700 --data $out/data --snapshot-every ${SNAP:-1} --stats $out/stats.txt 2> $out/server.log & server=$!
 until key=$(sed -n 's/^key //p' $out/server.log | cut -d' ' -f1) && [ -n "$key" ]; do kill -0 $server; sleep 0.05; done
 kids=
 n=0; for w in $who; do n=$((n + 1)); case $w in

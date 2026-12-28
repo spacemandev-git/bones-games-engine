@@ -169,12 +169,14 @@ export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {
   const dir = join(ROOT, 'games/start_' + kind, 'assets'), scene = existsSync(dir) ? (readdirSync(dir).find(f => f.endsWith('.scene')) ?? 'NAME.scene').slice(0, -6) : 'my_game'
   const order = first => ['Order of work', `1. bones new my_game --kind ${kind}${empty ? ' --empty' : ''}, bones screenshot my_game: it runs before you change it${empty ? '; without --empty you get the whole small game to learn from' : ''}`, `2. The place: ${(empty ? s.place.replace('SCENE', 'world') : s.place).replaceAll('NAME', 'my_game').replace('SCENE', scene)}`,
     `3. The rule played most, alone${first ? `: ${first}` : ''}. In \`step\`, 60 times a second; then bones check, bones playtest my_game`, `4. ${u.needs.length > 2 ? 'The others, one at a time' : 'What makes it hard'}; then winning, losing, the counter in \`hud\`, sounds`, '5. bones screenshot my_game --web, bones preflight my_game']
+  // A way of feeling that is only named comes with the name to set or call: the writer asked for it, and `bones api` goes on from there.
+  const named = t => { const m = /`([a-z]\w*(?:\.\w+)+)`/.exec(t.how); return m ? `${t.name} (\`${m[1]}\`)` : t.name }
   const build = (full, rows) => {
     const shown = useful.slice(0, full), rest = useful.slice(full), used = [...base, ...shown.map(line)].join('\n'), deps = missing(used, kind, empty), o = [...head]
     if (outs.size || skip.length) o.push('Leave out  ' + [...skip, ...[...outs].map(id => NEEDS[id].name)].join(', '))
     o.push(...base); if (shown.length) o.push('What you asked for', ...shown.map(n => '- ' + line(n)))
     if (rest.length) o.push(`- also ready: ${rest.map(short).join('; ')}`)
-    if (feel.length) o.push('How it feels', ...feel.slice(0, rows).map(t => `${t.name} — ${t.how}`), ...(rows < feel.length ? [`${rows ? 'also ' : ''}${feel.slice(rows).map(t => t.name).join(', ')}: bones guide "${feel[rows].name.toLowerCase()}" says how`] : []))
+    if (feel.length) o.push('How it feels', ...feel.slice(0, rows).map(t => `${t.name} — ${t.how}`), ...(rows < feel.length ? [`${rows ? 'also ' : ''}${feel.slice(rows).map(named).join(', ')}: bones guide "${feel[rows].name.toLowerCase()}" says how`] : []))
     if (lacks.length) o.push('Nothing ready for', ...lacks.map(l => '- ' + l))
     if (u.left.length) o.push(`Not understood: ${u.left.join(', ')}. A thing? bones assets search ${u.left[0]}. A rule? Write it in \`step\``)
     o.push(...order((u.needs.find(n => DEEDS.split(' ').includes(n.id)) ?? (wheels ? { name: 'driving' } : null))?.name)); if (deps.length) o.push(`New in package.blood: ${deps.join(', ')}`)
@@ -192,7 +194,7 @@ export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {
 }
 /// The starter an idea asks for clearly enough to begin with it unasked.
 export const clearly = idea => starters(read(idea)).find(s => s.score >= 5)?.kind
-const ASKS = /^(how (do|can|to|does|would|should)|what is|what are|where (is|do|are)|can i|can bones|is there|does bones)\b/i
+const ASKS = /^(how (do|can|to|does|would|should)|what is|what are|where (is|do|are)|can i|can bones|can it|could it|does it|is there|does bones)\b/i
 /// A question, or a bare word that is no kind of game, wants the calls for one need and no plan: that answer, or null.
 export function brief(idea) {
   const u = understand(idea); if (!u.needs.length || !ASKS.test(idea.trim()) && (u.kinds.length || u.said.all.flat().length > 1)) return null

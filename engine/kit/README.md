@@ -1,6 +1,6 @@
 # kit: a game in under 200 lines
 
-The wiring every game shares, over the other packages: window, frame, sky, camera, input on keys and gamepad, sound, effects, menus, settings, and a world read from a
+The wiring every game shares: window, frame, sky, camera, input on keys and gamepad, sound, effects, menus, settings, and a world read from a
 scene file that changes while the game runs. Whole games: `games/start_*` (`tools/bones new NAME --kind KIND` copies one). Every block at once: `games/scene_view/assets/yard.scene`.
 
 ```
@@ -33,7 +33,7 @@ g.k.show()
 | **The hero** | walks 2 m/s, runs 5.4 (`hero.walk`, `hero.run`), is solid, turns to where it goes | another figure: `Hero.cast(…, "ranger", …)`, or `k.actor(name, looks)` moved by you; `hero.hidden = true` and `k.batch.push(model, hero.stand(k.alpha()))` puts any model in its place |
 | **Things of your own** | `let m = k.batch.add(model)` once (or `add_mesh`), `k.batch.push(m, place)` each picture before `k.show()`; shadows, fog and lamps come with it. `k.light(gfx.Light { … })` is a lamp for this picture | passes of your own: below |
 | **Figures of pixel art** | none until asked for | `standee coat=#a03840 clip=walk` in a scene, or `let g = k.doll(sprite.Doll { … }, 8)` once and `k.stand(g, g.pose("walk", seconds), standee.Standee { at, turn })` before `k.show()`: [standee](../standee/README.md) |
-| **On the picture** | `k.hearts`, `k.caption`, `k.ui.scene_text`, `k.ui.bar`, `k.ui.prompt("E", "Open")`, `k.ui.toast` | every widget: `tools/bones api ui` |
+| **On the picture** | `k.hearts`, `k.caption`, `k.ui.scene_text`, `k.ui.bar`, `k.abilities`, `k.wheel`, `k.ui.toast`. Over things of the world, in `step`: `k.prompt_at(feet, place, "use", "Open")`, `k.bar_over`, `k.number_at`, `k.marker_at`, `k.says_at` | every widget: `tools/bones api ui` |
 | **Sun and sky** | the weather makes light, air and clouds from `KitDesc.sun`, `bearing`, `weather`; `sun azimuth height` of a scene replaces the first two when it is built. `sun color power` and `sky zenith horizon ground fog exposure` then do nothing; `sky look=moonlit` is hour, weather, wet ground and grading by one word ([all of them](../sky/README.md)), and a `sun azimuth height` beside it counts more. A low sun, dusk and night are lit so that one can play in them, and what glows lights the ground round it | `sky black=1`, or `sky look=dark_night`: as dark and hard as before 0.8. `KitDesc.look: "moonlit"` and `k.wear(look)` for code. `KitDesc.sky: false`: `k.env` counts, and with it all of those blocks. Set yours after `level.follow` said true, for it writes them anew |
 | **Water** | `water` in a scene, up to 64 of them in one draw. By the shorter side: up to 60 m a pond, from 160 m a sea with swell and surf, between them something of both; from 300 m the surface goes on for 3 km each way, to the horizon | a lake with land behind it that lies lower: keep one side under 300 m. A calm one: `waves` near 0; in code `k.pools.set([kit.Pool { … }])` replaces all, and the next build of the level does so too. Waves that carry boats: `engine/water` |
 | **A machine without a graphics card** | `app.Quality` draws smaller, and the frame leaves out or thins what costs the processor most | nothing to do. `rhi.caps().software` tells, if you must |
@@ -50,6 +50,8 @@ g.k.show()
 **Touch**: once a finger is used there is a pause button, a stick wherever the left half is touched, the camera on the right half, and a button with the label of every `bind`. `KitDesc.touch_controls: false` leaves only the pause button, for games played by pointing.
 **A page of your own** in the title: `KitDesc.more: ["Play together"]` adds an item, `k.picked` is `.Some(0)` when it was chosen, and while `k.aside` is true you draw your page between `begin` and `drawing` (`games/start_coop`, `Game.door`). `KitDesc.more_paused` and `k.picked_paused` do the same for the pause menu. `k.lay_aside(true)` puts your page over a round that is on: the game pauses, and `k.lay_aside(false)` goes on with it.
 **Hints** name what the player holds: `"Press ${k.keys("jump")} to jump"` says Space, the sign on the pad's button or Jump (the button's label) after a key, a gamepad or a finger; `k.controls()` is the whole line of the title.
+**Screens of your own**, display, inventory, shop: text files in assets, `g.screens.show(mut g.k, "bag", g.bag)`, read anew when saved. A window stops the round, frees the mouse. `tools/bones ui add my_game bag` puts a ready one in with its Blood; words: `tools/bones guide screens`; abilities, wheels, marks in the world: `guide abilities`.
+
 **Languages**: `k.texts(MY_WORDS)` after `open` takes your table (`[en]`, `[ar]` …, see [ui](../ui/README.md#every-language)), starts in the player's language and, when there are several, puts a choice into the settings that is remembered. Labels and titles may be `"@key"`. `k.speak()` before `k.show()` draws every script. The menus speak English until your table has their texts: `tools/bones words GAME --lang ar` lists them.
 **Settings** show only what does something: `k.settings.speaks`, `subtitled` and `shakes` add the volume of voices, subtitles and vibration. Voices play on `mixer.SPEECH`.
 **Text fields** in play: while one has the focus, letters are no controls, for whoever shares that keyboard. Before you read `k.app.input` yourself, ask `k.writing()`.
@@ -84,7 +86,7 @@ An edit, in the file or through `Level.edit`, rebuilds only the entities it chan
 
 ## Limits
 - A house of `Wrecks` does not weigh on the blocks under it: a crust of turf over a cave carries it until the crust falls (`burden`). `Voxels` are no block of scene files.
-- A palace stands on terraces and is too large to break; in a scene it stands whole, and the log says so. A castle breaks without its stairs, smithy and barn. A building with `breaks` has empty rooms and is not `ruined` or `worn`; over WebGL2 it has plain colours.
+- A palace stands on terraces and is too large to break; in a scene it stands whole, and the log says so. A castle breaks without its stairs and the houses in its yard. A building with `breaks` has empty rooms and is not `ruined` or `worn`; over WebGL2 it has plain colours.
 - Four players at one screen, and a game for several is not one over the network: that is `--kind coop`, and the two are not joined.
 - The first player's keys can be changed in the settings, the arrows' only by the game (`bind_right`). Aiming by tilting the gamepad works in games for one.
 - With a finger there is one player. The interface shows the pictures of three cameras at most, models of any number. A mirror seen in another mirror or on a monitor is dull glass.

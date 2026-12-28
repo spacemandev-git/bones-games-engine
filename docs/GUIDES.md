@@ -177,7 +177,7 @@ bones assets show chair                         one entry closely
 bones assets use chair GAME                     copies it into games/GAME/assets, with the line for a scene
 bones assets sheet models                       everything of a kind; also materials, decals, effects, sounds
 ```
-For files from elsewhere: `bones assets check|info|convert FILE`, with .fbx, .glb, .gltf, .obj, .stl or .ply, and .bvh for motion capture. `check` says whether the file is correct and whether the shape is sound: holes, faces turned inwards, two colours in one plane, a size that is a unit off. To add your own: the file under `library/KIND/`, a line in `library/words/KIND.txt`, `bones assets index`.
+For files from elsewhere: `bones assets check|info|convert FILE`, with .fbx, .glb, .gltf, .obj, .stl or .ply, and .bvh for motion capture. `check` says whether the file is correct and whether the shape is sound: holes, faces turned inwards, two colours in one plane, a size that is a unit off. To add your own: the file under `library/KIND/`, a line in `library/words/KIND.txt`, `bones assets index`. A file that holds several things gives one of them to a scene with `model file=props.glb part=barrel`.
 
 ## models
 packages: model
@@ -269,7 +269,7 @@ if g.level.world.ray(eye, ahead, 80.0, filter) is .Some(h) { let _ = k.hit("shot
 - Another table, a line each: `k.hits("heavy stop=3 push=0.8\nstomp stop=6 cloud=hit_slam\nof slime bits=slime_burst sound=squish")`. `kit.HITS` and `kit.STUFFS` are the tables with every word explained; an effect or a sound of yours by a name in them is played in place of the built-in one.
 - Ten at once push the camera hardly further than one, and flashes after the first are dimmed. Players turn both down in the settings; "reduced motion" stops the shaking.
 - In a game over the net call it where the event is seen, on each machine. Only `still` belongs to the rules, and it is the same everywhere.
-- Look at it: `bones film NAME` in slow steps. Does one see where, how hard, from where and what was hit?
+- Look at it in slow steps: `bones sheet NAME --times "2,2.03,2.07,2.1,2.2,2.4" --play "wait 2s, click"`. Does one see where, how hard, from where and what was hit?
 ## sounds
 packages: mixer
 about: sounds from words, and what is wrong with a sound file
@@ -302,6 +302,7 @@ bones sculpt export build/knight.txt --save build/knight.glb
 bones sculpt export build/knight.txt --piece helmet --save build/helmet.glb      a line `wear helmet …` in the text says which parts
 bones sculpt export build/knight.txt --exact --save build/knight.glb      maps as PNG to paint on, nearly twice the bytes
 ```
+Walls, windows and gates that fit each other, on one set of maps: a line `module` for each, as in `library/sculpts/masonry.txt`; a scene takes one with `model file=masonry.glb part=window`. Ground that fits itself: `tile=1.2,1.2`, as in `library/sculpts/ground.txt`.
 
 ## building from pieces
 packages: pieces
@@ -317,7 +318,7 @@ bones pieces guide                                      every word, and how a ga
 
 ## films
 packages: seq
-about: shots, moves and words in a scene, with a critic
+about: shots, moves and words in a scene, with a critic; a film from a file is `videos`
 A `.film` file next to a `.scene` file: shots in camera language, moves, words, fades. Named things of the scene are its actors.
 ```
 sequence arrival 8
@@ -333,12 +334,111 @@ bones seq sheet games/NAME/assets/intro.film --times 0,2,4,6
 ```
 In a game: `kit.Film.open(k, "intro")`, `follow` once a frame, `show` instead of `Hero.film`.
 
+## screens
+packages: 
+about: display, inventory, shop: text files
+A screen of a game is a text file in its assets. It is taken anew while the game runs, as soon as you save it.
+```
+bones ui list                      the ready ones, with a picture
+bones ui add my_game bag           puts one into the game, with the Blood it needs, working at once
+bones ui look my_game/bag --all    five themes, desktop and phone, on one sheet in a second; no game needed
+bones ui check my_game/bag         every theme, six sizes, letters of 150 %, right to left, empty lists
+bones check my_game                a wrong word or value in a screen: its line and what exists
+bones screenshot my_game --play "wait 1s, press I, wait 1s, drag 272 231 to 488 231, wait 0.5s"
+```
+```text
+screen bag key=i pad=y                                  // a window opens with key and pad button
+  window "Inventory"
+    row
+      grid items columns=8 cells=40                     // one for each of `items`, with empty places up to 40 (fewer on a phone)
+        slot icon={icon} count={count} tone={rarity} picks=chosen moves=move drops=drop
+      card w=220
+        column items at=chosen empty="Choose a thing"
+          heading "{name}"
+          button "Use" does=use off=count<1
+sample                                                  // for `ui look` only
+  items name icon count rarity
+    "Red potion" potion 12 uncommon
+```
+```blood
+@derive(ui.Shown) pub struct Bag { coins: u32 = 0, items: Vec<BagItem> = [] }   // BagItem too; enums are words
+g.screens.show(mut g.k, "bag", g.bag)            // every frame, after the world is drawn
+if g.screens.did("use") is .Some(i) { .. }       // the row, told once
+if g.screens.moved("move") is .Some(m) { .. }    // dragged from m.0 to m.1, by keys and pad with Enter or A
+g.screens.open(mut g.k, "shop")                  // from your rules; also shut, is_open, num, text
+```
+**Where**: `top-left top top-right left center right bottom-left bottom bottom-right`, or a `window`: it stops the round and frees the mouse.
+**Holders** (what is indented below): `row column grid list tree panel card tip`. With a list's name one for each row: `where="price<=coins"`, `empty="..."`, `most=5`, `at=chosen`. A box takes `w= h= gap= pad= align=`; `w=fill`, `w=40%`. On a phone rows of boxes fold.
+**While playing**: abilities with cool-downs, a wheel, marks in the world, and lists of the file's own, trees: `bones guide abilities`.
+**Parts**: `text small heading title number "words"` · `icon coin` · `picture map` · `bar health of=max icon=heart tone=danger` · `gauge` · `button "Buy" icon=coin does=buy off=price>coins` · `slot icon={icon} count=n badge=new|better|worse|worn locked=!open faint=used lacks=price>coins wait=left of=10 lasts=share key=1 moves=name drops=name` · `option "Row" picks=chosen` · `toggle slider choice field tabs` with `sets=name` · `table players on=me` with `col "Score" "{score}" right` · `map` · `prompt` · `spring rule space` · `draw name`: a room you fill in Blood, `if g.screens.room(mut g.k, "name") { .. g.k.ui.close() }`.
+**Values**: `{coins}`, `{time:clock}`, `{time:lap}`, `{speed:1}`, `{share:%}`, `{boss.name}`, `{nr}` the row. `if=quest` shows a line only then: `if="coins>=5 and !sold"`. `tip="words"` on any part.
+**Colours** `tone=`: `accent good warn danger quiet`, `common uncommon rare epic legendary`, `#ffcc00`.
+**Pictures**: every `icon=` takes an icon of the engine or a file: `icon=bread` is assets/bread.png. Small ones keep their pixels sharp.
+**Your own part**, used like any other: `part price` on the left edge, its lines below, then `price of=12`, where it says `{of}`.
+**The look** is the theme's: `KitDesc.theme`, see bones guide interface. Texts `"@key"` come from the game's words.
+
+## abilities
+packages: 
+about: on a screen from text while one plays: abilities with cool-downs, a wheel to choose from, marks over things, skill trees
+**`bones ui add my_game abilities`** puts a ready file into the game, with its Blood and its keys: four abilities, a wheel on Q, bars over foes. Change it with these words, which stand beside those of `bones guide screens`; the kit gives them their keys, buttons and places.
+```text
+given                                                   // lists of the file's own, that never change; `-` is an empty place
+  skills icon of act: sword 0.6 strike, flame 4 fire    // or a row on each line below. The game's `skills: Vec<f32>` adds what changes: `it`
+  tools name icon: Sword sword, "Old key" key
+abilities skills action={act} icon={icon} wait=it of=of does=cast     // key, click, thumb button; `did("cast")` only when it is ready
+wheel tools "{name}" action=tools icon={icon} sets=tool               // open while the key is held; also says= count= locked=; `did("tool")`
+mark over=chest up=1.4                                  // an entity of the scene, or over={at}, a `math.Vec3` of your struct
+  prompt use "Open" reach=2.5                           // the nearest answers: `did("use")`; hold=0.8
+  marker flag                                           // at the edge when out of sight; small
+mark foes over="foe_{nr}" up=2                          // over each of a list
+  bar health of=max text="{name}"                       // hidden while full and behind walls
+  says "Halt!" who="{name}" if=angry
+```
+`action=` names an action of `k.bind`. Places come from the `kit.Level` that the game draws.
+`slot {kind.icon} tip="{kind.name}" says="{kind.about}"`: the row of the list `kind` under `given` that begins with the word in the thing's `kind`.
+Icons: `heart star coin shield sword bolt potion key map flag gem bag flame leaf skull eye target lock trophy clock user home play pause check close plus minus info`. Any other is a picture of yours: `icon=snow` is assets/snow.png (`bones sprite guide` draws one).
+A skill tree: `tree skills on=learned` with the values `name x y after` (or `x=col y=line after=needs`): lines from each to what comes after it, and `open` is true where all it needs is learned; ready: `ui add my_game skills`.
+A bag with places: `Vec<Option<Item>>` keeps them empty, and `ui.put_down` moves, swaps and stacks what `moved` tells.
+`bones ui look my_game/play` draws all of it without the game; `bones ui check my_game/play` tries it.
+
+## videos
+packages: video
+about: a film from a file in the game: an opening, a cutscene, a television, a clip in a page
+Not to be mixed up with `films`: those the engine draws itself, camera and actors. This one plays what you filmed or rendered elsewhere.
+```
+bones video add film.mov my_game --name intro     any film becomes intro.mp4 and intro.webm in the game's assets
+bones video check my_game                         which film does not play somewhere, and the command that mends it
+```
+In the code only `intro.mp4` is named, everywhere:
+```
+k.roll("intro.mp4")                                                                  // in `init`: the opening film. Any key, tap or button skips it
+let tv = k.screen("news.mp4", kit.Screen { at: math.Vec3.new(0.0, 1.2, -3.0) })      // once: a television. In a scene: `video file=news.mp4 wide=1.6`
+```
+**Why two files.** Browsers, Macs, phones and Windows play the `.mp4` (H.264, AAC). Linux has no player that is on every machine, so a packed game brings a small one, and that reads the `.webm` (AV1, Opus). Browsers without H.264 take it as well.
+**`video add` needs ffmpeg** on your machine, not on the player's; without it the command says how to get it. Of a finished film `intro.mp4` in the assets it makes only what is missing: `bones video add games/my_game/assets/intro.mp4`.
+**Without the `.webm`** nothing breaks: on Linux the film plays where the player has GStreamer, else it is left out, the game goes on and the log says why. `bones check`, `bones preflight` and `tools/pack.sh` tell you before.
+**What it weighs.** The player adds 0.34 MB to a packed Linux game that names a video, and nothing to any other game or system. A minute of 1920x1080 is at most about 40 MB as `.webm` and 80 MB as `.mp4`, a quiet film a small part of that. A release for one system
+holds only the file it plays; the web page holds both, and each player loads one. Larger films are made 1920 pixels wide; `--whole` keeps them, for fast machines only.
+**Licences.** `tools/pack.sh` puts those of dav1d and Opus into `licences/third-party.txt` of every release, so there is nothing to do. Whoever hands out a program from a plain `blood build` adds [THIRD_PARTY.md](../THIRD_PARTY.md) to it. The rights to the film and its music are yours to see to; what is said of
+patents on AV1 stands with the package.
+
 ## interface
 packages: ui
 about: widgets that fit every screen
 `k.ui` draws widgets by name, sized in units that fit every screen. `bones state` shows a note `interface` with clipped, overlapping, off-screen, too small or
 low-contrast widgets of the present frame; `bones preflight GAME --only interface` looks at every screen at five sizes.
 **One look for title, menus, counters and end**: `KitDesc.theme: "Timber"`, or Midnight, Parchment, Redline, Meadow, Relay, Lagoon, Brass, Neon, Chalk, Blocks, Comic, Arcade, Plain; each brings its letters, frames, buttons, movements and sounds. Without a name the game gets one that suits it, and a line of the console says which. `"old"` is the look of Bones 0.7. Your own is a few lines of text in the same field. Letters set free, turned, bent or dancing: `Canvas.free`, `Canvas.letters`.
+**Marks in the world**, one line each, in `step`. Each player of a split screen sees them in their part:
+```blood
+if g.k.prompt_at(feet, chest, "use", "Open") { .. }   // the key and "Open" over the nearest; hold: 0.8 for a long press; every tick
+g.k.bar_over(head, hp / most, "Wolf")                  // hidden while full
+g.k.number_at(head, 27.0, .Warn, 1.4)                  // once, when it happens
+g.k.marker_at(goal, .Flag)                             // with metres, and an arrow at the edge when out of sight
+g.k.says_at(head, "Halt!")
+```
+Walls do not hide them by themselves: `if g.level.sees(g.k, head) { .. }`.
+**Abilities**: `g.k.abilities([("fire", ui.Cell { icon: .Flame, wait: left, of: 4.0 })])` in the display: keys, clicks, and buttons at the thumb on phones. A wheel while a key is held: `if g.k.wheel("tools", [ui.Slice { name: "Rope", cell: ui.Cell { icon: .Key } }, ..]) is .Some(n) { .. }`.
+**Cells by hand**: `ui.cell("a3", ui.Cell { icon: .Potion, count: 5 })`, then `ui.tip(ui.Tip { name: "Red potion", says: "Heals 40." })`, `ui.carries("thing", 3)`, `ui.lands("thing", true)`. A whole bag is shorter as a text file: bones guide screens.
 **Several languages**, in a kit game: put a table into a file `words.blood` of the game:
 ```blood
 const MY_WORDS: str = """
@@ -447,6 +547,28 @@ bones world many games/my_game/assets/isle.scene          the same for a scene, 
 bones world many my_game                                  your own maker, once it has `pub fn survey_of(n: u64) -> survey.World`: engine/survey/README.md
 bones world many "river village" --seed 7 --at 12,0,-3    one in large, looking at the spot a finding names
 ```
+
+## space
+packages: space
+about: planets, moons, rings, asteroids, nebulae and stars, from a few words
+A few lines in a scene are enough; a game made with `--kind third` needs `sky: false` in its `kit.KitDesc` and no ground:
+```
+entity heavens
+  sun azimuth=118 height=14
+  stars milky_way
+  nebula #a8506a #5a98b8 dense=0.5
+entity home at=0,0,-900
+  planet earthlike seed=4 radius=300 clouds=0.5 air #6fa8ff night_lights
+  asteroids belt n=400
+entity giant at=4000,300,-9000
+  planet gas bands=9 storm radius=2400
+  rings
+```
+1. Put this in, then `bones screenshot NAME`. Save the scene while the game runs and it follows.
+2. Try seeds first: each is another world, and one of five is usually the one. Then the kind (`earthlike ocean desert rock ice lava gas toxic`, or `mars`, `saturn` …), then single numbers.
+3. The sun makes the picture: `azimuth` to the side of the planet gives a line between day and night, behind it a glowing rim.
+4. Something small in front gives the size: a ship, a moon, a belt.
+`games/show_space` is a whole game of it with a ship to copy; the recipes `homeworld`, `ringed`, `rocks` and `nebula` do the same from code and tell what a ship hits.
 
 ## dungeon
 packages: dungeon

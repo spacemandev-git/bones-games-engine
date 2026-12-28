@@ -5,6 +5,7 @@ import { ROOT, Refusal, game, hasAgent, rel, busy } from './core.mjs'
 import * as blood from './build.mjs'
 import { program, scenesOf } from './make.mjs'
 import { blocksOf } from './organ.mjs'
+import { judge, told } from '../videos.mjs'
 import { wholeLog } from './link.mjs'
 import { load, save, sheet, suspicious, shrink } from './png.mjs'
 
@@ -30,7 +31,7 @@ export const faulty = text => text.split('\n').filter(l => !/^(size |- |sound: |
 export const preflight = ({ session, target, complaints, shotFile }) => ({
   preflight: {
     about: 'Checks a whole game before others play it: code, scene layout, missing and broken assets, silent sounds, shaders natively and in the browser, every screen of the interface at five sizes, and download weight. One report with PASS, WARN and FAIL, and pictures.',
-    args: { game: { type: 'string', pos: 0, required: true, about: 'game name, a folder in games/' }, only: { type: 'string', about: `parts, separated by commas: ${PARTS.join(', ')}` } },
+    args: { game: { type: 'string', pos: 0, required: true, about: 'a game in games/' }, only: { type: 'string', about: `parts, separated by commas: ${PARTS.join(', ')}` } },
     run: async (ctx, a) => {
       const g = game(a.game), only = a.only?.split(',').map(s => s.trim()) ?? PARTS, bad = only.find(p => !PARTS.includes(p)); if (bad !== undefined) throw new Refusal(`there is no part "${bad}"`, `pick from: ${PARTS.join(', ')}`)
       const lines = [], images = [], say = (level, part, text) => lines.push({ level, part, text }), dir = join(ROOT, 'games', g, 'assets'), want = named(g)
@@ -48,7 +49,8 @@ export const preflight = ({ session, target, complaints, shotFile }) => ({
         const recipes = want.files.filter(f => f.endsWith('.txt') && !lost.includes(f)).map(f => join(dir, f)), models = walk(dir).filter(f => /\.(glb|gltf|fbx|bvh)$/i.test(f))
         if (recipes.length) { const r = await program(ctx, 'model_demo', ['check', ...recipes, '--in=' + dir]), found = faulty(r.text); const gone = /nor library\/models\/([\w-]+)\.txt/.exec(found)?.[1]; say(r.sig || r.code && !found || /^! cannot be built/m.test(found) ? 'FAIL' : found ? 'WARN' : 'PASS', 'assets', found && gone ? `${found}\nDo: a game takes its files from its assets alone: bones assets use "${gone} ${g}"` : found || (r.sig || r.code ? r.text : `${recipes.length} model recipes are sound`)) }
         if (models.length) { const r = await program(ctx, 'assets_tool', ['check', '--format', ...models]); say(r.code ? 'FAIL' : 'PASS', 'assets', r.code ? r.text : `${models.length} model files are correct`) }
-        if (!lost.length && !recipes.length && !models.length) say('PASS', 'assets', 'nothing to check')
+        const films = told(judge(dir)); for (const f of films) say('WARN', 'assets', f)
+        if (!lost.length && !recipes.length && !models.length && !films.length) say('PASS', 'assets', 'nothing to check')
       })
       await part('sounds', async () => {
         if (want.sounds.length) await blood.build(ctx, 'studio', false)

@@ -27,6 +27,7 @@ fn Recipe.thinner(r: Recipe, k: u64, g: geo.Mesh, wide: f32, far: Grid) -> Thin 
     let (p, lax, to): (Vec<math.Vec3>, Vec<f32>, Vec<u32>) = ([], [], [])
     let known: Map<u64, u32> = Map.new()
     let next: Vec<u32> = []
+    let ends = r.ends_of(k)
     for i in 0..g.vertex_count() {
         let q = g.at(i)
         let key = q.x.to_bits().to_u64() << 32 ^ q.y.to_bits().to_u64() << 11 ^ q.z.to_bits().to_u64()
@@ -37,8 +38,8 @@ fn Recipe.thinner(r: Recipe, k: u64, g: geo.Mesh, wide: f32, far: Grid) -> Thin 
             p.push(q)
             next.push(known.lookup(key) ?? NONE)
             known.insert(key, j)
-            // What nobody sees from outside may be far off.
-            lax.push(r.care(k, q) * if far.seen(q, g.normal_at(i), i.to_f32()) { 1.0 } else { 5.0 })
+            // What nobody sees from outside may be far off, except where the next piece begins.
+            lax.push(r.care(k, q) * if ends.any({ e => e.off(q).abs() < 0.0001 }) || far.seen(q, g.normal_at(i), i.to_f32()) { 1.0 } else { 5.0 })
         }
         to.push(j)
     }
@@ -124,16 +125,22 @@ fn Recipe.levels(r: Recipe, o: geo.Model, own: [u64], far: Grid) -> Vec<(geo.Mod
     let wide = (solid / flat.max(1.0e-12)).sqrt()
     let thin: Vec<Thin> = [Thin {} for _g in o.meshes]
     par.chunks(mut thin, 1) { i, mut out => { out[0] = r.thinner(own[i], o.meshes[i], wide, far) } }
-    let (limit, out): (f32, Vec<(geo.Model, f32)>) = (START * 2.0, [])
+    let (limit, last, out): (f32, f32, Vec<(geo.Model, f32)>) = (START * 2.0, r.loosest(own) * 8.0, [])
+    let had = all
     for share in FAR {
         let most = (all.to_f32() * share).to_u64()
         for _k in 0..50u32 {
             let n: u64 = 0
             for t in thin { n += t.left }
-            if n <= most { break }
-            limit *= further(n, most)
-            par.chunks(mut thin, 1) { _i, mut some => { some[0].shed(limit * 3.0); some[0].run(limit, 4); some[0].turned(limit) } }
+            if n <= most || limit >= last { break }
+            limit = (limit * further(n, most)).min(last)
+            par.chunks(mut thin, 1) { _i, mut some => { some[0].shed((limit * 3.0).min(last)); some[0].run(limit, 4); some[0].turned(limit) } }
         }
+        // One that saves next to nothing is only bytes.
+        let n: u64 = 0
+        for t in thin { n += t.left }
+        if n * 8 > had * 7 { continue }
+        had = n
         let m = geo.Model { name: o.name.clone(), nodes: o.nodes.clone(), materials: o.materials.clone() }
         m.meshes = [geo.Mesh {} for _g in thin]
         par.chunks(mut m.meshes, 1) { i, mut some => { some[0] = thin[i].on_map(o.meshes[i], wide) } }

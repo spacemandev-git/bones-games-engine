@@ -456,6 +456,7 @@ static PipeRec *pipe_now(uint32_t p) { PipeRec *r = by_hand ? get(PIPE, p) : NUL
 static PipeRec *pipe_single(uint32_t p) { PipeRec *r = get(PIPE, p); if (!r || !many_of(r)) return pipe_now(p); r = single_of(r); refresh(r); if (!r->r) { bones_fail("pipeline %u could not be compiled for one sample a pixel", p); return NULL; } return r; }
 // Pictures of one sample come from now on, or no more. Whether all that was drawn with is there for them: natively it is made when it is first used.
 uint32_t bones_gpu_single(uint32_t on) { ones = on; return 1; }
+uint32_t bones_gpu_aside(const uint32_t *w, size_t n) { (void)w; (void)n; return 0; } // only browsers have a second program
 static int lone(uint32_t id) { ViewRec *w = id & 0x80000000u ? NULL : get(VIEW, id); TexRec *t = get(TEX, w ? w->tex : id & 0x7fffffffu); return t && t->samples < 2; }
 #ifdef BONES_HOST_TEST
 int bones_gpu_made(uint32_t p) { PipeRec *r = get(PIPE, p); return r && (r->r || r->c); }
@@ -575,9 +576,4 @@ void bones_gpu_write_texture_f32(uint32_t t, const uint32_t *r, size_t rn, const
 // Before anything opens a window, so that the platform has a card to open it for.
 static void idle(void) { if (D && !lost) { mark(); poll_gpu(1); } }
 __attribute__((constructor)) static void hand_over(void) { bones_plat_card(open_card, bones_gpu_resize, bones_gpu_size, bones_gpu_lost, bones_gpu_present); bones_plat_card_move(bones_gpu_move); bones_plat_card_idle(idle); }
-// Videos play in browsers alone so far: here each says at once that it cannot, and the game goes on without.
-uint32_t bones_gpu_video_open(const uint8_t *p, size_t n, uint32_t how) { return 1; }
-void bones_gpu_video_do(uint32_t id, uint32_t what, float a, float b, float c) {}
-uint32_t bones_gpu_video_facts(uint32_t id, float *out, size_t n) { return 5; }
-uint32_t bones_gpu_video_show(uint32_t id, uint32_t tex, float at) { return 0; }
-uint32_t bones_gpu_video_why(uint32_t id, uint8_t *out, size_t n) { static const char s[] = "videos play only in browsers so far"; size_t k = sizeof s - 1 < n ? sizeof s - 1 : n; memcpy(out, s, k); return (uint32_t)k; }
+// The calls whose names begin with `bones_gpu_video_` are in film.c.

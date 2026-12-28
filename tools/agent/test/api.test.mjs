@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { all, api, apiOp, finds, list, parse } from '../api.mjs'
+import { topics } from '../guide.mjs'
 import { ROOT, exec } from '../core.mjs'
 
 const last = n => n.split('.').at(-1), packs = () => Object.values(all().by).filter(p => !p.lib)
@@ -58,7 +59,7 @@ test('a type by its name is told as one writes with it, within one reading, and 
   const kit = api(['kit.Kit'], false, false); assert.ok(kit.length <= 3000, `kit.Kit takes ${kit.length} letters`)
   // What the short page of a game kind shows in use is named; the rest keeps its signature as far as one reading goes, the most used first,
   // and so does a call that only a part of the whole game shows: nobody may have asked for that part.
-  for (const call of ['.light(l: gfx.Light)', '.burst(name: str, pos: math.Vec3)', 'ticks: u64 = 0', 'on the page with its use (bones guide third, first or side):', 'A call or field in full: bones api kit.Kit.NAME']) assert.ok(kit.includes(call), call)
+  for (const call of ['.light(l: gfx.Light)', '.hit(name: str, b: Hit) -> u32', 'ticks: u64 = 0', 'on the page with its use (bones guide third, first or side):', 'A call or field in full: bones api kit.Kit.NAME']) assert.ok(kit.includes(call), call)
   assert.match(kit, /on the page with its use[^]*\bended\b[^]*\bhear_at\b/); assert.doesNotMatch(kit, /\.hear_at\(name: str/)
   // A small type is whole; a call stays short and sends nobody on; a comment that says its name again is left out.
   const hero = api(['kit.Hero'], false, false); assert.match(hero, /hidden: bool = false {2}\/\/ In first person nobody sees it/); assert.match(hero, /\.learn_file\(mut k: Kit, name: str, file: str, how: Take\)/); assert.match(hero, /\blearn_whole\b/)
@@ -67,4 +68,21 @@ test('a type by its name is told as one writes with it, within one reading, and 
   const many = api(['kit.Kit', 'kit.Level', 'kit.Hero', 'ui.Ui', 'gfx.Light', 'mixer.Play', 'kit.KitDesc', 'ui.Area', 'gfx.Frame', 'gfx.Batch', 'phys.World', 'logic.Actions'], false, false); assert.ok(many.length <= 12500, `twelve names take ${many.length} letters`)
   const some = api(['kit.Level', 'kit.Hero', 'ui.Area'], false, false); assert.ok(some.length <= 5000, `three names take ${some.length} letters`); assert.equal(some.split('A call or field in full: bones api ').length, 2)
   for (const n of ['# kit.Kit', '# kit.Level', '# ui.Area', '# logic.Actions']) assert.ok(many.includes(n), n)
+})
+
+test('a name asked for alone comes with its whole comment, among many with the first sentence', () => {
+  // What an argument means stands in the later sentences: `shown` of a dialogue, the words `hit` knows, what `rect_of` is for.
+  for (const [n, says] of [['ui.Ui.dialogue', /`shown` is seconds since the line began\. Answers which reply was chosen/], ['kit.Kit.hit', /`name` is `light heavy critical shot blast/], ['ui.Ui.rect_of', /Use it to draw your own things there/]]) {
+    const ask = names => apiOp.run({}, { names }).text, one = ask(n); assert.match(one, says, n); assert.ok(one.length < 2200, `${n}: ${one.length} letters`)
+    const many = ask(`${n} kit.Hero.step kit.Level.take ui.Area`); assert.doesNotMatch(many, says, `${n} among four`)
+  }
+  assert.match(apiOp.run({}, { names: 'ui.Ui.dialogue ui.Ui.rect_of' }).text, /`shown` is seconds[^]*Use it to draw your own things/)
+})
+test('a wish that a screen as a text file grants is told so first; what people call a thing finds it', () => {
+  const pages = topics()
+  for (const [w, page] of [['drag', 'screens'], ['drag and drop a card onto a slot', 'screens'], ['an inventory', 'screens'], ['cool-down', 'abilities'], ['cooldown of an ability', 'abilities'], ['radial wheel menu', 'abilities'], ['health bar over an enemy', 'abilities'], ['skill tree', 'abilities']]) {
+    assert.match(finds(w), new RegExp(`^As a text file, [^\\n]*: bones guide ${page}\\n`), w); assert.ok(pages[page], page)
+  }
+  for (const [w, r] of [['tooltip', /^ui\.Ui\.hint\(/], ['cool-down', /^logic\.Cooldown/m], ['cooldown of an ability', /^logic\.Cooldown/m], ['mouse pointer', /^app\.Input /], ['where is a widget on the screen', /^ui\.Ui\.rect_of\(/m]]) assert.match(finds(w), r, `${w}:\n${finds(w)}`)
+  for (const w of ['shake the camera', 'drag of a parachute in the wind', 'a wheel of a car', 'health of the player']) assert.doesNotMatch(finds(w), /As a text file/, w)
 })

@@ -39,10 +39,22 @@ export function habit(code, why, d, src, file, line) {
     if (m && !/=\s*$/.test(m[1]) && !/\bfn\b[^{]*->/.test(src)) return [src.slice(0, m.index) + m[1] + 'let _ = try ' + m[2] + src.slice(m.index + m[0].length)]
     return REMOVE
   }
+  // The length of a direction made 1 has this name here.
+  if (/^(no .*)?`?\.?normalized?`?\b/.test(why) && src && /\.normalized?\(\)/.test(src)) return [src.replace(/\.normalized?\(\)/g, '.normalize_or_zero()')]
+  // `[for x in xs { f(x) }]` is a list of one nothing. The message may stand where the list is used, further down.
+  if (code === 'type_mismatch' && /found `(\(\)|\[\(\); 1\])`/.test(why)) {
+    const turn = /^(.*)\[\s*for (.+? in [^{]+?)\s*\{\s*(.+?)\s*\}\s*\](.*)$/, all = lines(file); let k = line - 1; for (const least = k - 40; k >= 0 && k > least && !turn.test(all[k] ?? ''); k--);
+    const m = turn.exec(all[k] ?? src ?? ''); if (m) return [`${m[1]}[${m[3]} for ${m[2]}]${m[4]}`.trim()]
+    for (k = line - 1; k >= 0 && k > line - 41; k--) if (/\[\s*for .+ in .+\{\s*$/.test(all[k] ?? '')) return ['[f(x) for x in xs]', `in place of \`[for x in xs { … }]\` in line ${k + 1}`]
+  }
   if (code === 'type_mismatch' && /`\?\?` needs an `Option`-shaped/.test(why)) {
     const m = src && new RegExp(`((?:[A-Za-z_]\\w*\\.)*([A-Za-z_]\\w*)\\([^()]*(?:\\([^()]*\\)[^()]*)*\\))(\\s*\\?\\?)`).exec(src)
     if (m && results(file, m[2])) return [src.replace(m[0], `${m[1]}.ok()${m[3]}`)]
     return ['let n = load(t).ok() ?? 0', '(for a `Result`; what is no `Option` needs no `??`)']
+  }
+  // A constant list has its length in its type; `[str]` alone is a look at somebody else's list.
+  if (code === 'view_escapes' && src) {
+    const m = /^((?:pub )?const \w+\s*:\s*)\[([^\[\];]+)\](\s*=\s*)\[(.*)$/.exec(src); if (m) { const n = m[4].endsWith(']') && !/[\[({]/.test(m[4]) ? m[4].slice(0, -1).replace(/"(?:[^"\\]|\\.)*"/g, 'x').split(',').filter(x => x.trim()).length : 0; return [`${m[1]}[${m[2]}; ${n || 'N'}]${m[3]}[${m[4]}`, ...n ? [] : ['with the number of its entries for N']] }
   }
   // `let w = g.level.world` only looks. Whoever thinks that it takes the world out wants to put it back.
   if ((code === 'live_view' || code === 'view_escapes') && src) {
