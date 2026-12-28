@@ -4,12 +4,16 @@
 // Pictures lie in memory as in WebGPU, first row on top: the vertex stage turns y over, so only the way to the screen turns them back.
 const words = 2048 // of four numbers in a row of a data texture, as engine/wgsl reads them
 const translator = async url => {
-  const r = await fetch(url), e = (await (r.headers.get('content-type') === 'application/wasm' ? WebAssembly.instantiateStreaming(r, {}) : WebAssembly.instantiate(await r.arrayBuffer(), {}))).instance.exports, enc = new TextEncoder(), dec = new TextDecoder(); e.__wasm_call_ctors?.()
+  const load = async how => { const r = await fetch(url, how); return (await (r.headers.get('content-type') === 'application/wasm' ? WebAssembly.instantiateStreaming(r, {}) : WebAssembly.instantiate(await r.arrayBuffer(), {}))).instance.exports }
+  // The address names the build, so another one comes only where something between here and the server heeds the path alone. It is asked for once more, past what was kept.
+  let e = await load(); if (!e.motes_new) { e = await load({ cache: 'reload' }).catch(() => e); if (!e.motes_new) console.warn('[bones] wgsl.wasm is of an older build than this page: no particles are drawn. Upload all files of the build together') }
+  const enc = new TextEncoder(), dec = new TextDecoder(); e.__wasm_call_ctors?.()
   const translate = (code, entry) => { const s = enc.encode(entry + '\n' + code), at = e.blood_alloc(s.length, 16) >>> 0; new Uint8Array(e.memory.buffer, at, s.length).set(s)
     const h = e.wgsl_run(at, s.length), n = Number(e.wgsl_len(h)), to = e.blood_alloc(n, 16) >>> 0; e.wgsl_take(h, to, n); const t = dec.decode(new Uint8Array(e.memory.buffer, to, n)); e.blood_free(at, s.length, 16); e.blood_free(to, n, 16)
     const [head, ...rest] = t.split('\n'); if (head !== 'ok') { const [, line, why] = /^no (\d+) ([^]*)$/.exec(t); throw Error(`${entry}, line ${line}: ${why}\n${code.split('\n')[line - 1]?.trim().slice(0, 200) ?? ''}`) }
     return { glsl: t.slice(t.indexOf('#version')), binds: rest.slice(0, rest.indexOf('')).map(l => l.split(' ')) } }
-  translate.aside = mover(e); return translate
+  if (e.motes_new) translate.aside = mover(e)
+  return translate
 }
 // The same file moves the particles of `vfx` (engine/motes/orders.blood): the third word says who asks, and `bytes` is what the buffer holds that gets the answer. That lies in the memory of the file
 // until the next time, and goes to the graphics card from there.
