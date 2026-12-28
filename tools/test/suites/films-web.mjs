@@ -1,0 +1,1 @@
+export default { run: ['node', 'tools/test/films-web.mjs'], of: ['engine/rhi/web/video.js', 'tools/test/films-web.mjs'], reads: ['tools/browser.mjs', 'games/video_demo/assets', 'tools/test/suites/films-web.mjs'], guess: 10, card: true }
