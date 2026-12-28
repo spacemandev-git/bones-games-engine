@@ -33,7 +33,8 @@ const SOFTWARE = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--i
 export const cardFree = () => { if (process.env.BONES_CARD_LOCK) spawnSync('sh', [join(import.meta.dirname, 'card-free.sh')], { stdio: 'inherit' }) }
 /** `more` goes to Chromium as it is, `headed` opens a window. With `old` a browser for pages that use WebGL2 instead of WebGPU: through Vulkan, Chromium without a window loses WebGL after half a second.
  *  `old` = 'software' has no graphics card at all: the processor draws, as in a container or a test machine.
- *  `home` is a folder in which the browser and the graphics driver keep what they stored, for a second visit; then a context comes back. */
+ *  `home` is a folder in which the browser and the graphics driver keep what they stored, for a second visit; then a context comes back.
+ *  A video decoded on the card takes the context of WebGL along when there is no window, so with `old` the processor decodes. */
 export async function launch(old = false, more = [], headed = false, home = '') {
   if (!driver()) { console.error(NO_DRIVER.join('. Do: ')); process.exit(1) }
   if (old !== 'software') cardFree()
@@ -44,7 +45,7 @@ export async function launch(old = false, more = [], headed = false, home = '') 
   if (!exe) { console.error(`no Chromium in ${cache}. Do: npx playwright-core install chromium, or set CHROME to a browser with WebGPU`); process.exit(1) }
   // SwiftShader is a Vulkan driver too: with another one named, the card would draw and nobody would notice.
   const plain = old === 'software', env = { ...process.env }; if (plain) delete env.VK_DRIVER_FILES
-  const how = { executablePath: exe, headless: !headed, ...((nvidia || home || plain) && { env: { ...env, ...(nvidia && !plain && { VK_DRIVER_FILES: nvidia, ...(egl && !process.env.__EGL_VENDOR_LIBRARY_FILENAMES && { __EGL_VENDOR_LIBRARY_FILENAMES: egl }) }), ...(home && { __GL_SHADER_DISK_CACHE_PATH: home, MESA_SHADER_CACHE_DIR: home }) } }), args: [...more, ...(old === 'software' ? [...hidden, ...SOFTWARE] : old ? [...hidden, '--ignore-gpu-blocklist', '--enable-gpu', ...angle, ...uncapped] : [...hidden, '--enable-unsafe-webgpu', '--enable-gpu', ...system, ...uncapped])] }
+  const how = { executablePath: exe, headless: !headed, ...((nvidia || home || plain) && { env: { ...env, ...(nvidia && !plain && { VK_DRIVER_FILES: nvidia, ...(egl && !process.env.__EGL_VENDOR_LIBRARY_FILENAMES && { __EGL_VENDOR_LIBRARY_FILENAMES: egl }) }), ...(home && { __GL_SHADER_DISK_CACHE_PATH: home, MESA_SHADER_CACHE_DIR: home }) } }), args: [...more, ...(old === 'software' ? [...hidden, ...SOFTWARE] : old ? [...hidden, '--ignore-gpu-blocklist', '--enable-gpu', '--disable-accelerated-video-decode', ...angle, ...uncapped] : [...hidden, '--enable-unsafe-webgpu', '--enable-gpu', ...system, ...uncapped])] }
   if (home) return chromium.launchPersistentContext(calm(join(home, 'profile')), { ...how, viewport: { width: 1280, height: 800 } })
   if (win) return (await chromium.launchPersistentContext(profile(), how)).browser()  // launch() below makes a profile of its own and takes no other
   const b = await chromium.launch(how), fresh = b.newPage.bind(b); if (!old) b.newPage = async o => seen(await fresh(o)); return b
