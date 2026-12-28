@@ -62,13 +62,13 @@ test('every ready screen goes into every kit starter, once, and tells what is in
     rmSync(dir, { recursive: true, force: true }); create(G, k, [], [], true); const src = readFileSync(join(dir, G + '.blood'), 'utf8'); if (!/\bkit\.Kit\b/.test(src) || !/\bfn frame\(mut g: Game\)/.test(src)) continue
     for (const [n, e] of Object.entries(all)) graft(G, n, n, e); graft(G, 'bag', 'chest', all.bag)
     const t = readFileSync(join(dir, G + '.blood'), 'utf8'); assert.equal(t.match(/screens: kit\.Screens/g).length, 1, k); for (const n of [...Object.keys(all), 'chest']) assert.equal(t.split(`g.${n}_screen()`).length, 2, `${k} ${n}`)
-    assert.ok(t.indexOf('g.bag_screen()') > t.indexOf('k.drawing()'), k); assert.match(readFileSync(join(dir, 'chest.blood'), 'utf8'), /struct ChestItem[^]*fn Game\.chest_screen[^]*"chest", g\.chest\)/)
-    const { head, lost } = screenNames(G); assert.deepEqual(lost, [], k); for (const [n, t] of [['bag', 'Bag'], ['shop', 'Shop'], ['skills', 'Skills'], ['hud', 'Hud'], ['chest', 'Chest']]) assert.match(head, new RegExp(`^screen ${n} ${t}$`, 'm'), `${k} ${n}`)
+    assert.ok(t.indexOf('g.bag_screen()') > t.indexOf('k.drawing()'), k); assert.ok(t.indexOf('abilities_keys(mut k)') > 0 && t.indexOf('abilities_keys(mut k)') < t.indexOf('k.ready()'), k); assert.match(readFileSync(join(dir, 'chest.blood'), 'utf8'), /struct ChestItem[^]*fn Game\.chest_screen[^]*"chest", g\.chest\)/)
+    const { head, lost } = screenNames(G); assert.deepEqual(lost, [], k); for (const [n, t] of [['bag', 'Bag'], ['shop', 'Shop'], ['skills', 'Skills'], ['abilities', 'Abilities'], ['hud', 'Hud'], ['chest', 'Chest']]) assert.match(head, new RegExp(`^screen ${n} ${t}$`, 'm'), `${k} ${n}`)
     assert.throws(() => graft(G, 'bag', 'bag', all.bag), /already/)
   }
 })
 test('the ready screens are in order in every theme and size, and are drawn with their sample', async () => {
   for (const n of Object.keys(ready())) { const r = await UI.ui.run(ctx, { do: 'check', what: n }); assert.ok(r.ok, r.text) }
   const r = await UI.ui.run(ctx, { do: 'look', what: 'bag', theme: 'Comic,Neon', size: 'phone', out: 'build/ui-test.png' }), p = load(join(ROOT, 'build/ui-test.png')); rmSync(join(ROOT, 'build/ui-test.png')); assert.ok(r.ok, r.text); assert.ok(p.w > 860 && p.h > 930)
-  await assert.rejects(UI.ui.run(ctx, { do: 'look', what: 'nothing' }), /one of: bag/)
+  await assert.rejects(UI.ui.run(ctx, { do: 'look', what: 'nothing' }), /one of: .*bag/)
 })
