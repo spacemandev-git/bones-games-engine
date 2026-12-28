@@ -12,9 +12,9 @@ const out = process.argv[2], D = new URL('../data/', import.meta.url).pathname, 
 const B = (d, n) => lines(`${D}${d}/${n}.jsonl`).map(fromBones), R = n => lines(`${D}rivals/${n}.jsonl`), M = {}
 for (const n of ['crypt', 'rogue', 'cave', 'isle', 'ridge', 'platform']) { M[`new-${n}`] = B('new', n); M[`old-${n}`] = B('old', n) }
 for (const n of ['agent2-floor', 'agent2-stage', 'rot-digger', 'rot-cellular']) M[n] = R(n)
-// A stage of the ridge is made for the engine's stronger hero; the picture says so, since the number of strips no longer does.
-// CAUTION: these numbers were wrong (`bones level many` says steps of 3, gaps of 4 for the ridge's hero); kept as the judges of round two saw it. Mend before a third round.
-const strong = l => l.view === 'side' && /^ridge-/.test(l.id), tag = (p, l) => { if (!strong(l)) return p; const q = new Pic(p.w, p.h + 16, 0xffffff); q.text(2, 2, 'STRONGER HERO: STEPS OF 5, GAPS OF 7', 0x000000, 2); q.paste(p, 0, 16); return q }
+// A stage of the ridge is made for the engine's own small hero, who jumps less far than the starter's; the picture says so.
+// Until 28 Dec 2026 this line said "stronger hero: steps of 5, gaps of 7", which was wrong; both judgings saw that. `bones level many` gives the numbers below.
+const strong = l => l.view === 'side' && /^ridge-/.test(l.id), tag = (p, l) => { if (!strong(l)) return p; const q = new Pic(p.w, p.h + 16, 0xffffff); q.text(2, 2, 'HERO OF THIS STAGE: STEPS OF 3 CELLS. GAPS OF 4', 0x000000, 2); q.paste(p, 0, 16); return q }
 const used = new Set(), code = () => { for (;;) { let s = ''; for (let i = 0; i < 4; i++) s += 'ABCDEFGHJKLMNPQRSTUVWXYZ'[(r() * 24) | 0]; if (!used.has(s)) { used.add(s); return s } } }
 const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = (r() * (i + 1)) | 0;[a[i], a[j]] = [a[j], a[i]] } return a }
 const copy = l => JSON.parse(JSON.stringify({ ...l, more: undefined })), put = (l, x, y, c) => { l.rows[y] = l.rows[y].slice(0, x) + c + l.rows[y].slice(x + 1) }
