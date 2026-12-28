@@ -140,6 +140,23 @@ fn tangents(a: math.Vec3, b: math.Vec3, c: math.Vec3, ta: math.Vec2, tb: math.Ve
     if det.abs() < 0.000000000001 { return (math.Vec3.X, math.Vec3.Y) }
     (e1.scale(d2.y).sub(e2.scale(d1.y)).scale(1.0 / det).normalize_or_zero(), e2.scale(d1.x).sub(e1.scale(d2.x)).scale(1.0 / det).normalize_or_zero())
 }
+/// The numbers of a baked relief, red and green and blue from -1 to 1, with which a surface looks along `lean`: what whoever shows it makes of these three axes comes out as that.
+pub fn baked_for(lean: math.Vec3, red: math.Vec3, green: math.Vec3, up: math.Vec3) -> math.Vec3 {
+    let (a, b, c) = (green.cross(up), up.cross(red), red.cross(green))
+    let all = red.dot(a)
+    if all.abs() < 0.0000001 { return math.Vec3.Z }
+    v3(lean.dot(a), lean.dot(b), lean.dot(c)).scale(if all < 0.0 { -1.0 } else { 1.0 }).normalize_or_zero()
+}
+/// The tangent of each corner of each triangle, and in `w` the side of the third axis, which green points along.
+fn corner_ways(g: geo.Mesh) -> Vec<math.Vec4> {
+    let t = g.tangents()
+    [if t.is_empty() { math.Vec4.ZERO } else { math.Vec4.new(t[c.to_u64() * 4], t[c.to_u64() * 4 + 1], t[c.to_u64() * 4 + 2], -t[c.to_u64() * 4 + 3]) } for c in g.idx]
+}
+/// Which ways red and green lean between three corners from `at` on.
+fn leaning(ways: [math.Vec4], at: u64, w: [f32; 3], up: math.Vec3) -> (math.Vec3, math.Vec3) {
+    let t = ways[at].truncate().scale(w[0]).add(ways[at + 1].truncate().scale(w[1])).add(ways[at + 2].truncate().scale(w[2]))
+    (t, up.cross(t).scale(ways[at].w))
+}
 /// The colour of a corner, white where a mesh has none.
 priv fn tone_of(g: geo.Mesh, i: u64) -> math.Vec3 { if g.color.len() > 0 { v3(g.color[i * 4], g.color[i * 4 + 1], g.color[i * 4 + 2]) } else { math.Vec3.ONE } }
 /// Unwraps the solid meshes of a model into one square of `side` texels, no two triangles sharing a spot, and paints
@@ -191,7 +208,12 @@ pub fn atlas(m: geo.Model, side: u32) -> geo.Model {
         brightest = fmax(brightest, fmax(e.x, fmax(e.y, e.z)))
     } }
     let made = o.materials.len().to_u32()
-    let next: u64 = 0
+    let (next, shown): (u64, u64) = (0, 0)
+    let baked = false
+    for i in 0..m.meshes.len() { if solid[i] && m.materials.len() > 0 {
+        let k = m.materials[m.meshes[i].material.to_u64()]
+        baked = baked || k.baked && k.normal_tex >= 0
+    } }
     for i in 0..m.meshes.len() {
         let g = m.meshes[i]
         if !solid[i] {
@@ -206,12 +228,10 @@ pub fn atlas(m: geo.Model, side: u32) -> geo.Model {
             let fresh = Keys.new(c.tri.len() * 3)
             for f in c.tri {
                 let v = [g.idx[f.to_u64() * 3].to_u64(), g.idx[f.to_u64() * 3 + 1].to_u64(), g.idx[f.to_u64() * 3 + 2].to_u64()]
-                let spot: Vec<math.Vec2> = []
                 for k in v {
                     let q = onto(c.axis, g.at(k)).sub(c.lo).scale(lo)
                     if c.turned { q = v2(q.y, q.x) }
                     q = q.add(c.at)
-                    spot.push(q)
                     let e = fresh.entry(k, t.vertex_count().to_u32())
                     if e.to_u64() == t.vertex_count() {
                         let _ = t.add(g.at(k), g.normal_at(k), q.x / n, q.y / n)
@@ -228,6 +248,23 @@ pub fn atlas(m: geo.Model, side: u32) -> geo.Model {
                     }
                     t.idx.push(e)
                 }
+            }
+        }
+        // A baked relief leans along the tangents of its own mesh, and is baked again for those of the new one.
+        let (from, onto_ways): (Vec<math.Vec4>, Vec<math.Vec4>) = ([], [])
+        if baked && look.normal_tex >= 0 {
+            if look.baked { from = corner_ways(g) }
+            onto_ways = corner_ways(t)
+        }
+        let at_corner: u64 = 0
+        for _c in parts[i] {
+            let c = all[shown].clone()
+            shown += 1
+            for f in c.tri {
+                let v = [g.idx[f.to_u64() * 3].to_u64(), g.idx[f.to_u64() * 3 + 1].to_u64(), g.idx[f.to_u64() * 3 + 2].to_u64()]
+                let spot = [v2(t.uv[t.idx[at_corner + k].to_u64() * 2] * n, t.uv[t.idx[at_corner + k].to_u64() * 2 + 1] * n) for k in 0..3u64]
+                let corner = at_corner
+                at_corner += 3
                 let uv = [if g.uv.len() > 0 { v2(g.uv[k * 2], g.uv[k * 2 + 1]) } else { math.Vec2.ZERO } for k in v]
                 let (su, sv) = tangents(g.at(v[0]), g.at(v[1]), g.at(v[2]), uv[0], uv[1], uv[2])
                 let (du, dv) = tangents(g.at(v[0]), g.at(v[1]), g.at(v[2]), spot[0], spot[1], spot[2])
@@ -283,8 +320,17 @@ pub fn atlas(m: geo.Model, side: u32) -> geo.Model {
                     if look.normal_tex >= 0 {
                         // The bump leans the same way in space; only its directions in the picture change.
                         let q = texel(m.textures[look.normal_tex.to_u64()], tu.x, tu.y)
-                        let lean = su.scale(q.x - 0.5).add(sv.scale(q.y - 0.5))
-                        tilt = v3(0.5 + lean.dot(du), 0.5 + lean.dot(dv), q.z)
+                        if onto_ways.is_empty() {
+                            // Green says up, and v grows downwards.
+                            let lean = su.scale(q.x - 0.5).sub(sv.scale(q.y - 0.5))
+                            tilt = v3(0.5 + lean.dot(du), 0.5 - lean.dot(dv), q.z)
+                        } else {
+                            let up = g.normal_at(v[0]).scale(w[0]).add(g.normal_at(v[1]).scale(w[1])).add(g.normal_at(v[2]).scale(w[2]))
+                            let (a, b) = if from.is_empty() { (su, sv.neg()) } else { leaning(from, f.to_u64() * 3, w, up) }
+                            let lean = a.scale(q.x * 2.0 - 1.0).add(b.scale(q.y * 2.0 - 1.0)).add(up.scale(q.z * 2.0 - 1.0)).normalize_or_zero()
+                            let (e, h) = leaning(onto_ways, corner, w, up)
+                            tilt = baked_for(lean, e, h, up).scale(0.5).add(math.Vec3.splat(0.5))
+                        }
                     }
                     for k in 0..3u32 {
                         color.pixels[px * 4 + k.to_u64()] = byte(geo.to_srgb(axis_of(col, k)))
@@ -299,7 +345,7 @@ pub fn atlas(m: geo.Model, side: u32) -> geo.Model {
         o.meshes.push(move t)
     }
     let base = o.textures.len().to_i32()
-    let mat = geo.Material { albedo: math.Vec3.ONE, rough: 1.0, metal: 1.0, albedo_tex: base, normal_tex: base + 1, orm_tex: base + 2 }
+    let mat = geo.Material { albedo: math.Vec3.ONE, rough: 1.0, metal: 1.0, albedo_tex: base, normal_tex: base + 1, orm_tex: base + 2, baked }
     o.textures.push(move color)
     o.textures.push(move bump)
     o.textures.push(move orm)

@@ -76,6 +76,8 @@ pub struct Scene {
     tree: Bvh
     /// Per triangle corner.
     nrm: Vec<math.Vec3> = []
+    /// Per triangle corner its tangent and in `w` the side of the third axis, which green points along; only where something has a baked relief.
+    along: Vec<math.Vec4> = []
     uv: Vec<math.Vec2> = []
     col: Vec<math.Vec3> = []
     mat: Vec<u32> = []
@@ -110,6 +112,8 @@ pub fn Scene.new(m: geo.Model, clip: str, t: f32) -> Scene {
     let skins = [skin_matrices_of(m, i, world) for i in 0..m.skeletons.len()]
     let pos: Vec<math.Vec3> = []
     let nrm: Vec<math.Vec3> = []
+    let along: Vec<math.Vec4> = []
+    let some_baked = m.materials.any({ k => k.baked && k.normal_tex >= 0 })
     let uv: Vec<math.Vec2> = []
     let col: Vec<math.Vec3> = []
     let mat: Vec<u32> = []
@@ -160,6 +164,11 @@ pub fn Scene.new(m: geo.Model, clip: str, t: f32) -> Scene {
             col.push(if g.color.len() > 0 { v3(g.color[i * 4], g.color[i * 4 + 1], g.color[i * 4 + 2]) } else { math.Vec3.ONE })
         }
         for _t in 0..g.idx.len() / 3 { mat.push(g.material) }
+        if some_baked {
+            let ways = if g.material.to_u64() < m.materials.len() && m.materials[g.material.to_u64()].baked { geo.Mesh { pos: spread(p), nrm: spread(n), uv: g.uv.clone(), idx: g.idx.clone() }.tangents() } else { [] }
+            // The mesh is posed already, and a mirror image has its texture the other way round by itself.
+            for c in g.idx { along.push(if ways.is_empty() { math.Vec4.ZERO } else { math.Vec4.new(ways[c.to_u64() * 4], ways[c.to_u64() * 4 + 1], ways[c.to_u64() * 4 + 2], -ways[c.to_u64() * 4 + 3] * side_of(s.1, g.joints.len() == 0)) }) }
+        }
         parts += 1
     }
     let ids = [i.to_u32() for i in 0..pos.len()]
@@ -179,9 +188,16 @@ pub fn Scene.new(m: geo.Model, clip: str, t: f32) -> Scene {
     if cut.len() == 0 { cut.push(false) }
     let veiled = [k.alpha is .Blend && k.albedo_tex >= 0 && see_through(m.textures[k.albedo_tex.to_u64()]) for k in m.materials]
     if veiled.len() == 0 { veiled.push(false) }
-    Scene { light: Curve.new(), bytes: geo.Steps.new { x => byte(geo.to_srgb(x)) }, tree: move tree, over: move over, veiled: move veiled, cut: move cut, nrm: move nrm, uv: move uv, col: move col, mat: move mat, looks: if m.materials.len() > 0 { m.materials.clone() } else { [geo.Material {}] }, images: m.textures.clone(), lo, hi, pos: move pos, own: move own, from: move from, rest: move rest }
+    Scene { light: Curve.new(), bytes: geo.Steps.new { x => byte(geo.to_srgb(x)) }, tree: move tree, over: move over, veiled: move veiled, cut: move cut, nrm: move nrm, along: move along, uv: move uv, col: move col, mat: move mat, looks: if m.materials.len() > 0 { m.materials.clone() } else { [geo.Material {}] }, images: m.textures.clone(), lo, hi, pos: move pos, own: move own, from: move from, rest: move rest }
 }
 
+fn spread(v: [math.Vec3]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(v.len() * 3)
+    for p in v { for f in [p.x, p.y, p.z] { out.push(f) } }
+    out
+}
+/// -1 for a node that shows its mesh as a mirror does: the normals still point outwards there, but the triangles go round the other way.
+fn side_of(m: math.Mat4, rigid: bool) -> f32 { if rigid && m.determinant() < 0.0 { -1.0 } else { 1.0 } }
 /// A triangle that a tree is not to know is shut to a point.
 fn shut(mut v: Vec<u32>, t: u64) {
     v[t * 3 + 1] = v[t * 3]
@@ -458,7 +474,14 @@ fn Scene.place(s: Scene, o: math.Vec3, d: math.Vec3, far: f32, tri: u32) -> Met 
         let t = texel(s.images[m.emissive_tex.to_u64()], uv.x, uv.y)
         glow = glow.mul(v3(s.light.of(t.x), s.light.of(t.y), s.light.of(t.z)))
     }
-    if m.normal_tex >= 0 {
+    if m.normal_tex >= 0 && m.baked && s.along.len() > 0 && s.along[k].w != 0.0 {
+        // As MikkTSpace asks: nothing is made a unit long before all is added up. From behind, a hill is a hollow.
+        let t = texel(s.images[m.normal_tex.to_u64()], uv.x, uv.y).by(2.0).minus(v3(1.0, 1.0, 1.0))
+        let up = s.nrm[k].by(w0).plus(s.nrm[k + 1].by(w1)).plus(s.nrm[k + 2].by(w2))
+        let way = s.along[k].truncate().by(w0).plus(s.along[k + 1].truncate().by(w1)).plus(s.along[k + 2].truncate().by(w2))
+        let lean = norm(way.by(t.x).plus(up.cross(way).by(t.y * s.along[k].w)).plus(up.by(t.z)))
+        n = if flat.on(norm(g)) < 0.0 { lean.neg() } else { lean }
+    } else if m.normal_tex >= 0 {
         let t = texel(s.images[m.normal_tex.to_u64()], uv.x, uv.y)
         let (e1, e2) = (b.minus(a), c.minus(a))
         let (d1, d2) = (v2(ub.x - ua.x, ub.y - ua.y), v2(uc.x - ua.x, uc.y - ua.y))
@@ -466,7 +489,8 @@ fn Scene.place(s: Scene, o: math.Vec3, d: math.Vec3, far: f32, tri: u32) -> Met 
         if det.abs() > 0.0000000001 {
             let tu = norm(e1.by(d2.y).minus(e2.by(d1.y)).by(1.0 / det))
             let tv = norm(e2.by(d1.x).minus(e1.by(d2.x)).by(1.0 / det))
-            n = norm(n.plus(tu.by((t.x - 0.5) * 1.6)).plus(tv.by((t.y - 0.5) * 1.6)))
+            // Green says up, and v grows downwards.
+            n = norm(n.plus(tu.by((t.x - 0.5) * 1.6)).minus(tv.by((t.y - 0.5) * 1.6)))
         }
     }
     Met { p, n, flat, sun, col, glow, rough, metal, opacity, mat }

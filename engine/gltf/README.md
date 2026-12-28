@@ -107,7 +107,10 @@ It draws with `gfx.Batch`: `batch.add(import.model)` is all a file needs.
   Without a warning: moves that go on past their last key by a rule hold still there, and uneven scale of a parent under "scale of the parent is not inherited" is only near. A skinned mesh follows its bones alone, as in most engines; Maya moves it once more if its own node was moved too. Versions before 6000 are refused with a sentence.
 - An FBX says its own unit. Old Blender text files (6100) call their metres centimetres, so a model comes out 100 times too small; a warning says so when it is less than 30 cm at its widest, and `Options.unit: 1.0` sets it right.
 - A file of moves alone, or of curves, holds no polygons: it loads, and `gltf.unseen(model)` says that there is nothing to see. `asset`, scenes and the tools say why a file cannot be read; an empty one and a note of Git LFS are named as such.
-- One set of texture coordinates per mesh, always repeating. Tangents are not kept: shaders derive them.
+- One set of texture coordinates per mesh, always repeating.
+- Normal maps are read as Blender, Maya, Substance and Marmoset bake them: against MikkTSpace tangents. Those are worked out again from the mesh (`geo.Mesh.tangents`), so a file needs none, and
+  tangents of another kind in a file are not used. Such a material says `geo.Material.baked`. The mesh must be the one the map was baked for: the same triangles, coordinates and normals.
+- Green says up in a normal map (OpenGL). A map whose green says down (DirectX) is recognised by its slopes, turned round, and named in `Import.warnings`.
 - An unlit material becomes a purely emissive one. Sheen and transmission keep their strength, not their colour or volume.
 
 Rotations come out of matrices by Shepperd's method, 1978.

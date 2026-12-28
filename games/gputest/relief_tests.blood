@@ -1,0 +1,95 @@
+namespace gputest
+
+const CLEAR_AIR: gfx.Environment = gfx.Environment { fog_density: 0.0 }
+/// A thing as it stands, by itself, from the front and a little from the side.
+fn cube_shot(m: geo.Model, at: math.Mat4, joints: [math.Mat4]) -> Vec<u8> needs { rhi.Host } { cube_under(m, at, joints, CLEAR_AIR, []) }
+fn cube_under(m: geo.Model, at: math.Mat4, joints: [math.Mat4], air: gfx.Environment, lamps: [gfx.Light]) -> Vec<u8> needs { rhi.Host } {
+    let f = plain()
+    let b = gfx.Batch.new(f)
+    let id = b.add(m)
+    if joints.len() > 0 { b.push_skinned(id, at, joints) } else { b.push(id, at) }
+    let out = shoot_from(mut f, mut b, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 2.6) }, air, lamps)
+    b.free()
+    out
+}
+/// How far two pictures are apart on average, over the pixels where they do not both show what an empty one shows.
+fn cubes_apart(a: [u8], b: [u8], none: [u8]) -> f32 {
+    let (sum, n): (f32, f32) = (0.0, 0.0)
+    for i in 0..a.len() / 4 { if a[i * 4 + 1] != none[i * 4 + 1] || b[i * 4 + 1] != none[i * 4 + 1] {
+        for k in 0..3u64 { sum += (a[i * 4 + k].to_i32() - b[i * 4 + k].to_i32()).abs().to_f32() / 3.0 }
+        n += 1.0
+    } }
+    sum / std.f32.max(n, 1.0)
+}
+fn cube_turn(k: u32) -> math.Mat4 { math.Mat4.from_rotation_y(k.to_f32() * 1.1 + 0.4).mul(math.Mat4.from_rotation_x(k.to_f32() * 2.3 + 0.5)) }
+/// The same mesh hanging on one joint, or half on each of two.
+fn on_joints(m: geo.Model) -> geo.Model {
+    let q = m.clone()
+    for i in 0..q.meshes[0].vertex_count() {
+        for j in [0u32, 1, 0, 0] { q.meshes[0].joints.push(j) }
+        for w in if i % 2 == 0 { [1.0f32, 0.0, 0.0, 0.0] } else { [0.5f32, 0.5, 0.0, 0.0] } { q.meshes[0].weights.push(w) }
+    }
+    q
+}
+test "a baked relief makes a cushion the cube it was baked from: standing, hung on joints, stretched and in a mirror" {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let (soft, hard) = model.cushion(512)
+        let loose = soft.clone()
+        loose.materials[0].baked = false
+        let none = cube_shot(hard, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, 900.0)), [])
+        let mirror = math.Mat4.from_scale(math.Vec3.new(-1.0, 1.0, 1.0))
+        for k in 0..6u32 {
+            let at = cube_turn(k)
+            let want = cube_shot(hard, at, [])
+            let got = cubes_apart(cube_shot(soft, at, []), want, none)
+            let off = cubes_apart(cube_shot(loose, at, []), want, none)
+            let joint = cubes_apart(cube_shot(on_joints(soft), math.Mat4.IDENTITY, [at, at]), want, none)
+            let other = cubes_apart(cube_shot(soft, at.mul(mirror), []), cube_shot(hard, at.mul(mirror), []), none)
+            dbg("side $k: $got of 255 apart, on joints $joint, in a mirror $other, without tangents $off")
+            assert got < 1.2 && joint < 1.2 && other < 1.2 && off > got * 3.0
+        }
+    }
+}
+test "a lamp and a low sun throw no stripes on a face whose corners lean away from it" {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let (soft, hard) = model.cushion(512)
+        let night = gfx.Environment { sun_color: math.Vec3.ZERO, fog_density: 0.0 }
+        let low = gfx.Environment { sun_dir: math.Vec3.new(0.9, 0.2, 0.3), fog_density: 0.0 }
+        let none = cube_shot(hard, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, 900.0)), [])
+        for k in 0..6u32 {
+            let lamp = [gfx.Light { pos: math.Vec3.new(3.4, 1.0, 1.2), range: 16.0, color: math.Vec3.new(40.0, 40.0, 40.0) }]
+            let by_lamp = cubes_apart(cube_under(soft, cube_turn(k), [], night, lamp), cube_under(hard, cube_turn(k), [], night, lamp), none)
+            let by_sun = cubes_apart(cube_under(soft, cube_turn(k), [], low, []), cube_under(hard, cube_turn(k), [], low, []), none)
+            dbg("side $k: by a lamp $by_lamp of 255 apart, by a low sun $by_sun")
+            // The highlight of the lamp is a little off where eight bits hold the normal. Stripes were 5 of 255.
+            assert by_lamp < 2.0 && by_sun < 1.0
+        }
+    }
+}
+test "coats, skin and sheets take a baked relief as well, and new colours leave it as it is" {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let (soft, hard) = model.cushion(512)
+        let none = cube_shot(hard, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, 900.0)), [])
+        let looks: [(str, geo.Material); 4] = [("coat", geo.Material { clearcoat: 0.0, sheen: 0.7, ..hard.materials[0] }), ("skin", geo.Material { skin: 1.0, ..hard.materials[0] }), ("both sides", geo.Material { double_sided: true, ..hard.materials[0] }), ("sheet", geo.Material { alpha: .Blend, opacity: 0.7, ..hard.materials[0] })]
+        for (name, k) in looks {
+            let (a, b) = (soft.clone(), hard.clone())
+            a.materials[0] = geo.Material { normal_tex: 0, baked: true, ..k }
+            b.materials[0] = k
+            let far = cubes_apart(cube_shot(a, cube_turn(1), []), cube_shot(b, cube_turn(1), []), none)
+            a.materials[0].baked = false
+            let off = cubes_apart(cube_shot(a, cube_turn(1), []), cube_shot(b, cube_turn(1), []), none)
+            dbg("$name: $far of 255 apart, without tangents $off")
+            // Under skin the light spreads along the soft normals, which are another shape: it only comes closer.
+            assert if name == "skin" { far < off } else { far < 1.5 && off > far * 2.0 }
+        }
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let id = b.add(soft)
+        b.repaint(id, soft)
+        b.push(id, cube_turn(2))
+        assert cubes_apart(shoot_from(mut f, mut b, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 2.6) }, CLEAR_AIR, []), cube_shot(hard, cube_turn(2), []), none) < 1.2
+    }
+}

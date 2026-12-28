@@ -1,0 +1,121 @@
+namespace geo
+
+fn way_at(t: [f32], v: u64) -> math.Vec3 { math.Vec3.new(t[v * 4], t[v * 4 + 1], t[v * 4 + 2]) }
+/// A square of one metre facing +Z, `u` to the right and `v` down.
+fn card() -> Mesh {
+    let m = Mesh { name: "card" }
+    for (x, y) in [(0.0f32, 0.0f32), (1.0f32, 0.0f32), (1.0f32, 1.0f32), (0.0f32, 1.0f32)] { let _ = m.add(math.Vec3.new(x, 1.0 - y, 0.0), math.Vec3.Z, x, y) }
+    m.tri(0, 3, 2)
+    m.tri(0, 2, 1)
+    m
+}
+
+test "a tangent points where u grows, whichever way the texture lies" {
+    let m = card()
+    for i in 0..4u64 { assert way_at(m.tangents(), i).distance(math.Vec3.X) < 0.00001 }
+    // v down seen from the front: turned round against the way of the triangles, as in every glTF.
+    for i in 0..4u64 { assert m.tangents()[i * 4 + 3] == -1.0 }
+    // A quarter turn, then mirrored.
+    let q = m.clone()
+    for i in 0..4u64 {
+        q.uv[i * 2] = m.uv[i * 2 + 1]
+        q.uv[i * 2 + 1] = 1.0 - m.uv[i * 2]
+    }
+    for i in 0..4u64 { assert way_at(q.tangents(), i).distance(math.Vec3.Y.neg()) < 0.00001 && q.tangents()[i * 4 + 3] == -1.0 }
+    for i in 0..4u64 { q.uv[i * 2] = -q.uv[i * 2] }
+    for i in 0..4u64 { assert way_at(q.tangents(), i).distance(math.Vec3.Y) < 0.00001 && q.tangents()[i * 4 + 3] == 1.0 }
+}
+test "round a ball the tangents run along the circles, and close at the seam" {
+    let m = sphere(1.0, 48)
+    let t = m.tangents()
+    for v in 0..m.vertex_count() {
+        let n = m.normal_at(v)
+        assert way_at(t, v).dot(n).abs() < 0.0001 && (way_at(t, v).length() - 1.0).abs() < 0.0001
+        // The poles have no direction of their own.
+        if n.y.abs() < 0.95 { assert way_at(t, v).dot(math.Vec3.new(n.z, 0.0, -n.x).normalize_or_zero()) > 0.998 }
+    }
+    // Either side of it knows only its own triangles, so they differ by the turn of one of 48: in the program that baked as well as here.
+    for r in 2..23u64 {
+        let (a, b) = (r * 49, r * 49 + 48)
+        assert m.at(a).distance(m.at(b)) < 0.0001 && way_at(t, a).dot(way_at(t, b)) > 0.985
+    }
+}
+test "each triangle counts by its angle, and neither by its size nor by how it was cut" {
+    // Six triangles round a point of a cone, one of them cut in two: the pieces weigh what the whole did.
+    let whole = Mesh {}
+    let n = math.Vec3.new(0.1, 0.2, 1.0).normalize_or_zero()
+    let rim = [math.Vec3.new((k.to_f32() * 1.0471976).cos() * (1.0 + 0.3 * (k % 2).to_f32()), (k.to_f32() * 1.0471976).sin(), -0.2 * (k % 3).to_f32()) for k in 0..6u32]
+    let _ = whole.add(math.Vec3.ZERO, n, 0.0, 0.0)
+    for p in rim { let _ = whole.add(p, n, p.x + 0.2 * p.y, p.y * p.y * 0.3 - p.y) }
+    let cut = whole.clone()
+    for k in 0..6u32 { whole.tri(0, k + 1, (k + 1) % 6 + 1) }
+    let mid = rim[0].mix(rim[1], 0.5)
+    let spot = whole.uv.clone()
+    let _ = cut.add(mid, n, (spot[2] + spot[4]) * 0.5, (spot[3] + spot[5]) * 0.5)
+    cut.tri(0, 1, 7)
+    cut.tri(0, 7, 2)
+    for k in 1..6u32 { cut.tri(0, k + 1, (k + 1) % 6 + 1) }
+    assert way_at(whole.tangents(), 0).distance(way_at(cut.tangents(), 0)) < 0.001
+}
+test "the seam of a mirrored texture leans both ways once it has vertices for both" {
+    // Two squares side by side whose texture is the same, mirrored at the edge between them.
+    let m = Mesh { name: "halves" }
+    for (x, y, u) in [(-1.0f32, 0.0f32, 1.0f32), (0.0f32, 0.0f32, 0.0f32), (1.0f32, 0.0f32, 1.0f32), (-1.0f32, 1.0f32, 1.0f32), (0.0f32, 1.0f32, 0.0f32), (1.0f32, 1.0f32, 1.0f32)] {
+        let _ = m.add(math.Vec3.new(x, 1.0 - y, 0.0), math.Vec3.Z, u, y)
+        for f in [x, y, u, 1.0] { m.color.push(f) }
+        for j in [0u32, 1, 2, 3] { m.joints.push(j) }
+        for w in [0.4f32, 0.3, 0.2, 0.1] { m.weights.push(w) }
+    }
+    for k in [0u32, 1u32] {
+        m.tri(k, k + 3, k + 4)
+        m.tri(k, k + 4, k + 1)
+    }
+    let was = m.clone()
+    assert m.split_mirrored() && m.problem().is_empty()
+    // Only the two in the middle were doubled, and everything else went with them.
+    assert m.vertex_count() == 8 && m.triangle_count() == 4
+    let t = m.tangents()
+    for i in 0..m.idx.len() {
+        let (v, w) = (m.idx[i].to_u64(), was.idx[i].to_u64())
+        assert m.at(v) == was.at(w) && m.uv[v * 2] == was.uv[w * 2] && m.color[v * 4] == was.color[w * 4] && m.joints[v * 4 + 3] == 3
+        let left = i / 6 == 0
+        assert way_at(t, v).distance(if left { math.Vec3.X.neg() } else { math.Vec3.X }) < 0.00001
+        assert t[v * 4 + 3] == if left { 1.0 } else { -1.0 }
+    }
+    // Nothing is left to split, and what was never mirrored stays as it is.
+    assert !m.split_mirrored()
+    let b = box(math.Vec3.ONE)
+    let bare = b.clone()
+    assert !b.split_mirrored() && b.pos.len() == bare.pos.len()
+}
+test "what has no texture, no size or no triangles is no trouble" {
+    let m = card()
+    m.uv = []
+    assert m.tangents().len() == 0 && !m.split_mirrored()
+    assert Mesh {}.tangents().len() == 0
+    let flat = card()
+    for f in mut flat.uv { f = 0.5 }
+    let t = flat.tangents()
+    for i in 0..4u64 { assert way_at(t, i).dot(math.Vec3.Z).abs() < 0.0001 && (way_at(t, i).length() - 1.0).abs() < 0.0001 }
+    let bad = card()
+    bad.tri(0, 0, 1)
+    assert bad.tangents().len() == 16 && !bad.split_mirrored()
+}
+
+fn high(x: f32, y: f32) -> f32 { (x * 0.35 + (y * 0.11).sin()).sin() + (x * 0.23 + y * 0.29).cos() }
+/// The relief of round hills, `up`: green says up.
+fn hills(up: bool, scale: f32) -> Image {
+    let p = Image { w: 64, h: 64, srgb: false, pixels: [] }
+    for y in 0..64u32 { for x in 0..64u32 {
+        let (fx, fy) = (x.to_f32(), y.to_f32())
+        let (dx, dy) = ((high(fx + 1.0, fy) - high(fx - 1.0, fy)) * 0.5 * scale, (high(fx, fy + 1.0) - high(fx, fy - 1.0)) * 0.5 * scale)
+        let n = math.Vec3.new(-dx, if up { dy } else { -dy }, 1.0).normalize_or_zero()
+        for f in [n.x, n.y, n.z] { p.pixels.push((f * 127.5 + 128.0).to_u8()) }
+        p.pixels.push(255)
+    } }
+    p
+}
+test "a relief tells by itself which way its green points" {
+    assert hills(true, 1.0).green_down() == .Some(false) && hills(false, 1.0).green_down() == .Some(true)
+    assert hills(true, 0.0).green_down() is .None
+}
