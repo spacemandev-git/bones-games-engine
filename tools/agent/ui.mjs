@@ -25,7 +25,7 @@ export function shapes(sources) {
 /// One type as `Names.parse` in engine/ui/form_check.blood reads it.
 const said = (t, all) => {
   const inner = /^(?:std\.)?(Vec|Option)<(.*)>$/.exec(t.trim()); if (inner) { const of = said(inner[2], all); return inner[1] === 'Option' ? of : `list(${/^group\((.*)\)$/.exec(of)?.[1] ?? ''})` }
-  const k = t.split('.').at(-1), s = all.get(k); if (NUMBER.test(k)) return 'num'; if (k === 'bool') return 'yes'; return s?.words ? `word(${s.words.join('|')})` : s ? `group(${k})` : 'text'
+  const k = t.split('.').at(-1), s = all.get(k); if (NUMBER.test(k)) return 'num'; if (k === 'Vec3') return 'group(Vec3)'; if (k === 'bool') return 'yes'; return s?.words ? `word(${s.words.join('|')})` : s ? `group(${k})` : 'text'
 }
 /// Which struct a screen is shown with: of `show(mut g.k, "bag", g.bag)` the type of the field `bag` of Game, then of any field of that name, else the struct of the screen's own name.
 function shownWith(name, expr, b, all, game) {
@@ -37,15 +37,19 @@ const literal = (c, a) => { const m = /^\u0001(\d+)\u0001$/.exec((a ?? '').trim(
 export function screenNames(g) {
   const files = bloods(g), assets = join(ROOT, 'games', g, 'assets'), uis = walk(assets).filter(f => f.endsWith('.ui')); if (!uis.length && !files.some(f => /\bScreens\b/.test(readFileSync(f, 'utf8')))) return { head: '', lost: [] }
   const b = book(files), source = files.map(f => readFileSync(f, 'utf8')), all = shapes(source), game = source.map(t => /\bstruct Game\s*\{[^]*?\n\}/.exec(t)?.[0]).find(Boolean) ?? '', out = [], lost = [], texts = new Map(uis.map(f => [rel(f).slice(rel(assets).length + 1).replace(/\.ui$/, ''), readFileSync(f, 'utf8')])), written = [...texts.values()].join('\n')
+  if ([...all.values()].some(v => v.fields?.some(([, t]) => /\bVec3\b/.test(t)))) out.push('Vec3 x:num y:num z:num')
   for (const [k, v] of all) if (v.fields) out.push(`${k} ${v.fields.map(([f, t]) => `${f}:${said(t, all)}`).join(' ')}`)
   const at = c => { let n = 0; while (n + 1 < c.file.lines.length && c.file.lines[n + 1] <= c.at) n++; return `${rel(c.file.f)}:${n + 1}` }, asked = new Set(), screens = c => /screen/i.test(c.on) || /\bs$/.test(c.on)
   for (const c of b.calls) {
     if (c.name === 'show' && c.args.length === 3) { const n = literal(c, c.args[1]); if (n === undefined) continue; const t = shownWith(n, c.args[2], b, all, game); if (t) out.push(`screen ${n} ${t}`)
       if (!texts.has(n) && screens(c)) lost.push(`${at(c)} screen: there is no assets/${n}.ui${texts.size ? `; there is: ${[...texts.keys()].join(' ')}` : `. A ready one: bones ui list, then bones ui add ${g} NAME`}`) }
     if ((c.name === 'did' || c.name === 'moved') && c.args.length === 1) { const n = literal(c, c.args[0]); if (n === undefined) continue; asked.add(n); const key = c.name === 'did' ? '(?:does|sets|drops)' : 'moves'
-      if (texts.size && screens(c) && !new RegExp(`\\b${key}="?${n}\\b`).test(written)) { const has = [...new Set([...written.matchAll(new RegExp(`\\b${key}="?([\\w-]+)`, 'g'))].map(m => m[1]))]; lost.push(`${at(c)} screen: no screen has ${c.name === 'did' ? 'does' : 'moves'}=${n}${has.length ? `; there is: ${has.join(' ')}` : ''}`) } }
+      if (texts.size && screens(c) && !new RegExp(`\\b${key}="?${n}\\b${c.name === 'did' ? `|^\\s*prompt\\s+${n}\\b` : ''}`, 'm').test(written)) { const has = [...new Set([...written.matchAll(new RegExp(`\\b${key}="?([\\w-]+)`, 'g'))].map(m => m[1]))]; lost.push(`${at(c)} screen: no screen has ${c.name === 'did' ? 'does' : 'moves'}=${n}${has.length ? `; there is: ${has.join(' ')}` : ''}`) } }
   }
   if (asked.size) out.push(`actions ${[...asked].join(' ')}`)
+  // Keys and entities that a screen names: nothing is said where the code makes such names itself.
+  const binds = b.calls.filter(c => c.name === 'bind' && c.args.length >= 3).map(c => literal(c, c.args[0])); if (binds.every(Boolean)) out.push(`bound forward back left right ${binds.join(' ')}`)
+  const scenes = walk(assets).filter(f => f.endsWith('.scene')); if (scenes.length && !b.calls.some(c => c.name === 'open_with' || c.name === 'edit')) out.push(`places ${[...new Set(scenes.flatMap(f => [...readFileSync(f, 'utf8').matchAll(/^\s*entity\s+([\w-]+)/gm)].map(m => m[1])))].join(' ')}`)
   const pictures = walk(assets).filter(f => f.endsWith('.png')).map(f => rel(f).slice(rel(assets).length + 1, -4)), given = b.calls.filter(c => c.name === 'picture' && screens(c)).map(c => literal(c, c.args[0])).filter(Boolean); if (pictures.length + given.length) out.push(`pictures ${[...pictures, ...given].join(' ')}`)
   return { head: out.join('\n'), lost }
 }
@@ -66,15 +70,17 @@ const within = (src, re, what) => { const m = re.exec(src); if (!m) throw new Re
 export function graft(g, name, as, entry) {
   const dir = join(ROOT, 'games', g), all = bloods(g).map(f => ({ f, t: readFileSync(f, 'utf8') })), main = all.find(x => /\bstruct Game\s*\{/.test(x.t)); if (!main) throw new Refusal(`${g} has no struct Game`, 'write the lines yourself: bones ui show NAME prints them')
   const files = [], type = as.split(/[_-]/).map(w => w[0].toUpperCase() + w.slice(1)).join(''), Old = name.split(/[_-]/).map(w => w[0].toUpperCase() + w.slice(1)).join(''), ns = within(main.t, /^namespace\s+(\S+)/m, 'its namespace')[1]
-  const code = entry.blood.replace(/^namespace \S+$/m, `namespace ${ns}`).replaceAll(new RegExp(`\\b${Old}(?=[A-Z]|\\b)`, 'g'), type).replaceAll(new RegExp(`\\b${name}_screen\\b`, 'g'), `${as}_screen`).replaceAll(`"${name}"`, `"${as}"`).replaceAll(new RegExp(`\\bg\\.${name}\\b`, 'g'), `g.${as}`)
+  const code = entry.blood.replace(/^namespace \S+$/m, `namespace ${ns}`).replaceAll(new RegExp(`\\b${Old}(?=[A-Z]|\\b)`, 'g'), type).replaceAll(new RegExp(`\\b${name}_(screen|keys)\\b`, 'g'), `${as}_$1`).replaceAll(`"${name}"`, `"${as}"`).replaceAll(new RegExp(`\\bg\\.${name}\\b`, 'g'), `g.${as}`)
   for (const m of code.matchAll(/^(?:@derive\([^)]*\)\s*)?(?:pub )?(?:struct|enum) (\w+)/gm)) { const at = all.find(x => new RegExp(`\\b(struct|enum) ${m[1]}\\b`).test(x.t)); if (at) throw new Refusal(`${rel(at.f)} already has a type ${m[1]}`, `give the screen another name: bones ui add ${g} ${name} --as my_${name}`) }
   if (new RegExp(`^\\s*(pub )?${as}\\s*:`, 'm').test(within(main.t, /\bstruct Game\s*\{[^]*?\n\}/, 'struct Game')[0])) throw new Refusal(`struct Game already has a field ${as}`, `give the screen another name: bones ui add ${g} ${name} --as my_${name}`)
   const out = join(dir, as + '.blood'), asset = join(dir, 'assets', as + '.ui'); for (const f of [out, asset]) if (existsSync(f)) throw new Refusal(`${rel(f)} is there already`, `give the screen another name with --as, or look at yours: bones ui look ${rel(asset)}`)
   let t = main.t; const field = [/\bscreens\s*:\s*kit\.Screens\b/.test(t) ? '' : '    /// Screens from assets/*.ui.\n    screens: kit.Screens = kit.Screens {}\n', `    ${as}: ${type} = ${type}.sample()\n`].join('')
   t = t.replace(/(\bstruct Game\s*\{[^]*?\n)(\})/, (_, a, z) => a + field + z)
-  // The screens come after the world and the game's own display, before what modules draw.
-  const call = `    g.${as}_screen()\n`, frame = within(t, /\bfn frame\(mut g: Game\)[^{]*(?:\{[^}]*\}[^{]*)?\{\n[^]*?\n\}/, 'fn frame(mut g: Game)'), body = frame[0], lines = body.split('\n'), at = lines.findIndex(l => /^\s*g\.organs\.show\(/.test(l))
+  // The screens come after the world and the game's own display, before what finishes the picture: what is drawn after `k.show()` nobody sees.
+  const call = `    g.${as}_screen()\n`, frame = within(t, /\bfn frame\(mut g: Game\)[^{]*(?:\{[^}]*\}[^{]*)?\{\n[^]*?\n\}/, 'fn frame(mut g: Game)'), body = frame[0], lines = body.split('\n'), at = lines.findLastIndex(l => /^ {4}\S/.test(l) && /\bk\.show(_flat)?\(|\bg\.(?!screens\b)[\w.\[\]]+\.show\(mut g\.k\b/.test(l))
   lines.splice(at > 0 ? at : lines.length - 1, 0, call.trimEnd()); t = t.replace(body, () => lines.join('\n'))
+  // The keys that a screen names are bound before the kit is ready.
+  if (new RegExp(`^fn ${as}_keys\\(`, 'm').test(code)) { const ready = /^([ \t]*)(\w+)\.ready\(\)/m; if (!ready.test(t)) throw new Refusal(`cannot find k.ready() in ${rel(main.f)}`, 'write the lines yourself: bones ui show NAME prints them'); t = t.replace(ready, (all, gap, k) => `${gap}${as}_keys(mut ${k})\n${all}`) }
   mkdirSync(dirname(asset), { recursive: true }); writeFileSync(asset, entry.ui.replace(new RegExp(`^screen ${name}\\b`, 'm'), `screen ${as}`)); writeFileSync(out, code); writeFileSync(main.f, t); files.push(asset, out, main.f)
   const pack = join(dir, 'package.blood'), p = readFileSync(pack, 'utf8'); for (const [dep, line] of [['ui', 'Dep { name: "ui" }'], ['plat', 'Dep { name: "plat", allow_ffi: true }']]) if (!p.includes(`name: "${dep}"`)) { writeFileSync(pack, readFileSync(pack, 'utf8').replace(/(deps:\s*\[)/, `$1${line}, `)); if (!files.includes(pack)) files.push(pack) }
   return files.map(rel)
@@ -98,7 +104,7 @@ export const UI = {
         const [g0, n] = words, g = game(g0), e = all[n]; if (!e) throw new Refusal(n ? `there is no ready screen "${n}"` : 'which screen?', `bones ui add ${g} NAME, with one of: ${Object.keys(all).join(', ')}`); const as = a.as ?? n; if (!/^[a-z][a-z0-9_]*$/.test(as)) throw new Refusal(`"${as}" is no name for a screen`, 'small letters, digits and _')
         const files = graft(g, n, as, e), key = /^screen \S+.*\bkey=(\w+)/m.exec(e.ui)?.[1]
         // A display and the counters that the game has drawn itself so far lie on each other.
-        const own = /^  window\b/m.test(e.ui) ? undefined : bloods(g).map(f => [rel(f), readFileSync(f, 'utf8').split('\n').findIndex(l => /\bfn Game\.hud\b/.test(l)) + 1]).find(x => x[1])
+        const own = n !== 'hud' ? undefined : bloods(g).map(f => [rel(f), readFileSync(f, 'utf8').split('\n').findIndex(l => /\bfn Game\.hud\b/.test(l)) + 1]).find(x => x[1])
         return { text: `${n} is in ${g}: ${files.join(', ')}\n${e.about}${key ? `\nIt opens with ${key.toUpperCase()}.` : ''}\nHow it looks: games/${g}/assets/${as}.ui, seen with: bones ui look ${g}/${as}\nWhat it shows and does: games/${g}/${as}.blood. Put your own things into g.${as}.${own ? `\nThe game draws counters of its own in ${own[0]}:${own[1]}, Game.hud: take out there what ${as} shows now, or they lie on each other.` : ''}\nThen: bones check ${g}, bones screenshot ${g}${key ? ` --play "wait 1s, press ${key.toUpperCase()}, wait 1s"` : ''}` }
       }
       const themes = a.theme ?? (a.all ? ALL.theme : 'Midnight'), sizes = a.size ?? (a.all ? ALL.size : 'wide'), out = a.out ? output(a.out, '.png') : ctx.session.path('shots', `ui-${Date.now().toString(36)}.png`)

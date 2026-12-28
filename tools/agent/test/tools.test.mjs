@@ -68,7 +68,7 @@ test('ideas map player language to several techniques and respect exclusions', (
 function workshop(t, ...games) {
   const root = mkdtempSync(join(tmpdir(), 'bones-games-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  for (const f of ['tools/bones', 'tools/browser.mjs', 'tools/libs.mjs', 'tools/windows.mjs', 'tools/wasm/held.mjs', 'tools/agent', 'package.json', 'workspace.blood', 'skills/bones/references/gameplay.md', ...games.map(g => 'games/' + g)]) cpSync(join(ROOT, f), join(root, f), { recursive: true })
+  for (const f of ['tools/bones', 'tools/browser.mjs', 'tools/libs.mjs', 'tools/windows.mjs', 'tools/videos.mjs', 'tools/wasm/held.mjs', 'tools/agent', 'package.json', 'workspace.blood', 'skills/bones/references/gameplay.md', ...games.map(g => 'games/' + g)]) cpSync(join(ROOT, f), join(root, f), { recursive: true })
   return root
 }
 test('before `npm ci` every command works that needs no browser, and the others name it', t => {
@@ -115,6 +115,11 @@ test('an idea without a known technique makes the game, ends well and says what 
   const root = workshop(t, 'starter'), result = spawnSync(join(root, 'tools/bones'), ['new', 'test_plain', '--idea', 'a lonely gardener who revives withered glimmerstones'], { encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr); assert.ok(existsSync(join(root, 'games/test_plain/test_plain.blood')))
   assert.match(result.stdout, /Not matched, which is no fault: .*glimmerstones.*plain starter.*bones guide "a lonely gardener/); assert.doesNotMatch(result.stdout, /No technique matches/)
+})
+test('an idea that asks for a screen is answered with the ready ones', t => {
+  const root = workshop(t, 'starter'), made = (name, idea) => { const r = spawnSync(join(root, 'tools/bones'), ['new', name, '--idea', idea], { encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout }
+  assert.match(made('test_shop', 'a shop where I buy three potions with coins and see them in my bag'), /Ready screens for it.*bones ui add test_shop shop, bones ui add test_shop bag/)
+  assert.doesNotMatch(made('test_coins', 'a lonely gardener gathers coins'), /ui add test_coins shop/)
 })
 test('NAME guide is guide NAME, and the browser build is found under every word for it', () => {
   const run = (...w) => { const r = spawnSync(process.execPath, ['tools/bones', ...w], { cwd: ROOT, encoding: 'utf8' }); return { code: r.status, text: r.stdout + r.stderr } }

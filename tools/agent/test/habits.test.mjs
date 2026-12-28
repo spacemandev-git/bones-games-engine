@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, Session } from '../core.mjs'
 import { check } from '../build.mjs'
+import { habit } from '../habits.mjs'
 import { scratch, sweep } from './scratch.mjs'
 
 const G = scratch('habits'), dir = join(ROOT, 'games', G), ctx = { session: new Session('test-habits') }; after(() => sweep())
@@ -16,6 +17,7 @@ const HABITS = [
   ['fn a(mut b: Box2) -> f32 {\n    LINE\n    hp + b.foe.hp\n}\n', 'let hp = eat(move b.foe)', 'let hp = eat(b.foe.clone())'],
   ['fn b(xs: [f32]) -> f32 {\n    LINE\n    while at + 1 < xs.len() { at += 1 }\n    xs[at]\n}\n', 'let at = 0', 'let at: u64 = 0'],
   ['fn c(xs: [f32]) {\n    LINE\n    for i in 0..3u64 { most += 1.5 }\n}\n', 'let most = 0', 'let most: f32 = 0.0'],
+  ['fn listed(xs: Vec<u32>) -> Vec<u32> {\n    LINE\n    b\n}\n', 'let b: Vec<u32> = [for x in xs { x * 2 }]', 'let b: Vec<u32> = [x * 2 for x in xs]'],
   ['fn d(mut l: Vec<Foe>, i: u64) {\n    LINE\n    l.clear()\n}\n', 'l.remove(i)', 'let _ = try l.remove(i)'],
   ['fn e(mut l: Vec<Foe>, i: u64) -> f32 {\n    let sum: f32 = 0.0\n    LINE\n    sum\n}\n', 'if i < l.len() { l.remove(i) }', 'if i < l.len() { let _ = try l.remove(i) }'],
   ['fn f(mut l: Vec<Foe>, i: u64) {\n    LINE\n    l.push(foe)\n}\n', 'let foe = l.remove(i)', 'let .Ok(foe) = try l.remove(i) else { return }'],
@@ -43,4 +45,9 @@ test('what only looks is not put back, and what a call reads beside the thing it
 test('a constant list gets its length', async () => {
   const say = await asked('const NAMES: [str] = ["a, b", "c"]\nfn n() -> u64 { NAMES.len() }\n'), line = /write it like this: (.*)/.exec(say); assert.equal(line?.[1], 'const NAMES: [str; 2] = ["a, b", "c"]', say)
   assert.equal(await asked(line[1] + '\nfn n() -> u64 { NAMES.len() }\n'), '')
+})
+test('a direction made 1 long is called by the name that others use', () => {
+  const src = 'let want = to.sub(b.pos).normalize().scale(14.0)', want = ['let want = to.sub(b.pos).normalize_or_zero().scale(14.0)']
+  assert.deepEqual(habit('dot_call', 'normalize', '', src, '', 1), want); assert.deepEqual(habit('unbound', 'no method `.normalized` on `math.Vec3`', '', src.replace('ize()', 'ized()'), '', 1), want)
+  assert.equal(habit('dot_call', 'normal', '', 'a.normal()', '', 1), undefined)
 })

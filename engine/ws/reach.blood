@@ -1,0 +1,102 @@
+/// Where browsers find a server's UDP socket. A program cannot know that by itself in every case: behind a router or in a container its own addresses are not
+/// those that the internet uses.
+namespace ws
+
+pub struct Reach {
+    /// IPv4 addresses, the owner's word or else what the network cards have.
+    pub ips: Vec<u32> = []
+    pub port: u16 = 0
+    /// The owner said so, so it holds for everybody.
+    pub named: bool = false
+    /// Whom to ask how the internet sees us, by STUN: a `place`. 0: nobody.
+    pub ask: u64 = 0
+}
+/// Addresses of network cards that are told at most.
+const CARDS: u64 = 8
+/// `said`: an address or a name, with a port when that is another than `port`; `stun:NAME:PORT`; `none`; or "", which takes the addresses of the network cards.
+/// Without `lan` only this machine gets in, so then it is always 127.0.0.1. A name is looked up once, which may take three seconds. `.Err` says what is wrong.
+pub fn Reach.of(said: str, port: u16, lan: bool) -> Result<Reach, str> needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs } {
+    if said == "none" { return .Ok(Reach {}) }
+    if !lan { return .Ok(Reach { ips: [0x7f000001], port }) }
+    let asks = said.starts_with("stun:")
+    if said.is_empty() || asks {
+        let r = Reach { port }
+        let mine = std.sys.Net.local_addrs() catch { std.sys.IoError { .. } => [] }
+        for a in mine { if a.bits() >> 24 != 127 && r.ips.len() < CARDS { r.ips.push(a.bits()) } }
+        if asks {
+            let at = named(said[5..], 3478)?
+            r.ask = place(at.0, at.1)
+        }
+        return .Ok(r)
+    }
+    let at = named(said, port)?
+    .Ok(Reach { ips: [at.0], port: at.1, named: true })
+}
+/// `NAME`, `NAME:PORT` or the same with an address.
+fn named(said: str, port: u16) -> Result<(u32, u16), str> needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs } {
+    let part = said.split(":")
+    let n = if part.len() > 1 { std.num.parse_u64(part[1]) ?? 0 } else { port.to_u64() }
+    if part.len() > 2 || n == 0 || n > 65535 || part[0].is_empty() { return .Err("$said is no name or IPv4 address, with or without a port") }
+    if (try std.sys.Ipv4Addr.parse(part[0])) is .Ok(a) { return .Ok((a.bits(), n.to_u16())) }
+    .Ok((look_up(part[0]) ?? return .Err("nobody knows an IPv4 address of ${part[0]}"), n.to_u16()))
+}
+/// Asks the system's name servers. By hand and not by `std.sys.Dns`, for that would have to stand in what every world that exists allows its server.
+fn look_up(name: str) -> Option<u32> needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs } {
+    let list = std.sys.Fs.read_text("/etc/resolv.conf") catch { _ => "" }
+    let who: Vec<std.sys.SocketAddr> = []
+    for l in list.split("\n") {
+        let w = l.trim().split(" ")
+        if w.len() < 2 || w[0] != "nameserver" { continue }
+        if (try std.sys.Ipv4Addr.parse(w[w.len() - 1])) is .Ok(a) { who.push(std.sys.SocketAddr.v4(a, 53)) }
+    }
+    let chance = std.sys.Random.bytes(2) catch { std.os.Errno { .. } => return .None }
+    let ask = question(name, std.bytes.load_u16_be(chance, 0)) ?? return .None
+    let fd = std.sys.Net.socket(.V4, .Datagram) catch { std.sys.IoError { .. } => return .None }
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true) catch { std.sys.IoError { .. } => return .None }
+    let got = std.bytes.Bytes.new()
+    for turn in 0..150u64 {
+        if turn % 50 == 0 { for a in who { let _ = std.sys.Net.send_to(fd, a, ask) catch { std.sys.IoError { .. } => 0 } } }
+        std.sys.Clock.sleep(std.time.millis(20))
+        loop {
+            got.clear()
+            let r = std.sys.Net.recv_from(fd, mut got, 2048) catch { std.sys.IoError { .. } => break }
+            if who.contains(r.addr) { if answered(got, ask) is .Some(ip) { return .Some(ip) } }
+        }
+    }
+    .None
+}
+/// A question for the IPv4 address of a name (RFC 1035).
+fn question(name: str, id: u16) -> Option<Vec<u8>> {
+    let q: Vec<u8> = []
+    q.push_u16_be(id)
+    for n in [0x0100u16, 1, 0, 0, 0] { q.push_u16_be(n) }
+    if name.len() > 250 { return .None }
+    for part in name.split(".") {
+        if part.is_empty() || part.len() > 63 { return .None }
+        q.push(part.len().to_u8())
+        q.push_str(part)
+    }
+    q.push(0)
+    q.push_u16_be(1)
+    q.push_u16_be(1)
+    .Some(q)
+}
+/// The first address in an answer to `q`, whatever other names lead to it.
+fn answered(b: [u8], q: [u8]) -> Option<u32> {
+    if b.len() < q.len() || b[0] != q[0] || b[1] != q[1] || b[2] & 0x80 == 0 || b[3] & 15 != 0 || !b[12..q.len()].eq(q[12..]) { return .None }
+    let at = q.len()
+    for _ in 0..std.bytes.load_u16_be(b, 6) {
+        // A name: parts with their length, until none, or a hint where the rest stands.
+        while at < b.len() && b[at] != 0 && b[at] < 192 { at += b[at].to_u64() + 1 }
+        if at >= b.len() { return .None }
+        at += if b[at] >= 192 { 2 } else { 1 }
+        if at + 10 > b.len() { return .None }
+        let (kind, n) = (std.bytes.load_u16_be(b, at), std.bytes.load_u16_be(b, at + 8).to_u64())
+        at += 10
+        if at + n > b.len() { return .None }
+        if kind == 1 && n == 4 { return .Some(std.bytes.load_u32_be(b, at)) }
+        at += n
+    }
+    .None
+}

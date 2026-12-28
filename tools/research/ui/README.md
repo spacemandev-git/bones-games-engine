@@ -10,6 +10,8 @@ cp -r tools/research/ui/t_shop games/ && tools/bones screenshot t_shop --size 12
 
 Each is the empty third-person starter (`bones new NAME --kind third --empty`) with its `hud` taken out, a file `screen.blood` (`hud.blood` in `t_hud`) put in, and `probe.blood`, which only serves the critic's pictures: `--env THEME=Timber` puts on a theme, `--env TEXT=1` sets text to 150 %. `t_talk` takes `--env DONE=1` (the line fully typed) and `--env READY=1` (the ready `dialogue` instead of mine); `t_lobby` takes `--env SCORES=1`.
 
+`screens/` holds the four games of the parts (bar and wheel, marks, bag, tree) once more as text files: `NAME.ui` goes into the game's `assets/`, `NAME.blood` in the place of `screen.blood`. `Game` gets the field `screens: kit.Screens = kit.Screens {}`, `frame` calls `screen(mut g)` always, `t_world` calls `signs(mut g)` in `step`, and `t_bag` and `t_tree` open their window once.
+
 ## What each cost
 
 Lines are those of the screen's file alone, without the starter's 86. "Builds" are pictures taken until it looked right; a check took 4 to 25 s and a picture 28 to 40 s on a busy machine. I stopped at the first picture that was right in its parts and did not polish: what the art director says of them is in the verdict. "Refused" are answers of the compiler or the tools; "silent" are tries that built and showed nothing.

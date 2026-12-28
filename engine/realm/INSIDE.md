@@ -6,6 +6,7 @@ For whoever changes this package. How to use it stands in [README.md](README.md)
 |---|---|
 | `gate.blood` | the server without sockets: whose packet it is, who is let in, limits, one tick in its parts |
 | `serve.blood` | sockets, settings, the loop, the status line, a clean end |
+| `lines.blood` | direct lines to browsers: cards in, cards out, packets to the gate |
 | `visit.blood` | the player's side, native and in browsers |
 | `accounts.blood`, `names.blood`, `pass.blood`, `limits.blood` | who somebody is, and what strangers may try |
 | `store.blood` | records, and the thread that saves them |
@@ -26,6 +27,7 @@ One session packet is one UDP packet, or one binary WebSocket message. Calls fro
 
 | Call | |
 |---|---|
+| 65528 | the card of a direct line, both ways, reliable; an empty one from the server: there are none here |
 | 65530 | a snapshot, `net.CALL_SNAPSHOT` |
 | 65531 | inputs, `Client.report` |
 | 65529 to a player | the gate's word, reliable. Byte 0 says how: 0 in, 1 no, 2 not now, 3 the server stops, 4 came in elsewhere. After 0 follow the id (u32), ticks a second (u8), ticks from one snapshot to the next (u8), and with accounts the length of a new ticket (u8, may be 0), the ticket, the name; after the others words for the player |
@@ -51,6 +53,15 @@ newest, asks there for a number to be said back, and once that came, answers the
 - `visit.blood` keeps the `Session` when a socket breaks and dials the socket again; it must not call `Session.dial` for that.
 - A program that was closed, or a browser page loaded anew, has lost the keys: it dials again, and `World.admit` gives the same person the same
   uid (and closes the older session). Keys are never written to disk.
+
+## A direct line beside the WebSocket
+1. In the world, the player's side (`net.Beside`) opens a data channel and tells its card. Older servers do not know the call and say nothing; after three cards it stops asking.
+2. `Realm.answer_cards` gives the card to `rtc.Host`, which makes a peer for this session's number and answers with ours. Where the browser says it is, is thrown away: it calls us. Both prints of certificates came through the session, so what
+   arrives on the line is from this visitor and nobody else.
+3. The first packet of the session on the line moves it there, `from` being `LINE | session id`, and the WebSocket is remembered as `home`. No question is asked first, unlike with a strange address: nobody else can be at the other end. The player's side
+   goes over once it has heard something over this WebSocket, or the server would know no way home.
+4. Either side that hears nothing on the line for a second goes home. `Session.moved` sends again what was on its way; numbers of packets see to it that nothing counts twice, and which way came first does not matter.
+5. A WebSocket that breaks meanwhile is dialled again while the line goes on, and becomes the new `home` with its first packet.
 
 ## Logging in
 **How a login and a tick stay apart.** A password costs about 15 ms of Argon2id, so its answer cannot be there when the session is welcomed. The

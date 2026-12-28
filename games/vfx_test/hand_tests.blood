@@ -1,0 +1,89 @@
+namespace vfx_test
+
+// What plays where no compute shader runs, as in browsers without WebGPU, beside what plays elsewhere.
+
+fn by_hand() -> vfx.Studio needs { rhi.Host } { vfx.Studio.new(W, H, vfx.VfxDesc { particles: 65536, by_hand: true }) }
+/// Plays effects both ways and compares where their particles are.
+fn same_places(names: [str], ticks: u32 = 45) needs { rhi.Host, plat.Plat } {
+    let (s, h) = (studio(), by_hand())
+    for n in names {
+        let text = (vfx.preset(n) ?? vfx.Effect {}).print()
+        let _ = play(mut s, text)
+        let a = run(mut s, if n == "fireworks" { 110 } else { ticks }, 8)
+        let _ = play(mut h, text)
+        let b = run(mut h, if n == "fireworks" { 110 } else { ticks }, 8)
+        let (alive, other, far, worst) = (0u32, 0u32, 0u32, 0.0f32)
+        assert a.len() == b.len()
+        for i in 0..a.len() / 12 {
+            let k = i * 12
+            let (la, lb) = (a[k + 7] > 0.0 && a[k + 3] < a[k + 7], b[k + 7] > 0.0 && b[k + 3] < b[k + 7])
+            if !la && !lb { continue }
+            alive += 1
+            if la != lb || a[k + 8].to_bits() != b[k + 8].to_bits() {
+                other += 1
+                continue
+            }
+            let d = math.Vec3.new(a[k], a[k + 1], a[k + 2]).distance(math.Vec3.new(b[k], b[k + 1], b[k + 2]))
+            worst = std.f32.max(worst, d)
+            if d > 0.03 { far += 1 }
+        }
+        dbg("$n: $alive alive, $other of them others, $far further than 3 cm apart, at most ${worst} m")
+        assert alive > 0 && other * 200 <= alive && far * 50 <= alive
+    }
+    assert rhi.take_error() == ""
+}
+test "the processor moves the same particles to the same places as compute shaders do: air, bounces and children" { provide { rhi.Host, plat.Plat } { same_places(["sparks", "explosion", "fireworks"]) } }
+test "the processor moves the same particles to the same places as compute shaders do: swirls and pulls" { provide { rhi.Host, plat.Plat } { same_places(["healing_aura", "smoke_column", "portal"]) } }
+test "the processor moves the same particles to the same places as compute shaders do: water, leaves and debris" { provide { rhi.Host, plat.Plat } { same_places(["waterfall", "splinters", "leaves"]) } }
+test "the processor begins a loop as full as compute shaders do, and with the same particles" { provide { rhi.Host, plat.Plat } { same_places(["fire", "smoke_column", "waterfall", "leaves", "tyre_smoke"], 2) } }
+test "without compute shaders a downpour is thinned, and it and what starts after it keep all their layers" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("vfx test", W, H, 1) == 0
+        let h = by_hand()
+        let (e, f) = (vfx.preset("rain") ?? vfx.Effect {}, vfx.preset("campfire") ?? vfx.Effect {})
+        let (rain, fire) = (h.fx.define(e), h.fx.define(f))
+        for k in [rain, fire] { let _ = h.fx.play(k, vfx.Place {}) }
+        let a = run(mut h, 40, 8)
+        let runs: Set<u32> = Set.new()
+        let n: u32 = 0
+        for i in 0..a.len() / 12 { if a[i * 12 + 7] > 0.0 && a[i * 12 + 3] < a[i * 12 + 7] {
+            runs.insert(a[i * 12 + 10].to_bits())
+            n += 1
+        } }
+        dbg("$n alive in ${runs.len()} layers, ${h.fx.dropped} left out")
+        let layers: u64 = 0
+        for x in [e, f] { for l in x.layers { if l.kind is .Sprites | .Trails | .Meshes { layers += 1 } } }
+        assert h.fx.dropped == 0 && n > 2000 && n < 7000 && runs.len() == layers
+    }
+}
+/// Plays effects both ways and compares the pictures, and that of the processor with an empty one.
+fn same_picture(names: [str], ticks: u32 = 12) needs { rhi.Host, plat.Plat } {
+    let (s, h) = (studio(), by_hand())
+    for n in names {
+        let e = vfx.preset(n) ?? vfx.Effect {}
+        // Without lamps and flashes, which light the ground even when no particle is drawn.
+        e.layers = [l.clone() for l in e.layers if !(l.kind is .Light | .Flash | .Shake)]
+        let text = e.print()
+        let _ = play(mut s, text)
+        let _ = run(mut s, ticks, 6)
+        let a = rhi.read_pixels(rhi.SCREEN, W, H, true)
+        let _ = play(mut h, text)
+        let _ = run(mut h, ticks, 6)
+        let b = rhi.read_pixels(rhi.SCREEN, W, H, true)
+        h.fx.clear()
+        h.render(vfx.stage_env("day"), vfx.aimed(5.0, 1.0), W, H, true)
+        let none = rhi.read_pixels(rhi.SCREEN, W, H, true)
+        let (shows, apart) = (0u32, 0u32)
+        for i in 0..a.len() {
+            let (x, y, z) = (a[i].to_i32(), b[i].to_i32(), none[i].to_i32())
+            shows += (y - z).abs().to_u32()
+            apart += (x - y).abs().to_u32()
+        }
+        dbg("$n: ${shows} from nothing, ${apart} from compute shaders")
+        assert shows > 500 && apart * 4 < shows
+    }
+    assert rhi.take_error() == ""
+}
+test "without compute shaders fire, smoke and sparks are in the picture as with them" { provide { rhi.Host, plat.Plat } { same_picture(["fire", "smoke_column", "sparks"]) } }
+test "without compute shaders trails, debris, blades and waves are in the picture as with them" { provide { rhi.Host, plat.Plat } { same_picture(["fireworks", "splinters", "shockwave", "explosion"]) } }
+test "without compute shaders what lasts opens as with them" { provide { rhi.Host, plat.Plat } { same_picture(["portal", "campfire", "jet_exhaust"], 5) } }

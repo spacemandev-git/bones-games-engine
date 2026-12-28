@@ -305,7 +305,7 @@ bones pieces guide                                      every word, and how a ga
 
 ## films
 packages: seq
-about: shots, moves and words in a scene, with a critic
+about: shots, moves and words in a scene, with a critic; a film from a file is `videos`
 A `.film` file next to a `.scene` file: shots in camera language, moves, words, fades. Named things of the scene are its actors.
 ```
 sequence arrival 8
@@ -351,18 +351,63 @@ sample                                                  // for `ui look` only
 @derive(ui.Shown) pub struct Bag { coins: u32 = 0, items: Vec<BagItem> = [] }   // BagItem too; enums are words
 g.screens.show(mut g.k, "bag", g.bag)            // every frame, after the world is drawn
 if g.screens.did("use") is .Some(i) { .. }       // the row, told once
-if g.screens.moved("move") is .Some(m) { .. }    // dragged from m.0 to m.1; with keys and pad Enter or A takes up the chosen one and puts it down
+if g.screens.moved("move") is .Some(m) { .. }    // dragged from m.0 to m.1, by keys and pad with Enter or A
 g.screens.open(mut g.k, "shop")                  // from your rules; also shut, is_open, num, text
 ```
 **Where**: `top-left top top-right left center right bottom-left bottom bottom-right`, or a `window`: it stops the round and frees the mouse.
 **Holders** (what is indented below): `row column grid list tree panel card tip`. With a list's name one for each row: `where="price<=coins"`, `empty="..."`, `most=5`, `at=chosen`. A box takes `w= h= gap= pad= align=`; `w=fill`, `w=40%`. On a phone rows of boxes fold.
-A skill tree: `tree skills x=col y=line after=needs on=learned`, with lines from each `name` to what comes after it; ready: `ui add my_game skills`.
+**While playing**: abilities with cool-downs, a wheel, marks in the world, and lists of the file's own, trees: `bones guide abilities`.
 **Parts**: `text small heading title number "words"` · `icon coin` · `picture map` · `bar health of=max icon=heart tone=danger` · `gauge` · `button "Buy" icon=coin does=buy off=price>coins` · `slot icon={icon} count=n badge=new|better|worse|worn locked=!open faint=used lacks=price>coins wait=left of=10 lasts=share key=1 moves=name drops=name` · `option "Row" picks=chosen` · `toggle slider choice field tabs` with `sets=name` · `table players on=me` with `col "Score" "{score}" right` · `map` · `prompt` · `spring rule space` · `draw name`: a room you fill in Blood, `if g.screens.room(mut g.k, "name") { .. g.k.ui.close() }`.
 **Values**: `{coins}`, `{time:clock}`, `{time:lap}`, `{speed:1}`, `{share:%}`, `{boss.name}`, `{nr}` the row. `if=quest` shows a line only then: `if="coins>=5 and !sold"`. `tip="words"` on any part.
 **Colours** `tone=`: `accent good warn danger quiet`, `common uncommon rare epic legendary`, `#ffcc00`.
 **Pictures**: every `icon=` takes an icon of the engine or a file: `icon=bread` is assets/bread.png. Small ones keep their pixels sharp.
 **Your own part**, used like any other: `part price` on the left edge, its lines below, then `price of=12`, where it says `{of}`.
 **The look** is the theme's: `KitDesc.theme`, see bones guide interface. Texts `"@key"` come from the game's words.
+
+## abilities
+packages: 
+about: on a screen from text while one plays: abilities with cool-downs, a wheel to choose from, marks over things, skill trees
+**`bones ui add my_game abilities`** puts a ready file into the game, with its Blood and its keys: four abilities, a wheel on Q, bars over foes. Change it with these words, which stand beside those of `bones guide screens`; the kit gives them their keys, buttons and places.
+```text
+given                                                   // lists of the file's own, that never change; `-` is an empty place
+  skills icon of act: sword 0.6 strike, flame 4 fire    // or a row on each line below. The game's `skills: Vec<f32>` adds what changes: `it`
+  tools name icon: Sword sword, "Old key" key
+abilities skills action={act} icon={icon} wait=it of=of does=cast     // key, click, thumb button; `did("cast")` only when it is ready
+wheel tools "{name}" action=tools icon={icon} sets=tool               // open while the key is held; also says= count= locked=; `did("tool")`
+mark over=chest up=1.4                                  // an entity of the scene, or over={at}, a `math.Vec3` of your struct
+  prompt use "Open" reach=2.5                           // the nearest answers: `did("use")`; hold=0.8
+  marker flag                                           // at the edge when out of sight; small
+mark foes over="foe_{nr}" up=2                          // over each of a list
+  bar health of=max text="{name}"                       // hidden while full and behind walls
+  says "Halt!" who="{name}" if=angry
+```
+`action=` names an action of `k.bind`. Places come from the `kit.Level` that the game draws.
+`slot {kind.icon} tip="{kind.name}" says="{kind.about}"`: the row of the list `kind` under `given` that begins with the word in the thing's `kind`.
+Icons: `heart star coin shield sword bolt potion key map flag gem bag flame leaf skull eye target lock trophy clock user home play pause check close plus minus info`. Any other is a picture of yours: `icon=snow` is assets/snow.png (`bones sprite guide` draws one).
+A skill tree: `tree skills on=learned` with the values `name x y after` (or `x=col y=line after=needs`): lines from each to what comes after it, and `open` is true where all it needs is learned; ready: `ui add my_game skills`.
+A bag with places: `Vec<Option<Item>>` keeps them empty, and `ui.put_down` moves, swaps and stacks what `moved` tells.
+`bones ui look my_game/play` draws all of it without the game; `bones ui check my_game/play` tries it.
+
+## videos
+packages: video
+about: a film from a file in the game: an opening, a cutscene, a television, a clip in a page
+Not to be mixed up with `films`: those the engine draws itself, camera and actors. This one plays what you filmed or rendered elsewhere.
+```
+bones video add film.mov my_game --name intro     any film becomes intro.mp4 and intro.webm in the game's assets
+bones video check my_game                         which film does not play somewhere, and the command that mends it
+```
+In the code only `intro.mp4` is named, everywhere:
+```
+k.roll("intro.mp4")                                                                  // in `init`: the opening film. Any key, tap or button skips it
+let tv = k.screen("news.mp4", kit.Screen { at: math.Vec3.new(0.0, 1.2, -3.0) })      // once: a television. In a scene: `video file=news.mp4 wide=1.6`
+```
+**Why two files.** Browsers, Macs, phones and Windows play the `.mp4` (H.264, AAC). Linux has no player that is on every machine, so a packed game brings a small one, and that reads the `.webm` (AV1, Opus). Browsers without H.264 take it as well.
+**`video add` needs ffmpeg** on your machine, not on the player's; without it the command says how to get it. Of a finished film `intro.mp4` in the assets it makes only what is missing: `bones video add games/my_game/assets/intro.mp4`.
+**Without the `.webm`** nothing breaks: on Linux the film plays where the player has GStreamer, else it is left out, the game goes on and the log says why. `bones check`, `bones preflight` and `tools/pack.sh` tell you before.
+**What it weighs.** The player adds 0.34 MB to a packed Linux game that names a video, and nothing to any other game or system. A minute of 1920x1080 is at most about 40 MB as `.webm` and 80 MB as `.mp4`, a quiet film a small part of that. A release for one system
+holds only the file it plays; the web page holds both, and each player loads one. Larger films are made 1920 pixels wide; `--whole` keeps them, for fast machines only.
+**Licences.** `tools/pack.sh` puts those of dav1d and Opus into `licences/third-party.txt` of every release, so there is nothing to do. Whoever hands out a program from a plain `blood build` adds [THIRD_PARTY.md](../THIRD_PARTY.md) to it. The rights to the film and its music are yours to see to; what is said of
+patents on AV1 stands with the package.
 
 ## interface
 packages: ui

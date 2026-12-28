@@ -22,6 +22,8 @@ import { UI } from './ui.mjs'
 import { FONT } from './font.mjs'
 import { WORDS } from './words.mjs'
 import { PUPPET } from './puppet.mjs'
+import { VIDEO } from './video.mjs'
+import { judge, told } from '../videos.mjs'
 import { PHONE } from './phone.mjs'
 import { preflight } from './preflight.mjs'
 import { isWorld, serverOf, crowd } from './world.mjs'
@@ -180,9 +182,12 @@ async function profileWeb(ctx, a) {
   return { ok: !m.gpuErrors && !m.errors.length && (!r.bad || !!a.save), text: `${browser.report(d, a.game)}\n${r.text}${a.save ? `\nbaseline saved: ${rel(base)}` : ''}${[load, crowded].filter(Boolean).map(n => '\nnote: ' + n).join('')}\ntrace: ${rel(file)} (open in ui.perfetto.dev)` }
 }
 
+/// The ready screens that an idea asks for: a bag, a shop, abilities. Coins alone ask for no shop.
+const screensFor = (idea, g) => understand(idea).needs.map(n => n.id === 'money' && !/\b(shop|store|buy|sell|trade|market|merchant)/i.test(idea) ? null : /`bones ui add my_game (\w+)`/.exec(n.use)?.[1]).filter(Boolean).map(n => `bones ui add ${g} ${n}`).join(', ')
 /// What `new` says of an idea in which it knows no technique. The game is made all the same.
-function unmatched(idea, kind) {
+function unmatched(idea, kind, ready) {
   const { left } = understand(idea), ask = idea.length > 80 ? '"your idea"' : JSON.stringify(idea)
+  if (ready && !left.length) return `The plan for it: bones guide ${ask}`
   return `Not matched, which is no fault: ${left.length ? left.join(', ') : 'no word of the idea names a ready technique'}${kind === undefined ? '; no kind of game either, so this is the plain starter (--kind picks one)' : ''}. The plan for it: bones guide ${ask}`
 }
 
@@ -203,7 +208,8 @@ export const OPS = {
       const lighting = design ? sceneSettings(kind, design) : []
       const to = blood.create(a.name, kind, settings, lighting, a.empty)
       const applied = [...settings.map(([key, , value]) => key + ' = ' + value), ...lighting.map(([block, field, value]) => block + ' ' + field + '=' + value)].join(', ')
-      const tips = design ? (applied ? '\nApplied  ' + applied : '') + '\n' + (design.hits.length || design.omit.length ? advice({ ...design, kind: undefined }) : unmatched(a.idea, kind)) : ''
+      const screens = design ? screensFor(a.idea, a.name) : ''
+      const tips = design ? (applied ? '\nApplied  ' + applied : '') + '\n' + (design.hits.length || design.omit.length ? advice({ ...design, kind: undefined }) : unmatched(a.idea, kind, screens)) + (screens ? `\nReady screens for it, text files with their Blood: ${screens}` : '') : ''
       const main = `${to}/${a.name}.blood`
       if (told && wholes.includes(kind)) {
         // What the plan says of this idea alone: who the player is, the calls for what was asked, what is not ready. The rest of a plan is on the page.
@@ -228,7 +234,7 @@ export const OPS = {
     const { count, wrong, lost } = read, idle = wrong.filter(l => /^\S+ \w+ words: /.test(l)), bad = [...wrong.filter(l => !idle.includes(l)), ...lost]
     const what = [[bad.length - lost.length, 'mistake', 'in its recipes'], [lost.length, 'name', `that point${lost.length > 1 ? '' : 's'} to nothing`]].filter(x => x[0]).map(([n, one, where]) => `${n} ${one}${n > 1 ? 's' : ''} ${where}`).join(' and ')
     if (bad.length) throw new Refusal(`${text}, but there ${bad.length === 1 ? 'is' : 'are'} ${what}\n${bad.slice(0, 16).join('\n')}${bad.length > 16 ? `\n… ${bad.length - 16} more` : ''}${idle.length ? '\n' + idle.join('\n') : ''}`)
-    return { text: `${text}${count ? `, and ${count === 1 ? 'its recipe reads' : `its ${count} recipes read`} well` : ''}${idle.length ? '\nnote: ' + idle.join('\nnote: ') : ''}` }
+    return { text: `${text}${count ? `, and ${count === 1 ? 'its recipe reads' : `its ${count} recipes read`} well` : ''}${[...idle, ...told(judge(join(ROOT, 'games', a.game, 'assets')))].map(n => '\nnote: ' + n).join('')}` }
   } },
   test: { about: 'Runs the tests of one package, or of all.', args: { package: { type: 'string', pos: 0, about: 'engine/NAME, games/NAME or just NAME' }, name: { type: 'string', about: 'only tests whose title contains this' } }, run: async (ctx, a) => ({ text: await blood.test(ctx, a.package && pkg(a.package), a.name) }) },
   lint: { about: 'Style and correctness advice for our own files.', args: { package: { type: 'string', pos: 0, about: 'engine/NAME, games/NAME or just NAME' } }, run: async (ctx, a) => ({ text: await blood.lint(ctx, a.package && pkg(a.package)) }) },
@@ -383,7 +389,7 @@ export const OPS = {
       const r = await exec('build/players', words, { signal: ctx.signal, timeout: 86400000 }); return { ok: r.code === 0, text: r.all.trim().split('\n').slice(-60).join('\n') }
     }
   },
-  ...MAKE, ...CHARACTER, ...LIBRARY, ...ORGAN, ...GRAFT, ...UI, ...PUPPET, ...FONT, ...WORDS, ...PHONE,
+  ...MAKE, ...CHARACTER, ...LIBRARY, ...ORGAN, ...GRAFT, ...UI, ...PUPPET, ...VIDEO, ...FONT, ...WORDS, ...PHONE,
   ...preflight({ session, target, complaints, shotFile }),
   guide
 }

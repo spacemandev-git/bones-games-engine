@@ -15,7 +15,7 @@ Lengths are metres on a person of 1.86.
 
 **`colours`** Names for colours: any key is a name of your own, any value #rrggbb or a plain word such as navy. skin eyes hair lips main second trim cloak leather metal have a value without this line.
 
-**`drawn`** Draws somebody as an earlier version of Bones did: `drawn as=0.7` has the broad level shoulders, narrow cloaks, stiff skirts and wide arms of that time; `drawn as=0.8` the face and the hair of low-poly people before 0.9, and with a `seed` the very person. 0.7 has those too.
+**`drawn`** Draws somebody as an earlier version of Bones did: `drawn as=0.7` has the broad level shoulders, narrow cloaks, stiff skirts and wide arms of that time; `drawn as=0.8` the face, the hair and the body of low-poly people before 0.9, and with a `seed` the very person. 0.7 has those too.
 
 | | | |
 | --- | --- | --- |
@@ -33,6 +33,7 @@ Lengths are metres on a person of 1.86.
 | | | |
 | --- | --- | --- |
 | `age` | 1 to 110 | years, 2 to 95 |
+| `trial` | 0 to 3 | TRIAL, not to stay |
 | `sex` | female, male, any |  |
 | `build` | slim, average, athletic, strong, stout, heavy, lanky, curvy |  |
 | `proportions` | natural, heroic, stylised, toy, round | `round` is small and round all over, with a large head and the face of a child |

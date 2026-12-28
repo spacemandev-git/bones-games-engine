@@ -45,19 +45,30 @@ test('a wrong word in a screen or a theme is told with its line, all at once', a
   const { wrong, lost } = await misread(ctx, G), all = [...wrong, ...lost].join('\n')
   for (const l of [/assets\/bag\.ui:4 screen: .*`cuont`.*did you mean `count`/, /assets\/bag\.ui:5 screen: there is no part `buton`; did you mean `button`/, /a\.blood:\d+ theme: `accent golden`: it takes a colour/, /a\.blood:\d+ theme: a theme has no `buton`; did you mean `button`/, /a\.blood:\d+ theme: there is no theme `Paper`; there are Midnight/, /a\.blood:15 screen: no screen has does=eat|a\.blood:16 screen: no screen has does=drink; there is: eat/]) assert.match(all, l)
 })
+test('a slip in what a screen shows while playing is told: a key, an entity, a list of its own', async () => {
+  write({
+    'a.blood': `namespace a\n@derive(ui.Shown) pub struct Play { skills: Vec<f32> = [], tool: u64 = 0, foes: Vec<Option<math.Vec3>> = [] }\nfn init() { k.bind("cast", "Cast", app.KEY_Q, kit.PAD_X)\n k.bind("tools", "Tools", app.KEY_T, kit.PAD_Y) }\nfn Game.go(mut g: Game) {\n    g.screens.show(mut g.k, "play", g.play)\n    if g.screens.did("jump") is .Some(i) { }\n    if g.screens.did("tool") is .Some(i) { }\n    if g.screens.did("cast") is .Some(i) { }\n}\nstruct Game { play: Play, screens: kit.Screens = kit.Screens {} }\n`,
+    'assets/world.scene': 'scene w\nentity door at=0,0,0\n  mesh box\nentity hut of=door\n',
+    'assets/play.ui': 'given\n  skills icon act: flame cast, sword kast\n  tools name icon: Axe sword\nabilities skills action={act} icon={icon} wait=it does=cast\nwheel tools "{nmae}" action=tols sets=tool\nmark over=doors\n  prompt cast "Open"\nmark foes over={it} up=2\n  marker skul\n'
+  })
+  const { head } = screenNames(G); assert.match(head, /^bound .*\bcast tools$/m); assert.match(head, /^places door hut$/m); assert.match(head, /^Play skills:list\(\) tool:num foes:list\(Vec3\)$/m)
+  const { wrong, lost } = await misread(ctx, G), all = [...wrong, ...lost].join('\n')
+  for (const l of [/play\.ui:4 screen: .*binds no key `kast`.*did you mean `cast`/, /play\.ui:5 screen: .*`nmae`.*did you mean `name`/, /play\.ui:5 screen: .*binds no key `tols`.*`tools`/, /play\.ui:6 screen: the scene has no entity `doors`; did you mean `door`/, /play\.ui:9 screen: there is no icon `skul`; did you mean `skull`/, /a\.blood:7 screen: no screen has does=jump/]) assert.match(all, l)
+  assert.equal(all.split('\n').length, 6, all)
+})
 test('every ready screen goes into every kit starter, once, and tells what is in the way', () => {
   const all = ready(); assert.ok(Object.keys(all).length >= 3); for (const [n, e] of Object.entries(all)) { assert.ok(e.about && e.blood, n); assert.match(e.ui, new RegExp(`^screen ${n}\\b`, 'm')) }
   for (const k of Object.keys(kinds())) {
     rmSync(dir, { recursive: true, force: true }); create(G, k, [], [], true); const src = readFileSync(join(dir, G + '.blood'), 'utf8'); if (!/\bkit\.Kit\b/.test(src) || !/\bfn frame\(mut g: Game\)/.test(src)) continue
     for (const [n, e] of Object.entries(all)) graft(G, n, n, e); graft(G, 'bag', 'chest', all.bag)
     const t = readFileSync(join(dir, G + '.blood'), 'utf8'); assert.equal(t.match(/screens: kit\.Screens/g).length, 1, k); for (const n of [...Object.keys(all), 'chest']) assert.equal(t.split(`g.${n}_screen()`).length, 2, `${k} ${n}`)
-    assert.ok(t.indexOf('g.bag_screen()') > t.indexOf('k.drawing()'), k); assert.match(readFileSync(join(dir, 'chest.blood'), 'utf8'), /struct ChestItem[^]*fn Game\.chest_screen[^]*"chest", g\.chest\)/)
-    const { head, lost } = screenNames(G); assert.deepEqual(lost, [], k); for (const [n, t] of [['bag', 'Bag'], ['shop', 'Shop'], ['skills', 'Skills'], ['hud', 'Hud'], ['chest', 'Chest']]) assert.match(head, new RegExp(`^screen ${n} ${t}$`, 'm'), `${k} ${n}`)
+    assert.ok(t.indexOf('g.bag_screen()') > t.indexOf('k.drawing()'), k); assert.match(t.slice(t.indexOf('g.chest_screen()')), /^g\.chest_screen\(\)\n    .*\.show(_flat)?\(/, `${k}: the screens stand right before what finishes the picture`); assert.ok(t.indexOf('abilities_keys(mut k)') > 0 && t.indexOf('abilities_keys(mut k)') < t.indexOf('k.ready()'), k); assert.match(readFileSync(join(dir, 'chest.blood'), 'utf8'), /struct ChestItem[^]*fn Game\.chest_screen[^]*"chest", g\.chest\)/)
+    const { head, lost } = screenNames(G); assert.deepEqual(lost, [], k); for (const [n, t] of [['bag', 'Bag'], ['shop', 'Shop'], ['skills', 'Skills'], ['abilities', 'Abilities'], ['hud', 'Hud'], ['chest', 'Chest']]) assert.match(head, new RegExp(`^screen ${n} ${t}$`, 'm'), `${k} ${n}`)
     assert.throws(() => graft(G, 'bag', 'bag', all.bag), /already/)
   }
 })
 test('the ready screens are in order in every theme and size, and are drawn with their sample', async () => {
   for (const n of Object.keys(ready())) { const r = await UI.ui.run(ctx, { do: 'check', what: n }); assert.ok(r.ok, r.text) }
   const r = await UI.ui.run(ctx, { do: 'look', what: 'bag', theme: 'Comic,Neon', size: 'phone', out: 'build/ui-test.png' }), p = load(join(ROOT, 'build/ui-test.png')); rmSync(join(ROOT, 'build/ui-test.png')); assert.ok(r.ok, r.text); assert.ok(p.w > 860 && p.h > 930)
-  await assert.rejects(UI.ui.run(ctx, { do: 'look', what: 'nothing' }), /one of: bag/)
+  await assert.rejects(UI.ui.run(ctx, { do: 'look', what: 'nothing' }), /one of: .*bag/)
 })
