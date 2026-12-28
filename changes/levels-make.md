@@ -7,3 +7,6 @@
 - `gen`: `via=hall` on a `way` or `loop` for the rooms that are always on it; `place … each in=ROLE` for one thing in every such room; `height 0.1,0.9,0.4` for the line of the ground from the side; `roof` for hills over passages and cliffs that hang down; room shapes `cross` and `ring`.
 - `bones level check` and `bones level many` say in plain words what is dull, in how many levels, at which line and what to write instead: no foe on the way, end rooms with nothing in them, long stretches of nothing, a piece again and again, one plan for all seeds, seeds nearly alike. In code: `gen.Spread.dull`.
 - `gen.Level.tour`: the cells that whoever wins a level walks through, keys and gates in order. `gen.Level.way`, `gen.Level.loops`.
+
+### Fixed
+- The starter `platform` no longer paints the dark wall of a cave into the open sky below a cliff.
