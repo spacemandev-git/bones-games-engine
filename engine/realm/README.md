@@ -49,6 +49,7 @@ impl realm.World for Town {
 - **Talking to many.** `s.tell(uid, call, data, true)` arrives once and in order; without `true` it may get lost. Tell those near, never everybody: a thousand who talk to
   a thousand are a million words. Whoever's line fills up with reliable words is taken for too slow and has to leave. What must not be missed goes by `tell`, not by `put`: a number that changes twice between two snapshots is seen once.
 - **Shape.** `net.Shape` says how large numbers get, which are `rare` and which must be seen `soon`. It saves bytes, and shows actions with the next snapshot: [net](../net/README.md).
+- **Hits and secrets.** `s.hull(kind, ..)` and `s.shot` judge a shot by what the shooter's screen showed; `net.Field { to: .Owner }`, `net.Place.key` and `s.hide` keep from a player what they may not know: [net](../net/README.md).
 - **Traits are pure.** A `World` reaches no files, clocks or sockets. Hand work for them to the program around it.
 - **Rules in a package of their own** (so that the client has them too) cannot implement `World` there without depending on `realm`, and Blood implements a trait only beside the trait
   or the type. Wrap them in the server's package: `pub struct Town { rules: town_rules.Town }`, and implement `World` for that.

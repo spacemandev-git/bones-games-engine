@@ -39,6 +39,34 @@ for w in std.mem.take(mut s.outbox) { .. }      // what `tell` has for them
 - **`Shape`** says how many bits a number needs and which are `rare` (name, clothes): those travel only when they change.
 - **Clients** call `Client.show(mut seen)` once a frame for everything in view; it allocates nothing once `seen` has grown.
 
+**Shots by what the shooter saw** (`recall.blood`). Others stand on a screen where they were some ticks ago, so a shot that was on target there finds them gone on the server. Say which kinds can be hit, and the server remembers them for `ServerDesc.recall` ticks:
+```blood
+s.hull(PLAYER, net.Hull { radius: 0.4, height: 1.8 })   // before the first member comes. `wide` and `deep` make a box; `hull_of(id, ..)` for one who crouches
+if s.shot(uid, from, to) is .Some(h) { .. }             // at once: h.id, h.up (over 1.5: the head), h.side (a shield in front), h.part, h.gone
+let late = s.late(uid)                                  // when a shell is fired; keep it
+if s.fly(uid, late, was, now, 0.1) is .Some(h) { .. }   // each tick of its flight
+for h in s.ball(uid, late, at, 3.0) { .. }              // all within a radius: a blow, a blast
+```
+`from` is where the shooter stands after their step in this tick: their own figure is shown now, only others late. Their own things are never hit. Move what flies first, then take the inputs, so a new shell sets out in the next tick; the shooter's game draws it at once, from the picture of the trigger (`Client.drawn`).
+- With `Client.drive` and `report` (or `realm.Visit`) a game has nothing to do for it. An input carries its moment in about 3 bytes a report, and only if the server has a `hull`.
+- A client is believed no further than it can be: nothing newer than it was sent, never back in time, and `recall` ticks at most (`net.fair(rate)` sets it for 250 ms there and back; 12 ticks at 20 a second). Whoever lies gains only what a slow line has honestly.
+- The price: somebody can be hit who has just stepped behind a wall. A smaller `recall` softens it, and those on slow lines must then aim ahead.
+- Walls are yours: end `to` where they stop the shot. Things that move and stop shots want a `hull` too. `Place.turn` turns boxes. A shot also meets what is hidden from the shooter.
+
+**What only some may know** (`veil.blood`).
+```blood
+shape: net.Shape.of([net.Field {}, net.Field {}, net.Field { to: .Owner }, net.Field { to: .Group }, net.Field { to: .Key(3) }])
+s.keys(uid, 1 << 3)                                     // a healer sees health
+s.put_at(id, TRAP, owner, net.Place { x, z, key: 3 }, fields)   // there only for the owner, the group and who holds the key
+s.hide(uid, id, true)                                   // not in sight of this one: a wall, fog
+```
+Who may not know reads 0, or the nearest the field can be, and gets the packets they would get if it were 0: same bytes, same time. Neither that it changed, nor the length, the order, a number or what has to wait gives it away. Who may know from now on gets the value as it is, never the old one.
+`veil_tests.blood` looks for leaks: two worlds that differ only in what a player may not know, thrown together by chance, must send that player the same packets. Eight mistakes built in on purpose are each found.
+- **Ids are open.** Give hidden things ids that tell nothing, no count of all things.
+- **Yours to keep quiet:** what you `tell`, a number that follows from a hidden one, and how long your tick takes. A shot at a hidden thing hits it.
+- A key taken away takes the thing from the screen; what a player has seen they know.
+- **Rooms:** with rollback every machine has the whole state, so nothing can be hidden. With `authoritative` the host knows all.
+
 **Viewers.** Any number can watch a match through a relay; the host sends each packet once. They are not in the room and cannot slow it down.
 ```blood
 let _ = o.present(round << 32 | tick, state)            // host: up to 1080 bytes; `Rollback.state_at` gives states that will not change any more
@@ -128,6 +156,8 @@ Replication, `net_bench`: 50,000 things on 1,700 x 1,700 m, everybody walking, r
 | 1,000 in the square | 10, 8.8 ms | 888 | 78 KB |
 | 2,000 spread out; in the square | 15, 9.1; 29, 22 ms | 245; 898 | 28; 89 KB |
 | 4,000 spread out; in the square | 18, 13; 47, 38 ms | 250; 910 | 28; 106 KB |
+
+Shots by the shooter's screen, 1,000 players, 200 shots a tick: 0.38 ms on one thread, 1.9 MB. At 50 to 200 ms and 2 % loss 99.3 % and more of those count that were on target on the screen, and under 0.4 % of those beside; 99.0 and 0.6 % with a snapshot in every second tick only. Two of eight numbers hidden: 4 % more work a tick, no more bytes ([how it was measured](../../notes/next/net/fair.md)).
 
 On one thread the first two take 21 to 24 and 27 to 31 ms; the version before took 84 to 92 and 96 to 100 ms, with 827 bytes. A client reads a snapshot in 14 to 25 us with 220 in view and in 42 to 103 us with 420.
 500 in one square with 1,000 bytes, 80 ms and 1 % loss: what a client has of its neighbours is 0.6 ticks old on average, 10 at most. Somebody who comes into a crowd sees the nearest first and the last a few snapshots later.
