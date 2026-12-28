@@ -1,0 +1,357 @@
+namespace anim
+
+// Figures that keep the skeleton and the clips they came with. Nothing is mapped and nothing is generated: whatever the file has moves, be it one
+// skeleton or ten that share joints, stiff parts on moving nodes, wings, treads or five legs. Clips are asked for by what they are for:
+//
+//   gltf.turn(mut m)                              // files look to +Z, the engine to -Z
+//   let kind = anim.Own.of(m, 1.8)?               // once for each file; 1.8 m tall, 0 leaves the size of the file
+//   let id = batch.add(m)
+//   let who = kind.actor()                        // for each figure
+//
+//   who.go(kind, "walk")                          // every tick: what it does until told otherwise
+//   who.once(kind, "attack")                      // once, then on with that; "die" stays down
+//   let step = who.tick(kind, dt)
+//   batch.push_posed(id, place, who.nodes(kind, m), [])
+
+/// What clips are for, and the words that say so in their names, the plainest first.
+const DEEDS: [(str, str); 9] = [
+    ("idle", "idle stand standing wait waiting breathe rest"),
+    ("walk", "walk walking move moving march locomotion"),
+    ("run", "run running sprint jog charge gallop"),
+    ("attack", "attack shoot shooting fire firing melee slash swing strike punch bite claw stab"),
+    ("hit", "hit hurt pain damage flinch stagger"),
+    ("die", "die dies dying death dead"),
+    ("jump", "jump jumping leap hop"),
+    ("fly", "fly flying hover glide"),
+    ("turn", "turn turning"),
+]
+/// Those that go round and round.
+const ROUNDS: [str; 4] = ["idle", "walk", "run", "fly"]
+
+/// A kind of figure with a skeleton and clips of its own.
+pub struct Own {
+    pub rig: Rig
+    /// The clips of the file, in its order and under its names.
+    pub moves: Vec<Anim> = []
+    /// For each clip the speed over the ground, in metres a second, at which its feet do not slide; 0 for one that stays on the spot.
+    pub pace: Vec<f32> = []
+    /// Height in metres, as it stands in its first idle clip.
+    pub tall: f32 = 0.0
+    /// The file has no idle clip: one was added, last in `moves`, that holds the pose it was built in.
+    pub still: bool = false
+    /// From the units of the file to metres, soles on the ground.
+    fit: Xf = Xf {}
+    /// The words of each clip's name, and how many of them all clips begin with.
+    words: Vec<Vec<str>> = []
+    lead: u64 = 0
+}
+fn among(l: [str], w: str) -> bool {
+    for x in l { if x == w { return true } }
+    false
+}
+/// The words of a clip's name in small letters, without numbers and endings: `Boss_Fire_Attack_01.anim` is fire and attack behind boss.
+fn name_words(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in lower(name).split(" ") {
+        let n = w.len()
+        while n > 0 && w.byte(n - 1) >= '0' && w.byte(n - 1) <= '9' { n -= 1 }
+        if n > 0 && !among(["ala", "anim", "fbx", "armature", "mixamo", "com"], w[0..n]) { out.push(w[0..n].clone()) }
+    }
+    out
+}
+/// Every node that a clip moves or a skin hangs on, and all above them. Nothing is turned: such a figure looks where its file looks.
+pub fn Rig.of_nodes(m: geo.Model) -> Rig fails { Bad } {
+    let used: Vec<bool> = Vec.filled(m.nodes.len(), false)
+    let want: Vec<u32> = []
+    for k in m.skeletons { for j in k.joints { want.push(j) } }
+    for c in m.clips { for t in c.tracks { want.push(t.node) } }
+    for j in want {
+        if j.to_u64() >= m.nodes.len() { fail Bad { why: "model \"${m.name}\" moves node ${j}, which it does not have" } }
+        let n = j.to_i32()
+        while n >= 0 && !used[n.to_u64()] {
+            used[n.to_u64()] = true
+            n = m.nodes[n.to_u64()].parent
+        }
+    }
+    let r = Rig {}
+    let slot: Vec<i32> = Vec.filled(m.nodes.len(), -1i32)
+    for i in 0..m.nodes.len() {
+        if !used[i] { continue }
+        let n = m.nodes[i]
+        if n.parent >= i.to_i32() { fail Bad { why: "node \"${n.name}\" must come after its parent" } }
+        slot[i] = r.names.len().to_i32()
+        r.names.push(n.name.clone())
+        r.parent.push(if n.parent < 0 { -1 } else { slot[n.parent.to_u64()] })
+        r.rest.push(Xf.from_transform(n.local))
+        r.node.push(i.to_u32())
+    }
+    r.finish()
+    r.face = math.Quat.IDENTITY
+    r.twists = []
+    for i in 0..r.len() { if r.parent[i] < 0 { r.rest[i] = r.world[i] } }
+    // What carries the body over the ground, where no name says so: the lowest joint that nearly all others hang from.
+    if r.role[HIPS.to_u64()] < 0 {
+        let below: Vec<u32> = Vec.filled(r.len(), 1u32)
+        for back in 0..r.len() {
+            let i = r.len() - 1 - back
+            if r.parent[i] >= 0 { below[r.parent[i].to_u64()] += below[i] }
+            if below[i].to_u64() * 10 >= r.len() * 7 && r.role[HIPS.to_u64()] < 0 { r.role[HIPS.to_u64()] = i.to_i32() }
+        }
+    }
+    r
+}
+/// Reads a figure out of a model. `tall` is its height in metres, 0 for that of the file.
+pub fn Own.of(m: geo.Model, tall: f32) -> Own fails { Bad } {
+    if m.clips.len() == 0 { fail Bad { why: "\"${m.name}\" has no clips of its own: export them with it, or let Bones move it with cast.adopt" } }
+    let o = Own { rig: Rig.of_nodes(m)? }
+    o.words = [name_words(c.name) for c in m.clips]
+    // "Death_Knight_Idle" is no death: words that every clip begins with name the figure.
+    if o.words.len() > 1 { while o.words.all({ w => w.len() > o.lead + 1 && w[o.lead] == o.words[0][o.lead] }) { o.lead += 1 } }
+    let box = shown_bounds(m, o.rig, o.rig.rest)
+    let size = std.f32.max(box.max.y - box.min.y, 1.0e-6)
+    for i in 0..m.clips.len() {
+        let deed = o.deed(i)
+        let how = Import { looped: among(ROUNDS, deed) || o.words[i].contains("loop"), root_travel: deed == "walk" || deed == "run" || deed == "fly", tolerance: size * 0.003 }
+        if deed.is_empty() && !how.looped { how.looped = closes(m, i, o.rig, size)? }
+        let a = Anim.from_clip(m, i, o.rig, how)?
+        a.stays = deed == "die"
+        o.moves.push(a)
+    }
+    // A file without an idle clip stands as it was built; to stand in the first or last moment of a clip is seldom right.
+    if o.find("idle") is .None {
+        o.moves.push(record("idle", o.rig, 1.0, true) { _t, mut _p => Motion {} }.pack(o.rig, size * 0.003))
+        let words: Vec<str> = ["" for _i in 0..o.lead]
+        words.push("idle")
+        o.words.push(move words)
+        o.still = true
+    }
+    let first = o.find("idle") ?? 0
+    let p = o.rig.rest.clone()
+    o.moves[first].sample(0.0, mut p)
+    box = shown_bounds(m, o.rig, p)
+    size = std.f32.max(box.max.y - box.min.y, 1.0e-6)
+    let k = if tall > 0.0 { tall / size } else { 1.0 }
+    o.tall = size * k
+    o.fit = Xf { p: v3(0.0, std.f32.max(-box.min.y, 0.0) * k, 0.0), s: k }
+    for a in o.moves { o.pace.push(k * stride_of(a, o.rig, size)) }
+    o
+}
+/// Whether a clip ends as it begins.
+fn closes(m: geo.Model, which: u64, r: Rig, size: f32) -> bool fails { Bad } {
+    let a = Anim.from_clip(m, which, r, Import { looped: false, root_travel: false, tolerance: size * 0.003 })?
+    let (p, u, v) = (r.rest.clone(), r.world.clone(), r.world.clone())
+    a.sample(0.0, mut p)
+    to_world(r, p, mut u)
+    a.sample(a.duration, mut p)
+    to_world(r, p, mut v)
+    for i in 0..r.len() { if u[i].p.distance(v[i].p) > size * 0.02 { return false } }
+    true
+}
+/// The box round everything that is drawn, in a pose.
+fn shown_bounds(m: geo.Model, r: Rig, pose: [Xf]) -> math.Aabb {
+    let w = r.world.clone()
+    to_world(r, pose, mut w)
+    let at = r.nodes(w, m)
+    let (lo, hi) = (math.Vec3.splat(std.f32.INFINITY), math.Vec3.splat(-std.f32.INFINITY))
+    for i in 0..m.nodes.len() {
+        if m.nodes[i].mesh < 0 { continue }
+        let g = m.meshes[m.nodes[i].mesh.to_u64()]
+        let skinned = g.joints.len() > 0 && m.skeletons.len() > 0
+        let which = std.num.max(m.nodes[i].skin, 0).to_u64()
+        let bones: Vec<math.Mat4> = if skinned { [at[m.skeletons[which].joints[j].to_u64()].mul(m.skeletons[which].inverse_bind[j]) for j in 0..m.skeletons[which].joints.len()] } else { [] }
+        for v in 0..g.vertex_count() {
+            let p = math.Vec3.ZERO
+            if skinned {
+                for k in 0..4u64 { if g.weights[v * 4 + k] > 0.0 { p = p.add(bones[g.joints[v * 4 + k].to_u64()].transform_point3(g.at(v)).scale(g.weights[v * 4 + k])) } }
+            } else { p = at[i].transform_point3(g.at(v)) }
+            lo = lo.min(p)
+            hi = hi.max(p)
+        }
+    }
+    if lo.x > hi.x { math.Aabb { min: math.Vec3.ZERO, max: math.Vec3.ZERO } } else { math.Aabb { min: lo, max: hi } }
+}
+/// How fast the ground goes by under a gait: the middle speed at which the lowest joint goes back, and the travel that was taken out of the pose.
+fn stride_of(a: Anim, r: Rig, size: f32) -> f32 {
+    if !a.looped || a.samples < 3 { return 0.0 }
+    let step = a.duration / (a.samples - 1).to_f32()
+    let (p, last) = (r.rest.clone(), r.world.clone())
+    a.sample(0.0, mut p)
+    to_world(r, p, mut last)
+    let (w, ways): (Vec<Xf>, Vec<f32>) = (last.clone(), [])
+    for f in 1..a.samples {
+        a.sample((f.to_f32() - 0.0001) * step, mut p)
+        to_world(r, p, mut w)
+        let low: u64 = 0
+        for i in 0..r.len() { if w[i].p.y + last[i].p.y < w[low].p.y + last[low].p.y || r.parent[low] < 0 { low = i } }
+        ways.push(std.f32.hypot(w[low].p.x - last[low].p.x, w[low].p.z - last[low].p.z) / step)
+        for i in 0..r.len() { last[i] = w[i] }
+    }
+    sorting.by(mut ways) { x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+    let v = ways[ways.len() / 2] + a.speed()
+    if v < 0.05 * size { 0.0 } else { v }
+}
+/// What clip `i` is for: idle, walk, run, attack, hit, die, jump, fly or turn, "" where its name does not say so.
+pub fn Own.deed(o: Own, i: u64) -> str {
+    let w = o.words[i]
+    for at in o.lead..w.len() { for d in DEEDS { if among(d.1.split(" "), w[at]) { return d.0.clone() } } }
+    ""
+}
+/// All clips for one thing, the plainest names first and alone: "attack" gives `attack_00` and `attack_01`, but `flame_attack_00` only where those are
+/// missing. Any other word looks for clips with that word in their name, "flame_loop" for one with both, and a whole name for that clip.
+pub fn Own.all(o: Own, deed: str) -> Vec<u64> {
+    for i in 0..o.moves.len() { if o.moves[i].name == deed { return [i] } }
+    let same: Vec<Vec<str>> = [name_words(deed)]
+    for d in DEEDS { if d.0 == deed { same = [[w.clone()] for w in d.1.split(" ")] } }
+    for want in same {
+        if want.is_empty() { continue }
+        let (best, out): (u64, Vec<u64>) = (1000, [])
+        for i in 0..o.words.len() {
+            let w = o.words[i][o.lead..o.words[i].len()]
+            if !want.all({ x => among(w, x) }) || w.len() > best { continue }
+            if w.len() < best { out.clear() }
+            best = w.len()
+            out.push(i)
+        }
+        if out.len() > 0 { return out }
+    }
+    []
+}
+/// The first clip for something, as `all` finds it.
+pub fn Own.find(o: Own, deed: str) -> Option<u64> {
+    let l = o.all(deed)
+    if l.is_empty() { .None } else { .Some(l[0]) }
+}
+/// What it can do: the deeds that have a clip, and the names of all clips that no word explains.
+pub fn Own.can(o: Own) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in DEEDS { if o.find(d.0) is .Some(_) { out.push(d.0.clone()) } }
+    for i in 0..o.moves.len() { if o.deed(i).is_empty() { out.push(o.moves[i].name.clone()) } }
+    out
+}
+
+/// One figure of a kind: what it does, how far it is in it, and its pose.
+pub struct Acting {
+    /// The clip that shows, seconds into it, and how fast it plays.
+    pub shows: u64 = 0
+    pub t: f32 = 0.0
+    pub rate: f32 = 1.0
+    /// What it does when nothing else is asked, and whether something else is.
+    base: Vec<u64> = []
+    asked: str = ""
+    busy: bool = false
+    down: bool = false
+    turns: u32 = 0
+    pose: Vec<Xf> = []
+    last: Vec<Xf> = []
+    was: Vec<Xf> = []
+    dt: f32 = 0.0
+    ease: Inertia
+}
+/// A figure that stands idle.
+pub fn Own.actor(o: Own) -> Acting {
+    let a = Acting { ease: Inertia.new(o.rig.len()), base: o.all("idle"), asked: "idle" }
+    a.shows = a.base[0]
+    a.pose = o.rig.rest.clone()
+    o.moves[a.shows].sample(0.0, mut a.pose)
+    a.last = a.pose.clone()
+    a.was = a.pose.clone()
+    a
+}
+/// Says what it does from now on: a deed or the name of a clip. Asking again changes nothing. "run" without such a clip walks, "walk" without one runs.
+/// False when there is no clip for it, or when it lies dead.
+pub fn Acting.go(mut a: Acting, o: Own, deed: str) -> bool {
+    if a.down { return false }
+    if a.asked == deed { return true }
+    let l = o.all(deed)
+    if l.is_empty() && deed == "run" { l = o.all("walk") }
+    if l.is_empty() && deed == "walk" { l = o.all("run") }
+    if l.is_empty() { return false }
+    a.asked = deed.clone()
+    if l == a.base { return true }
+    a.base = l
+    if !a.busy { a.show(o, a.base[0]) }
+    true
+}
+/// Walks, runs or stands, whichever fits a speed in metres a second, at a rate that keeps its feet from sliding.
+pub fn Acting.go_at(mut a: Acting, o: Own, speed: f32) {
+    let (walk, run) = (o.find("walk"), o.find("run"))
+    let (w, r) = (if walk is .Some(i) { o.pace[i] } else { 0.0 }, if run is .Some(i) { o.pace[i] } else { 0.0 })
+    let _ = a.go(o, if speed < 0.1 { "idle" } else if r > 0.0 && speed > (w + r) * 0.5 { "run" } else { "walk" })
+    let own = if a.busy { 0.0 } else { o.pace[a.shows] }
+    a.rate = if own > 0.0 && speed >= 0.1 { (speed / own).clamp(0.4, 2.5) } else { 1.0 }
+}
+/// Does something once and goes back to what it did; "die" stays down. Several clips for it take turns. False when there is none.
+pub fn Acting.once(mut a: Acting, o: Own, deed: str) -> bool {
+    let l = o.all(deed)
+    if l.is_empty() || a.down { return false }
+    a.turns += 1
+    let i = l[a.turns.to_u64() % l.len()]
+    a.busy = true
+    a.down = o.moves[i].stays
+    a.rate = 1.0
+    a.show(o, i)
+    true
+}
+/// Whether it is in the middle of something it does once.
+pub fn Acting.busy(a: Acting) -> bool { a.busy && !a.down }
+/// Whether it lies dead, and has come to rest.
+pub fn Acting.lies(a: Acting, o: Own) -> bool { a.down && a.t >= o.moves[a.shows].duration }
+fn Acting.show(mut a: Acting, o: Own, i: u64) {
+    a.shows = i
+    a.t = 0.0
+    let next = o.rig.rest.clone()
+    o.moves[i].sample(0.0, mut next)
+    a.ease.start(a.was, a.last, next, a.dt, std.f32.min(0.2, o.moves[i].duration * 0.5))
+}
+/// Goes on by `dt` seconds. What comes back is the way that its clip goes over the ground in it, in metres in its own directions; most files walk on
+/// the spot, and then the game moves it.
+pub fn Acting.tick(mut a: Acting, o: Own, dt: f32) -> Motion {
+    if !passes(dt) { return Motion {} }
+    let m = o.moves[a.shows]
+    let to = a.t + dt * a.rate
+    let way = m.root_step(a.t, to)
+    a.t = to
+    if to >= m.duration && !a.down {
+        if a.busy {
+            a.busy = false
+            a.show(o, a.base[0])
+        } else if a.base.len() > 1 {
+            // The first of several is the calm one, and comes between the others.
+            a.turns += 1
+            let n = a.base.len().to_u32()
+            let i = a.base[if a.turns % 2 == 1 { 0u64 } else { 1 + (a.turns / 2 % (n - 1)).to_u64() }]
+            if i != a.shows { a.show(o, i) } else { a.t = to - m.duration }
+        } else if m.looped { a.t = wrap01(to / m.duration) * m.duration }
+    }
+    o.moves[a.shows].sample(a.t, mut a.pose)
+    a.ease.apply(mut a.pose, dt)
+    for i in 0..a.pose.len() {
+        a.was[i] = a.last[i]
+        a.last[i] = a.pose[i]
+    }
+    a.dt = dt
+    Motion { x: way.x * o.fit.s, z: way.z * o.fit.s, yaw: way.yaw }
+}
+/// A matrix for every node of the model, for `gfx.Batch.push_posed`: in metres, standing on the ground, looking to -Z.
+pub fn Acting.nodes(a: Acting, o: Own, m: geo.Model) -> Vec<math.Mat4> {
+    let w = o.rig.world.clone()
+    to_world(o.rig, a.pose, mut w)
+    let fit = o.fit.to_mat4()
+    [fit.mul(x) for x in o.rig.nodes(w, m)]
+}
+/// Where a node or joint of the file is, for what it holds and where it shoots from: `place.mul(who.at(kind, m, "muzzle") ?? math.Mat4.IDENTITY)`. The
+/// size of the file is left out, so that a sword keeps its own.
+pub fn Acting.at(a: Acting, o: Own, m: geo.Model, name: str) -> Option<math.Mat4> {
+    for i in 0..m.nodes.len() {
+        if m.nodes[i].name != name { continue }
+        // Up to the first node that moves; what lies between hangs on it as the file has it.
+        let (rest, n) = (Xf {}, i.to_i32())
+        while n >= 0 {
+            for j in 0..o.rig.len() { if o.rig.node[j].to_i32() == n { return .Some(Xf { s: 1.0, ..o.fit.mul(o.rig.at(a.pose, j)).mul(rest) }.to_mat4()) } }
+            rest = Xf.from_transform(m.nodes[n.to_u64()].local).mul(rest)
+            n = m.nodes[n.to_u64()].parent
+        }
+        return .Some(Xf { s: 1.0, ..o.fit.mul(rest) }.to_mat4())
+    }
+    .None
+}

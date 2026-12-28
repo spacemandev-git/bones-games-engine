@@ -139,52 +139,62 @@ priv fn channel(root: std.json.Value, clip: u64, k: u64) -> Channel fails { Erro
     }
     out
 }
+/// A clip that makes no sense costs only itself: a figure with one bad take of fifty is still worth having.
 fn Reader.clips(mut r: Reader, mut m: geo.Model, map: [u32], prims: [Prims], rate: f32) fails { Error } {
     for i in 0..count(r.root, "animations") {
-        let (name, n) = if item(r.root, "animations", i) is .Some(a) { (text(a, "name"), count(a, "channels")) } else { ("", 0u64) }
-        let clip = geo.Clip { name: if name.is_empty() { "clip $i" } else { name }, duration: 0.0, tracks: [] }
-        for k in 0..n {
-            r.charge(256)?
-            let c = channel(r.root, i, k)?
-            let .Some(target) = c.node else { continue }
-            if target >= map.len() { fail Error { message: "animation \"${clip.name}\" moves a node that does not exist" } }
-            let times = r.floats(c.input, 1)?
-            if times.len() == 0 { continue }
-            for t in 0..times.len() {
-                if !(times[t] >= 0.0) || !times[t].is_finite() || (t > 0 && times[t] < times[t - 1]) { fail Error { message: "the key times of animation \"${clip.name}\" must rise from zero" } }
-            }
-            // Some exporters write a jump as two keys at one time. glTF wants rising times, so the second key moves by the least step.
-            for t in 1..times.len() { if times[t] <= times[t - 1] { times[t] = std.f32.from_bits((times[t - 1] + 0.0).to_bits() + 1) } }
-            let cubic = c.mode == "CUBICSPLINE"
-            let step = c.mode == "STEP"
-            if c.path == "weights" {
-                let g: Option<u64> = if item(r.root, "nodes", target) is .Some(j) { index(j, "mesh")? } else { .None }
-                let .Some(shown) = g else { continue }
-                let .Some(p) = prims_at(prims, shown) else { continue }
-                if p.count == 0 { continue }
-                let w = m.meshes[p.first].morphs.len()
-                let v = r.floats(c.output, 1)?
-                if w == 0 || v.len() != times.len() * w * (if cubic { 3 } else { 1 }) { fail Error { message: "animation \"${clip.name}\" needs one weight per morph target per key" } }
-                let keys = if cubic { r.resample(times, v, w, rate, false)? } else { (times.clone(), v) }
-                r.charge(p.count * (keys.0.len() + keys.1.len()) * 4)?
-                for q in 0..p.count { clip.morphs.push(geo.MorphTrack { mesh: (p.first + q).to_u32(), times: keys.0.clone(), values: keys.1.clone(), step }) }
-            } else {
-                let path: geo.Path = if c.path == "translation" { .Translation } else if c.path == "rotation" { .Rotation } else if c.path == "scale" { .Scale } else {
-                    r.warn("animations of \"${c.path}\" are not supported")
-                    continue
-                }
-                let w: u64 = if path is .Rotation { 4 } else { 3 }
-                let v = r.floats(c.output, w)?
-                if v.len() != times.len() * w * (if cubic { 3 } else { 1 }) { fail Error { message: "animation \"${clip.name}\" needs one value per key" } }
-                let keys = if cubic { r.resample(times, v, w, rate, path is .Rotation)? } else { (times.clone(), v) }
-                clip.tracks.push(geo.Track { node: map[target], path, times: move keys.0, values: move keys.1, step })
-            }
-            clip.duration = std.f32.max(clip.duration, times[times.len() - 1])
-        }
-        for t in mut clip.tracks { tidy(mut t.values, if t.path is .Rotation { 4 } else { 3 }) }
-        for t in mut clip.morphs { tidy(mut t.values, 1) }
-        m.clips.push(clip)
+        let got: Option<geo.Clip> = try { .Some(r.clip(m, i, map, prims, rate)?) } catch { Error { message } => {
+            if r.spent { fail Error { message } }
+            let name = if item(r.root, "animations", i) is .Some(a) { text(a, "name") } else { "" }
+            r.warn("${if name.is_empty() { "clip $i" } else { "clip \"$name\"" }} was left out: $message")
+            .None
+        } }
+        if got is .Some(c) { m.clips.push(c.clone()) }
     }
+}
+fn Reader.clip(mut r: Reader, m: geo.Model, i: u64, map: [u32], prims: [Prims], rate: f32) -> geo.Clip fails { Error } {
+    let (name, n) = if item(r.root, "animations", i) is .Some(a) { (text(a, "name"), count(a, "channels")) } else { ("", 0u64) }
+    let clip = geo.Clip { name: if name.is_empty() { "clip $i" } else { name }, duration: 0.0, tracks: [] }
+    for k in 0..n {
+        r.charge(256)?
+        let c = channel(r.root, i, k)?
+        let .Some(target) = c.node else { continue }
+        if target >= map.len() { fail Error { message: "animation \"${clip.name}\" moves a node that does not exist" } }
+        let times = r.floats(c.input, 1)?
+        if times.len() == 0 { continue }
+        for t in 0..times.len() {
+            if !(times[t] >= 0.0) || !times[t].is_finite() || (t > 0 && times[t] < times[t - 1]) { fail Error { message: "the key times of animation \"${clip.name}\" must rise from zero" } }
+        }
+        // Some exporters write a jump as two keys at one time. glTF wants rising times, so the second key moves by the least step.
+        for t in 1..times.len() { if times[t] <= times[t - 1] { times[t] = std.f32.from_bits((times[t - 1] + 0.0).to_bits() + 1) } }
+        let cubic = c.mode == "CUBICSPLINE"
+        let step = c.mode == "STEP"
+        if c.path == "weights" {
+            let g: Option<u64> = if item(r.root, "nodes", target) is .Some(j) { index(j, "mesh")? } else { .None }
+            let .Some(shown) = g else { continue }
+            let .Some(p) = prims_at(prims, shown) else { continue }
+            if p.count == 0 { continue }
+            let w = m.meshes[p.first].morphs.len()
+            let v = r.floats(c.output, 1)?
+            if w == 0 || v.len() != times.len() * w * (if cubic { 3 } else { 1 }) { fail Error { message: "animation \"${clip.name}\" needs one weight per morph target per key" } }
+            let keys = if cubic { r.resample(times, v, w, rate, false)? } else { (times.clone(), v) }
+            r.charge(p.count * (keys.0.len() + keys.1.len()) * 4)?
+            for q in 0..p.count { clip.morphs.push(geo.MorphTrack { mesh: (p.first + q).to_u32(), times: keys.0.clone(), values: keys.1.clone(), step }) }
+        } else {
+            let path: geo.Path = if c.path == "translation" { .Translation } else if c.path == "rotation" { .Rotation } else if c.path == "scale" { .Scale } else {
+                r.warn("animations of \"${c.path}\" are not supported")
+                continue
+            }
+            let w: u64 = if path is .Rotation { 4 } else { 3 }
+            let v = r.floats(c.output, w)?
+            if v.len() != times.len() * w * (if cubic { 3 } else { 1 }) { fail Error { message: "animation \"${clip.name}\" needs one value per key" } }
+            let keys = if cubic { r.resample(times, v, w, rate, path is .Rotation)? } else { (times.clone(), v) }
+            clip.tracks.push(geo.Track { node: map[target], path, times: move keys.0, values: move keys.1, step })
+        }
+        clip.duration = std.f32.max(clip.duration, times[times.len() - 1])
+    }
+    for t in mut clip.tracks { tidy(mut t.values, if t.path is .Rotation { 4 } else { 3 }) }
+    for t in mut clip.morphs { tidy(mut t.values, 1) }
+    clip
 }
 /// Finite values, and unit rotations.
 priv fn tidy(mut v: Vec<f32>, width: u64) {

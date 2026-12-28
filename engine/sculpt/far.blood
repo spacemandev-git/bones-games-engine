@@ -42,10 +42,16 @@ fn Recipe.thinner(r: Recipe, k: u64, g: geo.Mesh, wide: f32, far: Grid) -> Thin 
         }
         to.push(j)
     }
-    let zone = patches_of(g)
-    let rings = r.rings(k)
-    if rings.len() > 0 { for f in 0..zone.len() { zone[f] |= band(rings, p[to[g.idx[f * 3].to_u64()].to_u64()].add(p[to[g.idx[f * 3 + 1].to_u64()].to_u64()]).add(p[to[g.idx[f * 3 + 2].to_u64()].to_u64()]).scale(1.0 / 3.0)) << BAND } }
-    Thin.of(p, [to[i.to_u64()] for i in g.idx], [v2(g.uv[i.to_u64() * 2], g.uv[i.to_u64() * 2 + 1]).scale(wide) for i in g.idx], zone, lax)
+    let (patch, rings) = (patches_of(g), r.rings(k))
+    let (tri, uv, zone): (Vec<u32>, Vec<math.Vec2>, Vec<u32>) = ([], [], [])
+    for f in 0..patch.len() {
+        let c = [to[g.idx[f * 3].to_u64()], to[g.idx[f * 3 + 1].to_u64()], to[g.idx[f * 3 + 2].to_u64()]]
+        // Two corners on one spot: there is nothing between them.
+        if c[0] == c[1] || c[1] == c[2] || c[2] == c[0] { continue }
+        for i in 0..3u64 { tri.push(c[i]); uv.push(g_uv(g, g.idx[f * 3 + i]).scale(wide)) }
+        zone.push(patch[f] | if rings.len() > 0 { band(rings, p[c[0].to_u64()].add(p[c[1].to_u64()]).add(p[c[2].to_u64()]).scale(1.0 / 3.0)) << BAND } else { 0 })
+    }
+    Thin.of(p, tri, uv, zone, lax)
 }
 /// Loose pieces that are smaller than `size` metres go as a whole.
 fn Thin.shed(mut t: Thin, size: f32) {
@@ -65,36 +71,44 @@ fn Thin.shed(mut t: Thin, size: f32) {
         t.left -= 1
     }
 }
-/// The mesh that a thinner has come to. Normals are those of the light mesh `g` at the same place of the map, so that its relief stays right.
+/// The mesh that a thinner has come to. Its normals are those of the light mesh `g` at the same place of the map, so that its relief stays right:
+/// as they are a little inside the triangles at a corner, for the narrow slant of a rim must not shade the wide face that has swallowed it.
 fn Thin.on_map(t: Thin, g: geo.Mesh, wide: f32) -> geo.Mesh {
     let zone = patches_of(g)
     let of: Map<u32, Vec<u32>> = Map.new()
     for f in 0..zone.len() { let l = of.lookup(zone[f]) ?? []; l.push(f.to_u32()); of.insert(zone[f], move l) }
     let o = geo.Mesh { name: g.name.clone() }
     let (head, next): (Vec<u32>, Vec<u32>) = (Vec.filled(t.p.len(), NONE), [])
-    for c in 0..t.tri.len() {
-        let v = t.tri[c]
-        if v == NONE { continue }
-        let uv = t.uv[c].scale(1.0 / wide)
-        let (least, n) = (1.0e30f32, math.Vec3.Y)
-        for f in of.lookup(t.zone[c / 3] & (1u32 << BAND) - 1) ?? [] {
-            let (i, j, k) = (g.idx[f.to_u64() * 3].to_u64(), g.idx[f.to_u64() * 3 + 1].to_u64(), g.idx[f.to_u64() * 3 + 2].to_u64())
-            let a = v3(g.uv[i * 2], g.uv[i * 2 + 1], 0.0)
-            let (d, x, y) = on_tri(v3(g.uv[j * 2], g.uv[j * 2 + 1], 0.0).sub(a), v3(g.uv[k * 2], g.uv[k * 2 + 1], 0.0).sub(a), v3(uv.x, uv.y, 0.0).sub(a))
-            if d < least { least = d; n = g.normal_at(i).scale(1.0 - x - y).add(g.normal_at(j).scale(x)).add(g.normal_at(k).scale(y)) }
-            if d == 0.0 { break }
+    let sum: Vec<math.Vec3> = []
+    for f in 0..t.tri.len() / 3 {
+        if t.tri[f * 3] == NONE { continue }
+        let q = [t.uv[f * 3].scale(1.0 / wide), t.uv[f * 3 + 1].scale(1.0 / wide), t.uv[f * 3 + 2].scale(1.0 / wide)]
+        let (mid, big) = (q[0].add(q[1]).add(q[2]).scale(1.0 / 3.0), cross2(q[0], q[1], q[2]).abs().max(1.0e-12))
+        for c in 0..3u64 {
+            let (v, uv) = (t.tri[f * 3 + c].to_u64(), q[c])
+            let at = uv.lerp(mid, 0.1)
+            let (least, n) = (1.0e30f32, math.Vec3.Y)
+            for h in of.lookup(t.zone[f] & (1u32 << BAND) - 1) ?? [] {
+                let (i, j, k) = (g.idx[h.to_u64() * 3].to_u64(), g.idx[h.to_u64() * 3 + 1].to_u64(), g.idx[h.to_u64() * 3 + 2].to_u64())
+                let a = v3(g.uv[i * 2], g.uv[i * 2 + 1], 0.0)
+                let (d, x, y) = on_tri(v3(g.uv[j * 2], g.uv[j * 2 + 1], 0.0).sub(a), v3(g.uv[k * 2], g.uv[k * 2 + 1], 0.0).sub(a), v3(at.x, at.y, 0.0).sub(a))
+                if d < least { least = d; n = g.normal_at(i).scale(1.0 - x - y).add(g.normal_at(j).scale(x)).add(g.normal_at(k).scale(y)) }
+                if d == 0.0 { break }
+            }
+            let e = head[v]
+            while e != NONE && g_uv(o, e) != uv { e = next[e.to_u64()] }
+            if e == NONE {
+                e = o.vertex_count().to_u32()
+                let _ = o.add(t.p[v], math.Vec3.Y, uv.x, uv.y)
+                sum.push(math.Vec3.ZERO)
+                next.push(head[v])
+                head[v] = e
+            }
+            sum[e.to_u64()] = sum[e.to_u64()].add(n.normalize_or_zero().scale(big))
+            o.idx.push(e)
         }
-        n = n.normalize_or_zero()
-        let e = head[v.to_u64()]
-        while e != NONE && (g_uv(o, e) != uv || o.normal_at(e.to_u64()).dot(n) < 0.9999) { e = next[e.to_u64()] }
-        if e == NONE {
-            e = o.vertex_count().to_u32()
-            let _ = o.add(t.p[v.to_u64()], n, uv.x, uv.y)
-            next.push(head[v.to_u64()])
-            head[v.to_u64()] = e
-        }
-        o.idx.push(e)
     }
+    for i in 0..sum.len() { let n = sum[i].normalize_or_zero(); o.nrm[i * 3] = n.x; o.nrm[i * 3 + 1] = n.y; o.nrm[i * 3 + 2] = n.z }
     o
 }
 fn g_uv(g: geo.Mesh, i: u32) -> math.Vec2 { v2(g.uv[i.to_u64() * 2], g.uv[i.to_u64() * 2 + 1]) }

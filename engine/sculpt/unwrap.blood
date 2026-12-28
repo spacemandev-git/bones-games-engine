@@ -2,8 +2,9 @@ namespace sculpt
 
 /// Triangles that lie flat side by side in the map, in metres.
 struct Patch { tri: Vec<u32> = [], q: Vec<math.Vec2> = [], size: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }, x: u64 = 0, y: u64 = 0 }
-/// A patch as cells of the map: bits row by row, once as it is and once with a rim of one cell.
-struct Mask { w: u64 = 0, h: u64 = 0, words: u64 = 0, bits: Vec<u64> = [], fat: Vec<u64> = [] }
+/// A patch as cells of the map, bits row by row, and the same with a rim round it as runs of cells.
+struct Mask { w: u64 = 0, h: u64 = 0, words: u64 = 0, bits: Vec<u64> = [], runs: Vec<Run> = [] }
+@derive(Copy) struct Run { y: u64, x: u64, n: u64 }
 const CELL: u64 = 2
 const NONE: u32 = 0xffffffff
 /// Turned so that the box round it is smallest: straight borders lie along the map, where a row of texels draws them clean.
@@ -84,61 +85,96 @@ fn Mask.of(s: Patch, density: f32, rim: u64) -> Mask {
             m.bits[y * words + x / 64] |= 1u64 << (x % 64)
         } }
     }
-    // The rim is moved by its width: bit x of the fat mask lies at x - rim.
-    let wide: Vec<u64> = Vec.filled(words * h, 0u64)
-    for y in 0..h { for i in 0..words { for a in 0..rim * 2 + 1 {
+    // Cell `x` of the rim lies at `x - rim`.
+    let fat: Vec<u64> = Vec.filled(words * (h + rim * 2), 0u64)
+    for y in 0..h { for i in 0..words {
         let f = m.bits[y * words + i]
-        wide[y * words + i] |= f << a
-        if a > 0 && i + 1 < words { wide[y * words + i + 1] |= f >> (64 - a) }
-    } } }
-    m.fat = Vec.filled(words * (h + rim * 2), 0u64)
-    for y in 0..h { for b in 0..rim * 2 + 1 { for i in 0..words { m.fat[(y + b) * words + i] |= wide[y * words + i] } } }
+        if f == 0 { continue }
+        for b in 0..rim * 2 + 1 { for a in 0..rim * 2 + 1 {
+            fat[(y + b) * words + i] |= f << a
+            if a > 0 && i + 1 < words { fat[(y + b) * words + i + 1] |= f >> (64 - a) }
+        } }
+    } }
+    for y in 0..h + rim * 2 {
+        let x: u64 = 0
+        while x < w + rim * 2 {
+            if (fat[y * words + x / 64] >> (x % 64) & 1) == 0 { x += 1; continue }
+            let from = x
+            while x < w + rim * 2 && (fat[y * words + x / 64] >> (x % 64) & 1) != 0 { x += 1 }
+            m.runs.push(Run { y, x: from, n: x - from })
+        }
+    }
     m
 }
+/// What is taken, `n` by `n` cells. Bit `x` of a line of `deep[k]` says whether any of the 2^k cells from `x` on is taken, so that a whole line of places
+/// for a run of cells is asked at once.
+struct Taken { n: u64, words: u64, deep: Vec<Vec<u64>> = [] }
+fn Taken.of(n: u64) -> Taken {
+    let t = Taken { n, words: n / 64 + 2 }
+    let k: u64 = 0
+    while (1u64 << k) <= n { t.deep.push(Vec.filled(t.words * n, 0u64)); k += 1 }
+    // Beyond the right border nothing is free.
+    for y in 0..n { for x in n..t.words * 64 { t.deep[0][y * t.words + x / 64] |= 1u64 << (x % 64) } }
+    t.told(0, n)
+    t
+}
+fn far_bits(row: [u64], w: u64, by: u64) -> u64 {
+    let (i, b) = (w + by / 64, by % 64)
+    let low = if i < row.len() { row[i] >> b } else { 0xffffffffffffffffu64 }
+    if b == 0 { low } else { low | if i + 1 < row.len() { row[i + 1] << (64 - b) } else { 0xffffffffffffffffu64 << (64 - b) } }
+}
+/// Works out the lines `a` to `b` again.
+fn Taken.told(mut t: Taken, a: u64, b: u64) {
+    for k in 1..t.deep.len() { for y in a..b {
+        let l = y * t.words
+        for w in 0..t.words { let v = t.deep[k - 1][l + w] | far_bits(t.deep[k - 1][l..l + t.words], w, 1u64 << (k - 1)); t.deep[k][l + w] = v }
+    } }
+}
 /// The first free place for a mask from line `y0` on, line by line, whose far side does not reach `end`.
-fn Mask.free(s: Mask, full: [u64], words: u64, n: u64, rim: u64, y0: u64, end: u64) -> Option<(u64, u64)> {
-    if s.w + rim * 2 > n || s.h + rim * 2 > n { return .None }
-    let y = y0
+fn Taken.free(t: Taken, s: Mask, rim: u64, y0: u64, end: u64) -> Option<(u64, u64)> {
     let tall = s.h + rim * 2
-    while y + tall <= std.num.min(n, end) {
-        let x: u64 = 0
-        while x + s.w + rim * 2 <= n {
-            let (w, b) = (x / 64, x % 64)
-            let hit = false
-            for r in 0..tall {
-                for k in 0..s.words {
-                    let f = s.fat[r * s.words + k]
-                    if f == 0 { continue }
-                    let row = (y + r) * words + w + k
-                    if (full[row] & f << b) != 0 || (b > 0 && (full[row + 1] & f >> (64 - b)) != 0) { hit = true; break }
-                }
-                if hit { break }
+    let (y, no): (u64, Vec<u64>) = (y0, Vec.filled(t.words, 0u64))
+    while y + tall <= std.num.min(t.n, end) {
+        for w in mut no { w = 0 }
+        let any = true
+        for i in 0..s.runs.len() {
+            let r = s.runs[i]
+            let k: u64 = 0
+            while (2u64 << k) <= r.n { k += 1 }
+            if k >= t.deep.len() { return .None }
+            let row = t.deep[k][(y + r.y) * t.words..(y + r.y + 1) * t.words]
+            any = false
+            for w in 0..t.words {
+                no[w] |= far_bits(row, w, r.x) | far_bits(row, w, r.x + r.n - (1u64 << k))
+                if no[w] != 0xffffffffffffffff { any = true }
             }
-            if !hit { return .Some((x, y)) }
-            x += if s.w > 80 { 4 } else { 1 }
+            if !any { break }
         }
-        y += if s.h > 80 { 4 } else { 1 }
+        if any { for w in 0..t.words { if no[w] != 0xffffffffffffffff {
+            let b: u64 = 0
+            while (no[w] >> b & 1) != 0 { b += 1 }
+            return .Some((w * 64 + b, y))
+        } } }
+        y += 1
     }
     .None
 }
 /// Places the patches one after another, the largest first, each turned the way that ends lowest. `m` holds four masks a patch, a quarter turn from one to the
 /// next; the answer is how often each patch is turned. None when one finds no place.
 fn placed(mut p: Vec<Patch>, m: [Mask], n: u64, rim: u64) -> Option<Vec<u32>> {
-    let words = n / 64 + 2
-    let full: Vec<u64> = Vec.filled(words * (n + 2), 0u64)
+    let full = Taken.of(n)
     let from: Vec<u64> = Vec.filled(4096, 0u64)
     let turns: Vec<u32> = []
     for i in 0..p.len() {
         let (end, best) = (n + 1, NONE)
         for t in 0..4u32 {
-            let s = m[i * 4 + t.to_u64()]
             // Those of one size begin where the last of them lay.
-            let kind = std.num.min((s.h.to_f32().ln() * 6.0).to_u64(), 63) * 64 + std.num.min((s.w.to_f32().ln() * 6.0).to_u64(), 63)
-            if s.free(full, words, n, rim, from[kind], end) is .Some(q) {
+            let kind = std.num.min((m[i * 4 + t.to_u64()].h.to_f32().ln() * 6.0).to_u64(), 63) * 64 + std.num.min((m[i * 4 + t.to_u64()].w.to_f32().ln() * 6.0).to_u64(), 63)
+            if full.free(m[i * 4 + t.to_u64()], rim, from[kind], end) is .Some(q) {
                 p[i].x = q.0 + rim
                 p[i].y = q.1 + rim
                 best = t
-                end = q.1 + s.h + rim * 2 - 1
+                end = q.1 + m[i * 4 + t.to_u64()].h + rim * 2 - 1
                 from[kind] = q.1
             }
         }
@@ -149,10 +185,11 @@ fn placed(mut p: Vec<Patch>, m: [Mask], n: u64, rim: u64) -> Option<Vec<u32>> {
             let f = s.bits[r * s.words + k]
             if f == 0 { continue }
             let (w, b) = (p[i].x / 64, p[i].x % 64)
-            let row = (p[i].y + r) * words + w + k
-            full[row] |= f << b
-            if b > 0 { full[row + 1] |= f >> (64 - b) }
+            let row = (p[i].y + r) * full.words + w + k
+            full.deep[0][row] |= f << b
+            if b > 0 { full.deep[0][row + 1] |= f >> (64 - b) }
         } }
+        full.told(p[i].y, p[i].y + s.h)
     }
     .Some(move turns)
 }
@@ -172,19 +209,27 @@ fn Recipe.unwrap(r: Recipe, m: geo.Model, own: [u64], side: u32, far: Grid) -> g
     let n = side.to_u64() / CELL
     let density = (side.to_f32() * side.to_f32() * 0.90 / area).sqrt()
     // Small maps have no room for wide margins.
-    let rim: u64 = if side >= 1024 { 2 } else { 1 }
-    for _k in 0..50 {
+    let rim: u64 = if side >= 2048 { 2 } else { 1 }
+    // In large steps down until they fit, then in small ones up as long as they do.
+    let (step, good, fine): (f32, Vec<u32>, f32) = (0.94, [], density)
+    let fit = all.clone()
+    for _k in 0..40 {
         let masks: Vec<Mask> = [Mask {} for _i in 0..all.len() * 4]
         par.chunks(mut masks, 32) { b, mut out => for i in 0..out.len() / 4 {
             let q = all[b * 8 + i].clone()
             for t in 0..4u64 { out[i * 4 + t] = Mask.of(q, density, rim); q.turn() }
         } }
         if placed(mut all, masks, n, rim) is .Some(turns) {
-            for i in 0..all.len() { for _t in 0..turns[i] { all[i].turn() } }
-            break
-        }
-        density *= 0.985
+            for i in 0..all.len() { fit[i].x = all[i].x; fit[i].y = all[i].y }
+            good = move turns
+            fine = density
+            step = 1.015
+        } else if good.len() > 0 { break }
+        density *= step
     }
+    all = move fit
+    density = fine
+    for i in 0..good.len() { for _t in 0..good[i] { all[i].turn() } }
     let o = geo.Model { name: m.name.clone(), nodes: m.nodes.clone(), materials: m.materials.clone() }
     for g in m.meshes { o.meshes.push(geo.Mesh { name: g.name.clone() }) }
     for i in 0..all.len() {

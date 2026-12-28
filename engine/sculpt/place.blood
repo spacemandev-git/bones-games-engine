@@ -51,28 +51,18 @@ namespace sculpt
 }
 /// Colour (linear), relief as a tilt against the triangle (z outwards), openness, roughness and metal, and glow of one texel.
 @derive(Copy) pub struct Texel { color: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, tilt: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, orm: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 0.0 }, glow: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
-/// How the surface bends at `e`: a ring of one texel round it finds the crest of a rim, a ring of four also what lies right beside one.
-fn Recipe.crest(r: Recipe, k: u64, e: math.Vec3, n: math.Vec3) -> f32 {
-    let here = r.distance(k, e, 0.0)
-    let u = n.cross(if n.y.abs() < 0.8 { math.Vec3.Y } else { math.Vec3.X }).normalize_or_zero()
-    let v = n.cross(u)
-    let g = r.dot.max(0.0004)
-    let (near, far): (f32, f32) = (0.0, 0.0)
-    for i in 0..6u32 {
-        let (s, c) = (i.to_f32() * 1.0471976 + 0.3).sin_cos()
-        let way = u.scale(c).add(v.scale(s))
-        near += r.distance(k, e.add(way.scale(g * 1.3)), 0.0) - here
-        far += r.distance(k, e.add(way.scale(g * 4.0)), 0.0) - here
-    }
-    near /= g * 7.8
-    far /= g * 24.0
-    // A body is known on a grid and a loft by its slices: their small steps are no rims.
-    let ground = k
-    while r.parts[ground].over >= 0 { ground = r.parts[ground].over.to_u64() }
-    let least: f32 = if r.parts[ground].lumps.any({ l => l.form == .Body || l.form == .Loft }) { 0.10 } else { 0.0 }
+/// The light or dark of a rim: 1 on a crest, below 0 on the strip beside one. `near` and `far` say how steeply the shape falls away one texel round about, and four;
+/// what is less than `least` is no rim.
+fn rim_of(near: f32, far: f32, least: f32) -> f32 {
     let light = smooth(0.075 + least, 0.15 + least, near)
     if light > 0.5 { return light }
     light - (1.0 - light * 2.0) * smooth(0.08 + least, 0.17 + least, far).max(smooth(0.08 + least, 0.22 + least, -near))
+}
+/// A body is known on a grid and a loft by its slices: their small steps are no rims.
+fn Recipe.steps(r: Recipe, k: u64) -> f32 {
+    let ground = k
+    while r.parts[ground].over >= 0 { ground = r.parts[ground].over.to_u64() }
+    if r.parts[ground].lumps.any({ l => l.form == .Body || l.form == .Loft }) { 0.10 } else { 0.0 }
 }
 /// How much water has run down to `p` from the bolts and openings of part `k`, and how far the nearest bolt is.
 fn Recipe.drip(r: Recipe, k: u64, p: math.Vec3) -> (f32, f32) {
@@ -119,11 +109,14 @@ fn Recipe.place(r: Recipe, far: Grid, k: u64, e: math.Vec3, s: math.Vec3, fine: 
     // Never as deep as the middle of a thin plate, or its other side would make all of it an edge.
     let plate = if r.parts[k].over >= 0 { r.parts[k].thick } else { 1.0f32 }
     let (near, round) = ((plate * 0.27).min(0.0016), (plate * 0.27).min(0.0046))
-    for g in [v3(1.0, 1.0, 1.0), v3(-1.0, -1.0, 1.0), v3(-1.0, 1.0, -1.0), v3(1.0, -1.0, -1.0), v3(-1.0, -1.0, -1.0), v3(1.0, 1.0, -1.0), v3(1.0, -1.0, 1.0), v3(-1.0, 1.0, 1.0)] {
-        thin_ += r.distance(k, e.add(g.scale(near)), 0.0) - here
-        wide += r.distance(k, e.add(g.scale(round)), 0.0) - here
-    }
-    let curve = thin_ / 8.0 / (near * 1.75) * 0.7 + wide / 8.0 / (round * 1.74) * 0.6
+    let ways = [v3(1.0, 1.0, 1.0), v3(-1.0, -1.0, 1.0), v3(-1.0, 1.0, -1.0), v3(1.0, -1.0, -1.0), v3(-1.0, -1.0, -1.0), v3(1.0, 1.0, -1.0), v3(1.0, -1.0, 1.0), v3(-1.0, 1.0, 1.0)]
+    // For a first look the first four do.
+    let n: u64 = if r.coarse > 1.0 { 4 } else { 8 }
+    let off: [f32; 8] = [0.0; 8]
+    for i in 0..n { off[i] = r.distance(k, e.add(ways[i].scale(round)), 0.0) - here; wide += off[i] }
+    // Two opposite ways together are nothing on a flat place, and there the small size has nothing to find.
+    if n < 8 || [0u64, 1, 2, 3].any({ i => (off[i] + off[i + 4]).abs() > 0.00002 }) { for g in ways[0..n] { thin_ += r.distance(k, e.add(g.scale(near)), 0.0) - here } }
+    let curve = thin_ / n.to_f32() / (near * 1.75) * 0.7 + wide / n.to_f32() / (round * 1.74) * 0.6
     // How open it lies: along the surface normal close by with all detail, then on the grid, in six ways.
     let open: f32 = 1.0
     for g in [0.003f32, 0.008] { open -= (g - r.distance(k, e.add(fine.scale(g)), 0.0)).max(0.0) / g * 0.16 }
