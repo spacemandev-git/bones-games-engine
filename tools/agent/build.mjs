@@ -5,6 +5,7 @@ import { join, dirname, basename } from 'node:path'
 import { ROOT, Refusal, exec, lock, game, games, rel, sleep } from './core.mjs'
 import { sources } from '../wasm/held.mjs'
 import { signature } from './docs.mjs'
+import { near } from './api.mjs'
 import { tuneScene, tuneStarter } from './gameplay.mjs'
 import { writeEmpty } from './empty.mjs'
 import { habit, like } from './habits.mjs'
@@ -16,7 +17,7 @@ const FIX = {
   use_after_move: 'clone it before the move, or borrow (drop `move`)',
   service_wiring: 'add `needs { rhi.Host }` (GPU) or `needs { plat.Plat }` (window, files, audio; the package `plat`) to this function and its callers',
   untyped_literal: 'write the type: `let x: u64 = 5` or `5u64`',
-  unbound_name: 'check the spelling with: bones docs NAME; a new package also needs a Dep in package.blood',
+  unbound_name: 'check the spelling with: bones api NAME; a new package also needs a Dep in package.blood',
   argument_arity_mismatch: 'match the signature',
   closure: 'a closure can only be written inside a call: name a function with fn instead, or write the result with a comprehension',
   integer_overflow: 'use wider types, or @overflow(wrap) for hashes'
@@ -29,9 +30,17 @@ export function shorten(d) {
   const called = src && [...src.matchAll(/([A-Za-z_][\w.]*)\s*\(/g)].map(x => x[1]).find(n => signature(hint || n)), sig = signature(hint || called || '')
   const more = d.split('\n').slice(1).filter(l => /^ at .*: `/.test(l)).map(l => l.trim().replace(/ \(expr \d+\)/, ''))
   const own = like(habit(code, why, d, src, file, +line))
-  return [`${file}:${line}:${col} ${code}: ${why.replace(/ \(moved at expr \d+\)/, '')}`, src && `    ${src}`, ...more.map(l => '    ' + l), own ?? (/did you mean|—|, so |: match/.test(why) || !FIX[code] ? null : `    fix: ${FIX[code]}`), !own && sig && `    takes: ${sig}`].filter(Boolean).join('\n')
+  // A name that is not there, in the compiler's four ways of saying so: the nearest that are, of the type where it names one. The signature of
+  // another type's call of that name would only mislead.
+  const lost = /^no trait impl providing `(\w+)` for `([^`]+)`/.exec(why) ?? /^no method `\.(\w+)` on `([^`]+)`/.exec(why) ?? /^no `(\w+)` field on ([\w.]+)/.exec(why) ?? (code === 'dot_call' ? /^(\w+)$/.exec(why) : null)
+  const names = lost && !own ? near(lost[1], lost[2]) : null, nearby = (names ?? []).map((n, i) => `    ${i ? '        ' : 'near it:'} ${n}`), api = lost && names && !names.length && lost[2] ? `    what it has: bones api ${lost[2].replace(/[<\[ ].*$/, '')}` : null
+  return [`${file}:${line}:${col} ${code}: ${why.replace(/ \(moved at expr \d+\)/, '').replace(/^(\w+)$/, lost && !lost[2] ? 'nothing here has a `$1`' : '$1')}`, src && `    ${src}`, ...more.map(l => '    ' + l), ...nearby, api, own ?? (/did you mean|—|, so |: match/.test(why) || !FIX[code] ? null : `    fix: ${FIX[code]}`), !own && (!lost || !lost[2] && !nearby.length) && sig && `    takes: ${sig}`].filter(Boolean).join('\n')
 }
 /// Pulls the compiler's refusals out of its plain output.
+/// The libraries that Git does not hold, where a native build looks for them: those that are not there.
+export function lacking(root = ROOT) { const own = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos-arm64' : 'linux'; return [`engine/rhi/third_party/wgpu/${own}`, `engine/plat/third_party/sdl3/${own}`].filter(d => !existsSync(join(root, d))) }
+/// Said before anything is compiled: the compiler finds it only after minutes, and in its own words.
+export function native(root = ROOT) { const l = lacking(root); if (l.length) throw new Refusal(`the graphics driver and the window library are not in this checkout yet: ${l.join(' and ')} ${l.length > 1 ? 'are' : 'is'} missing`, 'sh tools/fetch-native.sh   (once for a checkout; fetches and builds them), then the same command again') }
 export function refusals(text) {
   // Headers and libraries that are fetched, not kept in git: what a C compiler says of that helps nobody.
   if (/third_party[^\n]*(No such file|not found|does not exist)|(No such file|not found)[^\n]*third_party|'(webgpu|SDL3)\/[^'\n]+' file not found|(cannot find|unable to find|library not found for)[^\n]*(wgpu|SDL3)/i.test(text)) return ['the graphics driver and the window library are not in this checkout yet\n    fix: sh tools/fetch-native.sh   (once for a checkout; fetches and builds them)']

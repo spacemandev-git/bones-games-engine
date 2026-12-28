@@ -177,6 +177,8 @@ pub struct Rig {
     step: f32 = 0.0
     quiet: f32 = 0.0
     blocked: f32 = 0.0
+    /// Seconds it has been going through a slim thing; `PASSES` when it is not.
+    through: f32 = 0.1
     clear: f32 = 0.0
     /// Its direction a tick ago, and how fast that turns, in radians per second.
     turned: f32 = 0.0
@@ -320,7 +322,7 @@ const PASSES: f32 = 0.1
 const SWIFT: f32 = 13.0
 /// Room behind `at`. Rays from where the subject will be, along where the rig will look, see walls coming, also from above and below, and the camera sets out in
 /// time to be before them when they arrive. Rays to the side see those that a turn may bring, and draw it in gently. A thin thing that passes between is let through for a moment
-/// instead of jerking the camera.
+/// instead of jerking the camera. Through a slim one that stays, a post or a box, the camera goes at its pace: over it there is only a hop.
 fn Rig.walls(mut r: Rig, at: math.Vec3, back: math.Vec3, want: f32, s: Subject, dt: f32, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) -> f32 {
     let d = r.desc
     let right = back.cross(math.Vec3.Y).normalize_or_zero()
@@ -359,9 +361,14 @@ fn Rig.walls(mut r: Rig, at: math.Vec3, back: math.Vec3, want: f32, s: Subject, 
     let (haste, near, stays) = if stir > 0.0 || r.spin.abs() > 0.01 { r.coming(at, back, s, cast) } else { (0.0f32, was, true) }
     // Something is between: in the way, or thin and the camera in the open behind it?
     let shut = hard < was
-    let thin = shut && !torn && passes(at, back, was, d.radius, cast)
+    let open = shut && !torn && passes(at, back, was, d.radius, cast)
+    // The camera has come up to the back of something thin. A slim thing stays thin for one moment more, with the camera in it: that is the way through, where a hop over
+    // it shows as a jump. A wall is hopped over as before, and so is what takes less than a small step.
+    if shut && !open && r.through == 0.0 && (was - hard < 0.35 || !slim(at, back, was, cast)) { r.through = PASSES }
+    let thin = open || shut && !torn && r.through < PASSES
     if shut { r.blocked += dt } else { r.blocked = 0.0 }
-    let waits = thin && !stays && r.blocked <= PASSES
+    let waits = open && !stays && r.blocked <= PASSES
+    r.through = if open { 0.0 } else if !thin { PASSES } else { r.through + dt }
     // Coming in while it waits would take it into the thing.
     let goal = if waits { was } else { std.f32.min(hard, soft) }
     if goal < was {
@@ -392,40 +399,69 @@ fn passes(at: math.Vec3, back: math.Vec3, len: f32, radius: f32, cast: |math.Vec
     let .Some(near) = cast(at, back, len) else { return true }
     if cast(at.add(back.scale(len)), back.neg(), len) is .Some(h) { h.t > radius && len - h.t - near.t < 0.8 } else { false }
 }
+/// Whether the nearest thing between is small: narrow one way at least and not deep, a post, a beam, a box. Through such a thing a camera may go. A wall, its end or a
+/// house's corner would be gone from the picture while it does.
+fn slim(at: math.Vec3, back: math.Vec3, len: f32, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) -> bool {
+    let .Some(near) = cast(at, back, len) else { return false }
+    let side = if near.nrm.y.abs() < 0.9 { near.nrm.cross(math.Vec3.Y).normalize_or_zero() } else { math.Vec3.X }
+    let up = near.nrm.cross(side)
+    // Along its face, 0.8 m to each side of where the ray met it and as far up and down: is it there, too? And 0.8 m behind that face, seen from beside it and from
+    // above? Then this was the end of a wall.
+    let (wide, tall, deep) = (false, false, false)
+    for q in [(0.8f32, 0.0f32, 0.3f32), (-0.8f32, 0.0f32, 0.3f32), (0.0f32, 0.8f32, 0.3f32), (0.0f32, -0.8f32, 0.3f32), (0.8f32, 0.0f32, -0.8f32), (0.0f32, 0.8f32, -0.8f32)] {
+        let off = side.scale(q.0).add(up.scale(q.1))
+        let across = q.2 < 0.0
+        if cast(near.pos.add(off).add(near.nrm.scale(q.2)), if across { off.scale(-1.25) } else { near.nrm.neg() }, if across { 1.6 } else { 0.6 }) is .Some(_) {
+            if across { deep = true } else if q.1 == 0.0 { wide = true } else { tall = true }
+        }
+    }
+    !(wide && tall) && !deep
+}
 /// Metres per second at which the camera has to come in, and to how far from `at`, so that it is before each wall of the next moments when that arrives: 0 when none will. Then whether
 /// what comes stays longer than a thin thing may.
 fn Rig.coming(r: Rig, at: math.Vec3, back: math.Vec3, s: Subject, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) -> (f32, f32, bool) {
-    let d = r.desc
     let len = r.len.x
     // When the first and the last of it is met; what to do for all of it, and without the thin.
     let (first, last) = (-1.0f32, -1.0f32)
     let (all, thick) = ((0.0f32, len), (0.0f32, len))
-    for t in COMING {
-        // The point looked at goes at its own speed, and takes on that of the subject as it trails it. Whoever is in the air falls.
-        let (own, own_y) = (d.follow * (1.0 - (-(t / std.f32.max(d.follow, 0.001))).exp()), d.follow_y * (1.0 - (-(t / std.f32.max(d.follow_y, 0.001))).exp()))
-        let fall = if s.grounded { 0.0 } else { 4.9 * t }
-        let go = math.Vec3.new(r.follow.x.v * own + s.vel.x * (t - own), r.follow.y.v * own_y + (s.vel.y - fall) * (t - own_y), r.follow.z.v * own + s.vel.z * (t - own))
-        let far = go.length()
-        let way = go.normalize_or_zero()
-        // No farther than the first wall: nobody walks through it.
-        if far > 0.01 { if cast(at, way, far + d.radius) is .Some(h) { far = std.f32.max(h.t - d.radius, 0.0) } }
-        let from = at.add(way.scale(far))
-        // To the side it moves to a corner is met half the width of the camera earlier.
-        let there = from.add(math.Quat.from_rotation_y(r.spin * t).mul_vec3(back).scale(len))
-        let side = there.sub(at)
-        side = side.sub(back.scale(side.dot(back)))
-        let dir = there.add(side.normalize_or_zero().scale(std.f32.min(d.radius, side.length()))).sub(from).normalize_or_zero()
-        let .Some(h) = cast(from, dir, len + d.radius) else { continue }
-        let room = std.f32.max(h.t - d.radius, 0.05)
-        if room >= len { continue }
+    for k in 0..5u64 {
+        // One moment of four says little of how long it will be there: then it looks once more, as much later as a thin thing may take.
+        let again = k == 4
+        if again && (first < 0.0 || last != first) { break }
+        let t = if again { first + PASSES } else { COMING[k] }
+        let .Some((room, thin)) = r.meets(at, back, s, t, cast) else { continue }
         if first < 0.0 { first = t }
         last = t
+        if again { break }
         all = (std.f32.max(all.0, (len - room) / t), std.f32.min(all.1, room))
-        if !passes(from, dir, len, d.radius, cast) { thick = (std.f32.max(thick.0, (len - room) / t), std.f32.min(thick.1, room)) }
+        if !thin { thick = (std.f32.max(thick.0, (len - room) / t), std.f32.min(thick.1, room)) }
     }
     let stays = last - first > PASSES - r.blocked - 0.03
     let must = if stays { all } else { thick }
     (must.0, must.1, stays)
+}
+/// The room behind the subject in `t` seconds, when that will be less than now, and whether what takes it is thin.
+fn Rig.meets(r: Rig, at: math.Vec3, back: math.Vec3, s: Subject, t: f32, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) -> Option<(f32, bool)> {
+    let d = r.desc
+    let len = r.len.x
+    // The point looked at goes at its own speed, and takes on that of the subject as it trails it. Whoever is in the air falls.
+    let (own, own_y) = (d.follow * (1.0 - (-(t / std.f32.max(d.follow, 0.001))).exp()), d.follow_y * (1.0 - (-(t / std.f32.max(d.follow_y, 0.001))).exp()))
+    let fall = if s.grounded { 0.0 } else { 4.9 * t }
+    let go = math.Vec3.new(r.follow.x.v * own + s.vel.x * (t - own), r.follow.y.v * own_y + (s.vel.y - fall) * (t - own_y), r.follow.z.v * own + s.vel.z * (t - own))
+    let far = go.length()
+    let way = go.normalize_or_zero()
+    // No farther than the first wall: nobody walks through it.
+    if far > 0.01 { if cast(at, way, far + d.radius) is .Some(h) { far = std.f32.max(h.t - d.radius, 0.0) } }
+    let from = at.add(way.scale(far))
+    // To the side it moves to a corner is met half the width of the camera earlier.
+    let there = from.add(math.Quat.from_rotation_y(r.spin * t).mul_vec3(back).scale(len))
+    let side = there.sub(at)
+    side = side.sub(back.scale(side.dot(back)))
+    let dir = there.add(side.normalize_or_zero().scale(std.f32.min(d.radius, side.length()))).sub(from).normalize_or_zero()
+    let .Some(h) = cast(from, dir, len + d.radius) else { return .None }
+    let room = std.f32.max(h.t - d.radius, 0.05)
+    if room >= len { return .None }
+    .Some((room, passes(from, dir, len, d.radius, cast)))
 }
 fn Rig.first(mut r: Rig, s: Subject, speed: f32, at: math.Vec3, fov: f32, dt: f32) {
     let d = r.desc

@@ -1,9 +1,10 @@
 // The automatic playtester. It drives a headless game through the link, thousands of ticks per real second, and proves
 // each finding by replaying the same input from the start: games are deterministic, so two replays that differ in one key
 // differ only because of that key.
-import { writeFileSync, rmSync } from 'node:fs'
-import { Refusal, rel, busy, gpuBusy, reads, asks } from './core.mjs'
-import { start, Link, forget, wholeLog, remedy } from './link.mjs'
+import { writeFileSync, rmSync, readFileSync, readdirSync, existsSync } from 'node:fs'
+import { join, relative, sep } from 'node:path'
+import { Refusal, ROOT, rel, busy, gpuBusy, reads, asks, nearest } from './core.mjs'
+import { start, Link, forget, wholeLog, remedy, logged } from './link.mjs'
 import { troubles } from './shaders.mjs'
 import { mistakes, problems } from './told.mjs'
 import { compile, fromFile, isFile, toFile, keyName, padName, EV, chunks, shown } from './script.mjs'
@@ -25,7 +26,7 @@ const wrap = a => Math.atan2(Math.sin(a), Math.cos(a))
 /// What `agent` says of a camera that does not serve the player, see engine/agent/film.blood: kind, text, hint.
 const far = x => x.toFixed(1) + ' m', CUT = 'if the game wants it so, let it say `agent.busy("scene")` for as long'
 export const CAMERA = {
-  jumps: (a, b) => ['camera jumps', `from ${far(a)} to ${far(b)} away from the player in one frame, though the view was not turned`, `let the rig move it: change \`rig.desc\`, not the view, and give \`follow\` the walls; ${CUT}`],
+  jumps: (a, b) => ['camera jumps', `from ${far(a)} to ${far(b)} away from the player in one frame, with the view turned by less than 3 degrees`, `let the rig move it: change \`rig.desc\`, not the view, and give \`follow\` the walls; ${CUT}`],
   walled: a => ['camera behind a wall', `for 0.4 s something solid stands between the camera, ${far(a)} away, and the player`, `give \`follow\` the first wall of a ray, and the rig a radius above 0; ${CUT}`],
   gone: a => ['camera loses the player', `for ${a.toFixed(0)} s the player is not in the picture`, `follow the one whom \`agent.player\` names; ${CUT}`],
   hidden: a => ['camera loses the player', `for ${a.toFixed(0)} s something solid hides the player from the camera`, `a steeper pitch, a lower wall, or a rig with a radius above 0, which walls push in; ${CUT}`],
@@ -93,10 +94,68 @@ export function hop(was, now, events = []) {
   if (![was?.camera?.at, was?.player, now?.camera?.at, now?.player].every(p => p && !p.includes(null))) return null
   const off = s => [0, 1, 2].map(i => s.camera.at[i] - s.player[i] - (i === 1 ? 0.9 : 0)), [a, b] = [off(was), off(now)], [m, n] = [Math.hypot(...a), Math.hypot(...b)], turn = Math.acos(Math.max(-1, Math.min(1, (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (m * n || 1)))) * 180 / Math.PI, went = Math.hypot(...[0, 1, 2].map(i => now.player[i] - was.player[i]))
   const also = [...Object.keys(now.notes ?? {}).filter(k => k !== 'interface' && now.notes[k] !== was.notes?.[k]).map(k => `${k} became "${now.notes[k]}"`), ...Object.keys(now.goals ?? {}).filter(k => now.goals[k] && !was.goals?.[k]).map(k => `goal "${k}" was reached`), ...went > 0.5 ? [`the player was moved ${went.toFixed(1)} m`] : [], ...events.filter(e => e.kind === EV.down).map(e => `${keyName(e.code)} was pressed`), ...now.busy !== was.busy ? [`"${now.busy ?? was.busy}" ${now.busy ? 'began' : 'ended'}`] : []]
-  return { slight: turn < 7 && Math.abs(m - n) < Math.max(0.35, m / 8), text: `${turn.toFixed(0)} degrees round them; in that frame ${also.length ? also.slice(0, 3).join(', ') : `nothing else changed, so it looks like ${turn >= 15 ? 'another camera' : n < m ? 'a wall that came between them or a zoom' : 'a wall that no longer stood between them or a zoom'}`}` }
+  // What the level saw between the camera's own place and the player in these frames.
+  const met = n < m ? now.camera.met ?? was.camera.met : undefined
+  return { slight: turn < 7 && Math.abs(m - n) < Math.max(0.35, m / 8), met, text: `${turn.toFixed(0)} degrees round them; in that frame ${also.length ? also.slice(0, 3).join(', ') : met ? 'nothing else changed' : `nothing else changed, so it looks like ${turn >= 15 ? 'another camera' : n < m ? 'a wall that came between them or a zoom' : 'a wall that no longer stood between them or a zoom'}`}` }
 }
+/// For a camera that jumped in because a thing of the scene came between it and the player: { text, hint }, where that thing stands in the scene and the one line that keeps
+/// it out of the way. What is low the camera can look over. Round the rest it must begin on the player's side.
+export function between(name, g, root = ROOT) {
+  const at = f => relative(root, f).replaceAll(sep, '/'), dir = join(root, 'games', g), assets = join(dir, 'assets'), scenes = existsSync(assets) ? readdirSync(assets, { recursive: true }).filter(f => f.endsWith('.scene')).sort().map(f => join(assets, f)) : []
+  let where = '', top = null, start = null
+  for (const f of scenes) {
+    const lines = readFileSync(f, 'utf8').split('\n'), block = i => { const out = []; for (let k = i + 1; k < lines.length && /^\s+\S/.test(lines[k]) && !/^\s*entity\b/.test(lines[k]); k++) out.push(lines[k]); return out }
+    lines.forEach((l, i) => {
+      const m = /^\s*entity\s+(\S+)(.*)$/.exec(l); if (!m) return
+      if (m[1] === name && !where) { where = ` (${at(f)}:${i + 1})`; const y = Number(/\bat=[^,\s]+,([^,\s]+)/.exec(m[2])?.[1] ?? 0); for (const b of block(i)) { const size = /^\s*mesh\b.*\bsize=[^,\s]+,([^,\s]+)/.exec(b); if (size) top = Math.max(top ?? 0, y + Number(size[1])) } }
+      if (!start && (m[1] === 'start' || block(i).some(b => /^\s*spawn\b(?!.*\bwho=(?!player))/.test(b)))) start = { line: l.trim().replace(/\s*\/\/.*$/, ''), at: `${at(f)}:${i + 1}` }
+    })
+  }
+  const text = `"${name}"${where} came between the camera and the player`
+  if (top !== null && top <= 2.6) {
+    for (const f of existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.blood')).sort() : []) {
+      const lines = readFileSync(join(dir, f), 'utf8').split('\n'), i = lines.findIndex(l => /\bcamera:\s*"[^"]*"/.test(l)); if (i < 0) continue
+      const old = /\bcamera:\s*"([^"]*)"/.exec(lines[i])[1], steep = /\bpitch\s+-?[\d.]+/.test(old) ? old.replace(/\bpitch\s+-?[\d.]+/, 'pitch -30') : old + ' pitch -30'
+      return { text, hint: `it is ${top.toFixed(1)} m high: let the camera look over it, ${at(join(dir, f))}:${i + 1}: camera: "${steep}"` }
+    }
+    return { text, hint: `it is ${top.toFixed(1)} m high: let the camera look over it with a steeper pitch, "pitch -30" in the words of the rig` }
+  }
+  const turned = start && (/\byaw=/.test(start.line) ? start.line.replace(/\byaw=(-?[\d.]+)/, (_, y) => `yaw=${(Number(y) + 180) % 360}`) : start.line + ' yaw=180')
+  return { text, hint: `if the camera begins behind it, ${turned ? `turn the start, ${start.at}: ${turned}, or ` : ''}keep 6 m between it and where the player starts` }
+}
+/// A game's own words for telling the tester something, read from its source, so that a line of a hint works when it is copied: who
+/// speaks (`g.k.agent`), where such lines stand, the places it names already, and what stands in its scenes.
+export function wording(g) {
+  const dir = join(ROOT, 'games', g ?? ''), text = {}; try { if (g) for (const f of readdirSync(dir)) if (f.endsWith('.blood') && !/_tests?\.blood$|^package\.blood$/.test(f)) text[f] = readFileSync(join(dir, f), 'utf8') } catch {}
+  const all = Object.values(text).join('\n'), count = new Map(); for (const m of all.matchAll(/\b((?:[a-z_]\w*\.)*agent)\.(?:goal|marker|probe|note|entity)\(/g)) count.set(m[1], (count.get(m[1]) ?? 0) + 1)
+  // Where: beside the goals it has, else in the function that runs every tick. Who: as the game says it already, else the kit of that function.
+  let where = null, tick = null
+  for (const [f, t] of Object.entries(text)) for (const [i, l] of t.split('\n').entries()) { if (!where && /\.agent\.goal\(|\bagent\.goal\(/.test(l)) where = { file: `games/${g}/${f}`, line: i + 1 }; const m = /^(?:pub )?fn (\w+)\.(step|tick)\((?:mut )?(\w+): \1\b/.exec(l); if (m && (!tick || m[2] === 'step' && tick.fn.endsWith('.tick'))) tick = { file: `games/${g}/${f}`, line: i + 1, fn: `${m[1]}.${m[2]}`, self: m[3] } }
+  const kit = /\b(\w+): kit\.Kit\b/.exec(all)?.[1], own = /\b(\w+): agent\.Agent\b/.exec(all)?.[1], level = /\b(\w+): kit\.Level\b/.exec(all)?.[1]
+  const voice = [...count].sort((a, b) => b[1] - a[1])[0]?.[0] ?? (tick && kit ? `${tick.self}.${kit}.agent` : tick && own ? `${tick.self}.${own}` : 'agent'), self = voice.includes('.') ? voice.split('.')[0] : tick?.self
+  // Places it names already: `g.k.agent.marker("gate", g.gate)`.
+  const spots = new Map(); for (const m of all.matchAll(/\.(?:marker|entity)\(([^,()\n]+),\s*/g)) { let d = 0, e = m.index + m[0].length, i = e; for (; i < all.length; i++) { const c = all[i]; if ('([{'.includes(c)) d++; else if (')]}'.includes(c)) { if (!d) break; d-- } else if (c === ',' && !d || c === '\n') break } if (i > e) spots.set(m[1].trim().replace(/^"([^"$]*)"$/, '$1'), all.slice(e, i).trim()) }
+  const things = []; try { for (const f of readdirSync(join(dir, 'assets'))) if (f.endsWith('.scene')) for (const m of readFileSync(join(dir, 'assets', f), 'utf8').matchAll(/^entity (\w+)/gm)) if (!/^(view|air|ground|trail|start|sun|sky|camera)$/.test(m[1]) && !things.includes(m[1])) things.push(m[1]) } catch {}
+  return { voice, where: where ?? tick, tick, spots, things, level: level && self ? `${self}.${level}` : null, flat: !level && /\b(sprite|tiles)\.[A-Z]/.test(all) }
+}
+/// The line that says where a goal is, in the game's own words: a place it names already or a thing of its scene when the name is near, else what to fill in.
+export function placeLine(goal, g, guess = true) {
+  const w = wording(g), near = guess ? nearest(goal, [...w.spots.keys(), ...w.things])[0] : null, line = p => `${w.voice}.marker("${goal}", ${p})`
+  if (near && w.spots.has(near)) return { line: line(w.spots.get(near)), note: ` (as the line for "${near}" has it)`, w }
+  if (near && w.level) return { line: line(`${w.level}.find("${near}") ?? math.Vec3.ZERO`), note: ` ("${near}" stands in your scene)`, w }
+  if (w.level && w.things.length) return { line: line(`${w.level}.find("NAME") ?? math.Vec3.ZERO`), note: ` (NAME: an entity of your scene, such as ${w.things.slice(0, 6).join(', ')})`, w }
+  const any = [...w.spots][0]; if (any) return { line: line('PLACE'), note: ` (PLACE as the game has it for ${any[0]}: ${any[1]})`, w }
+  if (g && w.flat) return { line: line('math.Vec3.new(X, 0.0, Y)'), note: ' (on a flat map its x and y go into x and z, in the numbers the player moves in)', w }
+  if (g && w.tick) return { line: line('math.Vec3.new(X, Y, Z)'), note: ' (metres, as "player" in bones state)', w }
+  return { line: line('PLACE'), note: '', w }
+}
+const beside = w => w.where ? `, in ${w.where.file}:${w.where.line}` : ''
 /// How a maker gives the tester a hand, where it is at the marker (`here`) or did not come there.
-export const helping = (g, goal, here, again) => again ? `${here ? '' : 'open the way or move the goal; or '}as above, with agent.note("${goal} by", …)` : `${here ? '' : 'open the way or move the goal: see the picture; or '}say in \`frame\` what completes it: agent.note("${goal} by", "hold use 3s") (any input of --play, controls by name); or lead it there yourself: bones playtest ${g} --play "hold W 2s, look left 90, hold E 3s"`
+/// For a goal that says nowhere where it is.
+export const placing = (goal, g) => { const p = placeLine(goal, g); return `say where it is, every tick${beside(p.w)}: ${p.line}${p.note}, for things to gather the nearest one that is left (\`pickup\` blocks of a scene are walked to without a word, each a goal of its own); a goal that is no place tells how far it is: ${p.w.voice}.probe("${goal} distance", WHAT_IS_LEFT); or ` }
+/// For a game that declares no goal at all: the lines to write, where, and how two steps follow each other.
+export const declaring = g => { const p = placeLine('won', g, false), w = p.w; return `no goals declared, so nothing was played towards. Every tick${beside(w)}: ${w.voice}.goal("won", DONE) with your own test for DONE, and ${p.line}${p.note} for where to walk. First this, then that: a goal with a marker for each, declared in that order` }
+export const helping = (g, goal, here, again, v = wording(g).voice) => again ? `${here ? '' : 'open the way or move the goal; or '}as above, with ${v}.note("${goal} by", …)` : `${here ? '' : 'open the way or move the goal: see the picture; or '}say in \`frame\` what completes it: ${v}.note("${goal} by", "hold use 3s") (any input of --play, controls by name); or lead it there yourself: bones playtest ${g} --play "hold W 2s, look left 90, hold E 3s"`
 /// The way out: a world in which nobody loses, for tests only.
 export const calm = (g, env = {}) => env.CALM !== undefined ? 'even with CALM the round is lost: look at what ends it' : reads(g, 'CALM') ? `let the tester play without losing: bones playtest ${g} --env CALM=1` : `if a player can lose here, give the tester a calm world: where the game decides that a round is lost, ask \`app.env("CALM") is .Some(_)\` first, then run bones playtest ${g} --env CALM=1`
 
@@ -436,11 +495,11 @@ async function film(w, h, ticks, seconds = 8) {
     await r.link.ask('profile start')
     for (const [n, e] of chunks(h.events, ticks, 0, lit.flat())) for (let left = n, ev = e; left > 0; left -= EVERY, ev = '') {
       const age = (Date.now() - t0) / 1000, how = w.blind ? 'none' : age < seconds ? 'all' : age < seconds * 2 || !state || state.tick - drawn >= 60 ? 'last' : 'none'
-      const now = state?.tick ?? 0; state = await r.link.ask(`step ${Math.min(left, EVERY)} ${lit.some(([a, b]) => now >= a && now < b) ? 'all' : how} ${ev}`); if (how === 'all') row = state.tick; if (how !== 'none') drawn = state.tick; if (state.gpuErrors > last) { errors.push({ t: state.tick, n: state.gpuErrors - last }); last = state.gpuErrors }
+      const now = state?.tick ?? 0; state = await r.link.ask(`step ${Math.min(left, EVERY)} ${lit.some(([a, b]) => now >= a && now < b) ? 'all' : how} ${ev}`); r.link.heard.take(state.tick); if (how === 'all') row = state.tick; if (how !== 'none') drawn = state.tick; if (state.gpuErrors > last) { errors.push({ t: state.tick, n: state.gpuErrors - last }); last = state.gpuErrors }
       // The first picture waits for shaders: that is not play.
       if (state.tick <= EVERY) t0 = Date.now()
     }
-    return { times: (await r.link.ask('profile stop')).frames.map(f => [f[0], f[2]]), row, errors, state, log: wholeLog(r.p.r) }
+    return { times: (await r.link.ask('profile stop')).frames.map(f => [f[0], f[2]]), row, errors, state, log: wholeLog(r.p.r), said: logged(r.link.heard.lines, r.p.r, w.keep) }
   } finally { r.close() }
 }
 
@@ -492,10 +551,13 @@ export async function playtest(ctx, g, o = {}) {
     if (o.script) { say('playing the script'); const s = isFile(o.script) ? fromFile(o.script) : compile(o.script, { look: w.look || undefined }); run.close(); run = await Run.open(w, { events: s.events.filter(e => e.t < 1), t: 1 }); try { await run.follow(s.events.filter(e => e.t >= 1).map(e => ({ ...e, t: e.t - 1 })), s.frames - 1, 30, x => { const bad = hazard(w, x); if (bad) w.report(bad.kind, bad.text, run.history, bad.hint, x); return bad }) } catch (e) { if (!e.crash) throw e; crash(w, e, run.history); run.close(); run = null } }
     if (o.pad) { if (!Object.keys(zero.pads ?? {}).length) throw new Refusal(`${g} says nothing of its gamepad buttons`, 'bind controls with k.bind, or tell them with agent.pad'); w.pad = onPad(zero.controls, zero.pads); facts.push('played on a gamepad') }
     const pilot = new Pilot(w, model, run)
-    for (const goal of run ? names : []) {
+    // A goal without a place is often the sum of others ("all coins" beside the coins that `kit.Level` tells of): it waits until those with a place are played.
+    const order = run ? [...names] : [], late = new Set(), placed = (s, x) => s.markers[x] || `${x} distance` in s.values
+    for (let n = 0; n < order.length; n++) {
+      const goal = order[n]
       if (w.findings.some(f => f.kind === 'crash' || f.kind === 'soft lock')) { missed.push(goal); continue }
       if (pilot.run.state.goals[goal] || pilot.run.met.has(goal)) { done.push([goal, pilot.run.t]); continue }
-      say(`goal "${goal}"`); w.ends = []; w.closest = { d: Infinity }; const mark = s => s.markers[goal], measured = `${goal} distance` in pilot.run.state.values, distance = s => measured ? s.values[goal + ' distance'] : mark(s) && s.player ? Math.hypot(flat(s.player, mark(s)), Math.max(0, Math.abs(s.player[1] - mark(s)[1]) - 1)) : Infinity, before = w.findings.length, from = pilot.run.t; let r = { why: 'it has no marker and no value named "' + goal + ' distance" to walk towards' }
+      say(`goal "${goal}"`); w.ends = []; w.closest = { d: Infinity }; let via = null; const twin = new Map(), other = s => { const k = Object.keys(s.markers).join('\n'); if (!twin.has(k)) twin.set(k, nearest(goal, Object.keys(s.markers).filter(x => !names.includes(x)))[0] ?? null); return twin.get(k) }, mark = s => s.markers[goal] ?? (other(s) ? (via = other(s), s.markers[via]) : undefined), measured = `${goal} distance` in pilot.run.state.values, distance = s => measured ? s.values[goal + ' distance'] : mark(s) && s.player ? Math.hypot(flat(s.player, mark(s)), Math.max(0, Math.abs(s.player[1] - mark(s)[1]) - 1)) : Infinity, before = w.findings.length, from = pilot.run.t; let r = { why: !strategies.has('seek') && (mark(pilot.run.state) || measured) ? 'nobody walked to it: with this strategy only the given input is played' : 'it has no marker and no value named "' + goal + ' distance" to walk towards' }
       try {
         // Nowhere to go yet: people may want to say something first.
         if (strategies.has('seek') && model.movers.length && !measured && !mark(pilot.run.state) && !pilot.run.met.has(goal)) { await pilot.talk(goal, false, mark); if (pilot.run.met.has(goal)) r = { done: true } }
@@ -503,11 +565,12 @@ export async function playtest(ctx, g, o = {}) {
         if (r.done) {} else if (strategies.has('seek') && pilot.run.state.values.autopilot > 0.5) r = await pilot.ride(goal, mark, limit); else if (strategies.has('seek') && model.movers.length && mark(pilot.run.state)) r = await pilot.seek(goal, mark, limit); else if (measured) w.closest = { d: distance(pilot.run.state), history: { events: [...pilot.run.events], t: pilot.run.t } }
         if (!r.done && !r.stop && !helped() && strategies.has('climb') && Number.isFinite(w.closest.d)) { say(`goal "${goal}": searching`); if (w.closest.state) w.closest.d = distance(w.closest.state); pilot.run.close(); const c = await climb(w, goal, mark, distance, model, 7); pilot.run = await Run.open(w, c?.h ?? pilot.run.history); if (c?.done) r = { done: true }; else if (c?.h && strategies.has('seek') && mark(pilot.run.state) && model.movers.length) { const again = await pilot.leg(goal, mark, limit / 2, Math.max(0.5, model.speed * 10)); if (again.done) r = again } }
       } catch (e) { if (!e.crash) throw e; crash(w, e, e.history ?? pilot.run.history); missed.push(goal); continue }
-      if (r.done) { done.push([goal, pilot.run.t]); continue }
+      if (r.done) { done.push([goal, pilot.run.t]); if (via) facts.push(`"${goal}" has no marker of its own name: the tester walked to "${via}"`); continue }
+      if (!late.has(goal) && w.findings.length === before && !placed(pilot.run.state, goal) && !pilot.by(goal) && order.slice(n + 1).some(x => !pilot.run.state.goals[x] && placed(pilot.run.state, x))) { late.add(goal); order.push(goal); say(`goal "${goal}" has no place: after the others`); continue }
       // The game has a calm world for the tester: play all of it once more in there.
       if (!w.findings.length && helped()) { say('once more with CALM=1'); return await playtest(ctx, g, { ...o, env: { ...w.env, CALM: '1' }, calmed: `"${goal}" was not reached${lostText(w.ends)}` }) }
       missed.push(goal); const c = w.closest.history || pilot.run.history; if (r.here && pilot.tried) { if (w.tried === pilot.tried) r.why = r.why.replace(`Tried: ${w.tried}`, 'Tried the same as before'); else w.tried = pilot.tried }
-      if (w.findings.length === before) { w.report('goal not reached', `"${goal}": ${r.why}${Number.isFinite(w.closest.d) ? `; closest ${w.closest.d.toFixed(1)} m${w.closest.p ? ` at ${at(w.closest.p)}` : ''}` : ''}, tried for ${secs(pilot.run.t - from)}${lostText(w.ends)}`, c, w.ends.length ? calm(g, o.env) : helping(g, goal, r.here, w.helped)); w.helped ||= !w.ends.length }
+      if (w.findings.length === before) { w.report('goal not reached', `"${goal}": ${r.why}${Number.isFinite(w.closest.d) ? `; closest ${w.closest.d.toFixed(1)} m${w.closest.p ? ` at ${at(w.closest.p)}` : ''}` : ''}, tried for ${secs(pilot.run.t - from)}${lostText(w.ends)}`, c, w.ends.length ? calm(g, o.env) : (r.why.startsWith('it has no marker') ? placing(goal, g) : '') + helping(g, goal, r.here, w.helped)); w.helped ||= !w.ends.length }
       else w.findings[before].text += `; goal "${goal}" was not reached`
     }
     const broken = w.findings.some(f => f.kind === 'crash'), final = w.findings.find(f => f.kind === 'crash')?.history ?? pilot.run?.history ?? base, ended = !broken && pilot.run && proof(pilot.run.state); if (!broken && pilot.run) { try { await pilot.run.keep(); await pilot.run.step(60) } catch {} } pilot.run?.close()
@@ -540,7 +603,7 @@ export async function playtest(ctx, g, o = {}) {
       say(w.blind ? 'repeating the run' : 'drawing the run')
       // Undisplayed frames run ahead of the graphics chip, which then holds up every fourth or so: a slow frame counts only when its neighbours cannot make up for it.
       const even = l => l.map(([k, ms], i) => [k, ms, l.slice(Math.max(0, i - 3), i + 1).reduce((s, f) => s + f[1], 0) / Math.min(4, i + 1)])
-      const one = await film(w, best, best.t), t = even(one.times.slice(30, one.row)).map(f => f[2]).sort((x, y) => x - y), mid = t[t.length >> 1] || 0, line = Math.max(o.spike ?? 25, mid * 5), slow = l => even(l).filter(([k, ms, near]) => k > 30 && ms > line && near > mid * 3); frames = t
+      w.keep = ctx.session.path('playtest', `${g}-best.log`); const one = await film(w, best, best.t); w.keep = undefined; w.said = one.said; const t = even(one.times.slice(30, one.row)).map(f => f[2]).sort((x, y) => x - y), mid = t[t.length >> 1] || 0, line = Math.max(o.spike ?? 25, mid * 5), slow = l => even(l).filter(([k, ms, near]) => k > 30 && ms > line && near > mid * 3); frames = t
       if (sure && w.copies && ended && proof(one.state) !== ended) { for (const r of w.runs) forget(r); return await playtest(ctx, g, { ...o, copies: false }) }
       let spikes = w.blind ? [] : slow(one.times); const judge = load => { const j = judged(spikes, crowded, load); if (j.note) facts.push(j.note); spikes = j.spikes }; judge('')
       // On a busy machine hiccups can meet by chance, but not four times.
@@ -564,7 +627,7 @@ export async function playtest(ctx, g, o = {}) {
       if (w.signal?.aborted) throw new Refusal('cancelled'); const p = start(w.session, g, { exe: w.exe, web: f.web && w.web, size: '960x540', env: w.env, paused: true, idle: 60, blind: w.blind }); w.runs.add(p.r); try { const l = await Link.open(p.r, { dead: () => p.code !== undefined }), file = ctx.session.path('playtest', n + '.png'), { t } = f.history, jump = f.camera?.[0] === 'jumps' && t > 1, first = file.replace(/png$/, 'before.png')
         // A jump shows in two pictures, the frame before it and its own.
         let was; if (jump) { was = await l.play(f.history.events, t - 1); if (!w.blind) await l.ask('shot ' + first) }
-        const s = await l.play(f.history.events, Math.max(1, t), { draw: w.blind ? 'none' : 'settle', from: jump ? t - 1 : 0 }); f.gone = sure && (f.proof ? proof(s) !== f.proof : f.camera && !s.camera?.faults?.some(c => c[0] === f.camera[0] && c[1] === f.camera[1])); const how = jump && hop(was, s, f.history.events.filter(e => e.t >= t - 2 && e.t < t)); if (!f.gone && how?.slight) { slight.push(t); f.gone = f.slight = true; rmSync(first, { force: true }); return } if (how) f.text += `, ${how.text}`; if (w.blind) return; await l.ask('shot ' + file); l.close(); if (jump) { save(file, sheet([load(first), load(file)], [`FRAME ${t - 1}`, `FRAME ${t}`], 960)); rmSync(first, { force: true }) } f.picture = file; const odd = suspicious(load(file)); if (odd) f.text += `; ${odd}`; images[i] = file } catch (e) { if (!e.refusal) throw e } finally { w.runs.delete(p.r); w.leave(p.r) }
+        const s = await l.play(f.history.events, Math.max(1, t), { draw: w.blind ? 'none' : 'settle', from: jump ? t - 1 : 0 }); f.gone = sure && (f.proof ? proof(s) !== f.proof : f.camera && !s.camera?.faults?.some(c => c[0] === f.camera[0] && c[1] === f.camera[1])); const how = jump && hop(was, s, f.history.events.filter(e => e.t >= t - 2 && e.t < t)); if (!f.gone && how?.slight) { slight.push(t); f.gone = f.slight = true; rmSync(first, { force: true }); return } if (how) f.text += `, ${how.text}`; if (how?.met) { const b = between(how.met, g); f.text += `: ${b.text}`; f.hint = b.hint } if (w.blind) return; await l.ask('shot ' + file); l.close(); if (jump) { save(file, sheet([load(first), load(file)], [`FRAME ${t - 1}`, `FRAME ${t}`], 960)); rmSync(first, { force: true }) } f.picture = file; const odd = suspicious(load(file)); if (odd) f.text += `; ${odd}`; images[i] = file } catch (e) { if (!e.refusal) throw e } finally { w.runs.delete(p.r); w.leave(p.r) }
     }
     // Hardly seen: the next widest jump of this run may be a real one.
     await pool(w.findings, Math.min(2, w.lab.size), async (f, i) => { await prove(f, i); for (let n = 0; f.slight && f.hops?.length && n < 6; n++) { Object.assign(f, f.hops.shift(), { gone: false, slight: false }); await prove(f, i) } })
@@ -576,11 +639,11 @@ export async function playtest(ctx, g, o = {}) {
     if (w.learned) facts.push(`learned: ${w.learned}`)
     if (busy()) facts.push(busy())
     const wait = w.starts.toSorted((x, y) => x - y)[w.starts.length >> 1] / 1000; if (w.copies === false && wait > 2) facts.push(`the game started ${w.starts.length} times and took ${wait.toFixed(1)} s each time: call agent.rewind in main, or give a setting with --env that does less in init, and the test gets faster`)
-    if (!names.length) facts.push('no goals declared: add agent.goal and agent.marker for a real test')
+    if (!names.length) facts.push(declaring(g))
     const found = w.findings, traced = w.paths && ctx.session.path('playtest', `${g}-paths.txt`); if (traced) writeFileSync(traced, pathsText(g, w, zero, done, missed, found))
     for (const r of w.runs) mistakes(wholeLog(r), w.wrong); const n = w.wrong.size, many = [found.length && `${found.length} finding${found.length > 1 ? 's' : ''}`, n && `${n} mistake${n > 1 ? 's' : ''}`].filter(Boolean).join(' and ')
-    const text = `${many ? `FAIL ${g}: ${many}` : `PASS ${g}`}\n${facts.join('; ')}\n` + found.map((f, i) => `${i + 1}. ${f.kind.toUpperCase()} at ${secs(f.history.t)}: ${f.text}${f.more ? ` (${f.more} more)` : ''}\n   hint: ${f.hint}\n   replay: bones play ${g} --script ${rel(f.script)} --frame ${f.history.t}${f.web ? ' --web' : ''}${env}${f.picture ? `\n   picture: ${rel(f.picture)}` : ''}`).join('\n') + (found.length ? '\n' : '') + `best run: ${rel(replay)}${traced ? `\npaths: ${rel(traced)}` : ''}${problems(w.wrong)}`
-    return { ok: !found.length && !n, text, images: images.filter(Boolean), findings: found, done, missed, laps }
+    const text = `${many ? `FAIL ${g}: ${many}` : `PASS ${g}`}\n${facts.join('; ')}\n` + found.map((f, i) => `${i + 1}. ${f.kind.toUpperCase()} at ${secs(f.history.t)}: ${f.text}${f.more ? ` (${f.more} more)` : ''}\n   hint: ${f.hint}\n   replay: bones play ${g} --script ${rel(f.script)} --frame ${f.history.t}${f.web ? ' --web' : ''}${env}${f.picture ? `\n   picture: ${rel(f.picture)}` : ''}`).join('\n') + (found.length ? '\n' : '') + `best run: ${rel(replay)}${best?.t ? ` (to its end: bones play ${g} --script ${rel(replay)} --frame ${best.t})` : ''}${traced ? `\npaths: ${rel(traced)}` : ''}${w.said ?? ''}${problems(w.wrong)}`
+    return { ok: !found.length && !n, text, images: images.filter(Boolean), findings: found, done, missed, laps, replay: rel(replay), frames: best?.t ?? 0 }
   } catch (e) {
     // Stopped by a time limit or by hand: what is known by now is worth having.
     if (e.refusal && w.signal?.aborted && w.far) throw new Refusal(`cancelled after ${Math.round((Date.now() - t0) / 1000)} s; ${w.far()}${w.findings.map(f => `\n${f.kind.toUpperCase()} at ${secs(f.history.t)}: ${f.text}`).join('')}`, 'give it more time; --seconds 20 tries each goal for less')

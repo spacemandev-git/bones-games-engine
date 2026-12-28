@@ -10,13 +10,13 @@ input, sound, menus) and a `kit.Level` read from `assets/NAME.scene`.
 1. Change the world in the scene file (`bones guide scenes`); a running game follows it.
 2. Change the rules in `NAME.blood`: `step` runs 60 times a second, `hud` draws the interface.
 3. `bones check`, `bones screenshot NAME`, `bones playtest NAME`, at the end `bones preflight NAME`.
-`bones docs WORDS` finds signatures, `bones docs gfx.Batch` explains one type.
+`bones api --find "shake the camera"` finds a call by what it does, `bones api gfx.Batch` explains one type.
 
 ## gameplay
 packages: logic, sprite
 about: turn game ideas into mechanics, engine calls and tests
 Start with `bones guide --idea "a forgiving platformer with heavy hits but no shake"`. Pick the techniques that serve the request.
-Inspect signatures with `bones docs sprite.Feel`, implement the smallest playable rule, then `bones test NAME` and `bones playtest NAME`.
+Inspect signatures with `bones api sprite.Feel`, implement the smallest playable rule, then `bones test NAME` and `bones playtest NAME`.
 Blows, landings and pick-ups that are felt: `bones guide hits`.
 The complete list follows. Use `bones guide gameplay --short` for names only.
 

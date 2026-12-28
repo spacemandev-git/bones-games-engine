@@ -5,10 +5,11 @@ This one game has what nearly every small 3D game needs, each once and under its
 
 ```sh
 node skills/bones/game.mjs side lamp_lane      # writes games/lamp_lane from this page; any other name works
-tools/bones check lamp_lane                      # after every edit: file, line, reason, fix
-tools/bones test lamp_lane                       # the rules, without a window
+tools/bones go lamp_lane                         # after every edit, in one call: check, tests, playtest, one picture. Ten lines; what is wrong in full
+tools/bones check lamp_lane                      # alone, in seconds: file, line, reason, fix
+tools/bones test lamp_lane                       # alone: the rules, without a window
 tools/bones screenshot lamp_lane --play "hold D 1s"
-tools/bones playtest lamp_lane                   # plays it to its goals
+tools/bones playtest lamp_lane                   # alone: plays it to its goals
 ```
 
 `lamp_lane.blood`
@@ -150,7 +151,9 @@ fn Game.step(mut g: Game) needs { plat.Plat, std.tasks.Tasks } {
     if was.door == 0.0 && g.round.door > 0.0 { for b in mut g.pet { try { b.play("roar")? } catch { cast.Bad { .. } => {} } } }
     if was.pour == 0.0 && g.round.pour > 0.0 { g.k.hear("pour") }
     g.level.step(mut g.k, feet)
-    // For `bones playtest`: places to walk to and what must be reached, in the order of play.
+    // For `bones playtest`: places to walk to and what must be reached, in the order of play. A goal is walked to by the marker of its
+    // name; each `pickup` of the scene is a goal by itself, and a goal that only sums others up ("all keys") needs no marker.
+    // `g.k.app.log("door open")` writes a line: `screenshot`, `play` and `playtest` end their answer with the last ones.
     g.k.agent.marker("door", g.level.find("door") ?? feet)
     g.k.agent.marker("lamp", g.level.find("lamp") ?? feet)
     g.k.agent.goal("door", g.round.door == 1.0)
@@ -310,6 +313,8 @@ fn Game.also(mut g: Game, feet: math.Vec3) {
     let ground = g.level.height(feet.x, feet.z)
     let way = g.level.way(feet, g.level.find("lamp") ?? feet)
     let hidden = g.level.hides("", feet, g.level.find("lamp") ?? feet)
+    // A mesh of your own at a place, pushed in `frame`. There is no `translate`.
+    g.k.batch.push(g.can, math.Mat4.from_translation(math.Vec3.new(2.0, 0.5, 0.0)))
     // A shake of the camera, 0..1. Where the player looks from and to, for a shot or a ray.
     g.k.rig.shake.trauma = 0.35
     let (eye, ahead) = (g.k.view.eye, g.k.view.forward())

@@ -36,6 +36,7 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
         sun: 24.0, bearing: 250.0, weather: sky.Weather.FAIR    // the sky lights everything. `sky: false` leaves it out: then `k.env` is yours
     })
     k.bind("jump", "Jump", app.KEY_SPACE, kit.PAD_A)        // walking, looking, touch, pause and settings are there
+    k.bind("run", "Run", app.KEY_LSHIFT, kit.PAD_X)
     k.ready()                                               // once, after the last `bind`
     k.sound("touch", "soft bright bell")
     let map = kit.land_from(LAND)
@@ -158,6 +159,7 @@ await v.close()                                                     // fails whe
 - **A page over a round**: `k.lay_aside(true)`, draw it while `k.aside`, `k.lay_aside(false)`. For the pause menu `KitDesc.more_paused` and `k.picked_paused`.
 - **The sky changes**: `k.air_now` is the weather and sun of one picture. With `KitDesc.sky: false` set `k.env` yourself.
 - **A late moment at once**, one way for every tool: a setting of your own, asked where the round begins, `if app.env("START") == .Some("boss") { g.to_boss() }` (`needs { plat.Plat }`). Then `tools/bones screenshot my_moor --env START=boss`, `tools/bones playtest my_moor --quick --env START=boss --keys "Enter, wait 1s, shot boss"`; in a browser `?START=boss`.
+- **A moment that no time names**: `tools/bones screenshot my_moor --until lost` plays on undrawn until a round is lost and films its closing screen. Also `won`, `"lives < 3"`, `"score changes"`, `"goal door"`, `"time >= 90"`; input of `--play` goes first.
 - **A goal that needs more than walking there**: the tester turns to the marker and tries each key, held up to 4 s too. What it cannot guess say beside the goal: `g.k.agent.note("safe by", "press 1, press 4, hold use 3s")`, the goal's name and `by`, then input as for `--play`.
 - **Title and closing screen**: a tool starts in the round and goes on with the next. `tools/bones screenshot my_moor --menus --play "press Enter, …"` has both, with their buttons.
 - **Try the browser build** without a script of your own: `tools/bones playtest my_moor --web` presses every control there, plays the best run and compares; `tools/bones screenshot my_moor --web` shows it.

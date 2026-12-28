@@ -1,7 +1,7 @@
 # What the engine cannot do
 
 Say this to the user early instead of working around it in silence:
-- Games run on macOS on Apple silicon, on Linux with NVIDIA cards (Vulkan, tried without a window so far) and in Chromium and Safari's engine. Windows: games built on Linux run there, tried on one PC so far; no ready download (`docs/WINDOWS.md`). No consoles, no phone apps; phone browsers are untested.
+- Games run on macOS on Apple silicon, on Linux with NVIDIA cards (Vulkan, tried without a window so far) and in Chromium and Safari's engine. Windows: games built on Linux run there, tried on one PC so far; no ready download (`docs/WINDOWS.md`). No consoles. Apps for iPhone and Android are made by `tools/bones phone` and were tried in a simulator and an emulator only: no real phone has run one (`docs/PHONES.md`, `docs/PHONES_ANDROID.md`). Phone browsers are untested.
 - Browsers without WebGPU: experimental, through WebGL2. Every starter runs, without fluids, bounced light and the grass of `foliage`; `cover` in a scene grows there. Without a graphics card 3D games run too, but slowly. Try yours with `?gpu=webgl2` and `?gpu=software` in the address; what it costs is in [web.md](web.md#browsers-without-webgpu).
 - Never make shaders from text that came from a player, a graft or a room.
 - Gamepads were tried as devices made of software only, never with a real one (`docs/CONTROLLERS.md`).

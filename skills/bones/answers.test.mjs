@@ -9,12 +9,14 @@ import { ROOT } from '../../tools/agent/core.mjs'
 import { all, apiOp, sample, readField } from '../../tools/agent/api.mjs'
 import { guide, games, topics, wholes } from '../../tools/agent/guide.mjs'
 import { scratch } from '../../tools/agent/test/scratch.mjs'
+import { empty } from '../../tools/agent/empty.mjs'
 import { libs } from '../../tools/libs.mjs'
 import { files } from './game.mjs'
+import { PARTS, core, part, source, wanted } from '../../tools/agent/parts.mjs'
 
 const start = performance.now(), read = file => readFileSync(join(ROOT, file), 'utf8')
 const letters = text => [...text].length
-const ask = async (topic, page) => (await guide.run({}, { topic, page })).text + '\n'
+const ask = async (topic, page, whole) => (await guide.run({}, { topic, page, whole })).text + '\n'
 const api = (names, options) => apiOp.run({}, { names, ...options }).text + '\n'
 const first = read('AGENTS.md'), skill = read('skills/bones/SKILL.md')
 assert.ok(letters(first) < 6000 && letters(skill) < 6000, 'keep the first page short')
@@ -56,8 +58,8 @@ const common = [
 // The docs suite runs in a copy without assets. Reread all the game files.
 const replies = new Map([...read('skills/bones/reading.md').matchAll(/^\| (\w+) \| \d+ \| \d+ \| (\d+) \| \d+ \|$/gm)].map(m => [m[1], Number(m[2])]))
 const made = [], paths = [], totals = [], checked = new Set()
-/// Most letters before the first own line of a game whose page is a whole game: what is reached, and a twentieth.
-const WHOLE = 52200
+/// Most letters before the first own line of a game whose page is a running game and parts by name: what is reached with three parts, and a twentieth.
+const WHOLE = 46000
 /// What a page with a whole game shows in use: moving, keys pressed and held, taking, carrying, a door, lamps, sounds, people and their moves, words, the end, saving, a decal, the hour, an animal that sits, wags and gives voice, ready smoke, dust and recorded sounds.
 const NEEDED = ['kit.Kit.open(kit.KitDesc {', 'k.bind(', 'k.ready()', 'k.sound(', 'k.effect(', 'k.add_decal(', 'kit.Level.open(k, ', 'kit.Hero.new(mut k, mut level.world, ', 'kit.Hero.cast(mut k, mut level.world, ', '.learn_whole(', '.learn(', '.act(', 'logic.load(', 'logic.save(',
   'g.level.reset()', '.spawn(mut g.level, ', '.place(mut g.level.world, ', 'g.level.find(', '.step(mut g.level.world, ', 'g.k.actions.pressed(', 'g.k.actions.held(', '.steps()', 'g.k.hear_at(', 'g.k.hear(', 'g.level.take(', 'g.level.slide(', 'g.level.step(mut g.k, ',
@@ -76,12 +78,30 @@ function put(name, game) {
 }
 try {
   for (const kind of games) {
-    const text = await ask(kind), name = scratch(kind), game = files(kind, name)
+    const whole = wholes.includes(kind), text = await ask(kind, undefined, whole), name = scratch(kind), game = files(kind, name)
     // A page that is one whole game comes in one answer and names what nearly every small game calls; the others are a screen
     // of commands and changes, with the game those make printed between: its own file and its scene, read there and not again.
-    const whole = wholes.includes(kind)
     assert.ok(letters(text) <= (whole ? 24000 : 13000) && !text.includes('--page '), kind)
     if (whole) for (const call of NEEDED) assert.ok(text.includes(call), kind + ' no longer shows ' + call)
+    // Asked for by its name alone such a kind answers with its short page: the empty game as `new` writes it, and the parts of the
+    // whole game by name. Nothing is lost by that: every line of the whole game is on the short page or in a part, every line of
+    // a part is a line of the whole game, which is compiled below, and every call that the whole page must show is still shown.
+    const short = whole ? await ask(kind) : ''
+    if (whole) {
+      const s = source(kind), all = PARTS.map(p => part(kind, p, s.name).text), mine = core(kind, s.name), lines = t => t.split('\n').map(l => l.trim()).filter(Boolean)
+      assert.ok(letters(short) <= 11500 && short.includes('--whole') && !short.includes('--page '), kind + ': the short page has ' + letters(short) + ' letters')
+      for (const [f, t] of empty(name, kind)) if (!/^(package|start)\.blood$/.test(f)) assert.ok(core(kind, name).includes(t.trimEnd()), kind + ': the short page prints ' + f + ' as new --empty writes it')
+      for (const [i, t] of all.entries()) assert.ok(letters(t) <= 3600, `${kind} ${PARTS[i].name} has ${letters(t)} letters`)
+      for (const call of NEEDED) assert.ok(mine.includes(call) || all.some(t => t.includes(call)), kind + ': no part shows ' + call)
+      const page = new Set(lines(text)), known = l => page.has(l) || /^Game \{ k, level, hero, /.test(l)
+      for (const [i, t] of all.entries()) for (const [, code] of t.matchAll(/^```(?:blood|text)\n([\s\S]*?)^```/gm)) for (const l of lines(code)) assert.ok(known(l), `${kind} ${PARTS[i].name} shows a line that the whole game has not: ${l}`)
+      const told = new Set([...lines(mine), ...all.flatMap(lines)]), head = lines(s.main).slice(0, 3), free = l => l === '}' || head.includes(l) || /^(Game \{ k, |fn Game\.also\(|entity start |\/\/ The world of )/.test(l)
+      for (const l of [s.main, s.scene, s.tests, s.also].flatMap(lines)) assert.ok(told.has(l) || free(l), `${kind}: this line of the whole game is in no part: ${l}`)
+      for (const r of s.rows.keys()) assert.ok(all.some(t => t.includes(`**${r}**`)), `${kind}: the row "${r}" is in no part`)
+      assert.match(await ask(kind + ' animal door'), /^## animal: [^]*\n## door: /m)
+      await assert.rejects(ask(kind + ' anmal'), e => e.refusal && /near it: animal/.test(e.message))
+      for (const n of ['animal', 'door', 'light']) assert.ok(wanted('a fox gathers berries behind a locked gate before night falls').some(p => p.name === n), 'the idea names the part ' + n)
+    }
     // The moves, whole poses and verbs that such a page names are those of the engine, each verb with a part that has it.
     if (whole) {
       const anim = f => read('engine/anim/' + f), moves = [...anim('moves.blood').matchAll(/^ {4}\("(\w+)", /gm)].map(m => m[1]), poses = [...anim('recipe.blood').matchAll(/^ {4}\("(\w+)", "/gm)].map(m => m[1])
@@ -99,9 +119,10 @@ try {
     // The files of a whole game are its page: read once. That page stands where the small game of drive.md stood,
     // which the first page now names for later: it counts with the second reading, not before the first line.
     if (!whole) assert.ok(own.filter(f => text.includes(f.trimEnd())).length >= 1 && text.indexOf('```blood') < text.indexOf('**Hero**'), kind + ' begins with its game')
-    const path = whole ? [...common.filter(t => t !== drive), text] : [...common, text, ...own.filter(f => !text.includes(f.trimEnd()))]
-    for (const [, name] of text.matchAll(/tools\/bones api ([\w.]+)`/g)) path.push(api(name))
-    for (const [, topic] of text.matchAll(/tools\/bones guide ([a-z ]+)`/g)) path.push(await ask(topic))
+    // The road of a kind with a short page: that page and three of its parts.
+    const path = whole ? [...common.filter(t => t !== drive), short] : [...common, text, ...own.filter(f => !text.includes(f.trimEnd()))]
+    for (const [, name] of (whole ? short : text).matchAll(/tools\/bones api ([\w.]+)`/g)) path.push(api(name))
+    for (const [, topic] of (whole ? short : text).matchAll(/tools\/bones guide ([a-z ]+)`/g)) path.push(await ask(topic))
     const n = path.reduce((sum, s) => sum + letters(s), 0)
     const limit = whole ? WHOLE : 60000
     assert.ok(n < limit, kind + ' needs ' + n + ' letters (limit ' + limit + ')')
