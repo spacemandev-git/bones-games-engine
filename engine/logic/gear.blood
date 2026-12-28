@@ -1,0 +1,271 @@
+/// Things that people wear and hold, from a list such as `assets/gear.txt`, and the rules of what goes with what. Plain data: rooms and servers use it without a picture.
+///
+///   steel helmet  armour=4 price=30    = helmet color=steel plume=red
+///   wizard robe   armour=1             = wear gown color=blue
+///   great sword   takes=off hand       = blade long=1.2
+///   horned mask   slot=face            = file horned.glb at=on_face
+///   lucky charm   slot=charm luck=2    = nothing
+///
+/// Left of ` = ` stand the name and what is told about it, right of it what it is: lines of a recipe of `cast` with ` + ` between them, `file NAME`, or `nothing` to see.
+/// What somebody has on is one line of text, `head=steel helmet; main hand=great sword`: a field of the game's state, which is saved and sent like any other.
+namespace logic
+
+/// Slots of a person, in the order in which they are written, and the words of recipes and the ready garments that go there without being told.
+pub const SLOTS: [(str, str); 13] = [
+    ("head", "helmet hat headwear hood plumed_helmet witch_hat")
+    ("face", "glasses")
+    ("neck", "scarf cowl shawl necklace neckerchief")
+    ("chest", "shirt tunic vest coat robe jerkin cuirass bodice waistcoat pinafore surcoat tabard apron tshirt longsleeve sweatshirt hoodie jacket dress tracksuit tanktop uniform_shirt overall doctors_coat scrubs undershirt gown half_armour full_armour work_apron")
+    ("shoulders", "pauldrons shoulders shoulder_plates")
+    ("arms", "bracers wraps sleeves plates")
+    ("hands", "gloves gauntlets work_gloves leather_gloves")
+    ("waist", "belt sash pouch flask sword_belt")
+    ("legs", "trousers skirt panels jeans leggings shorts hose padded_skirt")
+    ("feet", "boots shoes trainers work_boots long_boots")
+    ("back", "cloak cape hooded_cloak pack rucksack quiver strap harness bandolier back_shield")
+    ("main hand", "blade pole sword axe hammer staff bow tool dagger knife spear light_staff potion")
+    ("off hand", "buckler shield targe lantern bag round_shield long_shield")
+]
+/// Words that take more than their own slot.
+const WIDE: [(str, str); 11] = [
+    ("robe", "legs"), ("gown", "legs"), ("dress", "legs"), ("overall", "legs"), ("tracksuit", "legs"), ("scrubs", "legs"), ("plates", "legs"), ("bow", "off hand"), ("hooded_cloak", "neck")
+    ("half_armour", "shoulders"), ("full_armour", "shoulders,arms,legs,feet")
+]
+/// One line of the list.
+pub struct Thing {
+    pub name: str = ""
+    /// Where it goes. Of several the first, unless the game asks for another: `slot=main hand, off hand`.
+    pub slots: Vec<str> = []
+    /// What else is taken while it is on.
+    pub takes: Vec<str> = []
+    /// Things and slots that cannot be on together with it.
+    pub bars: Vec<str> = []
+    /// Its recipe lines, a file, or "nothing".
+    pub what: str = ""
+    /// All else that stands left of the `=`: `armour=4 price=30`, for the game.
+    pub facts: Vec<(str, str)> = []
+}
+/// Why something cannot be put on or taken off, with what is possible.
+@derive(Eq) pub struct Unworn { pub why: str }
+pub struct Gear {
+    pub things: Vec<Thing> = []
+    /// Lines of the list that were left out, or are likely to be meant otherwise, and why.
+    pub faults: Vec<str> = []
+}
+fn listed(text: str) -> Vec<str> { [w.trim().clone() for w in text.split(",") if !w.trim().is_empty()] }
+fn small(s: str) -> str {
+    let b = [if c >= 'A' && c <= 'Z' { c + 32 } else { c } for c in std.bytes.of_str(s)]
+    std.text.from_utf8(b) catch { std.Malformed { .. } => s.clone() }
+}
+/// "main_hand", "Main-Hand" and "main hand" are one slot.
+fn slot_name(s: str) -> str { std.text.join([w.clone() for w in small(s.trim()).replace("_", " ").replace("-", " ").split(" ") if !w.is_empty()], " ") }
+fn push_new(mut to: Vec<str>, s: str) { if !s.is_empty() && !to.contains(s) { to.push(s.clone()) } }
+/// How many letters must change to make one word of the other.
+fn letters_off(a: str, b: str) -> u64 {
+    let row = [i for i in 0..b.len() + 1]
+    for i in 0..a.len() {
+        let left = row[0]
+        row[0] = i + 1
+        for k in 0..b.len() {
+            let up = row[k + 1]
+            row[k + 1] = std.num.min(std.num.min(up, row[k]) + 1, left + (if a.byte(i) == b.byte(k) { 0 } else { 1 }))
+            left = up
+        }
+    }
+    row[b.len()]
+}
+/// "; near it: steel helmet, steel gloves", or all there are when they are few.
+fn near_it(name: str, all: [str]) -> str {
+    let low = small(name)
+    let far: Vec<(u64, u64)> = []
+    for i in 0..all.len() {
+        let one = small(all[i])
+        let shared = [w.clone() for w in low.split(" ") if w.len() > 2 && one.contains(w)].len()
+        let off = letters_off(low, one)
+        if shared > 0 || off <= std.num.max(low.len() / 3, 2) { far.push((if shared > 0 && off > 2 { off + 3 } else { off }, i)) }
+    }
+    if far.is_empty() { return if all.is_empty() { "" } else { "; there are: ${std.text.join([all[i].clone() for i in 0..std.num.min(all.len(), 12)], ", ")}${if all.len() > 12 { " and ${all.len() - 12} more" } else { "" }}" } }
+    far.sort()
+    "; near it: ${std.text.join([all[far[i].1].clone() for i in 0..std.num.min(far.len(), 3)], ", ")}"
+}
+/// The slot that a word of a recipe goes to, or "" where nobody can know.
+pub fn slot_of_word(word: str) -> str {
+    for s in SLOTS { for w in s.1.split(" ") { if w == word { return s.0.clone() } } }
+    ""
+}
+/// The word that says what a line of a recipe is: "cape" of `wear cape color=red`.
+fn head_word(line: str) -> str {
+    let w = [q.clone() for q in line.trim().split(" ") if !q.is_empty()]
+    if w.is_empty() { return "" }
+    if w.len() > 1 && (w[0] == "wear" || w[0] == "gear") { return if w[1].starts_with("name=") { w[1][5..w[1].len()].clone() } else { w[1].clone() } }
+    w[0].clone()
+}
+/// Finds the slots that its recipe tells, where the list does not.
+fn Thing.settle(mut t: Thing) fails { Unworn } {
+    let first = head_word(t.what)
+    let made = first != "file" && first != "nothing"
+    if made { for l in t.what.split(" + ") {
+        let word = head_word(l)
+        let s = slot_of_word(word)
+        if s.is_empty() { continue }
+        // What was told goes before what the words mean.
+        if t.slots.is_empty() { t.slots.push(s) } else if !t.slots.contains(s) { push_new(mut t.takes, s) }
+        for q in WIDE { if q.0 == word { for x in q.1.split(",") { if !t.slots.contains(x) { push_new(mut t.takes, x) } } } }
+    } }
+    if t.slots.is_empty() { fail Unworn { why: "\"${t.name}\" needs a slot, for ${if made { "\"$first\" does not tell it" } else { "a $first does not tell it" }}: write slot= left of the \" = \", with one of ${std.text.join([s.0.clone() for s in SLOTS], ", ")}, or a slot of your own" } }
+}
+/// One line of the list, without its remark.
+fn Thing.parse(line: str) -> Thing fails { Unworn } {
+    let at = line.find(" = ") catch { std.NotFound { .. } => { fail Unworn { why: "there is no \" = \" between the name and what it is: steel helmet = helmet color=steel" } } }
+    let t = Thing { what: line[at + 3..line.len()].trim().clone() }
+    if t.what.is_empty() { fail Unworn { why: "nothing stands behind the \" = \"; write \"nothing\" for a thing that is not seen" } }
+    // A value goes on until the next word with a `=`, so `takes=main hand, off hand` needs no quotes.
+    let (name, keys): (Vec<str>, Vec<(str, str)>) = ([], [])
+    for w in line[0..at].trim().split(" ") {
+        if w.is_empty() { continue }
+        let i = w.find("=") ?? w.len()
+        if i < w.len() {
+            let left: str = w[0..i].clone()
+            keys.push((small(left), w[i + 1..w.len()].clone()))
+        } else if keys.is_empty() { name.push(w.clone()) } else {
+            let k = keys.len() - 1
+            keys[k].1 = "${keys[k].1} $w".trim().clone()
+        }
+    }
+    t.name = std.text.join(name, " ")
+    if t.name.is_empty() { fail Unworn { why: "it has no name" } }
+    if t.name.contains(";") { fail Unworn { why: "a name cannot hold a \";\"" } }
+    for k in keys { match k.0 {
+        "slot" | "slots" => for s in listed(k.1) { push_new(mut t.slots, slot_name(s)) }
+        "takes" => for s in listed(k.1) { push_new(mut t.takes, slot_name(s)) }
+        "not" => for s in listed(k.1) { push_new(mut t.bars, s) }
+        _ => t.facts.push(k.clone())
+    } }
+    t.settle()?
+    t.takes = [s.clone() for s in t.takes if s != t.slots[0]]
+    t
+}
+/// Reads the list. A line with a mistake is left out and named in `faults`; the others hold.
+pub fn Gear.read(text: str) -> Gear {
+    let g = Gear {}
+    let n: u32 = 0
+    for raw in text.lines() {
+        n += 1
+        let line = raw[0..raw.find("//") ?? raw.len()].trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let t = Thing.parse(line) catch { Unworn { why } => {
+            g.faults.push("line $n: $why")
+            continue
+        } }
+        if g.thing(t.name).is_some() {
+            g.faults.push("line $n: there is a \"${t.name}\" already")
+            continue
+        }
+        for f in t.facts { for k in ["slot", "takes", "not"] { if letters_off(f.0, k) == 1 { g.faults.push("line $n: \"${f.0}=\" is kept for the game; did you mean \"$k=\"?") } } }
+        g.things.push(move t)
+    }
+    g.faults.append_move(g.odd_slots())
+    g
+}
+/// A slot of its own that a single thing has and that is a letter away from a known one is a slip as a rule.
+fn Gear.odd_slots(g: Gear) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in g.things { for s in t.slots {
+        if SLOTS.any({ q => q.0 == s }) || g.things.filter({ q => q.slots.contains(s) }).len() > 1 { continue }
+        for q in SLOTS { if letters_off(s, q.0) == 1 { out.push("\"${t.name}\": \"$s\" is a slot of your own; did you mean \"${q.0}\"?") } }
+    } }
+    out
+}
+pub fn Gear.thing(g: Gear, name: str) -> Option<Thing> {
+    for t in g.things { if t.name == name { return .Some(t.clone()) } }
+    .None
+}
+pub fn Gear.names(g: Gear) -> Vec<str> { [t.name.clone() for t in g.things] }
+/// What the list tells about a thing: `gear.fact("steel helmet", "price")`; "" where it says nothing.
+pub fn Gear.fact(g: Gear, name: str, key: str) -> str {
+    for t in g.things { if t.name == name { for f in t.facts { if f.0 == key { return f.1.clone() } } } }
+    ""
+}
+/// All that is worn together: `gear.sum(worn, "armour")`.
+pub fn Gear.sum(g: Gear, worn: str, key: str) -> f32 {
+    let all: f32 = 0.0
+    for q in worn_list(worn) { all += (std.num.parse_f64(g.fact(q.1, key)) ?? 0.0).to_f32() }
+    all
+}
+/// A thing of the list; with `words` also one that is told by a recipe, such as "helmet color=gold". Not for what other players send: they choose by name only.
+pub fn Gear.find(g: Gear, name: str, words: bool = false) -> Thing fails { Unworn } {
+    let n = name.trim()
+    if g.thing(n) is .Some(t) { return t }
+    if words && !n.contains(";") && (!slot_of_word(head_word(n)).is_empty() || n.contains("=")) {
+        let t = Thing { name: n.clone(), what: n.clone() }
+        t.settle()?
+        return t
+    }
+    fail Unworn { why: "there is no thing \"$n\" in the list${near_it(n, g.names())}" }
+}
+/// What somebody has on, as slots and names.
+pub fn worn_list(worn: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for part in worn.split(";") {
+        let i = part.find("=") catch { std.NotFound { .. } => { continue } }
+        let (s, n) = (slot_name(part[0..i]), part[i + 1..part.len()].trim().clone())
+        if !s.is_empty() && !n.is_empty() { out.push((s, n)) }
+    }
+    out
+}
+/// The name of what is on in a slot, or "".
+pub fn worn_in(worn: str, slot: str) -> str {
+    let s = slot_name(slot)
+    for q in worn_list(worn) { if q.0 == s { return q.1.clone() } }
+    ""
+}
+/// One outfit is one line, however it came about: the slots of a person in their order, then the game's own by name.
+fn written(all: [(str, str)]) -> str {
+    let out: Vec<str> = []
+    for s in SLOTS { for q in all { if q.0 == s.0 { out.push("${q.0}=${q.1}") } } }
+    let own = ["${q.0}=${q.1}" for q in all if !SLOTS.any({ s => s.0 == q.0 })]
+    own.sort()
+    out.append_move(move own)
+    std.text.join(out, "; ")
+}
+fn Thing.fills(t: Thing, at: str, slot: str) -> bool { slot == at || t.takes.contains(slot) || t.slots.len() > 1 && slot == t.slots[0] && t.takes.contains(at) }
+fn Thing.barred(t: Thing, at: str, other: str) -> bool { t.bars.any { b => b == other || slot_name(b) == at } }
+/// Puts a thing on and says what came off for it: what was in its slots, and what does not go with it. Names go back into the bag.
+/// `slot` is for things that fit several.
+pub fn Gear.equip(g: Gear, mut worn: str, name: str, slot: str = "", words: bool = false) -> Vec<str> fails { Unworn } {
+    let t = g.find(name, words)?
+    let at = if slot.is_empty() { t.slots[0].clone() } else { slot_name(slot) }
+    if !t.slots.contains(at) { fail Unworn { why: "\"${t.name}\" does not go to \"$at\", but to ${std.text.join(t.slots, " or ")}" } }
+    let (keep, off): (Vec<(str, str)>, Vec<str>) = ([], [])
+    for q in worn_list(worn) {
+        // What the list no longer knows blocks nothing but its slot.
+        let o = g.find(q.1, words) catch { Unworn { .. } => Thing { name: q.1.clone(), slots: [q.0.clone()] } }
+        let meet = o.fills(q.0, at) || t.fills(at, q.0) || o.takes.any({ s => t.fills(at, s) }) || t.barred(q.0, q.1) || o.barred(at, t.name)
+        if !meet { keep.push(q.clone()) } else if !(q.0 == at && q.1 == t.name) { off.push(q.1.clone()) }
+    }
+    keep.push((at, t.name.clone()))
+    worn = written(keep)
+    off
+}
+/// Takes off what is in a slot, or a thing by its name, and says what that was.
+pub fn Gear.unequip(g: Gear, mut worn: str, slot: str) -> Vec<str> fails { Unworn } {
+    let (s, all) = (slot_name(slot), worn_list(worn))
+    let off = [q.1.clone() for q in all if q.0 == s || q.1 == slot]
+    if off.is_empty() && !SLOTS.any({ q => q.0 == s }) && !g.things.any({ t => t.slots.contains(s) || t.name == slot }) {
+        fail Unworn { why: "there is no slot \"$slot\"${near_it(s, [q.0.clone() for q in SLOTS])}" }
+    }
+    worn = written([q.clone() for q in all if q.0 != s && q.1 != slot])
+    off
+}
+/// An outfit from a save or from another player, with all rules: what is not in the list, has another slot now or does not go with the rest is left out and named.
+pub fn Gear.tidy(g: Gear, line: str, words: bool = false) -> (str, Vec<str>) {
+    let (out, why) = ("", Vec.new<str>())
+    for q in worn_list(line) {
+        let off = g.equip(mut out, q.1, q.0, words) catch { Unworn { why: w } => {
+            why.push(w)
+            continue
+        } }
+        for n in off { why.push("\"$n\" does not go together with \"${q.1}\" and came off") }
+    }
+    (out, why)
+}
