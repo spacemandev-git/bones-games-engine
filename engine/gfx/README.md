@@ -19,7 +19,7 @@ f.begin_late(mut c); b.draw_late(mut c); c.end()
 f.finish(mut c); let _ = c.submit()
 ```
 
-- **Shadows**: loop over `f.shadows()`. It adds lamp shadows and redraws far cascades every 2nd and 4th frame. Every lamp view that lights something on screen is drawn in every frame in which something moved in it, so nobody stands in the shadow of where they were a moment ago; views in which all stands still keep their map. Of those out of sight at most 4 a frame, in turn. Evenly glowing parts (`emissive` of 0.5 or more, no emissive map) throw no lamp shadow, so a bulb does not darken its own lamp. The older `0..gfx.CASCADES` still works, without lamp shadows. A renderer whose `cast(c, cascade)` takes a cascade number must skip `k >= gfx.CASCADES`, or read its matrices from `view_of(c)`.
+- **Shadows**: loop over `f.shadows()`. It adds lamp shadows and redraws far cascades every 2nd and 4th frame, or in every one while something of a `Batch` moves in them by more than two texels a frame, such as a car. Every lamp view that lights something on screen is drawn in every frame in which something moved in it, so nobody stands in the shadow of where they were a moment ago; views in which all stands still keep their map. Of those out of sight at most 4 a frame, in turn. Evenly glowing parts (`emissive` of 0.5 or more, no emissive map) throw no lamp shadow, so a bulb does not darken its own lamp. The older `0..gfx.CASCADES` still works, without lamp shadows. A renderer whose `cast(c, cascade)` takes a cascade number must skip `k >= gfx.CASCADES`, or read its matrices from `view_of(c)`.
 - **Indoors**: `Environment.roofs` (0 off, 0.9 suits houses) looks down on 120 m around the eye and takes sky light away under a roof, softly near its edge. One small depth view every 8th frame. A GI volume does it better and replaces it.
 - **Lights**: up to 4096 point and spot lights in 32 x 18 x 24 cells; the 2 points and 12 spots that matter most cast shadows (`Light.shadow` opts out). When another lamp comes to matter more, the shadow of the old one goes in 0.3 s, and only then that of the new one comes.
 - **Lights with a shape**: `form: .Rect`, `.Disc` or `.Tube` with a `size` makes a window, a softbox, a neon tube, up to 512 in the same cells. See below.
@@ -76,7 +76,7 @@ What costs no beauty is always on. The rest are fields of `f.post` and of the sy
 |---|---|---|---|---|
 | `Post.soft_sun` | false | true | true | edges of sun shadows are equally soft everywhere, not sharper near what throws them |
 | `Post.fine_edges` | false | false | true | the GPU averages the samples of a pixel itself; a dark edge before a bright sky is a little harder |
-| `Post.shadow_rest` | 2 | 1 | 1 | sun shadow maps beyond the nearest are drawn half as often, the second one in every frame while something other than plants moves in it; what runs far away drags its shadow by a few frames |
+| `Post.shadow_rest` | 2 | 1 | 1 | sun shadow maps beyond the nearest are drawn half as often, but for the second while something other than plants moves in it |
 | `Post.ao_step` | 3 | 0 | 0 | occlusion once in 3 x 3 pixels; 0 does that only from 1600 lines on |
 | `water.Water.mirror` | false | false | true | water mirrors the sky alone |
 | `foliage.ForestDesc.shade` | 0.4 | 0.7 | 1 | trees throw simpler shadows |
