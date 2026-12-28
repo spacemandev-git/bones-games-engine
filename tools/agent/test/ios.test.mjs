@@ -1,7 +1,7 @@
 // What tools/agent/ios.mjs writes and decides, on any machine: Xcode itself is tried by hand on a Mac (docs/PHONES.md).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { info, plist, project, choose, unsaid, threaded, square, lacks, PRIVACY, faults } from '../ios.mjs'
+import { info, plist, project, choose, unsaid, threaded, square, upright, lacks, PRIVACY, faults } from '../ios.mjs'
 import { about } from '../phone.mjs'
 
 const lantern = more => ({ game: 'lantern', name: 'Lantern Walk', id: 'com.example.lantern', version: '1.2', build: 7, orientation: 'landscape', start: '#102030', start_picture: null, icon: null, online: false, given: new Set(['name', 'id', 'version']), ...more })
@@ -30,6 +30,7 @@ test('the simulator: the one that runs, else the newest iPhone, and none that is
   assert.equal(choose(list(at('17-5', ['iPhone 15']), at('26-5', ['iPad Air'], ['iPhone 16'], ['iPhone 17']))).udid, 'iPhone 17 26-5'); assert.equal(choose(list(at('17-5', ['iPhone 15', 'Booted']), at('26-5', ['iPhone 17']))).name, 'iPhone 15')
   assert.equal(choose(list(at('17-2', ['iPhone 15']))), undefined); assert.equal(choose(list(at('26-5', ['iPhone 17'], ['iPad Air'])), 'ipad air').name, 'iPad Air')
 })
+test('a picture of a game on its side is turned with its top up', () => { const px = Buffer.alloc(24); for (let i = 0; i < 6; i++) px[i * 4] = i; const o = upright({ w: 2, h: 3, px }); assert.deepEqual([o.w, o.h, ...[0, 1, 2, 3, 4, 5].map(i => o.px[i * 4])], [3, 2, 1, 3, 5, 0, 2, 4]) })
 test('the icon is cut square and lets nothing through', () => { const im = { w: 4, h: 2, px: Buffer.alloc(32, 0) }, s = square(im, 2, [10, 20, 30]); assert.deepEqual([...s.px.subarray(0, 4)], [10, 20, 30, 255]) })
 test('the project joins every C file of the engine and holds together', () => {
   const { pbx } = project(lantern(), 'ABCDE12345'); for (const f of ['main.c', 'platform.c', 'pads.c', 'link.c', 'net.c', 'gpu.c']) assert.ok(pbx.includes(f), f); assert.match(pbx, /DEVELOPMENT_TEAM = ABCDE12345/); assert.match(pbx, /com\.example\.lantern/)

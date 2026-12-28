@@ -154,7 +154,7 @@ static void keyboard_waits(void) { SDL_Window *w = phone(1); uint32_t q[384]; CH
 static void keyboard_at_once(void) { SDL_Window *w = phone(0); uint32_t q[4]; CHECK(SDL_TextInputActive(w)); CHECK(!bones_plat_edges(q, 4)); }
 static int SDLCALL comes_back(void *at) { SDL_Delay(150); *(double *)at = bones_plat_now_ms(); SDL_SendAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND); SDL_SendAppEvent(SDL_EVENT_DID_ENTER_FOREGROUND); return 0; }
 // Another app comes in front: the game hears of it and has one frame to save in, then it stands still, without sound, until it is back.
-static void sent_away(void) { SDL_Window *w = phone(1); uint32_t q[384]; bones_plat_poll(q, N(q)); CHECK(bones_plat_audio_open() == 48000); SDL_Event lost = { .window = { .type = SDL_EVENT_WINDOW_FOCUS_LOST, .windowID = SDL_GetWindowID(w) } }; float quiet[4800] = { 0 };
+static void sent_away(void) { SDL_Window *w = phone(1); uint32_t q[384]; bones_plat_poll(q, N(q)); CHECK(bones_plat_audio_open() == 48000 && bones_plat_audio_open() == 48000); for (int i = 0; bones_plat_audio_queued() == 48000; i++) { CHECK(i < 200); SDL_Delay(10); } /* it opens beside the game */ SDL_Event lost = { .window = { .type = SDL_EVENT_WINDOW_FOCUS_LOST, .windowID = SDL_GetWindowID(w) } }; float quiet[4800] = { 0 };
   for (int round = 0; round < 2; round++) { SDL_PushEvent(&lost); SDL_SendAppEvent(SDL_EVENT_WILL_ENTER_BACKGROUND); SDL_SendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
     double t0 = bones_plat_now_ms(), back = 0; CHECK(heard(10, q, N(q)) == 1 && bones_plat_now_ms() - t0 < 100); bones_plat_present();
     bones_plat_audio_push(quiet, N(quiet)); uint32_t left = bones_plat_audio_queued(); SDL_Delay(60); CHECK(left && bones_plat_audio_queued() == left);

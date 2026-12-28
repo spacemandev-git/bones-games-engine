@@ -181,7 +181,8 @@ static int32_t start(WGPUSurface surf, uint32_t w, uint32_t h) {
   if (mode && (small || !strcmp(mode, "low") || without_compute())) { nf = 0; const char *t = getenv("BONES_TIMES"); if (!(t && *t == '1')) has_ts = 0; else if (has_ts) f[nf++] = WGPUFeatureName_TimestampQuery; if (without_compute() && wgpuAdapterHasFeature(A, WGPUFeatureName_IndirectFirstInstance)) f[nf++] = WGPUFeatureName_IndirectFirstInstance; lim = (WGPULimits)WGPU_LIMITS_INIT; if (small) lim.maxStorageBuffersPerShaderStage = 4; } // what every browser has, and nothing more, but for a clock to measure with
   WGPUDeviceDescriptor d = { .requiredFeatureCount = nf, .requiredFeatures = f, .requiredLimits = &lim, .uncapturedErrorCallbackInfo = { .callback = on_err }, .deviceLostCallbackInfo = { .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_lost } };
   wgpuAdapterRequestDevice(A, &d, (WGPURequestDeviceCallbackInfo){ .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_device }); if (!D) return -2; wgpuDeviceGetLimits(D, &lim); lim.nextInChain = NULL;
-  if (lim.maxStorageBuffersPerShaderStage < 8 || !indirect()) { falls_short = 1; fprintf(stderr, "[bones] This device lacks what the full picture needs (%u storage buffers for a shader, 8 are needed%s): Bones draws as in a browser without WebGPU. A newer device shows more\n", lim.maxStorageBuffersPerShaderStage, indirect() ? "" : "; no indirect draws"); }
+  const int few = lim.maxStorageBuffersPerShaderStage < 8, none = !indirect();
+  if (few || none) { falls_short = 1; fprintf(stderr, "[bones] This device lacks what the full picture needs (%s%s%s): Bones draws as in a browser without WebGPU\n", none ? "indirect draws" : "", few && none ? ", " : "", few ? "eight storage buffers for a shader" : ""); }
 #ifdef __GLIBC__
   static int once; if (!once++) on_exit(leave, NULL);
 #endif

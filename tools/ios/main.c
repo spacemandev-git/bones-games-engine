@@ -13,11 +13,17 @@ int32_t blood_last_trap_code(void); const char *blood_last_trap_msg(void);
 // After a trap a library only answers 0 and would go on with half a frame behind it. An app ends there, so that the system writes a report and a tool reads why.
 static void whole(void) { if (!blood_last_trap_code()) return; const char *m = blood_last_trap_msg(); fprintf(stderr, "blood trap: %s\n", m ? m : "?"); fflush(NULL); abort(); }
 
+int bones_plat_rests(void); // platform.c: another app is in front, and the game has had its frame to save in
+static uint64_t game; static long most, k;
+static void SDLCALL frame(void *u) { (void)u; if (bones_quit || bones_plat_rests()) return; bones_frame(game); whole(); if (most && ++k >= most) { fflush(NULL); exit(0); } }
+// The system may stop the game right after this: when no picture came since it was told, it gets its frame now.
+static bool SDLCALL leaving(void *u, SDL_Event *e) { if (e->type == SDL_EVENT_DID_ENTER_BACKGROUND) frame(u); return true; }
+
+// The screen calls for each picture, and `main` ends at once: a loop of ours would keep UIKit from its own work, such as the keyboard, and from everything that waits until the app is idle.
 int main(int argc, char **argv) {
   (void)argc; (void)argv; setvbuf(stderr, NULL, _IOLBF, 0);
-  const char *n = getenv("BONES_FRAMES"); long most = n ? atol(n) : 0, k = 0; // for tools: so many pictures, then the end
-  uint64_t game = bones_start(); whole();
-  while (!bones_quit && (!most || k < most)) { bones_frame(game); whole(); k++; }
-  fflush(NULL); if (most) exit(0);
-  return 0; // an app does not end itself: SDL leaves it standing, and the system closes it
+  const char *n = getenv("BONES_FRAMES"); most = n ? atol(n) : 0; // for tools: so many pictures, then the end
+  game = bones_start(); whole(); int count = 0; SDL_Window **w = SDL_GetWindows(&count);
+  if (count) { SDL_AddEventWatch(leaving, NULL); SDL_SetiOSAnimationCallback(w[0], 1, frame, NULL); } SDL_free(w); fflush(NULL);
+  return 0; // an app does not end itself: the system closes it
 }
