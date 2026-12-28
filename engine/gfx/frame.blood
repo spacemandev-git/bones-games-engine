@@ -673,20 +673,21 @@ fn Frame.fit_cascade(mut f: Frame, i: u64, near: f32, end: f32, fwd: math.Vec3, 
     f.casts[i] = Cast { vp, eye: f.camera.eye, least: texel * 0.75 }
     if f.shadow.id != f.no_maps.id { f.due.push(i.to_u32()) }
 }
-/// Chooses the lamps that cast shadows and the lamp views to draw now. Returns the shadowed slots.
-fn Frame.plan_lamps(mut f: Frame, lights: [Light], n: u64, fwd: math.Vec3, eye: View) -> Vec<u64> {
+/// Chooses the lamps that cast shadows and the lamp views to draw now. Returns the shadowed slots. `step`: see `pick_slots`.
+fn Frame.plan_lamps(mut f: Frame, lights: [Light], n: u64, fwd: math.Vec3, eye: View, step: f32) -> Vec<u64> {
     let ready: Vec<u64> = []
     if !f.managed { return ready }
     if f.guest {
         // The first camera of the moment has chosen for all and drawn what was due.
-        keep_slots(mut f.slots, lights, n)
+        let _ = keep_slots(mut f.slots, lights, n)
         for i in 0..f.slots.len() { if f.slots[i].used && f.slots[i].drawn != 0 { ready.push(i) } }
         return ready
     }
     let looks = f.looks_of(fwd)
     let eyes: Vec<View> = [eye]
     if looks.len() > 1 { for c in f.eyes { eyes.push(View.from(Camera { fov: if c.wide > 0.0 { c.fov } else { std.f32.min(c.fov * 1.3, 2.6) }, wide: c.wide * 1.3, shift: math.Vec2.ZERO, ..c }.lens(1.8).mul(c.view()), c.eye, 0.0, OF_CAMERA)) } }
-    pick_slots(mut f.slots, lights, n, looks)
+    // Where no lamp has a place yet, nothing changes hands.
+    pick_slots(mut f.slots, lights, n, looks, f.lit, if f.slots.any({ s => s.used }) { step } else { 1.0 })
     let now = f.moment + 1
     // All that light something on screen, in every picture: whoever moves would else stand in the shadow of where they were a picture or two ago, and flicker. `rest_maps`
     // takes out those in which nothing has moved.
@@ -790,7 +791,8 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, given: Camera, env: 
     if f.made_of != f.shared_parts() { f.regroup() }
     let camera = if given.snap { given.snapped(rh) } else { given }
     f.fit_lens()
-    f.recall = f.index > 0 && f.keeps_deep && f.cuts == f.cuts_then && !is_cut(camera, f.camera)
+    let goes_on = f.index > 0 && f.cuts == f.cuts_then && !is_cut(camera, f.camera)
+    f.recall = goes_on && f.keeps_deep
     f.keeps_deep = false
     f.cuts_then = f.cuts
     f.camera = camera
@@ -889,7 +891,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, given: Camera, env: 
         far.push(end)
         near = end
     }
-    let lit = f.plan_lamps(lights, n, fwd, View.from(vp, camera.eye, 0.0, OF_CAMERA))
+    let lit = f.plan_lamps(lights, n, fwd, View.from(vp, camera.eye, 0.0, OF_CAMERA), if goes_on { (time - f.time).to_f32().clamp(0.004, 0.1) / LAMP_FADE } else { 1.0 })
     f.lamps_shade(lights, n, lit.any { i => !f.slots[i].light.shaped() }, time)
     f.plan_roof(fwd)
     if f.lamps.id == f.no_maps.id && (f.due.any { v => v >= CASCADES }) { f.make_lamps() }
@@ -1063,7 +1065,7 @@ fn Frame.send_lights(f: Frame, lights: [Light], n: u64, lit: [u64]) -> Vec<f32> 
             if shadow.len() == 0 { shadow = Vec.filled(n, 0u64) }
             shadow[s.index] = info.len() / 4 + 1
         }
-        for v in [slot_layer(i).to_f32(), 2.0 * (lamp_fov(s.light) * 0.5).tan() / f.lamp_size.to_f32(), std.f32.max(s.light.range, 0.1), if round == 0 { f.shade } else if slot_views(i) == 6 { 1.0f32 } else { 0.0f32 }] { info.push(v) }
+        for v in [slot_layer(i).to_f32(), 2.0 * (lamp_fov(s.light) * 0.5).tan() / f.lamp_size.to_f32(), std.f32.max(s.light.range, 0.1), if round == 0 { f.shade * s.shade } else if slot_views(i) == 6 { std.f32.max(s.shade, 0.001) } else { -s.shade }] { info.push(v) }
     } }
     let more: Vec<f32> = []
     let left = MAX_SHAPED
