@@ -3,6 +3,8 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, Refusal, rel, summary } from './core.mjs'
 import { SMALL, circles, stem } from './search.mjs'
+import { topicFor } from './guide.mjs'
+import { core } from './parts.mjs'
 import { libs } from '../libs.mjs'
 
 /// The next place after a string or comment that begins at `i`, or `i` when none does.
@@ -152,12 +154,13 @@ function packed(parts, before = '', wide = 120) { const out = []; let l = ''; fo
 /// True when the first sentence of a comment says no more than the name and its owner do: "Creates a hero" on `Hero.new`.
 const EMPTY = new Set('a an the of to for in on at its it this that is are and or with from by as new make makes create creates return returns give gives get gets set sets one value'.split(' '))
 function echo(x) { const have = new Set(`${x.name} ${x.pkg}`.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map(stem)); const said = first(x.doc).toLowerCase().split(/[^a-z0-9]+/).filter(w => w && !EMPTY.has(w)); return said.every(w => have.has(stem(w))) }
-/// What the pages with a whole game show in use, by the last part of its name: such a call is only named in the answer about its type.
+/// What the page of a game kind shows in use, by the last part of its name: such a call is only named in the answer about its type.
+/// That page is the short one: a call that stands only in a part of the whole game comes with its signature, as nobody may have asked for that part.
 const PAGES = ['third', 'first', 'side'], HOLDER = { Kit: 'k', Level: 'level', Hero: 'hero|friend', Ui: 'ui', Being: 'b', Actions: 'actions', Agent: 'agent', Look: 'dusk|night' }
 let shown
 function onPage(x) {
   if (x.kind !== 'fn' || !ownerOf(x)) return false
-  shown ??= PAGES.map(k => textOf(join(ROOT, 'skills/bones/references', k + '.md'))).join('\n')
+  shown ??= PAGES.map(k => core(k)).join('\n')
   const o = last(ownerOf(x)), n = last(x.name); return new RegExp(`\\b(?:${o}${HOLDER[o] ? '|' + HOLDER[o] : ''})\\.${n}\\(`).test(shown)
 }
 /// One item in a list: 1 its name, 2 with its signature or fields, 3 with comments.
@@ -234,6 +237,8 @@ const note = {
   'kit.Ride.draw': 'Draw the car with its current wheel positions',
   'kit.Menu': 'Which menu or playing state the game is in',
   'kit.Goal': 'A destination with a name and a world position',
+  'agent.Agent.goal': 'Something the player must achieve, told every tick: `bones playtest` walks to the marker of the same name, so things to gather need that marker at the nearest one that is left',
+  'agent.Agent.marker': 'A named place for `bones playtest` to walk to, told every tick: a goal is reached by way of the marker that has its name',
   'kit.Split': 'Set how local players share the screen and where the dividers go',
   'kit.Kit.add_sound': 'Register a mixer recipe to play later by name',
   'kit.Kit.play': 'Play a registered sound with custom mixer settings',
@@ -281,14 +286,17 @@ function description(x, context) {
   return 'The ' + x.kind + ' for ' + words + ' in ' + context
 }
 export const readField = f => 'let _ = value.' + f.name
+/// A comment as one paragraph, all of it up to 1,500 letters: what is over ends with the last whole sentence and says that there is more.
+const whole = doc => { const t = flat(doc); if (t.length <= 1500) return t; const cut = t.slice(0, 1500), end = cut.search(/[.?!] (?=[A-Z`])[^]*$/); return (end > 600 ? cut.slice(0, end + 1) : cut.replace(/\s+\S*$/, '')) + ' …' }
 function short(x, query, lean = false) {
   const name = qualified(x), part = last(clean(query)).toLowerCase()
   const f = last(x.name).toLowerCase() !== part && x.fields.find(f => f.pub && f.name?.toLowerCase() === part)
-  const sig = f ? field(f) : x.kind === 'const' ? 'const ' + constant(x, 80) : x.sig.replace(/^pub /, '')
+  const sig = f ? field(f) : x.kind === 'const' ? 'const ' + constant(x, 1500) : x.sig.replace(/^pub /, '')
   const doc = f ? f.doc || (x.kind === 'enum' ? 'One of the choices for ' : 'The ' + f.name.replaceAll('_', ' ') + ' of ') + name : note[name] || x.doc
   const context = x.part || ownerOf(x) || x.pkg
-  // A field asked for by its name is told whole: its type shows only the first sentence of each.
-  const what = f && f.doc ? flat(f.doc).slice(0, 1500).replace(/\.$/, '') : doc ? first(doc, 210).split(/(?<=[.?!]) (?=[A-Z`])/)[0].replace(/\.$/, '') : description(x, context)
+  // A field asked for by its name is told whole: its type shows only the first sentence of each. So is a call asked for alone or with one or two
+  // others: what its arguments mean and what it gives back stand in the later sentences (`shown` of `dialogue` is seconds). Among many, the first.
+  const what = f && f.doc ? flat(f.doc).slice(0, 1500).replace(/\.$/, '') : doc ? (lean ? first(doc, 210).split(/(?<=[.?!]) (?=[A-Z`])/)[0] : whole(doc)).replace(/\.$/, '') : description(x, context)
   const near = new Set()
   for (const [, pkg, type] of sig.matchAll(/(?<![\w.])(?:([a-z]\w*)\.)?([A-Z]\w*)/g)) {
     const p = pkg ?? x.pkg
@@ -300,6 +308,8 @@ function short(x, query, lean = false) {
   if (!f && fields.length) for (const n of fields.slice(0, 5)) near.add(name + '.' + n)
   const e = f && x.kind === 'struct' ? { code: readField(f) } : sample(x, f)
   const out = ['# ' + name + (f ? '.' + f.name : ''), sig, what.replace(/^[a-z]/, c => c.toUpperCase()) + (/[?!…]$/.test(what) ? '' : '.'), (e.entry ? 'Program entry point. Check: ' : 'Example: ') + e.code]
+  // Asked for with others, a call whose example only repeats the names of its signature is told without it: `l.find(name)` says nothing new.
+  if (lean && !e.entry && x.kind === 'fn' && !f && /^[a-z]\w*\.\w+\((?:[a-z_]\w*(?:, [a-z_]\w*)*)?\)$/.test(e.code) && !/\b(true|false)\b/.test(e.code)) out.pop()
   if (!near.size) near.add(x.pkg)
   // Asked for with others, a name is told alone: what stands near it is one more question away.
   if (!lean) out.push('Near: ' + [...near].slice(0, 7).join(', '))
@@ -367,7 +377,7 @@ function full(x, most = FULL) {
 }
 
 // Finding by what a thing does
-const ALIKE = circles(['jump leap hop', 'hurt damage hit harm', 'save store keep load slot', 'score points counter count results', 'follow chase track pursue', 'menu screen title pause page', 'sound noise hear audio', 'song music', 'light lamp sun torch', 'button key press control', 'press pressed hit held down', 'place position point at', 'open load read', 'text words label write letters', 'picture image texture', 'speed fast velocity', 'collide collision hit touch overlap', 'random seed dice chance', 'timer clock countdown seconds', 'person character people human actor hero npc', 'camera view look film', 'shake rumble', 'spawn create make add', 'delete remove clear destroy', 'path way route find walk', 'health hearts lives life bar', 'explosion blast burst boom', 'move walk run step', 'dark night shadow', 'ground land terrain height', 'win over end finish', 'car vehicle ride drive', 'talk dialogue say speak conversation', 'mouse pointer cursor click', 'gamepad pad controller', 'multiplayer online net together players', 'tile tiles map grid', 'animation clip pose', 'colour color tint', 'door gate slide', 'smoke fire particles effect', 'grass plants trees foliage', 'block voxel cell cube', 'pick pickup take collect', 'turn rotate spin yaw angle', 'big scale size grow', 'fall gravity drop', 'raycast ray cast line', 'draw paint canvas', 'screen interface canvas ui hud', 'high height tall', 'overlap touch inside contains boxes', 'pause stop', 'language languages translate', 'settings options choices', 'level scene world', 'enemy monster chaser foe', 'sprite picture frame', 'friends invite lobby', 'countdown timer cooldown', 'throw push shove impulse', 'weather rain snow fog', 'wait after later timer', 'inventory slot bag', 'quest facts', 'checkpoint goal gate'].map(l => l.split(' ')))
+const ALIKE = circles(['jump leap hop', 'hurt damage hit harm', 'save store keep load slot', 'score points counter count results', 'follow chase track pursue', 'menu screen title pause page', 'sound noise hear audio', 'song music', 'light lamp sun torch', 'button key press control', 'press pressed hit held down', 'place position point at', 'open load read', 'text words label write letters', 'picture image texture', 'speed fast faster velocity quick quicker', 'collide collision hit touch overlap', 'random seed dice chance', 'timer clock countdown seconds', 'person character people human actor hero npc', 'camera view look film', 'shake rumble', 'spawn create make add', 'delete remove clear destroy', 'path way route find walk', 'health hearts lives life bar', 'explosion blast burst boom', 'move walk run step', 'dark night shadow', 'ground land terrain height', 'win over end finish', 'car vehicle ride drive', 'talk dialogue say speak conversation', 'mouse pointer cursor click', 'gamepad pad controller', 'multiplayer online net together coop room', 'tile tiles map grid', 'animation clip pose', 'colour color tint', 'door gate slide', 'smoke fire particles effect', 'grass plants trees foliage', 'block voxel cell cube', 'pick pickup take collect', 'turn rotate spin yaw angle', 'big bigger large larger scale size grow', 'fall gravity drop', 'raycast ray cast line', 'draw paint canvas', 'screen interface canvas ui hud', 'high higher highest height tall taller', 'overlap touch inside contains boxes', 'pause stop', 'language languages translate', 'settings options choices', 'level scene world', 'enemy monster chaser foe', 'sprite picture frame', 'friends invite lobby', 'countdown timer cooldown', 'throw push shove impulse', 'weather rain snow fog', 'wait after later timer', 'inventory slot bag', 'quest facts', 'checkpoint goal gate', 'tooltip tip hint explain', 'cooldown recharge reload'].map(l => l.split(' ')))
 // Phrases that the public names alone cannot distinguish, such as a
 // camera shake and a gamepad shake. Search them as part of the name.
 const purpose = {
@@ -383,23 +393,56 @@ const purpose = {
   'kit.Kit.hear': 'play sound bell coin after pickup',
   'kit.Ride.step': 'steer drive car accelerate brake',
   'kit.Voxels.dig': 'remove dig block',
-  'kit.Level.take': 'collect pick up coins',
+  'kit.Level.take': 'collect pick up coins touch detect collision coin',
   'logic.Timer.of': 'time limit countdown',
   'logic.Actions.pressed': 'key was pressed once',
   'ui.Canvas.rect': 'draw rectangle',
   'ui.Ui.scene_text': 'text on screen during play',
+  'net.Online.open': 'multiplayer online coop play together friends room',
+  'realm.Realm': 'multiplayer mmo server many players strangers shared world',
+  'phys.CharacterDesc': 'jump higher lower floaty heavy how the hero moves',
+  'phys.World.ray': 'raycast shoot bullet gun projectile hitscan what a shot hits in front',
+  'kit.Level.hides': 'line of sight can the enemy see the player hidden behind a wall',
+  'logic.Rng.new': 'random number chance roll dice',
+  'kit.Kit.playing': 'is the game paused or the round running',
+  'ui.Pause': 'pause menu',
+  'kit.Kit.hearts': 'health lives hearts',
+  'ui.Ui.bar': 'health bar stamina progress',
+  'kit.Kit.wear': 'day night cycle evening falls weather changes over time',
+  'kit.Level.slide': 'open a door gate move a platform lift',
+  'ui.Ui.hint': 'tooltip explain a widget when the pointer rests on it hover',
+  'logic.Cooldown': 'cooldown ability wait until ready again',
+  'app.Input': 'mouse pointer cursor where it is on the screen pixels button held finger',
+  'ui.Ui.rect_of': 'where a widget is on the screen its box',
+}
+/// What is wished for and is not there, with how it is done by hand: asked for by `ask`, said by `say`. A row falls silent as soon as one of `in`
+/// (packages) has a public name with one of `names` in it, so that nothing here has to be taken out when the thing itself arrives.
+export const NONE = [
+  { ask: /\bdrag|\bdrop (it |them |a \w+ )?(on|onto|into)\b/i, names: ['drag', 'dragged', 'dragging', 'carried'], in: ['ui', 'kit'], what: 'dragging in the interface',
+    say: '`u.slot(..)` answers a click and no more. By hand: draw the cells yourself on `u.canvas` (what the canvas draws lies under all widgets), take the thing up when `k.app.input.button_pressed[1]` is true over its cell, carry it at `k.app.input.mouse_x`, `mouse_y` (pixels; divided by `u.scale` they are the units of `u.rect_of(name)`) while `button[1]` holds, and lay it down in the cell under the pointer when it lets go. Pad and finger need a way of their own: a press takes, a second lays down' },
+  { ask: /\bcool[- ]?downs?\b/i, names: ['cooldown', 'recharge'], in: ['ui'], what: 'a cool-down shown on a button or cell',
+    say: 'The rule is `logic.Cooldown.of(seconds)`: `c.step()` each tick, `c.take()` is true when it was ready and begins the wait again, `c.left` of `c.wait` ticks remain. Shown beside its button: `u.bar("dash", 1.0 - c.left.to_f32() / c.wait.to_f32(), .None, .Normal, "", 120.0)`, and the button only `if c.ready()`' },
+]
+/// The rows of `NONE` that a wish asks for and that are still true.
+export function none(text) {
+  const words = n => n.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/)
+  const has = (pkgs, names) => pkgs.some(p => (all().by[p]?.items ?? []).some(x => words(last(x.name)).some(k => names.includes(k)) || x.fields.some(f => f.pub && f.name && words(f.name).some(k => names.includes(k)))))
+  return NONE.filter(r => r.ask.test(text) && !has(r.in, r.names))
 }
 const pieces = t => t.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map(stem)
 let index
 function find(text, limit = 12, among) {
+  text = text.replace(/\b([a-z]+)-([a-z]+)\b/gi, (m, a, b) => ALIKE.has(stem((a + b).toLowerCase())) ? a + b : m)
   const words = [...new Set(text.toLowerCase().split(/[^a-z0-9]+/).filter(w => w && !SMALL.has(w) && !/^(how|does|do|there|add|when|player|game|show|or|all|check|if|me|every|one|let|off|its|his|her|their|not|am)$/.test(w)).map(stem))], ask = words.length ? words : pieces(text); if (!ask.length) return []
   index ??= Object.values(all().by).filter(p => !p.lib).flatMap(p => p.items.filter(x => !x.inside).map(x => ({ x, name: new Set(pieces(last(x.name) + ' ' + (purpose[qualified(x)] ?? ''))), owner: new Set(pieces(`${ownerOf(x)} ${x.pkg}`)), doc: new Set(pieces(first(x.doc, 400))), sig: new Set(pieces(x.kind === 'fn' ? x.sig.slice(x.sig.indexOf('(')) : x.fields.filter(f => f.pub).map(f => f.name ?? '').join(' '))), more: new Set(pieces(`${x.doc} ${x.fields.map(f => f.doc).join(' ')}`)) })))
+  // A setting is often what is wished for (`jump height`): each public field of a struct stands for itself, a little behind a call of the same words.
+  if (!index.fields) { index.fields = true; index.push(...Object.values(all().by).filter(p => !p.lib).flatMap(p => p.items.filter(x => !x.inside && x.kind === 'struct').flatMap(x => x.fields.filter(f => f.pub && f.name && !f.text).map(f => ({ x, f, name: new Set(pieces(f.name)), owner: new Set(pieces(`${last(x.name)} ${x.pkg}`)), doc: new Set(pieces(first(f.doc ?? '', 400))), sig: new Set(), more: new Set() }))))) }
   const worth = (e, k) => e.name.has(k) ? 8 : e.owner.has(k) ? 4 : e.doc.has(k) ? 4 : e.sig.has(k) ? 3 : e.more.has(k) ? 1.5 : 0, score = new Map(), met = new Map(), same = new Map()
   for (const k of ask) { const near = [...(ALIKE.get(k) ?? [])].filter(x => x !== k), got = index.map(e => [e, Math.max(worth(e, k), ...near.map(n => 0.55 * worth(e, n)))]).filter(([, s]) => s > 0); for (const [e, s] of got) { score.set(e, (score.get(e) ?? 0) + s * Math.log(1 + index.length / got.length)); met.set(e, (met.get(e) ?? 0) + 1) } }
   // All words of a wish count for more than one of them many times; and what games use comes before what nobody has tried.
-  return [...score].filter(([e]) => !among || among.includes(e.x)).map(([e, s]) => [e.x, s * (0.35 + 0.65 * met.get(e) / ask.length) * (1 + Math.min(e.x.games, 12) / 16) * (e.x.pkg === 'kit' ? 1.35 : e.x.kind === 'fn' && !ownerOf(e.x) ? 1.25 : 1)]).sort((a, b) => b[1] - a[1]).filter(([x]) => (same.set(last(x.name), (same.get(last(x.name)) ?? 0) + 1).get(last(x.name)) <= 3)).slice(0, limit).map(([x]) => x)
+  return [...score].filter(([e]) => !among ? true : !e.f && among.includes(e.x)).filter(([e]) => !e.f || [...e.name].every(k => ask.includes(k) || ask.some(a => ALIKE.get(a)?.has(k)))).map(([e, s]) => [e.f ? { field: e.f, of: e.x } : e.x, s * (e.f ? 0.9 : 1) * (0.35 + 0.65 * met.get(e) / ask.length) * (1 + Math.min(e.x.games, 12) / 16) * (e.x.pkg === 'kit' ? 1.35 : e.x.kind === 'fn' && !ownerOf(e.x) ? 1.25 : 1), e.f ? e.f.name : last(e.x.name)]).sort((a, b) => b[1] - a[1]).filter(([, , n]) => (same.set(n, (same.get(n) ?? 0) + 1).get(n) <= 3)).slice(0, limit).map(([x]) => x)
 }
-const told = x => { const r = x.kind === 'fn' ? row(x, 3, '', true) : row(x, x.kind === 'enum' || x.kind === 'const' ? 3 : 2).split('\n')[0] + (x.doc && x.kind !== 'enum' && x.kind !== 'const' ? '  // ' + first(x.doc) : ''); return `${x.pkg}.${r}` }
+const told = x => { if (x.field) return `${qualified(x.of)}.${field(x.field, 60)}${x.field.doc ? '  // ' + first(x.field.doc, 160) : ''}`; const r = x.kind === 'fn' ? row(x, 3, '', true) : row(x, x.kind === 'enum' || x.kind === 'const' ? 3 : 2).split('\n')[0] + (x.doc && x.kind !== 'enum' && x.kind !== 'const' ? '  // ' + first(x.doc) : ''); return `${x.pkg}.${r}` }
 /// Edit distance, counting adjacent letters in the wrong order as one slip.
 function distance(a, b) {
   let prior, row = [...Array(b.length + 1).keys()]
@@ -415,32 +458,56 @@ function distance(a, b) {
   }
   return row[b.length]
 }
+/// Two names that say the same in other words, as a distance: a shared word in another form (`translate`, `from_translation`; `len`,
+/// `length`) is nearer than a slip of two letters, words that `--find` holds for alike (`remove`, `delete`) a little further. 9: no kin.
+function kin(a, b) {
+  const A = a.split('_').filter(w => w.length > 2), B = b.split('_').filter(w => w.length > 2), extra = (A.length + B.length - 2) * 0.25; let best = 9
+  for (const x of A) for (const y of B) {
+    let c = 0; while (c < x.length && x[c] === y[c]) c++
+    const short = Math.min(x.length, y.length), long = Math.max(x.length, y.length)
+    // The whole of a short word begins the long one, and is half of it or more: `len` and `length`, `dist` and `distance`. Nearer than a slip.
+    if (c === short && short * 2 >= long) best = Math.min(best, 1 + extra + (1 - c / long) * 0.5)
+    else if (c >= Math.max(4, Math.ceil(short * 0.7))) best = Math.min(best, 1.25 + extra + (1 - c / long) * 0.5)
+    else if (ALIKE.get(stem(x))?.has(stem(y))) best = Math.min(best, 2 + extra)
+  }
+  return best
+}
 /// Prefer a correction on the same type, then the same package. If the
 /// package or type itself is misspelled the rest of the name still counts.
-function likely(name) {
+function ranked(name, libs = false) {
   const parts = clean(name).toLowerCase().split('.'), n = parts.pop().slice(0, 128), owner = parts.at(-1)
   const pkg = parts.length > 1 ? parts[0] : undefined
-  const ranked = []
+  // One other letter in a word of four is another word (`dist`, `list`), so it counts for two.
+  const out = [], far = t => { const d = distance(t, n); return d && Math.min(t.length, n.length) < 5 ? d + 1 : d }, slip = (t, d) => d <= Math.max(1, Math.floor(Math.max(t.length, n.length) / 3))
   for (const p of Object.values(all().by)) {
-    if (p.lib && p.name !== (pkg ?? owner)) continue
-    if (!owner) ranked.push([{ use: Infinity }, distance(p.name, n), p.name])
+    if (p.lib && p.name !== (pkg ?? owner) && !libs) continue
+    if (!owner) out.push([{ use: Infinity }, distance(p.name, n), p.name, false])
     for (const x of p.items) {
       const t = last(x.name).toLowerCase()
       if (owner === t && (!pkg || pkg === x.pkg)) {
-        for (const f of x.fields) if (f.pub && f.name) ranked.push([x, distance(f.name.toLowerCase(), n), qualified(x) + '.' + field(f)])
+        for (const f of x.fields) if (f.pub && f.name) { const d = Math.min(far(f.name.toLowerCase()), kin(n, f.name.toLowerCase())); out.push([x, d, qualified(x) + '.' + field(f), kin(n, f.name.toLowerCase()) < 9 || slip(f.name, d)]) }
       }
       const where = !owner || ownerOf(x).toLowerCase() === owner || !pkg && p.name === owner ? 0 : 3
-      const d = t.length > 2 && n.startsWith(t) ? Math.min(2, n.length - t.length) : distance(t, n)
-      ranked.push([x, d + where + (pkg && x.pkg !== pkg ? 4 : 0)])
+      const k = kin(n, t), d = Math.min(t.length > 2 && n.startsWith(t) ? Math.min(2, n.length - t.length) : far(t), k)
+      out.push([x, d + where + (pkg && x.pkg !== pkg ? 4 : 0), undefined, !where && (k < 9 || slip(t, d))])
     }
   }
-  return ranked.sort((a, b) => a[1] - b[1] || b[0].use - a[0].use).slice(0, 3).map(([x, , label]) => label ?? told(x))
+  return out.sort((a, b) => a[1] - b[1] || (b[0].use ?? 0) - (a[0].use ?? 0))
+}
+const likely = name => ranked(name).slice(0, 3).map(([x, , label]) => label ?? told(x))
+/// For `check`: what is nearest to a name that is not there, at most two, and nothing that is far: a slip of the finger or another form of
+/// the word. `owner` is the type the compiler names; null when that is a type of the game's own or of the standard library.
+export function near(name, owner) {
+  const o = owner?.replace(/[<\[ ].*$/, ''); if (o && (!o.includes('.') || !meant(o).some(x => x.kind !== 'fn' && x.kind !== 'const'))) return null
+  // Without a type, what most games write comes first: the kit and the vectors.
+  const home = x => ['kit', 'math'].includes(x.pkg) ? 1 : 0, l = ranked(o ? `${o}.${name}` : name, !o).filter(r => r[3] && (o || name.length > 3 && r[1] < 2))
+  return (o ? l : l.sort((a, b) => a[1] - b[1] || home(b[0]) - home(a[0]))).slice(0, 2).map(([x, , label]) => label ?? told(x))
 }
 const packs = () => Object.values(all().by).filter(p => !p.lib).sort((a, b) => b.items.reduce((s, x) => s + (x.games > 0), 0) - a.items.reduce((s, x) => s + (x.games > 0), 0))
 /// The programmatic index retains full entries by default. The CLI and MCP
 /// request the map or the short answer unless given --more or --all.
 /// A type asked for by its own name is told as one writes with it: its fields with their defaults and the calls on it. A call or a field is short.
-const whole = (x, query) => x.kind !== 'fn' && x.kind !== 'const' && last(x.name).toLowerCase() === last(clean(query)).toLowerCase()
+const type = (x, query) => x.kind !== 'fn' && x.kind !== 'const' && last(x.name).toLowerCase() === last(clean(query)).toLowerCase()
 export function api(names = [], every = false, more = true) {
   const { by } = all()
   if (!names.length && !more && !every) return 'Ask for a map with bones api kit, a call with bones api kit.Hero.step or a search with bones api --find WORDS. Descriptions: bones api --more.\n' + packs().map(p => p.name).join(', ')
@@ -450,7 +517,7 @@ export function api(names = [], every = false, more = true) {
     const folder = n.replace(/^(engine|organs)\//, ''), p = by[n.toLowerCase()] ?? Object.values(by).find(p => p.folders.some(f => f.split('/')[1] === folder))
     if (p) { out.push(more || every ? list(p, every) : mapOf(p)); continue }
     const hit = meant(n); if (!hit.length) { bad.push(n); continue }
-    if (hit.length > 3) out.push(`${n} is the name of ${hit.length} things; ask for one of them:\n${hit.sort((a, b) => b.use - a.use).slice(0, 20).map(x => '  ' + told(x)).join('\n')}`); else out.push(...hit.map(x => more || every || whole(x, n) ? { x } : short(x, n, names.length > 3)))
+    if (hit.length > 3) out.push(`${n} is the name of ${hit.length} things; ask for one of them:\n${hit.sort((a, b) => b.use - a.use).slice(0, 20).map(x => '  ' + told(x)).join('\n')}`); else out.push(...hit.map(x => more || every || type(x, n) ? { x } : short(x, n, names.length > 3)))
   }
   for (const n of bad) {
     const why = `there is no public name "${n}"`
@@ -466,10 +533,17 @@ export function api(names = [], every = false, more = true) {
   return (ends > 1 ? said.map(t => t.replace(end, '')) : said).join('\n\n') + (ends > 1 ? '\n\n' + MORE + 'TYPE.NAME' : '')
 }
 /// Names that fit a wish in plain words.
-export function finds(text, limit) { const l = find(text, limit); if (!l.length) throw new Refusal(`nothing fits "${text}"`, 'try other words for what it does, or list a package: bones api kit'); return l.map(told).join('\n') + '\nExample: bones api NAME' }
+/// What a wish finds, as it is: calls and types, and settings as { field, of }. `told` makes a line of each.
+export const found = (text, limit = 6) => find(text, limit)
+export { told }
+export function finds(text, limit) {
+  const l = find(text, limit), no = none(text).map(r => `Not there yet: ${r.what}. ${r.say}.`)
+  if (!l.length && !no.length) throw new Refusal(`nothing fits "${text.trim()}"`, 'try other words for what it does, or list a package: bones api kit')
+  const way = topicFor(text); return [...no, ...(no.length && l.length ? ['Names with these words:'] : []), ...l.map(told), ...(way ? [`The way as a whole: bones guide ${way}`] : []), ...(l.length ? ['Example: bones api NAME'] : [])].join('\n')
+}
 /// The operation of `tools/bones` and of the MCP server.
 export const apiOp = {
-  about: 'A map (api kit), a type with its fields, defaults and calls (api kit.Hero), a signature and call (api kit.Hero.step), a field with all its choices (api kit.KitDesc.theme), several names at once (api kit.Hero kit.Level.take ui.Area), or a search by purpose (api --find "shake the camera"). One call is one reading: what games use most is told first, what a page with a whole game shows in use is only named. --more is a package with signatures, --all with what only the engine uses.',
+  about: 'A map (api kit), a type with its fields, defaults and calls (api kit.Hero), a signature and call (api kit.Hero.step), a field with all its choices (api kit.KitDesc.theme), several names at once (api kit.Hero kit.Level.take ui.Area), or a search by purpose (api --find "shake the camera"). One call is one reading: what games use most is told first. --more is a package with signatures, --all with what only the engine uses.',
   args: { names: { type: 'string', pos: 0, rest: true, about: 'packages or names, with spaces between; nothing lists the packages' }, find: { type: 'string', many: true, about: 'what it should do, in plain words, such as: draw a line' }, more: { type: 'boolean', about: 'show related fields, defaults, methods and comments' }, all: { type: 'boolean', about: 'the whole list with every comment, and what so far only the engine itself uses' } },
   run: (ctx, a) => { if (a.find !== undefined) return { text: finds([a.find, a.names ?? ''].join(' ').slice(0, 300), a.more || a.all ? 12 : 6) }; return { text: api((a.names ?? '').split(/[\s,]+/).filter(Boolean).slice(0, 20), a.all, !!a.more) } }
 }
@@ -487,6 +561,12 @@ const examples = {
   'kit.Kit.sound': 'k.sound("gate", "soft bright bell")',
   'kit.Kit.hear': 'k.hear("gate")',
   'kit.Kit.hear_at': 'k.hear_at("gate", pos)',
+  'kit.Kit.hearts': 'k.hearts(2, 3)',
+  'ui.Ui.bar': 'u.bar("health", 0.7, .Heart, .Danger, "70", 220.0)',
+  'ui.Ui.gauge': 'u.gauge("fuel", 0.68, .Bolt, .Accent, "68", 78.0)',
+  'ui.Ui.progress': 'u.progress("loading", 0.4)',
+  'agent.Agent.goal': 's.goal("all coins", done)',
+  'agent.Agent.marker': 's.marker("all coins", pos)',
   'kit.Level.open': 'kit.Level.open(k, "world")',
   'kit.Level.take': 'l.take(who, 0.8)',
   'kit.Hero.step': 'h.step(mut w, go, true, jump, true)',

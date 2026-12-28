@@ -16,6 +16,7 @@ tools/net_line/grid.sh FOLDER 60 6 < LIST         # many of them; a line of LIST
 - **Loss in a row is counted in time** (`t150`), not in packets (`3`: three in a row on average). Of a burst that lasts so many packets whoever sends little
   while they wait, as TCP does, gets out only after seconds, which no radio does. The packet kind is kept for comparing with other people's numbers.
 - `count.py` leaves out the first 5 s, and pictures that came late by themselves (over 50 ms); it counts those as `hitch`.
+- **`WHO=`** says who plays: `chromium` and `firefox` as they are, with a direct line beside the WebSocket; `wschromium`, `wsfirefox` without it; `udp`, `ws` native. `CUT=14` lets UDP die for good after 14 s, `CUT=0` from the start.
 - Browsers come from what is installed: `tools/browser.mjs` finds Chromium, Playwright its own Firefox. Nothing is downloaded.
 
 What came out: [notes/next/net/line.md](../../notes/next/net/line.md).

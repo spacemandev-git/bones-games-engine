@@ -478,6 +478,9 @@ pub struct Batch {
     part_of: Vec<u32> = []
     balls: Vec<Ball> = []
     count: u64 = 0
+    /// Where the pushed things of the last picture stood, and which of now have moved far since, by how many metres.
+    were: Vec<math.Vec3> = []
+    fast: Vec<(Ball, f32)> = []
     sorted: Vec<u32> = []
     palette: Vec<f32> = []
     /// How much of it is this frame's. It keeps its length, for to write into what is there is much faster than to push.
@@ -1482,7 +1485,9 @@ fn joined(a: Ball, b: Ball) -> Ball {
 /// Pushes one instance per matrix.
 pub fn Batch.push_many(mut b: Batch, model: u32, at: [math.Mat4]) { for m in at { b.push(model, m) } }
 /// `joints` are skinning matrices: joint world (in model space) times inverse bind.
-pub fn Batch.push_skinned(mut b: Batch, model: u32, m: math.Mat4, joints: [math.Mat4]) {
+pub fn Batch.push_skinned(mut b: Batch, model: u32, m: math.Mat4, joints: [math.Mat4]) { b.push_skinned_tinted(model, m, joints, math.Vec4.splat(1.0)) }
+/// The same with its colours times `tint`.
+pub fn Batch.push_skinned_tinted(mut b: Batch, model: u32, m: math.Mat4, joints: [math.Mat4], tint: math.Vec4) {
     let stood = b.stood(model, joints)
     let (base, balls): (u32, u64) = (0, 0)
     if stood is .Some(i) {
@@ -1492,7 +1497,7 @@ pub fn Batch.push_skinned(mut b: Batch, model: u32, m: math.Mat4, joints: [math.
         base = b.begin_set()
         b.push_joints(joints)
     }
-    let white = half2(1.0, 1.0)
+    let shade = (half2(tint.x, tint.y), half2(tint.z, tint.w))
     let l = b.ladder_of[model.to_u64()]
     if l != NONE { b.herds[l.to_u64()].push(if stood is .Some(_) { b.stay.balls[balls + b.models[model.to_u64()].len()].moved(m) } else { carried(b.ladders[l.to_u64()].centre, b.ladders[l.to_u64()].radius, m, joints) }) }
     for k in 0..b.models[model.to_u64()].len() {
@@ -1500,7 +1505,7 @@ pub fn Batch.push_skinned(mut b: Batch, model: u32, m: math.Mat4, joints: [math.
         let (bend, swell) = b.bend(p, base, [])
         let q = b.parts[p.to_u64()]
         let (at, ball): (math.Mat4, Option<Ball>) = if q.kind == RIGID { (m.mul(q.local), .None) } else { (m, .Some(if stood is .Some(_) { b.stay.balls[balls + k].moved(m) } else { carried(q.centre, q.radius, m, joints) })) }
-        b.put(p, at, (white, white), bend, ball, swell)
+        b.put(p, at, shade, bend, ball, swell)
     }
 }
 /// A ball around a skinned mesh: every vertex lies between the places its joints would carry the whole mesh to.
@@ -1858,6 +1863,7 @@ pub fn Batch.upload(mut b: Batch) needs { rhi.Host } {
     }
     b.ease()
     b.keep_still()
+    b.note_fast()
     let n = b.count
     let next: Vec<u32> = Vec.filled(b.parts.len() + 1, 0u32)
     for p in 0..b.tally.len() { next[p + 1] = b.tally[p] }
@@ -1997,8 +2003,20 @@ fn Part.indices(p: Part, mut c: rhi.Cmd, ib: rhi.Buffer) { if p.short { c.indice
 /// What the pass being recorded has bound. `picks` asks for the indices sorted into heaps and `step` is the mesh that is drawn, as `Part.step` counts them; `vb` and `ib` are bound, for parts of one page share them. `rolls`: the call goes over a list. `list`: what of a run is seen, where that may be worth one.
 /// `extra` the corners that copies in this call have too many because they came along with finer ones.
 struct Pen { pipe: u32 = 0, lot: u32 = NONE, part: u32 = NONE, casting: bool = false, from: u32 = 0, to: u32 = 0, picks: bool = false, step: u64 = 0, extra: u64 = 0, vb: u32 = 0, ib: u32 = 0, rolls: bool = false, lists: bool = false, list: Vec<Stretch> = [], heeds: bool = false, moves: bool = false, sum: u64 = 0, pushed: u32 = 0 }
+/// Notes what of the pushed things moves fast, for the shadow maps that are not drawn in every picture. Known by its place in the list: when something comes or goes, one picture goes by.
+fn Batch.note_fast(mut b: Batch) {
+    b.fast.clear()
+    if b.were.len() == b.count { for i in 0..b.count {
+        let far = b.balls[i].at.distance_sq(b.were[i])
+        if far > 0.0064 && far < 100.0 { b.fast.push((b.balls[i], far.sqrt())) }
+    } }
+    b.were.clear()
+    if b.count <= FAST_AMONG { for i in 0..b.count { b.were.push(b.balls[i].at) } }
+}
+/// Among more pushed copies nobody looks for fast ones.
+const FAST_AMONG: u64 = 2048
 /// So many pushed copies in one shadow pass are looked at one by one, whether they stand where they stood. More count as moving.
-const STANDING: u32 = 64
+const STANDING: u32 = 512
 /// Notes what the words of a shadow pass do not tell of `n` copies from slot `first` on.
 @inline(never) fn Batch.heed(b: Batch, mut pen: Pen, lot: u64, part: u32, first: u32, n: u32) {
     if !pen.heeds || pen.moves { return }
@@ -2006,8 +2024,14 @@ const STANDING: u32 = 64
     pen.moves = pen.pushed > STANDING || b.parts[part.to_u64()].kind != RIGID
     if lot != 0 || pen.moves { return }
     let w = b.sent().view_of()
-    for i in first.to_u64() * 16..(first + n).to_u64() * 16 { pen.sum = mixed(pen.sum, w[i].to_u64()) }
+    for i in first.to_u64() * 8..(first + n).to_u64() * 8 {
+        let (x, y) = (w[i * 2], w[i * 2 + 1])
+        // The matrix is three rows, then come two pairs that are no lengths.
+        pen.sum = mixed(pen.sum, if i % 8 < 6 { about(x).to_u64() << 32 | about(y).to_u64() } else { x.to_u64() << 32 | y.to_u64() })
+    }
 }
+/// A number of a matrix to half a millimetre: a crate that physics has laid down still creeps by a few thousandths of that.
+fn about(x: u32) -> u32 { ((std.f32.from_bits(x) * 2048.0).round() + 0.0).to_bits() }
 /// One more number in a sum that tells lists of numbers apart.
 @overflow(wrap) fn mixed(sum: u64, x: u64) -> u64 {
     let h = (sum ^ x) * 0x9e3779b97f4a7c15
@@ -2306,7 +2330,9 @@ pub fn combed(n: math.Vec3, way: math.Vec3) -> f32 { geo.combed(n, way) }
 pub fn Batch.cast(b: Batch, mut c: rhi.Cmd) {
     let (from, pen) = (c.words.len(), Pen { heeds: true })
     b.record(mut c, mut pen, [(0, 2), (1, 3), (LOOK_FAR, 2)], b.far_cast)
-    if !pen.moves { c.still(from, mixed(mixed(pen.sum, b.changed.to_u64()), b.mat_sent)) }
+    let haste: f32 = 0.0
+    if b.fast.len() > 0 && view_of(c) is .Some(v) { for x in b.fast { if x.1 > haste && v.sees(x.0.at, x.0.radius) { haste = x.1 } } }
+    c.still(from, if pen.moves { 0 } else { std.num.max(mixed(mixed(pen.sum, b.changed.to_u64()), b.mat_sent), 1) }, haste)
 }
 /// Inside `Frame.begin_opaque`.
 pub fn Batch.draw(b: Batch, mut c: rhi.Cmd) {
@@ -2442,4 +2468,8 @@ test "halves are those of the language, whatever the number" {
         if f == f { assert half(f) == f.to_f16().to_bits().to_u32() }
     }
     for f in [0.0f32, -0.0, 1.0, -1.0, 65504.0, 65519.9, 65520.0, 65535.0, 65536.0, 0.00006103515625, 0.00006103, 1.0e-8, 1.0e30, 0.5, 0.33333] { assert half(f) == f.to_f16().to_bits().to_u32() }
+}
+test "a thing that creeps by thousandths of a millimetre stands still for a shadow map, one that moves by a millimetre does not" {
+    assert about((3.3999772f32).to_bits()) == about((3.3999774f32).to_bits()) && about((-0.00001f32).to_bits()) == about((0.00001f32).to_bits())
+    assert about((3.4f32).to_bits()) != about((3.401f32).to_bits())
 }

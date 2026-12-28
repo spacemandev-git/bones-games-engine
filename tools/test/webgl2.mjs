@@ -2,7 +2,7 @@
 // node answers for the card, first as a browser with WebGL2 alone does and then as one with WebGPU, and wgsl.wasm, the one browsers fetch, translates what the first has made.
 // Wrong are: a shader that is refused, for a game that draws with it ends with "This game needs WebGPU"; and one that stands in the engine and was made neither way, so that nobody knows.
 // A new shader takes a line in games/webgl2_lab/lab.blood that makes it, or one in `APART` with the reason why it is not made there.
-import { existsSync, readFileSync, readdirSync } from 'node:fs'; import { execFileSync } from 'node:child_process'; import { join } from 'node:path'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'; import { execFileSync } from 'node:child_process'; import { join } from 'node:path'; import { pathToFileURL } from 'node:url'
 process.chdir(join(import.meta.dirname, '../..')); const loud = process.argv.includes('-v'), DIR = 'build/test/webgl2'
 /// Refused, and right so. Of a file: only its compute shaders, for a package that leaves that work out where there is none. `file:entry`: a single one, whatever it is.
 const REFUSED = {
@@ -44,14 +44,16 @@ const plain = code => { let t = '', at = 0, open = null; for (const m of code.ma
 /// What a look puts on: its text behind every shader with the light of the prelude, in place of the functions of the same name. As `dressed` of host.js.
 const WEARS = 'fn bones_light(surface', dressed = (code, gown) => [...gown.matchAll(/^fn (bones_\w+)\(/gm)].reduce((t, m) => t.replace(`fn ${m[1]}(`, `fn ${m[1]}_true(`), code) + '\n' + gown, gowns = new Map()
 /// Opens every part of the lab, on a card with compute shaders or without. What was made: `[text, entry]`.
-const mod = new WebAssembly.Module(readFileSync(join(DIR, 'game.wasm')))
+const mod = new WebAssembly.Module(readFileSync(join(DIR, 'game.wasm'))), { mover } = await import(pathToFileURL(join(DIR, 'webgl.js')).href); let sprites = 0
 async function open(computes, software = 0) {
   const texts = new Map(), made = new Map(), held = new Map(); let next = 1, X, look = ''
   const str = (p, n) => dec.decode(new Uint8Array(X.memory.buffer, p >>> 0, Number(n))), u32 = (p, n) => new Uint32Array(X.memory.buffer, p >>> 0, Number(n))
   const pipeline = (id, entry) => { const t = texts.get(id); if (t !== undefined) made.set(`${entry}\n${t}`, [t, entry, look]) }, shader = (p, n) => { texts.set(next, str(p, n)); return next++ }
   // `caps` as `able` of host.js gives them: 8192 pixels, storage in a stage, 16 textures, and in place 15 whether there are no compute shaders.
   const said = [1, 0, 8192, computes ? 8 : 0, 134217728, 256, 0, 1, +computes, computes ? 4 : 0, 16, 0, 0, 0, 0, computes ? 0 : 1, 0, 1, 0, software]
-  const gpu = { dress: (p, n) => { if (Number(n)) gowns.set(look, str(p, n)) }, shader, try_shader: shader, shader_state: () => 0, error: () => 0, error_count: () => 0, note: () => 0, submit: () => 0, timings: () => 0, read_poll: () => 1, caps: (p, n) => { u32(p, n).set(said.slice(0, Number(n))); return said.length },
+  const sizes = new Map(), aside = mover(G)
+  // The mover of particles, asked as host.js asks it. The seventh of its orders answers with what is in sight, sixteen words each.
+  const gpu = { buffer: size => { sizes.set(next, size + 3 & ~3); return next++ }, aside: (p, n) => { if (computes) throw Error('with compute shaders nobody else may move particles'); const w = u32(p, n), k = aside(w, sizes.get(w[1]) ?? 0).length / 4; if (w[0] === 7) sprites = Math.max(sprites, k / 16); return k }, dress: (p, n) => { if (Number(n)) gowns.set(look, str(p, n)) }, shader, try_shader: shader, shader_state: () => 0, error: () => 0, error_count: () => 0, note: () => 0, submit: () => 0, timings: () => 0, read_poll: () => 1, caps: (p, n) => { u32(p, n).set(said.slice(0, Number(n))); return said.length },
     render_pipeline: (p, n, q, m) => { const d = u32(p, n), [vs, fs] = str(q, m).split(' '); pipeline(d[0], vs); if (fs) pipeline(d[1], fs); return next++ }, compute_pipeline: (s, p, n, q, m) => { pipeline(s, str(q, m)); return next++ } }
   const open = (p, n) => { const f = str(p, n); look = /styles\/([\w-]+)\.style$/.exec(f)?.[1] ?? look; held.set(next, enc.encode(file(f))); return next++ }
   const plat = { file_open: open, file_start: open, file_size: t => held.get(t).length || -2, file_read: (t, p, n) => { const b = held.get(t); new Uint8Array(X.memory.buffer, p >>> 0, Number(n)).set(b.slice(0, Number(n))); return b.length } }
@@ -78,8 +80,9 @@ for (const [k, l] of amiss) worse.add(`the look ${[...new Set(l)].join(', ')} on
 if (loud) console.log(`${gowns.size} looks on ${lit.length} shaders, ${((performance.now() - began) / 1000).toFixed(1)} s`)
 for (const l of LOOKS) if (/^game\b/m.test(readFileSync(join(LIB, `${l}.style`), 'utf8')) && !gowns.has(l)) bad.push(`the look ${l} puts nothing on`)
 bad.push(...worse)
+if (!sprites) bad.push('without WebGPU no particle of `vfx` comes to be drawn: engine/motes in wgsl.wasm answers with nothing')
 const unknown = new Map(); for (const w of ways) if (!/^known(_|$)/.test(w.name) && !holds(few, w) && !holds(whole, w)) { const k = [`${w.f}:${w.name}`, w.f].find(k => APART[k]); if (k) used.add(k); else unknown.set(w.f, [...unknown.get(w.f) ?? [], w.name]) }
 for (const [f, e] of unknown) bad.push(`${f}: nobody makes ${e.join(', ')}. Make it in games/webgl2_lab/lab.blood, or say in tools/test/webgl2.mjs why not`)
 for (const k of [...Object.keys(REFUSED), ...Object.keys(APART)]) if (!used.has(k)) bad.push(`tools/test/webgl2.mjs excuses ${k}, and there is no need`)
 for (const b of bad) console.error(b)
-console.log(`${bad.length ? 'FAIL' : 'ok'}: ${few.length} shaders made without WebGPU, ${whole.length} with it, ${ways.length} ways in, ${gowns.size} looks on ${lit.length} of them`); process.exit(bad.length ? 1 : 0)
+console.log(`${bad.length ? 'FAIL' : 'ok'}: ${few.length} shaders made without WebGPU, ${whole.length} with it, ${ways.length} ways in, ${gowns.size} looks on ${lit.length} of them, ${sprites} particles at once`); process.exit(bad.length ? 1 : 0)

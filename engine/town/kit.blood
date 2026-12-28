@@ -28,6 +28,8 @@ pub struct Cell {
     pub h: f32
     /// Open to the roof timbers.
     pub open: bool = false
+    /// A deck without a roof: its walls are a parapet `h` high.
+    pub sky: bool = false
     pub floor: Floor = Floor.Boards
     /// The roof this room lies under, from `Kit.attic`, or -1.
     pub roof: i32 = -1
@@ -35,8 +37,8 @@ pub struct Cell {
 @derive(Copy, Eq) pub enum Fit { Door, Window, Opening }
 /// An opening in one side of a room; `at` is the x (north and south sides) or z of its middle.
 @derive(Copy) pub struct Hole { pub room: u32, pub side: Side, pub at: f32, pub fit: Fit, pub w: f32, pub h: f32, pub sill: f32 = 0.0, pub arch: Arch = Arch.Square }
-/// A straight stair: the middle of its foot, the side it climbs towards, width and length on plan.
-@derive(Copy) pub struct Flight { pub from: u32, pub to: u32, pub climb: Side, pub x: f32, pub z: f32, pub w: f32 = 0.95, pub run: f32 = 3.4 }
+/// A straight stair: the middle of its foot, the side it climbs towards, width and length on plan. Keep `run` above the climb divided by `STEEPEST`.
+@derive(Copy) pub struct Flight { pub from: u32, pub to: u32, pub climb: Side, pub x: f32, pub z: f32, pub w: f32 = 1.05, pub run: f32 = 3.4 }
 /// A part standing somewhere, in building metres.
 pub struct Bit { pub part: str, pub pos: math.Vec3, pub yaw: f32 = 0.0, pub tint: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }, pub room: i32 = -1 }
 @derive(Copy) struct Block { lo: math.Vec3, hi: math.Vec3, coat: Coat }
@@ -88,6 +90,8 @@ pub struct Kit {
 pub const WALL: f32 = 0.32
 pub const PARTITION: f32 = 0.16
 pub const SLAB: f32 = 0.25
+/// Metres up for a metre along on the steepest stair that is built: 43.8 degrees. A body as `phys` gives it climbs 48.7, a `nav.Walker {}` 45.8.
+pub const STEEPEST: f32 = 0.96
 /// Height of the low side walls of an attic.
 pub const KNEE: f32 = 1.15
 
@@ -115,7 +119,7 @@ pub fn Kit.hole(mut k: Kit, h: Hole) { k.holes.push(h) }
 /// A door in a side of a room, to the next room or outside.
 pub fn Kit.door(mut k: Kit, room: u32, side: Side, at: f32) {
     let out = k.next(room, side, at) < 0
-    k.holes.push(Hole { room, side, at, fit: .Door, w: if out { 1.0 } else { 0.9 }, h: if out && k.style.door_arch is .Round { 2.45 } else { 2.05 }, arch: if out { k.style.door_arch } else { Arch.Square } })
+    k.holes.push(Hole { room, side, at, fit: .Door, w: if out { 1.25 } else { 1.1 }, h: (if out && k.style.door_arch is .Round { 2.45f32 } else { 2.05f32 }).min(k.cells[room.to_u64()].h - 0.12), arch: if out { k.style.door_arch } else { Arch.Square } })
 }
 /// A window in the style's size. Windows keep clear of the ceiling.
 pub fn Kit.window(mut k: Kit, room: u32, side: Side, at: f32) {
@@ -156,7 +160,7 @@ pub fn Kit.attic(mut k: Kit, name: str, kind: str, roof: u32) -> u32 {
     (k.cells.len() - 1).to_u32()
 }
 /// Height of a room's wall tops.
-fn Kit.top(k: Kit, i: u64) -> f32 { k.cells[i].y + k.cells[i].h + (if k.cells[i].open { 0.0f32 } else { SLAB }) }
+fn Kit.top(k: Kit, i: u64) -> f32 { k.cells[i].y + k.cells[i].h + (if k.cells[i].open || k.cells[i].sky { 0.0f32 } else { SLAB }) }
 /// The room on the other side of a wall at `at`, or -1.
 fn Kit.next(k: Kit, room: u32, side: Side, at: f32) -> i32 {
     let c = k.cells[room.to_u64()]
@@ -176,6 +180,8 @@ fn Kit.inside(k: Kit, storey: u32, x: f32, z: f32) -> bool {
 
 /// A stretch of wall between two rooms, or a room and the open. `n` points out of `a`.
 @derive(Copy) struct Run { a: u64, b: i32, side: Side, line: f32, t0: f32, t1: f32 }
+fn Cell.narrow(c: Cell) -> f32 { (c.x1 - c.x0).min(c.z1 - c.z0) }
+fn Cell.holds(c: Cell, x: f32, z: f32) -> bool { x > c.x0 && x < c.x1 && z > c.z0 && z < c.z1 }
 fn Kit.runs(k: Kit) -> Vec<Run> {
     let out: Vec<Run> = []
     for i in 0..k.cells.len() {
@@ -201,6 +207,11 @@ fn Kit.runs(k: Kit) -> Vec<Run> {
         }
     }
     out
+}
+/// The room into which the doors of a run open: the wider one, so that a leaf does not fill a narrow one.
+fn Kit.opens(k: Kit, r: Run) -> u64 {
+    if r.b < 0 { return r.a }
+    if k.cells[r.b.to_u64()].narrow() > k.cells[r.a].narrow() + 0.5 { r.b.to_u64() } else { r.a }
 }
 /// Distance along the face of a run, left to right from outside `a`.
 fn Run.u(r: Run, at: f32) -> f32 { if r.side is .South || r.side is .West { at - r.t0 } else { r.t1 - at } }
@@ -264,7 +275,17 @@ pub fn Kit.build(move k: Kit) -> Town {
         }
         let hollow = false
         for c in k.cells { if c.roof == i.to_i32() { hollow = true } }
-        if hollow { for h in move r.skin() { t.hulls.push(h) } } else { t.hulls.push(hull) }
+        if hollow { for h in move r.skin() { t.hulls.push(h) } } else {
+            // Deep eaves hang lower than the heads in the room they go round, so they are hulls of their own.
+            let deep = r.upto >= 1.0 && r.profile()[0].1 < -0.6
+            let around = Roof { upto: if deep { r.eave / r.profile()[r.profile().len() - 1].0 } else { r.upto }, ..r }
+            if r.upto < 1.0 || deep { for h in move around.skirt() { t.hulls.push(h) } }
+            if deep {
+                hull = [v for v in hull if v.y > r.y + 0.2]
+                for x in [r.x0, r.x1] { for z in [r.z0, r.z1] { hull.push(v3(x, r.y, z)) } }
+            }
+            if r.upto >= 1.0 { t.hulls.push(hull) }
+        }
         if k.style.frame && r.shape is .Gable && r.upto >= 1.0 { k.gable_frame(mut p, r) }
         if r.shape is .Gable && r.upto >= 1.0 {
             if k.style.horns { k.gable_horns(mut p, r) }
@@ -301,6 +322,7 @@ pub fn Kit.build(move k: Kit) -> Town {
 }
 /// True for a room one looks into from the street without a door or a window between.
 fn Kit.airy(k: Kit, room: u32) -> bool {
+    if k.cells[room.to_u64()].sky { return true }
     for h in k.holes { if h.room == room && h.fit is .Opening && k.next(room, h.side, h.at) < 0 { return true } }
     false
 }
@@ -313,6 +335,7 @@ fn Kit.airy(k: Kit, room: u32) -> bool {
     mix(h)
 }
 
+priv fn meet(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool { a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3 }
 /// The plan of a stair from its foot to its head.
 fn Flight.box(f: Flight) -> (f32, f32, f32, f32) {
     let (n, h) = (f.climb.normal(), f.w * 0.5)
@@ -367,7 +390,7 @@ fn Kit.floors(k: Kit, mut p: Pen, mut t: Town, i: u64) {
             p.quad(TIMBER, q.0.add(v3(0.0, c.y - SLAB, 0.0)), q.1.add(v3(0.0, c.y - SLAB, 0.0)), q.1.add(v3(0.0, c.y, 0.0)), q.0.add(v3(0.0, c.y, 0.0)), k.wood.scale(1.3))
         }
     }
-    if c.roof >= 0 { return }
+    if c.roof >= 0 || c.sky { return }
     let y = c.y + c.h
     if c.open {
         // Tie beams with king posts under an open roof.
@@ -476,7 +499,11 @@ fn Kit.wall_run(mut k: Kit, mut p: Pen, mut q: Pen, mut t: Town, r: Run, airy: [
         }
         return
     }
-    let a_plain = Coat { finish: .Plaster, color: k.inside, joint: k.inside, seed: k.seed + 5, dirt: 0.0 }
+    let a_plain = if c.sky { Coat { seed: k.seed + 5, ..k.coat(1) } } else { Coat { finish: .Plaster, color: k.inside, joint: k.inside, seed: k.seed + 5, dirt: 0.0 } }
+    if c.sky {
+        let e = if r.side.along_x() { thick * 0.5 } else { -thick * 0.5 }
+        p.quad(STONE, f.at(-e, c.h, thick * 0.5), f.at(len + e, c.h, thick * 0.5), f.at(len + e, c.h, -thick * 0.5), f.at(-e, c.h, -thick * 0.5), k.stone.scale(1.05))
+    }
     let trim = PARTITION * 0.5
     // In a ruin rooms and streets are one picture, where faces of two walls must not lie in one plane.
     let mine = flip(f, len, (if k.ruined > 0.0 { 0.012f32 } else { 0.0f32 }) - thick * 0.5)
@@ -584,7 +611,10 @@ fn Kit.fit(mut k: Kit, mut p: Pen, mut t: Town, r: Run, f: Face, g: Gap, h: Hole
         if k.dice.chance(k.style.boxes) { let _ = t.put("flower box", here.then(Axes { o: v3(0.0, -0.16, 0.17) }), math.Vec3.ONE) }
         return
     }
-    if h.fit is .Opening { return }
+    if h.fit is .Opening {
+        if out && k.cells[r.a].storey == 0 && g.v0 < 0.01 { doorstep(mut p, mut t, f, g, r, thick, k.stone) }
+        return
+    }
     let top = g.v1 - g.rise()
     if g.arch != Arch.Square {
         // The arch over the leaf is a fixed panel.
@@ -604,13 +634,16 @@ fn Kit.fit(mut k: Kit, mut p: Pen, mut t: Town, r: Run, f: Face, g: Gap, h: Hole
     let tint = if out { k.paint } else { k.wood.scale(1.6) }
     for i in 0..leaves {
         let at = if i == 0 { g.u0 } else { g.u1 }
-        t.doors.push(Door { hinge: f.at(at, g.v0, -0.12f32.min(thick * 0.5)), yaw: yaw + (if i == 0 { 0.0f32 } else { std.f32.PI }), swing: if i == 0 { 1.75 } else { -1.75 }, width: lw, height: lh, model: id, tint, inside: r.a.to_i32(), outside: r.b })
+        let into: f32 = if k.opens(r) == r.a { 1.0 } else { -1.0 }
+        t.doors.push(Door { hinge: f.at(at, g.v0, -0.12f32.min(thick * 0.5)), yaw: yaw + (if i == 0 { 0.0f32 } else { std.f32.PI }), swing: into * (if i == 0 { 1.75f32 } else { -1.75f32 }), width: lw, height: lh, model: id, tint, inside: r.a.to_i32(), outside: r.b })
     }
-    if out {
-        p.slab_on(f, (g.u0 - 0.12, g.v0 - 0.16), (g.u1 + 0.12, g.v0 + 0.012), 0.34, k.stone.scale(1.05))
-        t.solids.push(Solid { pos: f.at((g.u0 + g.u1) * 0.5, g.v0 - 0.08, 0.1), half: if r.side.along_x() { v3(w * 0.5 + 0.1, 0.08, 0.24) } else { v3(0.24, 0.08, w * 0.5 + 0.1) }, ground: geo.ROCK })
-        t.walks.push(Walk { corners: [f.at(g.u0, g.v0, 0.34), f.at(g.u1, g.v0, 0.34), f.at(g.u1, g.v0, -thick * 0.5), f.at(g.u0, g.v0, -thick * 0.5)], room: r.a.to_i32() })
-    }
+    if out { doorstep(mut p, mut t, f, g, r, thick, k.stone) }
+}
+fn doorstep(mut p: Pen, mut t: Town, f: Face, g: Gap, r: Run, thick: f32, stone: math.Vec3) {
+    let w = (g.u1 - g.u0) * 0.5 + 0.1
+    p.slab_on(f, (g.u0 - 0.12, g.v0 - 0.16), (g.u1 + 0.12, g.v0 + 0.012), 0.34, stone.scale(1.05))
+    t.solids.push(Solid { pos: f.at((g.u0 + g.u1) * 0.5, g.v0 - 0.08, 0.1), half: if r.side.along_x() { v3(w, 0.08, 0.24) } else { v3(0.24, 0.08, w) }, ground: geo.ROCK })
+    t.walks.push(Walk { corners: [f.at(g.u0, g.v0, 0.34), f.at(g.u1, g.v0, 0.34), f.at(g.u1, g.v0, -thick * 0.5), f.at(g.u0, g.v0, -thick * 0.5)], room: r.a.to_i32() })
 }
 priv fn arch_name(a: Arch) -> str { match a { .Square => "square", .Round => "round", .Pointed => "pointed" } }
 fn Pen.slab_on(mut p: Pen, f: Face, a: (f32, f32), b: (f32, f32), d: f32, c: math.Vec3) {
@@ -815,17 +848,19 @@ fn Kit.flight(k: Kit, mut p: Pen, mut t: Town, f: Flight) {
     t.solids.push(Solid { pos: mid.sub(norm.scale(0.1)), half: v3(h, 0.1, len * 0.5), rot: turn, ground: if stony { geo.ROCK } else { geo.WOOD } })
     let e = d.scale(f.run).add(v3(0.0, rise, 0.0))
     t.walks.push(Walk { corners: [foot.sub(s.scale(h)), foot.add(s.scale(h)), foot.add(s.scale(h)).add(e), foot.sub(s.scale(h)).add(e)], room: f.from.to_i32(), stairs: true })
-    // Rails: up the open side, and round the well above.
+    // Rails: up the open side from the third step on, so that one can turn onto the first, and round the well above.
     let w = k.well(f)
     for m in [-1.0f32, 1.0f32] {
         let side = s.scale(m)
         let q = foot.add(d.scale(f.run * 0.5)).add(side.scale(h + 0.35))
-        if !(q.x > a.x0 && q.x < a.x1 && q.z > a.z0 && q.z < a.z1) { continue }
-        p.rail(mut t, foot.add(side.scale(h - 0.03)).add(d.scale(go)).add(v3(0.0, up * 2.0, 0.0)), foot.add(side.scale(h - 0.03)).add(d.scale(f.run)).add(v3(0.0, rise, 0.0)), 0.85, k.wood)
+        if a.holds(q.x, q.z) { p.rail(mut t, foot.add(side.scale(h - 0.03)).add(d.scale(go * 2.0)).add(v3(0.0, up * 3.0, 0.0)), foot.add(side.scale(h - 0.03)).add(d.scale(f.run)).add(v3(0.0, rise, 0.0)), 0.85, k.wood) }
+        if !b.holds(q.x, q.z) { continue }
         let (c0, c1) = (foot.add(side.scale(h + 0.04)).add(d.scale(f.run)), foot.add(side.scale(h + 0.04)))
         let from = if f.climb.along_x() { (if d.z > 0.0 { w.1 } else { w.3 }) } else { (if d.x > 0.0 { w.0 } else { w.2 }) }
         let end = if f.climb.along_x() { v3(c1.x, b.y, from) } else { v3(from, b.y, c1.z) }
         p.rail(mut t, v3(c0.x, b.y, c0.z), end, 0.9, k.wood)
+        // Where the next stair stands over this one, its steps close the well at that end.
+        if k.flights.any({ g => g.from == f.to && meet(g.box(), w) }) { continue }
         let across = end.sub(side.scale(f.w + 0.08))
         p.rail(mut t, end, across, 0.9, k.wood)
     }

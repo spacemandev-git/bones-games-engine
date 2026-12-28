@@ -635,7 +635,7 @@ fn collide_tri(p: Pool, a: Convex, t: [math.Vec3; 3], sharp: u8, solid: bool, ma
     let n = unit(t[1].sub(t[0]).cross(t[2].sub(t[0])))
     let plane = n.dot(t[0])
     match a.core {
-        .Ball => tri_ball(V0, a.r, t, n, sharp, solid, margin, mut out)
+        .Ball => tri_ball(a.r, t, n, sharp, solid, margin, mut out)
         .Box => tri_box(p.hulls[a.hull.to_u64()], a.h, t, n, sharp, solid, margin, mut out)
         .Hull => tri_hull(p.hulls[a.hull.to_u64()], t, n, sharp, solid, margin, mut out)
         _ => {
@@ -666,25 +666,56 @@ fn over(p: math.Vec3, t: [math.Vec3; 3], n: math.Vec3) -> bool {
     for k in 0..3u64 { if t[(k + 1) % 3].sub(t[k]).cross(p.sub(t[k])).dot(n) < 0.0 { return false } }
     true
 }
-fn tri_ball(c: math.Vec3, r: f32, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, solid: bool, margin: f32, mut out: Vec<Cand>) {
-    let h = c.sub(t[0]).dot(n)
+/// The point of a triangle that is nearest to a ball, for `ball_rests` to sort out. Until then `p[1]` is the way to the triangle's plane and `s[1]` the gap to it, if the ball may come to the
+/// face over the edge it is nearest to now, and `count` is 2 for an edge that never pushes sideways but may hide others.
+fn tri_ball(r: f32, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, solid: bool, margin: f32, mut out: Vec<Cand>) {
+    let h = -n.dot(t[0])
     if h - r > margin { return }
-    let (q, bits) = on_triangle(c, t)
-    if h < 0.0 {
-        if solid && bits == 0 { out.push(one_point(n.neg(), mad(c, n, -0.5 * (r + h)), h - r)) }
-        return
-    }
-    let d = c.sub(q)
-    let l = d.length()
+    let (q, bits) = on_triangle(V0, t)
+    if h < 0.0 && (!solid || bits != 0) { return }
+    let l = if h < 0.0 { h } else { q.length() }
     if l - r > margin { return }
-    let u = if l > 1.0e-6 { d.scale(1.0 / l) } else { n }
-    if bits != 0 && bits & sharp == 0 && u.dot(n) < 0.999 {
-        // An inner edge: only the plane counts, and only over the triangle.
-        if u.dot(n) < 0.7 { return }
-        u = n
+    // Over the face, or so little beside it that only rounding says so: over a seam it would tip the push.
+    let beside = h < 0.999999 * l && l > 1.0e-6
+    let inner = bits & sharp == 0
+    let c = one_point(if beside { q.scale(1.0 / l) } else { n.neg() }, V0, l - r)
+    c.p[1] = n.neg()
+    c.s[1] = if inner && (bits < 3 || bits == 4) { h - r } else { -BIG }
+    if beside && inner && h < 0.7 * l { c.count = 2 }
+    out.push(c)
+}
+/// Of the points where a ball of radius `r` comes near triangles, those that it can touch: not what lies behind the plane that touches it at a nearer point. On flat ground every triangle around
+/// the one under the ball has such a point, on its edge. They held the ball a little further away than its radius, so it rolled up to 7 % further than its spin allows, and hopped by 3 mm.
+/// Where the ground rises behind the edge, the ball meets the plane there.
+fn ball_rests(mut v: Vec<Cand>, from: u64, r: f32) {
+    for i in from..v.len() {
+        let (n, s, plane) = (v[i].n, v[i].s[0], v[i].s[1])
+        let (hidden, rises) = (false, true)
+        for j in from..v.len() {
+            let o = v[j].s[0]
+            if (o < s || (o == s && j < i)) && (s + r) * n.dot(v[j].n) >= o + r - 0.0001 {
+                hidden = true
+                if plane <= o + 0.0001 {
+                    rises = false
+                    break
+                }
+            }
+        }
+        v[i].count = if hidden { if rises { 3 } else { 0 } } else { v[i].count & 1 }
     }
-    let s = l - r
-    out.push(one_point(u.neg(), mad(c, u, -(r + 0.5 * s)), s))
+    let k = from
+    for i in from..v.len() { if v[i].count > 0 {
+        let c = v[i]
+        if c.count == 3 {
+            c.n = c.p[1]
+            c.s[0] = c.s[1]
+        }
+        c.p[0] = c.n.scale(r + 0.5 * c.s[0])
+        c.count = 1
+        v[k] = c
+        k += 1
+    } }
+    v.truncate(k)
 }
 fn tri_hull(g: Hull, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, solid: bool, margin: f32, mut out: Vec<Cand>) {
     let plane = n.dot(t[0])
@@ -833,32 +864,32 @@ fn tri_box(g: Hull, h: math.Vec3, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, so
 @inline(always) fn span_of(d: math.Vec3, h: math.Vec3) -> f32 { d.x.abs() * h.x + d.y.abs() * h.y + d.z.abs() * h.z }
 @inline(always) fn axis_dir(a: u64, x: f32) -> math.Vec3 { if a == 0 { v3(x, 0.0, 0.0) } else if a == 1 { v3(0.0, x, 0.0) } else { v3(0.0, 0.0, x) } }
 
+/// Leaves of the contacts of one piece with many triangles what the solver needs.
+fn tidy(c: Convex, mut v: Vec<Cand>, from: u64) { if c.core is .Ball { ball_rests(mut v, from, c.r) } else { merge_flat(mut v, from) } }
 /// Joins contacts that share a normal, so a box over ten triangles costs the solver one patch.
 fn merge_flat(mut v: Vec<Cand>, from: u64) {
     if v.len() < from + 2 { return }
-    let used: Vec<bool> = Vec.filled(v.len(), false)
-    let done: Vec<Cand> = []
+    let end = from
     for i in from..v.len() {
-        if used[i] { continue }
+        // Already in one before it.
+        if v[i].count == 0 { continue }
         let p = [V0; 64]
         let s = [0.0f32; 64]
         let k: u64 = 0
-        let n = v[i].n
-        let deep = BIG
+        let (n, ground) = (v[i].n, v[i].ground)
         for j in i..v.len() {
-            if used[j] || v[j].n.dot(n) < 0.996 || v[j].ground != v[i].ground || k + 4 > 64 { continue }
-            used[j] = true
+            if v[j].count == 0 || v[j].n.dot(n) < 0.996 || v[j].ground != ground || k + 4 > 64 { continue }
             for c in 0..v[j].count.to_u64() {
                 p[k] = v[j].p[c]
                 s[k] = v[j].s[c]
-                if s[k] < deep { deep = s[k] }
                 k += 1
             }
+            v[j].count = 0
         }
         let c = thin(n, p, s, k)
-        c.ground = v[i].ground
-        done.push(c)
+        c.ground = ground
+        v[end] = c
+        end += 1
     }
-    v.truncate(from)
-    for c in done { v.push(c) }
+    v.truncate(end)
 }

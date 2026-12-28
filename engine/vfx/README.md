@@ -54,13 +54,15 @@ layer smoke sprites       sprites trails meshes | slash beam bolt decal light fl
 
 A mistake is answered with its line, what is wrong and what to write. Metres, seconds, degrees; +Y is the direction it is placed along.
 
-- **When** `delay`, `burst N over S`, `every S times N`, `rate`, `until`, `from LAYER death|trail|hit N`
+- **When** `delay` (negative with a `rate`: the loop begins full, as if it had run so long already), `burst N over S`, `every S times N`, `rate`, `until`, `from LAYER death|trail|hit N`
 - **Where** `shape point|sphere|cone|ring|disc|box|line|mesh X Y Z` (bolts in a `sphere` strike out in all directions), `shell`, `offset`, `surface`
 - **Motion** `dir`, `spread`, `speed`, `out`, `swirl`, `inherit`, `ride`, `life`, `gravity`, `drag`, `wind`, `noise STRENGTH SIZE RATE`, `vortex`, `pull STRENGTH X Y Z`, `collide ground|scene bounce|stick|die 0.3`
 - **Looks** `look` (glow smoke fireball flame spark star ring glyph rune leaf chip bubble drop snow wisp splash swirl heat shock orb rock shard petal scorch crack splat blade energy dust), `facing camera|motion|flat|upright`, `size`, `grow`, `aspect`, `stretch`, `angle`, `spin`, `color` (lit), `glow` (light), `alpha`, `cover` (0 additive, 1 opaque), `erode`, `lit`, `soft`, `detail`, `ramp`, `flicker`, `vary`, `front`, `trail`
 - **Others** `arc`, `width`, `chaos`, `branches`, `reach`, `shake`
 
-Smoke throws a soft shadow of the sun on the scene and takes the light of other effects: of their `light` layers, or of their glowing particles if they have none. The look `dust` is a haze with no outline: use hundreds of small sprites a second at an `alpha` near 0.15, not a few dense ones. The cloud as a whole is bright at its rim when the sun is behind it, and it thins out within six metres of the camera. `heat` and `shock` bend the scene behind them. `struct Layer` documents each field.
+Smoke throws a soft shadow of the sun on the scene and takes the light of other effects: of their `light` layers, or of their glowing particles if they have none. The look `dust` is a haze with no outline: use hundreds of small sprites a second at an `alpha` near 0.15, not a few dense ones. The cloud as a whole is bright at its rim when the sun is behind it, and it thins out within six metres of the camera (small puffs: five times their size). By night smoke, dust, snow and water stay visible by the light of sky and moon, so give them no `glow`. `heat` and `shock` bend the scene behind them. `splash` is a clear film of water with a bright rim, `drop` a clear drop, or an opaque one of slime or paint with `erode 1`; `shard` is glass that flashes as it turns. `flame` is one tongue: a fire is five to seven of them with `life 1000`, `ride 1`, `facing upright` and `color #000000`, or the fire's own lamp lights the flames flat yellow. What has `life 1000` opens in 0.3 seconds. Pieces smaller than ten centimetres throw no shadow. Meshes that face `motion` lie along their flight. `struct Layer` documents each field.
+
+In a [drawn look](../style/README.md) the same effect is drawn as the look draws: flat tones, a rim, a line round the whole, a few pictures a second. Nothing in the effect says so. `heat` is left out there and `shock` is a ring; a layer that adds light hides what is behind it as far as it is bright, or it would be lost on white paper. Between two pictures sprites stand still in the world, though not in the first tenth of a second of an effect; what a turn of the camera brings into view may come one picture late. All sprites are sorted then.
 
 ## Numbers
 
@@ -103,7 +105,13 @@ While every sprite layer that plays only adds light (`cover 0`, no look that sho
 
 ## Limits
 
-- Without WebGPU no particle is drawn; the lights of an effect stay, and the log says so once.
+- **Without WebGPU** (a browser that has only WebGL2, or `BONES_GPU=webgl2` natively) the processor moves the particles, [`engine/motes`](../motes/motes.blood), and the same shaders draw them: all presets and the
+  library look the same but for what follows.
+  - There are at most 12288 particles in the air for all effects together, and each effect gets at most half of what is left when it starts. One that asks for more has fewer where it has most: `rain` loses drops and keeps its mist.
+    No layer goes below 24. The log says once that effects have fewer.
+  - `collide scene` meets the ground of the game (`Vfx.set_ground`, `Vfx.set_floor`) and nothing else, for only the graphics card knows what the last picture showed. The log says it once.
+  - What draws effects is made one thing a picture, beginning a second and a half after a game has said that it may play some, so that the first effect holds nothing up.
+  - A shader of `SIM`, `GATHER`, `SORT` or `SHADE` that changes has to change in `motes.blood` too: `games/vfx_test/hand_tests.blood` compares where the particles are and what the pictures show. A new look needs nothing.
 - **Memory of the card**: 128 bytes a particle, for as many as the playing effects have needed at once so far. It begins with 16,384 (2 MB), doubles when an effect needs more, never shrinks, and ends at `VfxDesc.particles`; the default, 262,144, would be 34 MB. What cannot be had there any more is left out.
 - **Looks**: the shaders of sprites hold only the looks that an effect defined so far has. One with a new look, defined while the game runs, shows it in a browser about a tenth of a second later, and natively the picture waits once. Define what a game will need at its start.
 - 1,048,576 particles, 1024 playing layers. Particles are sorted by 16-bit depth: up to 256 in one step, up to 65,536 in two rounds of 8 bits, more in four of 4.

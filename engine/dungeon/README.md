@@ -19,14 +19,15 @@ for l in d.lamps { lights.push(gfx.Light { pos: l.pos, color: l.color, range: l.
 
 d.start  d.goal  d.keys  d.foes  d.chests              // Spot { pos, yaw, area }
 d.area_at(p)                                           // d.areas[i]: kind, role ("tomb", "barracks", "treasury"), storey, size, depth in metres, links
-d.solve()                                              // order in which the keys can be taken; d.check() for levels changed by hand; d.map(0) prints letters
+d.solve()                                              // order in which the keys can be taken; d.check() for levels changed by hand; d.map(0) prints letters; d.loops() counts ways round
 ```
 
 | Field | | |
 | --- | --- | --- |
 | `rooms` `storeys` | 14, 1 | 3 to 80 over all storeys, 1 to 6 storeys |
-| `locks` | 2 | 0 to 6 doors with a key. What cannot be had is told in `d.notes` |
-| `loops` | 0.35 | 0: one way to every room. 1: many ways round |
+| `plan` | by the seed | the whole level: `ring` `wings` `hub` `court` (a walk round the goal's hall) `hall` (a long one with rooms along it) |
+| `locks` | 2 | 0 to 6 keys; one opens all doors of a hall. What cannot be had is told in `d.notes` |
+| `loops` | 0.35 | 0: one way to every room. Above: a way round through entrance and goal, and more the nearer to 1 |
 | `doors` | 0.6 | share of the ways with a door; the others stand open |
 | `danger` `loot` `light` | 0.5, 0.5, 1 | 0..1 |
 
@@ -63,7 +64,7 @@ thing. Where: anywhere, `far` or `near` (among the third of the rooms farthest f
 the gate). An empty line in a drawing begins another one: the seed picks. `d.area_named("vault")` finds the room.
 
 The text can come from a player: it is limited (12 rooms, 32 by 32 signs, 8 drawings each), and `Recipe.parse` says line, row and column of a mistake. What cannot be had, such as two rooms on one spot
-or a way nobody can dig, is left out and told in `d.notes`; the rest is built. In 1,000 mixed recipes 20 of 1,596 drawn rooms were left out, 14 of them asked for a taken or too narrow place.
+or a way nobody can dig, is left out and told in `d.notes`; the rest is built.
 
 ## A gate
 `gate: .Some(dungeon.GateDesc { kind: .Door, up: 2.0, yaw: 0.6 })` opens the level to a slope, `.Stair` with `up` of 4.6 or more to flat ground above it. `d.start` is then on its sill.
@@ -78,7 +79,7 @@ if d.mouth is .Some(m) {
 `shape` draws the way in and its stones, also in `s.solid`. To cut the hole into the ground is up to the land.
 
 ## In steps
-`r.build()` takes 2 to 12 ms. While a game goes on, let a `par.Later` do it: a `Builder` makes the same level in steps.
+`r.build()` takes 6 to 50 ms, or more. While a game goes on, let a `par.Later` do it: a `Builder` makes the same level in steps.
 
 ```blood
 let row: par.Later<dungeon.Builder> = par.Later.new()
@@ -88,30 +89,31 @@ while row.turn(mut k.spare, { => plat.Plat.now_ms() }, { _t, mut b => if b.step(
 `shape` still comes in one go: ask for it while a picture hides it, or on another thread.
 
 ## How
-The gate and what has an exact place come first, then stairs, through both their storeys, then drawn rooms, then the others, thrown round them, close to others. When something finds no
-room, all is thrown again on a little more ground; after eight throws the wish that failed is given up. Their pairs are joined by the shortest tree (Kruskal), then by some pairs that have no third
-room nearer to both, which makes loops where a map would have them. A corridor is the cheapest way over the grid; following one that is there costs little, so ways run together.
+The gate and what has an exact place come first, then stairs (two flights where there are loops), then drawn rooms, then the plan: large and small rooms, some cross-shaped, bent or with piers, and the
+goal's hall, the largest and highest. What finds no room is thrown again on more ground, and given up after eight throws. Corridors follow the round of the plan, then the shortest
+tree (Kruskal), then some pairs with no third room nearer to both. Every spot on the way to the goal is blocked in turn: if one cuts it off, or a corridor is
+longer than 36 m, all is thrown again. In a dead end waits a key or, with `loot`, a chest.
 
-A lock may go where a single gate cuts off part of the level: the goal, a dead end, stairs. The keys are laid by playing: from the entrance, the nearest lock one can stand before gets its
-key into a room one has already reached, preferably new and out of the way. Then it opens, and the next follows. So every order of play works and nobody gets stuck.
+A lock goes where a gate, or all gates of a hall or to the next storey together, cut something off. Keys are laid by playing: the nearest lock one can stand before gets its key into a room
+already reached, preferably new and out of the way; then it opens, and the next follows. So nobody gets stuck.
+Foes stand where one must pass, more the farther in; every third room is calm, and so is the one before the goal.
 
-Walls are outlines drawn along the rim of the floor, mitred at corners: plinth and vault for the crypt, a barrel for the sewer, plates and light strips for the station; the mine bends
-its outline with noise. Pictures are painted once per call from code. Furniture comes from lists for each role; nothing solid may cut a room's floor in two or stand before a gate.
+Walls are outlines along the rim of the floor, mitred at corners; the mine bends its own with noise. Pictures are painted from code; nothing solid cuts a room in two or stands before a gate.
 
 ## Numbers
-WebAssembly on one thread (Node, Ryzen, a machine others used too, best of five):
+WebAssembly on one thread (Node, Ryzen, best of five; middle and worst of 15 to 40 seeds):
 
 | | whole | steps | longest step |
 | --- | --- | --- | --- |
-| 16 rooms on 2 storeys, 40 seeds | 1.8 to 3.6 ms | about 200 | |
-| 12 rooms, two drawn, a gate | 3.1 ms | 130 | 1.1 ms |
-| 80 rooms on 6 storeys | 8.4 ms | 734 | 0.6 ms |
-| 80 rooms on 1 storey | 12 ms | 657 | 1.1 ms |
-| the worst text a player can send | 131 ms | 3,059 | 1.5 ms |
+| 14 rooms | 7, 23 ms | 222 | 1.8 ms |
+| 16 rooms on 2 storeys | 9, 45 ms | 287 | 1.8 ms |
+| 12 rooms, two drawn, a gate | 6, 17 ms | 217 | 1.9 ms |
+| 80 rooms on 6 storeys | 40, 135 ms | 1,098 | 1.9 ms |
+| 80 rooms on 1 storey | 52, 607 ms | 1,248 | 1.9 ms |
 
-M4, busy, 16 rooms on 2 storeys: 50 to 100 ms for `shape`, most of it painting; 7 to 24 thousand triangles of wall, 150 to 270 parts, 40 to 90 lamps.
-Tests build 1,000 levels with gates and drawn rooms and play each tile by tile: every key can be had before its door, every tile be reached. 18 are walked from the entrance or the gate past every
-key and chest to the goal, by `nav` and by a body in `phys`. `games/same` compares levels to the bit, native and in WebAssembly, on any number of threads.
+M4, 16 rooms on 2 storeys: 50 to 100 ms for `shape`, mostly painting; 7 to 24 thousand triangles of wall, 150 to 270 parts, 40 to 90 lamps.
+Tests play 1,000 levels with gates and drawn rooms tile by tile: every key is had before its door, every tile reached. In 18 `nav` and a body in `phys` walk to every key, chest and the goal.
+Rays from the walker's eye find no gap to the sky. `games/same` compares levels to the bit, native and in WebAssembly.
 
 ## Limits
 - Walls run along two directions. Storeys are 4.6 m apart, and stairs are straight and 8 m long. No ladders, pits, bridges or slopes.
@@ -124,4 +126,4 @@ key and chest to the goal, by `nav` and by a body in `phys`. `games/same` compar
 
 ## Papers
 Hart, Nilsson and Raphael 1968 (A*), Kruskal 1956 (shortest tree), Toussaint 1980 (relative neighbours). Dormans 2010 has the idea of laying out locks and keys as a mission first; here
-they are laid into a finished plan. Rooms drawn by hand as signs between made ones are an old custom of the kind, best known from Spelunky (Derek Yu 2008).
+they are laid into a finished plan. Rooms drawn by hand between made ones are best known from Spelunky (Derek Yu 2008).

@@ -51,7 +51,7 @@ fn actions() -> logic.Actions {
 ## Sound, text, 2D, film
 
 ### mixer: effects from words, engines, music, 3D sound
-52 ready sounds: `mixer.Sfx.preset("coin", 1)`, names from `tools/bones docs mixer.PRESETS`. `Sfx.explain(words)` tells how each word of a description was taken.
+52 ready sounds: `mixer.Sfx.preset("coin", 1)`, names from `tools/bones api mixer.PRESETS`. `Sfx.explain(words)` tells how each word of a description was taken.
 ```blood
 fn sounds(mut m: mixer.Mixer) -> mixer.Sound { m.add_recipe(mixer.Sfx.describe("heavy metal door slam with long echo")) }
 fn slam(mut m: mixer.Mixer, door: mixer.Sound, at: math.Vec3) { let _ = m.play_at(door, at) }

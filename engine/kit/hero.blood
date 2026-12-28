@@ -11,6 +11,11 @@ pub struct Hero {
     /// In first person nobody sees it.
     pub hidden: bool = false
     pub look: Actor
+    /// Ticks that it stands still in the middle of what it does: what `Kit.hit` returned. It goes on by itself, and a jump that was asked for meanwhile comes then.
+    pub still: u32 = 0
+    /// Its number for `Hit.who`, above 0: then it turns white and flinches when a blow says so.
+    pub who: u32 = 0
+    eager: bool = false
     walker: anim.Walker = anim.Walker {}
     /// Jumps and falls, and which way it is seen to look: `yaw` may turn as fast as a button, a person takes a moment.
     leap: anim.Leap = anim.Leap {}
@@ -55,6 +60,8 @@ pub struct Actor {
     skin_was: Vec<math.Mat4> = []
     /// How far the picture lies between those two.
     ease: f32 = 1.0
+    /// Times its colours, see `Kit.flash`.
+    pub tint: math.Vec4 = math.Vec4 { x: 1.0, y: 1.0, z: 1.0, w: 1.0 }
 }
 pub fn Actor.new(mut b: gfx.Batch, d: anim.HumanDesc) -> Actor needs { rhi.Host } {
     let c = d.make()
@@ -202,9 +209,9 @@ pub fn Actor.draw(mut a: Actor, mut b: gfx.Batch, at: math.Mat4) {
         let h = a.far / c.cast.height
         let level: u64 = if h < c.levels[0] { 0 } else if h < c.levels[1] { 1 } else { 2 }
         let model = c.models[std.num.min(level, c.models.len() - 1)]
-        if a.ease >= 1.0 || a.skin_was.len() != c.skin.len() { return b.push_skinned(model, at, c.skin) }
+        if a.ease >= 1.0 || a.skin_was.len() != c.skin.len() { return b.push_skinned_tinted(model, at, c.skin, a.tint) }
         let mid = [ease_matrix(a.skin_was[i], c.skin[i], a.ease) for i in 0..c.skin.len()]
-        return b.push_skinned(model, at, mid)
+        return b.push_skinned_tinted(model, at, mid, a.tint)
     }
     a.rig.palette(a.world, mut a.skin)
     if a.ease < 1.0 && a.old.len() == a.world.len() {
@@ -212,7 +219,7 @@ pub fn Actor.draw(mut a: Actor, mut b: gfx.Batch, at: math.Mat4) {
         a.rig.palette(a.old, mut was)
         for i in 0..was.len() { a.skin[i] = ease_matrix(was[i], a.skin[i], a.ease) }
     }
-    b.push_skinned(a.model, at, a.skin)
+    b.push_skinned_tinted(a.model, at, a.skin, a.tint)
 }
 
 pub fn Hero.new(mut k: Kit, mut w: phys.World, d: anim.HumanDesc, pos: math.Vec3, yaw: f32) -> Hero needs { rhi.Host } {
@@ -259,13 +266,19 @@ pub fn Hero.step(mut h: Hero, mut w: phys.World, go: math.Vec3, fast: bool, jump
     h.was = h.body.pos
     h.sag = h.leap.lag
     h.looked = h.face.yaw
+    let leaps = jump
+    if held.hits() {
+        if h.still > 0 { return h.freeze(jump) }
+        leaps = jump || h.eager
+        h.eager = false
+    }
     let speed = if fast { h.run } else { h.walk }
     let before = h.body.pos
     let stood = h.body.grounded
     let (carried, wheeled) = h.carried()
     h.yaw += wheeled
     h.face.yaw += wheeled
-    h.body.step(mut w, phys.Walk { go: go.scale(speed).add(carried), jump })
+    h.body.step(mut w, phys.Walk { go: go.scale(speed).add(carried), jump: leaps })
     h.yaw += h.body.turned
     h.face.yaw += h.body.turned
     if turn && go.length() > 0.05 { h.yaw += seq.wrap(seq.yaw_of(go) - h.yaw).clamp(-14.0 * TICK, 14.0 * TICK) }
@@ -302,6 +315,18 @@ pub fn Hero.step(mut h: Hero, mut w: phys.World, go: math.Vec3, fast: bool, jump
     h.gesture()
     h.look.settle(feet, h.face.yaw)
 }
+/// A tick in which it stands still: nothing moves between this picture and the next.
+fn Hero.freeze(mut h: Hero, jump: bool) {
+    h.still -= 1
+    h.eager = h.eager || jump
+    h.fell = false
+    // It lands once.
+    h.body.landed = 0.0
+    h.body.jumped = false
+    h.look.anew()
+}
+/// The blow of the landing in this tick on what it landed on: `if g.hero.body.landed > 3.0 { let _ = k.hit("land", g.hero.landing()) }`. Its power is 1 for 6 metres per second.
+pub fn Hero.landing(h: Hero) -> Hit { Hit { pos: h.body.pos, dir: math.Vec3.NEG_Y, facing: h.body.ground_nrm, of: stuff_of(h.body.ground_kind), power: (h.body.landed / 6.0).clamp(0.3, 2.0) } }
 /// A stroke of a sword from right to left, for `Hero.learn`.
 pub const SLASH: str = """
     0 hips turn_r 24 spine turn_r 34 lean 6 arm_r up 78 back 34 elbow_r bend 40 hand_r grip 1 arm_l forward 30 elbow_l bend 60
@@ -402,6 +427,10 @@ pub fn Hero.draw(mut h: Hero, mut k: Kit) {
     if k.rig.desc.radius > 0.0 && h.holds(h.at(k.alpha()), k.view.eye) { return }
     h.posed = k.posed(h.at(k.alpha()))
     let at = h.stand(k.alpha())
+    if held.hits() && h.who > 0 {
+        h.look.tint = k.flash(h.who, math.Vec3.ONE)
+        at = math.Mat4.from_translation(k.flinch(h.who)).mul(at)
+    }
     k.heroes += 1
     k.batch.thing(k.heroes)
     h.look.show(mut k, at)

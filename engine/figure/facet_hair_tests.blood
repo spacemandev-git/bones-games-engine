@@ -73,3 +73,75 @@ test "a key that hair without a cut does not know is named, and the cut it means
     assert unused("look facet\nhair frobnicate=3")?.len() == 1
     assert unused("look facet\nhair length=0.1 thin=0.4")?.is_empty() && unused("look facet\nhair bald")?.is_empty()
 }
+
+/// A flat picture of a head from behind, turned by `turn` degrees: for every 2.5 mm what lies nearest, 1 skin, 2 hair, 3 clothes, 0 nothing.
+fn from_behind(c: Cast, level: u64, turn: f32, mid: math.Vec3) -> Vec<u8> {
+    let (sn, cs) = anim.deg(turn).sin_cos()
+    let (seen, deep): (Vec<u8>, Vec<f32>) = (Vec.filled(BACK_SIDE * BACK_SIDE, 0u8), Vec.filled(BACK_SIDE * BACK_SIDE, -1000.0f32))
+    let half = BACK_SIDE.to_f32() * 0.5
+    for p in c.pieces[level] {
+        let what: u8 = if c.parts[p.line.to_u64()] == "hair" { 2 } else if p.mat == SKIN { 1 } else { 3 }
+        let m = c.models[level].meshes[mesh_of(c, level, p.mat)]
+        for t in 0..(p.count / 3).to_u64() {
+            let v = [m.at(m.idx[p.first.to_u64() + t * 3 + i].to_u64()).sub(mid) for i in 0..3u64]
+            let q = [v3((w.x * cs - w.z * sn) * 400.0 + half, w.y * 400.0 + half, w.x * sn + w.z * cs) for w in v]
+            let (a, b) = (q[1].sub(q[0]), q[2].sub(q[0]))
+            let area = a.x * b.y - a.y * b.x
+            if area.abs() < 0.000001 { continue }
+            let (x0, x1) = (q[0].x.min(q[1].x).min(q[2].x).max(0.0).ceil().to_u64(), q[0].x.max(q[1].x).max(q[2].x).clamp(-1.0, half * 2.0 - 1.0).floor().to_i64())
+            let (y0, y1) = (q[0].y.min(q[1].y).min(q[2].y).max(0.0).ceil().to_u64(), q[0].y.max(q[1].y).max(q[2].y).clamp(-1.0, half * 2.0 - 1.0).floor().to_i64())
+            for y in y0.to_i64()..y1 + 1 { for x in x0.to_i64()..x1 + 1 {
+                let (dx, dy) = (x.to_f32() - q[0].x, y.to_f32() - q[0].y)
+                let (u, w) = ((dx * b.y - dy * b.x) / area, (a.x * dy - a.y * dx) / area)
+                if u < 0.0 || w < 0.0 || u + w > 1.0 { continue }
+                let z = q[0].z + a.z * u + b.z * w
+                let i = y.to_u64() * BACK_SIDE + x.to_u64()
+                if z > deep[i] {
+                    deep[i] = z
+                    seen[i] = what
+                }
+            } }
+        }
+    }
+    seen
+}
+const BACK_SIDE: u64 = 144
+/// How many squares of skin lie in the middle of hair, at every level: with hair on all four sides within 4 cm, from the lobes of the ears up.
+/// Up to twenty are cracks between two locks and the arch where an ear would sit; the slit that was once there had 36 to 72, the gaps between
+/// curls up to 300. Painted and lifelike hair ends in wisps at the nape: there from the tops of the ears up, and up to thirty, for the skin
+/// under it has the colour of the hair.
+fn bare_behind(look: str, cut: str) -> str fails { Bad } {
+    let j = from_text(cut, "look $look\nbody age=30 sex=male\nface ears=no\nhair $cut\nwear tunic", Options { whole: true })?
+    while !j.step()? {}
+    let mid = j.body.head_at().add(v3(0.0, 0.10, 0.0)).scale(j.scale)
+    let c = j.finish()?
+    let told = ""
+    for level in 0..3u64 { for turn in [-30.0f32, 0.0, 30.0] {
+        let seen = from_behind(c, level, turn, mid)
+        let bare: u32 = 0
+        for y in (if look == "facet" { BACK_SIDE / 2 - 12 } else { BACK_SIDE / 2 + 4 })..BACK_SIDE - 16 { for x in 16..BACK_SIDE - 16 {
+            if seen[y * BACK_SIDE + x] != 1 { continue }
+            let near = [false, false, false, false]
+            for i in 1..17u64 {
+                if seen[y * BACK_SIDE + x - i] == 2 { near[0] = true }
+                if seen[y * BACK_SIDE + x + i] == 2 { near[1] = true }
+                if seen[(y + i) * BACK_SIDE + x] == 2 { near[2] = true }
+                if seen[(y - i) * BACK_SIDE + x] == 2 { near[3] = true }
+            }
+            if near[0] && near[1] && near[2] && near[3] { bare += 1 }
+        } }
+        if bare > (if look == "facet" { 20u32 } else { 30 }) { told.push("$cut in $look, level $level from ${180.0 + turn}: $bare; ") }
+    } }
+    told
+}
+test "no skin shows through the hair at the back of the head" {
+    let told = ""
+    for q in FACET_CUTS { if q != "bald" && q != "balding" { told.push(bare_behind("facet", q)?) } }
+    assert told == ""
+}
+/// `buzz` and `shaved` show skin there on purpose.
+test "nor through painted and lifelike hair" {
+    let told = ""
+    for look in ["painted", "real"] { for q in ["crop", "choppy", "swept", "curls", "bob", "ponytail", "braids", "bun"] { told.push(bare_behind(look, q)?) } }
+    assert told == ""
+}

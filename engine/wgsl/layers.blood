@@ -1,0 +1,121 @@
+namespace wgsl
+
+/// A compute shader that paints storage textures, as a fragment shader: one draw for each layer.
+fn Gen.picture(mut g: Gen, i: u64, entry: str, line: u32) -> Translated fails { Refused } {
+    if g.p.funcs[i].params.len() != 1 || g.p.funcs[i].params[0].builtin != "global_invocation_id" { fail refuse(line, "`$entry` is a compute shader that needs more than its `global_invocation_id`: WebGL2 has none") }
+    g.function(i)?
+    if g.paints.is_empty() { fail refuse(line, "`$entry` is a compute shader that writes no texture: WebGL2 has none") }
+    for r in g.runs { if r != g.runs[0] { fail refuse(line, "`$entry` writes several textures, but not always all of them together") } }
+    let (outs, main): (str, str) = ("", "void main() { f_$entry(uvec3(uvec2(gl_FragCoord.xy), u_z)); if (!p_done) discard; }\n")
+    let (each, layered): (str, bool) = ("uniform highp uint u_n;\n#define ENTRY f_$entry\n", g.paints.len() < 3)
+    for k in 0..g.paints.len() {
+        let name = g.paints[k].clone()
+        let .Some(t) = g.global(name) else { continue }
+        let ty = plain_name(painted_type(g.p.globals[t].ty))
+        if g.p.globals[t].ty.starts_with("texture_storage_2d<") { layered = false }
+        outs.push("layout(location = $k) out $ty p_$name;\n")
+        each.push("$ty p_$name;\n#define T$k $ty\n#define P$k p_$name\n")
+        g.lines.push("paint ${g.p.globals[t].group} ${g.p.globals[t].binding} $k")
+    }
+    if layered && g.even(i) {
+        let one = g.paints.len() == 1
+        outs = "#ifdef LAYERS\n$each${if one { ONE } else { PAIR }}#else\n$outs#endif\n"
+        main = "#ifdef LAYERS\n$EACH#else\n$main#endif\n"
+        g.lines.push(if one { "layers 8" } else { "layers 4" })
+    }
+    outs = "uniform highp uint u_z;\nbool p_done = false;\n$outs"
+    let w = g.p.funcs[i].work.clone()
+    g.lines.push("work ${w[0]} ${w[1]} ${w[2]}")
+    let maps = g.maps()
+    Translated { glsl: "$HEAD${g.types}${g.binds_text}$maps$outs$READ\n${g.defs}${g.funcs}$main", binds: std.mem.take(mut g.lines) }
+}
+
+/// What may be another on another layer: the names that hold it, where the entry point's number is `id`.
+/// `left`: a `break` or `continue` depends on it, so what follows in the same loop does, too.
+struct Apart { id: str, names: Vec<str> = [], even: bool = true, left: bool = false }
+
+/// Whether the entry point `i` paints every layer of a texel or none, and does for one layer nothing that the next would see. Only then can one pass
+/// paint several: a texel that is left as it was is left on all targets. When in doubt the answer is no, and it is drawn a pass a layer.
+fn Gen.even(g: Gen, i: u64) -> bool {
+    for v in g.p.globals { if v.space == "private" && g.made.contains("global ${v.name}") { return false } }
+    let a = Apart { id: g.p.funcs[i].params[0].name.clone() }
+    // A loop hands on what its end wrote to its beginning: over it again until no name is added.
+    loop {
+        let known = a.names.len()
+        a.even = true
+        g.follow(g.p.funcs[i].body, false, mut a)
+        if a.names.len() == known { return a.even }
+    }
+}
+/// One statement; `under`: whether it runs depends on the layer.
+fn Gen.follow(g: Gen, i: u32, under: bool, mut a: Apart) {
+    let n = g.p.nodes[i.to_u64()]
+    match n.kind {
+        .Let | .Var | .Const => for k in n.kids {
+            if g.varies(k, a) { a.add(n.text) }
+        }
+        .Set => {
+            g.lent(n.kids[1], mut a)
+            if under || g.varies(n.kids[0], a) || g.varies(n.kids[1], a) { a.add(g.root(n.kids[0])) }
+        }
+        .Step => if under || g.varies(n.kids[0], a) { a.add(g.root(n.kids[0])) }
+        .Return => if under { a.even = false }
+        .Break | .Continue => if under { a.left = true }
+        .Do => {
+            let c = g.p.nodes[n.kids[0].to_u64()]
+            if c.kind == .Call && c.text == "textureStore" { if under { a.even = false } }
+            g.lent(n.kids[0], mut a)
+        }
+        .If => for k in n.kids[1..] { g.follow(k, under || g.varies(n.kids[0], a), mut a) }
+        .While | .Loop | .For | .Switch => {
+            let before = a.left
+            a.left = false
+            g.around(i, under, mut a)
+            if a.left && !under { g.around(i, true, mut a) }
+            // `continue` leads out of a `switch`.
+            a.left = before || (n.kind == .Switch && a.left)
+        }
+        .Case => g.follow(n.kids[n.kids.len() - 1], under, mut a)
+        .Block => for k in n.kids { g.follow(k, under, mut a) }
+        _ => {}
+    }
+}
+/// The parts of a loop or a `switch`.
+fn Gen.around(g: Gen, i: u32, under: bool, mut a: Apart) {
+    let n = g.p.nodes[i.to_u64()]
+    if n.kind == .Loop {
+        g.follow(n.kids[0], under, mut a)
+        return
+    }
+    let first: u64 = if n.kind == .For { 1 } else { 0 }
+    if first == 1 { g.follow(n.kids[0], under, mut a) }
+    for k in n.kids[first + 1..] { g.follow(k, under || g.varies(n.kids[first], a), mut a) }
+}
+fn Apart.add(mut a: Apart, name: str) { if !a.names.contains(name) { a.names.push(name.clone()) } }
+/// The variable a place lies in.
+fn Gen.root(g: Gen, i: u32) -> str {
+    let n = g.p.nodes[i.to_u64()]
+    if n.kind == .Name || n.kids.is_empty() { n.text.clone() } else { g.root(n.kids[0]) }
+}
+/// Variables that are handed to a function to be written: nobody looks what it writes.
+fn Gen.lent(g: Gen, i: u32, mut a: Apart) {
+    let n = g.p.nodes[i.to_u64()]
+    if n.kind == .Unary && n.text == "&" { a.add(g.root(i)) }
+    for k in n.kids { g.lent(k, mut a) }
+}
+/// Whether this value may be another on another layer.
+fn Gen.varies(g: Gen, i: u32, a: Apart) -> bool {
+    let n = g.p.nodes[i.to_u64()]
+    if n.kind == .Name { return n.text == a.id || a.names.contains(n.text) }
+    if n.kind == .Member && (n.text == "x" || n.text == "y" || n.text == "xy") {
+        let of = g.p.nodes[n.kids[0].to_u64()]
+        if of.kind == .Name && of.text == a.id { return a.names.contains(a.id) }
+    }
+    for k in n.kids { if g.varies(k, a) { return true } }
+    false
+}
+/// The outputs for a pass that paints several layers: first all of the first layer. `T0` and `P0` are the type and the name of what is painted, `T1` and `P1` of the second.
+const ONE: str = "layout(location = 0) out T0 q_0; layout(location = 1) out T0 q_1; layout(location = 2) out T0 q_2; layout(location = 3) out T0 q_3; layout(location = 4) out T0 q_4; layout(location = 5) out T0 q_5; layout(location = 6) out T0 q_6; layout(location = 7) out T0 q_7; \nvoid store(uint n) { if (n == 0u) { q_0 = P0; } else if (n == 1u) { q_1 = P0; } else if (n == 2u) { q_2 = P0; } else if (n == 3u) { q_3 = P0; } else if (n == 4u) { q_4 = P0; } else if (n == 5u) { q_5 = P0; } else if (n == 6u) { q_6 = P0; } else { q_7 = P0; } }\n"
+const PAIR: str = "layout(location = 0) out T0 q_0; layout(location = 1) out T1 q_1; layout(location = 2) out T0 q_2; layout(location = 3) out T1 q_3; layout(location = 4) out T0 q_4; layout(location = 5) out T1 q_5; layout(location = 6) out T0 q_6; layout(location = 7) out T1 q_7; \nvoid store(uint n) { if (n == 0u) { q_0 = P0; q_1 = P1; } else if (n == 1u) { q_2 = P0; q_3 = P1; } else if (n == 2u) { q_4 = P0; q_5 = P1; } else { q_6 = P0; q_7 = P1; } }\n"
+/// Runs the entry point once for each of the `u_n` layers that are there.
+const EACH: str = "void main() { for (uint n = 0u; n < u_n; n++) { ENTRY(uvec3(uvec2(gl_FragCoord.xy), u_z + n)); store(n); } if (!p_done) discard; }\n"

@@ -11,6 +11,8 @@ fn look_air(c: vec3f, w: vec3f, haze: vec4f) -> vec3f { if (bones_what == BONES_
 fn look_sky(c: vec3f, d: vec3f) -> vec3f { let low = 1.0 - smoothstep(0.0, 0.45, abs(d.y)); return vec3f(mix(ink_grey(c), hand_air_of(d), 0.20 + 0.65 * low)); }
 fn look_water(q: InkWater) -> vec3f { let r = reflect(-q.v, normalize(q.n + vec3f(0.0, 1.6, 0.0))); let flat_ = pow(1.0 - saturate(q.v.y), 2.0); return vec3f(hand_air_of(vec3f(r.x, abs(r.y), r.z)) * (0.06 + 0.75 * flat_) + step(0.12, q.foam) * 0.25 * q.day); }
 fn look_other(c: vec3f) -> vec3f { return vec3f(ink_grey(c)); }
+// What burns is the lightest thing in the picture, whatever its colour.
+fn look_effect(q: InkEffect) -> vec4f { var e = q; e.glow = vec3f(ink_most(q.glow) * select(2.0, 0.35, q.halo > 0.5 && q.wide > 6.0)); let c = ink_effect(e); return vec4f(vec3f(ink_grey(c.rgb)), c.a); }
 //@page
 fn look_page(q: Page) -> vec3f {
   let k = look.size.y / 720.0; var c = ink_grey(q.c) * 0.4; for (var i = 0; i < 6; i++) { let a = f32(i) * 1.0472; c += ink_grey(page_c(q.uv + vec2f(cos(a), sin(a)) * (1.4 + 1.3 * f32(i & 1)) * k * LOOK_BLUR * look.size.zw)) * 0.1; }

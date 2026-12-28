@@ -41,7 +41,14 @@ const OLD_MS: u64 = 3000
 const LOBBY_MS: u64 = 10000
 /// Who came by WebSocket has this bit in their address.
 const SOCKET: u64 = 1 << 63
+/// Who takes a line of WebRTC beside their WebSocket has this bit, and the number of their session.
+const LINE: u64 = 1 << 62
 const NOWHERE: u64 = 0
+/// Mail of a visitor with the card for such a line, and the answer: our card, or nothing when there are no lines here.
+const CALL_CARD: u16 = 65528
+/// Without a packet for so long, the line of somebody who has a WebSocket too counts as dead.
+const LINE_MS: u64 = 1000
+fn is_line(way: u64) -> bool { way & SOCKET == 0 && way & LINE != 0 }
 /// Bytes of the first packet of a newcomer; more of them than the porter takes in a moment are no offence.
 const QUESTION: u64 = 256
 /// Largest part of a snapshot that a session sends in one packet: when one gets lost, the others can be read.
@@ -106,6 +113,11 @@ struct Guest {
     share: u64
     /// Where newer packets came from than from `from`: they moved there, or somebody sent a copy. A probe tells.
     claim: Claim = Claim {}
+    /// Their WebSocket, while they use a line beside it; and when a packet last came over that line.
+    home: u64 = NOWHERE
+    line_at: u64 = 0
+    /// The card they told us and that waits for an answer.
+    card: Vec<u8> = []
     /// Ways they do not use any more, and when they left them.
     old: Vec<(u64, u64)> = []
     /// Probes, and where to.
@@ -168,6 +180,8 @@ struct Gate {
     welcomes: u64 = 0
     out: Vec<(u64, Vec<u8>)> = []
     hang_up: Vec<(u64, str)> = []
+    /// Sessions that ended: their lines can go.
+    gone: Vec<u64> = []
     closed: bool = false
     /// Why nobody new is let in for now, in words for them.
     shut: str = ""
@@ -201,8 +215,13 @@ fn Gate.heard(mut g: Gate, now: u64, from: u64, move data: Vec<u8>) {
         return
     }
     let id = net.session_id(data)
+    // The line of one is no way for another, nor one to come in by.
+    if is_line(from) && from != LINE | id.to_u64() {
+        g.refused.nonsense += 1
+        return
+    }
     if g.where.get_cloned(id.to_u64()) is .Some(i) {
-        let strange = from != g.guests[i].from
+        let strange = from != g.guests[i].from && from != g.guests[i].home && !is_line(from)
         if if strange { g.guests[i].strange >= STRANGE_PACKETS } else { g.guests[i].inbox.len() - g.guests[i].strange >= INBOX_PACKETS || g.guests[i].inbox_bytes + data.len() > INBOX_BYTES } {
             g.refused.flooded += 1
             return
@@ -212,7 +231,7 @@ fn Gate.heard(mut g: Gate, now: u64, from: u64, move data: Vec<u8>) {
         return
     }
     // Who is not let in now asks again soon.
-    if g.closed || id != 0 && g.welcomes >= WELCOMES_A_TICK { return }
+    if g.closed || is_line(from) || id != 0 && g.welcomes >= WELCOMES_A_TICK { return }
     let share = g.share_of(from)
     if share == 0 { return }
     // The porter counts by what is above the lowest 16 bits. All WebSockets from one address are one there.
@@ -281,6 +300,7 @@ fn Gate.lost(mut g: Gate, ways: [u64]) needs { std.tasks.Tasks } {
 }
 fn Guest.without(mut v: Guest, gone: Set<u64>) {
     if gone.contains(v.from) { v.from = NOWHERE }
+    if gone.contains(v.home) { v.home = NOWHERE }
     if gone.contains(v.claim.to) { v.claim = Claim {} }
     v.old.retain({ o => !gone.contains(o.0) })
 }
@@ -290,7 +310,10 @@ fn Gate.sweep(mut g: Gate, now: u64) {
     while n < g.lobby.len() && now > g.lobby[n].1 + LOBBY_MS { n += 1 }
     if n == 0 { return }
     let ours: Set<u64> = Set.new<u64>()
-    for v in g.guests { let _ = ours.insert(v.from) }
+    for v in g.guests {
+        let _ = ours.insert(v.from)
+        let _ = ours.insert(v.home)
+    }
     for k in 0..n { if !ours.contains(g.lobby[k].0) { g.hang_up.push((g.lobby[k].0, "nobody here")) } }
     g.lobby.drop_front(n)
 }
@@ -470,7 +493,14 @@ fn Guest.hear(mut v: Guest) {
             .Some(false) => { v.claim = if p.from == v.from { Claim {} } else { Claim { to: p.from, began: p.at } } }
             .None => {}
         }
+        if is_line(p.from) { v.line_at = p.at }
         if p.from == v.from || !v.session.newest() { continue }
+        // Between their line and their WebSocket they change as they like. Nobody else is at the end of either: the WebSocket was theirs before, and the
+        // print of the line's certificate was told within the session.
+        if is_line(p.from) || p.from == v.home {
+            v.move_to(p.from, p.at, true)
+            continue
+        }
         // The packet is theirs, but anybody on the way can send a copy of it from elsewhere. So the way in use stays until a probe was
         // answered, for which one must be at the new address and hold the session's keys.
         if v.from == NOWHERE { v.move_to(p.from, p.at) } else if v.claim.to == NOWHERE || v.claim.to != p.from && p.at > v.claim.began + v.turn_of() { v.claim = Claim { to: p.from, began: p.at, asked: 0 } }
@@ -483,13 +513,21 @@ fn Guest.hear(mut v: Guest) {
 fn Guest.turn_of(v: Guest) -> u64 {
     if v.session.rtt == 0.0 { CLAIM_MS } else { std.num.clamp(v.session.rtt.to_u64() * 2 + 200, 300, CLAIM_MS) }
 }
-fn Guest.move_to(mut v: Guest, to: u64, now: u64) {
+fn Guest.move_to(mut v: Guest, to: u64, now: u64, sure: bool = false) {
     v.old.retain({ o => o.0 != to })
-    if v.from & SOCKET != 0 { v.old.push((v.from, now)) }
+    if is_line(to) {
+        // They go back to it when the line dies.
+        if v.from & SOCKET != 0 { v.home = v.from }
+    } else {
+        for w in [v.from, v.home] { if w & SOCKET != 0 && w != to { v.old.push((w, now)) } }
+        v.home = NOWHERE
+    }
     v.from = to
     v.claim = Claim {}
-    v.session.moved(to)
+    v.session.moved(to, sure)
 }
+/// Their line says nothing any more, or is no more: what we say goes over the WebSocket again.
+fn Guest.go_home(mut v: Guest, now: u64) { if v.home == NOWHERE { v.from = NOWHERE } else { v.move_to(v.home, now, true) } }
 /// Asks an address that packets came from whether it is theirs.
 fn Guest.probe(mut v: Guest, now: u64) {
     if v.claim.to == NOWHERE || now < v.claim.asked + PROBE_MS { return }
@@ -504,6 +542,7 @@ fn Guest.probe(mut v: Guest, now: u64) {
     v.claim.asked = now
 }
 fn Guest.seal(mut v: Guest, now: u64) {
+    if is_line(v.from) && v.home != NOWHERE && now > v.line_at + LINE_MS { v.go_home(now) }
     v.session.flush(now, mut v.out)
     v.probe(now)
 }
@@ -535,7 +574,7 @@ fn Gate.attend<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u
     let given: u64 = 0
     let out = false
     for m in move std.mem.take(mut g.guests[i].session.mail) {
-        if m.call == net.CALL_INPUTS { let _ = g.server.hear(uid, m.data) } else if g.accounts && m.call == CALL_GATE && m.data.len() == 1 && m.data[0] == GATE_OUT { out = true } else if m.call >= 65000 { continue } else if kept.is_empty() && given < MAIL_A_TICK && g.guests[i].words >= std.num.min(1000, most) && g.guests[i].word_bytes > 0 {
+        if m.call == net.CALL_INPUTS { let _ = g.server.hear(uid, m.data) } else if g.accounts && m.call == CALL_GATE && m.data.len() == 1 && m.data[0] == GATE_OUT { out = true } else if m.call == CALL_CARD { g.guests[i].card = m.data.clone() } else if m.call >= 65000 { continue } else if kept.is_empty() && given < MAIL_A_TICK && g.guests[i].words >= std.num.min(1000, most) && g.guests[i].word_bytes > 0 {
             given += 1
             g.guests[i].words -= std.num.min(1000, most)
             // One long message may go into debt.
@@ -599,11 +638,12 @@ fn Gate.ways(g: Gate) -> Ways {
 }
 fn Gate.remove(mut g: Gate, i: u64) {
     let (from, share) = (g.guests[i].from, g.guests[i].share)
-    if from & SOCKET != 0 { g.hang_up.push((from, "goodbye")) }
+    for w in [from, g.guests[i].home] { if w & SOCKET != 0 { g.hang_up.push((w, "goodbye")) } }
     for o in g.guests[i].old { g.hang_up.push((o.0, "goodbye")) }
     let n = g.places.get_cloned(share) ?? 1
     if n > 1 { g.places.insert(share, n - 1) } else { let _ = g.places.remove(share) }
     let _ = g.where.remove(g.guests[i].session.id.to_u64())
+    g.gone.push(g.guests[i].session.id.to_u64())
     g.past.add(g.guests[i].session, from & SOCKET != 0)
     for p in move std.mem.take(mut g.guests[i].out) { g.out.push((from, p)) }
     let _ = g.guests.swap_remove(i) catch { NotFound {} => return }
