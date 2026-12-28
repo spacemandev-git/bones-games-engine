@@ -164,6 +164,9 @@ at the same time. Times are mostly waiting for a core; bytes and errors do not s
 | a neighbour's action is seen after, half and 99 % | 88, 140 ms | 102, 256 ms |
 | shown something wrong, lost words or presses | none | none |
 
+A thousand browsers on direct lines took 0.35 of a core, on their WebSockets 0.34, on UDP 0.24. What the line does for them, on a way of 100 ms there and back with 5 % of the packets lost: half of their inputs count
+within 142 ms instead of 267, and nothing stands still ([all of it](../../notes/next/net/line.md)).
+
 `--snapshot-every 2` saves traffic, not much work: it is not the way to more players. Saving is measured below: a power cut costs about a second, and 1,200 kills at random moments halved no trade.
 
 ## Limits against strangers
