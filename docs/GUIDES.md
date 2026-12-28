@@ -59,14 +59,14 @@ Cards, badges, icons and tiles from a text recipe: `bones guide drawings`.
 ## levels
 packages: gen
 about: levels made anew from a text and a seed: roguelike, dungeon, platformer, cave, farm, island
-Two small complete games to copy, or with `--empty` the same with nothing of theirs in it. `rogue`: seen from above, five floors, keys and gates, foes, chests. `platform`: seen from the side, four stages made for the jump of its own hero, checkpoints.
+Two small complete games to copy, or with `--empty` the same with nothing of theirs in it. `rogue`: from above, five floors, keys and gates, foes, chests. `platform`: from the side, four stages made for the jump of its own hero, checkpoints.
 ```
 bones new my_crypt --kind rogue                       its levels: assets/crypt.level
 bones new my_ridge --kind platform                    its levels: assets/ridge.level
-bones level check games/my_crypt/assets/crypt.level   faults with line and closest word, then the first levels
+bones level check games/my_crypt/assets/crypt.level   faults with line and closest word, and what is dull
 bones level show FILE --seed 3                        one level: letters, what stands where, the way that wins it, a picture
-bones level many FILE                                 hundreds of seeds: which failed, how long, how different
-bones level new cave --game my_game                   a text to begin from, for a game that you have: crypt, cave, farm, isle, ridge, drawn
+bones level many FILE                                 hundreds of seeds: which failed, how different, how dull
+bones level new cave --game my_game                   a text to begin from: crypt, cave, farm, isle, ridge, drawn
 bones level guide                                     what a line can say
 ```
 How a game reads it:
@@ -79,10 +79,11 @@ r.choose("depth", "deep")                                       // before make: 
 let map = sprite.Tiles.solids_of(level, 24.0, 24.0)             // where one can stand, for `sprite.Walker`; draw by `level.at(x, y)`
 for s in level.spots { … }                                      // foes, chests, coins: what they are is up to your rules
 ```
-- **Save** the seed, the number of the level and the `id`s of the spots that are gone: `Kept` in both games.
-- **No hitch**: make the next level while this one is played, `r.builder(s)` and some `b.step()` a frame: `Game.dig` in both.
-- **A bot for tests**: from above walk `level.way_back(level.steps([level.goal]), x, y)`; from the side press `level.proof.presses`, a byte a tick, once the hero stands. So `bones playtest` wins the levels of any seed.
-- Something else than one of these: levels you build by hand in 3D are scenes (`bones guide scenes`); under a roof in 3D: `bones guide dungeon`; only a random number: `logic.Rng`, or `seed` for one that many places share.
+- **Worth playing**: a `pick` of two or three plans, `via=hall` for the room one remembers, `place loot chest each in=treasure`, foes where one must pass; from the side ten pieces or more and a line `height`. Mend each `dull:`.
+- **Save** the seed, the level's number and the `id`s of spots that are gone: `Kept` in both games.
+- **No hitch**: make the next level while this one is played, some `b.step()` of `r.builder(s)` a frame: `Game.dig` in both.
+- **A bot for tests**: from above walk `level.tour()`; from the side press `level.proof.presses`, a byte a tick, once the hero stands. So `bones playtest` wins any seed.
+- Else: by hand in 3D `bones guide scenes`; under a roof in 3D `bones guide dungeon`; only a random number: `logic.Rng`, or `seed` for one that many places share.
 
 ## drawings
 packages: draw
