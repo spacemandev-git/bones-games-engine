@@ -68,6 +68,40 @@ Windows, Chrome 159, RTX 5080, Direct3D 11, a first visit, medians of five:
 
 The price: about the fifth picture takes some 144 ms, at later visits too, where the slowest in `start_third` was 36.
 
+On a Mac mini M4 (Chrome, 1280x720, quality held at High, the screen's limit lifted) `start_third` draws 60 pictures a second over WebGL2 and 160 with WebGPU.
+
+### Physics in a browser, beside other engines
+**On one thread no released engine was faster than `phys` in any of 18 scenes. What comes next from Box3D is.** Heaps, stacks, ragdolls, hulls, rain, bullets, rays, a turning drum: each engine in the same page, the same scene and the same step, checked by hand calculation. Bones's time divided by the other's, the geometric mean over the scenes that both can play (15 to 18; 12 on 4 threads); under 1 Bones is faster.
+
+Apple M5 Max, Chromium without a window, 28 December 2026, 1,056 runs, Bones 16e35d6d5. One scene more, two cars, counts for nothing: it takes a tenth of a millisecond.
+
+| Beside | 1 thread | 4 threads | 8 threads |
+| --- | --- | --- | --- |
+| Bones 0.8.0 | 0.62 | 0.59 | 0.62 |
+| Box3D 0.1.0 | 0.55 | 0.72 | 0.80 |
+| Havok | 0.59 | – | – |
+| PhysX | 0.59 | – | – |
+| Rapier | 0.49 | – | – |
+| Jolt, with SIMD | 0.38 | 0.40 | 0.46 |
+| Box3D as it stood on 15 December, not released | **1.07** | **1.28** | **1.29** |
+
+A dash: that engine has no build with threads for browsers, or none that we could use. The last state of `phys` (c22d20036), measured once more on such a Mac beside two of them: Havok 0.58, Jolt 0.38, 0.37 and 0.42. Median ms a tick there:
+
+| Scene | Bones, 1 / 4 / 8 threads | Havok, 1 | Jolt, 1 / 4 / 8 |
+| --- | --- | --- | --- |
+| Heap of 1,000 | 1.17 / 0.56 / 0.62 | 1.65 | 3.03 / 1.33 / 1.34 |
+| Heap of 10,000 | 11.9 / 4.45 / 3.58 | 17.8 | 37.2 / 13.9 / 11.7 |
+| 160 ragdolls | 1.60 / 0.75 / 0.82 | 2.72 | 3.46 / 1.50 / 1.32 |
+| 2,000 hulls | 2.95 / – / 1.08 | 4.05 | 9.19 / – / 2.98 |
+| Turning drum | 8.97 / 3.88 / 3.54 | 12.1 | 29.6 / 10.6 / 8.83 |
+| Rain of bodies | 1.92 / – / 0.76 | 1.89 | 4.15 / – / 1.50 |
+
+- **Behind Box3D 0.1.0:** the turning drum by 5 %, each engine on its best number of threads, and 160 ragdolls by 8 % with 8 threads. Havok is level in the rain of bodies (0.98), Rapier at a wall (0.97).
+- **Behind the unreleased Box3D:** in 8 of 16 scenes on one thread (ahead in 7), and in nearly all with threads, by up to 1.79 times (the drum, 8 threads).
+- **Small worlds want 4 threads, not 8:** a heap of 1,000 and the ragdolls are slower with 8.
+- **The same bits** come out on 1, 4 and 8 threads in all 19 scenes.
+- **How far to trust it:** other people used about a fifth of that Mac. Runs with much noise before them are left out by a rule set beforehand (51 of 1,056). The other engines were driven by us, with the settings their makers recommend as far as we know them.
+
 ### Bytes of 0.9
 **Eight of the twelve starters are smaller over the line than with 0.8.0, four are larger.** `game.wasm`, MB, one thread, Linux arm64, 0.8.0 → 0.9 (9d2cd1544):
 

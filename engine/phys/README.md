@@ -41,6 +41,8 @@ Linux arm64 on fast cores (Cortex-X925); ms per tick, median and 99th of the las
 | Pyramid of 5,050 boxes | 5.2, 5.5 (7.6) | 2.0, 2.4 (3.1) | 2.0, 3.6 (3.0) |
 | 160 ragdolls in a pile | 1.7, 1.7 (2.3) | 0.7, 0.8 (1.0) | 1.0, 1.2 (1.1) |
 
+Beside other engines in a browser: [docs/PERFORMANCE.md](../../docs/PERFORMANCE.md#physics-in-a-browser-beside-other-engines).
+
 The machine's ten fast cores sit in two groups that share no cache, so more than five threads bring little there.
 
 While things fall and tumble little can be kept, so the slowest ticks gain less than the median. Snapshot of the heap: 580 bytes per body, 5,000 bodies in about 2 ms.
