@@ -1,0 +1,71 @@
+/// What the pictures on a model from elsewhere weigh: how large they are in the file, how large they are drawn, and what they take on the graphics card.
+namespace character
+
+/// One picture in one use. `side`: the square it is drawn at, for all maps of a material get the size of its largest, 128 to 2048. `ready`: it comes in blocks that go to the card as they are.
+@derive(Eq) struct Map { what: str, w: u32, h: u32, side: u32, ready: bool }
+fn word_at(b: [u8], i: u64) -> u32 { b[i].to_u32() | b[i + 1].to_u32() << 8 | b[i + 2].to_u32() << 16 | b[i + 3].to_u32() << 24 }
+/// The width and height of a picture. One with a KTX2 file has them there, and is only a small stand-in itself.
+fn size_of(t: geo.Image) -> (u32, u32) {
+    if t.ktx.len() < 28 { return (t.w, t.h) }
+    (word_at(t.ktx, 20), std.num.max(word_at(t.ktx, 24), 1))
+}
+/// The pictures that the materials of a model use, each once for a use and a size, as `gfx.Batch.add` lays them down.
+fn maps_of(m: geo.Model) -> Vec<Map> {
+    let out: Vec<Map> = []
+    let seen: Vec<(i32, u32, bool)> = []
+    for k in m.materials {
+        let all = [(k.albedo_tex, "colour"), (k.normal_tex, "relief"), (k.orm_tex, "shade, roughness and metal"), (k.emissive_tex, "glow")]
+        let (edge, ready): (u32, bool) = (0, true)
+        for q in all { if q.0 >= 0 && q.0.to_u64() < m.textures.len() {
+            let t = m.textures[q.0.to_u64()]
+            let s = size_of(t)
+            edge = std.num.max(edge, std.num.max(s.0, s.1))
+            if t.ktx.is_empty() || s.0 != s.1 { ready = false }
+        } }
+        let side: u32 = 128
+        while side < edge && side < 2048 { side *= 2 }
+        for q in all { if q.0 >= 0 && q.0.to_u64() < m.textures.len() {
+            let s = size_of(m.textures[q.0.to_u64()])
+            if s.0 != side { ready = false }
+        } }
+        for q in all { if q.0 >= 0 && q.0.to_u64() < m.textures.len() {
+            let colour = q.1 == "colour" || q.1 == "glow"
+            if seen.any({ x => x.0 == q.0 && x.1 == side && x.2 == colour }) { continue }
+            seen.push((q.0, side, colour))
+            let s = size_of(m.textures[q.0.to_u64()])
+            out.push(Map { what: q.1.clone(), w: s.0, h: s.1, side, ready })
+        } }
+    }
+    out
+}
+/// Bytes on the card with all smaller sizes: where it packs maps of 1024 and more by itself, and where it cannot.
+fn on_card(maps: [Map]) -> (u64, u64) {
+    let (packed, plain): (u64, u64) = (0, 0)
+    for q in maps {
+        let n = q.side.to_u64() * q.side.to_u64() * 4 / 3
+        packed += if q.ready || q.side >= 1024 { n } else { n * 4 }
+        plain += if q.ready { n } else { n * 4 }
+    }
+    (packed, plain)
+}
+/// Tells the tool, a line for each picture.
+fn tell_maps(m: geo.Model, bytes: u64) needs { plat.Plat } {
+    let maps = maps_of(m)
+    let (packed, plain) = on_card(maps)
+    app.log("weight\t${bytes}\t${packed}\t${plain}")
+    for q in maps { app.log("picture\t${q.what}\t${q.w}\t${q.h}\t${q.side}\t${q.ready}") }
+}
+fn blank(w: u32, h: u32) -> geo.Image { geo.Image { w, h, pixels: [] } }
+test "the maps of a model are told at the size they are drawn, and shared ones once" {
+    let packed = geo.Image { w: 4, h: 4, pixels: [], ktx: Vec.filled(100, 0u8) }
+    // 2048 is 0x800: the sizes lie at bytes 20 and 24.
+    packed.ktx[21] = 8
+    packed.ktx[25] = 8
+    let m = geo.Model { textures: [blank(4096, 4096), blank(1024, 512), blank(300, 200), packed], materials: [geo.Material { albedo_tex: 0, normal_tex: 1 }, geo.Material { albedo_tex: 0, emissive_tex: 0 }, geo.Material { orm_tex: 2 }, geo.Material { albedo_tex: 3 }] }
+    let l = maps_of(m)
+    assert l.len() == 4
+    assert l[0].side == 2048 && l[0].w == 4096 && l[1].side == 2048 && l[1].h == 512 && l[1].what == "relief"
+    assert l[2].side == 512 && !l[2].ready && l[3].w == 2048 && l[3].ready
+    let (n, few): (u64, u64) = (2048 * 2048 * 4 / 3, 512 * 512 * 4 / 3)
+    assert on_card(l) == (n * 3 + few * 4, n * 9 + few * 4) && maps_of(geo.Model {}).len() == 0
+}
