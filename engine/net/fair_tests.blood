@@ -1,0 +1,216 @@
+/// Shots over a bad line, counted twice: did it hit on the shooter's screen, and does it hit at the server?
+/// The screen is judged here by a rule of its own (`strike`), over what `Client.sample` gives, never by the code under test.
+namespace net
+
+const RANGE_RATE: u64 = 20
+const WIDE: f32 = 0.4
+const TALL: f32 = 1.8
+const EYES: f32 = 1.6
+const FIRE: u64 = 1
+const DODGER: u8 = 1
+const GUNNER: u8 = 2
+
+/// Somebody who shoots: walks in one of eight directions (0: stands), and aims. The input has it all.
+@derive(Copy) struct Gunner { x: f32 = 0.0, z: f32 = 0.0 }
+impl Mover for Gunner {
+    fn step(mut g: Gunner, input: u64) {
+        let way = (input >> 1) & 15
+        if way == 0 { return }
+        g.x = (g.x + (way.to_f32() * 0.7854).sin() * 0.25).clamp(-8.0, 8.0)
+        g.z = (g.z + (way.to_f32() * 0.7854).cos() * 0.25).clamp(-8.0, 8.0)
+    }
+    fn correct(mut g: Gunner, fields: [i32]) { g = Gunner { x: unquant(fields[0], 0.01), z: unquant(fields[2], 0.01) } }
+}
+fn aimed(way: u64, fire: bool, yaw: f32, pitch: f32) -> u64 {
+    let turn = (yaw + std.f32.TAU) / std.f32.TAU
+    (if fire { FIRE } else { 0 }) | way << 1 | std.num.min(((turn - turn.floor()) * 262144.0).to_u64(), 262143) << 8 | ((pitch.clamp(-1.5, 1.5) + 1.6) * 80000.0).to_u64() << 26
+}
+fn aim_of(q: u64) -> (f32, f32, f32) {
+    let yaw = ((q >> 8) & 262143).to_f32() / 262144.0 * std.f32.TAU
+    let pitch = (q >> 26).to_f32() / 80000.0 - 1.6
+    (yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos())
+}
+/// How far along a ray an upright cylinder stands, or -1.
+fn strike(o: (f32, f32, f32), d: (f32, f32, f32), x: f32, y: f32, z: f32) -> f32 {
+    let (px, pz) = (o.0 - x, o.2 - z)
+    let (a, b, c) = (d.0 * d.0 + d.2 * d.2, px * d.0 + pz * d.2, px * px + pz * pz - WIDE * WIDE)
+    let q = b * b - a * c
+    if a < 0.0001 || q < 0.0 { return -1.0 }
+    let (t0, t1) = ((-b - q.sqrt()) / a, (-b + q.sqrt()) / a)
+    let (h0, h1) = (o.1 + d.1 * t0 - y, o.1 + d.1 * t1 - y)
+    if t0 < 0.0 || h0 < 0.0 && h1 < 0.0 || h0 > TALL && h1 > TALL { return -1.0 }
+    if h0 < 0.0 { return t0 + (0.0 - h0) / d.1 }
+    if h0 > TALL { return t0 + (TALL - h0) / d.1 }
+    t0
+}
+
+/// They run sideways and turn back, run in curves, jump as they run, or stop and go.
+@derive(Copy) struct Dodger { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0, up: f32 = 0.0, a: f32 = 0.0, pace: f32 = 0.3, bend: f32 = 0.0, wait: u64 = 0 }
+fn Dodger.go(mut m: Dodger, way: u64, mut r: Rng) {
+    m.wait -= std.num.min(m.wait, 1)
+    if m.wait == 0 {
+        m.wait = 6 + r.below(16)
+        if way == 0 { m.a += std.f32.PI } else if way == 1 { m.bend = (r.unit() - 0.5) * 0.5 } else if way == 3 { m.pace = if m.pace > 0.0 { 0.0 } else { 0.3 } } else { m.bend = (r.unit() - 0.5) * 0.2 }
+    }
+    m.a += m.bend
+    m.x += m.a.sin() * m.pace
+    m.z += m.a.cos() * m.pace
+    // Nobody runs off, nor up to those who shoot.
+    let far = (m.x * m.x + m.z * m.z).sqrt()
+    if far > 50.0 || far < 14.0 { m.a = m.x.atan2(m.z) + (if far > 50.0 { std.f32.PI } else { 0.0 }) }
+    if way != 2 { return }
+    m.y += m.up / 20.0
+    m.up -= 0.6
+    if m.y <= 0.0 {
+        m.y = 0.0
+        m.up = 5.0
+    }
+}
+/// A shot as the screen judged it: the number of the input that fired it, and whom it hit there (0: nobody).
+@derive(Copy) struct Fired { q: u32, who: u32 }
+@derive(Copy) struct Score { on: u64 = 0, right: u64 = 0, beside: u64 = 0, wrong: u64 = 0, unheard: u64 = 0 }
+fn Score.line(s: Score) -> str { "${s.on} on target, ${(s.right * 10000 / std.num.max(s.on, 1)).to_f32() / 100.0} % count; ${s.beside} beside, ${(s.wrong * 10000 / std.num.max(s.beside, 1)).to_f32() / 100.0} % count; ${s.unheard} of them went with another aim" }
+fn Score.add(mut s: Score, o: Score) {
+    s.on += o.on
+    s.right += o.right
+    s.beside += o.beside
+    s.wrong += o.wrong
+    s.unheard += o.unheard
+}
+
+/// What the server goes by: where everybody is now, as games without `recall` do.
+fn judge_now(s: Server, uid: u32, o: (f32, f32, f32), d: (f32, f32, f32)) -> u32 {
+    let (best, who) = (1000.0f32, 0u32)
+    for t in s.stage.things {
+        if !t.live || t.id == uid { continue }
+        let f = strike(o, d, t.at.x, t.at.y, t.at.z)
+        if f >= 0.0 && f < best {
+            best = f
+            who = t.id
+        }
+    }
+    who
+}
+/// A line and how the game is set.
+@derive(Copy) struct Try { ping: u32, jitter: u32 = 10, loss: f32 = 2.0, every: u64 = 1, seconds: u64 = 60 }
+const GUNS: u64 = 3
+const DODGERS: u64 = 12
+
+fn shoot(y: Try, seed: u64) -> Score {
+    let r = Rng { state: seed }
+    let place = Field { least: -10000, most: 10000 }
+    let s = Server.new(ServerDesc { shape: Shape.of([place, place, place]), radius: 70.0, presses: FIRE })
+    let clients: Vec<Client> = []
+    let (mine, true_ones, due, owed): (Vec<Gunner>, Vec<Gunner>, Vec<u64>, Vec<f32>) = (Vec.filled(GUNS, Gunner {}), Vec.filled(GUNS, Gunner {}), Vec.filled(GUNS, 0u64), Vec.filled(GUNS, 0.0f32))
+    let (last, ways): (Vec<u64>, Vec<u64>) = (Vec.filled(GUNS, 0u64), Vec.filled(GUNS, 0u64))
+    let fired: Vec<Vec<Fired>> = Vec.filled(GUNS, [])
+    let judged: Vec<Vec<Fired>> = Vec.filled(GUNS, [])
+    for k in 0..GUNS {
+        clients.push(Client.new(ClientDesc { delay: (y.every * 2 + 2).to_f32() }))
+        due[k] = k * 5
+    }
+    let crowd: Vec<Dodger> = []
+    for i in 0..DODGERS {
+        let a = i.to_f32() * 0.52
+        crowd.push(Dodger { x: a.sin() * (18.0 + (i % 4).to_f32() * 8.0), z: a.cos() * (18.0 + (i % 4).to_f32() * 8.0), a: a + 1.5 })
+    }
+    let sea = SimNet.new(Weather { latency: y.ping / 2, jitter: y.jitter, loss: y.loss }, seed + 1)
+    for ms in 0..y.seconds * 1000 {
+        if ms % (1000 / RANGE_RATE) == 3 {
+            s.tick += 1
+            for i in 0..DODGERS {
+                crowd[i].go(i % 4, mut r)
+                let m = crowd[i]
+                s.put_at(100 + i.to_u32(), DODGER, 0, Place { x: m.x, y: m.y, z: m.z }, [quant(m.x, 0.01), quant(m.y, 0.01), quant(m.z, 0.01)])
+            }
+            for k in 0..GUNS {
+                let uid = k.to_u32() + 1
+                if s.input(uid) is .Some(q) {
+                    last[k] = q
+                    true_ones[k].step(q)
+                    if q & FIRE != 0 { judged[k].push(Fired { q: s.viewers[s.viewer(uid)].used, who: judge_now(s, uid, (true_ones[k].x, EYES, true_ones[k].z), aim_of(q)) }) }
+                }
+                let g = true_ones[k]
+                s.put(uid, GUNNER, uid, g.x, g.z, [quant(g.x, 0.01), 0, quant(g.z, 0.01)])
+                s.look(uid, g.x, g.z)
+                s.hurry(uid, 1)
+            }
+            for k in 0..GUNS { if (s.tick.to_u64() + k) % y.every == 0 { sea.send(ms, 0, k + 1, s.snapshot(k.to_u32() + 1)) } }
+        }
+        while sea.arrive(ms) is .Some(p) { if p.to == 0 { assert s.hear(p.from.to_u32(), p.data) } else { let _ = clients[p.to - 1].read(p.data) } }
+        for k in 0..GUNS {
+            if ms < due[k] { continue }
+            // A frame: 60 a second, not quite even.
+            let took = 13 + r.below(8)
+            due[k] = ms + took
+            let ticks = took.to_f32() * RANGE_RATE.to_f32() / 1000.0
+            clients[k].advance(ticks)
+            owed[k] += ticks
+            if owed[k] < 1.0 { continue }
+            owed[k] -= 1.0
+            if r.below(12) == 0 { ways[k] = r.below(9) }
+            let uid = k.to_u32() + 1
+            let who = 100 + r.below(DODGERS).to_u32()
+            let q = aimed(ways[k], false, r.unit() * 6.0, 0.0)
+            // They fire where they will stand after this step, as the server does.
+            let from = mine[k]
+            from.step(q)
+            let shot = false
+            if ms > 3000 && ms + 1500 < y.seconds * 1000 && r.below(4) == 0 { if clients[k].sample(who) is .Some(f) {
+                let (x, y, z) = (f[0] * 0.01 - from.x, f[1] * 0.01 - EYES, f[2] * 0.01 - from.z)
+                let far = (x * x + z * z).sqrt()
+                let (side, up) = ((r.unit() - 0.5) * 4.4 * WIDE, if r.below(2) == 0 { TALL * (0.05 + 0.9 * r.unit()) } else { TALL * (r.unit() * 1.6 - 0.3) })
+                q = aimed(ways[k], true, x.atan2(z) + (side / far).atan(), ((y + up) / far).atan())
+                shot = true
+            } }
+            clients[k].drive(mut mine[k], uid, q)
+            if shot {
+                let (best, hit) = (1000.0f32, 0u32)
+                for p in clients[k].present() {
+                    if p.0 == uid { continue }
+                    let .Some(f) = clients[k].sample(p.0) else { continue }
+                    let far = strike((mine[k].x, EYES, mine[k].z), aim_of(q), f[0] * 0.01, f[1] * 0.01, f[2] * 0.01)
+                    if far >= 0.0 && far < best {
+                        best = far
+                        hit = p.0
+                    }
+                }
+                fired[k].push(Fired { q: clients[k].seq, who: hit })
+            }
+            sea.send(ms, k + 1, 0, clients[k].report())
+        }
+    }
+    let score = Score {}
+    for k in 0..GUNS { for f in fired[k] {
+        let .Some(i) = judged[k].find_index({ j => j.q == f.q }) else {
+            // Left out of a full queue: the press went with the next input, which aims elsewhere.
+            score.unheard += 1
+            if f.who != 0 { score.on += 1 } else { score.beside += 1 }
+            continue
+        }
+        let got = judged[k][i].who
+        if f.who != 0 {
+            score.on += 1
+            if got == f.who { score.right += 1 }
+        } else {
+            score.beside += 1
+            if got != 0 { score.wrong += 1 }
+        }
+    } }
+    score
+}
+
+/// The same line with ten different crowds: some 8,000 shots.
+fn shoot_often(y: Try) -> Score {
+    let sum = Score {}
+    for seed in 0..10u64 { sum.add(shoot(y, 11 + seed * 1000)) }
+    sum
+}
+test "without a memory a server counts a quarter of the shots that hit on the screen" {
+    for y in [Try { ping: 50 }, Try { ping: 100 }, Try { ping: 200 }, Try { ping: 100, every: 2 }] {
+        let s = shoot_often(y)
+        dbg("${y.ping} ms, a snapshot in ${y.every}: ${s.line()}")
+        // This is what the bench can tell apart.
+        assert s.on > 2500 && s.unheard < 20 && s.right * 2 < s.on && s.wrong * 10 > s.beside
+    }
+}
