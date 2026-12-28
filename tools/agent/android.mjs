@@ -15,7 +15,7 @@ import { zip, unzip } from './zip.mjs'
 
 /// Android 9 has Vulkan 1.1 on every 64-bit phone that came with it, and Blood needs its C library. 36 is what Google Play asks of new apps and updates since 31 August 2026.
 export const MIN = 28, TARGET = 36, PAGE = 16384
-const ACTIVITY = 'org.libsdl.app.SDLActivity', ABI = 'arm64-v8a', MAC = process.platform === 'darwin', WIN = process.platform === 'win32'
+const ACTIVITY = 'bones.GameActivity', ABI = 'arm64-v8a', MAC = process.platform === 'darwin', WIN = process.platform === 'win32'
 const HOW = 'docs/PHONES_ANDROID.md says what to install and how to name its folder'
 
 // ---- what must be installed
@@ -89,12 +89,12 @@ async function resources(ctx, a) {
   put('values/styles.xml', theme('shortEdges')); put('values-v30/styles.xml', theme('always')); put('values-v31/styles.xml', theme('always', '<item name="android:windowSplashScreenBackground">@color/start</item>'))
   return d
 }
-// The Java half of SDL, with one class of ours in place of its own (engine/plat/native/SDLInputConnection.java says why). It never changes with a game, so it is made into Android's form once.
+// The Java half of SDL and ours: the start picture (engine/plat/native/GameActivity.java), and SDLInputConnection.java in place of SDL's own, which says why. It never changes with a game, so it is made into Android's form once.
 async function dex(ctx, k) {
-  const jar = join(ROOT, 'engine/plat/third_party/sdl3/android-arm64/lib/classes.jar'), ours = join(ROOT, 'engine/plat/native/SDLInputConnection.java'), key = createHash('sha256').update(readFileSync(jar)).update(readFileSync(ours)).update(k.tools).digest('hex').slice(0, 12), d = home('shared', `dex-${key}`), f = join(d, 'classes.dex')
+  const jar = join(ROOT, 'engine/plat/third_party/sdl3/android-arm64/lib/classes.jar'), ours = ['SDLInputConnection.java', 'GameActivity.java'].map(f => join(ROOT, 'engine/plat/native', f)), key = createHash('sha256').update(readFileSync(jar)).update(ours.map(f => readFileSync(f, 'utf8')).join()).update(k.tools).digest('hex').slice(0, 12), d = home('shared', `dex-${key}`), f = join(d, 'classes.dex')
   if (!existsSync(f)) {
-    const cut = join(d, 'sdl.jar'), made = join(d, 'org/libsdl/app/SDLInputConnection.class'); rmSync(d, { recursive: true, force: true }); mkdirSync(d); writeFileSync(cut, zip(unzip(readFileSync(jar)).filter(e => !/\/SDLInputConnection\.class$/.test(e.name))))
-    await run(ctx, join(k.java, 'bin/javac'), ['--release', '11', '-Xlint:-options', '-encoding', 'UTF-8', '-cp', [k.platform, cut].join(delimiter), '-d', d, ours], { what: 'our class for the keyboard' })
+    const cut = join(d, 'sdl.jar'), made = join(d, 'ours.jar'); rmSync(d, { recursive: true, force: true }); mkdirSync(d); writeFileSync(cut, zip(unzip(readFileSync(jar)).filter(e => !/\/SDLInputConnection\.class$/.test(e.name))))
+    await run(ctx, join(k.java, 'bin/javac'), ['--release', '11', '-Xlint:-options', '-encoding', 'UTF-8', '-cp', [k.platform, cut].join(delimiter), '-d', join(d, 'made'), ...ours], { what: 'our two classes' }); writeFileSync(made, zip(walk(join(d, 'made'))))
     await run(ctx, join(k.tools, WIN ? 'd8.bat' : 'd8'), ['--release', '--min-api', String(MIN), '--lib', k.platform, '--output', d, cut, made], { env: javaEnv(k), what: 'turning SDL\'s classes into Android\'s form' })
   }
   return readFileSync(f)

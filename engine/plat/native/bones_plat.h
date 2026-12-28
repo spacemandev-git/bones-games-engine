@@ -13,5 +13,7 @@ void bones_plat_rest(uint32_t us);
 void bones_link_start(uint32_t pipelines, int drawn);
 // Says that something was made that takes time, such as a pipeline. `bones_plat_built` tells it on, once; reading a file counts too.
 void bones_plat_making(void);
+// Whoever can wait until the card has finished all it was given says how.
+void bones_plat_card_idle(void (*idle)(void));
 // Whoever can follow the picture into another window says how: with `window` NULL the old one goes, and nothing is shown until the next call brings one. 0 when that went well.
 void bones_plat_card_move(int32_t (*move)(uint32_t kind, void *display, void *window));
