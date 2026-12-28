@@ -10,7 +10,7 @@ let seen = r.look(o, sculpt.Show { at: "helm" })?  // seen.sheet: eight pictures
 gltf.turn(mut o.model)                            // files face +Z, everything in Bones -Z
 let bytes = gltf.write(o.model)?
 ```
-From the command line: `tools/bones sculpt guide`, `look`, `export`. The figure behind a line `body` comes from `cast.build` and `Cast.export`; `games/studio/sculpt.blood` shows it. A game takes the finished `.glb` and does not name this package. Six designs of our own: `library/sculpts`. 
+From the command line: `tools/bones sculpt guide`, `look`, `export`. The figure behind a line `body` comes from `cast.build` and `Cast.export`; `games/studio/sculpt.blood` shows it. A game takes the finished `.glb` and does not name this package. Nine designs of our own: `library/sculpts`.
 Numbers: on 12 cores of a busy machine a first look at our examples takes 6 to 8 s and at a figure in 88 parts 12 to 17 s, an export 10 to 40 s. Limits: 400 parts, 6 m in the text's own size (`scale=` for more), one square of maps; no faces and no bare hands of its own.
 
 Why it is made this way: [ways.md](../../notes/next/sculpt/ways.md).
@@ -19,6 +19,7 @@ Why it is made this way: [ways.md](../../notes/next/sculpt/ways.md).
 `wear cuirass chestplate backplate slot=chest layer=armour hides=chest,belly` in a text with a `body` puts parts together to one piece. `let (one, note) = r.piece("cuirass")?` is the recipe of that piece alone, laid round the same body; make it, call `sculpt.bare_bones` on each level, turn it and write it with `gltf.noted(bytes, "gear", "\"$note\"")`. From the command line: `sculpt export FILE --piece cuirass --save build/cuirass.glb`.
 - The body is at rest, the file faces +Z, the piece has a map of its own and only the joints it hangs on with those above them, under our names; no clips.
 - `asset.extras.gear` says `slot=chest layer=armour hides=chest,belly`. Slots: head face neck chest shoulders arms hands waist legs feet back main_hand off_hand. Layers: cloth (0 to 6 mm over the skin), armour (from 8 mm), cloak. Hides: hair beard ears face head neck chest belly hips upper_arms forearms hands thighs shins feet, one side alone as `hand_l`.
+- `body=` after that: how wide the body it was laid round is, see `girth.blood`, so that a game can fit it to another.
 - A triangle of the wearer goes if all its corners are hidden, so a piece should reach 20 mm beyond the edge of what it hides.
 
 ## How it works, and its three interfaces
@@ -42,10 +43,19 @@ Each file begins with the promises of its interface. Whoever keeps them can work
 | A, words and guide | `words.blood`, `read.blood`, `faults.blood`, `guide.blood` | |
 | B, shapes | `distance.blood`, `bounds.blood` | |
 | C, mesh and map | `net.blood`, `grid.blood`, `unwrap.blood`, `bake.blood` | |
-| D, painter | `paint.blood`, `marks.blood` | the fields of `Place` |
+| D, painter | `paint.blood`, `marks.blood`, `form.blood`, `years.blood` | the fields of `Place` |
 | E, bodies and hands | `body.blood` | a hand or a glove goes in where a text says `flesh` (`Form.Body`, the field `Body.g`); the word `glove` is kept free for it |
 
 `recipe.blood` belongs to nobody alone: add fields at the end of their struct, each with a default under which old recipes stay what they were. The same for `read.blood` while A has not begun: B, D and E add the line in `words.blood` that lists their word and the one that reads it, nothing else. Need a change in a file of others? Ask its owner, or put it into a commit of its own and say so. The same text gives the same bytes: after a change that should not alter the picture compare the sums of the examples.
+
+## Paint, what the tool does by itself
+Beside released figures ours looked clean and even, and counts of the bare colour map said why. So, unless a text says otherwise:
+- Every face larger than a hand carries scratches, runs and stains, `field=` 0 to 2 on a line `mat`. They have places in space (`years.blood`), so the left is never the right.
+- Colours are two thirds as strong as written, and white leaves room for the light on rims; `strong` keeps a colour as it is, for one small thing.
+- Gaps behind plates and between parts are nearly black, whole masses shade one another, and no two rims are worn alike.
+- Roughness goes with all of it. Nothing gets darker towards the ground, only where a thing stands.
+
+`tile=1.2,1.2` in the first line makes a piece of ground whose border fits itself, with paint that runs on: tell it an eighth larger, and keep things clear of the border.
 
 ## Net and map, what holds
 
