@@ -1,0 +1,168 @@
+namespace town
+
+// Where a body as `phys` gives it can stand and walk inside finished buildings, the doors open: a grid laid over every floor, stair and walk.
+
+/// A place to stand: its height, its room and whether somebody can be there: 0 no, 1 yes, 2 has been.
+@derive(Copy) struct Stand { x: f32, y: f32, z: f32, room: i32, state: u8, under: i32 }
+const STRIDE: f32 = 0.15
+/// Climb over way of the steepest slope a `nav.Walker {}` takes, 45.8 degrees. A body as it comes climbs 48.7.
+const CLIMB: f32 = 1.03
+
+/// The solids of a part of a town, sorted into squares of two metres.
+struct Obstacles { all: Vec<Solid>, wide: Vec<math.Vec3>, x0: f32, z0: f32, nx: u64, nz: u64, cells: Vec<Vec<u32>> }
+fn Obstacles.new(t: Town, x0: f32, z0: f32, x1: f32, z1: f32) -> Obstacles {
+    let (nx, nz) = (((x1 - x0) * 0.5).ceil().max(1.0).to_u64(), ((z1 - z0) * 0.5).ceil().max(1.0).to_u64())
+    let o = Obstacles { all: [], wide: [], x0, z0, nx, nz, cells: [[] for _i in 0..nx * nz] }
+    for s in t.solids { o.put(s) }
+    for d in t.doors { o.put(d.solid(1.0)) }
+    o
+}
+fn Obstacles.put(mut o: Obstacles, s: Solid) {
+    let r = s.half.length() + 0.3
+    let (i0, i1, j0, j1) = ((s.pos.x - r - o.x0) * 0.5, (s.pos.x + r - o.x0) * 0.5, (s.pos.z - r - o.z0) * 0.5, (s.pos.z + r - o.z0) * 0.5)
+    if i1 < 0.0 || j1 < 0.0 || i0 >= o.nx.to_f32() || j0 >= o.nz.to_f32() { return }
+    // The box round it as it is turned.
+    let (a, b, c) = (s.rot.mul_vec3(math.Vec3.X).abs().scale(s.half.x), s.rot.mul_vec3(math.Vec3.Y).abs().scale(s.half.y), s.rot.mul_vec3(math.Vec3.Z).abs().scale(s.half.z))
+    let e = a.add(b).add(c)
+    let (hx, hz) = (e.x + 0.3, e.z + 0.3)
+    let n = o.all.len().to_u32()
+    for j in ((s.pos.z - hz - o.z0) * 0.5).max(0.0).to_u64()..std.num.min(((s.pos.z + hz - o.z0) * 0.5).max(0.0).to_u64() + 1, o.nz) {
+        for i in ((s.pos.x - hx - o.x0) * 0.5).max(0.0).to_u64()..std.num.min(((s.pos.x + hx - o.x0) * 0.5).max(0.0).to_u64() + 1, o.nx) { o.cells[j * o.nx + i].push(n) }
+    }
+    o.all.push(s)
+    o.wide.push(v3(e.x + 0.22, e.y + 0.22, e.z + 0.22))
+}
+/// Whether a body with its feet at `p` has room there: four balls, the lowest over a step's height.
+fn Obstacles.room(o: Obstacles, p: math.Vec3, low: f32) -> bool {
+    let (i, j) = ((p.x - o.x0) * 0.5, (p.z - o.z0) * 0.5)
+    if i < 0.0 || j < 0.0 || i >= o.nx.to_f32() || j >= o.nz.to_f32() { return true }
+    for n in o.cells[j.to_u64() * o.nx + i.to_u64()] {
+        let (s, e) = (o.all[n.to_u64()], o.wide[n.to_u64()])
+        let (dx, dy, dz) = (p.x - s.pos.x, p.y - s.pos.y, p.z - s.pos.z)
+        if dx.abs() > e.x || dz.abs() > e.z || dy + 1.4 < -e.y || dy + low > e.y { continue }
+        let back = s.rot.conjugate()
+        for y in [low, 0.8f32, 1.1, 1.4] {
+            let q = back.mul_vec3(v3(dx, dy + y, dz)).abs()
+            if q.x < s.half.x + 0.22 && q.y < s.half.y + 0.22 && q.z < s.half.z + 0.22 { return false }
+        }
+    }
+    true
+}
+/// What a person calls a building of a town.
+fn Town.called(t: Town, building: u32) -> str {
+    let n: u32 = 0
+    for p in t.places {
+        // The yard of a castle and the steps of a palace are places of their own.
+        if !known(KINDS_OF_HOUSE, p.kind) || p.name.ends_with(" yard") || p.name.ends_with(" steps") { continue }
+        if n == building { return p.name.clone() }
+        n += 1
+    }
+    t.name.clone()
+}
+/// The rooms and stairs a body as it comes cannot walk into or up, by name. Ruins are left out: there the years have been.
+fn Town.shut_off(t: Town) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in 0..std.num.max(t.buildings, 1) {
+        if t.ruins.contains(b) { continue }
+        let (x0, z0, x1, z1) = (1.0e9f32, 1.0e9f32, -1.0e9f32, -1.0e9f32)
+        for r in t.rooms { if r.building == b {
+            let w = std.f32.hypot(r.half.x, r.half.z)
+            x0 = x0.min(r.centre.x - w)
+            z0 = z0.min(r.centre.z - w)
+            x1 = x1.max(r.centre.x + w)
+            z1 = z1.max(r.centre.z + w)
+        } }
+        if x1 < x0 { continue }
+        let near = Obstacles.new(t, x0 - 1.5, z0 - 1.5, x1 + 1.5, z1 + 1.5)
+        let (nx, nz) = (((x1 - x0) / STRIDE).ceil().to_u64() + 1, ((z1 - z0) / STRIDE).ceil().to_u64() + 1)
+        let top: Vec<i32> = Vec.filled(nx * nz, -1)
+        let all: Vec<Stand> = []
+        for w in t.walks {
+            if w.room >= 0 && t.rooms[w.room.to_u64()].building != b { continue }
+            let c = w.corners
+            let mid = c[0].add(c[1]).add(c[2]).add(c[3]).scale(0.25)
+            if w.room < 0 && (mid.x < x0 || mid.x > x1 || mid.z < z0 || mid.z > z1) { continue }
+            if w.stairs {
+                let (rise, run) = ((c[2].y - c[1].y).abs(), std.f32.hypot(c[2].x - c[1].x, c[2].z - c[1].z))
+                if rise > run * CLIMB {
+                    let from = if w.room < 0 { "the yard" } else { "'${t.rooms[w.room.to_u64()].name}'" }
+                    out.push("The stair from $from of ${t.called(b)} at (${cm(mid.x)}, ${cm(mid.z)}) climbs ${(std.f32.atan2(rise, run) * 57.2958).round().to_u32()} degrees, and a body walks up 45; give it ${cm(rise / STEEPEST)} m to climb ${cm(rise)}.")
+                    continue
+                }
+            }
+            let (lx, lz, hx, hz) = (c[0].x.min(c[1].x).min(c[2].x.min(c[3].x)), c[0].z.min(c[1].z).min(c[2].z.min(c[3].z)), c[0].x.max(c[1].x).max(c[2].x.max(c[3].x)), c[0].z.max(c[1].z).max(c[2].z.max(c[3].z)))
+            for j in ((lz - z0) / STRIDE).max(0.0).to_u64()..std.num.min(((hz - z0) / STRIDE).max(0.0).to_u64() + 2, nz) { for i in ((lx - x0) / STRIDE).max(0.0).to_u64()..std.num.min(((hx - x0) / STRIDE).max(0.0).to_u64() + 2, nx) {
+                let p = v3(x0 + i.to_f32() * STRIDE, 0.0, z0 + j.to_f32() * STRIDE)
+                let y = under(c, p) ?? continue
+                let k = j * nx + i
+                p.y = y
+                all.push(Stand { x: p.x, y, z: p.z, room: w.room, state: if near.room(v3(p.x, if w.stairs { y + 0.12 } else { y }, p.z), if w.stairs { 0.56 } else { 0.46 }) { 1 } else { 0 }, under: top[k] })
+                top[k] = all.len().to_i32() - 1
+            } }
+        }
+        // From outside: where one can come in to the ground floor in a straight line of a metre.
+        let stack: Vec<u64> = []
+        for i in 0..all.len() {
+            let s = all[i]
+            if s.state != 1 || s.room < 0 { continue }
+            let r = t.rooms[s.room.to_u64()]
+            if r.storey > 0 { continue }
+            for d in [(1.0f32, 0.0f32), (-1.0f32, 0.0f32), (0.0f32, 1.0f32), (0.0f32, -1.0f32)] {
+                let way = Axes.yaw(math.Vec3.ZERO, r.yaw).dir(v3(d.0, 0.0, d.1))
+                let (in_way, last) = (false, v3(s.x, s.y, s.z))
+                for k in 1..9u32 {
+                    last = v3(s.x, s.y, s.z).add(way.scale(k.to_f32() * STRIDE))
+                    if !near.room(last, 0.46) { in_way = true; break }
+                }
+                if in_way || t.rooms.any({ q => q.building == b && q.storey == 0 && q.holds(last) }) { continue }
+                all[i].state = 2
+                stack.push(i)
+                break
+            }
+        }
+        while (try stack.pop()).ok() is .Some(i) {
+            let s = all[i]
+            let (x, z) = (((s.x - x0) / STRIDE).round().to_i64(), ((s.z - z0) / STRIDE).round().to_i64())
+            for d in [(0i64, 0i64), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (u, v) = (x + d.0, z + d.1)
+                if u < 0 || v < 0 || u >= nx.to_i64() || v >= nz.to_i64() { continue }
+                let k = top[v.to_u64() * nx + u.to_u64()]
+                while k >= 0 {
+                    let o = all[k.to_u64()]
+                    if o.state == 1 && (o.y - s.y).abs() < 0.4 {
+                        all[k.to_u64()].state = 2
+                        stack.push(k.to_u64())
+                    }
+                    k = o.under
+                }
+            }
+        }
+        let count: Vec<(u32, u32)> = [(0, 0) for _r in t.rooms]
+        for s in all { if s.room >= 0 {
+            let c = count[s.room.to_u64()]
+            count[s.room.to_u64()] = (c.0 + 1, if s.state == 2 { c.1 + 1 } else { c.1 })
+        } }
+        for i in 0..t.rooms.len() {
+            let r = t.rooms[i]
+            let (floor, been) = count[i]
+            if floor > 8 && been < 3 { out.push("Nobody can walk into '${r.name}' of ${t.called(b)} at (${cm(r.centre.x)}, ${cm(r.centre.z)}), storey ${r.storey}; it needs a door, a stair or less in the way.") }
+        }
+    }
+    out
+}
+fn Room.holds(r: Room, p: math.Vec3) -> bool {
+    let q = Axes.yaw(math.Vec3.ZERO, -(r.yaw)).dir(v3(p.x - r.centre.x, 0.0, p.z - r.centre.z))
+    q.x.abs() < r.half.x && q.z.abs() < r.half.z
+}
+/// The height of a four-sided area over or under `p`, or none beside it.
+fn under(c: [math.Vec3; 4], p: math.Vec3) -> Option<f32> {
+    for t in [(0u64, 1u64, 2u64), (0u64, 2u64, 3u64)] {
+        let (a, b, d) = (c[t.0], c[t.1], c[t.2])
+        let n = (b.x - a.x) * (d.z - a.z) - (d.x - a.x) * (b.z - a.z)
+        if n.abs() < 0.0001 { continue }
+        let u = ((p.x - a.x) * (d.z - a.z) - (d.x - a.x) * (p.z - a.z)) / n
+        let v = ((b.x - a.x) * (p.z - a.z) - (p.x - a.x) * (b.z - a.z)) / n
+        if u > -0.03 && v > -0.03 && u + v < 1.03 { return .Some(a.y + (b.y - a.y) * u + (d.y - a.y) * v) }
+    }
+    .None
+}
