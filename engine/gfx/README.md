@@ -191,6 +191,8 @@ Limits of these: 4096 in view and 64 in a cell of the view (32 x 18 x 24), the o
 
 `f.wear(.Some(gfx.Ink { name, code, set, … }))` draws everything by the light and the page of a look, `f.wear(.None)` brings back the renderer's own, to the bit. `kit` does it for a game from a file of `library/styles/`; [how a look is made](../style/README.md#making-a-look). Until the first `wear` its parts of the shaders are left out.
 - `b.hold(f.beat(time))` before `b.upload()` keeps figures in their pose for as long as the look's `beat` says. Where they stand goes on.
+- `f.inked` has the look's `pulse`, the pictures a second of effects; `vfx.Vfx.compute` keeps to it.
+- Alpha of the scene is 1 where the page may draw lines and 15/16 where not, so that what is blended with `.Premul` or `.Additive` keeps its light. `rhi.Blend.Marks` takes from it what it covers, and the page reads the shape of effects from that.
 - `b.is_ground(model)` says that a model is the ground of a place.
 - A shader of your own that does not go through `bones_light` says what it draws between `//#ink` and `//#end`: `bones_what = BONES_GRASS;`, `bones_pixel = i.p.xy;`, as `engine/foliage/grass.blood` does.
 
