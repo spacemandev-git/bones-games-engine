@@ -53,7 +53,7 @@ The game waits for both files, so its first effect is there however slow the lin
   makes in the lab, is wrong until it has a line there or a reason in `tools/test/webgl2.mjs`. Every drawn look of `library/styles` is put on each of them that has the
   light of the prelude, so a clash of names shows as well.
 - `node tools/test/webgl.mjs GAME` compares the same frame of a build both ways: slowly at first, so that both build the world in the same frame of the game, or waves and
-  clouds would be moments apart. It takes out of both what is no fault of either: the driver's taste in sharpening slanted textures, the quality steps of the clock, and how samples are joined; `--played` leaves them in. `tools/test-web-host.mjs "without WebGPU"` tests the way itself, and
+  clouds would be moments apart. It takes out of both what is no fault of either: the driver's taste in sharpening slanted textures, and the quality steps of the clock; `--played` leaves them in. `tools/test-web-host.mjs "without WebGPU"` tests the way itself, and
   `tools/test.sh webgl` starts every starter and show game this way, on the graphics card and without one: each has to show a picture. `node tools/web-paths.mjs GAME` measures all three ways.
 
 Speed at 1920x1080: medians of three runs, both ways in turn, in Chromium on Linux, x86-64, 24 cores, NVIDIA. **The machine was busy with other work** (load 25 to 55),
