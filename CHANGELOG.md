@@ -8,6 +8,53 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+Bones 0.9 brings games to iPhone and Android, gives people faces, and makes a screen, a film or a suit of armour a matter of a few lines.
+
+**Your game as an app**
+- `tools/bones phone` makes an app for iPhone, iPad and Android from any game, tries it in the simulator, films it, and writes the file for the shop. You do the upload. Tried in simulator and emulator, not yet on a real phone.
+- The interface keeps clear of notch and home bar, "back" does what people expect, and text fields bring up the keyboard only when they are used.
+
+**People, animals and fine models**
+- Low-poly people have new heads, faces, hair and bodies. Child and old, strong and slim are told apart from afar, and moods can be read. Animals are new too.
+- `tools/bones sculpt`: finely detailed figures, ships and buildings from a text, as a light model with painted maps. They stand by one word, `stance ease`, and `cloth loose` lets a coat fall and fold by itself. Fine models of other programs keep their own skeleton, clips and relief.
+- Clothes, armour and weapons change while the game runs: `hero.equip(mut g.k, "steel helmet")`. A window for it is ready to take.
+- `style art=low-poly` builds models with few faces, about a quarter of what they had.
+
+**More to show**
+- Special effects are redone, look right in every art style, and now show in browsers without WebGPU too. `k.hit("heavy", …)` makes a blow felt with one call.
+- Films: `k.roll("intro.mp4")` in browsers, on Windows, macOS, Linux and phones, or on a television in the scene.
+- Planets, moons, rings and nebulae from a few words: `planet earthlike seed=4 clouds=0.5`.
+- Levels, dungeons, villages and castles differ in kind and not only in detail, one can walk into every room, and a tool says what is dull about them.
+
+**Screens as text files**
+- An inventory, a shop, a skill tree, abilities with waiting times, bars over foes: a `.ui` file and one line of code, for mouse, touch, keys and gamepad. `tools/bones ui add my_game bag`.
+
+**Playing together**
+- Shots are judged by what the shooter saw. What only some players may know is sent only to them.
+- Browsers get a direct line to the server by themselves, so a lost packet holds nothing up.
+- A server writes down a session and plays it again to the tick where something went wrong.
+
+**Easier for language models**
+- `bones go` checks, tests, plays and photographs a game in one call. The page a model reads first is less than half as long, and answers name the line to write.
+
+**What you have to do**
+- `git pull`, `tools/fetch-native.sh`, then build your game again. Upload all files of a build together. The compiler stays Blood 0.0.25.
+- Record replays again, and raise `version` in `RoomDesc` and `RealmDesc`: 0.8 and 0.9 do not go together.
+- A seed gives another level, dungeon, village and castle than in 0.8. Count seeds in old saves as gone.
+- Look at your people once: `drawn as=0.8` in a recipe keeps the earlier body, face and hair.
+- If you made normal maps by the look of Bones' own, turn their green round: green says up now, as in glTF.
+- Exported people face +Z now, as other programs expect.
+
+**How fast it is**
+- The untouched starters start as fast as with 0.8.0 and cost the graphics card the same. Eight of twelve are smaller to download, by up to 7 %, four larger, by up to 6 %.
+- Browsers without WebGPU: the graphics card needs about half. The game runs in a worker there too, in Chrome and Edge.
+- Physics takes a quarter to a half less time than in 0.8. On one thread no engine that is released for browsers was faster in any of our scenes on an M5 Max, and one of them in one scene of 20 on a PC with Linux. The slowest single ticks are still behind in a few.
+- Safari 26.2 on a Mac runs games on four threads again.
+
+**Repaired**: flickering shadows near lamps, a night that began too bright, surfaces that fought each other on castles, houses and in dungeons.
+
+**What it cannot do**: consoles. Apps and films were not tried on real phones. The faces of fine figures do not move. Browsers without WebGPU go without fluids and bounced light, and have fewer particles. The [list](skills/bones/references/limits.md).
+
 ## [0.8.0] - 2026-12-27
 
 Bones 0.8 makes a new game look finished sooner, builds worlds by itself, and starts faster with many different things.
