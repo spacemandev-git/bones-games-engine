@@ -42,17 +42,32 @@ text -> Recipe -> distance(part, place) -> net -> light mesh -> one square map
 
 Each file begins with the promises of its interface. Whoever keeps them can work alone.
 
-## Who owns which file (while 0.9 is built)
-| Piece | Files | Also |
-| --- | --- | --- |
-| the frame | `make.blood`, `look.blood`, `place.blood`, `small.blood`, `board.blood`, `package.blood`, this page | `games/studio/sculpt.blood`, `sculpt` in `tools/agent/make.mjs` |
-| A, words and guide | `words.blood`, `read.blood`, `faults.blood`, `guide.blood` | |
-| B, shapes | `distance.blood`, `bounds.blood` | |
-| C, mesh and map | `net.blood`, `grid.blood`, `thin.blood`, `zones.blood`, `far.blood`, `unwrap.blood`, `lay.blood`, `bake.blood`, `module.blood`, `rim.blood` | |
-| D, painter | `paint.blood`, `marks.blood`, `form.blood`, `years.blood` | the fields of `Place` |
-| E, bodies and hands | `body.blood`, `hands.blood` | |
+## Which file does what
+| Piece | Files |
+| --- | --- |
+| the frame | `make.blood`, `look.blood`, `place.blood`, `small.blood`, `board.blood`; `games/studio/sculpt.blood`, `sculpt` in `tools/agent/make.mjs` |
+| words and guide | `words.blood`, `read.blood`, `faults.blood`, `guide.blood` |
+| shapes | `distance.blood`, `bounds.blood` |
+| mesh and map | `net.blood`, `grid.blood`, `thin.blood`, `zones.blood`, `far.blood`, `unwrap.blood`, `lay.blood`, `bake.blood`, `module.blood`, `rim.blood` |
+| painter | `paint.blood`, `marks.blood`, `form.blood`, `years.blood`, and the fields of `Place` |
+| bodies, heads, cloth and hands | `body.blood`, `flesh.blood`, `head.blood`, `cloth.blood`, `hands.blood`, `stance.blood` |
 
-`recipe.blood` belongs to nobody alone: add fields at the end of their struct, each with a default under which old recipes stay what they were. The same for `read.blood` while A has not begun: B, D and E add the line in `words.blood` that lists their word and the one that reads it, nothing else. Need a change in a file of others? Ask its owner, or put it into a commit of its own and say so. The same text gives the same bytes: after a change that should not alter the picture compare the sums of the examples.
+`recipe.blood` belongs to nobody alone: add fields at the end of their struct, each with a default under which old recipes stay what they were. A new word needs a line in `words.blood` and one in `read.blood` that reads it. The same text gives the same bytes: after a change that should not alter the picture compare the sums of the examples.
+
+## What makes a model look finished
+Blind judges looked at a fixed company of 27 models and were asked of each: is this from a released game? Four of six answers let one through. The eight designs of `library/sculpts` that were shown all passed: courier, diver and ground with 12 of 12 answers over two rounds, gate house and thrower with 8 of 12. These are the reasons they gave where ours lost, and others that we met on the way, the worst first. The guide has them in short.
+1. **Flat plates.** Plain blocky plates, "less depth between layers", is what they said most of figures in armour. It lies in layers: `tier` for a rim, a second plate on the first, a dark gap behind.
+2. **Things that stand together and are not joined.** Battlements stood on the wall like loose blocks. Now a parapet carries them and the courses of the wall run through. A tank wants a cradle and straps.
+3. **Even repeats.** One size of brick with an outline round each reads as a grid; so do rings on a horn and slabs on a back. Take three sizes in zones, `raise` some stones, `inset` one, leave one coping out. Thin joints, `wide=0.003`, not outlines.
+4. **A cylinder that stays a cylinder.** The canister of the thrower was rings on a rod. A valve, a gauge, a hose, clamps and a label made it a bottle of gas.
+5. **Even wear.** Broad strokes on every edge look like a brush. Low `wear=` on smooth painted metal, more on what is gripped or rubbed.
+6. **Arms spread wide.** A figure without a `pose` or `stance` is judged as unfinished. Give the hand something to hold, and look at cloth there: a coat with `bone=hips` does not give way to a thigh, so its wearer stands with level feet.
+7. **Both sides alike.** Three things on one side only are enough: a marking, a repair, some gear.
+8. **Detail everywhere.** Outline first, five to ten large plates, then seams and bolts, with quiet faces between.
+9. **Many strong colours.** Two or three materials of different lightness and one strong colour in a small place.
+10. **Strokes finer than the net.** A needle of 1 mm turned into a ball. Paint such things. Fuller lumps on the body move plates and cloth too: after a change to a line `body` look at all of it again.
+
+The two weakest, gate house and thrower, were mended after that round and have not been judged again.
 
 ## Paint, what the tool does by itself
 Beside released figures ours looked clean and even, and counts of the bare colour map said why. So, unless a text says otherwise:
