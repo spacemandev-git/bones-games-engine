@@ -14,7 +14,7 @@ export const padName = b => PADS[b % 256] ? PADS[b % 256][0].toUpperCase() + PAD
 export const LOOK = 0.0025
 const MAX = 60 * 60 * 30
 export const HELP = `Steps run one after another, separated by commas or new lines. Time is 2s, 500ms or 30f (frames; 60 per second).
-wait 1s | hold W 2s | hold W+Shift 2s | press Space | down W ... up W (overlap other steps) | look left 90 [0.5s] | look up 20
+wait 1s | hold W 2s | hold W+Shift 2s | press Space, or the key alone: Space, Enter | down W ... up W (overlap other steps) | look left 90 [0.5s] | look up 20 | shot NAME (a picture here, with screenshot and playtest --keys)
 click [left|right|middle] [x y] | move x y | wheel -1 | tap x y | type "text" | 3x(press Space, wait 0.5s) | # comment
 gamepad: pad A [0.5s] | pad down A ... pad up A | stick left 0,1 2s (right, ahead: -1 to 1) | trigger right 1 1s | pad2 to pad4, stick2 to stick4, trigger2 to trigger4 are the other pads
 buttons: A B X Y L1 R1 L3 R3 Back Start Guide Up Down Left Right`
@@ -35,13 +35,16 @@ function split(text) {
 /// { events: [{ t, kind, code, x, y }], frames }. `look` is the game's radians per pixel of mouse movement.
 export function compile(text, { look = LOOK } = {}) {
   if (typeof text !== 'string' || text.length > 20000) throw new Refusal('a script is a text of at most 20000 characters', HELP)
-  const events = []; let t = 0
+  const events = [], shots = []; let t = 0
   const ev = (kind, code = 0, x = 0, y = 0) => { events.push({ t, kind, code, x, y, ui: true }); if (events.length > 100000) throw new Refusal('the script has more than 100000 events') }
   const go = n => { t += n; if (t > MAX) throw new Refusal('the script is longer than 30 minutes') }
   const run = (s, deep) => {
     const rep = /^(\d+)\s*x\s*\(([\s\S]*)\)$/.exec(s); if (rep) { if (+rep[1] > 10000 || deep > 8) throw new Refusal('too many repeats'); const inner = split(rep[2]); for (let i = 0; i < +rep[1]; i++) for (const x of inner) run(x, deep + 1); return }
     const quoted = /^type\s+"([^"]*)"$/i.exec(s); if (quoted) { for (const c of quoted[1]) { ev(EV.text, c.codePointAt(0)); go(2) } return }
     const w = s.split(/\s+/), v = w[0].toLowerCase()
+    // A key alone is pressed, as `playtest --keys` writes it: Enter, Space, W+Shift. `up` and `down` with a key after them are the steps of that name.
+    if (w[0].split('+').every(k => Object.hasOwn(KEYS, k.toLowerCase())) && (w.length === 1 || w.length === 2 && /^\d+(\.\d+)?(s|ms|f)$/.test(w[1]))) { const k = keys(w[0]); for (const c of k) ev(EV.down, c); go(secs(w[1], 4)); for (const c of k) ev(EV.up, c); go(2); return }
+    if (v === 'shot') { if (!/^[\w-]{1,60}$/.test(w[1] ?? '') || w.length > 2) throw new Refusal(`"${s}" is not a shot`, 'write: shot finish (letters, digits, - and _)'); if (shots.some(x => x.name.toLowerCase() === w[1].toLowerCase())) throw new Refusal('give every shot a different name: ' + w[1]); shots.push({ t, name: w[1] }); return }
     if (v === 'wait') go(secs(w[1], 60))
     else if (v === 'hold') { const k = keys(w[1]); for (const c of k) ev(EV.down, c); go(secs(w[2], 60)); for (const c of k) ev(EV.up, c) }
     else if (v === 'press') { const k = keys(w[1]); for (const c of k) ev(EV.down, c); go(secs(w[2], 4)); for (const c of k) ev(EV.up, c); go(2) }
@@ -65,7 +68,7 @@ export function compile(text, { look = LOOK } = {}) {
   }
   for (const s of split(text)) run(s, 0)
   // Releases at the very end still need a frame to happen in.
-  return { events, frames: events.at(-1)?.t === t ? t + 1 : t }
+  return { events, frames: events.at(-1)?.t === t ? t + 1 : t, shots }
 }
 const n = x => +x.toFixed(4)
 /// The text engine/app reads.

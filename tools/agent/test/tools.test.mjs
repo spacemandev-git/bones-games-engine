@@ -2,13 +2,13 @@
 import { test } from 'node:test'
 import { PassThrough } from 'node:stream'
 import { messages } from '../mcp.mjs'
-import { start, Runs, Link, remedy } from '../link.mjs'
+import { start, Runs, Link, remedy, Heard, logged, loggedOnPage } from '../link.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { cpSync, symlinkSync, mkdirSync,mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, realpathSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { ROOT, inside, output, settings, game, lock, Session, sleep, exec } from '../core.mjs'
 import { unheard } from '../web-start.mjs'
 import { compile, toFile, fromFile, isFile, chunks, EV, PADS, PAD_NUMBERS, padName, KEYS, keyName, shown } from '../script.mjs'
@@ -18,7 +18,7 @@ import { plan, techniques } from '../gameplay.mjs'
 import { shorten, refusals, create, kinds, lost, turn, test as tested, lacking, native } from '../build.mjs'
 import { digest, report, regressions, saveBaseline, trace } from '../profile.mjs'
 import { checked, OPS, TROUBLE, unmet } from '../ops.mjs'
-import { difference, address } from '../browser.mjs'
+import { difference, address, stepsOf } from '../browser.mjs'
 import { tables, lacks } from '../words.mjs'
 import { calm, checkpoints, lostText } from '../playtest.mjs'
 
@@ -149,6 +149,29 @@ test('the texts a language lacks are found', () => {
   assert.deepEqual(t, { en: { hi: 'Hi {who}', fish: '{n} fish | {n} fish', 'ui.play': 'Sail' }, ar: { hi: 'X', fish: 'Y | Z', 'ui.quit': 'Q' } })
   assert.deepEqual(lacks(t, ready, 'ar'), { all: 4, missing: [['ui.play', 'Sail']], lost: [['hi', '{who}']] })
   assert.deepEqual(lacks(t, ready, 'en').missing, []); assert.equal(lacks(t, ready, 'ja').missing.length, 4); assert.equal(lacks({}, ready, 'ja').missing.length, 2)
+})
+test('play, screenshot and the page playtest take the same words: a key alone is pressed, and a shot has a name', () => {
+  const both = 'Enter, hold W 2s, Space, move 320 180, click, wait 500ms, shot finish', c = compile(both), kinds = c.events.map(e => e.kind)
+  assert.deepEqual(kinds, [EV.down, EV.up, EV.down, EV.up, EV.down, EV.up, EV.move, EV.press, EV.release]); assert.deepEqual(c.shots, [{ t: c.frames, name: 'finish' }])
+  assert.deepEqual(compile('Enter').events, compile('press Enter').events); assert.deepEqual(compile('W+Shift 0.5s').events, compile('press W+Shift 0.5s').events)
+  // `up` and `down` alone are the arrow keys; with a key after them they are the steps of that name.
+  assert.deepEqual(compile('Up').events.map(e => e.code), [KEYS.up, KEYS.up]); assert.deepEqual(compile('down W, up W').events.map(e => [e.kind, e.code]), [[EV.down, KEYS.w], [EV.up, KEYS.w]])
+  no(() => compile('shot a, shot A'), /give every shot a different name/); no(() => compile('shot'), /is not a shot/); no(() => compile('Enter 2'), /is not a step/)
+  // The page is played with a real keyboard and mouse: the same steps, and those it cannot do are named as such.
+  const page = stepsOf(both); assert.equal(page.length, 7); assert.deepEqual(page.at(-1), { shot: 'finish' }); assert.equal(stepsOf('press Enter, hold W 1s, down W, up W, wheel -1').length, 5)
+  no(() => stepsOf('look left 90'), /"look left 90" is a step for bones play and playtest --play: the page is played with a real keyboard and a real mouse/); no(() => stepsOf('dance'), /unknown step "dance"/)
+})
+test('what a game logged is told with its time, and the engine\'s own lines of every start are left out', () => {
+  const f = join(tmpdir(), `bones-heard-${process.pid}.log`), r = { log: f, game: 'my_game' }; writeFileSync(f, '[bones] no graphics card\nlevel: 45 things, 45 built\ntheme Meadow: picked for this game\nearly line\n')
+  try {
+    const h = new Heard(r); assert.deepEqual(h.lines, [], 'what stood there before the play is not of the play')
+    writeFileSync(f, readFileSync(f, 'utf8') + 'door open\n[bones] a note of the engine\nhalf a li'); h.take(120); writeFileSync(f, readFileSync(f, 'utf8') + 'ne\nmistake: sound "x" is not there\n'); h.take(300)
+    assert.deepEqual(h.lines, [[120, 'door open'], [300, 'half a line'], [300, 'mistake: sound "x" is not there']])
+    assert.equal(logged(h.lines, r, null), '\nlogged by the game, with the time of the game:\n  2.0 s  door open\n  5.0 s  half a line\n  5.0 s  mistake: sound "x" is not there\nall of it: bones log my_game')
+    const many = Array.from({ length: 9 }, (_, i) => [i * 60, `line ${i}`]), keep = f + '.kept', t = logged(many, r, keep); assert.match(t, /the last 6 of 9 lines/); assert.ok(!t.includes('line 2\n') && t.includes('line 3\n')); assert.ok(t.endsWith('the whole log: ' + relative(ROOT, keep))); assert.equal(readFileSync(keep, 'utf8'), readFileSync(f, 'utf8')); rmSync(keep)
+    assert.equal(logged([], r, keep), '')
+    assert.equal(loggedOnPage('+12ms info first picture\n+812ms log door open\n+900ms log [bones] x\n+1500ms warning w\n+2100ms log won', 'c.txt'), 'logged by the game (by the time since the page was opened):\n  0.8 s  door open\n  2.1 s  won')
+  } finally { rmSync(f, { force: true }) }
 })
 test('bad input says what is wrong', () => {
   no(() => compile('hold Q9 1s'), /"Q9" is not a key/); no(() => compile('dance'), /"dance" is not a step[\s\S]*hold W 2s/); no(() => compile('hold W soon'), /"soon" is not a time/)

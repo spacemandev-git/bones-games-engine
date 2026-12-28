@@ -6,7 +6,7 @@ import { Session, asks } from '../core.mjs'
 import { build } from '../build.mjs'
 import { start, Link, forget } from '../link.mjs'
 import { fromFile } from '../script.mjs'
-import { playtest, judged, signature, keepsAhead, bendSpeed, Pilot, helping, hop } from '../playtest.mjs'
+import { playtest, judged, signature, keepsAhead, bendSpeed, Pilot, helping, placing, hop } from '../playtest.mjs'
 
 let exe; before(async () => { exe = await build({ session: new Session('test-play') }, 'agent_demo', false) })
 /// A folder of its own for every bug, so that they can be looked for side by side.
@@ -111,6 +111,9 @@ test('the healthy game passes and is won', async () => { const r = await run('')
 // The driver keeps what it once compiled: without its memory every run is somebody's first.
 test('a pipeline first drawn with in the middle of play is no slow frame: players have it from the start', async () => { const r = await playtest(own('late'), 'agent_demo', { exe, env: { LATE: '1', __GL_SHADER_DISK_CACHE: '0', MESA_SHADER_CACHE_DISABLE: 'true' }, crowded: '', load: '' }); assert.ok(r.ok, r.text) })
 test('without copies of the game the same is found', async () => { const r = await playtest(ctx, 'agent_demo', { exe, copies: false, env: { BUG: 'unreachable' } }); assert.deepEqual(r.findings.map(f => f.kind), ['goal not reached'], r.text); assert.equal(r.done.length, 1) })
+// "All coins" beside the coins: a goal that has no place waits until those that have one are played, and is then found done.
+test('a goal that is the sum of the others and is told first is reached after them', async () => { const r = await playtest(own('sum'), 'agent_demo', { exe, draw: false, env: { SUM: '1' } }); assert.ok(r.ok, r.text); assert.deepEqual(r.done.map(d => d[0]), ['lever', 'finish', 'all of it'], r.text) })
+test('a goal without a place is told how to give it one', () => { assert.match(placing('all coins') + helping('g', 'all coins', false, false), /^say where it is, every tick: agent\.marker\("all coins", PLACE\), for things to gather the nearest one that is left .*; or open the way/) })
 test('paths are written for every run', async () => { const r = await playtest(own('paths'), 'agent_demo', { exe, draw: false, paths: true }), t = readFileSync(own('paths').session.path('playtest', 'agent_demo-paths.txt'), 'utf8'); assert.match(r.text, /\npaths: /); assert.ok(t.split('\n').filter(l => /^run /.test(l)).length > 10); assert.equal(t.split('\n').filter(l => /^reached /.test(l)).length, 2) })
 test('without drawing goals and controls are still judged', async () => { const r = await playtest(ctx, 'agent_demo', { exe, draw: false, env: { BUG: 'dead' } }); assert.deepEqual(r.findings.map(f => f.kind), ['dead control'], r.text); assert.deepEqual(r.images, []); assert.match(r.text, /nothing was drawn/) })
 test('the browser build does the same, and is caught when it does not', async () => {

@@ -150,7 +150,9 @@ fn Game.step(mut g: Game) needs { plat.Plat, std.tasks.Tasks } {
     if was.door == 0.0 && g.round.door > 0.0 { for b in mut g.pet { try { b.play("roar")? } catch { cast.Bad { .. } => {} } } }
     if was.pour == 0.0 && g.round.pour > 0.0 { g.k.hear("pour") }
     g.level.step(mut g.k, feet)
-    // For `bones playtest`: places to walk to and what must be reached, in the order of play.
+    // For `bones playtest`: places to walk to and what must be reached, in the order of play. A goal is walked to by the marker of its
+    // name; each `pickup` of the scene is a goal by itself, and a goal that only sums others up ("all keys") needs no marker.
+    // `g.k.app.log("door open")` writes a line: `screenshot`, `play` and `playtest` end their answer with the last ones.
     g.k.agent.marker("door", g.level.find("door") ?? feet)
     g.k.agent.marker("lamp", g.level.find("lamp") ?? feet)
     g.k.agent.goal("door", g.round.door == 1.0)
