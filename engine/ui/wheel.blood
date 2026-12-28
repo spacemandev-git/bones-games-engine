@@ -1,0 +1,168 @@
+namespace ui
+
+/// One part of a wheel.
+pub struct Slice {
+    pub name: str
+    /// A few quiet words under the name, such as "12 arrows".
+    pub says: str = ""
+    /// Its icon or image, its colour and count. One that is `locked` or `faint` stays dim and cannot be aimed at.
+    pub cell: Cell = Cell {}
+}
+//# A wheel to choose from
+/// A ring of parts round the middle of the screen, for as long as `held`: `if u.wheel("tools", k.actions.held("tools"), parts) is .Some(n) { … }`.
+/// The number comes once: when `held` ends with a part aimed at, or at once for a click, a tap, Enter, the pad's A or the digit of a part. Escape and B choose none.
+/// It is aimed with the mouse, the right stick, a finger that slides from where it came down, or the arrow keys. Best with 4 to 8 parts.
+/// In a game of `kit` take `Kit.wheel`, which also keeps the camera still.
+pub fn Ui.wheel(mut u: Ui, name: str, held: bool, parts: [Slice]) -> Option<u64> {
+    if u.was_modal > 0 || parts.is_empty() { return .None }
+    if u.state_of.lookup(mix_id(1, name)) is .Some(k) {
+        let t = u.states[k]
+        let shown = t.seen > 0 && t.seen + 1 == u.frame
+        // It was there in the picture before, and is let go.
+        if !held { return if shown && !t.lead && t.mark > 0 && t.mark <= parts.len() { .Some(t.mark - 1) } else { .None } }
+        // Chosen or put away: it is gone until it is opened anew.
+        if shown && t.lead {
+            u.states[k].seen = u.frame
+            u.busy = true
+            return .None
+        }
+    } else if !held { return .None }
+    let across = std.f32.min(u.w - u.safe.left - u.safe.right, u.h - u.safe.top - u.safe.bottom)
+    let out = std.f32.min(190.0, (across - 24.0) * 0.5)
+    let was = u.layer
+    u.layer = ABOVE - 4
+    let ring = u.add(Node { id: 0, kind: .Drawn, part: true, name: name.clone(), a: out, area: Area { anchor: .TopLeft, w: .Px(out * 2.0), h: .Px(out * 2.0) } }, 0)
+    let s = u.nodes[ring].state
+    let t = u.states[s]
+    let fresh = t.age <= u.dt
+    if fresh {
+        t = State { scroll: 0.0, goal: 0.0, rest: u.w * 0.5, lag: u.h * 0.5, caret: 0, mark: 0, lead: false, ..t }
+        // The finger that opened it is the last one that came down; the ring stands round it where there is room.
+        if u.touch && u.touches.len() > 0 {
+            let f = u.touches[u.touches.len() - 1]
+            t.caret = f.id.to_u64() + 1
+            t.rest = f.x / u.scale
+            t.lag = f.y / u.scale
+        }
+    }
+    let room = out + 10.0
+    let cx = t.rest.clamp(u.safe.left + room, std.f32.max(u.w - u.safe.right - room, u.safe.left + room))
+    let cy = t.lag.clamp(u.safe.top + room, std.f32.max(u.h - u.safe.bottom - room, u.safe.top + room))
+    let slice = std.f32.TAU / parts.len().to_f32()
+    let aim: Option<(f32, f32)> = .None
+    let chosen: Option<u64> = .None
+    if u.touch {
+        for f in u.touches { if f.id.to_u64() + 1 == t.caret {
+            let (x, y) = (f.x / u.scale, f.y / u.scale)
+            if std.f32.hypot(x - t.rest, y - t.lag) > 30.0 {
+                let d = std.f32.hypot(x - cx, y - cy)
+                // Upon the ring it is the part under the finger, elsewhere the direction it slid to.
+                aim = .Some(if d > out * 0.5 && d < out * 1.1 { (x - cx, y - cy) } else { (x - t.rest, y - t.lag) })
+            } else { t.mark = 0 }
+        } }
+    } else if std.f32.hypot(u.rx, u.ry) > 0.4 { aim = .Some((u.rx, u.ry)) } else if !fresh && (u.mx != u.was_mx || u.my != u.was_my) {
+        t.scroll = u.mx - cx
+        t.goal = u.my - cy
+        if std.f32.hypot(t.scroll, t.goal) > 30.0 { aim = .Some((t.scroll, t.goal)) } else { t.mark = 0 }
+    } else if u.slid_x != 0.0 || u.slid_y != 0.0 {
+        // The game holds the mouse: only how it moves is known.
+        t.scroll += u.slid_x
+        t.goal += u.slid_y
+        let d = std.f32.hypot(t.scroll, t.goal)
+        if d > 90.0 {
+            t.scroll *= 90.0 / d
+            t.goal *= 90.0 / d
+        }
+        if d > 30.0 { aim = .Some((t.scroll, t.goal)) }
+    }
+    if aim is .Some(v) {
+        let turn = (v.1.atan2(v.0) + std.f32.HALF_PI + slice * 0.5 + std.f32.TAU) % std.f32.TAU
+        let n = std.num.min((turn / slice).to_u64(), parts.len() - 1)
+        t.mark = if parts[n].cell.locked || parts[n].cell.faint { 0 } else { n + 1 }
+        u.nav = false
+    }
+    for n in 0..parts.len() {
+        let a = slice * n.to_f32() - std.f32.HALF_PI
+        let size = out * 0.42
+        let (x, y) = (cx + a.cos() * out * 0.763, cy + a.sin() * out * 0.763)
+        let off = parts[n].cell.locked || parts[n].cell.faint
+        let i = u.add(Node { id: 0, kind: .Drawn, part: true, name: parts[n].name.clone(), off, area: Area { anchor: .TopLeft, dx: x - size * 0.5 - cx + out, dy: y - size * 0.5 - cy + out, w: .Px(size), h: .Px(size) } }, ring.to_u32())
+        // Arrow keys and the d-pad walk from part to part.
+        if u.nav && !off {
+            if u.focus == u.nodes[i].id { t.mark = n + 1 }
+            if t.mark == n + 1 && (fresh || u.focus == 0) { u.focus = u.nodes[i].id }
+        }
+        if t.mark == n + 1 && !u.nav { u.hot = u.nodes[i].id }
+        let act = u.act(i)
+        if act.click || !off && u.keys.contains(app.KEY_1 + n.to_u32()) { chosen = .Some(n) }
+        u.nodes[i].on = t.mark == n + 1
+    }
+    u.layer = was
+    if u.buttons.contains(u.yes) && t.mark > 0 { chosen = .Some(t.mark - 1) }
+    if u.back {
+        u.back = false
+        t.lead = true
+        t.mark = 0
+    }
+    u.busy = true
+    if chosen.is_some() { t.lead = true }
+    u.states[s] = t
+    if t.lead {
+        for i in ring..u.nodes.len() {
+            u.nodes[i].kind = .Space
+            u.nodes[i].acts = false
+        }
+        return chosen
+    }
+    u.nodes[ring].area.dx = cx - out - u.safe.left
+    u.nodes[ring].area.dy = cy - out - u.safe.top
+    let grown = if u.access.reduced_motion { 1.0 } else { (t.age / 0.12).clamp(0.0, 1.0) }
+    let aimed = t.mark
+    u.drawn(ring, ring, rect(cx - out, cy - out, out * 2.0, out * 2.0)) { u, i => u.paint_wheel(i, parts, aimed, grown) }
+    .None
+}
+fn Ui.paint_wheel(mut u: Ui, i: u64, parts: [Slice], aimed: u64, grown: f32) {
+    let t = u.theme.clone()
+    let r = u.nodes[i].r
+    let (cx, cy, out) = (r.cx(), r.cy(), r.w * 0.5)
+    let k = out / 190.0
+    let slice = std.f32.TAU / parts.len().to_f32()
+    let big = 0.8 + 0.2 * (1.0 - (1.0 - grown) * (1.0 - grown))
+    u.canvas.push(cx * (1.0 - big), cy * (1.0 - big), big, grown)
+    let ground = t.surface.alpha(std.f32.max(t.surface.a, 0.9))
+    u.canvas.shadow(r.inset(14.0), out, 26.0, rgba(0x000000, 0.5))
+    let gap = 2.0 / (out * 0.76)
+    for n in 0..parts.len() {
+        let on = aimed == n + 1
+        let off = parts[n].cell.locked || parts[n].cell.faint
+        let m = slice * n.to_f32() - std.f32.HALF_PI
+        let (from, wide) = (m - slice * 0.5 + gap, slice - gap * 2.0)
+        let (inner, outer) = (out * 0.526, if on { out * 1.045 } else { out })
+        let c = if on { t.accent } else { ground }
+        u.canvas.arc(cx, cy, (inner + outer) * 0.5, outer - inner, from, wide, c, c, false)
+        let edge = if on { t.accent.lighter(0.35) } else { t.border.alpha(std.f32.max(t.border.a, 0.4)) }
+        u.canvas.arc(cx, cy, outer - 1.0, 2.0, from, wide, edge, edge, false)
+        let ink = if on { best_ink(t.accent) } else if parts[n].cell.color.a > 0.0 { parts[n].cell.color } else { t.text }
+        let size = 44.0 * k * (if on { 1.12 } else { 1.0 })
+        let mid = out * (if on { 0.785 } else { 0.763 })
+        let b = rect(cx + m.cos() * mid - size * 0.5, cy + m.sin() * mid - size * 0.5, size, size)
+        let shade: f32 = if off { 0.3 } else { 1.0 }
+        if parts[n].cell.image is .Some(p) {
+            let q = std.f32.min(b.w / std.f32.max(p.w, 0.001), b.h / std.f32.max(p.h, 0.001)) * 1.2
+            u.canvas.image(p, rect(b.cx() - p.w * q * 0.5, b.cy() - p.h * q * 0.5, p.w * q, p.h * q), WHITE.alpha(shade), 0.0)
+        } else { u.canvas.icon(parts[n].cell.icon, b, ink.fade(shade)) }
+        if parts[n].cell.locked { u.canvas.icon(.Lock, rect(b.right() - 10.0 * k, b.y - 6.0 * k, 20.0 * k, 20.0 * k), t.text.fade(0.8)) }
+        if parts[n].cell.count > 1 { u.line_in(i, "${parts[n].cell.count}", rect(b.cx(), b.bottom() - 13.0 * k, 40.0 * k, 22.0 * k), TextStyle { outline: 2.2, outline_color: rgba(0x05070c, 0.95), ..u.style(17.0 * k, t.strong, WHITE) }) }
+    }
+    u.canvas.circle(cx, cy, out * 0.50, Paint { fill: ground, border: std.f32.max(t.border_width, 1.5), border_color: t.border.alpha(std.f32.max(t.border.a, 0.4)) })
+    u.wrote(i, t.text, .Some(ground))
+    if aimed > 0 {
+        let p = parts[aimed - 1]
+        let says = !p.says.is_empty()
+        let name = TextStyle { align: .Center, ..u.style(26.0 * k, u.labelled(p.name), t.text) }
+        while name.size > 12.0 && u.canvas.measure(p.name, name, 0.0).0 > out * 0.88 { name.size -= 1.0 }
+        u.line_in(i, p.name, rect(cx - out * 0.44, cy - (if says { 28.0 } else { 18.0 }) * k, out * 0.88, 36.0 * k), name)
+        u.line_in(i, p.says, rect(cx - out * 0.40, cy + 8.0 * k, out * 0.80, 22.0 * k), TextStyle { align: .Center, ..u.style(15.0 * std.f32.max(k, 0.9), t.body, t.dim) })
+    }
+    u.canvas.pop()
+}
