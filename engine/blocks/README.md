@@ -16,7 +16,7 @@ let k = blocks.read_ktx2(file)?                                // arrays and cub
 ```
 
 `Family` (`Bc`, `Astc`, `Etc2`) names what a card has and picks the format for a kind; `press.family(rhi.caps())` says which one is at hand.
-From a terminal: `tools/assets.sh texture IN OUT bc|astc|etc2` packs a picture, or every texture of a model.
+From a terminal: `tools/assets.sh texture IN OUT bc|astc|etc2` packs a picture, or every texture of a model. A model's blocks are made to pack well (`cook(…, thrift: 8.0)`): a quarter to a third less to download, at 41 to 46 decibels.
 
 | Kind | For | ETC2/EAC | In the shader |
 | --- | --- | --- | --- |

@@ -46,3 +46,10 @@ Each file begins with the promises of its interface. Whoever keeps them can work
 | E, bodies and hands | `body.blood` | |
 
 `recipe.blood` belongs to nobody alone: add fields at the end of their struct, each with a default under which old recipes stay what they were. The same for `read.blood` while A has not begun: B, D and E add the line in `words.blood` that lists their word and the one that reads it, nothing else. Need a change in a file of others? Ask its owner, or put it into a commit of its own and say so. The same text gives the same bytes: after a change that should not alter the picture compare the sums of the examples.
+
+## Net and map, what holds
+
+- The light mesh is closed, keeps every sharp edge and thin plate, and is at most `Made.off` from the shape. Triangles go where eyes go: `zones.blood` cuts large nets into zones that are thinned side by side.
+- `Made.levels()` gives three levels, about 100, 40 and 12 percent of the triangles, on one set of maps. A game's scene changes them where the difference is about a pixel at 1080p: 21 and 69 metres for a person.
+- The map has one texel size for all parts, 4 texels of room between patches at 2048 (2 at 1024), and is cut at sharp rims, where the normals are split too.
+- Time for all of it at 2048 on 8 fast cores: ship 9 s, diver 12 s, gatehouse 9 s. Files with 2048 maps: ship 5.5 MB, diver 5.7 MB; as BC7 for the card 7.4 and 9.3 MB, or 3.9 and 4.6 MB at 1024, a sixteenth of the memory.

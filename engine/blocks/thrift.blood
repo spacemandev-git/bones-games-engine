@@ -1,0 +1,84 @@
+namespace blocks
+
+// Blocks that pack well. A card reads every block at its full 16 bytes, but on the way there Zstandard or gzip shrink what repeats. So each block may
+// take the ends of its colours, its pattern or both from one shortly before it, where that costs less to see than it saves to send.
+
+/// How many different ones before a block it looks at, of each sort.
+const BACK: u64 = 24
+/// Rows of blocks that belong together. Bands know nothing of each other, so any number of threads gives the same bytes.
+const BAND: u64 = 16
+/// What a block costs to send in bits: new, with one half known, and known whole.
+const NEW: f32 = 128.0
+const HALF: f32 = 86.0
+const KNOWN: f32 = 22.0
+
+/// The last few different numbers.
+struct Past { v: [u64; 48] = [0; 48], n: u64 = 0 }
+fn Past.count(p: Past) -> u64 { std.num.min(p.n, BACK) }
+/// Remembers `a` and `b` as one, unless they are known.
+fn Past.note(mut p: Past, a: u64, b: u64) {
+    for i in 0..p.count() { if p.v[i * 2] == a && p.v[i * 2 + 1] == b { return } }
+    let at = p.n % BACK * 2
+    p.v[at] = a
+    p.v[at + 1] = b
+    p.n += 1
+}
+/// How far a block of BC7 or ASTC 4x4 is from its 16 pixels, squared and added up. Blocks that no card takes are infinitely far.
+fn missed(lo: u64, hi: u64, f: Format, srgb: bool, t: [i32; 64], channels: u64) -> f32 {
+    let u: [u32; 64] = [0; 64]
+    if f == .Bc7 { bc7(lo, hi, mut u) } else {
+        let px: [u8; 256] = [0; 256]
+        if astc_open(Wide { lo, hi }, 4, srgb, mut px) != 0 { return 1.0e30 }
+        for i in 0..64u64 { u[i] = px[i].to_u32() }
+    }
+    let sum: i32 = 0
+    for i in 0..16u64 { for c in 0..channels { let d = u[i * 4 + c].to_i32() - t[i * 4 + c]; sum += d * d } }
+    sum.to_f32()
+}
+/// Makes the blocks of a picture alike where nobody sees it; `worth` is the `thrift` of `cook`. Even places may lose less than rough ones.
+fn Blocks.thrift(mut b: Blocks, pixels: [u8], kind: Kind, worth: f32) needs { std.tasks.Tasks } {
+    let (f, w, h, srgb, across) = (b.format, b.w, b.h, b.srgb, b.format.across(b.w))
+    if !(f is .Bc7 | .Astc4x4) || worth <= 0.0 { return }
+    let channels: u64 = if kind is .ColorAlpha { 4 } else { 3 }
+    par.chunks(mut b.data, across * 16 * BAND) { band, mut out => {
+        let (lows, highs, both) = (Past {}, Past {}, Past {})
+        let t: [i32; 64] = [0; 64]
+        for k in 0..out.len() / 16 {
+            let (x, y) = (k % across, band * BAND + k / across)
+            let sum: i32 = 0
+            for i in 0..16u64 {
+                let from = (std.num.min(y * 4 + i / 4, h - 1) * w + std.num.min(x * 4 + i % 4, w - 1)) * 4
+                for c in 0..4u64 { t[i * 4 + c] = pixels[from + c].to_i32() }
+            }
+            for c in 0..channels {
+                let (one, two): (i32, i32) = (0, 0)
+                for i in 0..16u64 { one += t[i * 4 + c]; two += t[i * 4 + c] * t[i * 4 + c] }
+                sum += two * 16 - one * one
+            }
+            let rough = (sum.to_f32() / (256 * channels).to_f32()).sqrt()
+            let bit = worth * (rough / 8.0).clamp(0.2, 3.0)
+            let (lo, hi) = (low_word(out, k * 16), low_word(out, k * 16 + 8))
+            let (best, a, z) = (missed(lo, hi, f, srgb, t, channels) + bit * NEW, lo, hi)
+            for i in 0..both.count() {
+                let (p, q) = (both.v[i * 2], both.v[i * 2 + 1])
+                let e = missed(p, q, f, srgb, t, channels) + bit * KNOWN
+                if e < best { best = e; a = p; z = q }
+            }
+            for i in 0..highs.count() {
+                let e = missed(lo, highs.v[i * 2], f, srgb, t, channels) + bit * HALF
+                if e < best { best = e; a = lo; z = highs.v[i * 2] }
+            }
+            for i in 0..lows.count() {
+                let e = missed(lows.v[i * 2], hi, f, srgb, t, channels) + bit * HALF
+                if e < best { best = e; a = lows.v[i * 2]; z = hi }
+            }
+            lows.note(a, 0)
+            highs.note(z, 0)
+            both.note(a, z)
+            for i in 0..8u64 {
+                out[k * 16 + i] = ((a >> (i * 8).to_u32()) & 255).to_u8()
+                out[k * 16 + 8 + i] = ((z >> (i * 8).to_u32()) & 255).to_u8()
+            }
+        }
+    } }
+}
