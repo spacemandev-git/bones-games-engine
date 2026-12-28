@@ -43,11 +43,20 @@ struct Thin {
     fan: Vec<Fan> = []
     /// Per point what `lines` said last.
     kind: Vec<u32> = []
+    /// Points that must stay where they are, at the border of a zone; empty when there are none.
+    held: Vec<bool> = []
+    /// What `run` was told that a step may cost.
+    cap: f32 = 0.0
 }
 /// What a step would do: where the point goes, which end of the edge kept its place, and what it costs.
 @derive(Copy) struct Deed { cost: f32, at: math.Vec3 }
 /// A triangle round a point that moves: its corner there, the ways from there to the other two, and the places of all three in the map.
-@derive(Copy) struct Fan { c: u32, ab: math.Vec3, ac: math.Vec3, a: math.Vec2, b: math.Vec2, d: math.Vec2 }
+/// The rest is worked out once for all points that are held against it: the way it looks, and what turns two products into shares of its corners.
+@derive(Copy) struct Fan { c: u32, ab: math.Vec3, ac: math.Vec3, a: math.Vec2, b: math.Vec2, d: math.Vec2, n: math.Vec3, x: math.Vec3, y: math.Vec3 }
+fn Fan.of(c: u32, ab: math.Vec3, ac: math.Vec3, now: math.Vec3, a: math.Vec2, b: math.Vec2, d: math.Vec2) -> Fan {
+    let k = 1.0 / now.length_sq().max(1.0e-30)
+    Fan { c, ab, ac, a, b, d, n: now.scale(k.sqrt()), x: ac.cross(now).scale(k), y: now.cross(ab).scale(k) }
+}
 const PL: u64 = 11
 /// Of two steps that cost the same the shorter one comes first, by this share of its length.
 const SHORT: f32 = 0.0003
@@ -233,10 +242,12 @@ fn Thin.gather(mut t: Thin, u: u32, v: u32) -> bool {
 /// What it costs to let `u` and `v` fall together, at most `cap`; more than that is NEVER.
 fn Thin.weigh(mut t: Thin, u: u32, v: u32, cap: f32) -> Deed {
     let no = Deed { cost: NEVER, at: math.Vec3.ZERO }
-    if !t.gather(u, v) { return no }
+    // What is held is `v`, if one of them is.
+    let fast = t.held.len() > 0 && t.held[v.to_u64()]
+    if (fast && t.held[u.to_u64()]) || !t.gather(u, v) { return no }
     let (a, b) = (t.p[u.to_u64()], t.p[v.to_u64()])
     let (at, _) = t.best(u, v)
-    let (lu, lv) = (t.kind[u.to_u64()], t.kind[v.to_u64()])
+    let (lu, lv) = (t.kind[u.to_u64()], if fast { 3 } else { t.kind[v.to_u64()] })
     let long = a.distance(b)
     let more = long * SHORT
     let (one, two): (math.Vec3, Option<math.Vec3>) = (at, .None)
@@ -331,12 +342,12 @@ fn Thin.cost_with(mut t: Thin, u: u32, v: u32, at: math.Vec3, cap: f32, more: f3
         if l1 > 1.0e-12 && l0 > 1.0e-12 && now.dot(old) < 0.35 * l0 * l1 { return no }
         let shape = l1 / side.max(1.0e-18)
         if shape < 0.06 { thin = thin.max((1.0 - shape / 0.06) * side.sqrt()) }
-        if t.uv.len() == 0 { new.push(Fan { c: i, ab, ac, a: math.Vec2.ZERO, b: math.Vec2.ZERO, d: math.Vec2.ZERO }); continue }
+        if t.uv.len() == 0 { new.push(Fan.of(i, ab, ac, now, math.Vec2.ZERO, math.Vec2.ZERO, math.Vec2.ZERO)); continue }
         let w = t.moved(c, u, v, at)
         let (m, n) = (t.uv[j], t.uv[k])
         let (s0, s1) = (cross2(t.uv[c], m, n), cross2(w, m, n))
         if s1 * s0 < 0.0 || (s1.abs() < l1 * 0.05 && s1.abs() < s0.abs()) { return no }
-        new.push(Fan { c: i, ab, ac, a: w, b: m, d: n })
+        new.push(Fan.of(i, ab, ac, now, w, m, n))
     }
     // A needle costs a little, so that others go first.
     let cost = more + thin * 0.0008
@@ -352,7 +363,12 @@ fn Thin.cost_with(mut t: Thin, u: u32, v: u32, at: math.Vec3, cap: f32, more: f3
             let who: u32 = 0
             for x in 0..new.len() {
                 let e = new[x]
-                let (d, g1, g2) = on_tri(e.ab, e.ac, p)
+                // Never nearer than its plane is.
+                let high = p.dot(e.n)
+                let d = high * high
+                if d >= least { continue }
+                let (g1, g2) = (p.dot(e.x), p.dot(e.y))
+                if g1 < 0.0 || g2 < 0.0 || g1 + g2 > 1.0 { let q = on_tri(e.ab, e.ac, p); d = q.0; g1 = q.1; g2 = q.2 }
                 let sum = d
                 if t.uv.len() > 0 {
                     if t.zone[e.c.to_u64() / 3] == t.home[i] {
@@ -360,7 +376,7 @@ fn Thin.cost_with(mut t: Thin, u: u32, v: u32, at: math.Vec3, cap: f32, more: f3
                         sum = d + slip * slip
                     } else { sum = d * 1.02 + 0.00000001 }
                 }
-                if sum < least { least = sum; far = sum; who = x.to_u32() }
+                if sum < least { least = sum; far = sum; who = x.to_u32(); if sum < 1.0e-14 { break } }
             }
             let l = far.sqrt() / t.lax[i]
             if l + more > cap { return no }
@@ -387,7 +403,9 @@ fn Thin.fold(mut t: Thin, u: u32, v: u32, at: math.Vec3) {
     for x in t.to { worst = worst.max(x.2) }
     for x in t.to {
         t.many[x.1.to_u64()] += 1
-        if t.many[x.1.to_u64()] > ENOUGH && x.2 < worst * 0.5 && (x.0 & 1) == 0 { continue }
+        // Every second one goes, then three of four, then seven of eight.
+        let n = t.many[x.1.to_u64()] / ENOUGH
+        if n > 0 && x.2 < worst.max(t.cap * 0.04) * 0.5 && (x.0 & if n == 1 { 1 } else if n < 4 { 3 } else { 7 }) != 0 { continue }
         let f = t.round[x.1.to_u64()].to_u64() / 3
         t.next[x.0.to_u64()] = t.head[f]
         t.head[f] = x.0
@@ -420,6 +438,7 @@ fn Thin.tidy(mut t: Thin, v: u32) {
 /// Every step that costs less than `cap`, the cheapest first, down to `least` triangles.
 fn Thin.run(mut t: Thin, cap: f32, least: u64) {
     t.heap.clear()
+    t.cap = cap
     t.kind = [t.lines(i.to_u32()) for i in 0..t.p.len()]
     for c in 0..t.tri.len() {
         let a = t.tri[c]
@@ -430,21 +449,22 @@ fn Thin.run(mut t: Thin, cap: f32, least: u64) {
     while t.heap.len() > 0 && t.left > least {
         let s = t.pull()
         if t.first[s.u.to_u64()] == NONE || t.first[s.v.to_u64()] == NONE || s.age != t.age[s.u.to_u64()] + t.age[s.v.to_u64()] { continue }
-        let d = t.weigh(s.u, s.v, cap)
+        let (u, v) = if t.held.len() > 0 && t.held[s.u.to_u64()] { (s.v, s.u) } else { (s.u, s.v) }
+        let d = t.weigh(u, v, cap)
         if d.cost == NEVER { continue }
         if d.cost > s.cost * 1.05 + 0.000001 && t.heap.len() > 0 && d.cost > t.heap[0].cost { t.wait(s.u, s.v, d.cost); continue }
         let far: Vec<u32> = []
-        for f in t.dying { for k in 0..3u64 { let w = t.tri[f.to_u64() * 3 + k]; if w != s.u && w != s.v { far.push(w) } } }
-        t.fold(s.u, s.v, d.at)
+        for f in t.dying { for k in 0..3u64 { let w = t.tri[f.to_u64() * 3 + k]; if w != u && w != v { far.push(w) } } }
+        t.fold(u, v, d.at)
         for w in far { t.tidy(w); t.kind[w.to_u64()] = t.lines(w) }
-        t.kind[s.v.to_u64()] = t.lines(s.v)
+        t.kind[v.to_u64()] = t.lines(v)
         t.turn += 2
         let round = std.mem.take(mut t.round)
         for i in round { for k in 1..3u64 {
             let w = t.tri[near(i.to_u64(), k)]
             if t.mark[w.to_u64()] == t.turn { continue }
             t.mark[w.to_u64()] = t.turn
-            t.ask(s.v, w, cap)
+            t.ask(v, w, cap)
         } }
         t.round = move round
     }
