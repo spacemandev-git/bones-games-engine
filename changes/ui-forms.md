@@ -7,3 +7,7 @@
 - `tools/bones check GAME` reads screens and the text of a theme: every wrong word at once, each with its line and the words that exist; also a value that the game has not, a button nobody asks for, and a screen that is not there.
 - `ui`: `Ui.table`, `Ui.window`, `Ui.cell`, `Ui.meter` and `Ui.tip_box`, the parts of these screens as calls. An icon may be a picture of the game's own (`icon=bread` is `assets/bread.png`). `Image.sharp` keeps the pixels of a small picture hard-edged, `Area.narrow` gives a row another direction on a phone, `ui.theme_faults` tells all faults of a theme's text.
 - `Ui.check` tells of a word that is wider than its room and breaks in the middle, and of a button that lies outside the box it is in.
+
+### Faster
+- A page for players asks its server once for each scene, screen and other file that it follows. It asked for each two to four times a second for as long as somebody played. On the maker's own machine or net a saved file is still taken at once; elsewhere `?BONES_FOLLOW=1` does it.
+- Every game made with the kit is 20 kB smaller in browsers (10 kB as it is sent): the search for faults of an interface goes only into builds with a tool link.

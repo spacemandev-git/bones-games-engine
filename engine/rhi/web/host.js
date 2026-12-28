@@ -101,6 +101,8 @@ const face = canvas => {
   // A relay that gives out the game says so in the page (`relay --serve`), and what friends open to get here. Behind such an address `#CODE` is a room:
   // whoever comes first opens it, everybody else joins. The number of this tab keeps their place when the page is loaded anew.
   const said = n => document.querySelector(`meta[name=bones-${n}]`)?.content, relay = said('relay'), code = relay && /^#([A-Za-z0-9-]{4,24})$/.exec(location.hash)?.[1], home = { BONES_PAGE: said('page') || location.origin + location.pathname }
+  // Where players are, no file is looked at again (scene.Watch): each look is a request. Makers have an address without a dot, of numbers, or in their own net.
+  if (/\.[^.]*[a-z][^.]*$/i.test(location.hostname) && !/\.(local|localhost|ts\.net)$/i.test(location.hostname)) home.BONES_FOLLOW = '0'
   if (relay) { home.BONES_RELAY = new URL(relay, location.origin + location.pathname).href.replace(/^http/, 'ws'); try { home.BONES_TOKEN = sessionStorage.bones ??= String(crypto.getRandomValues(new BigUint64Array(1))[0]) } catch { } }
   // What stands before the code of a room in a link to it: BONES_SHARE. With a relay that only the address names, the link has to name it as well.
   if (relay) home.BONES_SHARE = home.BONES_PAGE + '#'; else if (params.get('BONES_RELAY')) home.BONES_SHARE = home.BONES_PAGE + '?' + new URLSearchParams({ BONES_RELAY: params.get('BONES_RELAY'), BONES_NET: 'meet', BONES_ROOM: '' })
