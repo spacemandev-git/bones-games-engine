@@ -11,11 +11,21 @@ node judge/sentences.mjs DIR; node judge/score.mjs DIR             # after the j
 node page/serve.mjs                    # the page for people, on the local network only
 ```
 
+## The second judging
+After the maker was mended, the same questions again on fresh seeds, the old maker beside the new one: [notes/next/worlds/levels-2.md](../../../notes/next/worlds/levels-2.md).
+
+```sh
+OLD_DUMP=path/to/old/levels_dump sh tools/research/levels/run2.sh   # dump old and new on seeds-2.txt, rivals, counts, sheets, the page's pairs
+node judge/make2.mjs DIR && node judge/make2x.mjs DIR && node judge/tasks.mjs DIR     # kits: old against new, a second agent, rot.js; then the first agent
+LJ_ROUND=judge2 node judge/sentences.mjs DIR sonnet; LJ_ROUND=judge2 node judge/score.mjs DIR
+```
+`recipes/` holds the texts of the joined state, `recipes/old/` those round one judged. The dumper for the old ones is built from the commit of round one (`git checkout eab6df1d1`, build `levels_dump.main`, come back). `rivals/agent2/` is the second agent's work. `judge/sentences.mjs` keeps an order once written, so a second run no longer shuffles it.
+
 ## Parts
 | | |
 | --- | --- |
 | `seeds.txt` | 400 seeds, drawn from a hash before a level was looked at. The first 300 are used. Levels for pictures, judges and the page are taken in this order, never picked |
-| `recipes/` | the texts under test: `gen`'s own five and those of the starters `rogue` and `platform`, as they are in `join/0.9` |
+| `recipes/old/`, `recipes/` | the texts under test: `gen`'s own five and those of the starters `rogue` and `platform`; `old/` as round one judged them, the others as the mended state has them |
 | `dump/` | a small Blood program: a text and seeds in, one line of JSON a level out, with rooms, things, what was left out, and the way the engine's own proof took |
 | `lib/plain.mjs` | **the plain form** every level has here, whoever made it: letters for cells, a start, a goal, a list of things |
 | `lib/draw.mjs` | one plain drawing for all, so that nobody knows a maker by its looks: map, storyboard, sheets |

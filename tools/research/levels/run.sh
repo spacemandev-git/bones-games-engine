@@ -6,7 +6,7 @@ cd "$(dirname "$0")"; root=../../..
 mkdir -p build data/rivals
 nice "$root/tools/blood" build levels_dump.main --release -o build/levels_dump
 sed -n 2,301p seeds.txt > build/seeds300.txt
-for k in crypt cave farm isle rogue ridge platform; do nice build/levels_dump recipes/$k.level build/seeds300.txt name=$k > data/$k.jsonl; done
+for k in crypt cave farm isle rogue ridge platform; do nice build/levels_dump recipes/old/$k.level build/seeds300.txt name=$k > data/$k.jsonl; done
 sh rivals/fetch.sh >/dev/null
 for w in agent-floor agent-stage rot-digger rot-uniform rot-rogue rot-cellular; do nice node rivals/make.mjs $w build/seeds300.txt | grep '^{' > data/rivals/$w.jsonl; done
 node rivals/make.mjs nethack > data/rivals/nethack.jsonl; node rivals/make.mjs supertux > data/rivals/supertux.jsonl

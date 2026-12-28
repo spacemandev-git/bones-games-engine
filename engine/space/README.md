@@ -36,7 +36,7 @@ fn fly(mut k: kit.Kit, ship: math.Vec3) -> bool {
 
 **Without `kit`**: `let s = space.Space.new(frame)`, `s.add(space.Planet { kind: .Gas, radius: 300.0, storm: 1.0 })`, `s.set_sky(space.Backdrop { nebula: 0.5 })`; every picture `s.update(mut frame, mut c, time, eye, fov, lines)` before the passes and `s.draw(mut c)` at the end of the opaque pass, with `gfx.Environment { open: true, .. }`. Asteroids are `space.Belt` and `space.Stones` in a `gfx.Batch`.
 
-**How it is made.** Land, craters, bands and clouds go once into two cubes per world, a face a picture, in the size it has on the screen: finer when one comes near. Air, sea, shine, shadows of clouds, rings and moons, and the last detail close up are worked out for every pixel. The nebula is marched once into a cube, a piece per picture, and lights ships and rocks. Until something is ready a coarser one is shown.
+**How it is made.** Land, craters, bands and clouds go once into two cubes per world, a face a picture, in the size it has on the screen: finer when one comes near. Air, sea, shine, shadows of clouds, rings and moons, and the last detail close up are worked out for every pixel. The nebula is marched once into a cube, a piece per picture, and lights ships and rocks. Until something is ready a coarser one is shown. Where a picture has to be exact, all is made before it: `kit` does so without a window, in films and while a tool plays (`Space.at_once`).
 
 **What it costs.** Measured on an RTX 5080 (Windows, native, 1920x1080, the middle of 400 pictures, three rounds):
 
