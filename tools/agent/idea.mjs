@@ -192,7 +192,7 @@ export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {
 }
 /// The starter an idea asks for clearly enough to begin with it unasked.
 export const clearly = idea => starters(read(idea)).find(s => s.score >= 5)?.kind
-const ASKS = /^(how (do|can|to|does|would|should)|what is|what are|where (is|do|are)|can i|can bones|is there|does bones)\b/i
+const ASKS = /^(how (do|can|to|does|would|should)|what is|what are|where (is|do|are)|can i|can bones|can it|could it|does it|is there|does bones)\b/i
 /// A question, or a bare word that is no kind of game, wants the calls for one need and no plan: that answer, or null.
 export function brief(idea) {
   const u = understand(idea); if (!u.needs.length || !ASKS.test(idea.trim()) && (u.kinds.length || u.said.all.flat().length > 1)) return null

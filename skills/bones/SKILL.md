@@ -27,9 +27,9 @@ Write Blood, run commands and judge the pictures. One game runs natively and in 
 ### Try it in the game you will deliver
 In the empty third-person game change these lines.
 ```text
-assets/world.scene   sky look=golden_hour                (hour and weather)
-                     cover dry                           (what grows on the land)
-my_game.blood        camera: "orbit distance 6 pitch -14" (KitDesc)
+assets/world.scene   sky look=golden_hour     (hour and weather)
+                     cover dry                (what grows on the land)
+my_game.blood        camera: "orbit distance 6 pitch -14"   (KitDesc)
 ```
 In `Game.step`, log to the browser console in the same frame as the key.
 ```blood

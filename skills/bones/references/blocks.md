@@ -25,4 +25,4 @@ The recipe in LAND makes the ground. THINGS adds shapes relative to the start. X
 - **Sound** `k.sound("point", "coin")` → `k.sound("point", "high bell")`. The pickup already plays it.
 - **Keys** `app.KEY_SPACE` → `app.KEY_F` for jump. Bind before `k.ready()`.
 
-Use `tools/bones api kit.Voxels.strike` for digging or `tools/bones guide voxel` for terrain. Texture compression is `tools/bones guide package blocks`.
+Use `tools/bones api kit.Voxels.strike` for digging or `tools/bones guide voxel` for terrain. The package `blocks` is another thing: compressed textures.
