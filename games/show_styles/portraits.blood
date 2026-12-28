@@ -1,0 +1,221 @@
+/// The fourth place: eight people in a row, for judging faces in every look. They come from `assets/portraits.txt`, one recipe behind each line `=== NAME`.
+/// `SHOW_HEAD="try=c2"` adds words to the line `face` of each, so that another head stands beside the usual one: `SHOW_HEAD="|try=c2"` makes both sets, numbers 0 to 7 and 8 to 15.
+/// `SHOW_SHOT="who=0,3,4,7 turn=35"` films them close (all words in `Shot`), `SHOW_SHEET=FILE` draws a list of shots, natively, and ends: a line each, `out=FILE.png` first and
+/// `style=…` last, for it takes the rest of its line. notes/next/faces/styles.mjs writes such lists.
+namespace show_styles
+
+/// One picture of some of them.
+struct Shot {
+    out: str = ""
+    style: str = ""
+    /// Numbers in the row, those of a second set of heads behind those of the first.
+    who: Vec<u64> = []
+    /// Degrees that they are turned away from the camera, and where they look from there.
+    turn: f32 = 0.0
+    gaze: f32 = 0.0
+    face: str = "neutral"
+    /// Shoulder to shoulder before a long lens, heads at one height, or on the ground as far away as in play.
+    far: bool = false
+    /// Pictures of a film, one every `every` frames: `out` then ends in -0.png, -1.png …; while it runs they turn their heads by `sweep` degrees and blink once.
+    film: u64 = 1
+    every: u32 = 3
+    sweep: f32 = 0.0
+    blink: bool = false
+}
+fn number(t: str) -> f32 { (std.num.parse_f64(t) ?? 0.0).to_f32() }
+fn Shot.read(line: str) -> Shot needs { plat.Plat } {
+    let s = Shot {}
+    let words = line.trim().clone()
+    let cut = words.find("style=") ?? words.len()
+    if cut < words.len() { s.style = words[cut + 6..words.len()].trim().clone() }
+    for w in words[0..cut].clone().split(" ") {
+        let at = w.find("=") ?? continue
+        let (key, value) = (w[0..at].clone(), w[at + 1..w.len()].clone())
+        match key {
+            "out" => s.out = value
+            "who" => for q in value.split(",") { s.who.push(std.num.parse_u64(q) ?? 0) }
+            "turn" => s.turn = number(value)
+            "gaze" => s.gaze = number(value)
+            "face" => s.face = value
+            "far" => s.far = value == "1"
+            "film" => s.film = number(value).to_u64()
+            "every" => s.every = number(value).to_u32()
+            "sweep" => s.sweep = number(value)
+            "blink" => s.blink = value == "1"
+            _ => app.log("portraits: no word `$key`")
+        }
+    }
+    s
+}
+pub struct Portraits {
+    ticket: u32
+    sheet: Option<u32> = .None
+    casts: Vec<cast.Cast> = []
+    models: Vec<Vec<u32>> = []
+    actors: Vec<cast.Actor> = []
+    list: Vec<Shot> = []
+    /// Which shot, frames since it began, and those since its look was there.
+    at: u64 = 0
+    age: u32 = 0
+    worn: u32 = 0
+    /// Draws the list and ends; else the first shot is held.
+    ends: bool = false
+}
+/// Frames for a look to settle after a change (cameras open their eye slowly), and for the figures of one shot.
+const DRESS: u32 = 70
+const SETTLE: u32 = 14
+/// A long lens for heads of about 200 pixels in a picture 1080 high, and the eye of a player.
+const LENS: f32 = 0.32
+const EYES: f32 = 1.62
+fn Portraits.open(k: kit.Kit) -> Portraits needs { plat.Plat } {
+    let p = Portraits { ticket: plat.Plat.file_open(k.path(app.env("SHOW_PEOPLE") ?? "portraits.txt")) }
+    if app.env("SHOW_SHOT") is .Some(t) { p.list.push(Shot.read(t)) }
+    if app.env("SHOW_SHEET") is .Some(f) {
+        p.sheet = .Some(plat.Plat.file_open(f))
+        p.ends = true
+    }
+    p
+}
+/// A text on its way, once it is there.
+fn text_of(ticket: u32) -> Option<str> needs { plat.Plat } {
+    let n = plat.Plat.file_size(ticket)
+    if n == -1 { return .None }
+    if n < 0 {
+        app.log("portraits: a file is not there")
+        return .Some("")
+    }
+    let b: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
+    let _ = plat.Plat.file_read(ticket, mut b)
+    .Some(std.text.from_utf8(b) ?? "")
+}
+/// Makes the people once their recipes are there.
+fn Portraits.arrive(mut p: Portraits, mut k: kit.Kit) needs { rhi.Host, plat.Plat } {
+    if !p.casts.is_empty() { return }
+    if p.sheet is .Some(f) {
+        let .Some(t) = text_of(f) else { return }
+        for l in t.lines() { if !l.trim().is_empty() { p.list.push(Shot.read(l)) } }
+        p.sheet = .None
+    }
+    let .Some(text) = text_of(p.ticket) else { return }
+    for words in (app.env("SHOW_HEAD") ?? "").split("|") {
+        for q in text.split("=== ") {
+            let end = q.find("\n") ?? continue
+            let name = q[0..end].clone()
+            let lines = [if l.starts_with("face ") && !words.is_empty() { "$l $words" } else { l.clone() } for l in q[end + 1..q.len()].clone().lines()]
+            let c = cast.build(name, std.text.join(lines, "\n"), cast.Options { seed: (p.casts.len() % 8 + 1).to_u32() }) catch { cast.Bad { why } => {
+                app.log("portraits: $name: $why")
+                continue
+            } }
+            p.models.push([k.batch.add(m) for m in c.models])
+            c.models = []
+            p.casts.push(c)
+        }
+    }
+    p.stand()
+}
+/// Where the camera of a shot is: before the middle of the row, at the height of the eyes.
+fn Portraits.view(p: Portraits, s: Shot) -> seq.View {
+    let v = seq.View { fov: if s.far { 0.9 } else { LENS } }
+    v.eye = if s.far { math.Vec3.new(0.0, 1.5, 7.0) } else { math.Vec3.new(0.0, EYES - 0.02, 4.0) }
+    v
+}
+/// Puts the people of the shot in their places; without a shot all stand on the ground, for the hero to walk along.
+fn Portraits.stand(mut p: Portraits) {
+    p.actors.clear()
+    let s = if p.at < p.list.len() { p.list[p.at].who.clone() } else { [] }
+    let far = p.at >= p.list.len() || p.list[p.at].far
+    if s.is_empty() { s = [i for i in 0..std.num.min(p.casts.len(), 8)] }
+    let apart: f32 = if far { 0.80 } else { 0.545 }
+    for i in 0..s.len() {
+        if s[i] >= p.casts.len() { continue }
+        let a = cast.Actor.on(p.casts[s[i]], p.models[s[i]])
+        a.walker.at = math.Vec3.new((i.to_f32() - (s.len() - 1).to_f32() * 0.5) * apart, if far { 0.0 } else { EYES - a.cast.eyes }, 0.0)
+        a.walker.yaw = std.f32.PI
+        p.actors.push(a)
+    }
+    // Cloth and hair settle. Who leans on one leg has the head beside the place: close by, the eyes count.
+    for _ in 0..60 { p.tick() }
+    if !far { for i in 0..p.actors.len() {
+        let eyes = p.actors[i].joint("eye_l").p.add(p.actors[i].joint("eye_r").p).scale(0.5)
+        let to = math.Vec3.new((i.to_f32() - (s.len() - 1).to_f32() * 0.5) * apart, EYES, eyes.z)
+        p.actors[i].walker.at = p.actors[i].walker.at.add(to.sub(eyes))
+    } }
+}
+fn Portraits.tick(mut p: Portraits) {
+    let s = if p.at < p.list.len() { p.list[p.at].clone() } else { Shot {} }
+    let face = anim.Face.named(s.face) ?? anim.Face {}
+    let ran = if p.worn > SETTLE { (p.worn - SETTLE).to_f32() / std.num.max(s.film.to_u32() * s.every, 1).to_f32() } else { 0.0 }
+    if s.blink {
+        let shut = (1.0 - ((ran - 0.5) * 6.0).abs()).clamp(0.0, 1.0)
+        face = face.with(anim.BLINK_L, shut).with(anim.BLINK_R, shut)
+    }
+    for a in mut p.actors {
+        let yaw = std.f32.PI + s.turn * 0.0174533
+        a.walker.yaw = yaw
+        let look = yaw + (s.gaze + s.sweep * (ran - 0.5)) * 0.0174533
+        let to = a.walker.at.add(math.Vec3.new(-look.sin() * 4.0, a.cast.eyes, -look.cos() * 4.0))
+        // Nobody blinks for the picture.
+        if !p.list.is_empty() {
+            let plain = anim.Face {}
+            if plain.blinking(a.cast.seed, a.time + 1.0 / 60.0).w[anim.BLINK_L] > 0.0 { a.time += 0.3 }
+        }
+        let floor = a.walker.at.y
+        a.tick(cast.Act { look: .Some(to), face }, 1.0 / 60.0) { _x, _z => floor }
+    }
+}
+/// Before a frame is drawn: people live on, and the camera of the shot takes the place of the hero's.
+fn Portraits.play(mut p: Portraits, mut k: kit.Kit) needs { rhi.Host, plat.Plat } {
+    p.arrive(mut k)
+    if p.list.is_empty() || p.at >= p.list.len() { return }
+    let s = p.list[p.at].clone()
+    if p.age == 0 { if s.style != "" || p.ends { k.draw_as(s.style) } }
+    p.tick()
+    k.view = p.view(s)
+}
+fn Portraits.draw(p: Portraits, mut k: kit.Kit) { for a in p.actors { a.draw(mut k.batch, k.view.eye) } }
+/// After a frame: takes the picture when it is time, and goes on.
+fn Portraits.take(mut p: Portraits, mut k: kit.Kit) needs { rhi.Host, plat.Plat } {
+    if !p.ends { return }
+    if p.casts.is_empty() {
+        p.age += 1
+        if p.age > 600 {
+            app.log("portraits: nobody came")
+            k.app.quit = true
+        }
+        return
+    }
+    if p.at >= p.list.len() {
+        k.app.quit = true
+        return
+    }
+    let s = p.list[p.at].clone()
+    p.age += 1
+    if !k.wears(s.style) {
+        p.worn = 0
+        if p.age > 600 {
+            app.log("portraits: the look `${s.style}` does not come")
+            k.app.quit = true
+        }
+        return
+    }
+    p.worn += 1
+    let fresh = p.at == 0 || p.list[p.at - 1].style != s.style
+    let from = SETTLE + (if fresh { DRESS } else { 0 })
+    if s.film <= 1 {
+        if p.worn < from { return }
+        app.screenshot(s.out, k.app.w, k.app.h)
+    } else {
+        if fresh && p.age < DRESS {
+            p.worn = 0
+            return
+        }
+        if p.worn < SETTLE || (p.worn - SETTLE) % s.every != 0 { return }
+        let n = ((p.worn - SETTLE) / s.every).to_u64()
+        app.screenshot("${s.out.replace(".png", "")}-$n.png", k.app.w, k.app.h)
+        if n + 1 < s.film { return }
+    }
+    p.at += 1
+    p.age = 0
+    p.worn = 0
+    if p.at < p.list.len() { p.stand() } else { k.app.quit = true }
+}
