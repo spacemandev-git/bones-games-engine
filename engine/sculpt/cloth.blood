@@ -33,7 +33,7 @@ fn Cloth.of(l: Line, part: u64) -> Cloth fails { Bad } {
 /// Two points of the net that keep their distance; one that is `bend` only pushes, which is what makes a fold round.
 @derive(Copy) struct Tie { a: u32, b: u32, l: f32, k: f32, bend: bool }
 /// All that a point of the net knows about itself.
-@derive(Copy) struct Knot { at: math.Vec3, out: math.Vec3, to: math.Vec3, way: math.Vec3, turn: math.Quat, free: bool, most: f32 }
+@derive(Copy) struct Knot { at: math.Vec3, out: math.Vec3, to: math.Vec3, way: math.Vec3, turn: math.Quat, free: bool, most: f32, tight: f32 = 0.0 }
 /// How much longer than its pattern it is cut at a place: here more, there less, or all folds would be alike.
 fn Cloth.cut(c: Cloth, p: math.Vec3) -> f32 { 1.0 + c.ease * (1.0 + 1.1 * model.noise3(p.scale(7.0).add(math.Vec3.splat(c.seed.to_f32() * 3.7)), 301)) }
 /// Lets all cloth of a recipe fall.
@@ -161,7 +161,7 @@ fn Recipe.fallen(r: Recipe, c: Cloth) -> (Grid, Grid) needs { std.tasks.Tasks } 
         let q = knots[i]
         let d = q.turn.conjugate().mul_vec3(x[i].sub(q.to))
         let h = d.dot(q.out)
-        high.push(h.clamp(-room, q.most * 1.1))
+        high.push(mixf(h.clamp(-room, q.most * 1.1), -room, q.tight))
         let along = d.sub(q.out.scale(h))
         at.push(q.at.add(along.scale(0.012 / along.length().max(0.012))))
     }
@@ -198,6 +198,16 @@ fn Recipe.worn_so(r: Recipe, k: u64, mut all: [Knot]) needs { std.tasks.Tasks } 
     par.chunks(mut all, 256) { _b, mut out => for q in mut out {
         // Under a belt, in a boot, below a plate it cannot move.
         q.free = r.held_by_others(k, q.at) > 0.004
+        // Over the point of a bent elbow and on a bent knee it is drawn tight, or it would stand out there like a tent.
+        if r.body is .Some(b) { for w in [("arm", "fore", 0.045f32), ("thigh", "shin", -0.055)] {
+            let end = if q.at.x >= 0.0 { "_r" } else { "_l" }
+            let (i, j) = (b.joint(w.0, end), b.joint(w.1, end))
+            if i < 0 || j < 0 { continue }
+            let far = q.at.distance(b.where_[j.to_u64()].add(v3(0.0, 0.0, w.2)))
+            if far > 0.085 { continue }
+            let g = by[node[i.to_u64()]].conjugate().mul(by[node[j.to_u64()]])
+            q.tight = q.tight.max(smooth(0.35, 0.85, (1.0 - g.w * g.w).max(0.0).sqrt() * 1.35) * smooth(0.080, 0.030, far) * 0.9)
+        } }
         // Between two legs and in an armpit there is no room for a fold: half of the gap is all it gets.
         for t in 1..=6u32 {
             let far = t.to_f32() * 0.010
@@ -301,4 +311,50 @@ fn Recipe.lifted(r: Recipe, k: u64, p: math.Vec3) -> f32 {
 fn Recipe.furrow(r: Recipe, k: u64, p: math.Vec3) -> f32 {
     for c in r.cloths { if c.part == k && c.low.d.len() > 0 { return smooth(0.0006, 0.0060, c.low.round_at(p)) } }
     0.0
+}
+fn Recipe.is_cloth(r: Recipe, k: u64) -> bool { r.cloths.any({ c => c.part == k }) }
+/// Where clothes wear thin, by joint, metres from it: towards the front, how wide round it, and how much.
+const RUBBED: [(str, f32, f32, f32, f32); 6] = [("shin_r", 0.0, 0.055, 0.105, 1.0), ("shin_l", 0.0, 0.055, 0.105, 0.8), ("fore_r", 0.0, -0.045, 0.080, 0.8), ("fore_l", 0.0, -0.045, 0.080, 1.0), ("thigh_r", 0.02, -0.120, 0.120, 0.6), ("thigh_l", 0.02, -0.120, 0.120, 0.7)]
+/// What wearing it has done to the colour of a cloth: folds hold shade, their backs and what the body presses from inside are rubbed pale, there are stains
+/// with a dark brim, and the dust of the road at its foot. Every side has its own.
+fn Recipe.cloth_paint(r: Recipe, k: u64, p: Place, t: Texel) -> Texel {
+    let (o, seed) = (t, 0u32)
+    let c = t.color
+    for q in r.cloths { if q.part == k { seed = q.seed } }
+    let m = r.mats[r.parts[k].mat.to_u64()].clone()
+    let own = p.at.add(v3(seed.to_f32() * 3.7, seed.to_f32() * 1.3, 0.0))
+    let furrow = r.furrow(k, p.at)
+    let back = smooth(0.004, 0.018, r.lifted(k, p.at)) * (1.0 - furrow)
+    let thread = 0.5 + model.noise3(p.at.scale(330.0), 211) * 0.55 + model.noise3(p.at.scale(120.0), 212) * 0.45
+    c = c.scale(1.0 - 0.36 * furrow + 0.10 * back)
+    // What lies under a hem in the dark is not rubbed.
+    let open = unit((t.color.x + t.color.y + t.color.z) / (m.color.x + m.color.y + m.color.z).max(0.003) * 1.6 - 0.45)
+    let pale = m.color.mix(math.Vec3.splat(m.color.x * 0.35 + m.color.y * 0.45 + m.color.z * 0.20), 0.35).scale(1.45).add(math.Vec3.splat(0.012))
+    if r.body is .Some(b) { for w in RUBBED {
+        let j = b.joint(w.0, "")
+        if j < 0 { continue }
+        let at = b.where_[j.to_u64()].add(v3(0.0, w.1, -w.2))
+        let d = at.distance(p.at) / w.3
+        if d > 1.2 { continue }
+        let worn = smooth(1.15, 0.25, d + model.fractal(own.scale(21.0), 213) * 0.55) * w.4
+        c = c.mix(pale, unit(open * worn * (0.18 + 0.42 * unit(thread + back * 0.4 - furrow))))
+    } }
+    // Stains: some have dried from their brim inwards.
+    let f = model.fractal(own.scale(4.2), 214) + model.noise3(own.scale(34.0), 215) * 0.05
+    let spot_ = smooth(0.20, 0.26, f)
+    let brim = bulge_(f - 0.225, 0.022)
+    c = c.scale(1.0 - 0.13 * spot_ - 0.14 * brim)
+    let small = smooth(0.40, 0.45, model.fractal(own.scale(15.0), 216)) * smooth(0.0, 0.25, model.noise3(own.scale(3.0), 217) + 0.05)
+    c = c.mix(m.dirty.mix(c.scale(0.4), 0.55), small * 0.42)
+    // From the ground up to about the knee.
+    let foot = smooth(0.62, 0.10, p.at.y + model.fractal(own.scale(9.0), 218) * 0.30)
+    c = c.mix(m.dirty.mix(m.color, 0.45), foot * (0.30 + 0.30 * unit(thread)) * unit(m.dirt + 0.25))
+    o.color = c.max(math.Vec3.splat(0.003))
+    o
+}
+/// How high the cloth stands under a soft plate that lies on it, a pocket or a patch: that much higher it lies itself.
+fn Recipe.lifted_under(r: Recipe, i: u64, p: math.Vec3) -> f32 {
+    let s = r.parts[i]
+    if s.over < 0 || !s.soft || !s.bone.is_empty() { return 0.0 }
+    if r.is_cloth(s.over.to_u64()) { r.lifted(s.over.to_u64(), p) } else { r.lifted_under(s.over.to_u64(), p) }
 }
