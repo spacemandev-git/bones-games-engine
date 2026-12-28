@@ -367,7 +367,7 @@ g.screens.open(mut g.k, "shop")                  // from your rules; also shut, 
 ## equipment
 packages: logic
 about: armour, clothes, weapons and tools that people put on and take off while the game runs; saving, shops, guards
-**The whole thing in one command:** `bones ui add my_game wardrobe` puts a window (key I) beside the hero with slots and bag, a list of things and saving into the game. Change it from there. The hero must be a character of `cast`; the command sees to that.
+**All in one command:** `bones ui add my_game wardrobe` puts a window (key I) with slots and bag beside the hero, a list of things and saving into the game. Change it from there. The command makes the hero a character of `cast`, which it must be.
 
 **The things** are lines of `assets/gear.txt`, taken anew whenever you save it:
 ```text
@@ -379,36 +379,32 @@ dagger          slot=main hand, off hand = blade long=0.3
 horned helmet   slot=head armour=5    = file horned.glb
 lucky charm     slot=charm luck=2     = nothing
 ```
-Left of ` = `: the name and whatever your rules want to know (`armour=4`). Right of it what it looks like: words of a character's recipe with ` + ` between them (`bones character list wardrobe`, `gear`), `file NAME` for a model of yours, or `nothing`.
+Left of ` = `: the name and what your rules want to know. Right of it what it looks like: words of a character's recipe with ` + ` between them (`bones character list wardrobe`, `gear`), `file NAME` for a model of yours, or `nothing`.
 Slots: `head face neck chest shoulders arms hands waist legs feet back`, `main hand`, `off hand`, and any you invent. Most words know theirs; else say `slot=`. `takes=` what else it fills, `not=` what cannot be on with it.
 
 **In the game** (an `Actor` from `k.actor` has the same calls):
 ```blood
-let hero = kit.Hero.cast(mut k, mut level.world, "wayfarer", cast.Options {}, math.Vec3.ZERO, 0.0)
-
 let off = g.hero.equip(mut g.k, "great sword")      // puts it on; gives back what came off for it: Vec<str>, for the bag
 let off = g.hero.unequip(mut g.k, "head")           // a slot, or a thing by its name
 g.hero.equip_in(mut g.k, "off hand", "dagger")      // for a thing that fits two slots
 let line = g.hero.worn()                            // "head=steel helmet; main hand=great sword": save this text, send it
-g.hero.wear(mut g.k, line)                          // puts on just that. Every frame if you like: the same line costs nothing
+g.hero.wear(mut g.k, line)                          // puts on just that; "" is bare. The same line again costs nothing
 let armour = g.k.gear.sum(g.hero.worn(), "armour")  // for your rules; one thing: g.k.gear.number("steel helmet", "price")
-g.hero.ready(mut g.k, ["gold helmet"])              // makes it ahead: a chest that opens, a shop. A hero's list (up to 40, six of them files) comes ready by itself
+g.hero.ready(mut g.k, ["gold helmet"])              // makes it ahead: for a shop. A hero's list comes ready by itself
+g.hero.act("slash")                                 // a blow, after hero.learn("slash", kit.SLASH) in init; whom it hits is for your rules
 ```
-Nothing else to do: what is worn moves with the body, throws its shadow, and what lies under it is not drawn. A blow or a walk goes on through a change. Until a new thing is made, a few pictures, the old one stays.
-A thing is made for one body, so ten guards of one recipe share theirs, and people of other heights or builds each have their own: about 0.08 MB a piece. A sculpted model with pictures of 1,024 takes about 20 MB on the graphics card, once. Beyond 96 pieces, those that nobody wore for half a minute are given away and made anew when somebody wants them.
+What is worn moves with the body, throws its shadow and hides what lies under it. Until a new thing is made, a few pictures, the old one stays.
 
-**In a scene:** `npc who=baker-3 wears="head=steel helmet; main hand=iron sword"`. To be found: an entity with `gear name="steel helmet"` shows the thing itself, and with `pickup` below it `for q in g.level.take(g.hero.body.pos, 0.7) { g.bag.push(q.0.clone()) }` gives its name.
+**A new round** keeps all that is worn. To begin bare, in `restart`: `g.hero.wear(mut g.k, "")` and empty your bag; with the wardrobe `g.wardrobe_new([])` does both. Its bag is `g.wardrobe.has.bag`.
 
-**A blow** with what the main hand holds: `hero.learn("slash", kit.SLASH)` once, then `g.hero.act("slash")` when a key is pressed. Whom it hits is for your rules.
+**In a scene:** `npc who=baker-3 wears="head=steel helmet; main hand=iron sword"`. A thing to find is an entity with `gear name="steel helmet"` and `pickup`: `for q in g.level.take(g.hero.body.pos, 0.7) { bag.push(q.0.clone()) }`.
 
-**A new game begins bare** only if you say so, in `restart`: `g.bag.clear()` and `g.hero.wear(mut g.k, "")`; with the wardrobe `g.wardrobe_new([])`, where its bag is `g.wardrobe.has.bag`.
+**Your own model** (`file helmet.glb`): modelled round our figure with its joints (`bones model guide`), it bends with the body; without joints it sits on the head, hand or back. `hides=hair` or `hides=nothing` says what goes under it. A note `gear` in the file with `body=hips:0.172,0.110;chest:0.178,0.113` (half width, half depth in metres of the body it was made round) fits it to slim and stout people.
 
-**Your own model** (`file helmet.glb`): modelled around our figure, with its joints (`bones model guide`), it bends with the body. Without joints it sits on the one joint of its slot: head, hand, back. It grows with the height of who wears it. To slim and stout people it is fitted when its note `gear` says how wide the body it was made round is, half width and half depth in metres: `body=hips:0.172,0.110;chest:0.178,0.113`. Say `hides=hair` or `hides=nothing` when what lies under it should go or stay. A game that is built for players gets such files ready made and small.
+**Saving:** `@derive(logic.State) pub struct Kept { bag: Vec<str> = [], worn: str = "" }`, `logic.save("me", kept, 1)`, `logic.load("me", mut kept)`, then `wear`.
 
-**Saving:** `@derive(logic.State) pub struct Kept { bag: Vec<str> = [], worn: str = "" }`, `logic.save("me", kept, 1)`, `logic.load("me", mut kept)`, then `g.hero.wear(mut g.k, kept.worn)`.
-
-**What it cannot do:** only people of `cast` with our joints wear things, not animals and not models of your own with other joints. Boots of leather show through a tight greave: wear short ones. A wide gown lets the tip of a hip plate through. Painted people (`look painted`) wear painted pieces, whose edges are soft.
-A slip is named in the console with what there is: `gear: there is no thing "steel helm" in the list; near it: steel helmet`.
+**Limits:** only people of `cast` wear things. Boots of leather show through a tight greave; a wide gown lets the tip of a hip plate through. `look painted` has soft edges. People of one recipe and height share a thing, others each take 0.08 MB for it; a sculpted one takes about 20 MB, once.
+A slip is named in the console: `gear: there is no thing "steel helm" in the list; near it: steel helmet`.
 
 ## abilities
 packages: 
