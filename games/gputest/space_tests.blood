@@ -1,0 +1,117 @@
+namespace gputest
+
+/// These worlds once everything about them is made, seen from `eye` towards the middle.
+fn heavens(mut f: gfx.Frame, mut b: gfx.Batch, mut s: space.Space, belts: [space.Belt], eye: math.Vec3) -> Vec<u8> needs { rhi.Host } {
+    let stones = space.Stones {}
+    let cam = gfx.Camera { eye, target: math.Vec3.ZERO }
+    let env = gfx.Environment { open: true, sun_dir: math.Vec3.X, sun_color: math.Vec3.new(7.0, 6.8, 6.4), fog_density: 0.0 }
+    let left: u32 = 6
+    for _ in 0..200u32 {
+        b.clear()
+        if !belts.is_empty() { stones.grow(mut b) }
+        for r in belts { stones.push(mut b, r, 10.0, eye, SIDE.to_f32() * 0.5 / (cam.fov * 0.5).tan()) }
+        b.upload()
+        let c = rhi.Cmd.new()
+        s.update(mut f, mut c, 10.0, eye, cam.fov, SIDE)
+        f.begin(SIDE, SIDE, 10.0, cam, env, [])
+        for v in f.shadows() {
+            f.begin_shadow(mut c, v)
+            c.end()
+        }
+        f.begin_opaque(mut c)
+        b.draw(mut c)
+        s.draw(mut c)
+        c.end()
+        f.begin_late(mut c)
+        c.end()
+        f.finish(mut c)
+        assert c.submit()
+        // The light of a new backdrop comes a picture or two after it.
+        if !s.busy() { left -= 1 }
+        if left == 0 { break }
+    }
+    assert left == 0
+    assert rhi.take_error() == ""
+    rhi.read_pixels(rhi.SCREEN, SIDE, SIDE, true)
+}
+fn light_of(c: Rgb) -> i32 { c.r + c.g + c.b }
+fn quiet_sky() -> space.Backdrop { space.Backdrop { stars: 0.0, sun: 0.0 } }
+
+test "a world has a day, a night and nothing round it, and its ring lies beside it" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let batch = gfx.Batch.new(f)
+        let s = space.Space.new(f)
+        s.set_sky(quiet_sky())
+        let id = s.add(space.Planet { kind: .Rock, radius: 1.0, day: 0.0, tilt: 0.0 })
+        let eye = math.Vec3.new(0.0, 1.2, 5.0)
+        let px = heavens(mut f, mut batch, mut s, [], eye)
+        // The sun stands to the right.
+        let (day, night, out) = (light_of(pixel(px, 58, 48)), light_of(pixel(px, 36, 48)), light_of(pixel(px, 84, 48)))
+        app.log("space: day $day, night $night, beside it $out")
+        assert day > 120 && night < day / 4 && out < 6
+        s.ring(id, space.Rings { inner: 1.4, outer: 2.4 })
+        let ringed = heavens(mut f, mut batch, mut s, [], eye)
+        assert light_of(pixel(ringed, 76, 48)) > out + 30
+        // And goes again.
+        s.unring(id)
+        assert heavens(mut f, mut batch, mut s, [], eye) == px
+        s.free()
+    }
+}
+test "every kind of world can be made, and the same words make the same picture, byte for byte" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let batch = gfx.Batch.new(f)
+        let seen: Vec<Vec<u8>> = []
+        let names = ["earthlike", "ocean", "desert", "rock", "ice", "lava", "gas", "toxic"]
+        // Twice from nothing: maps, backdrop and pipelines.
+        for round in 0..2u64 {
+            let s = space.Space.new(f)
+            s.set_sky(quiet_sky())
+            let _ = s.add(space.Planet {})
+            for n in 0..names.len() {
+                s.change(0, space.Planet { radius: 1.0, seed: 3, ..space.Planet.named(names[n]) })
+                let px = heavens(mut f, mut batch, mut s, [], math.Vec3.new(1.6, 0.6, 3.0))
+                if round == 1 {
+                    assert px == seen[n]
+                    continue
+                }
+                let c = middle(px)
+                app.log("space: ${names[n]} ${c.r} ${c.g} ${c.b}")
+                assert light_of(c) > 40
+                for o in seen { assert o != px }
+                seen.push(px)
+            }
+            s.free()
+        }
+    }
+}
+/// How bright a whole picture is.
+fn light_in(px: [u8]) -> u64 {
+    let n: u64 = 0
+    for y in 0..SIDE { for x in 0..SIDE { n += light_of(pixel(px, x, y)).to_u64() } }
+    n
+}
+test "a nebula glows where it is said to be, and asteroids lie round their planet" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let batch = gfx.Batch.new(f)
+        let s = space.Space.new(f)
+        s.set_sky(space.Backdrop { nebula: 0.6, stars: 0.0, sun: 0.0, towards: math.Vec3.NEG_Z })
+        let (at, away) = (light_in(heavens(mut f, mut batch, mut s, [], math.Vec3.new(0.0, 0.0, 3.0))), light_in(heavens(mut f, mut batch, mut s, [], math.Vec3.new(0.0, 0.0, -3.0))))
+        app.log("space: towards the nebula $at, away from it $away")
+        assert at > 40000 && at > away * 2
+        s.set_sky(quiet_sky())
+        let eye = math.Vec3.new(0.0, 6.0, 12.0)
+        let bare = light_in(heavens(mut f, mut batch, mut s, [], eye))
+        let belt = space.Belt { n: 300, radius: 4.0, wide: 1.4, high: 0.3, size: 0.4 }
+        let full = light_in(heavens(mut f, mut batch, mut s, [belt], eye))
+        app.log("space: without a belt $bare, with it $full")
+        assert full > bare + 20000
+        s.free()
+    }
+}

@@ -68,6 +68,8 @@ pub const MAX_LIGHTS: u64 = 4096
     pub mirror: f32 = 0.0
     /// Nothing but slow clouds moves in the sky of `Frame.use_sky`: it is captured at a quarter of the pace. A sky sets it itself.
     pub calm: bool = false
+    /// Open space: no horizon that the sun could be under.
+    pub open: bool = false
 }
 /// A lamp. Its brightness is in `color`, which may be far above 1.
 @derive(Copy) pub struct Light {
@@ -518,6 +520,12 @@ pub fn Frame.use_sky(mut f: Frame, v: SkyViews) needs { rhi.Host } {
     f.sky.set(f.layout, Sky { wgsl: SKY_LENT, layout: f.lent_layout, group: rhi.group(f.lent_layout, [rhi.Bind.view(0, v.env)]), every: 3 }, false)
     if f.w != 0 { f.regroup() }
 }
+/// Takes the sky that `use_sky` lent back out, for a time without air: what `set_sky` gives counts from then on. Hand it to `use_sky` to return.
+pub fn Frame.take_sky(mut f: Frame) -> Option<SkyViews> needs { rhi.Host } {
+    let v = f.lent.take()
+    if v.is_some() && f.w != 0 { f.regroup() }
+    v
+}
 /// Group 0 without the sky's own textures: for the compute passes that write them.
 pub fn Frame.group_for_sky(f: Frame) -> rhi.Group { f.build }
 /// The group for `lean_layout`. Set it yourself inside a compute pass.
@@ -834,7 +842,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, given: Camera, env: 
     f.looks_back = env.contact > 0.0 || env.mirror > 0.0 || (shaped > 0 && [l for l in lights if l.contact > 0.0].len() > 0)
     f.chain.prepare(f.look(), f.looks_back, f.whole())
     // Each joins with the first frame that has it, and brings nothing else with it: together they take a driver twice as long as all the light of a plain surface.
-    if !f.sunny { f.sunny = f.needs("sunlit", std.f32.smoothstep(-0.07, 0.0, sun.y) > 0.0 && env.sun_color.length_sq() > 0.0) }
+    if !f.sunny { f.sunny = f.needs("sunlit", daylight(env, sun) > 0.0 && env.sun_color.length_sq() > 0.0) }
     if !f.listed { f.listed = f.needs("lamplist", n - shaped > FEW) }
     // Longer than a second no sky is held back.
     if f.dawn is .Some(_) && (rhi.part_there("ambient") || (time - f.dawned).abs() > 1.0) { if f.dawn.take() is .Some(s) { f.sky.set(f.layout, move s, f.lent.is_none()) } }
@@ -901,7 +909,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, given: Camera, env: 
     for c in f.cascades { push_mat(mut u, c.vp) }
     for v in far { u.push(v) }
     push4(mut u, camera.eye, shader_seconds(time))
-    push4(mut u, sun, std.f32.smoothstep(-0.07, 0.0, sun.y))
+    push4(mut u, sun, daylight(env, sun))
     push4(mut u, env.sun_color, camera.shift.x)
     push4(mut u, env.zenith, camera.shift.y)
     push4(mut u, env.horizon, if f.look().soft_sun { 1.0 } else { 0.0 })
@@ -1045,8 +1053,10 @@ fn Frame.plan_roof(mut f: Frame, fwd: math.Vec3) needs { rhi.Host } {
         }
     }
     let shown = on && f.roof_drawn != 0
-    rhi.write_f32(f.uni, ROOF_AT, [f.roof.x, f.roof.z, 1.0 / ROOF_SIZE, f.roof.y + ROOF_REACH, 0.5 / ROOF_REACH, if shown { f.env.roofs.clamp(0.0, 1.0) } else { 0.0 }, std.f32.max(f.env.skylight, 0.0) - 1.0, 0.0])
+    rhi.write_f32(f.uni, ROOF_AT, [f.roof.x, f.roof.z, 1.0 / ROOF_SIZE, f.roof.y + ROOF_REACH, 0.5 / ROOF_REACH, if shown { f.env.roofs.clamp(0.0, 1.0) } else { 0.0 }, std.f32.max(f.env.skylight, 0.0) - 1.0, if held.space() && f.env.open { 1.0 } else { 0.0 }])
 }
+/// Whether the sun is up, 0..1.
+fn daylight(e: Environment, sun: math.Vec3) -> f32 { if held.space() && e.open { 1.0 } else { std.f32.smoothstep(-0.07, 0.0, sun.y) } }
 /// Plain lights with shadows go first, in slot order, so a shader finds a light's shadow by its index; then the other plain ones,
 /// then those of `shaped.blood`, which carry the number of their shadow.
 /// Returns what it wrote for them.
