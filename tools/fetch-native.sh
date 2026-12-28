@@ -5,6 +5,7 @@
 #   finds the libraries themselves when a game starts, so a player needs none of them, and one with only X11 or only ALSA is fine.
 #   Linux also gets third_party/sysroot: the C library of Debian 11 (glibc 2.31), which tools/pack.sh links releases against.
 # tools/fetch-native.sh windows: the libraries for 64-bit Windows, all prebuilt, from any system; on Windows itself also without the word. See docs/WINDOWS.md.
+# tools/fetch-native.sh ios: on a Mac with Xcode, the libraries for iPhone and iPad and for their simulator, beside those of the Mac. See docs/PHONES.md.
 set -eu
 case "$(uname -s)" in MINGW*|MSYS*) [ $# -gt 0 ] || set -- windows ;; esac
 # Git for Windows brings no unzip, but the tar of Windows itself reads zip files.
@@ -22,6 +23,25 @@ Install these development packages and run this again:
 TEXT
 }
 ver=v29.0.1.1
+v=3.4.14; sdl_sum=30d4aa2b3037718142b32dffd4e72f917ebb6cc5227150e7bb9c45efb2153aeb
+if [ "${1:-}" = ios ]; then
+  # What is missing is said before anything is fetched.
+  for k in iphoneos iphonesimulator; do xcrun --sdk $k --show-sdk-path >/dev/null 2>&1 || { echo "missing: Xcode with the SDK of iOS. The Command Line Tools alone do not have it: docs/PHONES.md says how to get it." >&2; exit 1; }; done
+  for p in curl unzip cmake; do command -v $p >/dev/null || { echo "missing: $p. Run: brew install $p" >&2; exit 1; }; done
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-$v/SDL3-$v.tar.gz" -o "$tmp/sdl.tgz"; echo "$sdl_sum  $tmp/sdl.tgz" | sum; tar xzf "$tmp/sdl.tgz" -C "$tmp"
+  while read -r d k a h; do
+    curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/$ver/$a" -o "$tmp/$a"; echo "$h  $tmp/$a" | sum
+    rm -rf "wgpu/$d" "$sdl/$d"; mkdir -p "wgpu/$d"; unzip -qo "$tmp/$a" -d "wgpu/$d"; rm -f "wgpu/$d"/lib/*.dylib; echo "wgpu-native $ver ready in engine/rhi/third_party/wgpu/$d"
+    # Blood's own code asks for iOS 17.4. Without HIDAPI and the sensors, for an app that names Bluetooth or the motion of the phone has to tell the App Store what for; gamepads come through Apple's GameController.
+    cmake -S "$tmp/SDL3-$v" -B "$tmp/$d" -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=$k -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.4 -DCMAKE_BUILD_TYPE=Release -DSDL_STATIC=ON -DSDL_SHARED=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_CAMERA=OFF -DSDL_RENDER=OFF -DSDL_HIDAPI=OFF -DSDL_SENSOR=OFF -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_PREFIX="$sdl/$d" > "$tmp/cmake.txt" 2>&1 || { cat "$tmp/cmake.txt" >&2; exit 1; }
+    cmake --build "$tmp/$d" -j "$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >/dev/null && cmake --install "$tmp/$d" >/dev/null; echo "SDL $v ready in engine/plat/third_party/sdl3/$d"
+  done <<LIST
+ios-arm64 iphoneos wgpu-ios-aarch64-release.zip e36c9913b9e5095a530fa9121c50b16a4e3dd020e1eebf601f2f47ce24d56941
+ios-sim-arm64 iphonesimulator wgpu-ios-aarch64-simulator-release.zip 750e706765bef3744313745194774d095c916fc21d2a0e7d4d7b0bc4d0c92789
+LIST
+  exit
+fi
 case "${1:-$(uname -sm)}" in
   windows) a=wgpu-windows-x86_64-msvc-release.zip; d=windows; h=7e67d7445c42aeb85e30f88930fd8d7d83ee769e3390aeb1ada75ebf3cf78132 ;;
   "Darwin arm64") a=wgpu-macos-aarch64-release.zip; d=macos-arm64; h=a5797a37b1adf720bcd5dcffb291edbbd5b7b14be0a3874c28e6393a655a7a3e ;;
@@ -49,7 +69,6 @@ curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/$ver/$a" -o 
 echo "$h  $tmp/$a" | sum
 mkdir -p "wgpu/$d" && unzip -qo "$tmp/$a" -d "wgpu/$d" && rm -f "wgpu/$d"/lib/*.dylib "wgpu/$d"/lib/*.so "wgpu/$d"/lib/*.pdb "wgpu/$d/include/webgpu/wgpu_rays.h"
 echo "wgpu-native $ver ready in engine/rhi/third_party/wgpu/$d"
-v=3.4.14
 if [ "$d" = windows ]; then
   curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-$v/SDL3-devel-$v-VC.zip" -o "$tmp/sdl.zip"
   echo "2fe279e70d426e9c644b625acb3083eb3cfb263a92f2c5718aff18d24a8b6e96  $tmp/sdl.zip" | sum
@@ -74,7 +93,7 @@ LIST
   rm -rf sysroot "$tmp/sysroot/etc" "$tmp/sysroot/usr/share"; cp -RL "$tmp/sysroot" sysroot; echo "glibc 2.31 ready in third_party/sysroot"
 fi
 curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-$v/SDL3-$v.tar.gz" -o "$tmp/sdl.tgz"
-echo "30d4aa2b3037718142b32dffd4e72f917ebb6cc5227150e7bb9c45efb2153aeb  $tmp/sdl.tgz" | sum
+echo "$sdl_sum  $tmp/sdl.tgz" | sum
 tar xzf "$tmp/sdl.tgz" -C "$tmp"
 # SDL is built with this machine's headers. What glibc 2.38 added must stay out of it, or no older system could start a game: strlcpy and
 # its family, and the C23 forms of strtol and scanf that new headers put in place of the old ones.

@@ -22,7 +22,9 @@ void bones_fail(const char *fmt, ...);
 typedef struct { void **p; uint16_t *g; uint32_t n, cap; uint32_t *fr; uint32_t nf, cf; } Tab;
 enum { SLOT_BITS = 20, SLOTS = 1 << SLOT_BITS };
 // BONES_GPU=webgl2: the engine then takes the ways that it takes in a browser without WebGPU, to look at them and test them here. The card still computes, for those ways are compute shaders that paint.
-static int without_compute(void) { const char *m = getenv("BONES_GPU"); return m && (!strcmp(m, "webgl2") || !strcmp(m, "software")); }
+// The same by itself on a card that WebGPU would not take: the simulator of iOS and some old phones draw nothing whose count the card wrote, or give a shader four storage buffers where the engine counts on eight.
+static int falls_short, small; // small: BONES_GPU=small, as little as such a card has, to try it on any other
+static int without_compute(void) { const char *m = getenv("BONES_GPU"); return falls_short || (m && (!strcmp(m, "webgl2") || !strcmp(m, "software"))); }
 // This machine has no graphics card: its driver draws with the processor (Mesa's lavapipe, SwiftShader, WARP). BONES_GPU=card draws in full all the same.
 static int by_hand;
 static int software(void) { const char *m = getenv("BONES_GPU"); return by_hand || (m && !strcmp(m, "software")); }
@@ -145,6 +147,8 @@ static uint32_t fit(uint32_t v) { return v < 1 ? 1 : v > lim.maxTextureDimension
 // This handler is newer than the driver's, so it comes first, and it ends the program there.
 static void leave(int status, void *u) { (void)u; fflush(NULL); _exit(status); }
 #endif
+// Whether the card takes the count of a draw from a buffer. No limit or feature says so: only the attempt does.
+static int indirect(void) { static int is = -1; if (small) return 0; if (is >= 0) return is; char *said = NULL; aside = &said; WGPUBufferDescriptor b = { .usage = WGPUBufferUsage_Indirect, .size = 32 }; WGPUBuffer t = wgpuDeviceCreateBuffer(D, &b); wgpuDevicePoll(D, 0, NULL); aside = NULL; if (t) wgpuBufferRelease(t); is = !said; free(said); return is; }
 static int32_t start(WGPUSurface surf, uint32_t w, uint32_t h) {
   if (D) return 0; S = surf; SF = WGPUTextureFormat_BGRA8Unorm;
   // A game that is only simulated needs no graphics card, nor a driver: every call then answers quietly with nothing.
@@ -165,9 +169,11 @@ static int32_t start(WGPUSurface surf, uint32_t w, uint32_t h) {
   has_rays = wgpuAdapterHasFeature(A, rays) && !(no && !strcmp(no, "0")) && !(mode && (!strcmp(mode, "low") || without_compute())); has_marks = has_rays && has_ts && wgpuAdapterHasFeature(A, marks);
   if (has_rays) f[nf++] = rays; if (has_marks) f[nf++] = marks;
 #endif
-  if (mode && (!strcmp(mode, "low") || without_compute())) { nf = 0; const char *t = getenv("BONES_TIMES"); if (!(t && *t == '1')) has_ts = 0; else if (has_ts) f[nf++] = WGPUFeatureName_TimestampQuery; if (without_compute() && wgpuAdapterHasFeature(A, WGPUFeatureName_IndirectFirstInstance)) f[nf++] = WGPUFeatureName_IndirectFirstInstance; lim = (WGPULimits)WGPU_LIMITS_INIT; } // what every browser has, and nothing more, but for a clock to measure with
+  small = mode && !strcmp(mode, "small");
+  if (mode && (small || !strcmp(mode, "low") || without_compute())) { nf = 0; const char *t = getenv("BONES_TIMES"); if (!(t && *t == '1')) has_ts = 0; else if (has_ts) f[nf++] = WGPUFeatureName_TimestampQuery; if (without_compute() && wgpuAdapterHasFeature(A, WGPUFeatureName_IndirectFirstInstance)) f[nf++] = WGPUFeatureName_IndirectFirstInstance; lim = (WGPULimits)WGPU_LIMITS_INIT; if (small) lim.maxStorageBuffersPerShaderStage = 4; } // what every browser has, and nothing more, but for a clock to measure with
   WGPUDeviceDescriptor d = { .requiredFeatureCount = nf, .requiredFeatures = f, .requiredLimits = &lim, .uncapturedErrorCallbackInfo = { .callback = on_err }, .deviceLostCallbackInfo = { .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_lost } };
   wgpuAdapterRequestDevice(A, &d, (WGPURequestDeviceCallbackInfo){ .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_device }); if (!D) return -2; wgpuDeviceGetLimits(D, &lim); lim.nextInChain = NULL;
+  if (lim.maxStorageBuffersPerShaderStage < 8 || !indirect()) { falls_short = 1; fprintf(stderr, "[bones] This device lacks what the full picture needs (%u storage buffers for a shader, 8 are needed%s): Bones draws as in a browser without WebGPU. A newer device shows more\n", lim.maxStorageBuffersPerShaderStage, indirect() ? "" : "; no indirect draws"); }
 #ifdef __GLIBC__
   static int once; if (!once++) on_exit(leave, NULL);
 #endif
@@ -248,7 +254,7 @@ uint32_t bones_gpu_error(uint8_t *o, size_t n) { uint32_t k = errn < n ? errn : 
 uint32_t bones_gpu_error_count(void) { return errcount; }
 uint32_t bones_gpu_note(const uint8_t *p, size_t n) { if (n > 15 && (!memcmp(p, "without WebGPU ", 15) || !memcmp(p, "shader refused:", 15))) { static uint32_t said[64]; uint32_t h = 2166136261u, i = 0; for (size_t k = 0; k < n; k++) h = (h ^ p[k]) * 16777619u; h |= 1; while (i < 63 && said[i] && said[i] != h) i++; if (said[i] != h) { said[i] = h; fprintf(stderr, "[bones] %.*s\n", (int)n, (const char *)p); } return 0; }
   const char *e = getenv("BONES_MODELS"); if (!e || *e != '1') return 0; if (n) fprintf(stderr, "[model] %.*s\n", (int)(n > 4000 ? 4000 : n), (const char *)p); return 1; }
-uint32_t bones_gpu_buffer(uint32_t size, uint32_t usage) { if (!D) return 0; if (size > 0xfffffffcu || !usage || usage >> 10) { bones_fail("buffer: %u bytes with usage %u make no sense", size, usage); return 0; } WGPUBufferDescriptor d = { .usage = usage, .size = (size + 3u) & ~3u }; uint32_t e = errcount;
+uint32_t bones_gpu_buffer(uint32_t size, uint32_t usage) { if (!D) return 0; if (size > 0xfffffffcu || !usage || usage >> 10) { bones_fail("buffer: %u bytes with usage %u make no sense", size, usage); return 0; } if (small && usage & WGPUBufferUsage_Indirect) { bones_fail("buffer: this card draws nothing whose count it wrote itself: ask rhi.caps().compute before you make a buffer for that"); return 0; } WGPUBufferDescriptor d = { .usage = usage, .size = (size + 3u) & ~3u }; uint32_t e = errcount;
 #ifdef RAYS
   if (has_rays && usage & (WGPUBufferUsage_Vertex | WGPUBufferUsage_Index)) d.usage |= WGPUBufferUsage_BlasInput | WGPUBufferUsage_CopySrc; // any mesh may be traced
 #endif
