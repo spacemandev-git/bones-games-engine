@@ -40,6 +40,7 @@ In headless Chromium those 30 ran on the RTX 5090 and 28 of them on the GB10; th
    ```
 
 A game packed by `tools/pack.sh` needs only glibc 2.31 or newer, a Vulkan driver and its loader (`libvulkan.so.1`). X11, Wayland and sound libraries are loaded when present.
+A game with a [film](../engine/video/README.md#linux) brings its own small player, 0.34 MB packed, and needs the film as `.webm`: `tools/bones video add film.mov my_game` makes it. Seen without a window only; [what is not tried](../engine/video/README.md#not-tried-on-a-real-machine).
 
 Playwright keeps its browsers in one folder for all projects (`~/.cache/ms-playwright`), and an install removes those that no project it knows of still uses.
 If other checkouts share the machine, install with `PLAYWRIGHT_SKIP_BROWSER_GC=1`. `CHROME=path` makes the tools use a browser of your own.

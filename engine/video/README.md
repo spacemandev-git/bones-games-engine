@@ -85,6 +85,8 @@ is heard now, and shows the picture of that moment. A game that stands still for
 | Media Foundation | `film_windows.c` | on Windows 10: all below |
 | AVFoundation | `film_apple.m` | only read by a compiler, against stand-ins for Apple's headers |
 | MediaCodec | `film_android.c` | only read by a compiler, against stand-ins for the NDK's headers |
+| dav1d and Opus | `webm.c` | on Linux, without a window and without a loudspeaker: all below |
+| GStreamer | `gstreamer.c` | the same, with version 1.28 |
 
 **On Windows 10** (RTX 5080, Ryzen 7 5800X, other work beside it), a film of 1920x1080 with 30 pictures a second:
 
@@ -97,8 +99,33 @@ is heard now, and shows the picture of that moment. A game that stands still for
 | 100 films one after the other | `.mp4`: memory and handles as after the first ten. `.webm`: two handles a film stay behind in Windows |
 | The program | 38 kB larger, whether a game has a film or not |
 
-**To try it on another system:** `sh tools/test-films.sh` tests `film.c` with a film made in the test, and then, on macOS and Windows, what the system makes of seventeen files, turned, silent and damaged. `tools/film-look.sh FILE` tells of one.
+**On Linux** (Core Ultra 9 285K, much other work beside it). No graphics card and no loudspeaker took part, both had stand-ins; decoding was timed on one of the small cores:
+
+| | |
+| --- | --- |
+| From opening to the first picture | 40 ms on average over 50 films, 155 at worst; by GStreamer 0.4 to 0.5 s, and up to 2.4 s with a version before 1.18 |
+| The game's own thread, in a frame | 0.03 ms for two films, without what the card's driver does |
+| Decoding 1920x1080, on the film's thread | 5.6 ms a picture for a film from `bones video add` (17 % of such a core at 30 pictures a second), 7 ms at 8 Mbit a second, 10 ms for noise at 15 |
+| Sound and picture | at each of 50 beeps at most one picture of the film (33 ms) apart: loops, a pause, a jump, a stutter of 0.4 s, twice the speed |
+| 50 films one after the other | 13.8 MB after ten, 14.0 after fifty; no thread, file or texture stays behind |
+| Damaged files | 900 with the address sanitizer and 67,000 runs of a fuzzer: no crash |
+| Exact pictures | 840 pictures of three films, the same bytes as from ffmpeg |
+
+**To try it on another system:** `sh tools/test-films.sh` tests `film.c` with a film made in the test, and then, on macOS and Windows, what the system makes of seventeen files, turned, silent and damaged; on Linux `tools/test-webm.sh` does that. `tools/film-look.sh FILE` tells of one.
 Then see and hear `games/video_demo`; `WHEN="60P 120P 180J 240F 300G"` presses its keys in those frames: stop, on, jump, twice as fast, as it was. The bar on top of its films counts sixtieths of a second, and a beep comes with each full one.
+
+## Not tried on a real machine
+Whoever has one of these can tell us more than another test here. `games/video_demo` is made for it.
+- **macOS, iPhone, iPad, Android**: nothing of it has run. Compilers have read it, no more.
+- **Linux with a window and a loudspeaker.** Every picture of a game with a film was drawn without a window and in software, and runs without a window have no sound. So nobody has seen it on a card by AMD, Intel or NVIDIA, or heard it through PipeWire, PulseAudio or ALSA.
+- **Linux on a slow machine**: a Steam Deck, a laptop of 2015. From the numbers above we expect about 37 % of a core that is 2.2 times slower; that is reckoned, not measured.
+- **Linux on arm64**: on one machine the player builds and its pictures are right. Its sound, film grain and damaged files were not tried, nor a packed game.
+- **Another Linux than ours.** The packed game was unpacked and run on the machine that made it. That it needs no more than glibc 2.31 is checked by the names in it, not on an old system.
+- **GStreamer** in other versions, and with the decoders of a graphics card, which we leave aside on purpose.
+- **Long films.** Ours had 4 to 20 seconds, and the longest run in which sound and picture were compared took 24. Ten minutes in one go, or a file of a gigabyte, nobody has played.
+- **Windows** 11, N and KN, and cards by AMD and Intel; one PC with Windows 10 was tried.
+- **The pair in browsers.** Chromium 148 and Firefox 150 on Linux play both `.webm` files of `video_demo`, and with a broken `.mp4` the game in Chromium goes over to the `.webm`. In Firefox the game itself did not start without a window, for want of WebGL there. Edge and Safari have not seen the pair.
+- **`bones video add`** with another ffmpeg than one with libx264 and SVT-AV1, on Linux. Fedora's `ffmpeg-free` brings another encoder for H.264, and for that the call is written but has not run.
 
 ## What was turned down
 - **A `Film` object that the game steps and draws itself.** Three calls every frame instead of one line, and each forgotten one is a black screen.
