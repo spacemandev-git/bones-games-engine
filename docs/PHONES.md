@@ -3,7 +3,7 @@
 `tools/bones phone` makes an app of any game, from the same source as on a PC and in browsers. This page is about iOS; [PHONES_ANDROID.md](PHONES_ANDROID.md) is about Android. Both read the same few lines
 of a game and know the same commands.
 
-**How far it is.** TODO(number: docs/PHONES.md, what was tried in a simulator and what on a phone; no Xcode was on the machine this was written on).
+**How far it is.** Tried in the simulator of an iPhone 17 with iOS 26.5 and Xcode 26.6, on a Mac mini M4: `start_third`, `start_side`, `start_tiles`, `start_coop`, `ui_demo` and `show_isle` with real touches and the system's keyboard, turning, leaving and coming back, saves after the system ended the game, a room with a Mac, and an iPad mini. The archive for the App Store was made without a signature. **No real iPhone or iPad has run it yet**, and nothing was signed or sent to Apple: see "A simulator is not a phone".
 
 ## In short
 ```sh
@@ -14,7 +14,7 @@ tools/bones phone picture my_game --system ios     # what the screen shows, notc
 tools/bones phone stop my_game --system ios
 tools/bones phone store my_game --system ios       # the .ipa for the App Store; nothing is uploaded
 ```
-A game that runs there also answers `bones state`, `look`, `play`, `set`, `call`, `time` and `log`, as one on the PC does: simulator and Mac share their files. `--device "iPhone 16e"` names a simulator.
+The first build of a game takes two to three minutes, later ones half a minute. A game that runs there also answers `bones state`, `look`, `play`, `set`, `call`, `time` and `log`, as one on the PC does: simulator and Mac share their files. `--device "iPhone 16e"` names a simulator.
 
 ## What you need
 A Mac with an Apple chip and Xcode 26 or newer. The Command Line Tools alone have no iOS.
@@ -43,19 +43,22 @@ encryption none              # only for games with rooms or servers, see below
 ```
 
 ## What is different on a phone
-- **The keyboard** comes when a text field waits and goes after it. `kit` does that; a game without it calls `app.App.keyboard(ui.wants_keyboard())` after `Ui.finish`.
+- **The keyboard** comes when a text field waits and goes after it, and the picture moves up so that the field stays above it. `kit` does that; a game without it calls `app.App.keyboard(ui.wants_keyboard())` after `Ui.finish`.
+  Autocorrection works as in any app; with a real keyboard at the phone it is off, because SDL could not take the old word away. Emoji and Chinese are drawn by iOS itself where a game asks for text in every language (`speak`).
 - **Another app, a call, the home button:** `EV_BLUR` comes, the sound stops, and the game has that one frame to save in. Then it stands still until the player is back. The system may end it meanwhile without another word,
-  so save then, or as you always do at every step that counts. `kit` opens its pause menu.
+  so save then, or as you always do at every step that counts. `kit` opens its pause menu, and saves settings that are just being changed.
+- **Turning:** with `orientation any` the picture follows the phone. A game for one way up fills an iPad only when that is held so; since iPadOS 26 it stands smaller in the middle otherwise.
 - **The edges:** `kit` keeps its interface clear of notch, round corners and home bar. Without it, `app.App.edges` tells how wide they are.
 - **Fingers:** `KitDesc.touch_controls` has a stick on the left, the camera on the right and a button for each action, from the first picture on.
-- **Sound** is silenced by the switch or button on the side of the phone, and music that plays goes on beside the game.
-- **Gamepads** come through Apple's GameController: those that iOS knows, without their gyro.
+- **Sound** opens beside the game, a moment after the first picture. It is silenced by the switch or button on the side of the phone, and music that plays goes on beside the game.
+- **Gamepads** come through Apple's GameController: those that iOS knows, without their gyro. Not tried yet.
 - **Saves** are in the app's own folder. iCloud keeps a copy, and they go with the app when it is deleted.
 - **Threads** are real where `main` of the game provides `PoolTasks`.
 
 ## A simulator is not a phone
-The graphics card of the simulator draws nothing whose count the card wrote itself and gives a shader four storage buffers where Bones wants eight. Bones notices and draws as in a browser without WebGPU, with one line
-in the log: no particles, plainer light. **So a picture from the simulator is not what a phone shows.** For that look at the native build on the Mac; `BONES_GPU=small` shows on any machine what the simulator will.
+The graphics card of the simulator draws nothing whose count the card wrote itself. Bones notices and draws as in a browser without WebGPU, with one line in the log: no particles, plainer light. **So a picture from the simulator is not what a phone shows.** For that look at the native build on the Mac; `BONES_GPU=small` shows on any machine what the simulator will.
+
+The simulator also hides the keyboard of the Mac from a game, for a phone in the hand has none; `SIMCTL_CHILD_BONES_KEYS=1` leaves it.
 
 Only a real phone can prove: the full picture on its own card, speed, heat and battery, fingers instead of a mouse, the switch for silence, headphones, a call that comes in between, the rumble of a gamepad, and that the system
 ends the game in the background and nothing is lost. The weakest one that counts is an iPhone 12.
@@ -69,7 +72,8 @@ Bones never signs in anywhere and touches no certificate. This is done once, by 
    `mkdir -p ~/.config/bones && echo ABCDE12345 > ~/.config/bones/apple-team`. For a single command `BONES_APPLE_TEAM` does the same.
 4. `tools/bones phone build my_game --system ios`, then open `build/phone/ios/my_game/my_game.xcodeproj`. Choose the target, **Signing & Capabilities**, and look that **Automatically manage signing** is on and shows no
    fault: Xcode then registers the id of the game. The project is written anew by every build, so change nothing in it by hand.
-5. **To try it on your phone:** plug it in, allow **Developer Mode** on it (Settings, Privacy & Security), choose it at the top of Xcode and press the **play** button. For that the library for the phone must be there: run `phone store` once before.
+5. **To try it on your phone:** plug it in, allow **Developer Mode** on it (Settings, Privacy & Security), run
+   `tools/bones phone build my_game --system ios --device phone`, open the project, choose the phone at the top of Xcode and press the **play** button.
 
 ## For the App Store
 `tools/bones phone check` says what a game still lacks, and `phone store` refuses until that is mended. Then it makes `build/phone/ios/my_game/store/my_game.ipa`. The first time, before Apple's profile for the store exists, let Xcode make it:

@@ -190,7 +190,9 @@ void bones_plat_typing_at(float x, float y, float w, float h) { SDL_Rect r = { (
   if (typing != 3) type_there(); else if (other && SDL_ScreenKeyboardShown(win)) { SDL_StopTextInput(win); type_there(); } }
 #else
 static void typing_waits(void) {}
-void bones_plat_keyboard(uint32_t on) { if (win && !(PHONE && on && SDL_TextInputActive(win) && SDL_ScreenKeyboardShown(win))) { if (on) SDL_StartTextInput(win); else SDL_StopTextInput(win); } }
+// With a real keyboard at the phone SDL leaves the deletions to its keys, and a word that iOS corrects would come behind the wrong one: nothing is corrected then.
+static void typing_on(void) { SDL_PropertiesID p = SDL_CreateProperties(); SDL_SetBooleanProperty(p, SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, !SDL_HasKeyboard()); SDL_StartTextInputWithProperties(win, p); SDL_DestroyProperties(p); }
+void bones_plat_keyboard(uint32_t on) { if (win && !(PHONE && on && SDL_TextInputActive(win) && SDL_ScreenKeyboardShown(win))) { if (on && PHONE) typing_on(); else if (on) SDL_StartTextInput(win); else SDL_StopTextInput(win); } }
 #endif
 static SDL_AudioStream *sound(void) { SDL_AudioSpec s = { SDL_AUDIO_F32, 2, 48000 }; return SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &s, NULL, NULL); }
 // A phone opens its sound beside the game: that takes a while, and a device that never answers would hold the screen for ever. Until then `queued` says that nobody hears.
@@ -338,7 +340,14 @@ static int font_path(char *o, size_t cap, const char *name) {
   const char *base = SDL_GetBasePath(), *r = getenv("BONES_ASSETS"); int packs = *name == '*'; name += packs; if (!packs && (font_at(o, cap, r ? r : ".", "/fonts/", name) || font_at(o, cap, base, "fonts/", name))) return 1;
   if (font_at(o, cap, ".", "/engine/ui/packs/", name) || font_at(o, cap, base, "../engine/ui/packs/", name)) return 1;
   if (packs) return 0;
-#if defined(__APPLE__)
+#if defined(SDL_PLATFORM_IOS)
+  // The same fonts as on a Mac lie in folders of their own there, without the spaces in their names, and some are called otherwise. Emoji and Chinese are missing here: ios.c has the system draw them.
+  static const char *in[] = { "Core", "CoreAddition", "LanguageSupport", "AppFonts", "WebFonts", "CoreUI", "UnicodeSupport" }, *as[][2] = { { "\xe3\x83\x92\xe3\x83\xa9\xe3\x82\xae\xe3\x83\x8e\xe8\xa7\x92\xe3\x82\xb4\xe3\x82\xb7\xe3\x83\x83\xe3\x82\xaf W4.ttc", "HiraginoKakuGothic.ttc" }, { "Bangla Sangam MN.ttc", "KohinoorBangla.ttc" }, { "Gujarati Sangam MN.ttc", "KohinoorGujarati.ttc" },
+    { "Telugu Sangam MN.ttc", "KohinoorTelugu.ttc" }, { "Tamil MN.ttc", "TamilSangamMN.ttc" }, { "Gurmukhi Sangam MN.ttc", "MuktaMahee.ttc" }, { "Kannada Sangam MN.ttc", "NotoSansKannada.ttc" }, { "Oriya Sangam MN.ttc", "NotoSansOriya.ttc" }, { "Kefa.ttc", "KefaIII.ttf" } };
+  char close[256]; size_t k = 0; for (const char *c = name; *c && k < sizeof close - 1; c++) if (*c != ' ') close[k++] = *c; close[k] = 0; char dir[96];
+  for (size_t i = 0; i < sizeof in / sizeof *in; i++) { snprintf(dir, sizeof dir, "/System/Library/Fonts/%s/", in[i]); if (font_at(o, cap, dir, "", close)) return 1; for (size_t j = 0; j < sizeof as / sizeof *as; j++) if (!strcmp(as[j][0], name) && font_at(o, cap, dir, "", as[j][1])) return 1; }
+  return 0;
+#elif defined(__APPLE__)
   const char *home = getenv("HOME"); return font_at(o, cap, "/System/Library/Fonts/", "", name) || font_at(o, cap, "/System/Library/Fonts/Supplemental/", "", name) || font_at(o, cap, "/Library/Fonts/", "", name) || font_at(o, cap, home, "/Library/Fonts/", name);
 #elif defined(_WIN32)
   return font_at(o, cap, getenv("WINDIR"), "\\Fonts\\", name) || font_at(o, cap, getenv("LOCALAPPDATA"), "\\Microsoft\\Windows\\Fonts\\", name);
@@ -359,7 +368,7 @@ uint32_t bones_plat_font_open(const uint8_t *p, size_t n) { char name[256], f[20
 int32_t bones_plat_font_size(uint32_t t) { return t && t < 32 && faces[t].io && faces[t].n >= 0 && faces[t].n < INT32_MAX ? (int32_t)faces[t].n : -2; }
 uint32_t bones_plat_font_part(uint32_t t, uint32_t at, uint8_t *o, size_t n) { if (!t || t >= 32 || !faces[t].io || SDL_SeekIO(faces[t].io, at, SDL_IO_SEEK_SET) < 0) return 0; return (uint32_t)SDL_ReadIO(faces[t].io, o, n); }
 void bones_plat_font_close(uint32_t t) { if (t && t < 32 && faces[t].io) { SDL_CloseIO(faces[t].io); faces[t].io = NULL; } }
-#if !defined(__ANDROID__) // android.c
+#if !defined(SDL_PLATFORM_ANDROID) && !defined(SDL_PLATFORM_IOS) // android.c, ios.c
 int32_t bones_plat_font_ink(const uint8_t *p, size_t n, float em, uint32_t thick, float *f, size_t fn, uint8_t *o, size_t cap) { (void)p; (void)n; (void)em; (void)thick; (void)f; (void)fn; (void)o; (void)cap; return -1; } // see engine/ui/chain.blood: natively the system's font files do
 #endif
 int32_t bones_plat_font_png(const uint8_t *p, size_t n, uint32_t *wh, size_t k, uint8_t *o, size_t cap) { if (k < 2) return -1; SDL_IOStream *io = SDL_IOFromConstMem(p, n); SDL_Surface *a = io ? SDL_LoadPNG_IO(io, true) : NULL, *b = a ? SDL_ConvertSurface(a, SDL_PIXELFORMAT_RGBA32) : NULL; int32_t m = -1; SDL_DestroySurface(a);
