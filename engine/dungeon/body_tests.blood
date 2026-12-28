@@ -1,0 +1,92 @@
+namespace dungeon
+
+// Walks a level with the width of a body, on a grid of a quarter of a metre: what is free tile by tile may still be too narrow between two things.
+
+const WIDE: f32 = 0.32
+/// What a body cannot get to, or nothing.
+fn stuck(d: Dungeon) -> str {
+    let m = d.n * 4
+    let free: Vec<Vec<bool>> = []
+    for s in 0..d.tiles.len().to_u32() {
+        let row: Vec<bool> = Vec.filled((m * m).to_u64(), false)
+        for j in 0..m { for i in 0..m {
+            let (x, z) = (i / 4, j / 4)
+            let a = d.area_of(s, x, z)
+            if a < 0 { continue }
+            // The rock of a mine stands in.
+            let need = WIDE + (if d.style == "mine" && d.areas[a.to_u64()].kind is .Room { 0.2 } else { 0.0 })
+            let (px, pz) = ((i % 4).to_f32() * 0.25 + 0.125, (j % 4).to_f32() * 0.25 + 0.125)
+            let good = true
+            for q in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                let gx = if q.0 < 0 { px } else if q.0 > 0 { 1.0 - px } else { 0.0f32 }
+                let gz = if q.1 < 0 { pz } else if q.1 > 0 { 1.0 - pz } else { 0.0f32 }
+                if gx.hypot(gz) < need && d.area_of(s, x + q.0, z + q.1) < 0 { good = false }
+            }
+            row[(j * m + i).to_u64()] = good
+        } }
+        free.push(row)
+    }
+    for b in d.boxes {
+        let s = d.storey_at(b.pos.y)
+        if b.pos.y - b.half.y > floor_of(s) + 1.75 { continue }
+        let far = b.half.x.hypot(b.half.z) + WIDE
+        let (sin, cos) = (b.yaw.sin(), b.yaw.cos())
+        for j in ((b.pos.z - far) * 4.0).floor().to_i32()..((b.pos.z + far) * 4.0).ceil().to_i32() { for i in ((b.pos.x - far) * 4.0).floor().to_i32()..((b.pos.x + far) * 4.0).ceil().to_i32() {
+            if i < 0 || j < 0 || i >= m || j >= m { continue }
+            let (x, z) = (i.to_f32() * 0.25 + 0.125 - b.pos.x, j.to_f32() * 0.25 + 0.125 - b.pos.z)
+            let (u, v) = ((x * cos - z * sin).abs() - b.half.x, (x * sin + z * cos).abs() - b.half.z)
+            if u.max(0.0).hypot(v.max(0.0)) < WIDE { free[s.to_u64()][(j * m + i).to_u64()] = false }
+        } }
+    }
+    let todo: Vec<(u32, i32, i32)> = []
+    let been: Vec<Vec<bool>> = [Vec.filled((m * m).to_u64(), false) for _s in 0..d.tiles.len()]
+    let from = d.storey_at(d.start.pos.y)
+    for j in 0..m { for i in 0..m {
+        if todo.len() == 0 && free[from.to_u64()][(j * m + i).to_u64()] && (i.to_f32() * 0.25 + 0.125 - d.start.pos.x).hypot(j.to_f32() * 0.25 + 0.125 - d.start.pos.z) < 0.4 { todo.push((from, i, j)); been[from.to_u64()][(j * m + i).to_u64()] = true }
+    } }
+    if todo.len() == 0 { return "the start" }
+    let k: u64 = 0
+    while k < todo.len() {
+        let (s, i, j) = todo[k]
+        k += 1
+        let me = d.area_of(s, i / 4, j / 4)
+        for q in [(0i32, 1i32, 0i32), (0, -1, 0), (0, 0, 1), (0, 0, -1), (1, 0, 0), (-1, 0, 0)] {
+            let (t, x, z) = (s.to_i32() + q.0, i + q.1, j + q.2)
+            if t < 0 || t >= d.tiles.len().to_i32() || x < 0 || z < 0 || x >= m || z >= m { continue }
+            // From storey to storey on the stairs both share.
+            if q.0 != 0 && (!(d.areas[me.to_u64()].kind is .Stairs) || d.area_of(t.to_u32(), x / 4, z / 4) != me) { continue }
+            let c = (z * m + x).to_u64()
+            if been[t.to_u64()][c] || !free[t.to_u64()][c] { continue }
+            been[t.to_u64()][c] = true
+            todo.push((t.to_u32(), x, z))
+        }
+    }
+    let to: Vec<(str, math.Vec3)> = []
+    to.push(("the goal", d.goal.pos))
+    for q in d.keys { to.push(("a key", q.pos.add(v3(q.yaw.sin(), 0.0, q.yaw.cos())))) }
+    for q in d.chests { to.push(("a chest", q.pos.add(v3(q.yaw.sin(), 0.0, q.yaw.cos())))) }
+    for q in to {
+        let (s, got) = (d.storey_at(q.1.y).to_u64(), false)
+        for j in ((q.1.z - 0.6) * 4.0).to_i32()..((q.1.z + 0.6) * 4.0).to_i32() + 1 { for i in ((q.1.x - 0.6) * 4.0).to_i32()..((q.1.x + 0.6) * 4.0).to_i32() + 1 {
+            if i >= 0 && j >= 0 && i < m && j < m && been[s][(j * m + i).to_u64()] { got = true }
+        } }
+        if !got { return "${q.0} at ${short(q.1.x)} ${short(q.1.z)}" }
+    }
+    ""
+}
+fn one(style: str, i: u32) -> Recipe { Recipe { style: style.clone(), rooms: 8 + i % 13, storeys: 1 + i % 3 / 2, locks: i % 4, seed: i * 6151 + 17 } }
+fn walked(all: [Recipe]) {
+    let bad: u32 = 0
+    for r in all {
+        let q = stuck(r.build())
+        if q != "" { bad += 1; let _ = dbg("${r.style} ${r.seed}: a body does not get to $q") }
+    }
+    assert bad == 0
+}
+test "a body gets everywhere in a mine" { walked([one("mine", i) for i in 0..60u32]) }
+test "a body gets everywhere in a crypt" { walked([one("crypt", i) for i in 0..60u32]) }
+test "a body gets everywhere in a sewer" { walked([one("sewer", i) for i in 0..60u32]) }
+test "a body gets everywhere in a bunker" { walked([one("bunker", i) for i in 0..60u32]) }
+test "a body gets everywhere in a station" { walked([one("station", i) for i in 0..60u32]) }
+// These had crystals between the piers of the goal's hall or round the goal, or a chest behind a pier.
+test "no crystals shut anything in" { walked([Recipe { style: "mine", seed: 1550344932 }, Recipe { style: "mine", seed: 538960022 }, one("mine", 114), one("mine", 164), one("mine", 597), one("mine", 749), one("mine", 832), one("mine", 890)]) }

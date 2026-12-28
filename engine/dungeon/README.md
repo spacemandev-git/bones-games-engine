@@ -25,9 +25,9 @@ d.solve()                                              // order in which the key
 | Field | | |
 | --- | --- | --- |
 | `rooms` `storeys` | 14, 1 | 3 to 80 over all storeys, 1 to 6 storeys |
-| `plan` | by the seed | what the whole level is: `ring` `wings` `hub` `court` (a walk round the goal's hall) `hall` (a long one with rooms along it) |
-| `locks` | 2 | 0 to 6 keys; one opens every door of a hall that has several. What cannot be had is told in `d.notes` |
-| `loops` | 0.35 | 0: one way to every room, back as one came. Above: always a way round through entrance and goal, and more the nearer to 1 |
+| `plan` | by the seed | the whole level: `ring` `wings` `hub` `court` (a walk round the goal's hall) `hall` (a long one with rooms along it) |
+| `locks` | 2 | 0 to 6 keys; one opens all doors of a hall. What cannot be had is told in `d.notes` |
+| `loops` | 0.35 | 0: one way to every room. Above: a way round through entrance and goal, and more the nearer to 1 |
 | `doors` | 0.6 | share of the ways with a door; the others stand open |
 | `danger` `loot` `light` | 0.5, 0.5, 1 | 0..1 |
 
@@ -64,7 +64,7 @@ thing. Where: anywhere, `far` or `near` (among the third of the rooms farthest f
 the gate). An empty line in a drawing begins another one: the seed picks. `d.area_named("vault")` finds the room.
 
 The text can come from a player: it is limited (12 rooms, 32 by 32 signs, 8 drawings each), and `Recipe.parse` says line, row and column of a mistake. What cannot be had, such as two rooms on one spot
-or a way nobody can dig, is left out and told in `d.notes`; the rest is built. In 1,000 mixed recipes 20 of 1,596 drawn rooms were left out, 14 of them asked for a taken or too narrow place.
+or a way nobody can dig, is left out and told in `d.notes`; the rest is built.
 
 ## A gate
 `gate: .Some(dungeon.GateDesc { kind: .Door, up: 2.0, yaw: 0.6 })` opens the level to a slope, `.Stair` with `up` of 4.6 or more to flat ground above it. `d.start` is then on its sill.
@@ -89,17 +89,16 @@ while row.turn(mut k.spare, { => plat.Plat.now_ms() }, { _t, mut b => if b.step(
 `shape` still comes in one go: ask for it while a picture hides it, or on another thread.
 
 ## How
-The gate and what has an exact place come first, then stairs (two flights where there are loops), then drawn rooms, then the plan of the storey: large and small rooms, some cross-shaped, bent or
-with piers, and one hall for the goal, the largest and highest. When something finds no room, all is thrown again on a little more ground; after eight throws the wish that failed is given up.
-Corridors follow the round of the plan, then the shortest tree (Kruskal), then some pairs with no third room nearer to both. Then every spot on the way to the goal is blocked in turn: if one
-of them cuts it off, the level is thrown again. A dead end is left only where a key or a chest waits.
+The gate and what has an exact place come first, then stairs (two flights where there are loops), then drawn rooms, then the plan: large and small rooms, some cross-shaped, bent or with piers, and the
+goal's hall, the largest and highest. What finds no room is thrown again on more ground, and given up after eight throws. Corridors follow the round of the plan, then the shortest
+tree (Kruskal), then some pairs with no third room nearer to both. Every spot on the way to the goal is blocked in turn: if one cuts it off, or a corridor is
+longer than 36 m, all is thrown again. In a dead end waits a key or, with `loot`, a chest.
 
-A lock may go where a gate, or all gates of a hall or to the next storey together, cut something off. The keys are laid by playing: from the entrance, the nearest lock one can stand before gets its
-key into a room one has already reached, preferably new and out of the way. Then it opens, and the next follows. So every order of play works and nobody gets stuck.
-Foes stand where one must pass, more of them the farther in; every third room is calm, and the one before the goal is empty of them.
+A lock goes where a gate, or all gates of a hall or to the next storey together, cut something off. Keys are laid by playing: the nearest lock one can stand before gets its key into a room
+already reached, preferably new and out of the way; then it opens, and the next follows. So nobody gets stuck.
+Foes stand where one must pass, more the farther in; every third room is calm, and so is the one before the goal.
 
-Walls are outlines drawn along the rim of the floor, mitred at corners: plinth and vault for the crypt, a barrel for the sewer, plates and light strips for the station; the mine bends
-its outline with noise. Pictures are painted once per call from code. Furniture comes from lists for each role; nothing solid may cut a room's floor in two or stand before a gate.
+Walls are outlines along the rim of the floor, mitred at corners; the mine bends its own with noise. Pictures are painted from code; nothing solid cuts a room in two or stands before a gate.
 
 ## Numbers
 WebAssembly on one thread (Node, Ryzen, a machine others used too, best of five):
@@ -113,8 +112,8 @@ WebAssembly on one thread (Node, Ryzen, a machine others used too, best of five)
 | the worst text a player can send | 131 ms | 3,059 | 1.5 ms |
 
 M4, busy, 16 rooms on 2 storeys: 50 to 100 ms for `shape`, most of it painting; 7 to 24 thousand triangles of wall, 150 to 270 parts, 40 to 90 lamps.
-Tests build 1,000 levels with gates and drawn rooms and play each tile by tile: every key can be had before its door, every tile be reached. 18 are walked from the entrance or the gate past every
-key and chest to the goal, by `nav` and by a body in `phys`. `games/same` compares levels to the bit, native and in WebAssembly, on any number of threads.
+Tests play 1,000 levels with gates and drawn rooms tile by tile: every key can be had before its door, every tile be reached. In 18 `nav` and a body in `phys` walk past every key and chest to the goal.
+Rays from the walker's eye, on stairs too, find no gap to the sky. `games/same` compares levels to the bit, native and in WebAssembly, on any number of threads.
 
 ## Limits
 - Walls run along two directions. Storeys are 4.6 m apart, and stairs are straight and 8 m long. No ladders, pits, bridges or slopes.

@@ -341,11 +341,21 @@ fn Dungeon.walks(d: Dungeon, f: Floor, s: u32, area: u64, p: i32, q: i32, x: i32
     if d.area_of(s, p, q) != area.to_i32() || (p >= x && p < x + w && q >= z && q < z + l) { return false }
     f.used[s.to_u64()][(q * d.n + p).to_u64()] != 2
 }
+/// Whether a tile lies in a passage of up to three metres, such as between two piers. The rock of a mine stands in there, and its crystals are wider than a tile.
+fn Dungeon.tight(d: Dungeon, s: u32, area: u64, x: i32, z: i32) -> bool {
+    for e in [(1i32, 0i32), (0i32, 1i32)] {
+        let run: u32 = 1
+        for way in [1i32, -1i32] { for k in 1..4i32 { if d.area_of(s, x + e.0 * k * way, z + e.1 * k * way) == area.to_i32() { run += 1 } else { break } } }
+        if run < 4 { return true }
+    }
+    false
+}
 /// Whether a thing may stand on w x l tiles from (x, z), and everything else in the room can still be reached round it.
 fn Dungeon.fits(d: Dungeon, f: Floor, area: u64, x: i32, z: i32, w: i32, l: i32, solid: bool) -> bool {
     let a = d.extent(area)
     for j in 0..l { for i in 0..w { if d.area_of(a.storey, x + i, z + j) != area.to_i32() || f.of(d, a.storey, x + i, z + j) != 0 { return false } } }
     if !solid { return true }
+    if d.style == "mine" { for j in 0..l { for i in 0..w { if d.tight(a.storey, area, x + i, z + j) { return false } } } }
     // Mostly one look round it is enough: where the free tiles beside it hang together along its rim, it parts nothing.
     let rim = 2 * (w + l) + 4
     let (runs, inside, side, first, first_side) = (0u32, false, false, false, false)
@@ -363,12 +373,35 @@ fn Dungeon.fits(d: Dungeon, f: Floor, area: u64, x: i32, z: i32, w: i32, l: i32,
     // The last run goes on into the first.
     if inside && side && first_side && runs > 1 { runs -= 1 }
     if runs == 1 { return true }
+    d.together(f, area, x, z, w, l, 1)
+}
+/// Whether a mine still hangs together for one who needs two tiles side by side, and whether they get that near to what is to be reached.
+fn Dungeon.roomy(d: Dungeon, f: Floor, area: u64, x: i32, z: i32, w: i32, l: i32) -> bool { d.style != "mine" || d.together(f, area, x, z, w, l, 2) }
+/// Whether all squares of `side` free tiles in a room can be reached from one another, with a thing on w x l tiles from (x, z).
+fn Dungeon.together(d: Dungeon, f: Floor, area: u64, x: i32, z: i32, w: i32, l: i32, side: i32) -> bool {
+    let a = d.extent(area)
     let (wide, long) = (a.wide(), a.long())
+    let open: Vec<bool> = Vec.filled((wide * long).to_u64(), false)
+    for q in a.z0..a.z1 { for p in a.x0..a.x1 { open[((q - a.z0) * wide + p - a.x0).to_u64()] = d.walks(f, a.storey, area, p, q, x, z, w, l) } }
+    if side > 1 { for q in 0..long { for p in 0..wide {
+        let c = (q * wide + p).to_u64()
+        open[c] = open[c] && p + 1 < wide && q + 1 < long && open[c + 1] && open[c + wide.to_u64()] && open[c + wide.to_u64() + 1]
+    } }
+        for q in z - 2..z + l + 2 { for p in x - 2..x + w + 2 {
+            if !d.walks(f, a.storey, area, p, q, x, z, w, l) || f.of(d, a.storey, p, q) != 1 { continue }
+            let near = false
+            for e in [(0i32, 0i32), (-1, 0), (0, -1), (-1, -1)] {
+                let (i, j) = (p + e.0 - a.x0, q + e.1 - a.z0)
+                if i >= 0 && j >= 0 && open[(j * wide + i).to_u64()] { near = true }
+            }
+            if !near { return false }
+        } }
+    }
     let seen: Vec<bool> = Vec.filled((wide * long).to_u64(), false)
     let todo: Vec<(i32, i32)> = []
     let count: u64 = 0
     for q in a.z0..a.z1 { for p in a.x0..a.x1 {
-        if !d.walks(f, a.storey, area, p, q, x, z, w, l) { continue }
+        if !open[((q - a.z0) * wide + p - a.x0).to_u64()] { continue }
         count += 1
         if todo.len() == 0 {
             todo.push((p, q))
@@ -384,7 +417,7 @@ fn Dungeon.fits(d: Dungeon, f: Floor, area: u64, x: i32, z: i32, w: i32, l: i32,
             let (p, q) = (t.0 + e.0, t.1 + e.1)
             if p < a.x0 || q < a.z0 || p >= a.x1 || q >= a.z1 { continue }
             let c = ((q - a.z0) * wide + p - a.x0).to_u64()
-            if seen[c] || !d.walks(f, a.storey, area, p, q, x, z, w, l) { continue }
+            if seen[c] || !open[c] { continue }
             seen[c] = true
             todo.push((p, q))
         }
@@ -424,6 +457,13 @@ fn Dungeon.berths(d: Dungeon, f: Floor, area: u64, wide: i32, deep: i32, solid: 
     } } }
     out
 }
+/// Berths for what one goes up to: two tiles before them are free, so that none is behind a pier. Any, where there are none such.
+fn Dungeon.open_berths(d: Dungeon, f: Floor, area: u64) -> Vec<Berth> {
+    let (all, s) = (d.berths(f, area, 1, 1, true), d.areas[area].storey)
+    let open = [b for b in all if f.of(d, s, b.x + b.dx, b.z + b.dz) < 2 && f.of(d, s, b.x + b.dx * 2, b.z + b.dz * 2) < 2]
+    let good = [b for b in open if d.roomy(f, area, b.x, b.z, 1, 1)]
+    if good.len() > 0 { good } else if open.len() > 0 { open } else { all }
+}
 fn tiles_of(b: Berth, wide: i32, deep: i32) -> (i32, i32, i32, i32) {
     let (x, z) = (if b.dx < 0 { b.x - deep + 1 } else { b.x }, if b.dz < 0 { b.z - deep + 1 } else { b.z })
     if b.dz != 0 { (x, z, wide, deep) } else { (x, z, deep, wide) }
@@ -443,8 +483,9 @@ fn Dungeon.along(mut d: Dungeon, mut f: Floor, area: u64, part: u64, n: u32) {
         let all = d.berths(f, area, wide, deep, d.parts[part].half.x > 0.0)
         if all.len() == 0 { return }
         let b = all[f.dice.index(all.len())]
+        let t = tiles_of(b, wide, deep)
+        if d.parts[part].half.x > 0.0 && !d.roomy(f, area, t.0, t.1, t.2, t.3) { continue }
         if d.free_standing(part) {
-            let t = tiles_of(b, wide, deep)
             let turn = std.f32.atan2(b.dx.to_f32(), b.dz.to_f32()) + (if wide == 1 { f.dice.span(-0.35, 0.35) } else { 0.0 })
             d.stand(mut f, area, part, v3(t.0.to_f32() + t.2.to_f32() * 0.5, floor_of(d.areas[area].storey), t.1.to_f32() + t.3.to_f32() * 0.5), turn, t)
         } else { d.at_wall(mut f, area, part, b, wide, deep) }
@@ -471,7 +512,7 @@ fn Dungeon.in_row(mut d: Dungeon, mut f: Floor, area: u64, part: u64, n: u32) {
             let at = if b.dz != 0 { b.x } else { b.z }
             if left == 0 || at < next { continue }
             let t = tiles_of(b, wide, deep)
-            if !d.fits(f, area, t.0, t.1, t.2, t.3, true) { continue }
+            if !d.fits(f, area, t.0, t.1, t.2, t.3, true) || !d.roomy(f, area, t.0, t.1, t.2, t.3) { continue }
             d.at_wall(mut f, area, part, b, wide, deep)
             next = at + step
             left -= 1
@@ -493,7 +534,7 @@ fn Dungeon.in_grid(mut d: Dungeon, mut f: Floor, area: u64, part: u64, n: u32) {
         let (mx, mz) = (a.x0 + a.x1 - x - w, a.z0 + a.z1 - z - l)
         for q in [(x, z), (mx, z), (x, mz), (mx, mz)] {
             if left <= 0 && !solid { continue }
-            if !d.fits(f, area, q.0, q.1, w, l, solid) { continue }
+            if !d.fits(f, area, q.0, q.1, w, l, solid) || (solid && !d.roomy(f, area, q.0, q.1, w, l)) { continue }
             let turn: f32 = if solid { if q.1 * 2 + l > a.z0 + a.z1 { std.f32.PI } else { 0.0 } } else { f.dice.span(0.0, 6.28) }
             d.stand(mut f, area, part, v3(q.0.to_f32() + w.to_f32() * 0.5, floor_of(a.storey), q.1.to_f32() + l.to_f32() * 0.5), turn, (q.0, q.1, w, l))
             left -= 1
@@ -510,20 +551,31 @@ fn Dungeon.in_middle(mut d: Dungeon, mut f: Floor, area: u64, part: u64) {
     let (w, l) = if turned { (l0, w0) } else { (w0, l0) }
     for o in 0..9i32 {
         let (x, z) = (a.x0 + (a.wide() - w) / 2 + [0i32, 1i32, -1i32][(o % 3).to_u64()], a.z0 + (a.long() - l) / 2 + [0i32, 1i32, -1i32][(o / 3).to_u64()])
-        if !d.fits(f, area, x, z, w, l, true) { continue }
+        if !d.fits(f, area, x, z, w, l, true) || !d.roomy(f, area, x, z, w, l) { continue }
         d.stand(mut f, area, part, v3(x.to_f32() + w.to_f32() * 0.5, floor_of(a.storey), z.to_f32() + l.to_f32() * 0.5), if turned { std.f32.PI * 0.5 } else { 0.0 }, (x, z, w, l))
         return
     }
 }
-/// The free tile next to a point of a room.
+/// Whether a tile belongs to a square of two by two free ones.
+fn Dungeon.open_square(d: Dungeon, f: Floor, s: u32, x: i32, z: i32) -> bool {
+    for e in [(0i32, 0i32), (-1, 0), (0, -1), (-1, -1)] {
+        let free = true
+        for q in [(0i32, 0i32), (1, 0), (0, 1), (1, 1)] { if f.of(d, s, x + e.0 + q.0, z + e.1 + q.1) == 2 { free = false } }
+        if free { return true }
+    }
+    false
+}
+/// The free tile next to a point of a room. In a mine it belongs to a free square of two by two if there is one, for crystals are wider than a tile.
 fn Dungeon.free_near(d: Dungeon, f: Floor, area: u32, p: math.Vec3) -> math.Vec3 {
     let a = d.extent(area.to_u64())
     let (best, low) = (p, 1.0e9f32)
     for z in a.z0..a.z1 { for x in a.x0..a.x1 {
         if d.area_of(a.storey, x, z) != area.to_i32() || f.of(d, a.storey, x, z) == 2 { continue }
         let q = v3(x.to_f32() + 0.5, floor_of(a.storey), z.to_f32() + 0.5)
-        if q.distance(p) < low {
-            low = q.distance(p)
+        let far = q.distance(p)
+        if d.style == "mine" && !d.open_square(f, a.storey, x, z) { far += 100.0 }
+        if far < low {
+            low = far
             best = q
         }
     } }
@@ -558,7 +610,7 @@ fn Dungeon.put_key(mut d: Dungeon, mut f: Floor, k: u64) {
             return
         }
     }
-    let all = d.berths(f, area, 1, 1, true)
+    let all = d.open_berths(f, area)
     if all.len() == 0 { d.keys[k].pos = d.free_near(f, area.to_u32(), d.middle(area.to_u32())).add(v3(0.0, 1.0, 0.0)); return }
     let b = all[f.dice.index(all.len())]
     let p = v3(b.x.to_f32() + 0.5 + 0.1 * b.dx.to_f32(), floor_of(d.areas[area].storey), b.z.to_f32() + 0.5 + 0.1 * b.dz.to_f32())
@@ -575,12 +627,12 @@ fn Dungeon.put_loot(mut d: Dungeon, mut f: Floor, area: u64, r: Recipe) {
     let n: u32 = if waits { if r.loot > 0.0 { 1 + (r.loot * 2.0 * f.dice.unit() + 0.3).to_u32() } else { 0 } } else if role != "entrance" && f.dice.chance(r.loot * 0.45) { 1 } else { 0 }
     let part = d.part_named("chest").to_u64()
     for _i in 0..n {
-        let all = d.berths(f, area, 1, 1, true)
+        let all = d.open_berths(f, area)
         if all.len() == 0 { return }
         let b = all[f.dice.index(all.len())]
         d.at_wall(mut f, area, part, b, 1, 1)
         // Room to open it from the front.
-        f.set(d, d.areas[area].storey, b.x + b.dx, b.z + b.dz, 1)
+        for k in 1..3i32 { f.set(d, d.areas[area].storey, b.x + b.dx * k, b.z + b.dz * k, 1) }
         d.chests.push(Spot { pos: v3(b.x.to_f32() + 0.5, floor_of(d.areas[area].storey), b.z.to_f32() + 0.5), yaw: std.f32.atan2(b.dx.to_f32(), b.dz.to_f32()), area: area.to_u32() })
     }
 }
