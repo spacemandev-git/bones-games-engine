@@ -385,6 +385,7 @@ Bones 0.9 brings games to iPhone and Android, gives people faces, and makes a sc
 - Every game made with the kit is 20 kB smaller in browsers (10 kB as it is sent): the search for faults of an interface goes only into builds with a tool link.
 
 ### Fixed
+- `foliage.Grass`: ferns, flowers and the ground between the blades no longer flicker while nobody moves. Which blades cast a shadow was left to the order in which the graphics card finished them, and on an AMD card that is another one in every frame.
 - `tools/pack.sh NAME TITLE windows` on Windows works the levels out beforehand again (it did not find `SDL3.dll` and left it to the game's start), and no longer asks for `zip`, which it does not use there.
 - The report of the measuring panel (Ctrl+Alt+C) no longer tells the secret in the address of a picture or script that held the page up as it arrived: `SCRIPT[src="…?BONES_TOKEN=…"].onload` stood in it whole, since 0.8.0 too. The address now ends before its `?`.
 - `kit`: a figure that is posed once, as the hand with the torch in `start_first`, is no longer torn in pictures between two ticks: on every screen that does not show exactly 60 pictures a second, and on slow machines. `Actor.settle` once is enough.

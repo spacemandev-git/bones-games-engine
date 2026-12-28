@@ -151,7 +151,7 @@ Growing and cutting an oak takes about 55 ms of CPU: do it once for a species, b
   A forest shows a `Scatter` or `Woods`, not both. Changes are kept for ever: 8 bytes for a felled plant in the saved game, 12 for a clearing.
 - `Turf.rolling` draws no ground and no horizon, and knows one height a place: grass does not grow under a bridge.
 - 32 species; 15 rules (the sixteenth id range is for `add`); 8 grasses, 8 flowers, 32 movers.
-- Grass shadows come from every fourth blade, in the first shadow cascade only. Bushes under 3 m cast only nearby.
+- Grass shadows come from about one blade in four, always the same ones, in the first shadow cascade only. Bushes under 3 m cast only nearby.
 - Trodden grass rises again over `GrassDesc.recover` seconds, remembered for 32 m around the camera.
 - The `Turf` mask changes only where `repaint` is called.
 - Past the edge of the land its mirror image goes on to the horizon (`TurfDesc.horizon`), flattening out, without plants.
