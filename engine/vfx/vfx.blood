@@ -11,6 +11,8 @@ pub const TIMER: u32 = 13
     pub trails: u32 = 4096
     /// First of three GPU timer slots: simulation, lighting, sorting. 0 leaves them untimed.
     pub timer: u32 = TIMER
+    /// The processor moves the particles, as it does where there are no compute shaders: for tests.
+    pub by_hand: bool = false
 }
 @derive(Copy) struct Solid { vb: rhi.Buffer, ib: rhi.Buffer, count: u32 }
 struct Pipes {
@@ -239,12 +241,12 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
 }
 /// `new` without the particle buffers, textures and pipelines, which `equip` makes: for a game that may never play an effect.
 pub fn Vfx.bare(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
-    let n = (std.num.clamp(d.particles, 1024, 1048576) + BLOCK - 1) / BLOCK * BLOCK
-    let trails = std.num.clamp(d.trails, 64, 65536) / BLOCK * BLOCK
+    let can = rhi.caps().compute && !d.by_hand
+    let n = (std.num.clamp(d.particles, 1024, if can { 1048576 } else { HAND_MOST }) + BLOCK - 1) / BLOCK * BLOCK
+    let trails = std.num.clamp(d.trails, 64, if can { 65536 } else { HAND_TRAILS }) / BLOCK * BLOCK
     let c = rhi.COMPUTE
     let tile = rhi.sampler(rhi.SamplerDesc { wrap: .Repeat })
-    let can = rhi.caps().compute
-    if !can { rhi.without("particles of `vfx` are moved by the processor, fewer of them, and those with `collide scene` meet only the ground") }
+    if !rhi.caps().compute { rhi.without("particles of `vfx` are moved by the processor, fewer of them, and those with `collide scene` meet only the ground") }
     let sim_l = own_layout(can, [rhi.Slot.uniform_dynamic(0, c), rhi.Slot.storage(1, c), rhi.Slot.read(2, c), rhi.Slot.read(3, c), rhi.Slot.read(4, c), rhi.Slot.storage(5, c), rhi.Slot.read(6, c), rhi.Slot.texture(7, c, .D3), rhi.Slot.sampler(8, c)])
     let gather_l = own_layout(can, [rhi.Slot.uniform(0, c), rhi.Slot.read(1, c), rhi.Slot.read(2, c), rhi.Slot.read(3, c), rhi.Slot.storage(4, c), rhi.Slot.storage(5, c), rhi.Slot.storage(6, c), rhi.Slot.read(7, c), rhi.Slot.texture(8, c, .D3), rhi.Slot.uniform(9, c)])
     let shade_l = own_layout(can, [rhi.Slot.uniform(0, c), rhi.Slot.read(1, c), rhi.Slot.read(2, c), rhi.Slot.read(3, c), rhi.Slot.storage(4, c), rhi.Slot.storage(5, c), rhi.Slot.image_write(6, c, .D3, gfx.HDR)])
@@ -392,7 +394,7 @@ pub fn Vfx.equip(mut v: Vfx) needs { rhi.Host } {
         sort_count_wide: rhi.compute(wide_s, "count", [l.sort])
         sort_move_wide: rhi.compute(wide_s, "scatter", [l.sort])
         sort_few: rhi.compute(sort_s, "few", [l.sort])
-        late: Late.new(l.scene, l.draw, WHOLE)
+        late: Late.new(true, l.scene, l.draw, WHOLE)
         ..drawn_pipes(l)
     }
 }
@@ -410,10 +412,10 @@ fn drawn_pipes(l: Layouts) -> Pipes needs { rhi.Host } {
         flash: late_pipe(l.scene, l.flash, flash_s, .Triangles, .Always, .None)
     }
 }
-fn Late.new(scene: rhi.Layout, own: rhi.Layout, side: str) -> Late needs { rhi.Host } {
+fn Late.new(can: bool, scene: rhi.Layout, own: rhi.Layout, side: str) -> Late needs { rhi.Host } {
     let s = "${rhi.TELLS}${gfx.PRELUDE}${COMMON}${LOOK}${side}"
     Late {
-        sprite: late_pipe(scene, own, rhi.shader("//#later\n$s${CORNER}${sprite_text(rhi.caps().compute)}"), .TriangleStrip, .GreaterEqual, .None)
+        sprite: late_pipe(scene, own, rhi.shader("//#later\n$s${CORNER}${sprite_text(can)}"), .TriangleStrip, .GreaterEqual, .None)
         trail: late_pipe(scene, own, rhi.shader("//#later\n$s${TRAIL}"), .TriangleStrip, .GreaterEqual, .None)
         strip: late_pipe(scene, own, rhi.shader("//#later\n$s${STRIP}"), .TriangleStrip, .GreaterEqual, .None)
         decal: late_pipe(scene, own, rhi.shader("//#later\n$s${DECAL}"), .Triangles, .Always, .Front)
@@ -1067,7 +1069,7 @@ pub fn Vfx.draw(v: Vfx, mut c: rhi.Cmd) { v.solids_of(mut c, v.p.mesh, true) }
 pub fn Vfx.draw_behind(mut v: Vfx, mut f: gfx.Frame, b: gfx.Batch, mut c: rhi.Cmd) needs { rhi.Host } {
     if v.idle() || !f.begin_behind(mut c, b) { return }
     v.finish_behind(mut f, mut c)
-    if v.fore is .None { v.fore = .Some(Late.new(f.layout, v.l.draw, BEFORE)) }
+    if v.fore is .None { v.fore = .Some(Late.new(v.can, f.layout, v.l.draw, BEFORE)) }
     v.parted = true
 }
 /// The same for water whose still surface is at height `level`: bubbles seen from above. Call it before the water is drawn.
@@ -1077,7 +1079,7 @@ pub fn Vfx.draw_under(mut v: Vfx, mut f: gfx.Frame, level: f32, mut c: rhi.Cmd) 
     v.finish_behind(mut f, mut c)
 }
 fn Vfx.finish_behind(mut v: Vfx, mut f: gfx.Frame, mut c: rhi.Cmd) needs { rhi.Host } {
-    let p = v.back ?? Late.new(f.layout, v.l.draw, BEHIND)
+    let p = v.back ?? Late.new(v.can, f.layout, v.l.draw, BEHIND)
     v.back = .Some(p)
     v.record(mut c, p)
     f.end_behind(mut c)
