@@ -4,6 +4,7 @@ import crypto from 'node:crypto'
 import { Img } from './png.mjs'
 import { pic, YAWS } from './shots.mjs'
 import { numbers } from './numbers.mjs'
+import { clean } from './clean.mjs'
 import { overlap, apart, middle, outline } from './measure.mjs'
 
 const BACK = [70, 72, 80, 255], S = 320
@@ -43,7 +44,7 @@ export function compare(out, sides, seed = '1') {
   const each = YAWS.map((y, i) => overlap(sides[0].n.outlines[i], sides[1].n.outlines[i])), gaps = YAWS.map((y, i) => apart(sides[0].n.outlines[i], sides[1].n.outlines[i]))
   const moving = sides.every(moves) ? [0, 1, 2, 3, 4, 5].map(k => overlap(...sides.map(s => outline(pic(s.dir, `move-${k}`))))) : []
   const brief = s => ({ name: s.name, triangles: s.facts.triangles, maps: s.facts.maps, material_maps: s.facts.material_maps, bytes: s.facts.bytes, joints: s.facts.joints, clips: s.facts.clips.length, uv_square_covered: s.facts.uv_square_covered,
-    detail: Object.fromEntries(Object.entries(s.n.detail).map(([m, d]) => [m, { fine: d.fine, middle: d.middle, large: d.large, busy: d.busy, rest: d.rest }])), colour: s.n.colour, painted_light: s.n.painted })
+    detail: Object.fromEntries(Object.entries(s.n.detail).map(([m, d]) => [m, { fine: d.fine, middle: d.middle, large: d.large, busy: d.busy, rest: d.rest }])), colour: s.n.colour, painted_light: s.n.painted, clean: clean(s.dir) })
   const report = { a: brief(sides[0]), b: brief(sides[1]), outline: { sides: Object.fromEntries(YAWS.map((y, i) => [y, each[i]])), middle: middle(each), least: Math.min(...each), apart: { sides: gaps, middle: middle(gaps), most: Math.max(...gaps) } }, outline_in_motion: moving.length ? { moments: moving, middle: middle(moving) } : null }
   fs.writeFileSync(`${out}/report.json`, JSON.stringify(report, null, 1))
   const f = x => x.toFixed(3), line = (k, g) => `${k.padEnd(26)} ${String(g(report.a)).padStart(14)} ${String(g(report.b)).padStart(14)}`
@@ -52,6 +53,8 @@ export function compare(out, sides, seed = '1') {
     line('coordinates in use', s => `${(s.uv_square_covered * 100).toFixed(0)} %`),
     line('detail fine/middle/large', s => `${f(s.detail.full.fine).slice(1)}/${f(s.detail.full.middle).slice(1)}/${f(s.detail.full.large).slice(1)}`), line('  as clay', s => `${f(s.detail.clay.fine).slice(1)}/${f(s.detail.clay.middle).slice(1)}/${f(s.detail.clay.large).slice(1)}`), line('  colour alone', s => `${f(s.detail.colour.fine).slice(1)}/${f(s.detail.colour.middle).slice(1)}/${f(s.detail.colour.large).slice(1)}`),
     line('busy, at rest', s => `${(s.detail.full.busy * 100).toFixed(0)} %, ${(s.detail.full.rest * 100).toFixed(0)} %`), line('saturation, strong colour', s => `${f(s.colour.saturation)}, ${(s.colour.strong * 100).toFixed(0)} %`), line('dark to light', s => `${f(s.colour.dark)} to ${f(s.colour.light)}`),
+    line('very dark, very light', s => `${(s.clean.dark * 100).toFixed(1)} %, ${(s.clean.light * 100).toFixed(1)} %`), line('paint on plain surface', s => `${f(s.clean.plainFine).slice(1)} fine ${f(s.clean.plainMiddle).slice(1)} mid`),
+    line('left against right', s => f(s.clean.leftRight)), line('outline against its hull', s => s.clean.outlineToHull.toFixed(2)),
     line('painted light left/up/front', s => `${s.painted_light.left.toFixed(2)}/${s.painted_light.up.toFixed(2)}/${s.painted_light.front.toFixed(2)}`),
     '', `outline overlap from eight sides: middle ${f(report.outline.middle)}, least ${f(report.outline.least)}   (${each.map(f).join(' ')})`,
     `outlines apart, in hundredths of the model's size: middle ${(middle(gaps) * 100).toFixed(2)}, most ${(Math.max(...gaps) * 100).toFixed(2)}   (${gaps.map(g => (g * 100).toFixed(1)).join(' ')})`,

@@ -110,10 +110,10 @@ export function picture(g, path, size = 560) {
   save({ W, H, rgb }, path);
 }
 if (process.argv[2] === 'make') {
-  const out = process.argv[3], seeds = JSON.parse(fs.readFileSync(new URL('./seeds.json', import.meta.url))).dungeon;
-  const agent = process.argv[4];
+  const out = process.argv[3], seeds = JSON.parse(fs.readFileSync(new URL('./seeds-2.json', import.meta.url))).dungeon;
+  const agent = process.argv[4], agent2 = process.argv[5], old = 'build/worlds-old/dungeon';
   const sums = {};
-  for (const [name, fn] of [['bones', s => fromBones('build/worlds/dungeon', s)], ['rot-digger', s => fromRot('digger', s)], ['rot-uniform', s => fromRot('uniform', s)], ...(agent ? [['agent', s => fromAgent(s, agent)]] : [])]) {
+  for (const [name, fn] of [['bones', s => fromBones('build/worlds/dungeon', s)], ['rot-digger', s => fromRot('digger', s)], ['rot-uniform', s => fromRot('uniform', s)], ...(agent ? [['agent', s => fromAgent(s, agent)]] : []), ...(agent2 ? [['agent-opus', s => fromAgent(s, agent2)]] : []), ...(fs.existsSync(old) ? [['bones-old', s => fromBones(old, s)]] : [])]) {
     fs.mkdirSync(`${out}/${name}`, { recursive: true }); const ms = [];
     for (const s of seeds) { try { const g = fn(s); fs.writeFileSync(`${out}/${name}/${s}.json`, JSON.stringify(g)); ms.push({ seed: s, ...measure(g) }); } catch (e) { ms.push({ seed: s, failed: String(e).slice(0, 120) }); } }
     const ok = ms.filter(m => !m.failed), mid = (k) => ok.map(m => m[k]).sort((a, b) => a - b)[ok.length >> 1];
