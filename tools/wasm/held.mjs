@@ -44,8 +44,8 @@ export const PARTS = {
   videos: /\.(mp4|m4v|mov|webm)\b/i,
   // A game that is missed here still has its models and people, but all at once. `Track.build(` is a game's own; `s.build(` is the stage's only in a game that has one.
   making: /(?<!\b[A-Z]\w*)\.(model|build|ask)\s*\(|\b(Kit|Stage|Models)\.(model|build|ask)\s*\(|\.scene\b|(?<!\.)\bentity\b/, dressing: /\.(actor|cast)\s*\(|\bnpc\b|^\s*gear\s+name=/m,
-  // `wear` alone is a word of themes too; a game that wears things has the list of them, or fills `k.gear` itself.
-  gear: /\bnpc\b[^\n]*\bwears=|^\s*gear\s+name=|\.(un)?equip(_in)?\s*\(\s*[^)\s]|\bgear\.txt\b|\bk\.gear\b|\blogic\.Gear\b/m,
+  // `wear` with a text is a word of themes, `wear(mut k, line)` one of people.
+  gear: /\bnpc\b[^\n]*\bwears=|^\s*gear\s+name=|\.(un)?equip(_in)?\s*\(\s*[^)\s]|\.wear\s*\(\s*mut\b|\bgear\.txt\b|\bk\.gear\b|\blogic\.Gear\b/m,
   // Its things may come from files: ready ones, or as they are. `gear.txt` is read below.
   forged: /=[^\n=]*\bfile\s+[\w./-]+\.\w+\b|\bk\.gear\s*=|\blogic\.Gear\b/,
   // They may be made from recipes, which brings the workshop of `model` with it, 380 kB packed. The files that a list names are made ready by tools/bake.sh and need neither
@@ -79,8 +79,8 @@ const LETTERS = ['serif', 'heavy']
 /** What only the code of the game itself can ask for: no scene and no other file that players bring leads there. */
 const OWN = ['takes', 'link', 'hits', 'streams', 'signs', 'ui_abilities', 'ui_wheels']
 /** What a mod does without unless the game itself has it: 70 kB for sentences that plain words (`big puff of dust`) or a file of the mod can replace, the worlds of a game in space,
- * and two things in model files: the exact lean of a baked relief, and maps under Zstandard, which can lie there without it. */
-const DEAR = ['senses', 'space', 'reliefs', 'squeezed']
+ * two things in model files: the exact lean of a baked relief, and maps under Zstandard, which can lie there without it; and what people wear and hold. */
+const DEAR = ['senses', 'space', 'reliefs', 'squeezed', 'gear', 'forged', 'crafted']
 /** What picture readers an asset needs by what is in it, for names lie: a `.png` may be a JPEG, and most models hold no picture at all. The same for baked relief and squeezed maps. */
 const PICTURES = ['png', 'jpeg', 'webp'], MAPS = ['reliefs', 'squeezed'], heads = [[/^\x89PNG/, 'png'], [/^\xff\xd8/, 'jpeg'], [/^(RIFF....WEBP|GIF|BM|qoif|P[36]\s)/s, 'webp'], [/^\xabKTX 20\xbb/, 'squeezed']]
 const inside = [[/image\/png|\x89PNG/, 'png'], [/image\/jpe?g|\xff\xd8\xff/, 'jpeg'], [/image\/(webp|gif|bmp)|RIFF....WEBP/s, 'webp'], [/"normalTexture"/, 'reliefs'], [/image\/ktx2|\xabKTX 20\xbb/, 'squeezed']]
@@ -113,6 +113,9 @@ export const worn = text => text.split('\n').map(l => /^[^#=]*.*? = file\s+(\S+)
 /** The first file of the game that names each part; no entry for a part that none names. */
 export function named(game, base = root) {
   const why = {}, all = sources(game, base)
+  let mods = ''
+  // What a build shall hold though no file names it: BONES_WITH="gear" tools/build-web.sh GAME.
+  for (const p of (process.env.BONES_WITH ?? '').split(/\s+/).filter(Boolean)) if (p in PARTS) why[p] = 'BONES_WITH'; else throw new Error(`BONES_WITH: no part is called ${p}; there are ${Object.keys(PARTS).join(', ')}`)
   // Nothing is known about a game of another checkout, so it holds everything.
   if (!all) return Object.fromEntries(Object.keys(PARTS).map(p => [p, '?']))
   const lies = end => all.some(f => /\/assets\//.test(f) && f.toLowerCase().endsWith(end))
@@ -123,6 +126,7 @@ export function named(game, base = root) {
     const text = /\.(blood|scene|add|ui)$/.test(f) && !/[/_]tests?\.blood$/.test(f) ? spoken(readFileSync(f, 'utf8').replace(/(^|\s)\/\/.*$/gm, '')) : '', name = f.slice(base.length + 1)
     // What players add later may name anything that a file can name.
     const open = /\/assets\/grafts\//.test(f) || /\bgraft\.|\brealm\./.test(text)
+    if (open) mods ||= name
     const all_of = parts => { for (const p of parts) why[p] ??= name }
     if (isGear(f) && worn(readFileSync(f, 'utf8')).length) why.forged ??= name
     // A ready thing has its pictures in a way of its own, which needs no reader.
@@ -138,6 +142,8 @@ export function named(game, base = root) {
     if (theme) for (const p of ['styles', 'painted', 'facets', 'older', 'beings', ...LETTERS]) if (!why[p] && PARTS[p].test(theme)) why[p] = name
     for (const [part, words] of Object.entries(PARTS)) if (!why[part] && (open && !LETTERS.includes(part) && !OWN.includes(part) && !DEAR.includes(part) || words.test(LETTERS.includes(part) ? plain : part === 'making' && !staged ? text.replace(/\.build\s*\(/g, '(') : text) || /\/assets\//.test(f) && !(own && part !== 'making') && words.test(name))) why[part] = name
   }
+  // Where people wear things, a mod may bring more of them, from any file.
+  if (why.gear && mods) { why.forged ??= mods; why.crafted ??= mods }
   if (why.crafted) why.making ??= why.crafted
   return why
 }

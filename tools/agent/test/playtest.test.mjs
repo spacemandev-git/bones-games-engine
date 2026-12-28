@@ -157,7 +157,9 @@ test('a picture waits for a moment that no time names, and says what was the cas
   await no({ until: 'goal levr' }, /^agent_demo tells no goal "levr"; near it: lever\nDo: write: bones screenshot agent_demo --until "goal lever"$/)
   await no({ until: 'goal lever', frame: 600 }, /^goal "lever" is done: that did not happen in 10 s of play without any input\nDo: at the end: values: gate 0.*; goals: lever open, finish open\nlead it there: --play "hold W 3s" is played first, then no key; more time: --frame 1800$/)
   await no({ until: 'lost', frame: 300 }, /^a round is lost: that did not happen in 5 s of play without any input\nDo: no round ended\. A game on engine\/kit ends one with k\.ended or k\.over; another game tells a value to wait for/)
-  await no({ until: 'lost', menus: true }, /until and menus cannot be combined/); await no({ until: 'soon' }, /"soon" is not a moment to wait for\nDo: write: lost, won or over/)
+  // `--menus` beside it is taken: it asks for nothing that a round's end does not get anyway, and before another moment the answer says that it was left out.
+  const m = await shot({ until: 'time >= 2', menus: true }); assert.ok(m.ok, m.text); assert.match(m.text, /at frame 120 \(2\.0 s\), time is 2; --menus was left out: [^\n]*--until lost, won or over\)\ntick 120 /)
+  await no({ until: 'lost', menus: true, frame: 300 }, /^a round is lost: that did not happen in 5 s of play/); await no({ until: 'soon' }, /"soon" is not a moment to wait for\nDo: write: lost, won or over/)
 })
 test('a jump for a thing of the scene names it, its line and the one line to write', t => {
   const root = mkdtempSync(join(tmpdir(), 'bones-between-')); t.after(() => rmSync(root, { recursive: true, force: true })); mkdirSync(join(root, 'games/yard/assets'), { recursive: true })

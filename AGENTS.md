@@ -7,19 +7,20 @@ Making a game or asset? Start here. Changing the engine, tools, library, docs or
 ## You want, you use
 | You want | Use |
 | --- | --- |
-| a game | `tools/bones new my_game --empty --idea "a fox gathers berries before night"` makes it and answers with all you read before you write. Its kind comes from your words or `--kind`: `third` behind the hero · `first` through its eyes · `side` along a line · `top` from above · `race` · `tiles` flat 2D map · `blocks` dig and build · `board` moves · more: `tools/bones help new`. The page alone: `tools/bones guide third` |
-| to change a game that exists | `tools/bones guide --game my_game "the jump: higher"`: where that stands in it and in the engine |
-| a model, also for other programs | `tools/bones assets search "garden chair"` first. Your own: `tools/bones model guide` is one page, all you need; then `tools/bones model look build/chair.txt` and `model export build/chair.txt --save build/chair.glb` |
-| a flat picture, icon, tile | `tools/bones sprite guide` is one page, all you need; then `tools/bones sprite draw build/icon.draw --save build/icon.png` |
+| a game | `tools/bones new my_game --empty --idea "a fox gathers berries before night"` makes it and answers with all you read before you write. Its kind comes from your words or `--kind`: `third` behind the hero · `first` through its eyes · `side` along a line · `top` from above · `race` · `tiles` flat 2D map · `blocks` dig and build · `board` moves · more: `tools/bones help new`. |
+| to change a game | `tools/bones guide --game my_game "the jump: higher"`: where that stands in it and in the engine |
+| a model, also for other programs | `tools/bones assets search "garden chair"` first. Your own: `tools/bones model guide` is the one page; then `tools/bones model look build/chair.txt` and `model export build/chair.txt --save build/chair.glb`. Fine detail, painted maps: `tools/bones sculpt guide` |
+| a flat picture, icon, tile | `tools/bones sprite guide` is the one page; then `tools/bones sprite draw build/icon.draw --save build/icon.png` |
 | a screen: inventory, shop | `tools/bones guide screens`, `ui add my_game bag` |
 | a sound | `tools/bones sound render "heavy wooden door slams" --save build/door.wav` |
 | a material | `tools/bones mat show "old mossy brick, wet"` |
 | a person or an animal | `tools/bones character describe "tired old wizard, blue robe"` |
+| armour and gear | `tools/bones guide equipment`, `ui add my_game wardrobe` |
 | a land · planets | `tools/bones terrain look "alpine valley with a lake"` · `tools/bones guide space` |
 | places and roads on one map · a town from pieces · levels from a text (roguelike, platformer) | package `worlds` · `tools/bones pieces guide` · `tools/bones guide levels` |
 | a particle effect | `tools/bones vfx describe --say "blue magic burst with sparks"` |
 | a film from a file | `tools/bones guide videos`, `video add intro.mov my_game` |
-| to play together, few or many | [rooms and servers](skills/bones/references/shared-worlds.md) |
+| to play together | [rooms and servers](skills/bones/references/shared-worlds.md) |
 | an app for iPhone or Android | `tools/bones phone check my_game`, then `tools/bones help phone` |
 | mods · training data · all other uses | [mods](skills/bones/references/mods.md) · [every use](skills/bones/references/start.md#which-use-is-this) |
 
@@ -34,7 +35,7 @@ In `Game.step`, log to the browser console in the same frame as the key.
 ```blood
 if g.k.actions.pressed("jump") { g.k.app.log("jump") }
 ```
-`tools/bones playtest my_game --quick --keys "Enter, hold W 2s, Space, move 320 180, click, shot finish"` tries real input and records pictures and console times. Omit `--quick` for the release build.
+`tools/bones playtest my_game --quick --keys "Enter, hold W 2s, Space, move 320 180, click, shot finish"` tries real input and records pictures and console times.
 `tools/bones playtest --folder DIR --keys "shot title, Enter"` tests the delivered folder alone: errors, missing files and outside requests fail it.
 `tools/build-web.sh my_game` builds for delivery. Add `--quick` for a trial in `build/try/my_game`. Compare states with `tools/bones playtest my_game --web`.
 

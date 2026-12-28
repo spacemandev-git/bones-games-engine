@@ -156,7 +156,7 @@ struct Out { @location(0) a: vec4f, @location(1) b: vec4f };
 }
 """
 /// The shapes in a batch, made once for all belts of a game.
-pub struct Stones { ids: Vec<u32> = [], skin: Vec<gfx.Maps> = [] }
+pub struct Stones { ids: Vec<u32> = [], skin: Vec<gfx.Maps> = [], bake: rhi.Pipeline = rhi.Pipeline {} }
 /// Makes them all at once. In a game that runs `grow` is gentler, a shape a picture.
 pub fn Stones.new(mut b: gfx.Batch) -> Stones needs { rhi.Host } {
     let s = Stones {}
@@ -166,14 +166,28 @@ pub fn Stones.new(mut b: gfx.Batch) -> Stones needs { rhi.Host } {
 /// The model of shape 0 to 5 in the batch, to put single ones where you like.
 pub fn Stones.id(s: Stones, shape: u32) -> u32 { if s.ids.is_empty() { 0 } else { s.ids[(shape.to_u64() % s.ids.len())] } }
 /// Takes the shapes out of the batch.
-pub fn Stones.free(s: Stones, mut b: gfx.Batch) needs { rhi.Host } { for i in s.ids { b.remove(i) } }
+pub fn Stones.free(s: Stones, mut b: gfx.Batch) needs { rhi.Host } {
+    for i in s.ids { b.remove(i) }
+    if s.bake.id != 0 { rhi.destroy_pipeline(s.bake) }
+}
 /// Whether all shapes are there.
 pub fn Stones.whole(s: Stones) -> bool { s.ids.len() >= SHAPES.to_u64() }
+/// Whether `grow` would hold no picture up. Where a shader takes a second to make, in WebGL2, it is made beside the game from the first time this is asked.
+pub fn Stones.ready(mut s: Stones) -> bool needs { rhi.Host } {
+    if rhi.caps().compute || !s.ids.is_empty() { return true }
+    if s.bake.id == 0 { s.bake = skin_pipe() }
+    rhi.ready(s.bake)
+}
 /// The next shape; nothing once all are there.
 pub fn Stones.grow(mut s: Stones, mut b: gfx.Batch) needs { rhi.Host } {
     let i = s.ids.len().to_u32()
     if i >= SHAPES { return }
-    if i == 0 { s.skin.push(skin_maps()) }
+    if i == 0 {
+        if s.bake.id == 0 { s.bake = skin_pipe() }
+        s.skin.push(skin_maps(s.bake))
+        rhi.destroy_pipeline(s.bake)
+        s.bake = rhi.Pipeline {}
+    }
     let k = geo.Material { albedo: math.Vec3.ONE, rough: 0.94 }
     let steps: [(u32, bool, f32); 4] = [(44, true, 0.0), (20, true, 0.012), (8, false, 0.045), (3, false, 0.16)]
     let rows: Vec<gfx.Level> = []
@@ -187,13 +201,18 @@ pub fn Stones.grow(mut s: Stones, mut b: gfx.Batch) needs { rhi.Host } {
     }
     s.skin.clear()
 }
-fn skin_maps() -> gfx.Maps needs { rhi.Host } {
-    let d = rhi.TextureDesc { w: SKIN_SIDE, h: SKIN_SIDE, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_RENDER }
-    let (a, n) = (rhi.texture(d), rhi.texture(d))
+fn skin_pipe() -> rhi.Pipeline needs { rhi.Host } {
+    // It binds nothing. But a browser that is asked for the layout of a shader stands still until that is made.
+    let l = if rhi.caps().compute { rhi.Layout {} } else { rhi.layout([]) }
     let w = rhi.shader("${NOISE}${BAKE}${CRATERS}${SKIN_BAKE}")
     let two = rhi.Target { format: rhi.Format.RGBA8 }
-    let p = rhi.pipeline(rhi.PipelineDesc { vs: w, fs: w, fs_entry: "skin_fs", layouts: [], cull: .None, targets: [two, two] })
+    let p = flat(w, "skin_fs", l, [two, two])
     rhi.destroy_shader(w)
+    p
+}
+fn skin_maps(p: rhi.Pipeline) -> gfx.Maps needs { rhi.Host } {
+    let d = rhi.TextureDesc { w: SKIN_SIDE, h: SKIN_SIDE, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_RENDER }
+    let (a, n) = (rhi.texture(d), rhi.texture(d))
     let c = rhi.Cmd.new()
     let black = Option.Some((0.0f32, 0.0f32, 0.0f32, 0.0f32))
     c.render([rhi.Color { view: a.view(), clear: black }, rhi.Color { view: n.view(), clear: black }], .None, 0)
@@ -202,7 +221,6 @@ fn skin_maps() -> gfx.Maps needs { rhi.Host } {
     c.draw(3, 1)
     c.end()
     let _ = c.submit()
-    rhi.destroy_pipeline(p)
     gfx.Maps { size: SKIN_SIDE, albedo: a, normal: n, tag: SKIN }
 }
 /// Puts a belt into the batch for this picture. What is smaller than a third of a pixel stays out.

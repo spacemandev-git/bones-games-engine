@@ -158,7 +158,7 @@ from private networks. IPv4 only. In code: `RealmDesc.address`, and `RealmDesc.s
 build/plaza-server --lan --record film                                   # as always, and it records
 build/plaza-server --replay film                                         # the last run again, held against the recording tick by tick
 build/plaza-server --replay film --replay-to 81234 --replay-near         # only up to that tick, from the last whole state before it
-build/plaza-server --replay film --replay-thing 17                       # what thing 17 looked like whenever it changed; --replay-json for programs
+build/plaza-server --replay film --replay-thing 17                       # what thing 17 looked like whenever it changed (a wrong number names those there are); --replay-json for programs
 ```
 In the folder are the inputs of each tick, who came and went, their messages, the store as it was at the start, and for each tick a check of all that `put` showed, of what was saved and, with `--record-words`, of what was told to players. If the replay comes out otherwise, it stops
 at the first tick that does, and says what: `tick 217: thing 3: number 0: 48113 in the recording, 71020 now` (exit status 3). Number 0 is the first of the `put`. When many things differ at once, only their numbers are named.

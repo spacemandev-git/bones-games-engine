@@ -1124,7 +1124,7 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
             // They are cut for a body like all the others.
             if l.figure.is_empty() { l.figure.push(k.actor("wayfarer", cast.Options {})) }
             t.laid.push(Laid { name: g.raw("name").to_owned(), at: scene.trs(s.vec(g, "offset"), s.vec(g, "rot"), math.Vec3.splat(s.num(g, "size"))) })
-        } else { app.mistake("level: ${i.name}: ${held.missing("equipment")}") }
+        } else { k.tell(unworn()) }
         "decal" => l.lay(mut k, mut t, g, i.world)
         "standee" => if held.pictures() { if l.stood(mut k, g, n) is .Some(q) { t.stood.push(q) } } else { app.mistake("level: ${i.name}: ${held.missing("standees")}") }
         "video" => if held.videos() { t.screens.push(l.screen_of(mut k, g)) } else { app.mistake("level: ${i.name}: ${held.missing("videos")}") }
@@ -1223,8 +1223,8 @@ fn Level.build_house(mut l: Level, mut k: Kit, mut t: Thing, i: scene.Item, g: s
         let (at, turn) = (pos.add(rot.mul_vec3(x.pos)), rot.mul(x.rot))
         let id = l.world.add(phys.BodyDesc { shape: l.world.box(x.half.scale(2.0)), kind: .Static, pos: at, rot: turn, ground: x.ground })
         t.fixed.push((id, at, turn))
-        t.nav.push(l.places.add(geo.box(x.half.scale(2.0)), math.Mat4.from_rotation_translation(turn, at)))
     }
+    for n in rooms_of(mut l.places, q, pos, rot) { t.nav.push(n) }
     // Roofs: balls roll off them, and cameras stay outside.
     for x in q.hulls { if l.world.hull(x) is .Some(shape) {
         let id = l.world.add(phys.BodyDesc { shape, kind: .Static, pos, rot, ground: geo.WOOD })
@@ -1243,6 +1243,21 @@ fn Level.build_house(mut l: Level, mut k: Kit, mut t: Thing, i: scene.Item, g: s
         let id = l.world.add(phys.BodyDesc { shape: l.world.box(x.half.scale(2.0)), kind: .Kinematic, pos: pos.add(rot.mul_vec3(x.pos)), rot: rot.mul(x.rot), ground: geo.WOOD })
         t.leaves.push(Leaf { door: town.Door { model: ids[d.model.to_u64()], ..d }, place: world, body: id })
     }
+}
+/// Lets people walk in the rooms of a house. Doors, stairs and what stands about leave ways narrower than the cells of a level, so they are
+/// a third as wide there.
+fn rooms_of(mut w: nav.World, q: town.Town, pos: math.Vec3, rot: math.Quat) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let (lo, hi) = (pos, pos)
+    for x in q.solids {
+        let (at, turn) = (pos.add(rot.mul_vec3(x.pos)), rot.mul(x.rot))
+        out.push(w.add(geo.box(x.half.scale(2.0)), math.Mat4.from_rotation_translation(turn, at)))
+        let e = turn.mul_vec3(math.Vec3.X.scale(x.half.x)).abs().add(turn.mul_vec3(math.Vec3.Y.scale(x.half.y)).abs()).add(turn.mul_vec3(math.Vec3.Z.scale(x.half.z)).abs())
+        lo = lo.min(at.sub(e))
+        hi = hi.max(at.add(e))
+    }
+    w.finer(lo.add(hi).scale(0.5), hi.sub(lo).scale(0.5), 3)
+    out
 }
 /// A house in pieces. False when `ruin` cannot make it, which it says; then it is built whole.
 fn Level.build_wreck(mut l: Level, mut k: Kit, mut t: Thing, i: scene.Item, h: town.House, open: bool) -> bool needs { rhi.Host, plat.Plat } {
@@ -1312,6 +1327,8 @@ pub fn Level.douse(mut l: Level, at: math.Vec3, radius: f32) -> u32 { if l.wreck
 /// Who lives in a scene whose `npc` does not say, and the colours they wear.
 const FOLK: [str; 4] = ["ranger", "witch", "keeper", "fox"]
 const DYES: [math.Vec3; 3] = [math.Vec3 { x: 0.10, y: 0.16, z: 0.24 }, math.Vec3 { x: 0.27, y: 0.10, z: 0.06 }, math.Vec3 { x: 0.13, y: 0.17, z: 0.07 }]
+/// Said once, however many of a scene, or of a mod's addition to it, wear something.
+fn unworn() -> str { "level: a scene has `gear` or `wears=`: ${held.missing("equipment")}. A mod can bring pieces only to a game that has some" }
 fn Level.person(mut l: Level, mut k: Kit, i: scene.Item, g: scene.Block) -> Npc needs { rhi.Host, plat.Plat } {
     let s = l.schemas
     let seed = s.num(g, "seed").to_u32()
@@ -1319,7 +1336,7 @@ fn Level.person(mut l: Level, mut k: Kit, i: scene.Item, g: scene.Block) -> Npc 
     let who = if own { g.raw("who").to_owned() } else { FOLK[(seed % 4).to_u64()] }
     let main: Vec<(str, math.Vec3)> = if g.has("color") { [("main", s.color(g, "color"))] } else if own { [] } else { [("main", DYES[(seed / 4 % 3).to_u64()])] }
     let look = k.actor(who, cast.Options { colours: main, seed })
-    if held.gear() && g.has("wears") { look.wear(mut k, g.raw("wears").to_owned()) }
+    if g.has("wears") { if held.gear() { look.wear(mut k, g.raw("wears").to_owned()) } else { k.tell(unworn()) } }
     let (pos, yaw, tall) = (i.pos(), seq.yaw_of(i.forward()), look.height())
     let body = l.world.add(phys.BodyDesc { shape: l.world.capsule(0.3, tall), kind: .Kinematic, pos: pos.add(math.Vec3.new(0.0, tall * 0.5, 0.0)) })
     Npc { name: i.name.clone(), say: g.raw("say").to_owned(), pos, look, walker: anim.Walker { at: pos, yaw }, body, home: pos, faces: yaw, born: seed, wander: s.value(g, "does") == "wander", reach: s.num(g, "reach"), rest: first_rest(seed), seed }

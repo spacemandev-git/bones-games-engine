@@ -49,7 +49,7 @@ static u32 take(u32 a, u32 b) { for (u32 n = 0;;) { u32 r = bones_step(a, b); n 
 #define SOON 1.0
 #define AWAKE 0.05
 #define CREW 1024 // the place of par.crew among the sites
-static struct { unsigned char small, lost, alone, soon; } sites[1025]; // more than any game has functions that are called by address: `same`, with all scenarios, has 338
+static struct { float took; /* ms of work the last time, 0 for a single chunk */ unsigned char lost, alone, soon; } sites[1025]; // more than any game has functions that are called by address: `same`, with all scenarios, has 338
 static u32 last, stay; static double ended = -SOON; // the site of the last job and when it ended; whether helpers wait awake after this one
 static void invite(u32 a, u32 b, u32 site, double now) {
   sites[last].soon = now - ended < SOON; last = site; __atomic_store_n(&stay, sites[site].soon, __ATOMIC_RELAXED);
@@ -67,22 +67,25 @@ OUT(bones_crew) u32 bones_crew(u32 a, u32 b) { if (busy()) { take(a, b); return 
 // site of work that was done within SMALL ms the last time is begun alone, and helpers are asked when it takes longer after
 // all; so is one that had a single chunk, for which helpers would come in vain. One where the page was slower with them several times running goes on alone for a while, unless it takes LONG ms.
 // Sites are told apart by the address of their code; a mix-up only costs time, never changes a result.
+// SMALL is for helpers that sleep. Those that wait awake for the next job (`stay`) come within a microsecond: with them a job is shared from QUICK ms on.
 #define SMALL 0.03
+#define QUICK 0.01
 #define LONG 4.0
 // Every par.team calls this. All chunks are done when it returns, so there is never a next turn.
 OUT(bones_team) u32 bones_team(u32 a, u32 b, u32 code) {
   if (busy()) { take(a, b); return 0; }
-  u32 site = code & 1023; __typeof__(&sites[0]) s = &sites[site]; double began = bones_now(), asked = -1, after = s->alone ? LONG : SMALL; u32 mine = 0, n = 0, r;
+  u32 site = code & 1023; __typeof__(&sites[0]) s = &sites[site]; double began = bones_now(), asked = -1, least = __atomic_load_n(&stay, __ATOMIC_RELAXED) && began - ended < SOON / 2 ? QUICK : SMALL, after = s->alone ? LONG : least; u32 mine = 0, n = 0, r;
   if (s->alone) s->alone--;
-  else if (!s->small) { asked = began; invite(a, b, site, began); }
+  else if (s->took >= least) { asked = began; invite(a, b, site, began); }
   do { r = bones_step(a, b); n += r > 0; if (asked >= 0) mine += r > 0; else if (r > 1) { double t = bones_now(); if (t - began > after) { asked = t; invite(a, b, site, t); } } } while (r > 1);
-  double done = bones_now();
+  double done = bones_now(), more = 0;
   if (asked >= 0) {
     double all = end(); n += theirs;
     // Alone, the page would have needed its own time for their chunks too. Did it wait for longer than that?
-    if (all - done <= (done - asked) * theirs / (mine ? mine : 1)) s->lost = 0; else if (++s->lost == 4) { s->lost = 0; s->alone = 100; }
+    more = (done - asked) * theirs / (mine ? mine : 1);
+    if (all - done <= more) s->lost = 0; else if (++s->lost == 4) { s->lost = 0; s->alone = 100; }
   }
-  s->small = n == 1 || done - began < SMALL;
+  s->took = n == 1 ? 0 : done - began + more; // by one thread
   return 0;
 }
 

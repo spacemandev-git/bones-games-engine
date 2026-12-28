@@ -415,7 +415,7 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). The first pa
 
 Unless a line says otherwise: one Apple M4 with 10 cores, 1920 × 1080, before 0.5, **while many other programs were using it**. Most are the best times seen: read them as what is possible, not as a promise. No quiet machine has been available yet. Each package README says how its numbers were taken.
 
-What 0.8.0 changed, the losses too: [docs/PERFORMANCE.md](docs/PERFORMANCE.md#080-beside-070).
+What 0.9 changed, the losses too: [docs/PERFORMANCE.md](docs/PERFORMANCE.md#09-beside-080).
 
 **Beside three.js** (r188, WebGPU, both drawing the same but for the light on clear panes, [see there](docs/PERFORMANCE.md#small-scenes-with-08)) Bones is ahead in some scenes and behind in others; there is no single number for it.
 - **0.8, nine small scenes on an RTX 5080** (Windows, Chrome 159, three.js at its best): behind in none at the two moments measured; level with 100,000 copies where a grainier distance is allowed, and with panes that blend at first (1.08, then 1.13); ahead by 1.16 to 2.5 times in the others. In a slow state of the same card, before the PC was started anew, a crowd (0.92), panes (0.92) and those grainier copies (0.84) were behind.
@@ -442,7 +442,7 @@ With next to nothing on the screen the browser's own work decides, and nobody ca
 | Rollback for two players | 4.9 KB/s each | simulated 120 ms round trip, 20 ms jitter, 5 % loss |
 | `show_players` in a browser, 3D | 60 frames a second, first picture after 3.3 s, at the second visit 0.6 | Bones 0.6.0, Edge 159, Windows 10, RTX 5080; 0.5.0 took 3.7 and 1.3. [Ten games there](docs/PERFORMANCE.md#on-other-machines) |
 | Second visit to `start_flight` in a browser | first picture after 0.95 s, on several threads 0.78 | Bones 0.6.0, one thread, Chromium 148, Linux, RTX 5090; without what the first visit kept 2.6 and 1.6. [The others](docs/PERFORMANCE.md#the-second-visit) gain less |
-| Starter game for the browser | 5.8 MB of wasm | Bones 0.8, one thread; 2.3 MB with gzip. [All of them](docs/PERFORMANCE.md#bytes-of-080) |
+| Starter game for the browser | 5.4 MB of wasm | Bones 0.9, one thread; 2.1 MB with gzip. [All of them](docs/PERFORMANCE.md#bytes-of-09) |
 
 ## Limits
 

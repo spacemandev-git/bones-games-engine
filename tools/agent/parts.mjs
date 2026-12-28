@@ -125,8 +125,25 @@ export function named(kind, words) {
 }
 /// The answer for some parts of a kind.
 export function parts(kind, words, own = 'my_game') {
-  const s = source(kind), list = named(kind, words)
-  return `# ${HEADS[kind][0]} · ${list.map(p => p.name).join(', ')}\nLines of the whole game "${s.title}" (all of it: bones guide ${kind} --whole). Your game from \`bones new NAME --kind ${kind} --empty\` has the same names: \`g.k\`, \`g.level\`, \`g.hero\`, \`g.round\`, \`feet\`.\n\n${list.map(p => part(kind, p, own).text).join('\n\n')}`
+  const s = source(kind), list = named(kind, words), texts = list.map(p => part(kind, p, own).text), told = once(texts)
+  return `# ${HEADS[kind][0]} · ${list.map(p => p.name).join(', ')}\nLines of the whole game "${s.title}" (all of it: bones guide ${kind} --whole). Your game from \`bones new NAME --kind ${kind} --empty\` has the same names: \`g.k\`, \`g.level\`, \`g.hero\`, \`g.round\`, \`feet\`.${told.join('') === texts.join('') ? '' : ' The head of a function that a part above shows in full is `fn NAME(…) {` below, and a comment is not said twice.'}\n\n${told.join('\n\n')}`
+}
+/// Several parts in one answer say once what they share, as far as each stays readable by itself: the head of a function is written in full by the first part
+/// that has it and as `fn Game.step(…) {` after that, where it still says where the lines go; a comment that a part above printed is left out; "each line under
+/// the function it stands in" is said once. Lines of code stay, also when two parts have the same one: without them a part would not stand alone.
+function once(texts) {
+  const seen = new Set()
+  return texts.map((t, i) => t.split('\n').map(l => {
+    const k = l.trim(); if (!k || !i || !seen.has(k)) { seen.add(k); return l }
+    if (k.startsWith('//')) return null
+    const head = /^((?:pub )?fn [\w.]+)\(.*\{$/.exec(k); if (head) return l.replace(k, `${head[1]}(…) {`)
+    return l.replace(', each line under the function it stands in:', ':')
+  }).filter(l => l !== null).join('\n'))
+}
+/// For who asks for parts call by call: the parts not yet asked for in one call, and the whole game, each with its letters. `had` are the names asked for so far.
+export function rest(kind, had, calls) {
+  const left = PARTS.map(p => p.name).filter(n => !had.includes(n)); if (!left.length) return ''
+  return `\n\nCall ${calls} for parts of this page. ${left.length === 1 ? 'The one part' : `All ${left.length} parts`} you have not asked for, in one call (${parts(kind, left).length} letters): \`tools/bones guide ${kind} ${left.join(' ')}\`. The whole game, which holds every part (${page(kind).trim().length} letters): \`tools/bones guide ${kind} --whole\`.`
 }
 /// The parts an idea names, the most telling first.
 export function wanted(idea, most = PARTS.length) {
@@ -164,7 +181,7 @@ ${goals(s).replaceAll(s.name, own)}
 \`\`\`
 
 ## Parts, each with the lines for it and where they go
-Several in one call: \`tools/bones guide ${kind} animal door light\`. Behind each stands how many letters it is.
+All you need in one call: \`tools/bones guide ${kind} animal door light\`; every further call brings its wrapping again. Behind each stands how many letters it is; all ${PARTS.length} in one call are ${parts(kind, PARTS.map(p => p.name), own).length}.
 ${sizes.join('\n')}
 
 They are cut from one whole game, "${s.title}": \`tools/bones guide ${kind} --whole\` is that game on one page (${page(kind).trim().length} letters), \`node skills/bones/game.mjs ${kind} ${s.name}\` writes it.
