@@ -9,6 +9,7 @@
 - Rain, snow, waterfalls and paper streamers no longer glow by night; smoke, dust and water take the light of sky and moon instead and stay visible, black smoke too: its shape shows against a dark sky.
 - What lasts as long as its effect (`life 1000`: portals, shields, flames, lamps) opens in 0.3 seconds.
 - `sword_slash` has the size for a person of 1.7 m.
+- "Ice fire" and other cold fires from words keep their flames.
 
 ### Fixed
 - `dust_puff` and other smoke showed a square corner.
