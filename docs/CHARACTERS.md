@@ -383,9 +383,11 @@ A new kind of body is one file; [the README of cast](../engine/cast/README.md) n
 A figure made in another program walks, looks, talks and holds things like ours once its skin hangs on our skeleton. It needs joints and weights, and comes as `.glb` or `.fbx`.
 
 ```sh
-bones character adopt games/mine/assets/hero.glb            # which joint is which, what is missing, and a picture in ten poses
+bones character adopt games/mine/assets/hero.glb            # which joint is which, what is missing, how heavy its maps are, and a picture near, moving and from afar
 bones character sheet games/mine/assets/hero.glb            # as any other; film too, with its own clips by their names
 ```
+
+What each line of the report means, and what to switch on in Blender, Maya and the shops: `bones guide "figures from files"`.
 
 Joints are found by their names in the usual spellings, then by where they are. Rest pose, joint axes, centimetres, front and proportions do not matter: the skin is moved once
 into the stance of our people. What is missing (spine, neck, toes, fingers, joints that spread a turn) is added and gets its share of the skin. Look at hands, elbows and feet in the picture, and

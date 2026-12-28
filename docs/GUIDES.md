@@ -295,6 +295,51 @@ packages: town
 about: houses, villages, cities
 `bones town look "timber river village with a chapel and a market"`. Single houses in a scene: `building kind=inn style=timber`; people can walk in. With `breaks=yes` it can be shot to pieces, blown up and burnt down.
 
+## figures from files
+packages: cast, gltf
+about: take in a figure made in another program: what the report says, what to correct, what to switch on in the export
+Put the file into the game's `assets` and look at it first. It may be `.glb`, `.gltf` or `.fbx`.
+```
+bones character adopt games/NAME/assets/hero.glb          can it have our skeleton? a report, and one picture: all round, near, in moves, moving, from afar
+bones character adopt games/NAME/assets/hero.glb --own    it keeps its own skeleton and clips, whatever it is built like
+bones character adopt games/NAME/assets/hero.glb --save games/NAME/assets/hero.map     the table of joints, to correct
+bones assets check games/NAME/assets/hero.glb             is the file itself correct
+```
+**Which of the two.** With our skeleton it can do all moves of `anim`, look at things and hold them; it must be built like a person, with two arms, two legs and a head. With `--own` it can do what the clips in its file show, found by words in their names: idle, walk or move, run, attack, hit, die. An animal, a machine or a monster with four arms goes that way.
+
+**What the report says, and what to do**
+
+| words | what to do |
+| --- | --- |
+| `maps: colour 4096 x 4096, drawn at 2048` | nothing is drawn larger than 2048: make the picture smaller, the file shrinks and the look stays |
+| `enlarged` | all maps of a material are kept at the size of its largest: bring them closer to each other |
+| `on the graphics card` | what the maps take while the game runs. For phones and browsers without WebGPU make a packed file with the line that stands below it |
+| `the file is in centimetres`, `12.67 units tall: made 1.75 m` | right as it is, or give `--height 2.1` |
+| `not in the file, so placed by …: toe_l` | nothing, unless the file does have that joint: then a line `toe_l = ITS NAME` in the table |
+| `found no joint for …; say which it is in a table` | those lines are needed; the names of the file stand behind it |
+| `looked into the part … turned round` | mended for the game. In the other program recalculate the normals, so that the file is right as well |
+| `skin, hair or eyes by name` | `skin = auto` in the table makes them look alive |
+| `its robe or skirt hangs on joints of its own` | nothing; `robe = none` if it was no robe |
+| `no jaw, lids or known shapes` | the face stays still. If it has shapes of its own, name them: `shape blink_l = NAME` |
+| `mesh … is left out: it hangs on no joint` | bind it to a joint; a helmet to the head |
+| `stiff parts that do not hang on each other` | shins under thighs, hands under forearms, all of it under the hips; or `--own` |
+| `this is not built like a person`, `more than two arms` | `--own` |
+| a picture that was not found | export with the pictures inside the file, or lay it beside the file |
+
+Then look at the picture: elbows, wrists and feet near by; the three called `moving` for skin that stays behind; the small ones for whether one knows it from afar. A limb that turns the wrong way is nearly always one wrong line in the table.
+
+**What to switch on when exporting.** *Tried* means that files which this program wrote were read here; we did not press the buttons ourselves. *Manual* means that its maker's documentation says so.
+
+- **Blender**, glTF 2.0, format `.glb`. *Tried:* files of its exporter 1.2 to 3.4, and FBX of Blender 2.75 and 2.79. *[Manual](https://docs.blender.org/manual/en/4.5/addons/import_export/scene_gltf2.html):* keep UVs and Normals on; tangents are not needed, Bones works them out. `Apply Modifiers` writes the mesh as you see it, but then [no shape keys](https://docs.blender.org/api/current/bpy.ops.export_scene.html): apply by hand before if the face has some. `Use Rest Position Armature` on, `Export Deformation Bones only` on for rigs with many helpers, bone influences 4. Leave compression off: Draco and meshopt are not read here, and the report says so. A normal map is a picture with +Y up, through a `Normal Map` node. Materials show both sides unless `Backface Culling` is on; for closed bodies turn it on.
+- **Maya**, FBX. *Tried:* FBX 7400 and 7700 that Maya wrote. *[Manual](https://help.autodesk.com/cloudhelp/2016/ENU/Maya/files/GUID-6B99E42D-1296-41DD-A103-899F858FBDF0.htm):* `Smoothing Groups` on, `Deformed Models` with skins and blend shapes on, `Animation` on and `Bake Animation` for constraints and IK, `Embed Media` on so that the pictures come along. `Triangulate` may stay off, for polygons are cut here.
+- **Substance 3D Painter.** *Manual, from extracts only:* the template for metal and roughness with the map `Normal OpenGL`. DirectX maps are recognised and turned round, with a note, unless the picture comes packed as KTX2.
+- **Sketchfab.** *[Manual](https://sketchfab.com/developers/download-api/downloading-models):* its glTF is an archive with `scene.gltf`, `scene.bin` and a folder `textures`, skins and moves included. Unpack all of it and keep it together. Not tried.
+- **Fab.** *[Manual](https://dev.epicgames.com/documentation/en-us/fab/asset-file-format-and-structure-requirements-in-fab):* sells FBX, GLB, glTF and others, also formats of single engines, which Bones does not read. Look before you buy that GLB, glTF or FBX is among them. Not tried.
+- **Mixamo.** Its joint names are known here. The download itself was not tried, for it needs an account.
+
+A licence to use a model in a game is not always one to put its file on a web site where everybody can take it: read it before you publish a browser game.
+In code: `cast.adopt` or `anim.Own`, both in `docs/CHARACTERS.md` under "A model from elsewhere".
+
 ## detailed figures
 packages: sculpt
 about: an armoured figure, a ship, a gate, a rock: painted maps and a skeleton from a text of parts and plates
