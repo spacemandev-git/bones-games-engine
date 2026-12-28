@@ -23,14 +23,24 @@ function ofGame(g) {
   const l = readdirSync(d).filter(f => f.endsWith('.blood') && /"""\s*\n\s*(look (facet|painted|real)|body\b)/.test(readFileSync(join(d, f), 'utf8'))).map(f => join(d, f))
   if (l.length === 1) return l[0]; throw new Refusal(`games/${g} has ${l.length ? `${l.length} files with a recipe` : 'no recipe'}`, l.length ? `name one of ${l.map(rel).join(', ')}` : 'write one: bones character new NAME')
 }
-/// What somebody means by a character: recipe text, a file, a game, or one of the ready names. Several, with commas.
-function who(ctx, what) {
+/// The first word of the recipe of an animal or another creature: they have skeletons, views and moves of their own.
+const WILD = /^[ \t]*(beast|crawler|fledgling|spirit|brute|plant)\b/m
+export const wild = c => WILD.test(c.text ?? '')
+/// What somebody means by a character: recipe text, a file, a game, one of the ready names, or plain words ("red fox"). Several, with commas.
+async function who(ctx, what, a = {}) {
+  const w = named(ctx, what), ask = w.list.filter(c => c.ready); if (!ask.length) return w
+  // The engine knows who is a person and who an animal, and what words mean: from here on everybody is a recipe.
+  const r = await studio(ctx, null, { ASK: 'who', WHO: ask.map(c => c.name).join('|'), SEED: String(Math.round(a.seed ?? 1)), ...(a.look ? { LOOK: a.look } : {}) }, false)
+  const lost = [...r.text.matchAll(/^told\t(.*?)\t(.+)$/gm)].map(m => `not used in "${m[1]}": ${m[2]}`).concat([...r.text.matchAll(/^both\t(.+)$/gm)].map(m => `"${m[1]}" is a person here; the animal: "a ${m[1]}"`)), got = recipes(r.text.replace(/^(told|both)\t.*$/gm, ''), 'it'); ask.forEach((c, i) => { c.text = got[i].text; delete c.ready })
+  return { ...w, lost }
+}
+function named(ctx, what) {
   if (!what?.trim()) throw new Refusal('say which character', 'a game (bones character new NAME makes one), a recipe file, a ready name such as ranger, or the recipe itself')
-  if (/\n|^\s*look\s/.test(what)) return { list: recipes(what, 'it'), from: 'the text' }
+  if (/\n|^\s*look\s/.test(what) || WILD.test(what) && what.includes('=')) return { list: recipes(what, 'it'), from: 'the text' }
   if (/\.(glb|gltf|fbx)$/i.test(what.trim())) return foreign(what.trim())
   const list = [], from = []
   for (const w of what.split(',').map(s => s.trim()).filter(Boolean)) {
-    if (/^person:/.test(w)) { list.push({ name: w, ready: true }); from.push(w); continue }
+    if (/^person:/.test(w) || /\s/.test(w) && !/[\\/]|\.\w+$/.test(w)) { list.push({ name: w, ready: true }); from.push(w); continue }
     if (/^[a-z][a-z0-9_]*$/.test(w)) {
       if (!games().includes(w)) { list.push({ name: w, ready: true }); from.push(w); continue }
       const f = ofGame(w); list.push(...recipes(readFileSync(f, 'utf8'), w)); from.push(rel(f)); continue
@@ -64,20 +74,34 @@ async function studio(ctx, chars, env, draw = true) {
 function cells(im, w, h, n) {
   const cols = Math.round(im.w / w); return Array.from({ length: n }, (_, i) => { const x = i % cols * w, y = Math.floor(i / cols) * h, px = Buffer.alloc(w * h * 4); for (let v = 0; v < h; v++) im.px.copy(px, v * w * 4, ((y + v) * im.w + x) * 4, ((y + v) * im.w + x + w) * 4); return { w, h, px } })
 }
-/// Draws cells `[{ cell, label }]` into one picture with captions.
-async function draw(ctx, chars, list, out, w, h, cols, env = {}) {
+/// A picture as a game shows it from afar, every pixel enlarged, and that small picture itself in the corner.
+function far(im, n) {
+  const k = Math.max(im.w, im.h) / Math.max(im.w / im.h, 1) / 1.1 / n, s = shrink(im, Math.max(8, Math.round(im.w / k))), px = Buffer.alloc(im.w * im.h * 4, 255)
+  for (let y = 0; y < im.h; y++) for (let x = 0; x < im.w; x++) { const u = Math.min(s.w - 1, Math.floor(x * s.w / im.w)), v = Math.min(s.h - 1, Math.floor(y * s.h / im.h)); s.px.copy(px, (y * im.w + x) * 4, (v * s.w + u) * 4, (v * s.w + u) * 4 + 4) }
+  for (let y = 0; y < s.h; y++) s.px.copy(px, ((im.h - s.h + y) * im.w + im.w - s.w) * 4, y * s.w * 4, (y + 1) * s.w * 4); return { w: im.w, h: im.h, px }
+}
+/// Draws cells `[{ cell, label, small }]` into one picture with captions.
+async function draw(ctx, chars, list, out, w, h, cols, env = {}, bare = false) {
   const raw = ctx.session.path('scripts', `raw-${process.pid}-${Math.random().toString(36).slice(2, 8)}.png`)
   try {
     const r = await studio(ctx, chars, { OUT: raw, CELLS: list.map(c => c.cell).join(','), BONES_SIZE: `${w}x${h}`, COLS: String(cols), ...env })
-    save(out, sheet(cells(load(raw), w, h, list.length), list.map(c => c.label), w, cols)); return r
+    // Bare: the pictures as they were drawn, edge to edge, for whoever cuts them apart or must not read a name.
+    save(out, bare ? load(raw) : sheet(cells(load(raw), w, h, list.length).map((im, i) => list[i].small ? far(im, list[i].small) : im), list.map(c => c.label), w, cols)); return r
   } finally { rmSync(raw, { force: true }) }
 }
+/// `--size 680x680` as two numbers, or what the command takes by itself.
+function sized(a, w, h) {
+  if (!a.size) return [w, h]; const m = /^(\d+)x(\d+)$/.exec(a.size.trim()); if (!m || +m[1] < 32 || +m[2] < 32 || +m[1] > 2000 || +m[2] > 2000) throw new Refusal(`"${a.size}" is no size of a picture`, 'pixels as 680x680, each 32 to 2000'); return [+m[1], +m[2]]
+}
+const across = (a, n) => { if (a.cols === undefined) return n; if (!(a.cols >= 1 && a.cols <= 48)) throw new Refusal('cols must be 1 to 48'); return Math.round(a.cols) }
 
 /// What shows whether a model from elsewhere sits right on our joints.
 const ADOPTED = [['three', 'standing'], ['back', 'back'], ['portrait', 'portrait'], ['hands', 'hands'], ['feet', 'feet'], ['three:0:walk:1.3', 'walk'], ['three:0:run:1.2', 'run'], ['three:0:sit:1.5', 'sit'], ['three:0:wave:0.9', 'wave'], ['side:0:punch:0.35', 'punch']]
-const VIEWS = ['front', 'side', 'back', 'other', 'three', 'portrait', 'face', 'profile', 'nape', 'chest', 'hands', 'feet']
+const VIEWS = ['front', 'side', 'back', 'other', 'three', 'behind', 'top', 'portrait', 'face', 'quarter', 'profile', 'nape', 'chest', 'hands', 'feet']
 /// Everything there is to see of one character. Farther levels are drawn as large as the nearest: what is lost shows.
 const ALL = [['three', 'three quarters'], ['front', 'front'], ['side', 'side'], ['back', 'back'], ['portrait', 'portrait'], ['profile', 'profile'], ['nape', 'behind'], ['hands', 'hands'], ['chest', 'chest'], ['feet', 'feet'], ['three:1', 'level 1, middle'], ['three:2', 'level 2, far'], ['three:0:walk:1.3', 'walk'], ['three:0:run:1.2', 'run'], ['three:0:sit:1.5', 'sit'], ['front:0:wave:0.9', 'wave']]
+/// The same for an animal. Small: as a game shows it, 40 pixels long, drawn larger so that its pixels can be counted.
+const WHOLE = [['three', 'three quarters'], ['side', 'side'], ['front', 'front'], ['back', 'back'], ['behind', 'from behind'], ['top', 'from above'], ['portrait', 'head'], ['profile', 'profile'], ['three:1', 'level 1, middle'], ['three:2', 'level 2, far'], ['side:0:walk:0.3', 'walk'], ['side:0:walk:0.8', 'walk'], ['side:0:gallop:0.6', 'gallop'], ['three:0:attack:0.5', 'attack'], ['three', '40 pixels', 40], ['side', '40 pixels', 40]]
 const cell = (w, i) => { const [v, l, m, t] = w.trim().split(':'); if (!VIEWS.includes(v)) throw new Refusal(`there is no view "${v}"`, `views: ${VIEWS.join(', ')}; with a level, a move and seconds: three:0:run:1.2`); return { cell: `${i}/${w.trim()}`, label: [v, +l ? `level ${l}` : '', m, t && `${t} s`].filter(Boolean).join(' ') } }
 
 /// The tables of the language, as the engine has them.
@@ -124,20 +148,20 @@ Moves: ${t.move.map(m => `\`${m[0]}\``).join(', ')}.
 Ready characters: ${t.character.map(m => `\`${m[0]}\``).join(', ')}. Creatures: ${t.creature.map(m => `\`${m[0]}\``).join(', ')}.
 `
 }
-const SORTS = { cuts: 'cut', haircuts: 'cut', hair: 'cut', beards: 'beard', wardrobe: 'garment', clothes: 'garment', garments: 'garment', gear: 'gear', things: 'gear', poses: 'pose', moves: 'move', faces: 'face', moods: 'mood', sockets: 'socket', characters: 'character' }
+const SORTS = { cuts: 'cut', haircuts: 'cut', hair: 'cut', beards: 'beard', wardrobe: 'garment', clothes: 'garment', garments: 'garment', gear: 'gear', things: 'gear', poses: 'pose', moves: 'move', faces: 'face', moods: 'mood', sockets: 'socket', characters: 'character', animals: 'creature', creatures: 'creature' }
 const SHAPES = ['oval', 'round', 'long', 'square', 'heart', 'broad'], MOODS = ['neutral', 'happy', 'sad', 'angry', 'proud', 'tired', 'scared', 'sneaky']
 const BASE = look => `look ${look}\nbody age=30 height=1.76\ncolours main=#4a6a86 second=#3a3d4a hair=#4a2f1d\n`
 /// The names of one sort with a little picture each.
 async function list(ctx, a) {
   if (!a.what) { const t = await words(ctx), n = k => t.ready.filter(r => r[0] === k && (!a.look || !r[1] || r[1] === a.look)), row = (k, name) => `${name}: ${[...new Set(n(k).map(r => r[2]))].join(', ')}`
-    return { text: [row('cut', 'haircuts (hair NAME)'), row('beard', 'beards (beard NAME)'), row('garment', 'wardrobe (wear NAME)'), row('gear', 'gear (gear NAME at=SOCKET)'), row('pose', 'poses (pose NAME)'), `moods (mood NAME): ${MOODS.join(', ')}`, `faces (face shape=NAME): ${SHAPES.join(', ')}`, `sockets: ${t.socket.map(s => s[0]).join(', ')}`, `moves: ${t.move.map(m => m[0]).join(', ')}`, `characters: ${t.character.map(m => m[0]).join(', ')}`, `with pictures: bones character list ${[...new Set(Object.keys(SORTS))].filter(k => !['haircuts', 'hair', 'clothes', 'garments', 'things'].includes(k)).join('|')} [--look facet|painted|real]`].join('\n') } }
+    return { text: [row('cut', 'haircuts (hair NAME)'), row('beard', 'beards (beard NAME)'), row('garment', 'wardrobe (wear NAME)'), row('gear', 'gear (gear NAME at=SOCKET)'), row('pose', 'poses (pose NAME)'), `moods (mood NAME): ${MOODS.join(', ')}`, `faces (face shape=NAME): ${SHAPES.join(', ')}`, `sockets: ${t.socket.map(s => s[0]).join(', ')}`, `moves: ${t.move.map(m => m[0]).join(', ')}`, `characters: ${t.character.map(m => m[0]).join(', ')}`, `animals and creatures: ${t.creature.map(m => m[0]).join(', ')}`, `with pictures: bones character list ${[...new Set(Object.keys(SORTS))].filter(k => !['haircuts', 'hair', 'clothes', 'garments', 'things'].includes(k)).join('|')} [--look facet|painted|real]`].join('\n') } }
   const kind = SORTS[a.what.trim()]; if (!kind) throw new Refusal(`there is no list of "${a.what}"`, `pick one of ${Object.keys(SORTS).join(', ')}`)
   const t = await words(ctx), look = a.look ?? 'real'; if (kind === 'socket') return { text: t.socket.map(s => s.join(': ')).join('\n') }
   // A look's own entry stands before a common one.
-  const own = new Set(t.ready.filter(r => r[1] === look).map(r => r[0] + r[2])), names = kind === 'move' ? t.move.map(m => [m[0], '']) : kind === 'face' ? SHAPES.map(s => [s, '']) : kind === 'mood' ? MOODS.map(s => [s, '']) : kind === 'character' ? t.character.map(m => [m[0], '']) : t.ready.filter(r => r[0] === kind && (r[1] === look || !r[1] && !own.has(r[0] + r[2]))).map(r => [r[2], r[3]])
+  const own = new Set(t.ready.filter(r => r[1] === look).map(r => r[0] + r[2])), names = kind === 'move' ? t.move.map(m => [m[0], '']) : kind === 'face' ? SHAPES.map(s => [s, '']) : kind === 'mood' ? MOODS.map(s => [s, '']) : kind === 'character' ? t.character.map(m => [m[0], '']) : kind === 'creature' ? t.creature.map(m => [m[0], '']) : t.ready.filter(r => r[0] === kind && (r[1] === look || !r[1] && !own.has(r[0] + r[2]))).map(r => [r[2], r[3]])
   const wear = 'wear tshirt color=main\nwear jeans\nwear trainers\n', text = n => BASE(look) + ({ cut: `${wear}hair ${n}`, beard: `${wear}hair crop\nbeard ${n}`, garment: `hair crop\n${['jeans', 'trousers', 'shorts', 'chinos'].includes(n) ? 'wear tshirt color=main\n' : ''}wear ${n}`, gear: `${wear}hair crop\ngear ${n}`, pose: `${wear}hair crop\npose ${n}`, face: `${wear}hair crop\nface shape=${n}`, mood: `${wear}hair crop\nmood ${n} amount=1`, move: `${wear}hair crop` }[kind] ?? '')
-  const view = { cut: 'portrait', beard: 'portrait', face: 'face', mood: 'three' }[kind] ?? 'three', chars = kind === 'character' ? names.map(([n]) => ({ name: n, ready: true })) : kind === 'move' ? [{ name: 'it', text: text() }] : names.map(([n]) => ({ name: n, text: text(n) }))
-  const out = shot(ctx, a.what.trim(), a.out), square = view !== 'three', cellsOf = names.map(([n], i) => kind === 'move' ? { cell: `0/three:0:${n}:0.7`, label: n } : { cell: `${i}/${view}`, label: n })
+  const view = { cut: 'portrait', beard: 'portrait', face: 'face', mood: 'three' }[kind] ?? 'three', chars = kind === 'character' || kind === 'creature' ? names.map(([n]) => ({ name: n, ready: true })) : kind === 'move' ? [{ name: 'it', text: text() }] : names.map(([n]) => ({ name: n, text: text(n) }))
+  const out = shot(ctx, a.what.trim(), a.out), square = view !== 'three' || kind === 'creature', cellsOf = names.map(([n], i) => kind === 'move' ? { cell: `0/three:0:${n}:0.7`, label: n } : { cell: `${i}/${view}`, label: n })
   await draw(ctx, chars, cellsOf, out, square ? 240 : 200, square ? 240 : 300, 8); return { text: [...names.map(([n, s]) => s ? `${n}: ${s}` : n), rel(out)].join('\n'), images: [out] }
 }
 
@@ -244,16 +268,17 @@ export const FIRST = { facet: 'look facet\nbody age=32 sex=female build=athletic
 
 export const CHARACTER = {
   character: {
-    about: 'People and other figures from a few lines of text: new (a game with one character to change), sheet (one picture with front, side, back, portrait, hands, levels of detail and moves), film (frames of a move), check (budget, what comes through clothes, flicker, weights, levels), list (haircuts, wardrobe, gear, faces, moods, moves … with pictures), random (believable people), describe (somebody or an animal from plain words: "old blacksmith with a grey beard and a limp"), words (the whole language), text (the recipe of a ready one), adopt (a rigged .glb or .fbx from elsewhere on our skeleton, so that it walks, looks and holds things: which joint was taken for which, what is missing, and a picture in moves), export (a character as .glb with skeleton and moves). WHAT is a game, a recipe file, the recipe itself, or a ready name such as ranger. A recipe is read when it is drawn: no build after an edit.',
+    about: 'People, animals and other figures from a few lines of text: new (a game with one character to change), sheet (one picture with front, side, back, portrait, hands, levels of detail and moves), film (frames of a move), check (budget, what comes through clothes, flicker, weights, levels), list (haircuts, wardrobe, gear, faces, moods, moves … with pictures), random (believable people), describe (somebody or an animal from plain words: "old blacksmith with a grey beard and a limp"), words (the whole language), text (the recipe of a ready one), adopt (a rigged .glb or .fbx from elsewhere on our skeleton, so that it walks, looks and holds things: which joint was taken for which, what is missing, and a picture in moves), export (a character as .glb with skeleton and moves). WHAT is a game, a recipe file, the recipe itself, a ready name such as ranger or wolf, or plain words such as "red fox". An animal has the same sheet, film, check, text and export. A recipe is read when it is drawn: no build after an edit.',
     args: {
       do: { type: 'string', pos: 0, required: true, choices: ['new', 'sheet', 'film', 'check', 'list', 'random', 'describe', 'words', 'text', 'adopt', 'export'], about: 'what to do' },
-      what: { type: 'string', pos: 1, about: 'new: a name; sheet, film, check: a game, a recipe file, a ready name or the recipe itself, several with commas; list: haircuts, beards, wardrobe, gear, poses, moods, faces, moves, sockets, characters; random: how many; describe: plain words, several with | between them; words: one word, or all for the whole document; adopt: a rigged .glb or .fbx, which sheet and film take as well' },
+      what: { type: 'string', pos: 1, about: 'new: a name; sheet, film, check: a game, a recipe file, a ready name, plain words or the recipe itself, several with commas; list: haircuts, beards, wardrobe, gear, poses, moods, faces, moves, sockets, characters, animals; random: how many; describe: plain words, several with | between them; words: one word, or all for the whole document; adopt: a rigged .glb or .fbx, which sheet and film take as well' },
       look: { type: 'string', choices: LOOKS, about: 'facet (flat planes), painted (smooth and brushed) or real, for new, list, random and describe' },
       say: { type: 'string', about: 'for new: the recipe to begin with, lines separated by ; or line ends' },
       view: { type: 'string', about: `for sheet: only these, with commas, larger: ${VIEWS.join(', ')}, each also with level, move and seconds as in three:0:run:1.2; for film: one` },
-      move: { type: 'string', about: 'for film: walk, run, sprint, a move from the list, or a file whose moves this character shall do: motion capture as .bvh, a .glb or an .fbx, dance.bvh or dance.fbx:NAME; for check: the moves to go through, with commas, or all; for export: the clips to write, with commas' },
+      size: { type: 'string', about: 'for sheet with --view and for film: pixels of one picture, as 680x680; in the views face and quarter the head is 1/1.7 of the height, in portrait and profile 1/2.1' }, cols: { type: 'number', about: 'for sheet with --view and for film: pictures in a row' }, bare: { type: 'boolean', about: 'for sheet with --view and for film: no captions and no gaps, for cutting apart and for blind questions' },
+      move: { type: 'string', about: 'for film: walk, run, sprint, a move from the list (an animal: walk, run, gallop, uphill, or its own), or a file whose moves this character shall do: motion capture as .bvh, a .glb or an .fbx, dance.bvh or dance.fbx:NAME; for film also what a face does: face.laugh or face.smile*0.5+look_x*-1 (moods, frown, laugh, surprise, fear, disgust, wink, kiss and single shapes), say.Good_morning_my_friend (a spoken line, _ for a space), blink, gaze.-40.10 (looks 40 degrees to its right and 10 up); for check: the moves to go through, with commas, or all; for export: the clips to write, with commas' },
       seconds: { type: 'number', about: 'for film: how long, default 1.6' }, frames: { type: 'number', about: 'for film: how many pictures, default 12' },
-      seed: { type: 'number', about: 'for random and describe: the first number' }, style: { type: 'string', choices: ['folk', 'city', 'sport', 'work', 'fantasy'], about: 'for random: how they dress' },
+      seed: { type: 'number', about: 'for random and describe, and for words in place of a recipe: the first number' }, style: { type: 'string', choices: ['folk', 'city', 'sport', 'work', 'fantasy'], about: 'for random: how they dress' },
       height: { type: 'number', about: 'for adopt: metres from the soles to the crown, when the file has another size' },
       save: { type: 'string', about: 'for random, describe and text: a .txt file under games/NAME/assets/ or build/ for the recipes; for adopt: a .map file to write the table of joints to (beside the model it is found by itself); for export: the .glb to write' }, out: { type: 'string', about: 'PNG file under build/ to write' }
     },
@@ -263,26 +288,28 @@ export const CHARACTER = {
           const n = a.what ?? ''; if (!/^[a-z][a-z0-9_]{1,30}$/.test(n)) throw new Refusal(`"${n}" cannot be a game name`, 'use small letters, digits and _, starting with a letter: bones character new hero')
           if (existsSync(join(ROOT, 'games', n)) || existsSync(join(ROOT, 'engine', n)) || ['math', 'image', 'std', 'main'].includes(n)) throw new Refusal(`the name "${n}" is taken`, 'pick another')
           const text = a.say ? a.say.split(/[;\n]/).map(l => l.trim()).filter(Boolean).join('\n') : FIRST[a.look ?? 'real']
+          if (WILD.test(text)) throw new Refusal('new makes a game with a person in it', 'an animal is looked at without a game (bones character sheet "red fox"), and docs/CHARACTERS.md#creatures shows the lines that put it into yours')
           if (text.includes('"""') || /[\\$]/.test(text)) throw new Refusal('a recipe holds no quotes, $ or \\'); const out = shot(ctx, n, a.out); await draw(ctx, [{ name: n, text }], ['three', 'back', 'portrait'].map(v => cell(v, 0)), out, 420, 560, 3)
           const d = join(ROOT, 'games', n); mkdirSync(d, { recursive: true }); writeFileSync(join(d, 'hero.blood'), HERO(n, text)); writeFileSync(join(d, n + '.blood'), GAME(n)); writeFileSync(join(d, 'package.blood'), PACKAGE(n))
           writeFileSync(join(d, 'README.md'), `# ${n}\n\nOne character, made from the text in hero.blood. \`tools/bones character sheet ${n}\` shows it from all sides, \`tools/bones run ${n} --window\` opens it.\n`)
           return { text: `made games/${n}: the character is the text in games/${n}/hero.blood\nnext: change a line, then: bones character sheet ${n}; when it looks right: bones character check ${n}\nwords: bones character words, names: bones character list, guide: docs/CHARACTERS.md\n${rel(out)}`, images: [out] }
         }
         case 'sheet': {
-          const { list: l, from } = who(ctx, a.what); if (l.length > 24) throw new Refusal(`${l.length} characters are too many for one sheet`, 'at most 24'); const out = shot(ctx, 'sheet', a.out)
-          if (a.view) { const v = a.view.split(','), c = l.flatMap((p, i) => v.map(x => ({ ...cell(x, i), label: l.length > 1 ? `${p.name} ${cell(x, i).label}` : cell(x, i).label }))); if (c.length > 48) throw new Refusal(`${c.length} pictures are too many`, 'fewer views or characters'); const big = c.length <= 4; await draw(ctx, l, c, out, big ? 640 : 420, big ? 760 : 520, l.length > 1 && v.length > 1 ? v.length : Math.min(c.length, 4)) }
+          const { list: l, from, lost = [] } = await who(ctx, a.what, a); if (l.length > 24) throw new Refusal(`${l.length} characters are too many for one sheet`, 'at most 24'); const out = shot(ctx, 'sheet', a.out)
+          if (a.view) { const v = a.view.split(','), c = l.flatMap((p, i) => v.map(x => ({ ...cell(x, i), label: l.length > 1 ? `${p.name} ${cell(x, i).label}` : cell(x, i).label }))); if (c.length > 48) throw new Refusal(`${c.length} pictures are too many`, 'fewer views or characters'); const big = c.length <= 4; await draw(ctx, l, c, out, ...sized(a, big ? 640 : 420, big ? 760 : 520), across(a, l.length > 1 && v.length > 1 ? v.length : Math.min(c.length, 4)), {}, !!a.bare) }
           else if (l.length > 1) await draw(ctx, l, l.flatMap((p, i) => [{ cell: `${i}/three`, label: p.name }]).concat(l.map((p, i) => ({ cell: `${i}/portrait`, label: p.name }))), out, 320, 420, Math.min(l.length, 8))
+          else if (wild(l[0])) await draw(ctx, l, (/^\s*beast\b/m.test(l[0].text) ? WHOLE : WHOLE.map(([c, ...x]) => [c.replace('gallop', 'run'), ...x])).map(([c, label, small]) => ({ cell: `0/${c}`, label, small })), out, ...sized(a, 440, 360), across(a, 4))
           else await draw(ctx, l, ALL.map(([c, label]) => ({ cell: `0/${c}`, label })), out, 400, 500, 4)
-          return { text: `${from}: ${l.map(p => p.name).join(', ')}\n${rel(out)}`, images: [out] }
+          return { text: [`${from}: ${l.map(p => p.name).join(', ')}`, ...lost, rel(out)].join('\n'), images: [out] }
         }
         case 'film': {
-          const { list: l } = who(ctx, a.what), file = /^(.*\.(?:glb|gltf|fbx|bvh))(?::(.+))?$/i.exec(a.move?.trim() ?? ''), from = file && foreign(file[1]).list[0], m = file ? 'learned' : a.move ?? 'walk', n = Math.round(a.frames ?? 12), s = a.seconds ?? 1.6; if (!(n >= 1 && n <= 40)) throw new Refusal('frames must be 1 to 40'); if (!(s > 0 && s <= 20)) throw new Refusal('seconds must be more than 0 and at most 20')
+          const { list: l } = await who(ctx, a.what, a), file = /^(.*\.(?:glb|gltf|fbx|bvh))(?::(.+))?$/i.exec(a.move?.trim() ?? ''), from = file && foreign(file[1]).list[0], m = file ? 'learned' : a.move ?? 'walk', n = Math.round(a.frames ?? 12), s = a.seconds ?? 1.6; if (!(n >= 1 && n <= 40)) throw new Refusal('frames must be 1 to 40'); if (!(s > 0 && s <= 20)) throw new Refusal('seconds must be more than 0 and at most 20')
           const v = a.view ?? 'three'; if (!VIEWS.includes(v)) throw new Refusal(`there is no view "${v}"`, `views: ${VIEWS.join(', ')}`); const out = shot(ctx, m.replace(/\W/g, '_'), a.out), env = from ? { LEARN: from.file, ...(from.map ? { LEARN_MAP: from.map } : {}), ...(file[2] ? { LEARN_CLIP: file[2] } : {}) } : {}
-          const time = i => (s * (i + 0.5) / n).toFixed(2), name = file ? file[2] ?? from.name : m, r = await draw(ctx, l.slice(0, 1), Array.from({ length: n }, (_, i) => ({ cell: `0/${v}:0:${m}:${time(i)}`, label: `${name} ${time(i)} s` })), out, 280, 360, Math.min(n, 6), env), of = k => r.text.split('\n').filter(x => x.startsWith(k + '\t')).map(x => x.slice(k.length + 1))
+          const time = i => (s * (i + 0.5) / n).toFixed(2), name = file ? file[2] ?? from.name : m, r = await draw(ctx, l.slice(0, 1), Array.from({ length: n }, (_, i) => ({ cell: `0/${v}:0:${m}:${time(i)}`, label: `${name} ${time(i)} s` })), out, ...(wild(l[0]) ? sized(a, 360, 300) : sized(a, 280, 360)), across(a, Math.min(n, 6)), env, !!a.bare), of = k => r.text.split('\n').filter(x => x.startsWith(k + '\t')).map(x => x.slice(k.length + 1))
           return { text: [`${l[0].name}: ${name}, ${n} pictures over ${s} s`, ...(file ? [`moves of the file: ${of('clip').map(c => c.split('\t')).map(([n, t]) => `${n} ${(+t).toFixed(1)} s`).join(', ')}`, ...of('note').map(n => `note: ${n}`)] : []), rel(out)].join('\n'), images: [out] }
         }
         case 'check': {
-          const { list: l } = who(ctx, a.what), r = await studio(ctx, l, { ASK: 'check', ...(a.move ? { MOVES: a.move } : {}) }, false), lines = r.text.split('\n').map(x => x.split('\t')).filter(x => ['ok', 'look', 'fault'].includes(x[0]))
+          const { list: l } = await who(ctx, a.what, a), r = await studio(ctx, l, { ASK: 'check', ...(a.move ? { MOVES: a.move } : {}) }, false), lines = r.text.split('\n').map(x => x.split('\t')).filter(x => ['ok', 'look', 'fault'].includes(x[0]))
           if (!lines.length) throw new Refusal('the studio told nothing', r.text.slice(-800)); return { ok: !lines.some(x => x[0] === 'fault'), text: lines.map(([k, n, t]) => `${k.padEnd(5)} ${n}: ${t}`).join('\n') }
         }
         case 'list': return list(ctx, a)
@@ -298,12 +325,8 @@ export const CHARACTER = {
           // A program's words are kept only so far: a few at a time.
           for (let i = 0; i < all.length; i += 6) r.text += (await studio(ctx, null, { ASK: 'describe', TEXT: all.slice(i, i + 6).join('|'), SEED: String(seed + i), ...(a.look ? { LOOK: a.look } : {}) }, false)).text + '\n'
           const told = [...r.text.matchAll(/^told\t(\d+)\t(\w+)\t?(.*)$/gm)].map(m => ({ animal: m[2] === 'animal', missed: m[3] })), l = recipes(r.text.replace(/^told\t.*$/gm, ''), 'it'), label = i => say.length > 1 ? say[i].slice(0, 34) : `seed ${seed + i}`, w = 320, h = 440
-          const out = shot(ctx, 'described', a.out), to = a.save && saving(a.save, '.txt'), raw = ctx.session.path('scripts', `raw-${process.pid}.png`), pictures = [], folk = l.filter((_, i) => !told[i].animal), beasts = l.map((_, i) => i).filter(i => told[i].animal)
-          try {
-            if (folk.length) { await studio(ctx, folk, { OUT: raw, CELLS: folk.map((_, i) => `${i}/three`).join(','), BONES_SIZE: `${w}x${h}`, COLS: '6' }); const c = cells(load(raw), w, h, folk.length); folk.forEach((p, i) => { pictures[l.indexOf(p)] = c[i] }) }
-            for (const i of beasts) { const q = await program(ctx, 'creatures', [], { ...DRAWN, BONES_FRAMES: '4', BONES_SHOT: raw, BONES_SIZE: `${w}x${h}`, SAY: all[i], SEED: String(seed + i), LOOKING: a.look ?? '', TURN: '40', LOOK: '0', LENS: '0.4', FIT: '1', HIGH: '0.7' }, 300000); if (q.code || q.sig) throw new Refusal('the creature could not be drawn', q.text.slice(-800)); pictures[i] = cells(load(raw), w, h, 1)[0] }
-            save(out, sheet(pictures, l.map((_, i) => label(i)), w, Math.min(l.length, 6)))
-          } finally { rmSync(raw, { force: true }) }
+          const out = shot(ctx, 'described', a.out), to = a.save && saving(a.save, '.txt')
+          await draw(ctx, l, l.map((_, i) => ({ cell: `${i}/three`, label: label(i) })), out, w, h, Math.min(l.length, 6))
           if (to) writeFileSync(to, l.map((p, i) => `=== ${p.name}\n# ${all[i]}\n${p.text.trim()}\n`).join(''))
           const lost = [...new Set(told.map((t, i) => t.missed && [`not used in "${all[i]}": ${t.missed}`, ...wearing(t.missed, lookOf(l[i]?.text ?? '') ?? a.look)].join('\n')).filter(Boolean))]
           return { text: [to ? `saved ${rel(to)}` : say.length > 1 ? '' : l[0].text.trim(), ...lost, rel(out)].filter(Boolean).join('\n'), images: [out] }
@@ -321,11 +344,11 @@ export const CHARACTER = {
           return { text: [`${rel(l[0].file)}: ${(+tall).toFixed(2)} m, ${joints} joints, ${tris} triangles`, ...of('note').map(n => `note: ${n}`), clips.length ? `its own clips: ${clips.map(([n, s]) => `${n} ${(+s).toFixed(1)} s`).join(', ')}` : '', to ? `saved ${rel(to)}` : `which joint is which (wrong? correct the line in a file ${rel(l[0].file).replace(/\.\w+$/, '.map')}):\n${map}`, rel(out)].filter(Boolean).join('\n'), images: [out] }
         }
         case 'export': {
-          const { list: l } = who(ctx, a.what), to = saving(a.save ?? `build/${l[0].name.replace(/\W/g, '_')}.glb`, '.glb'), r = await studio(ctx, l.slice(0, 1), { EXPORT: to, MOVES: a.move ?? '' }, false), w = /^wrote\t(\d+)\t(\d+)\t(\d+)\t(\d+)$/m.exec(r.text)
+          const { list: l } = await who(ctx, a.what, a), to = saving(a.save ?? `build/${l[0].name.replace(/\W/g, '_')}.glb`, '.glb'), r = await studio(ctx, l.slice(0, 1), { EXPORT: to, MOVES: a.move ?? '' }, false), w = /^wrote\t(\d+)\t(\d+)\t(\d+)\t(\d+)$/m.exec(r.text)
           if (!w) throw new Refusal('the studio wrote nothing', r.text.slice(-800)); return { text: `saved ${rel(to)}: ${w[1]} triangles, ${w[2]} joints, ${w[3]} clips, ${(w[4] / 1e6).toFixed(1)} MB` }
         }
         default: {
-          const { list: l } = who(ctx, a.what), ready = l.filter(c => c.ready), r = ready.length ? await studio(ctx, null, { ASK: 'text', WHO: ready.map(c => c.name).join(',') }, false) : null, text = r ? r.text.trim() : l.map(c => c.text.trim()).join('\n'), to = a.save && saving(a.save, '.txt'); if (to) writeFileSync(to, text + '\n')
+          const { list: l } = await who(ctx, a.what, a), text = l.map(c => c.text.trim()).join('\n'), to = a.save && saving(a.save, '.txt'); if (to) writeFileSync(to, text + '\n')
           return { text: to ? `saved ${rel(to)}` : text }
         }
       }

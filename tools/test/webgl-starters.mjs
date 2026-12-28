@@ -3,7 +3,7 @@
 // The way `unasked` is another one, for one game: a browser that has WebGPU but finds no card for it, opened with no setting. All others say gpu=webgl2, and host.js then never thinks of WebGPU at all.
 import { createServer } from 'node:http'; import { readFileSync, readdirSync, existsSync } from 'node:fs'; import { join, extname } from 'node:path'
 import { execFile } from 'node:child_process'; import { promisify } from 'node:util'
-import { launch, ISOLATED } from '../browser.mjs'; import { decode, suspicious } from '../agent/png.mjs'
+import { launch, ISOLATED, MACHINE } from '../browser.mjs'; import { decode, suspicious } from '../agent/png.mjs'
 const args = process.argv.slice(2), built = args.includes('--built'), some = args.filter(a => !a.startsWith('--')), ways = (args.find(a => a.startsWith('--ways='))?.slice(7) ?? 'card,software').split(',')
 if (ways.some(w => !['card', 'software', 'unasked'].includes(w))) { console.error('--ways: card, software, unasked, or several with commas'); process.exit(2) }
 const all = readdirSync('games').filter(g => /^(start_|show_|starter$|dogfight$)/.test(g) && existsSync(`games/${g}/${g}.blood`) && /"bones_frame"/.test(readFileSync(`games/${g}/package.blood`, 'utf8'))), games = some.length ? some : all
@@ -15,7 +15,7 @@ const srv = createServer((q, r) => { try { const p = decodeURIComponent(new URL(
   for (const k in ISOLATED) r.setHeader(k, ISOLATED[k]); r.setHeader('content-type', mime[extname(f)] || 'application/octet-stream'); r.end(f === 'host.js' ? watch(b.toString()) : b) } catch (e) { if (/^host\.js has changed/.test(e?.message)) { console.error(e.message); process.exit(1) } r.statusCode = 404; r.end() } }).listen(0, '127.0.0.1')
 await new Promise(r => srv.once('listening', r)); let bad = 0; const run = promisify(execFile), table = readFileSync('engine/rhi/README.md', 'utf8').split('\n').filter(l => l.startsWith('| '))
 const play = async g => { const wrong = [], b = await launch(true)
-  try { const p = await b.newPage({ viewport: { width: 640, height: 360 } }); p.on('console', m => m.type() === 'error' && !m.text().includes('404') && wrong.push(m.text().slice(0, 400))); p.on('pageerror', e => wrong.push(e.message))
+  try { const p = await b.newPage({ viewport: { width: 640, height: 360 } }); p.on('console', m => m.type() === 'error' && !m.text().includes('404') && !MACHINE.test(m.text()) && wrong.push(m.text().slice(0, 400))); p.on('pageerror', e => wrong.push(e.message))
     await p.goto(`http://127.0.0.1:${srv.address().port}/${g}/?gpu=webgl2&BONES_HEADLESS=1&BONES_SIZE=640x360`)
     await p.waitForFunction(() => document.getElementById('m')?.style.display === 'grid' || window.ran > 60 && window.quiet > 60 && !bones.busy(), null, { timeout: 90000 }).catch(() => wrong.push('no world after 90 seconds'))
     const s = await p.evaluate(() => { const m = document.getElementById('m'); return { says: m?.style.display === 'grid' ? m.textContent : '', frames: window.bones?.frames ?? 0, gl: !!window.bones?.device.webgl, errors: window.bones?.errors() ?? 0 } })
@@ -29,7 +29,7 @@ const turn = async g => { const b = await launch(true)
   } finally { await b.close() } }
 // Without a graphics card a picture takes tenths of a second: a few of them must do. `software` in the capabilities tells that the engine has measured it.
 const soft = async g => { const wrong = [], b = await launch('software')
-  try { const p = await b.newPage({ viewport: { width: 640, height: 360 } }); p.on('console', m => m.type() === 'error' && !m.text().includes('404') && wrong.push(m.text().slice(0, 400))); p.on('pageerror', e => wrong.push(e.message))
+  try { const p = await b.newPage({ viewport: { width: 640, height: 360 } }); p.on('console', m => m.type() === 'error' && !m.text().includes('404') && !MACHINE.test(m.text()) && wrong.push(m.text().slice(0, 400))); p.on('pageerror', e => wrong.push(e.message))
     await p.goto(`http://127.0.0.1:${srv.address().port}/${g}/?gpu=webgl2`)
     await p.waitForFunction(() => document.getElementById('m')?.style.display === 'grid' || window.ran > 12 && !document.getElementById('w') && !bones.busy(), null, { timeout: 120000 }).catch(() => wrong.push('no world after 120 seconds'))
     const s = await p.evaluate(() => { const m = document.getElementById('m'); return { says: m?.style.display === 'grid' ? m.textContent : '', slow: !!window.bones?.device.software, errors: window.bones?.errors() ?? 0 } }), empty = wrong.length || s.says ? '' : suspicious(decode(await p.screenshot({ timeout: 60000 })))
@@ -37,7 +37,7 @@ const soft = async g => { const wrong = [], b = await launch('software')
   } finally { await b.close() } }
 // It stood for 5 seconds before it failed: what a pass is worth is known only when it has come again and again. So the pictures are taken late, and the later one must show that the game goes on.
 const unasked = async g => { const wrong = [], b = await launch('software')
-  try { const p = await b.newPage({ viewport: { width: 320, height: 180 } }); p.on('console', m => m.type() === 'error' && !m.text().includes('404') && wrong.push(m.text().slice(0, 400))); p.on('pageerror', e => wrong.push(e.message))
+  try { const p = await b.newPage({ viewport: { width: 320, height: 180 } }); p.on('console', m => m.type() === 'error' && !m.text().includes('404') && !MACHINE.test(m.text()) && wrong.push(m.text().slice(0, 400))); p.on('pageerror', e => wrong.push(e.message))
     await p.goto(`http://127.0.0.1:${srv.address().port}/${g}/`); const has = await p.evaluate(async () => !navigator.gpu ? 'no WebGPU' : await navigator.gpu.requestAdapter() ? 'WebGPU and a card for it' : ''); if (has) return `this browser has ${has}, so nothing was tried`
     const from = await p.waitForFunction(() => document.getElementById('m')?.style.display === 'grid' ? -1 : window.bones?.frames > 12 && !document.getElementById('w') && !bones.busy() && bones.frames, null, { timeout: 120000 }).then(h => h.jsonValue()).catch(() => wrong.push('no world after 120 seconds') && -1)
     if (from > 0) await p.waitForFunction(n => bones.frames > n + 60, from, { timeout: 60000 }).catch(() => wrong.push('not 60 pictures more in 60 seconds'))
