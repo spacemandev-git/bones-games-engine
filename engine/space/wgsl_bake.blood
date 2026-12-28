@@ -1,0 +1,296 @@
+namespace space
+
+// Whole-number hashes, so that every card makes the same worlds of the same seed.
+// Compilers of graphics drivers take a minute for shaders that call noise from fifty places. So there is one place: what is wanted is written down with `ask`, and `run` works
+// through the list. Results stand in `V`.
+const NOISE: str = """
+struct Layer { p: vec3f, gain: f32, s: u32, n: i32, how: i32 };
+var<private> L: array<Layer, 12>;
+var<private> V: array<f32, 12>;
+fn stir(x: vec4u, y: vec4u, z: u32, s: u32) -> vec4u { var h = (x * 1597334677u) ^ (y * 3812015801u) ^ vec4u((z * 2798796415u) ^ (s * 2654435769u)); h = (h ^ (h >> vec4u(15u))) * 739982445u; h = (h ^ (h >> vec4u(12u))) * 695872825u; return h ^ (h >> vec4u(15u)); }
+fn part(h: vec4u, by: u32) -> vec4f { return vec4f((h >> vec4u(by)) & vec4u(1023u)) * (2.0 / 1023.0) - 1.0; }
+// A value between about -0.7 and 0.7, and its slope.
+fn noised(x: vec3f, s: u32) -> vec4f {
+  let f = floor(x); let i = vec3u(vec3i(f)); let w = x - f; let u = w * w * w * (w * (w * 6.0 - 15.0) + 10.0); let du = 30.0 * w * w * (w * (w - 2.0) + 1.0);
+  let cx = vec4u(i.x, i.x + 1u, i.x, i.x + 1u); let cy = vec4u(i.y, i.y, i.y + 1u, i.y + 1u); let a = stir(cx, cy, i.z, s); let b = stir(cx, cy, i.z + 1u, s);
+  let wx = vec4f(w.x, w.x - 1.0, w.x, w.x - 1.0); let wy = vec4f(w.y, w.y, w.y - 1.0, w.y - 1.0); let ax = part(a, 0u); let ay = part(a, 10u); let az = part(a, 20u); let bx = part(b, 0u); let by = part(b, 10u); let bz = part(b, 20u);
+  let d0 = ax * wx + ay * wy + az * w.z; let d1 = bx * wx + by * wy + bz * (w.z - 1.0); let e = mix(d0, d1, u.z); let q = vec4f((1.0 - u.x) * (1.0 - u.y), u.x * (1.0 - u.y), (1.0 - u.x) * u.y, u.x * u.y);
+  return vec4f(dot(e, q), dot(mix(ax, bx, u.z), q) + du.x * mix(e.y - e.x, e.w - e.z, u.y), dot(mix(ay, by, u.z), q) + du.y * mix(e.z - e.x, e.w - e.y, u.x), dot(mix(az, bz, u.z), q) + du.z * dot(d1 - d0, q));
+}
+// Three numbers 0..1 for a cell.
+fn cell(c: vec3i, s: u32) -> vec3f { let i = vec3u(c); let h = stir(vec4u(i.x), vec4u(i.y), i.z, s).x; return vec3f(vec3u(h, h * 747796405u, h * 2891336453u) >> vec3u(8u)) / 16777216.0; }
+const TURN = mat3x3f(0.0, 1.62, 1.216, -1.62, 0.73, -0.973, -1.216, -0.973, 1.297);  // turned from octave to octave, else the grid shows along the axes
+const SOFT = 0; const RIDGE = 1; const WORN = 2;
+fn ask(i: i32, p: vec3f, s: u32, n: i32, gain: f32, how: i32) { L[i] = Layer(p, gain, s, n, how); }
+// SOFT: hills. RIDGE: crests that meet and branch, each octave strongest where the last had its crest. WORN: octaves fade on slopes, so valleys stay smooth and crests get sharp.
+fn run(count: i32) {
+  for (var j = 0; j < count; j++) {
+    let l = L[j]; var p = l.p; var a = 1.0; var v = 0.0; var k = 1.0; var g = vec3f(0);
+    for (var i = 0; i < l.n; i++) {
+      let q = noised(p, l.s + u32(i)); let r = 1.0 - abs(q.x * 1.7); let e = r * r * k; g += q.yzw; let w = q.x / (1.0 + dot(g, g) * 0.6); v += a * select(select(q.x, e * 0.5, l.how == RIDGE), w, l.how == WORN); k = clamp(e * 1.6, 0.0, 1.0); a *= l.gain; p = TURN * p; }
+    V[j] = v; }
+}
+fn hump(x: f32) -> f32 { return exp(-x * x); }
+"""
+
+// Two passes for each face of a cube. The first writes heights with a rim of one texel, the second reads them for slopes and paints. A third lays clouds over it where there are any.
+const BAKE: str = """
+struct Bake { at: vec4f, a: vec4f, b: vec4f, tint: vec4f, second: vec4f, water: vec4f };  // at: face, side, seed, relief; a: sea, clouds, craters, bands; b: storm, cracks, lights, ice; tints: w = how much they count
+@group(0) @binding(0) var<uniform> k: Bake;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0); }
+fn cube_at(face: u32, uv: vec2f) -> vec3f { let p = uv * 2.0 - 1.0; switch (face) { case 0u: { return vec3f(1, -p.y, -p.x); } case 1u: { return vec3f(-1, -p.y, p.x); } case 2u: { return vec3f(p.x, 1, p.y); } case 3u: { return vec3f(p.x, -1, -p.y); } case 4u: { return vec3f(p.x, -p.y, 1); } default: { return vec3f(-p.x, -p.y, -1); } } }
+fn dir_at(t: vec2f) -> vec3f { return normalize(cube_at(u32(k.at.x), t / k.at.y)); }
+struct Paint { color: vec3f, mask: f32, rough: f32 };  // mask: 0 glows by night … 0.5 plain … 1 water; rough: times the relief
+fn seed() -> u32 { return u32(k.at.z); }
+"""
+const BAKE_SHAPE: str = """
+@fragment fn shape_fs(@builtin(position) p: vec4f) -> @location(0) vec4f { return shape(dir_at(p.xy - 1.0)); }
+"""
+const BAKE_PAINT: str = """
+@group(0) @binding(1) var shaped: texture_2d<f32>;
+struct Out { @location(0) a: vec4f, @location(1) b: vec4f };
+fn at_texel(t: vec2i) -> f32 { return textureLoad(shaped, t, 0).r; }
+var<private> texel: vec2i;
+@fragment fn paint_fs(@builtin(position) p: vec4f) -> Out {
+  let t = vec2i(p.xy) + 1; texel = t; let d = dir_at(p.xy); let s = textureLoad(shaped, t, 0);
+  let tu = dir_at(p.xy + vec2f(1, 0)) - dir_at(p.xy - vec2f(1, 0)); let tv = dir_at(p.xy + vec2f(0, 1)) - dir_at(p.xy - vec2f(0, 1));
+  let hu = at_texel(t + vec2i(1, 0)) - at_texel(t - vec2i(1, 0)); let hv = at_texel(t + vec2i(0, 1)) - at_texel(t - vec2i(0, 1));
+  var g = (cross(tv, d) * hu + cross(d, tu) * hv) / dot(cross(tu, tv), d);
+  let m = paint(d, s, length(g)); g *= k.at.w * m.rough; g /= sqrt(1.0 + dot(g, g));
+  let grain = cell(vec3i(vec2i(p.xy), i32(k.at.x)), 77u) - 0.5;
+  return Out(vec4f(sqrt(clamp(m.color, vec3f(0), vec3f(1))), m.mask) + vec4f(grain, 0.0) / 255.0, vec4f(g * 0.5 + 0.5, 0.0) + vec4f(grain.yzx, 0.0) / 255.0);
+}
+"""
+const SHRINK: str = """
+@group(0) @binding(0) var<uniform> at: vec4f;
+@group(0) @binding(1) var a: texture_cube<f32>;
+@group(0) @binding(2) var b: texture_cube<f32>;
+@group(0) @binding(3) var lin: sampler;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0); }
+fn cube_at(face: u32, uv: vec2f) -> vec3f { let p = uv * 2.0 - 1.0; switch (face) { case 0u: { return vec3f(1, -p.y, -p.x); } case 1u: { return vec3f(-1, -p.y, p.x); } case 2u: { return vec3f(p.x, 1, p.y); } case 3u: { return vec3f(p.x, -1, -p.y); } case 4u: { return vec3f(p.x, -p.y, 1); } default: { return vec3f(-p.x, -p.y, -1); } } }
+struct Out { @location(0) a: vec4f, @location(1) b: vec4f };
+@fragment fn fs(@builtin(position) p: vec4f) -> Out { let d = cube_at(u32(at.x), p.xy / at.y); return Out(textureSampleLevel(a, lin, d, 0.0), textureSampleLevel(b, lin, d, 0.0)); }
+"""
+
+// Weather seen from above: spirals of the middle latitudes, puffs along the equator, clear belts between.
+const CLOUDS: str = """
+fn turned(p: vec3f, axis: vec3f, a: f32) -> vec3f { let c = cos(a); return p * c + cross(axis, p) * sin(a) + axis * dot(axis, p) * (1.0 - c); }
+@fragment fn cloud_fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+  let d = dir_at(at.xy); let s = seed() + 200u; let much = k.a.y; var p = d; var eye = 0.0; var arms = 0.0; let lat = abs(d.y);
+  for (var i = 0; i < 9; i++) {
+    let h = cell(vec3i(i, 3, 9), s); let north = select(-1.0, 1.0, (i & 1) == 0); let at_lat = north * mix(0.42, 1.05, h.x); let c = vec3f(cos(at_lat) * cos(h.y * 6.2831853), sin(at_lat), cos(at_lat) * sin(h.y * 6.2831853));
+    let r = mix(0.08, 0.26, h.z * h.z); let e = distance(d, c) / r; if (e > 2.4) { continue; } let f = exp(-e * e * 1.3); p = turned(p, c, -north * f * 2.7 / (0.55 + e)); arms = max(arms, f * mix(0.35, 1.0, h.z)); eye = max(eye, hump(e * 16.0) * h.z); }
+  let w0 = p * vec3f(1.5, 2.3, 1.5); ask(0, w0, s + 3u, 3, 0.36, SOFT); ask(1, w0 + 5.2, s + 23u, 3, 0.36, SOFT); ask(2, w0 + 9.7, s + 43u, 3, 0.36, SOFT); run(3); let w = vec3f(V[0], V[1], V[2]);
+  let q = p * vec3f(1.0, 1.4, 1.0) + w * 0.13;
+  ask(0, q * 1.25, s + 5u, 5, 0.50, SOFT); ask(1, q * 8.0 + w * 0.7, s + 11u, 8, 0.66, SOFT); ask(2, q * vec3f(5.0, 8.0, 5.0) + w, s + 19u, 7, 0.6, RIDGE); ask(3, p * 34.0 + w * 9.0, s + 29u, 5, 0.6, SOFT); ask(4, q * 3.1 + 4.0, s + 37u, 3, 0.5, SOFT); run(5);
+  let belt = 0.20 * hump((lat - 0.08) * 9.0) - 0.24 * hump((lat - 0.42) * 4.6) + 0.20 * hump((lat - 0.80) * 4.5); let wisp = V[2];
+  let base = V[0] * 1.45 + belt + arms * 0.36 + (much - 0.5) * 1.2 - 0.26; let c = base + V[1] * 0.40 + (wisp - 0.45) * 0.24;
+  // Fields of small puffs where the sky is otherwise clear.
+  let puffs = smoothstep(0.12, 0.70, V[3] * 0.9 + V[4] * 1.3 - 0.24 + (much - 0.5)) * 0.34 * smoothstep(0.3, -0.2, base); let thick = smoothstep(0.02, 0.80, c); let thin = smoothstep(-0.25, 0.5, base + (wisp - 0.4) * 0.8) * 0.28;
+  return vec4f(0, 0, 0, clamp(max(max(thick, thin * thin * 2.4), puffs) * (1.0 - eye), 0.0, 1.0) + (cell(vec3i(vec2i(at.xy), 5), 9u).x - 0.5) / 255.0);
+}
+"""
+// Bowls of every size that lie over each other: small ones by far the most, as in nature. Gives height, and how fresh the brightest streaks are. `calm`: lava has filled the old ones.
+const CRATERS: str = """
+fn craters(d: vec3f, s: u32, first: f32, n: i32, much: f32, calm: f32) -> vec2f {
+  var h = 0.0; var rays = 0.0; var f = first; if (much <= 0.0) { return vec2f(0); }
+  for (var o = 0; o < n; o++) {
+    let p = d * f; let c0 = vec3i(floor(p)); let near = d + 0.055 / f * noised(p * 2.3, s + 90u).yzw; let share = much * select(mix(1.0, 0.42, calm) * mix(0.20, 0.36, clamp(f32(o - 3) / 5.0, 0.0, 1.0)), 0.30, o < 3); var top = 0.0; var slot = vec3f(0); var glow = 0.0; var old = 0.0; var level = 0.0;
+    for (var j = 0; j < 27; j++) {
+      let c = c0 + vec3i(j % 3, (j / 3) % 3, j / 9) - 1; let q = cell(c, s + u32(o)); let at = (vec3f(c) + q) / f; let l = length(at); if (abs(l - 1.0) * f > 0.5) { continue; }
+      let e = cell(c, s + u32(o) + 50u); if (e.x > share) { continue; }
+      let r = mix(0.16, 0.62, e.y * e.y * e.y) / f; let x = distance(near, at / l) / r; if (x > 5.0) { continue; }
+      let age = e.z; let depth = r * mix(0.62, 0.10, age) * select(1.0 - 0.06 * f32(o - 3), 1.0 - 0.8 * calm, o < 3); let wide = r > 0.03;
+      // Large bowls have flat floors and a hill in the middle.
+      let bowl = max(x * x - 1.0, select(-1.0, -0.62, wide)); let hill = select(0.0, 0.34 * hump(x * 5.0), wide);
+      let b = select(0.0, bowl * 0.8 + hill, x < 1.0) + 0.30 * exp(-pow(abs(x - 1.0) * select(3.2, 7.0, x < 1.0), 1.5)); h = mix(h, h * smoothstep(0.55, 1.15, x), select(0.0, 0.75 * (1.0 - age), x < 1.15)) + b * depth;
+      let g = select(0.0, (1.0 - age * 6.0) * smoothstep(5.0, 0.8, x), age < 0.16 && o < 6); if (g > glow) { glow = g; slot = normalize(near - at / l + 1e-6) * 5.0 + at * 9.0; level = x; } }
+    if (glow > 0.0) { let v = noised(slot, s + 71u).x + 0.5 * noised(slot * 2.7, s + 72u).x; rays += glow * (0.18 + smoothstep(0.02, 0.5, v) * 0.95) * smoothstep(0.0, 1.1, level + 0.55); }
+    f *= 1.93; }
+  return vec2f(h, rays);
+}
+"""
+
+const EARTHLIKE: str = """
+// Sea level lies where `sea` of the noise is below it.
+fn level_of(share: f32) -> f32 { let t = clamp(share, 0.02, 0.98) * 2.0 - 1.0; return 0.30 * t * (1.0 + 0.55 * t * t); }
+fn shape(d: vec3f) -> vec4f {
+  let s = seed(); ask(0, d * 1.25, s, 3, 0.36, SOFT); ask(1, d * 1.25 + 5.2, s + 20u, 3, 0.36, SOFT); ask(2, d * 1.25 + 9.7, s + 40u, 3, 0.36, SOFT); ask(3, d * 2.1, s + 66u, 2, 0.5, SOFT); ask(4, d * 3.7 + 3.0, s + 73u, 2, 0.5, SOFT); run(5);
+  let w = vec3f(V[0], V[1], V[2]); let q = d * 0.95 + w * 0.16; let rough = 0.45 + 0.17 * smoothstep(-0.3, 0.35, V[3]); let hills = smoothstep(-0.1, 0.4, V[4]);
+  ask(0, q, s + 60u, 3, 0.5, SOFT); ask(1, q * 4.1 + w, s + 64u, 10, rough, SOFT); ask(2, q * 1.35 + 11.0, s + 70u, 3, 0.42, SOFT); ask(3, q * 7.0 + w * 0.8, s + 74u, 9, 0.56, RIDGE); ask(4, q * 13.0, s + 84u, 9, 0.52, WORN); ask(5, q * 6.0 + 20.0, s + 94u, 6, 0.5, RIDGE); run(6);
+  let land = V[0] + V[1] * 0.30 - level_of(k.a.x) * 0.9; let up = smoothstep(-0.02, 0.14, land); let crest = V[3];
+  // Chains run along the lines where plates meet, and are worn at the sides; rivers cut the low land.
+  let chain = hump(V[2] * 6.5) * smoothstep(-0.06, 0.10, land); let river = smoothstep(0.62, 0.86, V[5]) * up;
+  let h = select(land * 0.55, land * 0.22 + chain * (0.10 + crest * 0.42) + (0.02 + hills * 0.05) * up * (0.6 + V[4]) - river * 0.02, land > 0.0);
+  return vec4f(h, chain * (0.35 + crest), land, river);
+}
+fn paint(d: vec3f, s: vec4f, slope: f32) -> Paint {
+  let sd = seed(); let land = s.z; let lat = abs(d.y); ask(0, d * 5.5, sd + 100u, 7, 0.56, SOFT); ask(1, d * 1.6 + 4.0, sd + 106u, 5, 0.5, SOFT); ask(2, d * 40.0, sd + 110u, 6, 0.62, SOFT); ask(3, d * 6.0 + 2.0, sd + 130u, 3, 0.6, SOFT); ask(4, d * 34.0, sd + 133u, 4, 0.55, RIDGE); ask(5, d * 17.0 + 8.0, sd + 120u, 6, 0.6, WORN); run(select(4, 6, k.b.z > 0.0));
+  let n = V[0]; let wide = V[1]; let fine = V[2]; let town = V[3]; let road = V[4];
+  let warm = 1.06 - 1.26 * pow(lat, 1.7) - max(s.x, 0.0) * 1.35 + n * 0.16 + wide * 0.10 - (k.b.w - 0.12) * 0.9;
+  // Rain falls at the equator and in the west winds, little on the deserts between and far from the coast.
+  let rain = 0.46 + 0.42 * hump(lat * 4.6) - 0.50 * hump((lat - 0.42) * 4.2) + 0.20 * hump((lat - 0.82) * 4.0) + wide * 0.95 + n * 0.42 - smoothstep(0.05, 0.45, land) * 0.28 + s.w * 0.30;
+  let wood = mix(vec3f(0.018, 0.038, 0.012), vec3f(0.030, 0.048, 0.022), smoothstep(0.8, 0.4, warm)); let grass = vec3f(0.092, 0.098, 0.038); let dry = vec3f(0.225, 0.160, 0.082); let sand = mix(vec3f(0.43, 0.29, 0.155), vec3f(0.35, 0.19, 0.095), smoothstep(-0.2, 0.3, wide + n)); let cold = vec3f(0.115, 0.098, 0.070); let rock = vec3f(0.150, 0.120, 0.095);
+  var c = mix(sand, dry, smoothstep(0.10, 0.32, rain)); c = mix(c, grass, smoothstep(0.26, 0.50, rain)); c = mix(c, wood, smoothstep(0.42, 0.74, rain + fine * 0.10)); c = mix(cold, c, smoothstep(0.16, 0.42, warm)); c = mix(c, rock, smoothstep(0.22, 0.75, s.y) * 0.75);
+  if (k.tint.w > 0.0) { let lum = dot(c, vec3f(0.3, 0.6, 0.1)); c = mix(c, k.tint.rgb * (0.22 + lum * 3.2), k.tint.w); } if (k.second.w > 0.0) { c = mix(c, k.second.rgb * (0.5 + n), k.second.w * smoothstep(0.62, 0.30, rain)); }
+  c *= clamp(1.0 + fine * 0.55 + n * 0.35, 0.3, 1.8); let snow = smoothstep(0.03, -0.07, warm - 0.10 + fine * 0.10); c = mix(c, vec3f(0.74, 0.78, 0.82) * (0.93 + fine * 0.16), snow);
+  // Shelves shine through shallow water; the deep is nearly black.
+  let deep = clamp(-land * 5.0, 0.0, 1.0); let shoal = exp(-max(-land, 0.0) * mix(40.0, 75.0, smoothstep(-0.2, 0.3, wide))) * smoothstep(0.0, 0.5, warm); var sea = mix(vec3f(0.0042, 0.0140, 0.0340), vec3f(0.0024, 0.0072, 0.0215), deep); if (k.water.w > 0.0) { sea = k.water.rgb * mix(0.30, 0.12, deep); } sea = mix(sea, sea * 1.8 + mix(vec3f(0.004, 0.044, 0.050), k.water.rgb * 0.3, k.water.w), shoal); sea *= 1.0 + n * 0.30;
+  let shore = smoothstep(-0.0012, 0.0012, land); let floe = smoothstep(0.02, -0.03, warm - 0.055 + fine * 0.13 + abs(n) * 0.12); let ice = vec3f(0.62, 0.69, 0.75) * (0.9 + fine * 0.3);
+  c = mix(mix(sea, ice, floe), c, shore); let wet = (1.0 - shore) * (1.0 - floe);
+  // People live along coasts and rivers, where it is neither frozen nor dry, in towns strung together.
+  var light = 0.0; if (k.b.z > 0.0) { let homes = (smoothstep(0.16, 0.0, land) + 0.10 + s.w) * shore * smoothstep(0.18, 0.5, warm) * smoothstep(0.12, 0.42, rain) * (1.0 - snow) * smoothstep(0.65, 0.2, s.y); let about = smoothstep(-0.05, 0.45, town + 0.12);
+    var spots = 0.0; for (var o = 0; o < 54; o++) { let j = o % 27; let f = select(74.0, 190.0, o > 26); let p = d * f; let q = vec3i(floor(p)) + vec3i(j % 3, (j / 3) % 3, j / 9) - 1; let r = cell(q, sd + 140u + u32(o / 27)); let e = distance(p, vec3f(q) + r) / mix(0.07, 0.42, r.x * r.y * r.z * 2.0); spots += exp(-e * e) * (0.35 + 1.3 * r.y * r.y); }
+    light = clamp(homes * mix(0.25, 1.0, about) * (spots * mix(0.35, 1.3, about) + pow(clamp(road * 1.12, 0.0, 1.1), 7.0) * 0.42) * k.b.z, 0.0, 1.0); }
+  return Paint(c, 0.5 + 0.5 * wet - 0.5 * sqrt(light) * shore, max(shore, floe * 0.4));
+}
+"""
+
+const ROCK: str = """
+fn shape(d: vec3f) -> vec4f {
+  let s = seed(); ask(0, d * 1.4, s, 4, 0.5, SOFT); ask(1, d * 1.4 + 5.2, s + 20u, 4, 0.5, SOFT); ask(2, d * 1.4 + 9.7, s + 40u, 4, 0.5, SOFT); run(3); let w = vec3f(V[0], V[1], V[2]);
+  ask(0, d * 1.05 + w * 0.5, s + 60u, 6, 0.5, SOFT); ask(1, d * 3.1 + w * 0.5, s + 70u, 11, 0.47, WORN); ask(2, d * 26.0, s + 82u, 7, 0.50, SOFT); run(3); let sea = smoothstep(0.0, 0.17, V[0] + 0.02) * k.a.x;
+  let c = craters(d, s + 300u, 2.1, 10, k.a.z, sea); return vec4f(c.x + (V[1] * 0.034 + V[2] * 0.0024) * mix(1.0, 0.20, sea) - sea * 0.012, sea, min(c.y, 1.6), 0.0);
+}
+fn paint(d: vec3f, s: vec4f, slope: f32) -> Paint {
+  let sd = seed(); ask(0, d * 4.0, sd + 100u, 8, 0.58, SOFT); ask(1, d * 1.3, sd + 108u, 4, 0.5, SOFT); ask(2, d * 60.0, sd + 112u, 5, 0.65, SOFT); run(3); let n = V[0]; let wide = V[1]; let fine = V[2];
+  var hi = vec3f(0.150, 0.142, 0.132); var lo = vec3f(0.052, 0.050, 0.050); if (k.tint.w > 0.0) { hi = k.tint.rgb * 0.42; lo = mix(k.tint.rgb * 0.16, k.second.rgb * 0.30, k.second.w); }
+  var c = mix(hi, lo, clamp(s.y * 0.92 + wide * 0.35, 0.0, 1.0)); c = mix(c, c * vec3f(1.16, 0.98, 0.80), smoothstep(-0.15, 0.35, wide + n * 0.5)); c *= 1.0 + n * 0.50 + fine * 0.30; c += hi * 1.1 * min(s.z, 1.3) * (0.75 + fine); c *= 1.0 + clamp(slope * 0.30, 0.0, 0.35);
+  if (k.b.w > 0.0) { let f = smoothstep(1.0 - k.b.w, 1.0 - k.b.w + 0.05, abs(d.y) + n * 0.07 + fine * 0.03); c = mix(c, vec3f(0.72, 0.76, 0.80), f); }
+  return Paint(c, 0.5, 1.0);
+}
+"""
+
+const DESERT: str = """
+fn shape(d: vec3f) -> vec4f {
+  let s = seed(); ask(0, d * 1.1, s, 3, 0.36, SOFT); ask(1, d * 1.1 + 5.2, s + 20u, 3, 0.36, SOFT); ask(2, d * 1.1 + 9.7, s + 40u, 3, 0.36, SOFT); ask(3, d * 1.2 + 8.0, s + 78u, 2, 0.5, SOFT); run(4); let w = vec3f(V[0], V[1], V[2]); let q = d + w * 0.13; let here = smoothstep(0.02, 0.22, V[3]);
+  ask(0, q, s + 60u, 4, 0.5, SOFT); ask(1, q * 2.6, s + 64u, 11, 0.46, WORN); ask(2, q * 1.1 + 3.0, s + 75u, 6, 0.36, SOFT); ask(3, q * 3.7 + 9.0, s + 80u, 9, 0.55, SOFT); ask(4, d * vec3f(30.0, 60.0, 30.0) + w * 20.0, s + 90u, 5, 0.55, SOFT); ask(5, q * 5.0 + 2.0, s + 96u, 8, 0.55, RIDGE); run(6);
+  // A few valleys as long as a quarter of the world, with side arms.
+  let rift = hump(V[2] * 20.0) * here; let mesa = smoothstep(-0.04, 0.05, V[3]); let land = V[1]; let c = craters(d, s + 300u, 3.0, 9, 0.62 * k.a.z, 0.4); let gully = smoothstep(0.55, 0.9, V[5]) * smoothstep(0.05, -0.2, V[0]);
+  var fire = 0.0; for (var i = 0; i < 4; i++) { let h = cell(vec3i(i, 1, 4), s) * 2.0 - 1.0; let e = distance(d, normalize(h + 1e-4)) / mix(0.05, 0.13, abs(h.x)); fire += 0.10 * exp(-e * 1.5) - 0.055 * hump(e * 5.5); }
+  return vec4f(V[0] * 0.05 + land * 0.045 + mesa * 0.010 - rift * (0.060 + 0.03 * land) + c.x * 0.75 + V[4] * 0.0011 + fire * 0.7 - gully * 0.006, mesa, rift, V[0] + land * 0.35);
+}
+fn paint(d: vec3f, s: vec4f, slope: f32) -> Paint {
+  let sd = seed(); let lat = abs(d.y); let turn = atan2(d.z, d.x); ask(0, d * 2.0, sd + 90u, 3, 0.5, SOFT); ask(1, d * 2.0 + 5.2, sd + 94u, 3, 0.5, SOFT); ask(2, d * 1.4 + 5.0, sd + 120u, 2, 0.5, SOFT); ask(3, vec3f(cos(turn + lat * 34.0), sin(turn + lat * 34.0), lat * 9.0) * 2.4, sd + 125u, 1, 0.5, SOFT); run(4); let w = vec3f(V[0], V[1], V[2]); let wide = V[2]; let arms = V[3];
+  ask(0, d * 3.4 + w * 0.7, sd + 100u, 9, 0.57, SOFT); ask(1, d * 50.0, sd + 112u, 6, 0.62, SOFT); ask(2, d * vec3f(5.0, 17.0, 5.0) + w * 3.0, sd + 118u, 7, 0.6, SOFT); run(3); let n = V[0]; let fine = V[1]; let streak = V[2];
+  var a = vec3f(0.40, 0.185, 0.082); var b = vec3f(0.135, 0.068, 0.043); var e = vec3f(0.56, 0.34, 0.185); if (k.tint.w > 0.0) { a = k.tint.rgb * 0.62; b = k.tint.rgb * 0.24; e = mix(k.tint.rgb, vec3f(1), 0.25) * 0.72; } if (k.second.w > 0.0) { b = k.second.rgb * 0.4; }
+  var c = mix(a, b, smoothstep(-0.06, 0.30, n * 0.9 + wide * 0.7)); c = mix(c, e, smoothstep(0.0, 0.42, streak + s.w * 0.7) * 0.72); c = mix(c, b * 0.85, clamp(slope * 0.9 - 0.1, 0.0, 0.55)); c = mix(c, b * 0.8, s.z * 0.45); c *= 1.0 + fine * 0.40 + n * 0.25;
+  // Layers of ice at the poles, cut by spirals of dark valleys.
+  if (k.b.w > 0.0) { let f = smoothstep(1.0 - k.b.w * 0.32, 1.0 - k.b.w * 0.32 + 0.022, lat + n * 0.055 + fine * 0.012 - max(arms, 0.0) * 0.05); c = mix(c, vec3f(0.74, 0.74, 0.73) * (0.95 + fine * 0.2), f); }
+  return Paint(c, 0.5, 1.0);
+}
+"""
+
+const ICE: str = """
+// Cracks of all lengths: thin dark lines beside bright ones, the young across the old.
+fn cracked(d: vec3f, w: vec3f, s: u32) -> vec2f {
+  var h = 0.0; var stain = 0.0; var f = 1.5; var a = 1.0; var r = vec4f(0);
+  for (var i = 0; i < 7; i++) { let q = d * f + w * f * 0.55 + f32(i) * 3.7; for (var j = 0; j < 4; j++) { let v = noised(select(select(select(d * f * 0.7 + 21.0, q * 0.6, j == 2), q * 5.0, j == 1), q, j == 0), s + 10u + u32(i + j * 20)).x; r = vec4f(r.yzw, v); }
+    let wide = 0.010 + 0.016 * abs(r.z); let x = (r.x + 0.05 * r.y) / wide; let here = smoothstep(-0.25, 0.2, r.w); h += a * here * (0.65 * hump((abs(x) - 1.3) * 1.5) - 0.9 * hump(x * 1.6)); stain += a * here * (hump(x * 0.42) * 0.85 + 0.25 * hump(x * 0.09)); f *= 1.75; a *= 0.72; }
+  return vec2f(h, stain);
+}
+fn shape(d: vec3f) -> vec4f {
+  let s = seed(); ask(0, d * 2.2, s, 4, 0.5, SOFT); ask(1, d * 2.2 + 5.2, s + 20u, 4, 0.5, SOFT); ask(2, d * 2.2 + 9.7, s + 40u, 4, 0.5, SOFT); ask(3, d * 2.1 + 4.0, s + 70u, 7, 0.55, SOFT); ask(4, d * 38.0, s + 74u, 7, 0.62, SOFT); ask(5, d * 4.0, s + 80u, 10, 0.52, WORN); run(6);
+  let wild = smoothstep(0.06, 0.24, V[3]); let c = cracked(d, vec3f(V[0], V[1], V[2]) * 0.35, s + 60u) * k.b.y; let pits = craters(d, s + 300u, 5.0, 8, 0.24 * k.a.z, 0.0);
+  return vec4f(c.x * 0.0075 * mix(1.0, 0.35, wild) + V[5] * 0.016 + V[4] * mix(0.0012, 0.0070, wild) + pits.x * 0.6, c.y, wild, pits.y);
+}
+fn paint(d: vec3f, s: vec4f, slope: f32) -> Paint {
+  let sd = seed(); ask(0, d * 3.0, sd + 100u, 9, 0.58, SOFT); ask(1, d * 1.1, sd + 110u, 4, 0.5, SOFT); ask(2, d * 55.0, sd + 112u, 5, 0.65, SOFT); run(3); let n = V[0]; let wide = V[1]; let fine = V[2];
+  var white = vec3f(0.62, 0.66, 0.69); var blue = vec3f(0.36, 0.47, 0.57); var rust = vec3f(0.26, 0.135, 0.070); if (k.tint.w > 0.0) { white = mix(k.tint.rgb, vec3f(1), 0.35) * 0.74; blue = k.tint.rgb * 0.5; } if (k.second.w > 0.0) { rust = k.second.rgb * 0.45; }
+  var c = mix(white, blue, smoothstep(-0.15, 0.35, wide + n * 0.6)); c = mix(c, mix(white, rust, 0.42), s.z * 0.55); c = mix(c, rust, clamp(s.y * (0.60 + n * 0.8), 0.0, 0.88)); c *= 1.0 + n * 0.26 + fine * 0.22; c = mix(c, white * 1.18, clamp(s.w, 0.0, 0.8));
+  return Paint(c, 0.62, 1.0);
+}
+"""
+
+const LAVA: str = """
+// Plates of cold crust float on the melt: the gaps between them glow.
+fn shape(d: vec3f) -> vec4f {
+  let s = seed(); ask(0, d * 2.6, s, 5, 0.5, SOFT); ask(1, d * 2.6 + 5.2, s + 20u, 5, 0.5, SOFT); ask(2, d * 2.6 + 9.7, s + 40u, 5, 0.5, SOFT); run(3); let w = vec3f(V[0], V[1], V[2]); let q = d + w * 0.26;
+  ask(0, d * 1.3 + w * 0.4, s + 64u, 4, 0.5, SOFT); ask(1, q * 2.3 + 9.0, s + 66u, 8, 0.55, SOFT); ask(2, q * 9.0, s + 70u, 10, 0.52, WORN); ask(3, q * 6.0, s + 80u, 8, 0.55, RIDGE); run(4); let hot = smoothstep(-0.05, 0.40, V[0]); let pool = smoothstep(0.36, 0.46, V[1] + hot * 0.10);
+  var gap = 0.0; var f = 3.0; for (var o = 0; o < 3; o++) { let p = q * f + w * f32(o); let i = vec3i(floor(p)); var a = 9.0; var b = 9.0; for (var j = 0; j < 27; j++) { let c = i + vec3i(j % 3, (j / 3) % 3, j / 9) - 1; let r = vec3f(c) + cell(c, s + 60u + u32(o)) - p; let e = dot(r, r); if (e < a) { b = a; a = e; } else if (e < b) { b = e; } }
+    let y = sqrt(b) - sqrt(a); gap = max(gap, smoothstep(0.085 + 0.04 * f32(o), 0.0, y) * select(mix(0.25, 0.9, hot) * select(1.0, 0.6 * hot, o == 2), 1.0, o == 0)); f *= 2.85; }
+  let pits = craters(d, s + 300u, 4.0, 7, 0.24 * k.a.z, 0.0); return vec4f((V[2] * 0.035 + V[3] * 0.060) * (1.0 - pool) - gap * 0.016 + pits.x * 0.5 * (1.0 - pool), max(gap, pool), hot, 0.0);
+}
+fn paint(d: vec3f, s: vec4f, slope: f32) -> Paint {
+  let sd = seed(); ask(0, d * 5.0, sd + 100u, 9, 0.58, SOFT); ask(1, d * 48.0, sd + 112u, 6, 0.65, SOFT); ask(2, d * 13.0, sd + 118u, 7, 0.6, SOFT); run(3); let n = V[0]; let fine = V[1]; let cool = V[2];
+  var c = mix(vec3f(0.050, 0.042, 0.040), vec3f(0.020, 0.018, 0.019), smoothstep(-0.2, 0.3, n)); c = mix(c, vec3f(0.105, 0.052, 0.034), smoothstep(0.1, 0.5, n + s.z * 0.2) * 0.6); if (k.tint.w > 0.0) { c = mix(c, k.tint.rgb * 0.12 * (1.0 + n), k.tint.w); } c *= 1.0 + fine * 0.7;
+  let heat = clamp(pow(s.y, 1.6) * (0.62 + cool * 1.1) * mix(0.16, 1.0, s.z * s.z), 0.0, 1.0) * k.b.z; return Paint(c, 0.5 - 0.5 * sqrt(heat), 1.0 - s.y * 0.7);
+}
+"""
+
+// Bands are carried by winds that blow east and west by turns: each point is followed backwards through them to where its colour came from.
+const GAS: str = """
+// The great one starts on the side that looks south, where `turn=0` shows it.
+fn spot(i: i32, s: u32) -> vec4f { let h = cell(vec3i(i, 7, 2), s); let e = cell(vec3i(i, 8, 5), s); if (i == 0) { let lat = mix(0.28, 0.46, h.x) * select(-1.0, 1.0, h.z > 0.65); let to = 1.45 + (h.y - 0.5) * 1.1; return vec4f(cos(lat) * cos(to), sin(lat), cos(lat) * sin(to), 0.165); } let lat = asin(h.x * 1.7 - 0.85); return vec4f(cos(lat) * cos(h.y * 6.28), sin(lat), cos(lat) * sin(h.y * 6.28), mix(0.018, 0.062, e.x * e.x)); }
+fn shape(d: vec3f) -> vec4f {
+  let s = seed(); var p = d; var red = 0.0; var pale = 0.0; let st = k.b.x; let first = select(1, 0, st > 0.0); let n = select(9, 18, st > 0.0); let f = k.a.w;
+  for (var i = 0; i < 22; i++) {
+    let r = length(p.xz) + 0.02; let calm = 0.35 + 0.65 * smoothstep(0.95, 0.5, abs(p.y)); var v = vec3f(0); var jet = 0.0;
+    for (var j = 0; j < 5; j++) { let at = select(select(p * select(select(23.0, 10.0, j == 3), 4.6, j == 2), vec3f(8.3, p.y * f * 1.45, 4.1), j == 1), vec3f(3.1, p.y * f * 0.62, 1.7), j == 0); let q = noised(at, s + u32(j)); if (j < 2) { jet += q.x * select(1.5, 0.55, j == 1); } else { v += cross(q.yzw, p) * select(select(0.024, 0.040, j == 3), 0.050, j == 2) * calm; } }
+    v += vec3f(-p.z, 0, p.x) * jet * 0.62;
+    for (var j = first; j < n; j++) { let c = spot(j, s + 9u); let e = (p - c.xyz) * vec3f(1.0, 1.65, 1.0); let x = length(e) / c.w; if (x < 2.2) { v += cross(c.xyz, e) / c.w * exp(-x * x * 0.8) * -sign(c.y) * 1.12; } }
+    p = normalize(p - v * 0.052); }
+  ask(0, p * vec3f(7.0, 21.0, 7.0), s + 30u, 8, 0.60, SOFT); ask(1, p * 20.0, s, 1, 0.5, SOFT); run(2); let ruffle = V[0]; let swirl = V[1]; ask(0, p * vec3f(12.0, 88.0, 12.0) + ruffle * 2.0, s + 38u, 5, 0.6, SOFT); run(1);
+  for (var j = first; j < n; j++) { let c = spot(j, s + 9u); let x = length((d - c.xyz) * vec3f(1.0, 1.65, 1.0)) / c.w; if (x > 2.0) { continue; } let y = length((p - c.xyz) * vec3f(1.0, 1.65, 1.0)) / c.w; let within = smoothstep(1.05, 0.72, y); if (j == 0) { red = max(red, max(within, smoothstep(1.02, 0.66, x + swirl * 0.16) * 0.86) * (0.74 + 0.26 * sin(y * 13.0 + 2.0 * swirl)) * st); pale = max(pale, hump((x - 1.12) * 3.6) * 0.8 * st); } else { pale = max(pale, within * 0.75); } }
+  return vec4f(p.y + ruffle * 0.030, V[0] + ruffle * 0.5, red, pale);
+}
+fn paint(d: vec3f, own: vec4f, slope: f32) -> Paint {
+  // Winds draw threads out thinner than a texel of the smaller maps, and one that is hit now and then is a row of dots: there each texel takes a share of those round it.
+  var s = own * 4.0; for (var i = 0; i < 9; i++) { let o = vec2i(i % 3, i / 3) - 1; if (i != 4) { s += textureLoad(shaped, texel + o, 0) * f32((2 - abs(o.x)) * (2 - abs(o.y))); } } s = mix(s / 16.0, own, step(1000.0, k.at.y));
+  let sd = seed(); let f = k.a.w; let y = s.x; var a = vec3f(0.78, 0.69, 0.55); var b = vec3f(0.40, 0.205, 0.105); var c = vec3f(0.62, 0.44, 0.27); let e = vec3f(0.27, 0.29, 0.31); if (k.tint.w > 0.0) { a = mix(k.tint.rgb, vec3f(1), 0.38) * 0.80; b = k.tint.rgb * k.tint.rgb * 0.62; c = k.tint.rgb * 0.66; } if (k.second.w > 0.0) { b = k.second.rgb * 0.55; c = mix(c, k.second.rgb, 0.4) * 0.8; }
+  ask(0, vec3f(0.7, y * f * 1.05, 9.1), sd + 50u, 1, 0.5, SOFT); ask(1, vec3f(5.1, y * f * 2.7, 2.3), sd + 51u, 1, 0.5, SOFT); ask(2, vec3f(2.9, y * f * 7.3, 6.6), sd + 52u, 1, 0.5, SOFT); ask(3, vec3f(11.0, y * f * 0.8, 3.3), sd + 53u, 1, 0.5, SOFT); run(4);
+  let v = V[0] * 1.9 + V[1] * 1.0 + V[2] * 0.45; let u = V[3] * 1.5;
+  var o = mix(a, b, smoothstep(0.06, 0.58, v + s.y * 0.20)); o = mix(o, c, smoothstep(-0.05, 0.45, u + s.y * 0.18) * 0.62); o *= 1.0 + s.y * 0.30; o = mix(o, a * 1.12, smoothstep(-0.30, -0.62, v + s.y * 0.25) * 0.6);
+  let polar = smoothstep(0.62, 0.95, abs(d.y)); o = mix(o, mix(o, select(e, b, k.tint.w > 0.0), 0.62) * (0.92 + 0.35 * s.y), polar); o = mix(o, select(vec3f(0.50, 0.145, 0.060), k.second.rgb * 0.6, k.second.w > 0.0) * (1.0 + s.y * 0.4), clamp(s.z, 0.0, 1.0) * 0.86); o = mix(o, a * 1.12, s.w * 0.72);
+  return Paint(o, 0.5, 0.0);
+}
+"""
+const TOXIC: str = """
+fn shape(d: vec3f) -> vec4f {
+  let s = seed(); var p = d; for (var i = 0; i < 16; i++) { var v = vec3f(-p.z, 0, p.x) * (0.75 - 0.5 * p.y * p.y) - vec3f(0, p.y * length(p.xz), 0) * abs(p.y) * 0.35; for (var j = 0; j < 2; j++) { v += cross(noised(p * select(6.5, 2.4, j == 0), s + 5u + u32(j)).yzw, p) * select(0.05, 0.13, j == 0); } p = normalize(p - v * 0.075); }
+  ask(0, p * 2.0, s + 9u, 3, 0.5, SOFT); ask(1, p * 2.0 + 5.2, s + 12u, 3, 0.5, SOFT); run(2); let w = vec3f(V[0], V[1], V[0] - V[1]); ask(0, p * vec3f(1.6, 3.4, 1.6) + w * 0.8, s + 10u, 6, 0.55, SOFT); ask(1, p * vec3f(4.0, 24.0, 4.0) + w * 3.0, s + 20u, 8, 0.6, SOFT); run(2); return vec4f(0.0, V[0], V[1], p.y);
+}
+fn paint(d: vec3f, s: vec4f, slope: f32) -> Paint {
+  var a = vec3f(0.80, 0.68, 0.42); var b = vec3f(0.47, 0.29, 0.115); if (k.tint.w > 0.0) { a = mix(k.tint.rgb, vec3f(1), 0.25) * 0.82; b = k.tint.rgb * 0.45; } if (k.second.w > 0.0) { b = k.second.rgb * 0.5; }
+  var c = mix(a, b, smoothstep(-0.24, 0.42, s.y + s.z * 0.34)); c *= 1.0 + s.z * 0.26; c = mix(c, a * 1.08, smoothstep(0.72, 0.98, abs(d.y)) * 0.5); return Paint(c, 0.5, 0.0);
+}
+"""
+
+// The sky behind it all, in one cube: colour, and in alpha how much is hidden of the stars. The galaxy first, gas over it.
+const SKIES: str = """
+struct Bake { at: vec4f, a: vec4f, one: vec4f, two: vec4f, core: vec4f, pole: vec4f, lamp: array<vec4f, 4> };  // face, side, seed, sheets; how bright the gas is, milky way, unused, dust; colours; core: where the gas is thickest, w = how wide; pole of the milky way; where young stars stand and how bright they are
+@group(0) @binding(0) var<uniform> k: Bake;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0); }
+fn cube_at(face: u32, uv: vec2f) -> vec3f { let p = uv * 2.0 - 1.0; switch (face) { case 0u: { return vec3f(1, -p.y, -p.x); } case 1u: { return vec3f(-1, -p.y, p.x); } case 2u: { return vec3f(p.x, 1, p.y); } case 3u: { return vec3f(p.x, -1, -p.y); } case 4u: { return vec3f(p.x, -p.y, 1); } default: { return vec3f(-p.x, -p.y, -1); } } }
+@fragment fn galaxy_fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  let d = normalize(cube_at(u32(k.at.x), p.xy / k.at.y)); let s = u32(k.at.z); let up = dot(d, k.pole.xyz); let mid = dot(d, normalize(cross(k.pole.xyz, vec3f(0.31, 0.2, 0.93)))); let far = vec3f(0.00035, 0.00040, 0.00055); if (k.a.y <= 0.0) { return vec4f(far, 0.0); }
+  ask(0, d * 2.3, s + 60u, 5, 0.55, SOFT); ask(1, d * 3.4, s + 75u, 4, 0.5, SOFT); ask(2, d * 7.0, s + 66u, 9, 0.62, SOFT); ask(3, d * 15.0, s + 90u, 5, 0.5, SOFT); run(4); let w = V[0]; let clump = 0.72 + 0.95 * V[2]; let spots = V[3];
+  ask(0, d * 3.3 + V[1] * 0.75, s + 80u, 10, 0.60, RIDGE); run(1); let lane = V[0];
+  let y = up + w * 0.075; let bulge = exp(-(1.0 - mid) * 5.0); let band = exp(-pow(abs(y) / mix(0.085, 0.20, bulge), 1.35)) * (0.42 + 0.58 * smoothstep(-1.0, 1.0, mid)) + exp(-pow(abs(up) / 0.30, 1.5)) * 0.16 + bulge * 0.55 * exp(-up * up * 26.0);
+  let near_mid = exp(-pow(abs(up + 0.07 * w) / 0.085, 2.0)); let dust = clamp((lane - 0.40 + near_mid * 0.24) * 2.6, 0.0, 1.0) * exp(-pow(abs(up) / 0.17, 2.0)) * 0.96; let warm = mix(vec3f(0.62, 0.72, 1.0), vec3f(1.0, 0.80, 0.56), clamp(bulge * 1.5 + 0.25, 0.0, 1.0)); let pink = smoothstep(0.42, 0.72, spots + near_mid * 0.35) * band;
+  let c = (warm * band * max(clump, 0.0) * exp(-dust * vec3f(2.1, 2.7, 3.5)) + vec3f(1.0, 0.22, 0.30) * pink * 0.10) * 0.085; return vec4f(far + c * k.a.y, 1.0 - exp(-dust * 1.6));
+}
+"""
+const NEBULA: str = """
+// Gas that is summed up over its depth is fog. So it lies in sheets one behind the other, each as sharp as the picture: brown dust that hides what is behind it and is lit at the
+// edge that looks to a star, and between the sheets thin gas that glows by itself, in one colour near young stars and in another far from them.
+fn slab(x: vec3f, s: u32, n: i32, gain: f32) -> vec4f { var p = x; var a = 1.0; var v = 0.0; var g = vec3f(0); var m = mat3x3f(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0); for (var i = 0; i < n; i++) { let q = noised(p, s + u32(i)); v += a * q.x; g += q.yzw * m * (a * select(0.0, 1.0, i < 4)); a *= gain; p = TURN * p; m = TURN * m; } return vec4f(v, g); }
+@fragment fn gas_fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  let d = normalize(cube_at(u32(k.at.x), p.xy / k.at.y)); let s = u32(k.at.z); let n = i32(k.at.w); var sum = vec3f(0); var t = vec3f(1); let from_core = distance(d, k.core.xyz);
+  ask(0, d * 1.5, s + 31u, 3, 0.55, SOFT); ask(1, d * 1.7, s, 3, 0.45, SOFT); ask(2, d * 1.7 + 5.2, s + 4u, 3, 0.45, SOFT); ask(3, d * 1.7 + 9.7, s + 8u, 3, 0.45, SOFT); ask(4, d * 2.6 + 3.0, s + 12u, 4, 0.5, SOFT); run(5);
+  let there = k.core.w - 0.42 - from_core * 0.80 + V[0] * 1.15; if (there < -0.30) { return vec4f(0); } let w = vec3f(V[1], V[2], V[3]); let part_of = V[4];
+  for (var j = 0; j < n; j++) {
+    let f = f32(j); let far = 1.0 + 0.28 * f; let x = d * far; let q = x * (1.9 - 0.12 * f) + w * 0.17 + f * 3.71; let edge_in = smoothstep(-0.28, 0.22, there);
+    ask(0, q * 1.25 + 2.0, s + 100u + u32(j) * 9u, 8, 0.56, RIDGE); ask(1, q * 3.0 + w * 0.4, s + 140u + u32(j) * 9u, 8, 0.55, RIDGE); ask(2, q * 0.9 + 8.0, s + 180u + u32(j) * 9u, 7, 0.52, SOFT); run(3);
+    let c = slab(q * 1.15, s + 220u + u32(j) * 17u, 10, 0.47); let lane = V[0]; let thread = V[1]; let soft = V[2];
+    // Dust stands in banks with torn edges; long lanes run through it.
+    let bank = c.x * 1.05 + (lane - 0.52) * 0.50 + there * 0.10 - 0.20 + 0.020 * f; let body = smoothstep(-0.02, 0.17, bank); let deep = body * (0.45 + 4.5 * max(bank, 0.0)) * edge_in * k.a.w; let skin = smoothstep(-0.06, 0.03, bank) * smoothstep(0.20, 0.03, bank) * edge_in;
+    var warm = 0.0; var lit = 0.0; var rim = 0.0; for (var i = 0; i < 4; i++) { let v = k.lamp[i].xyz * (1.15 + 0.22 * f32(i)) - x; let e2 = dot(v, v); let e = k.lamp[i].w / (e2 + 0.030); let side = dot(-normalize(c.yzw + 1e-5), v) / sqrt(e2 + 1e-5); warm += e; lit += e * (0.22 + 0.78 * smoothstep(-0.4, 1.0, side)); rim += e * smoothstep(0.0, 0.8, side); }
+    let mixed = clamp(warm * 0.20 - 0.10 + part_of * 1.3 + (soft + 0.1) * 0.55, 0.0, 1.0); let tone = mix(k.one.rgb, k.two.rgb, smoothstep(0.25, 0.75, mixed)); let brown = mix(vec3f(0.36, 0.205, 0.115), k.one.rgb, 0.22);
+    let a = 1.0 - exp(-deep * vec3f(1.5, 1.9, 2.5)); sum += t * (a * brown * (lit * 0.026 + 0.003) + skin * rim * 0.085 * mix(k.one.rgb, vec3f(1.0, 0.80, 0.62), 0.45)) * k.a.x; t *= 1.0 - a;
+    // Threads of gas, and a breath of glow around them.
+    let fine = pow(clamp(thread * 1.25, 0.0, 1.3), 4.0); let veil = clamp(soft * 1.6 + 0.24, 0.0, 1.0); let glow = (veil * veil * 0.20 + fine * veil * 1.10 + pow(clamp(lane * 1.15, 0.0, 1.2), 5.0) * 0.30 * veil) * edge_in * smoothstep(-0.12, 0.40, there + soft * 0.5);
+    sum += t * (tone * glow * (0.16 + warm * 0.55) + vec3f(0.62, 0.72, 0.85) * glow * smoothstep(2.0, 9.0, warm) * 0.75) * 0.62 * k.a.x; t *= 1.0 - 0.10 * glow; }
+  return vec4f(max(sum, vec3f(0)), 1.0 - dot(t, vec3f(0.333)));
+}
+"""

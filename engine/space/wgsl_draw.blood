@@ -1,0 +1,212 @@
+namespace space
+
+// Everything below reckons in radii of the body, seen from its middle: a world a metre across and one of a thousand kilometres come out the same.
+const BODY: str = """
+struct Body {
+  at: vec4f,        // middle, radius
+  x: vec4f, y: vec4f, z: vec4f,  // its own axes in the world; x.w, y.w: how far the clouds have turned past the ground (sine, cosine); z.w how high they are
+  air: vec4f,       // what is taken from a ray straight up, w = height in which the air gets e times thinner, 0 without air
+  haze: vec4f,      // the same for dust, its share forward, top of the air, light that comes from many bounces
+  look: vec4f,      // lights by night, clouds there, shine of water, texels of a face
+  glow: vec4f,      // colour of what glows; w = 1 when it glows by day as well
+  ring: vec4f,      // inner, outer edge, how thick, seconds
+  tint: vec4f,      // of the rings; w: light by night from other bodies
+  other: array<vec4f, 4>,  // bodies that may stand before the sun: middle, radius
+};
+@group(1) @binding(0) var<uniform> b: Body;
+@group(1) @binding(1) var map_a: texture_cube<f32>;
+@group(1) @binding(2) var map_b: texture_cube<f32>;
+@group(1) @binding(3) var fine: sampler;
+@group(1) @binding(4) var ring_map: texture_2d<f32>;
+const PI = 3.14159265;
+fn inward(v: vec3f) -> vec3f { return vec3f(dot(v, b.x.xyz), dot(v, b.y.xyz), dot(v, b.z.xyz)); }
+fn outward(v: vec3f) -> vec3f { return b.x.xyz * v.x + b.y.xyz * v.y + b.z.xyz * v.z; }
+fn past(v: vec3f) -> vec3f { return vec3f(v.x * b.y.w + v.z * b.x.w, v.y, v.z * b.y.w - v.x * b.x.w); }
+// A screen shows 255 steps: half a step of noise, as large as one is at this brightness, hides the edges between them. The number for the exposure is 0 where light is not weighed, as on the lower two steps of quality.
+fn dither(c: vec3f, pixel: vec2f) -> vec3f { let w = bitcast<f32>(bones.decals.z); let e = select(1.0, w, w > 0.0); let n = vec3f(bones_noise(pixel), bones_noise(pixel + 37.0), bones_noise(pixel + 71.0)) - 0.5; let l = max(c * e, vec3f(0)); return max(c + n * (pow(l, vec3f(0.55)) * 0.0095 + 0.00012) / e, vec3f(0)); }
+// Light that is blended over the scene, the bright of it held back. Weighing does that by itself; where light is not weighed it is done here, so that air, rings, stars and glare look the same on every step.
+fn over(c: vec3f) -> vec3f {
+  let l = bones_weigh(c).rgb;
+//#ink
+  if (bones.eye.w >= 0.0) { return l; }
+//#end
+  return select(l / (1.0 + max(l.r, max(l.g, l.b))), l, bitcast<f32>(bones.decals.z) > 0.0);
+}
+// Air between a point and the sun, times the air above one's head (Schueler, after Chapman).
+fn chapman(x: f32, h: f32, c: f32) -> f32 { let r = sqrt(x + h) * 1.2533; if (c >= 0.0) { return r / (r * c + 1.0) * exp(-h); } let low = sqrt(max(1.0 - c * c, 0.0)) * (x + h); return 2.0 * sqrt(low) * 1.2533 * exp(min(x - low, 40.0)) - r / (1.0 - r * c) * exp(-h); }
+fn left_of_sun(p: vec3f, sun: vec3f) -> vec3f { if (b.air.w <= 0.0) { return vec3f(1); } let r = length(p); return exp(-(b.air.rgb + b.haze.x) * min(chapman(1.0 / b.air.w, max(r - 1.0, 0.0) / b.air.w, dot(p, sun) / r), 1e4)); }
+fn others(p: vec3f, sun: vec3f) -> f32 {
+  var s = 1.0; for (var i = 0; i < 4; i++) { let o = b.other[i]; if (o.w <= 0.0) { break; } let d = o.xyz - p; let a = dot(d, sun); if (a <= 0.0) { continue; } let soft = max(0.012 * a, 0.004); s *= smoothstep(o.w - soft, o.w + soft, length(d - sun * a)); }
+  return s;
+}
+fn ring_at(r: f32, lod: f32) -> vec4f { return textureSampleLevel(ring_map, fine, vec2f((r - b.ring.x) / (b.ring.y - b.ring.x), 0.5), lod) * step(b.ring.x, r) * step(r, b.ring.y); }
+// Where the light to a place goes through the plane of the rings: how far out, or 0 where it does not.
+fn ring_cross(p: vec3f, sun: vec3f) -> f32 { let up = dot(sun, b.y.xyz); let t = -dot(p, b.y.xyz) / select(min(up, -0.02), max(up, 0.02), up >= 0.0); return select(0.0, length(p + sun * t), t > 0.0); }
+// `wide`: how much of the rings one pixel covers. The sun is no point either, so the finest gaps never show in a shadow.
+fn under_rings(r: f32, wide: f32, sun: vec3f) -> f32 { if (b.ring.z <= 0.0 || r <= 0.0) { return 1.0; } let up = dot(sun, b.y.xyz); let a = ring_at(r, max(log2(max(wide, 1e-6) * 2048.0 / (b.ring.y - b.ring.x)), 2.5)).a; return exp(-a * a * 3.0 * b.ring.z / max(abs(up), 0.06)); }
+fn hg(c: f32, g: f32) -> f32 { return (1.0 - g * g) / (4.0 * PI * pow(max(1.0 + g * g - 2.0 * g * c, 1e-3), 1.5)); }
+struct Air { light: vec3f, left: vec3f };
+// Light the air sends to the eye between two places on a ray, and what it leaves of what lies behind. `low` is where the ray is nearest to the ground.
+fn air(q: vec3f, d: vec3f, from_t: f32, low: f32, to_t: f32, sun: vec3f, n: i32) -> Air {
+  var o = Air(vec3f(0), vec3f(1)); let c = dot(d, sun); let pr = 0.0597 * (1.0 + c * c); let pm = hg(c, b.haze.y); let two = to_t > low + 1e-5; let count = f32(n);
+  for (var i = 0; i < n; i++) {
+    var s = (f32(i) + 0.5) / count; if (two) { s = s * 2.0 - 1.0; } else { s = s - 1.0; } let reach = select(low - from_t, to_t - low, s > 0.0); let t = low + sign(s) * s * s * reach; let dt = 2.0 * abs(s) * reach * select(1.0, 2.0, two) / count;
+    let p = q + d * t; let r = length(p); let thin = exp(-max(r - 1.0, 0.0) / b.air.w) / b.air.w; let ray = b.air.rgb * thin; let dust = b.haze.x * thin; let step_left = exp(-(ray + dust) * dt);
+    let up = dot(p, sun) / r; let lit = left_of_sun(p, sun); let many = b.haze.w * smoothstep(-0.32, 0.35, up) * 0.0796 * exp(-(b.air.rgb + b.haze.x) * (1.0 - clamp(up, 0.0, 1.0)) * 1.4);
+    let give = (ray * pr + dust * pm) * lit + (ray + dust * 0.8) * many; o.light += o.left * give / max(ray + dust, vec3f(1e-6)) * (1.0 - step_left); o.left *= step_left; }
+  o.light *= bones.sun_color.rgb; return o;
+}
+// The edge that the eye sees is a circle a little nearer than the middle. All that is drawn lies in its plane, so other things cover it or are covered as they should be.
+const SEGMENTS = 320u;
+struct O { @builtin(position) p: vec4f, @location(0) q: vec3f };
+fn from_eye() -> vec3f { let e = (bones.eye.xyz - b.at.xyz) / b.at.w; let l = length(e); return e * (max(l, 1.0015) / max(l, 1e-6)); }
+fn rim(e: vec3f, a: f32, r: f32) -> vec3f { let l = length(e); let n = e / l; let u = normalize(cross(select(vec3f(0, 1, 0), vec3f(1, 0, 0), abs(n.y) > 0.9), n)); let v = cross(n, u); return n / l + (u * cos(a) + v * sin(a)) * r; }
+"""
+
+const PLANET: str = """
+fn slope3(x: vec3f) -> vec4f {
+  let i = floor(x); let w = x - i; let u = w * w * (3.0 - 2.0 * w); let du = 6.0 * w * (1.0 - w); let k = vec2f(0, 1);
+  let a = speck(i); let e = speck(i + k.yxx); let c = speck(i + k.xyx); let d = speck(i + k.yyx); let f = speck(i + k.xxy); let g = speck(i + k.yxy); let h = speck(i + k.xyy); let j = speck(i + k.yyy);
+  let x00 = mix(a, e, u.x); let x10 = mix(c, d, u.x); let x01 = mix(f, g, u.x); let x11 = mix(h, j, u.x); let y0 = mix(x00, x10, u.y); let y1 = mix(x01, x11, u.y);
+  return vec4f(mix(y0, y1, u.z), mix(mix(e - a, d - c, u.y), mix(g - f, j - h, u.y), u.z) * du.x, mix(x10 - x00, x11 - x01, u.z) * du.y, (y1 - y0) * du.z);
+}
+fn speck(p: vec3f) -> f32 { var x = vec3u(vec3i(p)) * vec3u(1597334677u, 3812015801u, 2798796415u); let n = (x.x ^ x.y ^ x.z) * 1597334677u; return f32((n ^ (n >> 15u)) >> 8u) / 8388608.0 - 1.0; }
+// From one size of waves to the next the lattice of the noise turns, else its squares would show in the shine.
+const TURN = mat3x3f(0.0, 0.8, 0.6, -0.8, 0.36, -0.48, -0.6, -0.48, 0.64);
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let k = select(i / 2u, SEGMENTS - 1u - i / 2u, (i & 1u) == 1u); let e = from_eye(); let l = length(e); let q = rim(e, f32(k) / f32(SEGMENTS) * 2.0 * PI, sqrt(1.0 - 1.0 / (l * l))); return O(bones.vp * vec4f(b.at.xyz + q * b.at.w, 1), q); }
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let e = from_eye(); let d = normalize(i.q - e); let near = dot(i.q, d); let h = near * near - dot(i.q, i.q) + 1.0; let t = -near - sqrt(max(h, 0.0)); let n = normalize(i.q + d * t); let sun = bones.sun_dir.xyz; let m = inward(n);
+  // Texels per pixel, read before anything branches.
+  let step_x = dpdx(m); let step_y = dpdy(m); let wide = sqrt(max(length(step_x) * length(step_y), 1e-12)); let a = textureSample(map_a, fine, m); let c = textureSample(map_b, fine, m); let cross_at = ring_cross(n, sun); let cross_wide = fwidth(cross_at);
+  let up = dot(n, sun); let v = -d;
+  var rock = a.rgb * a.rgb; var g = c.xyz * 2.0 - 1.0; let water = clamp(a.a * 2.0 - 1.0, 0.0, 1.0); let lamp = clamp(1.0 - a.a * 2.0, 0.0, 1.0);
+  // Nearer than the maps are fine: grain of the same kind goes on below their texels.
+  let texel = PI * 0.5 / b.look.w; let close = clamp(log2(texel / wide) + 0.6, 0.0, 5.0);
+  if (close > 0.0 && b.look.z < 0.0) {
+    // A world of gas has no grain: threads that lie along its bands and bend with their colours.
+    let flow = vec3f(m.x, m.y * 7.0 + dot(rock, vec3f(0.5, 0.6, 0.9)) * 1.6, m.z); var f = 0.22 / texel; var tone = 0.0;
+    for (var o = 0; o < 4; o++) { let share = clamp(close + 1.4 - f32(o), 0.0, 1.0) * smoothstep(0.5, 0.12, f * wide); tone += slope3(flow * f + f32(o) * 5.17).x * share; f *= 1.9; }
+    rock *= 1.0 + tone * 0.055;
+  } else if (close > 0.0 && b.look.w > 0.0) {
+    var f = 0.42 / texel; var amp = 1.0; let land = 1.0 - water; let steep = clamp(length(g) * 1.6 + 0.16, 0.0, 1.0); var tone = 0.0;
+    for (var o = 0; o < 6; o++) { let share = clamp(close + 1.0 - f32(o), 0.0, 1.0) * smoothstep(0.9, 0.35, f * wide); if (share <= 0.0) { if (o > 0) { break; } } let s = slope3(m * f + f32(o) * 7.31); g += (s.yzw - m * dot(s.yzw, m)) * share * amp * steep * 0.20 * land; tone += s.x * share * amp; f *= 2.17; amp *= 0.86; }
+    rock *= 1.0 + tone * 0.30 * (land * 0.8 + 0.1); }
+  g = outward(g); let bent = normalize(n * sqrt(max(1.0 - dot(g, g), 0.05)) - g); let open = others(n, sun) * under_rings(cross_at, cross_wide, sun); let day = left_of_sun(n, sun) * open;
+  // Clouds float above: they are looked up where the ray meets their layer, their shadow where the light went through it.
+  var cloud = 0.0; var shade = 1.0; var puff = 1.0; let high = b.z.w;
+  if (b.look.y > 0.0) {
+    let lift = high / max(dot(n, v), 0.12); let top = normalize(n + v * lift); let fall = normalize(n + sun * high * 1.6 / max(up, 0.10)); let lod = log2(max(wide / texel, 1e-3)); let cm = past(inward(top));
+    cloud = textureSampleLevel(map_b, fine, cm, lod).a; shade = 1.0 - 0.72 * textureSampleLevel(map_b, fine, past(inward(fall)), lod + 1.0).a;
+    let across = sun - n * up; let ahead = textureSampleLevel(map_b, fine, past(inward(normalize(top + across * (0.0035 + wide * 1.5)))), lod + 0.5).a; let far = textureSampleLevel(map_b, fine, past(inward(normalize(top + across * 0.014))), lod + 1.5).a;
+    if (close > 0.0) { var f = 0.42 / texel; var q = cm * f + 3.3; var w = 0.5; for (var o = 0; o < 4; o++) { let share = clamp(close + 0.6 - f32(o), 0.0, 1.0) * smoothstep(0.9, 0.35, f * wide); cloud += slope3(q).x * share * w * 0.72 * cloud * (1.10 - cloud); q = TURN * q * 2.2; f *= 2.2; w *= 0.60; } cloud = clamp(cloud, 0.0, 1.0); }
+    puff = clamp(1.0 + (cloud - ahead) * 0.9 + (cloud - far) * 0.55, 0.35, 1.5); }
+//#ink
+  // A drawn world is a ball a few metres wide to the marks of the look, so that hatching and grain have the size they have on things near by.
+  if (bones.eye.w >= 0.0) {
+    let k = b.look.y * smoothstep(0.15, 0.6, cloud); var s = bones_surface(mix(rock, vec3f(0.85), k) * mix(0.35, 1.0, open), normalize(mix(bent, n, max(k, 0.4))), 0.9, 0.0); s.emissive = b.glow.rgb * lamp * lamp * (1.0 - k) * mix(smoothstep(0.06, -0.10, up), 1.0, b.glow.w);
+    bones_rest = vec4f(m * 3.0, 1.0); bones_unit = b.at.w / 3.0; let c = bones_light(s, b.at.xyz + n * b.at.w, i.p.xy); let hue = b.air.rgb / max(max(b.air.r, max(b.air.g, b.air.b)), 1e-3); let rim = pow(1.0 - max(dot(n, v), 0.0), 2.5) * saturate(b.air.w) * smoothstep(-0.1, 0.3, up);
+    return bones_weigh(mix(c, hue * ink_day(), 0.7 * ink_cut(rim, 0.35, select(0.3, 0.02, ink_tones() > 1.5)))); }
+//#end
+  let nl = max(dot(bent, sun), 0.0) * smoothstep(-0.035, 0.05, up); let sunlight = bones.sun_color.rgb / PI; var light = rock * nl * day * shade;
+  // What the lit air sends down, bluish and without direction; it reaches a little way into the night.
+  let sky = b.air.rgb * b.haze.w * smoothstep(-0.20, 0.45, up) * 0.55; light += rock * sky * open; light += rock * b.tint.w * max(dot(n, -sun) * 0.5 + 0.5, 0.0);
+  if (water > 0.0 && b.look.z > 0.0) { var r2 = vec4f(0); var q = m * 60.0 + bones.eye.w * 0.01; var amp = 1.0; for (var o = 0; o < 4; o++) { let share = smoothstep(0.7, 0.2, 60.0 * pow(2.7, f32(o)) * wide); if (share <= 0.0) { break; } r2 += slope3(q) * amp * share; q = TURN * q * 2.7; amp *= 0.75; } let wavy = normalize(n + outward(r2.yzw) * 0.012); let half = normalize(v + sun); let nh = max(dot(wavy, half), 0.0); let rough = clamp(0.055 + 0.022 * r2.x, 0.03, 0.10); let k = nh * nh * (rough - 1.0) + 1.0; let broad = nh * nh * (0.20 - 1.0) + 1.0; let fres = 0.02 + 0.98 * pow(1.0 - max(dot(v, half), 0.0), 5.0); let slant = 1.0 / (4.0 * mix(max(dot(n, v), 0.0) * max(up, 0.0), 1.0, 0.12)); light += (rough / (k * k) * 1.30 + 0.20 / (broad * broad) * 1.10) * fres * slant * max(up, 0.0) * day * shade * water * b.look.z; light += (0.02 + 0.55 * pow(1.0 - max(dot(n, v), 0.0), 5.0)) * sky * water * 0.7; }
+  // Towns: white in the middle, orange outside, and points of light as one comes near.
+  var town = vec3f(0); if (lamp > 0.0 && b.glow.w < 0.5) { var spots = 1.0; let f = 1.3 / texel; let share = smoothstep(0.9, 0.3, f * wide); if (share > 0.0) { let q = m * f; let c0 = floor(q); let s = speck(c0) * 0.5 + 0.5; let at = vec3f(speck(c0 + 17.0), speck(c0 + 31.0), speck(c0 + 47.0)) * 0.22 + 0.5; let r = length(q - c0 - at) / mix(0.10, 0.34, s * s); spots = mix(1.0, 0.22 + exp(-r * r) * 7.0 * s, share); } town = lamp * lamp * spots * mix(b.glow.rgb, vec3f(dot(b.glow.rgb, vec3f(0.4, 0.5, 0.1))) * vec3f(1.12, 1.0, 0.80), smoothstep(0.25, 0.75, lamp)); }
+  let glows = select(town * smoothstep(0.06, -0.10, up), lamp * lamp * b.glow.rgb, b.glow.w > 0.5);
+  // By night there is still the light of moons and stars: enough to tell land, sea and weather.
+  light += (rock * 0.6 + 0.012) * vec3f(0.42, 0.58, 0.95) * 0.022 * smoothstep(0.05, -0.15, up) * step(0.01, b.air.w);
+  if (b.look.y > 0.0) { let soft = smoothstep(-0.10, 0.30, up) * (0.30 + 0.70 * max(up, 0.0)); let white = vec3f(0.86, 0.87, 0.88) * (soft * puff * left_of_sun(n * (1.0 + high * 1.5), sun) * open + sky * 0.8) + vec3f(0.42, 0.58, 0.95) * 0.0075 * smoothstep(0.05, -0.15, up); light = mix(light, white, cloud * b.look.y); }
+  var o = light * sunlight + glows * (1.0 - cloud * 0.85 * step(0.0, b.look.y));
+  if (b.air.w > 0.0) { let top = b.haze.z; let hh = near * near - dot(i.q, i.q) + top * top; let start = max(-near - sqrt(max(hh, 0.0)), dot(e - i.q, d) + 1e-4); let w = air(i.q, d, start, t, t, sun, AIR_STEPS); o = o * w.left + w.light * mix(1.0, open, 0.8); }
+  return bones_weigh(dither(o, i.p.xy));
+}
+"""
+
+const HALO: str = """
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O {
+  let e = from_eye(); let l = length(e); let a = f32(i / 2u) / f32(SEGMENTS) * 2.0 * PI; let top = min(b.haze.z, l * 0.996); let r = select(sqrt(1.0 - 1.0 / (l * l)), (l - 1.0 / l) * top / sqrt(l * l - top * top) / cos(PI / f32(SEGMENTS)), (i & 1u) == 1u);
+  let q = rim(e, a, r); return O(bones.vp * vec4f(b.at.xyz + q * b.at.w, 1), q);
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let e = from_eye(); let d = normalize(i.q - e); let near = dot(i.q, d); let h = near * near - dot(i.q, i.q) + b.haze.z * b.haze.z; if (h <= 0.0) { discard; }
+  let s = sqrt(h); let start = max(-near - s, dot(e - i.q, d)); let sun = bones.sun_dir.xyz; let w = air(i.q, d, start, max(-near, start), max(-near + s, start), sun, AIR_STEPS + 2); let low = i.q - d * near;
+//#ink
+  if (bones.eye.w >= 0.0) { let thick = 1.0 - dot(w.left, vec3f(0.3333)); let most = max(w.light.r, max(w.light.g, w.light.b)); let o = min(most * 1.5, 1.0) * select(smoothstep(0.0, 0.6, thick), 0.75 * ink_cut(thick, 0.22, 0.02), ink_tones() > 1.5); bones_line = 0.0; bones_inked = true; let c = look_other(w.light / max(most, 1e-4) * ink_day()); return vec4f(c * o, o); }
+//#end
+  let c = over(dither(w.light * mix(1.0, others(low, sun) , 0.8), i.p.xy)); return vec4f(c, clamp(1.0 - dot(w.left, vec3f(0.333)), 0.0, 1.0));
+}
+"""
+
+const RINGS: str = """
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let a = f32(i / 2u) / f32(SEGMENTS) * 2.0 * PI; let r = select(b.ring.x, b.ring.y / cos(PI / f32(SEGMENTS)), (i & 1u) == 1u); let q = (b.x.xyz * cos(a) + b.z.xyz * sin(a)) * r; return O(bones.vp * vec4f(b.at.xyz + q * b.at.w, 1), q); }
+fn grit(p: vec2f) -> f32 { let i = floor(p); let f = p - i; let u = f * f * (3.0 - 2.0 * f); return mix(mix(fleck(i), fleck(i + vec2f(1, 0)), u.x), mix(fleck(i + vec2f(0, 1)), fleck(i + vec2f(1, 1)), u.x), u.y); }
+fn fleck(p: vec2f) -> f32 { let q = vec2u(vec2i(p)) * vec2u(1597334677u, 3812015801u); let n = (q.x ^ q.y) * 1597334677u; return f32((n ^ (n >> 15u)) >> 8u) / 16777216.0; }
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let r = length(i.q); let u = (r - b.ring.x) / (b.ring.y - b.ring.x); let px = length(vec2f(dpdx(r), dpdy(r))); let s = textureSampleLevel(ring_map, fine, vec2f(u, 0.5), max(log2(max(px, 1e-7) * 2048.0 / (b.ring.y - b.ring.x)), 0.0)); let ang = atan2(dot(i.q, b.z.xyz), dot(i.q, b.x.xyz)); if (u < 0.0 || u > 1.0) { discard; }
+  let e = (bones.eye.xyz - b.at.xyz) / b.at.w; let v = normalize(e - i.q); let sun = bones.sun_dir.xyz; let y = b.y.xyz; let mu = max(abs(dot(v, y)), 0.012); let mu0 = max(abs(dot(sun, y)), 0.035); let same = dot(v, y) * dot(sun, y) > 0.0;
+  // Seen from near, the ice is in threads and clumps that run round with it, the inner ones faster.
+  var tau = s.a * s.a * 3.0 * b.ring.z; var grain = 1.0; let turn = ang - b.ring.w * 0.012 / pow(r, 1.5);
+  for (var o = 0; o < 4; o++) { let f = 90.0 * pow(4.2, f32(o)); let share = smoothstep(0.7, 0.2, f * px); if (share <= 0.0) { break; } grain += (grit(vec2f(r * f, 17.0 * f32(o))) - 0.5) * share * 0.55; grain += (grit(vec2f(r * f * 0.6, (turn + 9.0) * f * 0.22)) - 0.5) * share * 0.42; }
+  tau *= max(grain, 0.05); let a = 1.0 - exp(-tau / mu);
+  // One bounce off the grains (Chandrasekhar): the lit side is bright where they lie thick, the other side where they lie thin.
+  var once = mu0 / (mu0 + mu) * (1.0 - exp(-tau * (1.0 / mu + 1.0 / mu0))); if (!same) { let k = select(mu0 - mu, 0.004, abs(mu0 - mu) < 0.004); once = mu0 / k * (exp(-tau / mu0) - exp(-tau / mu)) + 0.05 * a * exp(-tau * 0.6); }
+  let c = dot(-v, sun); let phase = 0.34 + 0.62 * hg(-c, 0.30) * 4.0 + 0.9 * hg(c, 0.72) * (1.0 - s.a) ; let behind = dot(i.q, sun); let gone = length(i.q - sun * behind); var lit = 1.0; if (behind < 0.0) { let soft = 0.018 + 0.022 * -behind; lit = mix(0.045, 1.0, smoothstep(1.0 - soft * 1.4, 1.0 + soft * 0.8, gone)); }
+  lit *= others(i.q, sun); let color = s.rgb * s.rgb * b.tint.rgb;
+//#ink
+  if (bones.eye.w >= 0.0) { let o = saturate(a); bones_line = 0.0; bones_inked = true; let c = look_other(color * 1.15 * mix(ink_cool() * 0.45, ink_warm(), ink_cut(lit, 0.5, 0.1))); return vec4f(c * o, o); }
+//#end
+  // Light that the lit half of the world throws on its rings, and a trace in the shadow.
+  let shine = 0.030 * max(dot(-normalize(i.q), -sun) * 0.5 + 0.5, 0.0) / (r * r); let o = color * bones.sun_color.rgb * (once * phase * lit * 0.62 + a * shine); return vec4f(over(dither(o / max(a, 0.02), i.p.xy)) * a, a);
+}
+"""
+
+// The sky behind it all, in one cube: colour, and in alpha how much of the stars it hides.
+const BACKDROP: str = """
+@group(1) @binding(0) var<uniform> sky_k: vec4f;  // how bright; width of the sun's disc, its glare; unused
+@group(1) @binding(1) var sky_map: texture_cube<f32>;
+@group(1) @binding(2) var sky_lin: sampler;
+fn sky(d: vec3f) -> vec3f { return textureSampleLevel(sky_map, sky_lin, d, 0.0).rgb * sky_k.x; }
+"""
+const STARS: str = """
+struct Many { a: vec4f, b: vec4f, pole: vec4f, lamp: array<vec4f, 4> };  // how bright, seed, share along the band, radius in pixels at 1080 lines; glare of the sun, its size, share in clusters; pole of the milky way; the clusters
+@group(1) @binding(0) var<uniform> k: Many;
+@group(1) @binding(1) var sky_map: texture_cube<f32>;
+@group(1) @binding(2) var sky_lin: sampler;
+struct S { @builtin(position) p: vec4f, @location(0) q: vec2f, @location(1) @interpolate(flat) c: vec4f };
+fn mix3(v: vec3u) -> vec3u { var x = v * 1664525u + 1013904223u; x.x += x.y * x.z; x.y += x.z * x.x; x.z += x.x * x.y; x = x ^ (x >> vec3u(16u)); x.x += x.y * x.z; x.y += x.z * x.x; x.z += x.x * x.y; return x; }
+fn cell(i: u32, s: u32) -> vec3f { return vec3f(mix3(vec3u(i, s, u32(k.a.y))) >> vec3u(8u)) / 16777216.0; }
+// Colour of a glowing body of so many thousand kelvin, the brightest part at 1.
+fn glow_of(t: f32) -> vec3f { let x = clamp(t, 2.4, 30.0); let red = select(1.0, 1.29 * pow(x - 6.0 + 1.0, -0.25), x > 6.6); let green = select(clamp(0.39 * log(x * 10.0) - 0.63, 0.0, 1.0), 1.13 * pow(x - 6.0 + 1.0, -0.14), x > 6.6); let blue = select(clamp(0.543 * log(max(x * 10.0 - 10.0, 1.0)) - 1.19, 0.0, 1.0), 1.0, x > 6.6); let c = clamp(vec3f(red, green, blue), vec3f(0), vec3f(1)); return c * c; }
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> S {
+  let h = cell(i, 1u); let g = cell(i, 2u); let e = cell(i, 3u); let z = h.x * 2.0 - 1.0; let r = sqrt(1.0 - z * z); var d = vec3f(r * cos(h.y * 6.2831853), z, r * sin(h.y * 6.2831853));
+  if (h.z < k.a.z) { let up = dot(d, k.pole.xyz); d = normalize(d - k.pole.xyz * up * (1.0 - 0.16 * (0.3 + g.z * g.z * 2.0))); }
+  // Some stand close together in the gas they light.
+  let young = e.y < k.b.z; if (young) { let l = k.lamp[i % 4u]; let u = cell(i, 4u) * 2.0 - 1.0; d = normalize(normalize(l.xyz) + u * dot(u, u) * 0.075); }
+  // Few are bright: ten times fainter, some eight times as many.
+  let flux = min(0.085 * pow(max(g.x, 1e-5), -0.80), 90.0) * select(1.0, 2.2, young); let size = k.a.w * max(bones.screen.y / 1080.0, 0.62) * (0.62 + 0.20 * clamp(log2(flux * 4.0), 0.0, 6.0) * 0.55); let reach = select(3.0, 11.0, flux > 5.0); let t = select(mix(2.9, 9.0, g.y * g.y) + 16.0 * pow(e.x, 9.0), 14.0, young);
+  let q = vec2f(f32((v & 1u) * 2u) - 1.0, f32((v >> 1u) * 2u) - 1.0) * reach; let c = bones.vp * vec4f(d, 0.0); let left = select(1.0, 0.45, young) - select(1.0, 0.35, young) * textureSampleLevel(sky_map, sky_lin, d, 0.0).a; var at = vec4f(c.xy + q * size * 2.0 * bones.screen.zw * c.w, 0.0, c.w); if (c.w <= 0.0) { at = vec4f(2, 2, 0, 1); }
+  return S(at, q, vec4f(mix(vec3f(1), glow_of(t), 0.85) * flux * left * k.a.x / (size * size), flux));
+}
+/// Share of a bell curve left of `x`, within 0.01.
+fn below(x: vec2f) -> vec2f { return 0.5 + 0.5 * tanh(x * (0.798 + 0.071 * x * x / (1.0 + 0.12 * x * x))); }
+@fragment fn fs(i: S) -> @location(0) vec4f {
+  // All the light that falls into the pixel, not that in its middle: the faint ones are smaller than one, and would blink whenever the view turns.
+  let r2 = dot(i.q, i.q); let w = max(fwidth(i.q), vec2f(1e-3)); let part = (below(i.q + w * 0.5) - below(i.q - w * 0.5)) / w; var s = 6.2832 * part.x * part.y; if (i.c.a > 5.0) { s += 0.0045 * exp(-r2 * 0.035) + 0.010 * (exp(-abs(i.q.x) * 5.0 - abs(i.q.y) * 0.42) + exp(-abs(i.q.y) * 5.0 - abs(i.q.x) * 0.42)); }
+  return vec4f(over(i.c.rgb * s), 0.0);
+}
+struct G { @builtin(position) p: vec4f, @location(0) q: vec2f };
+@vertex fn sun_vs(@builtin(vertex_index) v: u32) -> G { let q = vec2f(f32((v & 1u) * 2u) - 1.0, f32((v >> 1u) * 2u) - 1.0); let c = bones.vp * vec4f(bones.sun_dir.xyz, 0.0); if (c.w <= 0.0) { return G(vec4f(2, 2, 0, 1), q); } let w = k.b.y * 26.0 * bones.proj[1][1]; return G(vec4f(c.xy + q * w * vec2f(bones.screen.y / bones.screen.x, 1.0) * c.w, 0.0, c.w), q); }
+@fragment fn sun_fs(i: G) -> @location(0) vec4f {
+  let r = length(i.q) * 26.0; let edge = max(1.0 - length(i.q), 0.0); let disc = smoothstep(1.02, 0.98, r); let limb = 0.45 + 0.55 * sqrt(max(1.0 - r * r, 0.0)); let a = atan2(i.q.y, i.q.x); let rays = 0.75 + 0.25 * sin(a * 7.0 + 1.0) * sin(a * 3.0 + 2.0) ;
+  let glare = (0.55 / (1.0 + r * r * 0.9) + 0.050 / (1.0 + r * 0.55) * rays) * edge * edge; let c = bones.sun_color.rgb * (disc * limb * 34.0 + glare * k.b.x * mix(vec3f(1), normalize(bones.sun_color.rgb + 0.01) * 1.7, 0.5)); return vec4f(over(dither1(c, i.p.xy)), 0.0);
+}
+fn over(c: vec3f) -> vec3f {
+  let l = bones_weigh(c).rgb;
+//#ink
+  if (bones.eye.w >= 0.0) { return l; }
+//#end
+  return select(l / (1.0 + max(l.r, max(l.g, l.b))), l, bitcast<f32>(bones.decals.z) > 0.0);
+}
+fn dither1(c: vec3f, pixel: vec2f) -> vec3f { let w = bitcast<f32>(bones.decals.z); let e = select(1.0, w, w > 0.0); let n = bones_noise(pixel) - 0.5; return max(c + n * (pow(max(c * e, vec3f(0)), vec3f(0.55)) * 0.0095) / e, vec3f(0)); }
+"""

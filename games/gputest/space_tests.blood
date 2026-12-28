@@ -1,0 +1,196 @@
+namespace gputest
+
+/// These worlds once everything about them is made, seen from `eye` towards the middle.
+fn heavens(mut f: gfx.Frame, mut b: gfx.Batch, mut s: space.Space, belts: [space.Belt], eye: math.Vec3) -> Vec<u8> needs { rhi.Host } { heavens_of(mut f, mut b, mut s, belts, eye, false) }
+/// With `first` their first picture, made or not.
+fn heavens_of(mut f: gfx.Frame, mut b: gfx.Batch, mut s: space.Space, belts: [space.Belt], eye: math.Vec3, first: bool) -> Vec<u8> needs { rhi.Host } {
+    let stones = space.Stones {}
+    let cam = gfx.Camera { eye, target: math.Vec3.ZERO }
+    let env = gfx.Environment { open: true, sun_dir: math.Vec3.X, sun_color: math.Vec3.new(7.0, 6.8, 6.4), fog_density: 0.0 }
+    let left: u32 = 6
+    for _ in 0..200u32 {
+        b.clear()
+        if !belts.is_empty() { stones.grow(mut b) }
+        for r in belts { stones.push(mut b, r, 10.0, eye, SIDE.to_f32() * 0.5 / (cam.fov * 0.5).tan()) }
+        b.upload()
+        let c = rhi.Cmd.new()
+        s.update(mut f, mut c, 10.0, eye, cam.fov, SIDE)
+        f.begin(SIDE, SIDE, 10.0, cam, env, [])
+        for v in f.shadows() {
+            f.begin_shadow(mut c, v)
+            c.end()
+        }
+        f.begin_opaque(mut c)
+        b.draw(mut c)
+        s.draw(mut c)
+        c.end()
+        f.begin_late(mut c)
+        c.end()
+        f.finish(mut c)
+        assert c.submit()
+        // The light of a new backdrop comes a picture or two after it.
+        if !s.busy() { left -= 1 }
+        if left == 0 || first { break }
+    }
+    assert left == 0 || first
+    assert rhi.take_error() == ""
+    rhi.read_pixels(rhi.SCREEN, SIDE, SIDE, true)
+}
+fn light_of(c: Rgb) -> i32 { c.r + c.g + c.b }
+fn quiet_sky() -> space.Backdrop { space.Backdrop { stars: 0.0, sun: 0.0 } }
+
+test "a world has a day, a night and nothing round it, and its ring lies beside it" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let batch = gfx.Batch.new(f)
+        let s = space.Space.new(f)
+        s.set_sky(quiet_sky())
+        let id = s.add(space.Planet { kind: .Rock, radius: 1.0, day: 0.0, tilt: 0.0 })
+        let eye = math.Vec3.new(0.0, 1.2, 5.0)
+        let px = heavens(mut f, mut batch, mut s, [], eye)
+        // The sun stands to the right.
+        let (day, night, out) = (light_of(pixel(px, 58, 48)), light_of(pixel(px, 36, 48)), light_of(pixel(px, 84, 48)))
+        app.log("space: day $day, night $night, beside it $out")
+        assert day > 120 && night < day / 4 && out < 6
+        s.ring(id, space.Rings { inner: 1.4, outer: 2.4 })
+        let ringed = heavens(mut f, mut batch, mut s, [], eye)
+        assert light_of(pixel(ringed, 76, 48)) > out + 30
+        // And goes again.
+        s.unring(id)
+        assert heavens(mut f, mut batch, mut s, [], eye) == px
+        s.free()
+    }
+}
+test "every kind of world can be made, and the same words make the same picture, byte for byte" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let batch = gfx.Batch.new(f)
+        let seen: Vec<Vec<u8>> = []
+        let names = ["earthlike", "ocean", "desert", "rock", "ice", "lava", "gas", "toxic"]
+        // Twice from nothing: maps, backdrop and pipelines.
+        for round in 0..2u64 {
+            let s = space.Space.new(f)
+            s.set_sky(quiet_sky())
+            let _ = s.add(space.Planet {})
+            for n in 0..names.len() {
+                s.change(0, space.Planet { radius: 1.0, seed: 3, ..space.Planet.named(names[n]) })
+                let px = heavens(mut f, mut batch, mut s, [], math.Vec3.new(1.6, 0.6, 3.0))
+                if round == 1 {
+                    assert px == seen[n]
+                    continue
+                }
+                let c = middle(px)
+                app.log("space: ${names[n]} ${c.r} ${c.g} ${c.b}")
+                assert light_of(c) > 40
+                for o in seen { assert o != px }
+                seen.push(px)
+            }
+            s.free()
+        }
+    }
+}
+/// How bright a whole picture is.
+fn light_in(px: [u8]) -> u64 {
+    let n: u64 = 0
+    for y in 0..SIDE { for x in 0..SIDE { n += light_of(pixel(px, x, y)).to_u64() } }
+    n
+}
+test "a nebula glows where it is said to be, and asteroids lie round their planet" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let batch = gfx.Batch.new(f)
+        let s = space.Space.new(f)
+        s.set_sky(space.Backdrop { nebula: 0.6, stars: 0.0, sun: 0.0, towards: math.Vec3.NEG_Z })
+        let (at, away) = (light_in(heavens(mut f, mut batch, mut s, [], math.Vec3.new(0.0, 0.0, 3.0))), light_in(heavens(mut f, mut batch, mut s, [], math.Vec3.new(0.0, 0.0, -3.0))))
+        app.log("space: towards the nebula $at, away from it $away")
+        assert at > 40000 && at > away * 2
+        s.set_sky(quiet_sky())
+        let eye = math.Vec3.new(0.0, 6.0, 12.0)
+        let bare = light_in(heavens(mut f, mut batch, mut s, [], eye))
+        let belt = space.Belt { n: 300, radius: 4.0, wide: 1.4, high: 0.3, size: 0.4 }
+        let full = light_in(heavens(mut f, mut batch, mut s, [belt], eye))
+        app.log("space: without a belt $bare, with it $full")
+        assert full > bare + 20000
+        s.free()
+    }
+}
+test "a world, its air, its ring, the stars and the sun are as bright on every step of quality" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let batch = gfx.Batch.new(f)
+        let s = space.Space.new(f)
+        // The sun beside the world, so its glare is in the picture too.
+        s.set_sky(space.Backdrop { stars: 1.0, sun: 1.0 })
+        let id = s.add(space.Planet { kind: .Earthlike, radius: 1.0, day: 0.0, seed: 4 })
+        s.ring(id, space.Rings { inner: 1.4, outer: 2.4 })
+        let seen: Vec<u64> = []
+        for (tier, eye) in [(2u32, math.Vec3.new(-4.0, 1.2, 2.4)), (1, math.Vec3.new(-4.0, 1.2, 2.4)), (0, math.Vec3.new(-4.0, 1.2, 2.4)), (2, math.Vec3.new(1.6, 1.0, 4.0)), (1, math.Vec3.new(1.6, 1.0, 4.0)), (0, math.Vec3.new(1.6, 1.0, 4.0))] {
+            f.grade(tier, 1.0)
+            s.tier = if tier < 2 { .Low } else { .High }
+            let n = light_in(heavens(mut f, mut batch, mut s, [], eye))
+            app.log("space: step $tier, light $n")
+            seen.push(n)
+        }
+        for i in [1u64, 2, 4, 5] {
+            let high = seen[i / 3 * 3]
+            assert seen[i] > high * 98 / 100 && seen[i] < high * 102 / 100
+        }
+        s.free()
+    }
+}
+test "a tool that draws a single picture gets the whole sky: every world finished, not the coarse one shown meanwhile" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let batch = gfx.Batch.new(f)
+        let seen: Vec<Vec<u8>> = []
+        // The first picture of a game, of a tool, and one after all has been made in peace.
+        for (at_once, first) in [(false, true), (true, true), (false, false)] {
+            let s = space.Space.new(f)
+            s.at_once = at_once
+            s.set_sky(space.Backdrop { nebula: 0.5, stars: 0.0, sun: 0.0 })
+            // Two at the same time: each is made from numbers of its own.
+            for (kind, x) in [(space.Kind.Rock, -1.1f32), (.Gas, 1.1)] { let _ = s.add(space.Planet { kind, radius: 1.0, day: 0.0, at: math.Vec3.new(x, 0.0, 0.0) }) }
+            seen.push(heavens_of(mut f, mut batch, mut s, [], math.Vec3.new(0.0, 0.0, 5.0), first))
+            assert first && !at_once || !s.busy()
+            s.free()
+        }
+        assert seen[0] != seen[2]
+        assert seen[1] == seen[2]
+    }
+}
+test "a screenshot of a game in space has its planet and its asteroids in the first picture and in the sixtieth" {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
+        let k = kit.Kit.open(kit.KitDesc { title: "t", sky: false, mouse_look: false, pause_away: false })
+        k.menu = .Play
+        // As where a tool plays the game or there is no window.
+        k.app.headless = true
+        k.space("planet gas storm radius=300 at=0,0,-900 day=0\nasteroids belt n=400 radius=520 size=16 day=0\nnebula #a8506a #5a98b8")
+        let seen: Vec<(i32, i32)> = []
+        for n in 1..61u32 {
+            assert k.begin()
+            k.env.sun_dir = math.Vec3.new(0.7, 0.4, 0.6)
+            k.view = seq.View { eye: math.Vec3.ZERO, rot: math.Quat.IDENTITY }
+            k.show()
+            if n != 1 && n != 60 { continue }
+            let (px, w, h) = (rhi.read_pixels(rhi.SCREEN, k.app.w, k.app.h, true), k.app.w.to_u64(), k.app.h.to_u64())
+            // On the planet, above the belt.
+            let light = sum_at(px, (h * 7 / 24 * w + w / 2) * 4)
+            let all: i32 = 0
+            for i in 0..w * h / 16 { all += sum_at(px, i * 64) / 16 }
+            seen.push((light, all))
+        }
+        assert rhi.take_error() == ""
+        let (one, sixty) = (seen[0], seen[1])
+        app.log("space: planet ${one.0} and ${sixty.0}, whole picture ${one.1} and ${sixty.1}")
+        assert one.0 > 150 && (one.0 - sixty.0).abs() < 24
+        // Nothing came later: neither a stone nor a finer nebula.
+        assert k.cosmos[0].space.busy() == false
+        assert (one.1 - sixty.1).abs() < sixty.1 / 20
+    }
+}
+fn sum_at(px: [u8], at: u64) -> i32 { px[at].to_i32() + px[at + 1].to_i32() + px[at + 2].to_i32() }

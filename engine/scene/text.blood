@@ -262,6 +262,32 @@ fn set_op(owner: str, bad: str, before: str, good: str, value: str) -> str {
     push_arg(mut b, Arg { key: "$before$good", value: if value.is_empty() { "on" } else { value.clone() } })
     "set $owner $bad= ${b.to_str() ?? ""}"
 }
+/// Gives the bare words of a loose block their names: the name of a field stands for its usual value or takes the word behind it, a colour goes to the next colour that
+/// is free, and a choice to the field that has it. What stays bare is not understood.
+fn name_bare(d: BlockDef, mut l: Line) {
+    let i: u64 = 0
+    while i < l.args.len() {
+        let v = l.args[i].value.clone()
+        i += 1
+        if !l.args[i - 1].bare { continue }
+        if d.field(v) is .Some(f) {
+            let own = if f.kind == .Bool { "yes" } else { f.alone.clone() }
+            if i < l.args.len() && l.args[i].bare && d.field(l.args[i].value).is_none() && (f.complaint(l.args[i].value).0.is_empty() || (f.kind == .Color && l.args[i].value.starts_with("#"))) {
+                own = l.args[i].value.clone()
+                let _ = try l.args.remove(i)
+            }
+            if !own.is_empty() { l.args[i - 1] = Arg { key: v, value: own } }
+            continue
+        }
+        for f in d.fields {
+            if l.has(f.name) || !((f.kind == .Color && v.starts_with("#")) || (f.kind == .Choice && f.choices.contains(v))) { continue }
+            l.args[i - 1] = Arg { key: f.name.clone(), value: v.clone() }
+            break
+        }
+    }
+}
+/// Other names of the blocks of space, as somebody would write who has not read about them.
+const SPACE_WORDS: [(str, str); 16] = [("asteroid", "asteroids n=1 field"), ("asteroid_belt", "asteroids belt"), ("asteroid_field", "asteroids field"), ("belt", "asteroids belt"), ("starfield", "stars"), ("stars_sky", "stars"), ("milky_way", "stars milky_way"), ("galaxy", "stars milky_way"), ("space", "stars milky_way"), ("gas_giant", "planet gas"), ("earth", "planet earth"), ("mars", "planet mars"), ("jupiter", "planet jupiter"), ("saturn", "planet saturn"), ("ring", "rings"), ("gas_cloud", "nebula")]
 /// Names the bare words of a block after its schema and checks every value. Values with `$` are checked when expanded.
 fn check_line(s: Schemas, mut l: Line, owner: str, nth: u64, mut out: Vec<Problem>) {
     let word = if nth < 2 { l.word.clone() } else { "${l.word}#$nth" }
@@ -297,11 +323,24 @@ fn check_line(s: Schemas, mut l: Line, owner: str, nth: u64, mut out: Vec<Proble
     let .Some(d) = s.find(l.word) else {
         let known = s.words()
         for w in LINES { known.push(w.clone()) }
+        if held.space() && s.find("planet").is_some() { for q in SPACE_WORDS { if q.0 == l.word {
+            out.push(Problem { line: l.line, entity: owner.clone(), what: "`${l.word}` is not a block this game knows", fix: "Write ${q.1}" })
+            return
+        } } }
         out.push(Problem { line: l.line, entity: owner.clone(), what: "`${l.word}` is not a block this game knows", fix: suggest(l.word, known), ops: set_op(owner, word, "", nearest(l.word, known), l.args_text()) })
         return
     }
     let used = false
+    if held.space() && d.loose { name_bare(d, mut l) }
     for i in 0..l.args.len() {
+        if held.space() && d.loose && l.args[i].bare && (i > 0 || d.field(l.args[i].value).is_some()) {
+            let v = l.args[i].value.clone()
+            let all = d.field_names()
+            for f in d.fields { for c in f.choices { all.push(c.clone()) } }
+            out.push(Problem { line: l.line, entity: owner.clone(), what: if all.contains(v) { "`$v` in `${l.word}` needs a value" } else { "`$v` in `${l.word}` is not a word it knows" }, fix: if all.contains(v) { "Write $v=${if d.field(v) is .Some(f) { if f.default.is_empty() { "..." } else { f.default.clone() } } else { "..." }}" } else { suggest(v, all) } })
+            l.args[i].key = "?"
+            continue
+        }
         if l.args[i].bare {
             if used || d.fields.len() == 0 {
                 out.push(Problem { line: l.line, entity: owner.clone(), what: "`${l.args[i].value}` in `${l.word}` has no name", fix: "Write field=value; `${l.word}` has ${std.text.join(d.field_names(), ", ")}" })

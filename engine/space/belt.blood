@@ -1,0 +1,240 @@
+namespace space
+
+/// Asteroids round a point: the inner ones overtake the outer ones, and each tumbles about an axis of its own.
+@derive(Copy) pub struct Belt {
+    pub n: u32 = 400
+    pub seed: u32 = 1
+    /// The middle: the planet they go round.
+    pub at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Metres from the middle to the densest part, how wide the belt is and how thick. With `radius` 0 it is a field: a cloud `wide` across.
+    pub radius: f32 = 600.0
+    pub wide: f32 = 200.0
+    pub high: f32 = 30.0
+    /// Radius of the largest. Most are far smaller.
+    pub size: f32 = 12.0
+    /// Seconds for one round at `radius`; 0 stands still.
+    pub day: f32 = 3600.0
+    /// How the belt leans, as `Planet.tilt` and `lean`.
+    pub tilt: f32 = 0.0
+    pub lean: f32 = 0.0
+    pub color: math.Vec3 = math.Vec3 { x: 0.34, y: 0.30, z: 0.26 }
+}
+/// Where one of them is: for hits, for miners, for whoever must not fly into it.
+@derive(Copy) pub struct Stone { pub at: math.Vec3, pub radius: f32, pub shape: u32, pub turn: math.Quat }
+
+/// How many shapes there are. Turned, sized and tinted differently nobody finds two alike.
+const SHAPES: u32 = 6
+/// The number the shared skin of all asteroids goes by, see `gfx.Maps.tag`.
+const SKIN: u64 = 0x7370616365
+
+/// The stone number `i` of a belt after `time` seconds. The same on every machine.
+pub fn Belt.stone(b: Belt, i: u32, time: f64) -> Stone {
+    let k = i.to_i32()
+    let (a, r, h) = (hash1(k, b.seed + 21), hash1(k, b.seed + 22), hash1(k, b.seed + 23))
+    // They crowd towards the middle of the belt, and in swarms along it. For each large one there are many small ones.
+    let (r2, h2) = (hash1(k, b.seed + 25), hash1(k, b.seed + 26))
+    let size = b.size * (0.07 + 0.93 * hash1(k, b.seed + 24).pow(7.0))
+    let axis = math.Vec3.new(hash1(k, b.seed + 27) - 0.5, hash1(k, b.seed + 28) - 0.5, hash1(k, b.seed + 29) - 0.48).normalize_or_zero()
+    let spin = time / (24.0 + 90.0 * hash1(k, b.seed + 30).to_f64() + size.to_f64() * 2.0)
+    spin -= spin.floor()
+    let turn = math.Quat.from_axis_angle(axis, spin.to_f32() * 6.2831853 + a * 40.0)
+    let at = if b.radius <= 0.0 {
+        let (y, q) = (h * 2.0 - 1.0, r.pow(0.45) * b.wide * 0.5)
+        let w = (1.0 - y * y).max(0.0).sqrt()
+        math.Vec3.new((a * 6.2831853).cos() * w * q, y * q * (b.high / b.wide).clamp(0.05, 1.0), (a * 6.2831853).sin() * w * q)
+    } else {
+        let off = (r + r2 - 1.0) * b.wide * 0.5
+        let far = b.radius + off
+        let share = if b.day == 0.0 { 0.0 } else { time / b.day.to_f64() * (b.radius / far.max(1.0)).pow(1.5).to_f64() }
+        share -= share.floor()
+        let swarm = 0.035 * (a * 6.2831853 * 5.0 + b.seed.to_f32()).sin() + 0.02 * (a * 6.2831853 * 13.0).sin()
+        let p = (a + swarm + share.to_f32()) * 6.2831853
+        math.Vec3.new(p.cos() * far, (h + h2 - 1.0) * b.high * 0.5, p.sin() * far)
+    }
+    let (st, ct, sl, cl) = (sin_of(b.tilt), cos_of(b.tilt), sin_of(b.lean), cos_of(b.lean))
+    let (x, y, z) = (math.Vec3.new(ct * cl, st, -ct * sl), math.Vec3.new(-st * cl, ct, st * sl), math.Vec3.new(sl, 0.0, cl))
+    Stone { at: b.at.add(x.scale(at.x)).add(y.scale(at.y)).add(z.scale(at.z)), radius: size, shape: (hash1(k, b.seed + 31) * SHAPES.to_f32()).to_u32() % SHAPES, turn }
+}
+
+@overflow(wrap) fn lattice(x: i32, y: i32, z: i32, s: u32) -> f32 {
+    let h = (x + 100000).to_u32() * 0x9e3779b1 ^ (y + 100000).to_u32() * 0x85ebca77 ^ (z + 100000).to_u32() * 0xc2b2ae3d ^ s * 0x27d4eb2f
+    h = (h ^ h >> 15) * 0x2c1b3c6d
+    h = (h ^ h >> 12) * 0x297a2d39
+    ((h ^ h >> 15) >> 8).to_f32() / 8388608.0 - 1.0
+}
+fn lumps(p: math.Vec3, s: u32) -> f32 {
+    let f = p.floor()
+    let (x, y, z) = (f.x.to_i32(), f.y.to_i32(), f.z.to_i32())
+    let w = p.sub(f)
+    let u = math.Vec3.new(w.x * w.x * (3.0 - 2.0 * w.x), w.y * w.y * (3.0 - 2.0 * w.y), w.z * w.z * (3.0 - 2.0 * w.z))
+    let v: [f32; 2] = [0.0; 2]
+    for k in 0..2i32 {
+        let a = lattice(x, y, z + k, s).lerp(lattice(x + 1, y, z + k, s), u.x)
+        let b = lattice(x, y + 1, z + k, s).lerp(lattice(x + 1, y + 1, z + k, s), u.x)
+        v[k.to_u64()] = a.lerp(b, u.y)
+    }
+    v[0].lerp(v[1], u.z)
+}
+/// Bowls that struck a shape: where, how wide, how deep.
+fn dents(s: u32) -> Vec<(math.Vec3, f32, f32)> {
+    let v: Vec<(math.Vec3, f32, f32)> = []
+    for i in 0..26i32 {
+        let d = math.Vec3.new(hash1(i, s + 1) - 0.5, hash1(i, s + 2) - 0.5, hash1(i, s + 3) - 0.499).normalize_or_zero()
+        let wide = if i < 2 { 0.50 + 0.22 * hash1(i, s + 4) } else { 0.09 + 0.30 * hash1(i, s + 4).pow(2.5) }
+        v.push((d, wide, wide * (if i < 2 { 0.15 } else { 0.20 + 0.14 * hash1(i, s + 5) })))
+    }
+    v
+}
+/// The surface of a shape in a direction, about 1 from the middle: a lump broken off something larger, with flat faces, bowls and grit.
+fn surface(d: math.Vec3, s: u32, all: [(math.Vec3, f32, f32)], cuts: [(math.Vec3, f32)], fine: bool) -> math.Vec3 {
+    let long = math.Vec3.new(1.0, 0.58 + 0.30 * hash1(1, s), 0.62 + 0.30 * hash1(2, s))
+    let r = 1.0 + 0.26 * lumps(d.scale(1.35), s) + 0.13 * lumps(d.scale(2.9), s + 1) + 0.060 * lumps(d.scale(6.1), s + 2)
+    // A break is flat: whatever stands out over it is gone, all but a rounding.
+    for c in cuts {
+        let up = d.dot(c.0)
+        if up > 0.05 {
+            let most = c.1 / up
+            if r > most { r = most + (r - most) * 0.12 }
+        }
+    }
+    for q in all {
+        let x = d.distance(q.0) / q.1
+        if x < 1.9 { r += if x < 1.0 { (x * x - 1.0) * q.2 + 0.20 * q.2 } else { 0.20 * q.2 * (-(x - 1.0) * (x - 1.0) * 9.0).exp() } }
+    }
+    if fine { r += 0.016 * lumps(d.scale(13.0), s + 3) + 0.007 * lumps(d.scale(27.0), s + 4) }
+    d.scale(r.max(0.3)).mul(long)
+}
+/// The direction of a place on one of six faces, evenly spread.
+fn on_face(f: u32, u: f32, v: f32) -> math.Vec3 {
+    let (a, b) = ((u * 0.78539816).tan(), (v * 0.78539816).tan())
+    (match f { 0 => math.Vec3.new(1.0, -b, -a), 1 => math.Vec3.new(-1.0, -b, a), 2 => math.Vec3.new(a, 1.0, b), 3 => math.Vec3.new(a, -1.0, -b), 4 => math.Vec3.new(a, -b, 1.0), _ => math.Vec3.new(-a, -b, -1.0) }).normalize_or_zero()
+}
+/// Side of the shared picture, of the square of a face in it, and the rim round what is used of that.
+const SKIN_SIDE: u32 = 1024
+const PATCH: f32 = 340.0
+const EDGE: f32 = 8.0
+/// A shape with `n` squares along each edge of its six faces.
+fn stone_mesh(shape: u32, n: u32, fine: bool) -> geo.Mesh {
+    let s = shape * 97 + 1000
+    let all = dents(s)
+    let cuts: Vec<(math.Vec3, f32)> = [(math.Vec3.new(hash1(i, s + 11) - 0.5, hash1(i, s + 12) - 0.5, hash1(i, s + 13) - 0.499).normalize_or_zero(), 0.72 + 0.26 * hash1(i, s + 14)) for i in 0..7i32]
+    let m = geo.Mesh {}
+    let e = 0.5 / n.to_f32()
+    for f in 0..6u32 {
+        let base = m.vertex_count().to_u32()
+        for y in 0..n + 1 { for x in 0..n + 1 {
+            let (u, v) = (x.to_f32() / n.to_f32() * 2.0 - 1.0, y.to_f32() / n.to_f32() * 2.0 - 1.0)
+            let p = surface(on_face(f, u, v), s, all, cuts, fine)
+            let a = surface(on_face(f, u + e, v), s, all, cuts, fine).sub(surface(on_face(f, u - e, v), s, all, cuts, fine))
+            let b = surface(on_face(f, u, v + e), s, all, cuts, fine).sub(surface(on_face(f, u, v - e), s, all, cuts, fine))
+            let k = a.cross(b).normalize_or_zero()
+            if k.dot(p) < 0.0 { k = k.neg() }
+            for q in [p.x, p.y, p.z] { m.pos.push(q) }
+            for q in [k.x, k.y, k.z] { m.nrm.push(q) }
+            m.uv.push((((f % 3).to_f32() * PATCH) + EDGE + (u * 0.5 + 0.5) * (PATCH - EDGE * 2.0)) / SKIN_SIDE.to_f32())
+            m.uv.push((((f / 3).to_f32() * PATCH) + EDGE + (v * 0.5 + 0.5) * (PATCH - EDGE * 2.0)) / SKIN_SIDE.to_f32())
+        } }
+        let o = m.at((base + (n + 1) * (n / 2) + n / 2).to_u64())
+        let (i0, i1, i2) = (base + (n + 1) * (n / 2) + n / 2, base + (n + 1) * (n / 2) + n / 2 + 1, base + (n + 1) * (n / 2 + 1) + n / 2)
+        let out = m.at(i1.to_u64()).sub(m.at(i0.to_u64())).cross(m.at(i2.to_u64()).sub(m.at(i0.to_u64()))).dot(o) > 0.0
+        for y in 0..n { for x in 0..n {
+            let q = base + y * (n + 1) + x
+            for i in if out { [q, q + 1, q + n + 1, q + 1, q + n + 2, q + n + 1] } else { [q, q + n + 1, q + 1, q + 1, q + n + 1, q + n + 2] } { m.idx.push(i) }
+        } }
+    }
+    m
+}
+/// The skin of all asteroids: colour, and slopes finer than the mesh has them. The six squares meet without a seam.
+const SKIN_BAKE: str = """
+struct Out { @location(0) a: vec4f, @location(1) b: vec4f };
+@fragment fn skin_fs(@builtin(position) p: vec4f) -> Out {
+  let cellxy = floor(p.xy / 340.0); let face = u32(cellxy.x + cellxy.y * 3.0); let at = (p.xy - cellxy * 340.0 - 8.0) / 324.0; if (cellxy.x > 2.5 || cellxy.y > 1.5) { return Out(vec4f(0.5, 0.5, 0.5, 1), vec4f(0.5, 0.5, 1, 1)); }
+  let e = 1.0 / 324.0; var h = vec3f(0); var tone = vec3f(0); for (var i = 0; i < 3; i++) { let uv = at + select(vec2f(0), select(vec2f(0, e), vec2f(e, 0), i == 1), i > 0); let d = normalize(cube_at(face, tan((uv * 2.0 - 1.0) * 0.78539816) * 0.5 + 0.5)); let c = craters(d, 900u, 3.2, 7, 0.95, 0.0);
+    ask(0, d * 9.0, 910u, 9, 0.62, SOFT); ask(1, d * 6.0, 930u, 8, 0.58, RIDGE); ask(2, d * 2.2, 950u, 4, 0.5, SOFT); ask(3, d * 70.0, 960u, 4, 0.7, SOFT); run(4); let rough = smoothstep(-0.25, 0.35, V[2]); let v = c.x * 1.25 + V[0] * mix(0.005, 0.016, rough) + V[1] * mix(0.004, 0.020, rough) + V[3] * 0.0016; if (i == 0) { h.x = v; tone = vec3f(V[0], V[2], c.y + V[1] * 0.4 + V[3] * 0.3); } else if (i == 1) { h.y = v; } else { h.z = v; } }
+  let g = (h.yz - h.x) / (e * 1.5707963) * 0.85; let n = normalize(vec3f(-g.x, g.y, 1.0)); let l = clamp(0.55 + tone.x * 0.28 + tone.z * 0.34, 0.12, 1.3); let c = mix(vec3f(0.97, 0.99, 1.02), vec3f(1.05, 0.99, 0.92), smoothstep(-0.3, 0.3, tone.y + tone.x * 0.4)) * l * 0.72;
+  return Out(vec4f(clamp(c, vec3f(0), vec3f(1)), 1.0), vec4f(n * 0.5 + 0.5, 1.0));
+}
+"""
+/// The shapes in a batch, made once for all belts of a game.
+pub struct Stones { ids: Vec<u32> = [], skin: Vec<gfx.Maps> = [] }
+/// Makes them all at once. In a game that runs `grow` is gentler, a shape a picture.
+pub fn Stones.new(mut b: gfx.Batch) -> Stones needs { rhi.Host } {
+    let s = Stones {}
+    while !s.whole() { s.grow(mut b) }
+    s
+}
+/// The model of shape 0 to 5 in the batch, to put single ones where you like.
+pub fn Stones.id(s: Stones, shape: u32) -> u32 { if s.ids.is_empty() { 0 } else { s.ids[(shape.to_u64() % s.ids.len())] } }
+/// Takes the shapes out of the batch.
+pub fn Stones.free(s: Stones, mut b: gfx.Batch) needs { rhi.Host } { for i in s.ids { b.remove(i) } }
+/// Whether all shapes are there.
+pub fn Stones.whole(s: Stones) -> bool { s.ids.len() >= SHAPES.to_u64() }
+/// The next shape; nothing once all are there.
+pub fn Stones.grow(mut s: Stones, mut b: gfx.Batch) needs { rhi.Host } {
+    let i = s.ids.len().to_u32()
+    if i >= SHAPES { return }
+    if i == 0 { s.skin.push(skin_maps()) }
+    let k = geo.Material { albedo: math.Vec3.ONE, rough: 0.94 }
+    let steps: [(u32, bool, f32); 4] = [(44, true, 0.0), (20, true, 0.012), (8, false, 0.045), (3, false, 0.16)]
+    let rows: Vec<gfx.Level> = []
+    for q in steps { rows.push(gfx.Level { model: geo.Model { meshes: [stone_mesh(i, q.0, q.1)], materials: [k] }, error: q.2 }) }
+    s.ids.push(b.add_mapped_levels(rows, s.skin))
+    if i + 1 < SHAPES { return }
+    // The batch has its own copies.
+    for m in s.skin {
+        rhi.destroy_texture(m.albedo)
+        rhi.destroy_texture(m.normal)
+    }
+    s.skin.clear()
+}
+fn skin_maps() -> gfx.Maps needs { rhi.Host } {
+    let d = rhi.TextureDesc { w: SKIN_SIDE, h: SKIN_SIDE, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_RENDER }
+    let (a, n) = (rhi.texture(d), rhi.texture(d))
+    let w = rhi.shader("${NOISE}${BAKE}${CRATERS}${SKIN_BAKE}")
+    let two = rhi.Target { format: rhi.Format.RGBA8 }
+    let p = rhi.pipeline(rhi.PipelineDesc { vs: w, fs: w, fs_entry: "skin_fs", layouts: [], cull: .None, targets: [two, two] })
+    rhi.destroy_shader(w)
+    let c = rhi.Cmd.new()
+    let black = Option.Some((0.0f32, 0.0f32, 0.0f32, 0.0f32))
+    c.render([rhi.Color { view: a.view(), clear: black }, rhi.Color { view: n.view(), clear: black }], .None, 0)
+    c.viewport(0.0, 0.0, SKIN_SIDE.to_f32(), SKIN_SIDE.to_f32())
+    c.pipeline(p)
+    c.draw(3, 1)
+    c.end()
+    let _ = c.submit()
+    rhi.destroy_pipeline(p)
+    gfx.Maps { size: SKIN_SIDE, albedo: a, normal: n, tag: SKIN }
+}
+/// Puts a belt into the batch for this picture. What is smaller than a third of a pixel stays out.
+pub fn Stones.push(s: Stones, mut b: gfx.Batch, belt: Belt, time: f64, eye: math.Vec3, scale: f32) {
+    if !s.whole() { return }
+    for i in 0..belt.n {
+        let q = belt.stone(i, time)
+        if q.radius * scale < 0.33 * q.at.distance(eye) { continue }
+        let v = 0.72 + 0.5 * hash1(i.to_i32(), belt.seed + 41)
+        let w = 0.94 + 0.12 * hash1(i.to_i32(), belt.seed + 42)
+        b.push_tinted(s.ids[q.shape.to_u64()], math.Mat4.from_scale_rotation_translation(math.Vec3.splat(q.radius), q.turn, q.at), math.Vec4.new(belt.color.x * v * w, belt.color.y * v, belt.color.z * v / w, 1.0))
+    }
+}
+
+test "a belt is the same twice, lies where it should and moves on" {
+    let b = Belt { n: 300, seed: 5, radius: 500.0, wide: 100.0, high: 20.0, size: 10.0, day: 100.0 }
+    let large: u32 = 0
+    for i in 0..b.n {
+        let (p, q, r) = (b.stone(i, 7.0), b.stone(i, 7.0), b.stone(i, 17.0))
+        assert p.at == q.at && p.at.distance(r.at) > 50.0
+        let far = math.Vec2.new(p.at.x, p.at.z).length()
+        assert far > 449.0 && far < 551.0 && p.at.y.abs() <= 10.0 && p.radius > 0.5 && p.radius <= 10.0
+        if p.radius > 5.0 { large += 1 }
+    }
+    assert large > 5 && large < 60
+}
+test "a shape of an asteroid is closed and looks outward" {
+    let m = stone_mesh(2, 8, false)
+    let volume: f32 = 0.0
+    for t in 0..m.idx.len() / 3 {
+        let (a, b, c) = (m.at(m.idx[t * 3].to_u64()), m.at(m.idx[t * 3 + 1].to_u64()), m.at(m.idx[t * 3 + 2].to_u64()))
+        volume += a.cross(b).dot(c) / 6.0
+    }
+    assert volume > 0.5 && volume < 6.0
+}
