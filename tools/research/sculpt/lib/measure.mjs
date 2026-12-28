@@ -19,7 +19,7 @@ function box(src, w, h, r) {
 /// Three box blurs make a Gaussian one of about this sigma, in pixels.
 function soft(src, w, h, sigma) { const r = Math.max(1, Math.round(sigma * 0.98)); return sigma < 0.4 ? src : box(box(box(src, w, h, r), w, h, r), w, h, r) }
 /// The light blurred inside the model only: what lies outside neither darkens nor brightens it.
-function softIn(L, M, w, h, sigma) {
+export function softIn(L, M, w, h, sigma) {
   const a = new Float32Array(w * h), m = new Float32Array(w * h)
   for (let i = 0; i < a.length; i++) { a[i] = L[i] * M[i]; m[i] = M[i] }
   const A = soft(a, w, h, sigma), B = soft(m, w, h, sigma), o = new Float32Array(w * h)
