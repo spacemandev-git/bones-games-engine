@@ -44,45 +44,45 @@ Rules and traps for engine code are in the checkout's `docs/ENGINE.md`, "Blood, 
 ## The shapes you need
 
 ```blood
-@derive(Copy) pub struct Coin { pub at: math.Vec3, pub taken: bool = false }          // Copy: plain values, passed freely
+@derive(Copy) pub struct Coin { pub at: math.Vec3, pub taken: bool = false }  // Copy: plain values, passed freely
 @derive(Copy) enum Mood { Calm, Hunting(u32) }
 
-fn nearest(coins: [Coin], p: math.Vec3) -> Option<u64> {                              // [T] borrows; no `&`
+fn nearest(coins: [Coin], p: math.Vec3) -> Option<u64> {  // [T] borrows; no `&`
     let best: Option<u64> = .None
     let far: f32 = 1000000.0
     for i in 0..coins.len() {
-        let d = coins[i].at.sub(p).length()                                           // no operators on vectors: add sub scale dot cross length
+        let d = coins[i].at.sub(p).length()  // no operators on vectors: add sub scale dot cross length
         if !coins[i].taken && d < far {
             best = .Some(i)
             far = d
         }
     }
-    best                                                                              // the last expression is the result
+    best  // the last expression is the result
 }
-fn take(mut coins: Vec<Coin>, p: math.Vec3) -> bool {                                 // `mut` parameters are changed in place
+fn take(mut coins: Vec<Coin>, p: math.Vec3) -> bool {  // `mut` parameters are changed in place
     let .Some(i) = nearest(coins, p) else { return false }
     coins[i].taken = true
     true
 }
 fn price(t: str) -> Option<str> {
-    let n: u64 = 5                                                                    // a number alone has no type
-    let some: Option<u64> = try std.num.parse_u64(t)                                  // `.None` when it fails; the type must stand there
-    let most = std.num.parse_u64(t) ?? return .None                                   // or leave, or `?? 0`
-    let twice: fn(u64) -> u64 = { x => x * 2 }                                        // can be stored, for it uses nothing around it
-    .Some("$$$n, $$${twice(some ?? most)}")                                           // "$5, $14" for "7"
+    let n: u64 = 5  // a number alone has no type
+    let some: Option<u64> = try std.num.parse_u64(t)  // `.None` when it fails; the type must stand there
+    let most = std.num.parse_u64(t) ?? return .None  // or leave, or `?? 0`
+    let twice: fn(u64) -> u64 = { x => x * 2 }  // can be stored, for it uses nothing around it
+    .Some("$$$n, $$${twice(some ?? most)}")  // "$5, $14" for "7"
 }
 fn say(m: Mood) -> str { match m { .Calm => "calm", .Hunting(id) => "hunting ${id}" } }
 fn speed(name: str) -> f32 needs { plat.Plat } { (std.num.parse_f64(app.env(name) ?? "") ?? 5.0).to_f32() }
-fn half(xs: [f32]) -> Vec<f32> { [x * 0.5 for x in xs if x > 0.0] }                   // a comprehension copies; for structs without Copy, clone
-fn wound(mut coins: Vec<Coin>, by: f32) { for c in mut coins { c.at.y -= by } }         // `for c in coins` only reads
+fn half(xs: [f32]) -> Vec<f32> { [x * 0.5 for x in xs if x > 0.0] }  // a comprehension copies; for structs without Copy, clone
+fn wound(mut coins: Vec<Coin>, by: f32) { for c in mut coins { c.at.y -= by } }  // `for c in coins` only reads
 fn row(on: bool) -> [f32; 5] {
-    let a: [f32; 5] = [0.0; 5]                                                        // a comprehension would be a Vec
+    let a: [f32; 5] = [0.0; 5]  // a comprehension would be a Vec
     for i in 0..5 { a[i] = if on { 1.0 } else { 0.0 } }
     a
 }
 fn sentence(on: bool, name: str) -> str { "$name has ${if on { 1u64 } else { 0 }}, ${name[0..1]}" }
 fn why(text: str) -> str needs { std.tasks.Tasks } { let k = model.build_text(text, "") catch { model.Bad { text } => return text.clone() }; "${k.parts.len()} parts" }
-fn load(text: str) -> model.Kit needs { std.tasks.Tasks } fails { model.Bad } { model.build_text(text, "")? }   // `?` passes the error on
+fn load(text: str) -> model.Kit needs { std.tasks.Tasks } fails { model.Bad } { model.build_text(text, "")? }  // `?` passes the error on
 ```
 
 | Write | Because |

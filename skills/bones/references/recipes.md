@@ -8,6 +8,7 @@ Build a program once, then use it as a tool: `tools/blood build model_demo.main 
 | Thing | From words | Text you edit | Look | Compare with a reference |
 | --- | --- | --- | --- | --- |
 | Model | write the recipe yourself | recipe | `model_demo look` | `model_demo compare` |
+| Finely detailed figure, ship, building | write the text yourself | parts and plates | `sculpt look` | |
 | Land | `terrain.Recipe.describe` | `r.print()` | `MAP=out.png` | |
 | Planets, rings, nebulae | write the lines yourself | blocks of a scene, or `k.space("…")` | a screenshot | |
 | Town | `town.Town.describe` | `r.text()` | a screenshot | |
@@ -58,6 +59,15 @@ Cards, boards, signs and labels carry your own pictures: `card: box (0.063,0.001
 big shapes and proportions, silhouette from every side, second shapes, edges and materials, small detail. Look after each. 31 finished recipes are in `games/model_demo/assets`.
 
 The entries of a `loft` are `(place along axis, width, height, lift, square)`, not points in space; `pipe` follows points. A mistake is answered with its line and a way out. Look at the picture after every new part.
+
+## Fine detail: sculpts
+`tools/bones sculpt guide` is the one page: a text of parts and plates becomes a light mesh with one set of painted maps (colour, relief, roughness, metal, glow) and, for a figure, a skeleton with stances. Good for what is looked at closely: armour on a body, a ship, a gate, a rock, bones. Not for everyday things, which `model` builds in a moment where this takes seconds, and not for faces: it dresses the body that `character` makes.
+```sh
+tools/bones sculpt list                                 # nine examples in library/sculpts
+tools/bones sculpt look FILE                            # eight pictures, and what a player would see that is wrong, with its line and the cure
+tools/bones sculpt export FILE --save build/x.glb       # three levels of detail; --piece helmet: one piece of armour, for others to wear
+```
+A game takes the finished `.glb` (`model file=x.glb` in a scene) and does not name the package.
 
 ## Land
 
