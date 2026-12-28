@@ -4,15 +4,30 @@ import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { OPS, checked, pictureFor } from './ops.mjs'
 import { ROOT, VERSION, Session, alive } from './core.mjs'
+import { help, parse, noCommand, meansGuide } from './cli.mjs'
+import { hasGuide } from './guide.mjs'
 import { Runs } from './link.mjs'
 
 const VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'], LIMIT = 4 << 20
-const INSTRUCTIONS = `Bones is a game engine in the Blood language, made to be driven by you. For game descriptions call guide with idea first, then implement the relevant mechanics and checks. Pass the same idea to new for starter selection. Respect explicit exclusions. Loop: api (what the engine offers: signatures, fields, defaults) and docs (guides) -> edit files -> check -> screenshot or sheet (look critically) -> play or playtest -> profile -> preflight. "run" keeps a game open for play, look, state, set, call and time. Read AGENTS.md before writing Blood, docs/AGENTS_GUIDE.md for the way from an idea to a tested game.`
+const INSTRUCTIONS = `Bones is a game engine in the Blood language, made to be driven by you. A game: guide with the topic third (or first, side, top, race, tiles, blocks, board) is one page with a whole running game, all you read before you write; guide with idea gives a plan for your words. Then new, edit the files, check after every edit, screenshot (look critically), playtest. A name, or a wish in plain words: api. "run" keeps a game open for play, look, state, set, call and time. Do not read the source in engine/ or library/: api and check answer. AGENTS.md says the same in one table, also for models, pictures, sounds, and what done means.`
 const READ_ONLY = new Set(['list', 'api', 'docs', 'check', 'lint', 'status', 'state', 'log', 'guide'])
 const LOCAL = new Set([...READ_ONLY, 'compare', 'stop'])
 const MAX_CALLS = 16
-const schema = args => ({ type: 'object', properties: Object.fromEntries(Object.entries(args).map(([k, s]) => [k, { type: s.type, description: s.about, ...(s.choices ? { enum: s.choices } : {}), ...(s.type === 'object' ? { additionalProperties: { type: 'string' } } : {}) }])), required: Object.keys(args).filter(k => args[k].required), additionalProperties: false })
-const tools = Object.entries(OPS).map(([name, o]) => ({ name, description: o.begin ? `${o.about}\n${o.begin()}` : o.about, inputSchema: schema(o.args), annotations: { readOnlyHint: READ_ONLY.has(name), openWorldHint: !LOCAL.has(name) } }))
+// What the list says about an argument. A long text that several tools share (the steps of an input, the settings of a game) stands whole at one tool,
+// and at the others with its first sentence and the name of that tool: it was 4,000 letters said six times.
+const HOME = { play: 'play', input: 'play', env: 'run' }, first = t => t.split('\n')[0].split(/(?<=\.) /)[0]
+const told = (name, k, s) => HOME[k] && HOME[k] !== name && s.about.length > 150 && OPS[HOME[k]] ? `${first(s.about).replace(/\.$/, '')}, written as at the tool ${HOME[k]}${k === 'play' ? ': hold W 2s, press Space, click 320 180' : ''}` : s.about
+const schema = (name, args) => ({ type: 'object', properties: Object.fromEntries(Object.entries(args).map(([k, s]) => [k, { type: s.type, description: told(name, k, s), ...(s.choices ? { enum: s.choices } : {}), ...(s.type === 'object' ? { additionalProperties: { type: 'string' } } : {}) }])), required: Object.keys(args).filter(k => args[k].required), additionalProperties: false })
+// A tool with recipes carries the beginning of its page: enough for a first recipe without another call (held by make.test).
+const about = (name, o) => o.begin ? `${o.about}\n${o.begin()}` : o.about
+const tools = Object.entries(OPS).map(([name, o]) => ({ name, description: about(name, o), inputSchema: schema(name, o.args), annotations: { readOnlyHint: READ_ONLY.has(name), openWorldHint: !LOCAL.has(name) } }))
+// `bones mcp --few`: the tools that every game needs, and one for all the others, written as on the command line. A sixth of the letters in a session that never makes a model.
+// Every name is still answered when it is called.
+const FEW = ['guide', 'api', 'new', 'check', 'test', 'screenshot', 'review', 'playtest', 'run', 'play', 'look', 'state', 'log', 'stop']
+const REST = { name: 'bones', description: `Every other command of the engine, written as on its command line: "model look build/chair.txt", "assets search garden chair", "sound render \\"heavy wooden door slams\\" --save build/door.wav". Commands: ${Object.keys(OPS).filter(n => !FEW.includes(n)).join(', ')}. "help" lists them with a line each, "help model" explains one with its options, "model guide" is the page to read before a first recipe.`, inputSchema: { type: 'object', properties: { command: { type: 'string', description: 'the command and its words, without "bones" in front; words with spaces in quotes' } }, required: ['command'], additionalProperties: false }, annotations: { readOnlyHint: false, openWorldHint: true } }
+const few = [...tools.filter(t => FEW.includes(t.name)), REST]
+/// The words of a command line: quotes keep words together, a backslash keeps the next sign.
+export function words(line) { const out = []; let w = '', q = '', any = false; for (let i = 0; i < line.length; i++) { const c = line[i]; if (c === '\\' && i + 1 < line.length && q !== "'") { w += line[++i]; any = true } else if (q) { if (c === q) q = ''; else w += c } else if (c === '"' || c === "'") { q = c; any = true } else if (/\s/.test(c)) { if (any || w) out.push(w); w = ''; any = false } else w += c } if (any || w) out.push(w); return out }
 
 // One bounded buffer per connection. Count bytes before decoding, including the last chunk of a line.
 export function messages(input, receive, fail) {
@@ -36,7 +51,7 @@ export function messages(input, receive, fail) {
 }
 
 /// Serves until the input ends. Every server is its own session, so assistants do not disturb each other.
-export async function serve(input, output) {
+export async function serve(input, output, short = process.env.BONES_MCP === 'few') {
   const session = new Session(process.env.BONES_SESSION || `mcp-${process.pid}`), running = new Map(); let ready = false
   // Folders and games of servers that are gone.
   try {
@@ -52,11 +67,19 @@ export async function serve(input, output) {
   } catch {}
   const send = m => output.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n'), fail = (id, code, message) => send({ id, error: { code, message } })
   async function call(id, p) {
-    const name = p?.name; if (typeof name !== 'string' || !Object.hasOwn(OPS, name)) return fail(id, -32602, `there is no tool "${name}". Tools: ${Object.keys(OPS).join(', ')}`)
+    let name = p?.name, given = p?.arguments ?? {}
+    // One tool for every command: its line is read as the command line reads it.
+    if (name === 'bones') { let w = words(String(given.command ?? '')).filter((x, i) => i || x !== 'bones'); const say = (text, isError) => send({ id, result: { content: [{ type: 'text', text }], ...(isError ? { isError } : {}) } })
+      if (w.length === 2 && w[1] === 'guide' && meansGuide(w[0])) w = hasGuide(w[0]) ? ['guide', w[0]] : ['help', w[0]]
+      if (!w.length || w[0] === 'help' || w.includes('--help')) return say(help(w[0] === 'help' ? w[1] : w[0]))
+      if (w[0] === 'share' || w[0] === 'mcp') return say(`"${w[0]}" goes on until somebody ends it, so it is not served here\nDo: start it in a terminal: tools/bones ${w.join(' ')}`, true)
+      if (!Object.hasOwn(OPS, w[0])) return say(noCommand(w[0], w.slice(1)), true)
+      try { name = w[0]; given = parse(name, w.slice(1)) } catch (e) { if (!e.refusal) throw e; return say(e.message, true) } }
+    if (typeof name !== 'string' || !Object.hasOwn(OPS, name)) return fail(id, -32602, `there is no tool "${name}". Tools: ${Object.keys(OPS).join(', ')}`)
     const stop = new AbortController(), token = p._meta?.progressToken; let step = 0; running.set(id, stop)
     const progress = t => { if (token !== undefined) send({ method: 'notifications/progress', params: { progressToken: token, progress: ++step, message: t } }) }
     try {
-      const r = await OPS[name].run({ session, signal: stop.signal, progress }, checked(name, p.arguments ?? {})); if (stop.signal.aborted) return
+      const r = await OPS[name].run({ session, signal: stop.signal, progress }, checked(name, given)); if (stop.signal.aborted) return
       send({ id, result: { content: [{ type: 'text', text: r.text }, ...(r.images || []).map(f => ({ type: 'image', data: pictureFor(f).toString('base64'), mimeType: 'image/png' }))], isError: r.ok === false } })
     } catch (e) {
       if (stop.signal.aborted) return; if (!e.refusal) console.error(e)
@@ -72,7 +95,7 @@ export async function serve(input, output) {
     if (method === 'initialize') { ready = true; const v = params?.protocolVersion; return send({ id, result: { protocolVersion: VERSIONS.includes(v) ? v : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: 'bones', version: VERSION }, instructions: INSTRUCTIONS } }) }
     if (method === 'ping') return send({ id, result: {} })
     if (!ready) return fail(id, -32002, 'send initialize first')
-    if (method === 'tools/list') return send({ id, result: { tools } })
+    if (method === 'tools/list') return send({ id, result: { tools: short ? few : tools } })
     if (method === 'tools/call') {
       if (running.has(id)) return fail(id, -32600, 'this id is already in use')
       if (running.size >= MAX_CALLS) return fail(id, -32000, `at most ${MAX_CALLS} calls can run together`)

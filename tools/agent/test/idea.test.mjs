@@ -75,7 +75,7 @@ test('topics, packages, techniques and recipes answer as they are called; other 
   assert.match(await ask({ topic: 'nav' }), /^# /); assert.match(await ask({ topic: 'coyote time' }), /^Coyote time — /)
   assert.match(await ask({ topic: 'day and night' }), /^Day and night\n/); assert.match(await ask({ topic: 'door' }), /^doors, keys/)
   assert.match(await ask({ topic: 'how do I make a door' }), /^doors, keys/); assert.match(await ask({ topic: 'snake' }), /^Suggested starter {2}--kind/)
-  for (const q of ['taxes', 'zwei kinder spielen verstecken']) await assert.rejects(ask({ topic: q }), /pick a topic/)
+  for (const q of ['taxes', 'zwei kinder spielen verstecken']) await assert.rejects(ask({ topic: q }), /all topics: bones guide/)
 })
 test('words about feel alone give the techniques as before, and an idea for a game keeps their lines', async () => {
   const how = n => { const t = techniques().find(t => t.name === n); return `${t.name} — ${t.how}` }

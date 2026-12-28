@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, Refusal, rel, summary } from './core.mjs'
 import { SMALL, circles, stem } from './search.mjs'
+import { topicFor } from './guide.mjs'
 import { libs } from '../libs.mjs'
 
 /// The next place after a string or comment that begins at `i`, or `i` when none does.
@@ -284,7 +285,7 @@ export const readField = f => 'let _ = value.' + f.name
 function short(x, query, lean = false) {
   const name = qualified(x), part = last(clean(query)).toLowerCase()
   const f = last(x.name).toLowerCase() !== part && x.fields.find(f => f.pub && f.name?.toLowerCase() === part)
-  const sig = f ? field(f) : x.kind === 'const' ? 'const ' + constant(x, 80) : x.sig.replace(/^pub /, '')
+  const sig = f ? field(f) : x.kind === 'const' ? 'const ' + constant(x, 1500) : x.sig.replace(/^pub /, '')
   const doc = f ? f.doc || (x.kind === 'enum' ? 'One of the choices for ' : 'The ' + f.name.replaceAll('_', ' ') + ' of ') + name : note[name] || x.doc
   const context = x.part || ownerOf(x) || x.pkg
   // A field asked for by its name is told whole: its type shows only the first sentence of each.
@@ -367,7 +368,7 @@ function full(x, most = FULL) {
 }
 
 // Finding by what a thing does
-const ALIKE = circles(['jump leap hop', 'hurt damage hit harm', 'save store keep load slot', 'score points counter count results', 'follow chase track pursue', 'menu screen title pause page', 'sound noise hear audio', 'song music', 'light lamp sun torch', 'button key press control', 'press pressed hit held down', 'place position point at', 'open load read', 'text words label write letters', 'picture image texture', 'speed fast velocity', 'collide collision hit touch overlap', 'random seed dice chance', 'timer clock countdown seconds', 'person character people human actor hero npc', 'camera view look film', 'shake rumble', 'spawn create make add', 'delete remove clear destroy', 'path way route find walk', 'health hearts lives life bar', 'explosion blast burst boom', 'move walk run step', 'dark night shadow', 'ground land terrain height', 'win over end finish', 'car vehicle ride drive', 'talk dialogue say speak conversation', 'mouse pointer cursor click', 'gamepad pad controller', 'multiplayer online net together players', 'tile tiles map grid', 'animation clip pose', 'colour color tint', 'door gate slide', 'smoke fire particles effect', 'grass plants trees foliage', 'block voxel cell cube', 'pick pickup take collect', 'turn rotate spin yaw angle', 'big scale size grow', 'fall gravity drop', 'raycast ray cast line', 'draw paint canvas', 'screen interface canvas ui hud', 'high height tall', 'overlap touch inside contains boxes', 'pause stop', 'language languages translate', 'settings options choices', 'level scene world', 'enemy monster chaser foe', 'sprite picture frame', 'friends invite lobby', 'countdown timer cooldown', 'throw push shove impulse', 'weather rain snow fog', 'wait after later timer', 'inventory slot bag', 'quest facts', 'checkpoint goal gate'].map(l => l.split(' ')))
+const ALIKE = circles(['jump leap hop', 'hurt damage hit harm', 'save store keep load slot', 'score points counter count results', 'follow chase track pursue', 'menu screen title pause page', 'sound noise hear audio', 'song music', 'light lamp sun torch', 'button key press control', 'press pressed hit held down', 'place position point at', 'open load read', 'text words label write letters', 'picture image texture', 'speed fast faster velocity quick quicker', 'collide collision hit touch overlap', 'random seed dice chance', 'timer clock countdown seconds', 'person character people human actor hero npc', 'camera view look film', 'shake rumble', 'spawn create make add', 'delete remove clear destroy', 'path way route find walk', 'health hearts lives life bar', 'explosion blast burst boom', 'move walk run step', 'dark night shadow', 'ground land terrain height', 'win over end finish', 'car vehicle ride drive', 'talk dialogue say speak conversation', 'mouse pointer cursor click', 'gamepad pad controller', 'multiplayer online net together coop room', 'tile tiles map grid', 'animation clip pose', 'colour color tint', 'door gate slide', 'smoke fire particles effect', 'grass plants trees foliage', 'block voxel cell cube', 'pick pickup take collect', 'turn rotate spin yaw angle', 'big bigger large larger scale size grow', 'fall gravity drop', 'raycast ray cast line', 'draw paint canvas', 'screen interface canvas ui hud', 'high higher highest height tall taller', 'overlap touch inside contains boxes', 'pause stop', 'language languages translate', 'settings options choices', 'level scene world', 'enemy monster chaser foe', 'sprite picture frame', 'friends invite lobby', 'countdown timer cooldown', 'throw push shove impulse', 'weather rain snow fog', 'wait after later timer', 'inventory slot bag', 'quest facts', 'checkpoint goal gate'].map(l => l.split(' ')))
 // Phrases that the public names alone cannot distinguish, such as a
 // camera shake and a gamepad shake. Search them as part of the name.
 const purpose = {
@@ -388,18 +389,23 @@ const purpose = {
   'logic.Actions.pressed': 'key was pressed once',
   'ui.Canvas.rect': 'draw rectangle',
   'ui.Ui.scene_text': 'text on screen during play',
+  'net.Online.open': 'multiplayer online coop play together friends room',
+  'realm.Realm': 'multiplayer mmo server many players strangers shared world',
+  'phys.CharacterDesc': 'jump higher lower floaty heavy how the hero moves',
 }
 const pieces = t => t.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map(stem)
 let index
 function find(text, limit = 12, among) {
   const words = [...new Set(text.toLowerCase().split(/[^a-z0-9]+/).filter(w => w && !SMALL.has(w) && !/^(how|does|do|there|add|when|player|game|show|or|all|check|if|me|every|one|let|off|its|his|her|their|not|am)$/.test(w)).map(stem))], ask = words.length ? words : pieces(text); if (!ask.length) return []
   index ??= Object.values(all().by).filter(p => !p.lib).flatMap(p => p.items.filter(x => !x.inside).map(x => ({ x, name: new Set(pieces(last(x.name) + ' ' + (purpose[qualified(x)] ?? ''))), owner: new Set(pieces(`${ownerOf(x)} ${x.pkg}`)), doc: new Set(pieces(first(x.doc, 400))), sig: new Set(pieces(x.kind === 'fn' ? x.sig.slice(x.sig.indexOf('(')) : x.fields.filter(f => f.pub).map(f => f.name ?? '').join(' '))), more: new Set(pieces(`${x.doc} ${x.fields.map(f => f.doc).join(' ')}`)) })))
+  // A setting is often what is wished for (`jump height`): each public field of a struct stands for itself, a little behind a call of the same words.
+  if (!index.fields) { index.fields = true; index.push(...Object.values(all().by).filter(p => !p.lib).flatMap(p => p.items.filter(x => !x.inside && x.kind === 'struct').flatMap(x => x.fields.filter(f => f.pub && f.name && !f.text).map(f => ({ x, f, name: new Set(pieces(f.name)), owner: new Set(pieces(`${last(x.name)} ${x.pkg}`)), doc: new Set(pieces(first(f.doc ?? '', 400))), sig: new Set(), more: new Set() }))))) }
   const worth = (e, k) => e.name.has(k) ? 8 : e.owner.has(k) ? 4 : e.doc.has(k) ? 4 : e.sig.has(k) ? 3 : e.more.has(k) ? 1.5 : 0, score = new Map(), met = new Map(), same = new Map()
   for (const k of ask) { const near = [...(ALIKE.get(k) ?? [])].filter(x => x !== k), got = index.map(e => [e, Math.max(worth(e, k), ...near.map(n => 0.55 * worth(e, n)))]).filter(([, s]) => s > 0); for (const [e, s] of got) { score.set(e, (score.get(e) ?? 0) + s * Math.log(1 + index.length / got.length)); met.set(e, (met.get(e) ?? 0) + 1) } }
   // All words of a wish count for more than one of them many times; and what games use comes before what nobody has tried.
-  return [...score].filter(([e]) => !among || among.includes(e.x)).map(([e, s]) => [e.x, s * (0.35 + 0.65 * met.get(e) / ask.length) * (1 + Math.min(e.x.games, 12) / 16) * (e.x.pkg === 'kit' ? 1.35 : e.x.kind === 'fn' && !ownerOf(e.x) ? 1.25 : 1)]).sort((a, b) => b[1] - a[1]).filter(([x]) => (same.set(last(x.name), (same.get(last(x.name)) ?? 0) + 1).get(last(x.name)) <= 3)).slice(0, limit).map(([x]) => x)
+  return [...score].filter(([e]) => !among ? true : !e.f && among.includes(e.x)).filter(([e]) => !e.f || [...e.name].every(k => ask.includes(k) || ask.some(a => ALIKE.get(a)?.has(k)))).map(([e, s]) => [e.f ? { field: e.f, of: e.x } : e.x, s * (e.f ? 0.9 : 1) * (0.35 + 0.65 * met.get(e) / ask.length) * (1 + Math.min(e.x.games, 12) / 16) * (e.x.pkg === 'kit' ? 1.35 : e.x.kind === 'fn' && !ownerOf(e.x) ? 1.25 : 1), e.f ? e.f.name : last(e.x.name)]).sort((a, b) => b[1] - a[1]).filter(([, , n]) => (same.set(n, (same.get(n) ?? 0) + 1).get(n) <= 3)).slice(0, limit).map(([x]) => x)
 }
-const told = x => { const r = x.kind === 'fn' ? row(x, 3, '', true) : row(x, x.kind === 'enum' || x.kind === 'const' ? 3 : 2).split('\n')[0] + (x.doc && x.kind !== 'enum' && x.kind !== 'const' ? '  // ' + first(x.doc) : ''); return `${x.pkg}.${r}` }
+const told = x => { if (x.field) return `${qualified(x.of)}.${field(x.field, 60)}${x.field.doc ? '  // ' + first(x.field.doc, 160) : ''}`; const r = x.kind === 'fn' ? row(x, 3, '', true) : row(x, x.kind === 'enum' || x.kind === 'const' ? 3 : 2).split('\n')[0] + (x.doc && x.kind !== 'enum' && x.kind !== 'const' ? '  // ' + first(x.doc) : ''); return `${x.pkg}.${r}` }
 /// Edit distance, counting adjacent letters in the wrong order as one slip.
 function distance(a, b) {
   let prior, row = [...Array(b.length + 1).keys()]
@@ -466,7 +472,10 @@ export function api(names = [], every = false, more = true) {
   return (ends > 1 ? said.map(t => t.replace(end, '')) : said).join('\n\n') + (ends > 1 ? '\n\n' + MORE + 'TYPE.NAME' : '')
 }
 /// Names that fit a wish in plain words.
-export function finds(text, limit) { const l = find(text, limit); if (!l.length) throw new Refusal(`nothing fits "${text}"`, 'try other words for what it does, or list a package: bones api kit'); return l.map(told).join('\n') + '\nExample: bones api NAME' }
+/// What a wish finds, as it is: calls and types, and settings as { field, of }. `told` makes a line of each.
+export const found = (text, limit = 6) => find(text, limit)
+export { told }
+export function finds(text, limit) { const l = find(text, limit); if (!l.length) throw new Refusal(`nothing fits "${text}"`, 'try other words for what it does, or list a package: bones api kit'); const way = topicFor(text); return l.map(told).join('\n') + (way ? `\nThe way as a whole: bones guide ${way}` : '') + '\nExample: bones api NAME' }
 /// The operation of `tools/bones` and of the MCP server.
 export const apiOp = {
   about: 'A map (api kit), a type with its fields, defaults and calls (api kit.Hero), a signature and call (api kit.Hero.step), a field with all its choices (api kit.KitDesc.theme), several names at once (api kit.Hero kit.Level.take ui.Area), or a search by purpose (api --find "shake the camera"). One call is one reading: what games use most is told first, what a page with a whole game shows in use is only named. --more is a package with signatures, --all with what only the engine uses.',

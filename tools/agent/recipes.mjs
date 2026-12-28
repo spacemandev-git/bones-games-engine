@@ -5,7 +5,8 @@ import { dirname, join, sep } from 'node:path'
 import { ROOT, rel } from './core.mjs'
 import { program } from './make.mjs'
 import { blocksOf } from './organ.mjs'
-import { names } from './names.mjs'
+import { names, meant } from './names.mjs'
+import { find } from './search.mjs'
 import { brief } from './told.mjs'
 import { advised, lookOf, unbuilt } from './wear.mjs'
 
@@ -67,21 +68,43 @@ export function recipesOf(g) {
       for (const l of literals(readFileSync(f, 'utf8'))) { const kind = kindOf(l); if (kind) out.push({ kind, text: kind === 'terrain' ? l.text.replace(/^.*\u0002.*$/gm, '') : l.text, at: n => `${rel(f)}:${l.line + (l.tall && n ? n - 1 : 0)}` }) }
     } else if (ext === '.txt' && f.startsWith(assets)) { const text = readFileSync(f, 'utf8'); if (kindOf({ text }) === 'model') out.push({ kind: 'model', name: f.slice(assets.length).replaceAll('\\', '/'), text, at: n => `${rel(f)}${n ? ':' + n : ''}` })
     } else if (FILES[ext]) out.push({ kind: FILES[ext], text: readFileSync(f, 'utf8'), scene: ext === '.scene' ? f : undefined, at: n => `${rel(f)}${n ? ':' + n : ''}` })
+    // The words of a sound or an effect in a scene are words like those in the code. Only words of which nothing was understood are told: a scene that is heard as something is left alone.
+    if (ext === '.scene') for (const [i, l] of readFileSync(f, 'utf8').split('\n').entries()) { const m = /^\s*(sound|effect)\b[^/#]*?\bsay=("[^"$]*"|'[^'$]*'|[^\s$]+)(?=\s|$)/.exec(l); if (m && !/\bfile=/.test(l)) out.push({ kind: m[1] + ' words', text: m[2].replace(/^(["'])(.*)\1$/, '$2'), quiet: true, at: () => `${rel(f)}:${i + 1}` }) }
   }
   return out
+}
+const SCENE = { sky: 'look', mesh: 'shape', cover: 'cover' }
+/// A mistake of a scene with the word by meaning where the table of names.mjs has one, and its line put right: { why, line }. `src` is the line as it stands, or as an earlier mistake left it.
+export function mended(src, why) {
+  const head = /^([\s\S]*?)(?:\.? (?:Did you mean `([^`]+)`\?|Choose from: (.+)))?$/.exec(why), what = head[1], wrong = [...what.matchAll(/`([^`]+)`/g)].at(-1)?.[1]; if (!wrong) return { why, line: src }
+  const kind = SCENE[/^\s*(\w+)/.exec(src)?.[1]], by = kind && / is not an? /.test(what) ? meant(kind, wrong) : undefined, right = by && (!head[3] || head[3].split(', ').includes(by)) ? by : head[2]; if (!right) return { why, line: src }
+  const at = new RegExp(`(^|[\\s=,;"])${wrong.replace(/[^\w]/g, '\\$&')}(?=$|[\\s=,;"])`).exec(src)
+  return { why: `${what}. Did you mean \`${right}\`?`, line: at ? src.slice(0, at.index) + at[1] + right + src.slice(at.index + at[0].length) : src }
+}
+/// What to say for words of a sound that were not understood: the engine's own word for each, and a recorded one of the library.
+export function heard(why, text, g) {
+  const lost = /not understood: ([^;]*)/.exec(why)?.[1].split(', ') ?? [], own = [...new Set(lost.map(w => meant('sound', w)).filter(Boolean))]
+  let shelf = []; try { shelf = JSON.parse(readFileSync(join(ROOT, 'library/index.json'), 'utf8')).entries.filter(e => e.kind === 'sounds') } catch {}
+  const ready = lost.length ? find(shelf, lost.join(' ')).filter(h => h.score >= 8).slice(0, 2).map(h => h.entry.name) : []
+  return why + (own.length ? `; the engine's word: ${own.join(', ')}` : '') + (ready.length ? `. Recorded in the library: ${ready.join(', ')} (bones assets use "sound ${ready[0]}" ${g})` : '')
 }
 /// The mistakes in the recipes of a game, one line each, and how many recipes there are. `lost`: the names in its code and scenes that point to nothing.
 export async function misread(ctx, g) {
   const { lost, people } = names(g), read = recipesOf(g), all = [...read, ...people.map(p => ({ kind: 'actor', text: p.text, at: () => p.at }))]; if (!all.length) return { count: 0, wrong: [], lost }
   const assets = join(ROOT, 'games', g, 'assets'), file = ctx.session.path('work', `recipes-${process.pid}.txt`), scene = all.find(r => r.scene)?.scene
   writeFileSync(file, all.map(r => `\u0001${r.kind}${r.name ? ' ' + r.name : ''}\n${r.text}`).join('')); let r; try { r = await program(ctx, 'studio', ['recipes', file, assets], { BONES_PROJECT: ROOT, ...scene ? await blocksOf(ctx, scene) : {} }) } finally { rmSync(file, { force: true }) }
-  const wrong = r.text.split('\n').map(l => /^(\d+)\t(.*)$/.exec(l)).filter(Boolean).map(([, i, said]) => { let why = said; const x = all[+i], used = x.kind === 'model' && /^(\S+\.txt) line (\d+)(?:, |: )(.*)$/.exec(why), there = used && [join(dirname(join(assets, x.name ?? '')), used[1]), join(assets, used[1]), join(ROOT, used[1])].find(existsSync)
-    if (there) return `${rel(there)}:${used[2]} model, used by ${x.at(0)}: ${used[3]}` // the fault lies in a file that the recipe uses
+  const lines = r.text.split('\n').map(l => /^(\d+)\t(.*)$/.exec(l)).filter(Boolean)
+  // A scene tells all its mistakes at once: each gets its own place, the word by meaning, and below the last of a line that line put right.
+  const scened = (x, said) => { const src = readFileSync(x.scene, 'utf8').split('\n'), now = new Map(), out = []
+    for (const p of said.split(/; (?=line \d+: )/)) { const m = /^line (\d+): (?:error: )?([\s\S]*)$/.exec(p); if (!m) { out.push({ n: 0, why: p }); continue }; const n = +m[1], was = now.get(n) ?? src[n - 1] ?? '', r = mended(was, m[2]); now.set(n, r.line); out.push({ n, why: r.why }) }
+    return out.map((o, k) => `${x.at(o.n)} scene: ${o.why}${o.n && now.get(o.n) !== src[o.n - 1] && !out.slice(k + 1).some(q => q.n === o.n) ? `\n  write: ${now.get(o.n).trim()}` : ''}`) }
+  const wrong = lines.flatMap(([, i, said]) => { let why = said; const x = all[+i]; if (x.scene && /^line \d+: /.test(said)) return scened(x, said); if (x.quiet) { const lost = /^not understood: ([^;]*)$/.exec(said)?.[1].split(', ') ?? []; if (!lost.length || !x.text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).every(w => lost.includes(w))) return [] } if (x.kind === 'sound words') why = heard(why, x.text, g); const used = x.kind === 'model' && /^(\S+\.txt) line (\d+)(?:, |: )(.*)$/.exec(why), there = used && [join(dirname(join(assets, x.name ?? '')), used[1]), join(assets, used[1]), join(ROOT, used[1])].find(existsSync)
+    if (there) return [`${rel(there)}:${used[2]} model, used by ${x.at(0)}: ${used[3]}`] // the fault lies in a file that the recipe uses
     if (x.kind === 'actor' || x.kind === 'person') why = advised(why, lookOf(x.text))
-    const n = +(/\bline (\d+)/i.exec(why)?.[1] ?? 0); const at = x.at(n), told = at !== x.at(0) || n === 1 && !/ words$/.test(x.kind); return `${at} ${x.kind === 'actor' ? 'person' : x.kind}: ${told && why.match(/\bline \d+/gi).length === 1 ? why.replace(/^line \d+(, |: )/i, '') : brief(why)}` })
+    const n = +(/\bline (\d+)/i.exec(why)?.[1] ?? 0); const at = x.at(n), told = at !== x.at(0) || n === 1 && !/ words$/.test(x.kind); return [`${at} ${x.kind === 'actor' ? 'person' : x.kind}: ${told && why.match(/\bline \d+/gi).length === 1 ? why.replace(/^line \d+(, |: )/i, '') : brief(why)}`] })
   // What a look cannot build the reader finds only when the figure is made. A game with parts of its own may draw that word itself.
   const own = readdirSync(join(ROOT, 'games', g)).some(f => f.endsWith('.blood') && /\bbuild_with\b|\bfrom_text_with\b/.test(readFileSync(join(ROOT, 'games', g, f), 'utf8')))
   if (!own) for (const x of all) if (x.kind === 'actor' || x.kind === 'person') for (const u of unbuilt(x.text)) wrong.push(`${x.at(u.line)} person: ${u.why}`)
-  if (r.sig || r.code && !wrong.length) wrong.push(`the recipes could not be read: ${r.text.slice(-400)}`)
+  if (r.sig || r.code && !lines.length) wrong.push(`the recipes could not be read: ${r.text.slice(-400)}`)
   return { count: read.length, wrong: [...new Set(wrong)], lost }
 }

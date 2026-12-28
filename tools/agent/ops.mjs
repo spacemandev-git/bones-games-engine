@@ -2,7 +2,7 @@
 // An operation gets checked arguments and a context { session, signal, progress } and returns { text, images?, ok? }.
 import { writeFileSync, readFileSync, rmSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { ROOT, Refusal, game, games, pkg, packages, summary, hasAgent, mute, settings, inside, output, rel, lock, busy, gpuBusy, exec, alive, sleep } from './core.mjs'
+import { ROOT, Refusal, nearest, game, games, pkg, packages, summary, hasAgent, mute, settings, inside, output, rel, lock, busy, gpuBusy, exec, alive, sleep } from './core.mjs'
 import { start, forget, Runs, Link, using, readLog, wholeLog, shaderFile, reason, progress, starting, teller } from './link.mjs'
 import { compile, EV, fromFile, isFile, toFile, keyName, HELP, PAD_NUMBERS, LOOK } from './script.mjs'
 import * as blood from './build.mjs'
@@ -296,11 +296,11 @@ export function checked(name, args, loose) {
   const op = OPS[name], out = {}; if (args === null || typeof args !== 'object' || Array.isArray(args)) throw new Refusal(`${name} needs an object of arguments`)
   const usage = `${name} takes: ${Object.entries(op.args).map(([k, s]) => `${k}${s.required ? ' (required)' : ''}: ${s.type}`).join(', ') || 'nothing'}`
   for (const [k, v] of Object.entries(args)) {
-    if (!Object.hasOwn(op.args, k)) throw new Refusal(`${name} has no argument "${k}"`, usage); const s = op.args[k]; let x = v; if (x === undefined || x === null) continue
+    if (!Object.hasOwn(op.args, k)) { const near = nearest(k, Object.keys(op.args)); throw new Refusal(`${name} has no argument "${k}"${near.length ? '; near it: ' + near.join(', ') : ''}`, usage) } const s = op.args[k]; let x = v; if (x === undefined || x === null) continue
     if (loose && s.type === 'number' && typeof x === 'string' && x.trim() !== '' && Number.isFinite(Number(x))) x = Number(x)
     if (typeof x !== s.type || s.type === 'number' && !Number.isFinite(x) || Array.isArray(x)) throw new Refusal(`"${k}" of ${name} must be a ${s.type}, not ${JSON.stringify(v)?.slice(0, 60)}`, usage)
     if (s.type === 'string' && (x.length > 20000 || x.includes('\0'))) throw new Refusal(`"${k}" is too long or holds a zero byte`)
-    if (s.choices && !s.choices.includes(x)) throw new Refusal(`"${k}" of ${name} must be one of ${s.choices.join(', ')}, not "${x}"`, x === 'guide' && hasGuide(name) ? `the guide is the tool guide with the topic "${name}": bones guide ${name}` : undefined)
+    if (s.choices && !s.choices.includes(x)) throw new Refusal(`"${k}" of ${name} must be one of ${s.choices.join(', ')}, not "${x}"${nearest(String(x), s.choices).length ? '; near it: ' + nearest(String(x), s.choices)[0] : ''}`, x === 'guide' && hasGuide(name) ? `the guide is the tool guide with the topic "${name}": bones guide ${name}` : undefined)
     out[k] = x
   }
   for (const [k, s] of Object.entries(op.args)) if (s.required && out[k] === undefined) throw new Refusal(`${name} needs "${k}": ${s.about.split('\n')[0]}`, usage)

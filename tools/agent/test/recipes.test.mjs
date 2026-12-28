@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { ROOT, Session } from '../core.mjs'
-import { literals, kindOf, recipesOf, misread } from '../recipes.mjs'
+import { literals, kindOf, recipesOf, misread, mended } from '../recipes.mjs'
 import { troubles } from '../ops.mjs'
 
 const Q = '"""', G = `words_test_${process.pid}`, dir = join(ROOT, 'games', G), ctx = { session: new Session('test-recipes') }; after(() => rmSync(dir, { recursive: true, force: true }))
@@ -34,6 +34,19 @@ test('one wrong word in each kind of recipe is told with file, line and the word
   // Levels and styles tell all their faults at once: each has its own line.
   at('assets/c.level:5', /level: .*plann.*plan/); at('assets/c.level:7', /level: .*sise.*size/); at('assets/d.pieces:3', /pieces: .*sied.*side/); at('assets/styles/e.style:3', /style: needs takes shape and shader, not `shadr`/); at('assets/styles/e.style:4', /style: `wobble` is no setting/)
   assert.equal(wrong.length, 15, wrong.join('\n')); assert.equal(count, 16)
+})
+test('a scene tells each mistake on its own line, with the word by meaning and the line put right; words of its sounds are read', async () => {
+  write({ 'g.blood': 'fn g() { k.sound("ding", "ding")\n k.sound("meow", "cat meows") }\n',
+    'assets/w.scene': 'scene w\nentity air\n  sky look=sunset\nentity ground\n  terrain size=60\n  cover heather\nentity hut at=3,0,3\n  mesh cube size=1,1,1 colour=#ff0000\n  light power=20 ofset=0,1.4,0\n  sound say="zorblax flurp" range=30\n  sound say="wind in tall grass" range=30\n' })
+  const { wrong } = await misread(ctx, G), at = (f, what) => { const l = wrong.filter(l => l.startsWith(`games/${G}/${f} `)); assert.ok(l.some(x => what.test(x)), `${what} at ${f} is not among\n${wrong.join('\n')}`) }
+  at('assets/w.scene:3', /^\S+ scene: `sunset` is not a look\. Did you mean `golden_hour`\?\n  write: sky look=golden_hour$/); at('assets/w.scene:6', /scene: `heather` is not a kind\. Did you mean `meadow`\?\n  write: cover meadow$/)
+  // Two mistakes of one line: each is told, and the line stands once, with both put right.
+  at('assets/w.scene:8', /scene: `cube` is not a kind\. Did you mean `box`\?$/); at('assets/w.scene:8', /scene: `mesh` has no field `colour`\. Did you mean `color`\?\n  write: mesh box size=1,1,1 color=#ff0000$/)
+  at('assets/w.scene:9', /`ofset`\. Did you mean `offset`\?\n  write: light power=20 offset=0,1\.4,0$/); at('assets/w.scene:10', /sound words: not understood: zorblax, flurp/)
+  at('g.blood:1', /sound words: not understood: ding; the engine's word: bell/); at('g.blood:2', /sound words: not understood: cat, meows\. Recorded in the library: cat_meow \(bones assets use "sound cat_meow" /)
+  assert.equal(wrong.length, 8, wrong.join('\n'))
+  assert.deepEqual(mended('  sky look=sunset', '`sunset` is not a look. Did you mean `dust`?'), { why: '`sunset` is not a look. Did you mean `golden_hour`?', line: '  sky look=golden_hour' })
+  assert.deepEqual(mended('  npc who=baker-1 does=dance', '`dance` is not a does. Choose from: stand, wander'), { why: '`dance` is not a does. Choose from: stand, wander', line: '  npc who=baker-1 does=dance' })
 })
 test('a model is read with what it uses and the art style it names, from the files of the game or the library', async () => {
   const box = 'param s=1\nshape crest\n  a: box (s,1,1)\n'

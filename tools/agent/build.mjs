@@ -16,7 +16,7 @@ const FIX = {
   use_after_move: 'clone it before the move, or borrow (drop `move`)',
   service_wiring: 'add `needs { rhi.Host }` (GPU) or `needs { plat.Plat }` (window, files, audio; the package `plat`) to this function and its callers',
   untyped_literal: 'write the type: `let x: u64 = 5` or `5u64`',
-  unbound_name: 'check the spelling with: bones docs NAME; a new package also needs a Dep in package.blood',
+  unbound_name: 'check the spelling with: bones api NAME; a new package also needs a Dep in package.blood',
   argument_arity_mismatch: 'match the signature',
   closure: 'a closure can only be written inside a call: name a function with fn instead, or write the result with a comprehension',
   integer_overflow: 'use wider types, or @overflow(wrap) for hashes'
