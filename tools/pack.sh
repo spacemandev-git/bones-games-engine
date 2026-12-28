@@ -12,7 +12,7 @@
 #           Its icon is games/GAME/icon.png, or the picture named by ICON; without either it has none.
 # Games that load through engine/asset get their games/GAME/assets as one game.pack, following assets/pack.rules;
 # others get the loose files; those in assets/fonts are always loose. A font's licence, a file OFL*.txt, LICENSE* or LICENCE* beside it, is copied
-# into the folder licences/ of the release. The icon is games/GAME/icon.png, or else a picture of the game.
+# into the folder licences/ of the release. Of a video that lies there as NAME.mp4 and NAME.webm each system gets the one it plays, the page both. The icon is games/GAME/icon.png, or else a picture of the game.
 set -eu
 cd "$(dirname "$0")/.."
 g=${1:?usage: tools/pack.sh GAME [\"Title\"]}; src=games/$g
@@ -42,6 +42,7 @@ list() { (cd "$out/assets" && find . -type f ! -name '.*' | sed 's|^\./||' | sor
 if [ "${3:-}" = windows ]; then
   sdl=engine/plat/third_party/sdl3/windows/lib/SDL3.dll; [ -f "$sdl" ] || { echo "a release for Windows needs $sdl: run tools/fetch-native.sh windows" >&2; exit 1; }
   tools/blood build "$g.main" --target x86_64-pc-windows-msvc -o "$out/$g.exe" >&2
+  node tools/videos.mjs thin "$out/assets" windows
   node tools/pack-windows.mjs "$out/$g.exe" "$sdl" "$out/assets" "$out" "$title" "${ICON:-$src/icon.png}"
   rm -rf "$out/licences" "$out/assets" "$out/assets.txt" "$out/$g.exe"; echo "$out"; exit
 fi
@@ -53,7 +54,11 @@ if [ "$(uname -s)" = Linux ]; then
   # Debian and Ubuntu keep libgcc_s.so.1 beside the new C library, where the sysroot hides it. So the linker gets it alone, in a folder of its own,
   # and does not ask whether the old C library has what that file needs: a player has a libgcc_s of their own. What the game itself needs is still checked.
   own=$PWD/build/cc-release-lib; rm -rf "$own"; mkdir -p "$own"; s=$(clang --rtlib=libgcc -print-file-name=libgcc_s.so.1); [ ! -f "$s" ] || cp -L "$s" "$own/"
-  printf '#!/bin/sh\nexec clang -fuse-ld=lld --sysroot="%s" --gcc-install-dir="%s" -L"%s" -Wl,--allow-shlib-undefined "$@"\n' "$root" "$(dirname "$gcc")" "$own" > "$cc"; chmod +x "$cc"
+  # A game that names no video holds nothing of what plays them: when it is linked, empty functions take their place, and the linker drops the rest.
+  bare=; case " $(node tools/wasm/held.mjs "$g") " in *" videos "*) bare=$own/films.o; clang --sysroot="$root" --gcc-install-dir="$(dirname "$gcc")" -std=gnu17 -O2 -c engine/rhi/native/without/films.c -o "$bare"
+    for f in open do facts show sound why; do bare="$bare -Wl,--wrap=bones_gpu_video_$f"; done; cc=$PWD/build/cc-release-bare.sh ;; # by another name, or Blood would build everything anew whenever the two kinds take turns
+  *) [ -f engine/rhi/third_party/player/linux/lib/libbones_player.a ] || { echo "$g has videos, and the player for them is missing: run tools/build-player.sh" >&2; exit 1; }; node tools/videos.mjs check "$g" linux >&2 ;; esac
+  printf '#!/bin/sh\nfor a; do case "$a" in -c|-E|-S|--version|-v) exec clang --sysroot="%s" --gcc-install-dir="%s" "$@" ;; esac; done\nexec clang -fuse-ld=lld --sysroot="%s" --gcc-install-dir="%s" -L"%s" -Wl,--allow-shlib-undefined "$@" %s\n' "$root" "$(dirname "$gcc")" "$root" "$(dirname "$gcc")" "$own" "$bare" > "$cc"; chmod +x "$cc"
   BLOOD_CC=$cc BLOOD_NO_RELR=1 tools/blood build "$g.main" -o "$out/$g" >&2
   for lib in $(readelf -d "$out/$g" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do
     case "$lib" in libc.so.6|libm.so.6|libdl.so.2|libpthread.so.0|librt.so.1|libgcc_s.so.1|ld-linux*) ;; *) echo "the game needs $lib, which a player may not have" >&2; exit 1 ;; esac
@@ -65,7 +70,7 @@ native=$(bytes "$out/$g")
 case "$(uname -s)" in
 Darwin)
   app="$out/$title.app/Contents"; mkdir -p "$app/MacOS" "$app/Resources"
-  mv "$out/$g" "$app/MacOS/$g"; cp -R "$out/assets/." "$app/Resources/"; licences "$app/Resources/licences"
+  mv "$out/$g" "$app/MacOS/$g"; cp -R "$out/assets/." "$app/Resources/"; node tools/videos.mjs thin "$app/Resources" mac; licences "$app/Resources/licences"
   icon=$src/icon.png
   if [ ! -f "$icon" ]; then icon=$out/icon.png; BONES_ASSETS="$out/assets" BONES_HEADLESS=1 BONES_FRAMES=30 BONES_SIZE=1024x1024 BONES_SHOT="$icon" "$app/MacOS/$g" >/dev/null 2>&1 </dev/null || true; fi
   if [ -f "$icon" ]; then
@@ -92,7 +97,7 @@ PLIST
   (cd "$out" && ditto -c -k --keepParent "$title.app" "$file-mac.zip"); system="macOS $(uname -m)"; archive=$file-mac.zip ;;
 Linux)
   dir=$out/$file; machine=$(uname -m); archive=$file-linux-$machine.tar.gz
-  mkdir "$dir"; mv "$out/$g" "$dir/$g"; cp -R "$out/assets/." "$dir/"; licences "$dir/licences"
+  mkdir "$dir"; mv "$out/$g" "$dir/$g"; cp -R "$out/assets/." "$dir/"; node tools/videos.mjs thin "$dir" linux; licences "$dir/licences"
   if [ -f "$src/icon.png" ]; then cp "$src/icon.png" "$dir/$g.png"
   else BONES_ASSETS="$out/assets" BONES_HEADLESS=1 BONES_FRAMES=30 BONES_SIZE=512x512 BONES_SHOT="$dir/$g.png" timeout 120 "$dir/$g" >/dev/null 2>&1 </dev/null || true; fi
   [ -f "$dir/$g.png" ] || echo "no icon: there is no $src/icon.png, and no Vulkan here to take a picture of the game with" >&2
@@ -139,7 +144,7 @@ sed -e "s|@TITLE@|$title|g" -e "s|@PARTS@|$parts|" tools/pack.html > "$out/web/i
 
 {
   echo "$title"; echo; echo "$system"; row "  program" "$native"
-  for f in $(list | tr ' ' '?'); do row "  $f" "$(bytes "$out/assets/"$f)"; done
+  for f in $(list | tr ' ' '?'); do [ -z "${dir:-}" ] || [ -e "$dir/"$f ] || continue; row "  $f" "$(bytes "$out/assets/"$f)"; done
   row "  $archive" "$(bytes "$out/$archive")"
   echo; echo "Web"; row "  game.wasm" "$(bytes "$out/web/game.wasm")"; [ ! -f "$out/web/game.threads.wasm" ] || row "  game.threads.wasm, instead" "$(bytes "$out/web/game.threads.wasm")"; row "  game.wasm, gzip" "$(gzip -9c "$out/web/game.wasm" | wc -c)"; row "  for browsers without WebGPU alone, gzip" "$(cat "$out/web/webgl.js" "$out/web/wgsl.wasm" | gzip -9c | wc -c)"; row "  host.js and index.html" "$(( $(bytes "$out/web/host.js") + $(bytes "$out/web/index.html") ))"
   for f in $(list | tr ' ' '?'); do row "  $f" "$(bytes "$out/assets/"$f)"; done
