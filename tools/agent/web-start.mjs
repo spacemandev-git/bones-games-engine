@@ -1,6 +1,6 @@
 // Waits for a game in a browser to start. Used by web-host.mjs; apart from it, so that it can be tested without a browser.
 import { availableParallelism, loadavg } from 'node:os'
-import { shoot } from '../browser.mjs'
+import { shoot, MACHINE } from '../browser.mjs'
 import { EV } from './script.mjs'
 import { join } from 'node:path'
 import { writeFileSync } from 'node:fs'
@@ -81,7 +81,7 @@ export async function visit(browser, serve, { dir, steps, out, folder, query }) 
     context.on('console', m => {
       // Keep the URL from the response, instead of counting the browser's second report of the same 404.
       if (/^Failed to load resource:.*\b404\b/.test(m.text()) || outside && m.text() === 'Failed to load resource: net::ERR_FAILED') return
-      note(m.type(), m.text())
+      note(MACHINE.test(m.text()) ? 'info' : m.type(), m.text())
     })
     context.on('weberror', e => note('error', e.error()?.message ?? e.error()))
     const page = await context.newPage()

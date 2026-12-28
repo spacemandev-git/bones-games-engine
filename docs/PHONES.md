@@ -48,7 +48,7 @@ encryption none              # only for games with rooms or servers, see below
 - **Another app, a call, the home button:** `EV_BLUR` comes, the sound stops, and the game has that one frame to save in. Then it stands still until the player is back. The system may end it meanwhile without another word,
   so save then, or as you always do at every step that counts. `kit` opens its pause menu, and saves settings that are just being changed.
 - **Turning:** with `orientation any` the picture follows the phone. A game for one way up fills an iPad only when that is held so; since iPadOS 26 it stands smaller in the middle otherwise.
-- **The edges:** `kit` keeps its interface clear of notch, round corners and home bar. Without it, `app.App.edges` tells how wide they are.
+- **The edges:** `kit` keeps its interface clear of notch, round corners and home bar. A game with `ui` alone says `g.ui.keep_clear(g.app.edges)` before `begin`, and one that paints its signs itself adds the pixels of `app.App.edges`.
 - **Fingers:** `KitDesc.touch_controls` has a stick on the left, the camera on the right and a button for each action, from the first picture on.
 - **Sound** opens beside the game, a moment after the first picture. It is silenced by the switch or button on the side of the phone, and music that plays goes on beside the game.
 - **Gamepads** come through Apple's GameController: those that iOS knows, without their gyro. Not tried yet.

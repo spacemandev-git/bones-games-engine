@@ -29,8 +29,18 @@ async function xcode() {
 const natives = kind => existsSync(join(ROOT, `engine/plat/third_party/sdl3/${KINDS[kind].target}/lib/libSDL3.a`)) && existsSync(join(ROOT, `engine/rhi/third_party/wgpu/${KINDS[kind].target}/lib/libwgpu_native.a`))
 /// The ten signs of the team that signs: BONES_APPLE_TEAM, or the first line of ~/.config/bones/apple-team. Never in the repository.
 export function team() { const t = (process.env.BONES_APPLE_TEAM ?? (existsSync(SETTING) ? readFileSync(SETTING, 'utf8') : '')).trim(); if (t && !/^[A-Z0-9]{10}$/.test(t)) throw new Refusal(`"${t}" is not a team id`, `ten capital letters and digits, as developer.apple.com/account shows them under Membership; it stands in ${SHOWN}`); return t || null }
-async function tool(ctx, x, cmd, args, o = {}) { const r = await exec(cmd, args, { signal: ctx.signal, limit: 4 << 20, ...o, env: { ...x.env, ...o.env } }); if (r.code && !o.may) throw new Refusal(`${o.what ?? basename(cmd)} failed\n${faults(r.all)}`, o.todo); return r }
+async function tool(ctx, x, cmd, args, o = {}) { const r = await exec(cmd, args, { signal: ctx.signal, limit: 4 << 20, ...o, env: { ...x.env, ...o.env } }); if (r.code && !o.may) throw new Refusal(`${o.what ?? basename(cmd)} failed\n${faults(r.all)}`, o.next?.(r.all) ?? o.todo); return r }
 const simctl = (ctx, x, args, o) => tool(ctx, x, '/usr/bin/xcrun', ['simctl', ...args], { what: `the simulator (${args[0]})`, ...o })
+/// The next step of docs/PHONES.md, from the words with which Xcode refuses to sign. Bones looks into no keychain and no account. `ipa`: the archive stands, and only the file for the store is missing.
+export function nextStep(t, ipa = false) {
+  const step = (n, w) => `docs/PHONES.md, "On your own iPhone, and signing", step ${n}: ${w}`
+  if (/No Accounts?\b|No account for team|Unable to log in|session has expired|add (a new|your) account/i.test(t)) return step(1, 'sign in to your account in Xcode (Settings, Accounts)')
+  if (/requires a development team|No Team Found|is not a member of|does not have access to/i.test(t)) return step(3, `the ten signs of your own team in ${SHOWN}`)
+  if (/No signing certificate|No certificate for team|signing certificate .* not found|revoked/i.test(t)) return step(2, `make the certificate "Apple ${ipa || /distribution/i.test(t) ? 'Distribution' : 'Development'}" (Manage Certificates)`)
+  if (ipa) return 'docs/PHONES.md, "For the App Store": the first time let Xcode make the profile for the store (Window, Organizer, your archive, Distribute App, App Store Connect, Export)'
+  if (/No profiles? for|provisioning profile|register(ed)? .*(bundle|app) id|devices? .*(registered|provision)/i.test(t)) return step(4, 'open the project once and let "Signing & Capabilities" show no fault: Xcode then registers the id of the game')
+  return `docs/PHONES.md, "On your own iPhone, and signing": go through its steps once`
+}
 /// What Xcode complains of, without the thousand lines round it.
 export const faults = t => { const l = [...new Set(t.split('\n').filter(x => /\berror: |^\s*ld: |Undefined symbols|referenced from|^The following build commands failed/.test(x)).map(x => x.trim().replaceAll(ROOT + '/', '')))]; return (l.length ? l : t.trim().split('\n').slice(-12)).slice(0, 14).join('\n') }
 
@@ -191,7 +201,7 @@ export function lacks(a, x = {}) {
   if (!a.given.has('version')) no('it has no version', 'lines "version 1.0" and "build 1" in phone.txt; the build has to grow with every upload')
   if (a.online && !a.encryption) no('it can play over the network, and Bones encrypts that by itself (ChaCha20-Poly1305 and X25519, which are standard, but not Apple\'s)', '"encryption standard" in phone.txt; for sale in France App Store Connect then asks for a French declaration. "encryption none" is only right for a game that never opens a room or a server')
   if (x.sdk !== undefined && !(parseFloat(x.sdk) >= SDK)) no(`the SDK here is iOS ${x.sdk || '?'}`, `Apple takes uploads made with the SDK of iOS ${SDK} or newer: a newer Xcode`)
-  if (x.team === null) no('nobody signs it yet', `the id of your team in ${SHOWN} or BONES_APPLE_TEAM: ten signs, from developer.apple.com/account. ${HOW}`)
+  if (x.team === null) no('nobody signs it yet', `docs/PHONES.md, "On your own iPhone, and signing", steps 1 to 3: sign in to Xcode, make both certificates, and put the ten signs of your team into ${SHOWN} (or BONES_APPLE_TEAM)`)
   return out
 }
 async function check(ctx, a) {
@@ -207,11 +217,11 @@ async function store(ctx, a) {
   return lock(`phone-ios-${a.game}`, async () => {
     const { dir, proj } = await lay(ctx, x, a, 'phone'), arch = join(dir, `${a.game}.xcarchive`), out = join(dir, 'store'); for (const d of [arch, out]) rmSync(d, { recursive: true, force: true })
     // Without -allowProvisioningUpdates Xcode changes nothing in the account: what it needs was made there once by its owner.
-    const todo = `sign once by hand: open ${rel(proj)}, choose the target, "Signing & Capabilities", your team; then Product, Archive. ${HOW}`
-    await tool(ctx, x, '/usr/bin/xcodebuild', ['-project', proj, '-scheme', a.game, '-configuration', 'Release', '-destination', KINDS.phone.to, '-derivedDataPath', join(dir, 'made'), '-archivePath', arch, '-quiet', 'archive'], { what: 'the archive', todo, timeout: 1200000 })
+    const again = `, then again: tools/bones phone store ${a.game} --system ios`
+    await tool(ctx, x, '/usr/bin/xcodebuild', ['-project', proj, '-scheme', a.game, '-configuration', 'Release', '-destination', KINDS.phone.to, '-derivedDataPath', join(dir, 'made'), '-archivePath', arch, '-quiet', 'archive'], { what: 'signing or making the archive', next: t => `${nextStep(t)}\n    the project is ${rel(proj)}${again}`, timeout: 1200000 })
     const app = join(arch, 'Products/Applications', `${a.game}.app`), gaps = await gapsOf(ctx, x, app, a); if (gaps.length) throw new Refusal(`Apple would send it back\n  ${gaps.join('\n  ')}`, 'this is a fault of Bones: docs/PHONES.md, "The privacy manifest"')
     const opt = join(dir, 'export.plist'); writeFileSync(opt, plist({ method: 'app-store-connect', destination: 'export', signingStyle: 'automatic', teamID: team(), uploadSymbols: true, manageAppVersionAndBuildNumber: false }))
-    await tool(ctx, x, '/usr/bin/xcodebuild', ['-exportArchive', '-archivePath', arch, '-exportPath', out, '-exportOptionsPlist', opt], { what: 'the file for the store', todo, timeout: 1200000 })
+    await tool(ctx, x, '/usr/bin/xcodebuild', ['-exportArchive', '-archivePath', arch, '-exportPath', out, '-exportOptionsPlist', opt], { what: 'making the file for the store', next: t => `${nextStep(t, true)}\n    the archive is ${rel(arch)}${again}`, timeout: 1200000 })
     const ipa = readdirSync(out).find(f => f.endsWith('.ipa')); if (!ipa) throw new Refusal('Xcode made no .ipa', `look into ${rel(out)}`)
     return { text: `${rel(join(out, ipa))}\n${rel(arch)}\nnothing was uploaded. You do that: Apple's app Transporter takes the .ipa, or in Xcode Window, Organizer, "Distribute App"` }
   }, { signal: ctx.signal, wait: 1200000 })

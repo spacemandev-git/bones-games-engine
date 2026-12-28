@@ -5,7 +5,7 @@ import { createServer } from 'node:net'
 import { timingSafeEqual } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
 import { join, extname, sep } from 'node:path'
-import { launch, shoot, ISOLATED } from '../browser.mjs'
+import { launch, shoot, ISOLATED, MACHINE } from '../browser.mjs'
 import { dom, visit, started, reached, unheard, PATIENCE } from './web-start.mjs'
 
 const token = Buffer.from(process.env.BONES_LINK_TOKEN)
@@ -50,7 +50,7 @@ else await hold()
 async function hold() {
   const { dir, set, size, script } = JSON.parse(process.env.BONES_WEB), [width, height] = size.split('x').map(Number), srv = await serve(dir, script)
   const page = await browser.newPage({ viewport: { width, height } })
-  page.on('console', m => { if (/^Failed to load resource\b.*\b404\b/.test(m.text())) return; if (m.type() === 'error') errors++; console.log(m.text()) }); page.on('pageerror', e => { errors++; console.log('page error: ' + e.message) })
+  page.on('console', m => { if (/^Failed to load resource\b.*\b404\b/.test(m.text())) return; if (m.type() === 'error' && !MACHINE.test(m.text())) errors++; console.log(m.text()) }); page.on('pageerror', e => { if (MACHINE.test(e.message)) return console.log(e.message); errors++; console.log('page error: ' + e.message) })
   // A picture waits until the shaders and pipelines that are on their way are made, for else it shows what stands in for them. Not for ever: a game may ask for new ones all the time.
   const made = () => page.waitForFunction(() => !window.bones.busy(), null, { timeout: 60000 }).catch(() => console.log('page error: after 60 s shaders are still being made: this picture may show what stands in for them'))
   // A game that draws and never answers has not opened its link: whoever asks is told so, for else a request waits ten minutes.
