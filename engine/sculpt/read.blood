@@ -199,6 +199,19 @@ fn path_of(l: Line, b: Board, shut: bool) -> Path fails { Bad } {
     }
     Path.of(move p, shut)
 }
+/// A field on a part with `mirror` that ends at the middle goes on beyond it, or its rim would run down the middle of the whole.
+/// One that lies on the other side alone would never be seen, so it is refused.
+fn Path.over_middle(s: Path, b: Board) -> Path fails { Bad } {
+    if b.o.x.abs() > 0.0001 || b.u.x.abs() < 0.9 || s.p.len() == 0 { return s.clone() }
+    let side = if b.u.x > 0.0 || b.r > 0.0 { 1.0f32 } else { -1.0 }
+    let most = -1.0e9f32
+    for q in s.p { most = most.max(q.x * side) }
+    if b.r <= 0.0 && most < -0.0001 { fail Bad { why: "this part has `mirror` and is drawn on the side with x > 0: turn the sign of the first number, and add `left` or `right` for one side alone" } }
+    if !s.shut { return s.clone() }
+    let n = s.p.len()
+    let mid = [q.x.abs() < 0.0001 for q in s.p]
+    Path.of([if mid[i] && (mid[(i + 1) % n] || mid[(i + n - 1) % n]) { v2(-0.02 * side, s.p[i].y) } else { s.p[i] } for i in 0..n], true)
+}
 fn Recipe.read(text: str, move body: Option<Body>) -> Recipe fails { Bad } {
     let r = Recipe { body: move body }
     let table = word_table()
@@ -222,7 +235,7 @@ fn Recipe.read(text: str, move body: Option<Body>) -> Recipe fails { Bad } {
             }
         }
         // A plate in layers is finished when the next part begins.
-        if (k == "end" || k == "part" || k == "plate") && r.parts.len() > 0 { r.layer() }
+        if (k == "end" || k == "part" || k == "plate" || k == "form") && r.parts.len() > 0 { r.layer() }
         if k == "end" { break }
         if k == "body" { continue }
         try {
@@ -241,6 +254,7 @@ fn Recipe.read(text: str, move body: Option<Body>) -> Recipe fails { Bad } {
         }
     }
     r.whole_enough()?
+    r.pieces_whole()?
     r.weighed()
     r
 }
@@ -297,6 +311,7 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
         r.mats.push(move s)
         return
     }
+    if k == "wear" { r.wears.push(Wear.of(l)?); return }
     if k == "bone" {
         // bone NAME (joint) (end) of=PARENT pair
         let p = l.points()?
@@ -505,20 +520,28 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
     } else if k == "slab" {
         let b = board_of(l, r.parts[n].board, r.body)?
         r.parts[n].lumps.push(Lump { form: .Slab, carve, blend, round, crisp, board: b, path: path_of(l, b, true)?, size: v3(0.0, 0.0, l.num("thick", 0.02)? * 0.5) }.bounded())
+    } else if k == "hatch" || k == "vent" || k == "label" {
+        // Small shapes with a purpose, each made of the marks below, so that a writer need not draw them.
+        for t in l.small_shapes(board_of(l, r.parts[n].board, r.body)?, r.parts[n].mirror)? { r.line(Line { w: words(t), no: l.no }, mut row, mut board)? }
     } else if k == "text" {
         // text M-07 (u,v) size=0.03 wide= mat=: the lower left corner of the first letter; `_` is a gap.
         let b = r.reaching(board_of(l, r.parts[n].board, r.body)?, n)
         let mat = r.mat_named(l.text("mat"))
         let (size, side) = (l.num("size", 0.03)?, if l.has("left") { -1.0f32 } else if l.has("right") { 1.0f32 } else { 0.0f32 })
         if mat < 0 || p.len() != 1 { fail Bad { why: "`text WORD (u,v) size= mat=` needs a place and a material" } }
-        let (o, x) = (v2(p[0][0], p[0][1]), 0.0f32)
-        for i in 0..l.w[1].len() {
-            let c = l.w[1].byte(i)
-            for s in strokes(c) {
-                let q = [v2(o.x + (x + g.0) * size * if side < 0.0 { -1.0 } else { 1.0 }, o.y + g.1 * size) for g in s]
-                r.parts[n].stamps.push(Stamp { mark: .Paint, board: b, path: Path.of(q, false), wide: l.num("wide", size * 0.17)?, mat, only: side })
+        let o = v2(p[0][0], p[0][1])
+        if r.parts[n].mirror { Path.of([o], false).over_middle(b)? }
+        // A part with `mirror` is drawn once and seen twice: each side has letters of its own, or one of them would be mirror writing.
+        for only in b.sides(r.parts[n].mirror, side) {
+            let (x, way) = (0.0f32, b.reading(r.parts[n].mirror && only < 0.0))
+            for i in 0..l.w[1].len() {
+                for s in strokes(l.w[1].byte(i)) {
+                    let q = [v2(o.x + (x + g.0) * size * way, o.y + g.1 * size) for g in s]
+                    r.parts[n].stamps.push(Stamp { mark: .Paint, board: b, path: Path.of(q, false), wide: l.num("wide", size * 0.17)?, mat, only })
+                }
+                x += 0.72
             }
-            x += 0.72
+            if r.parts[n].mirror && b.o.x.abs() < 0.0001 && o.x > 0.0 && o.x + x * size * way < 0.0 { fail Bad { why: "`${l.w[1]}` runs over the middle of a part with `mirror`: begin farther out, or write it on a plate without `mirror`" } }
         }
     } else if k == "drawn" {
         row = .Some(Lump { form: .Drawn, carve, blend, round, crisp, long: l.has("long"), at: v3(l.num("x", 0.0)?, 0.0, 0.0) })
@@ -559,11 +582,66 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
             if mark == .Layers { s.board = Board { u: math.Vec3.X, v: math.Vec3.Y, w: math.Vec3.Z } }
             let a = l.nums("along")?
             if a.len() == 3 { let v = at3(a)?.normalize_or_zero(); let u = v.cross(if v.x.abs() < 0.8 { math.Vec3.X } else { math.Vec3.Z }).normalize_or_zero(); s.board = Board { u, v, w: u.cross(v) } }
-        } else { s.path = path_of(l, b, mark == .Bricks || mark == .Inset || mark == .Raise || mark == .Slats || (mark == .Paint && !l.has("line")) || l.has("loop"))? }
+        } else { s.path = path_of(l, b, mark == .Bricks || mark == .Inset || mark == .Raise || mark == .Slats || (mark == .Paint && !l.has("line")) || l.has("loop"))?
+            if r.parts[n].mirror && mark != .Bricks { s.path = s.path.over_middle(b)? }
+        }
         let a = l.num("angle", 90.0)? * 0.017453292
         s.way = v2(a.cos(), a.sin())
         r.parts[n].stamps.push(move s)
     }
+}
+/// Whether letters run towards greater or smaller numbers so that they can be read from outside; `other`: on the side that is only mirrored.
+fn Board.reading(b: Board, other: bool) -> f32 { if (b.v.cross(b.w).dot(b.u) < 0.0) != other { -1.0 } else { 1.0 } }
+/// The sides of the whole that letters are written on, one by one.
+fn Board.sides(b: Board, mirror: bool, asked: f32) -> Vec<f32> { if mirror && asked == 0.0 { [1.0, -1.0] } else { [asked] } }
+/// The lines of marks that a `hatch`, `vent` or `label` stands for. `size=` is in metres on every board, also round ones.
+fn Line.small_shapes(l: Line, b: Board, mirror: bool) -> Vec<str> fails { Bad } {
+    let k = l.w[0]
+    let s = l.nums("size")?
+    let (w, h) = if s.len() > 1 { (s[0], s[1]) } else if s.len() == 1 { (s[0], s[0]) } else if k == "label" { (0.0f32, 0.018f32) } else { (0.08f32, 0.05f32) }
+    // Metres in the numbers of this board: degrees round something, shares along a bone.
+    let (kx, ky) = (if b.r > 0.0 && !b.ball { 57.29578 / b.r } else { 1.0 }, 1.0 / b.long)
+    let (rest, mat) = ("", l.text("mat"))
+    for t in l.w { if t.starts_with("from=") || t.starts_with("around=") || t.starts_with("at=") || t.starts_with("wrap=") || (k != "label" && (t == "left" || t == "right")) { rest = "$rest $t" } }
+    let own = if mat.is_empty() { "" } else { " mat=$mat" }
+    let o: Vec<str> = []
+    for c in l.points()? {
+        if c.len() < 2 { fail Bad { why: "a point on a board has two numbers" } }
+        let less = w.min(h)
+        if k == "hatch" {
+            // A lid in its joint, screwed at the corners, with a grip at its lower side.
+            let (bolt, gap) = ((less * 0.10).clamp(0.004, 0.012), (less * 0.06).clamp(0.0025, 0.006))
+            o.push("raise deep=${gap * 0.5} wide=0.001 ${field(c, kx, ky, w * 0.5 - gap, h * 0.5 - gap, less * 0.13)}$rest")
+            o.push("groove loop deep=$gap wide=$gap ${field(c, kx, ky, w * 0.5, h * 0.5, less * 0.16)}$rest")
+            let (x, y) = (w * 0.5 - gap - bolt * 1.3, h * 0.5 - gap - bolt * 1.3)
+            o.push("bolt deep=${bolt * 0.25} wide=$bolt (${c[0] - (x - less * 0.06) * kx},${c[1] + y * ky}) (${c[0] + (x - less * 0.06) * kx},${c[1] + y * ky}) (${c[0] - (x - less * 0.06) * kx},${c[1] - y * ky}) (${c[0] + (x - less * 0.06) * kx},${c[1] - y * ky})$rest")
+            let (gx, gy, low) = (w * 0.16, h * 0.07, h * 0.20)
+            o.push("inset deep=${gap * 1.2} wide=0.001 (${c[0] - gx * kx},${c[1] - (low - gy) * ky}) (${c[0] + gx * kx},${c[1] - (low - gy) * ky}) (${c[0] + gx * 0.8 * kx},${c[1] - (low + gy) * ky}) (${c[0] - gx * 0.8 * kx},${c[1] - (low + gy) * ky})$own$rest")
+        } else if k == "vent" {
+            // A raised frame, and slits that lie deep.
+            let frame = (less * 0.12).clamp(0.003, 0.012)
+            o.push("raise deep=${frame * 0.5} wide=0.001 ${field(c, kx, ky, w * 0.5, h * 0.5, less * 0.16)}$rest")
+            let n = (h / 0.014).round().clamp(3.0, 9.0)
+            o.push("slats deep=${l.num("deep", frame * 1.4)?} step=${(h - frame * 2.0) / n} angle=90 ${field(c, kx, ky, w * 0.5 - frame, h * 0.5 - frame, less * 0.08)}$own$rest")
+        } else {
+            if mat.is_empty() { fail Bad { why: "`label WORD (u,v) size= mat=` needs a material" } }
+            // A word over a line with a square at its beginning.
+            let long = (l.w[1].len().to_f32() * 0.72 - 0.22) * h
+            for side in b.sides(mirror, if l.has("left") { -1.0 } else if l.has("right") { 1.0 } else { 0.0 }) {
+                let way = b.reading(mirror && side < 0.0)
+                let own = "$own${if side < 0.0 { " left" } else if side > 0.0 { " right" } else { "" }}"
+                o.push("text ${l.w[1]} (${c[0]},${c[1]}) size=$h$rest$own")
+                o.push("paint line wide=${(h * 0.10).max(0.0012)} (${c[0]},${c[1] - h * 0.32 * ky}) (${c[0] + long * way * kx},${c[1] - h * 0.32 * ky})$rest$own")
+                o.push("paint (${c[0] - h * 0.55 * way * kx},${c[1] + h * ky}) (${c[0] - h * 0.25 * way * kx},${c[1] + h * ky}) (${c[0] - h * 0.25 * way * kx},${c[1] - h * 0.37 * ky}) (${c[0] - h * 0.55 * way * kx},${c[1] - h * 0.37 * ky})$rest$own")
+            }
+        }
+    }
+    o
+}
+/// An outline round `c` with cut corners, half as wide as `x` and half as high as `y`, as points of a text.
+fn field(c: [f32], kx: f32, ky: f32, x: f32, y: f32, cut: f32) -> str {
+    let q = [(-x + cut, y), (x - cut, y), (x, y - cut), (x, -y + cut), (x - cut, -y), (-x + cut, -y), (-x, -y + cut), (-x, y - cut)]
+    std.text.join(["(${c[0] + p.0 * kx},${c[1] + p.1 * ky})" for p in q], " ")
 }
 /// The strokes of a letter or figure, drawn in a field 0.5 wide and 1 high with cut corners.
 fn strokes(c: u8) -> Vec<Vec<(f32, f32)>> {

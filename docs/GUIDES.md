@@ -299,6 +299,7 @@ For what is looked at closely. Everyday things are quicker with `bones model`, p
 bones sculpt guide                                      the one page to begin with
 bones sculpt look build/knight.txt                      eight pictures, and what is wrong with its line and the cure
 bones sculpt export build/knight.txt --save build/knight.glb
+bones sculpt export build/knight.txt --piece helmet --save build/helmet.glb      a line `wear helmet …` in the text says which parts
 ```
 
 ## building from pieces
