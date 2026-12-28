@@ -1,0 +1,143 @@
+namespace surveyed
+
+/// What a house is called in the lists: its own name or its kind with a number.
+fn names_of(t: town.Town) -> Vec<str> {
+    let out = [p.name.clone() for p in t.places if town.KINDS_OF_HOUSE.to_vec().contains(p.kind)]
+    if out.len() == t.buildings.to_u64() { out } else { ["house ${i + 1}" for i in 0..t.buildings.to_u64()] }
+}
+/// A village, a castle or a house with its doors open: what one sees and bumps into, rooms, stairs, doors, houses, streets and places. `inside`: draw the
+/// furniture as well, for one house; a village has a million triangles of it. It does not touch `stops`.
+pub fn town_in(mut w: survey.World, t: town.Town, inside: bool) {
+    for p in t.placed { if !p.inside || inside { w.model(t.models[p.model.to_u64()], p.at, .Built) } }
+    for s in t.solids { w.block(survey.Block { pos: s.pos, half: s.half, rot: s.rot }) }
+    for h in t.hulls { w.hull(h) }
+    for g in t.meshes { w.solid(g, math.Vec3.ZERO, math.Quat.IDENTITY) }
+    let names = names_of(t)
+    let first = w.rooms.len().to_u32()
+    for r in t.rooms {
+        let house = if r.building.to_u64() < names.len() { names[r.building.to_u64()].clone() } else { "" }
+        w.rooms.push(survey.Room { name: if r.name == "" { r.kind.clone() } else { r.name.clone() }, pos: v3(r.centre.x, r.centre.y - r.half.y + 0.05, r.centre.z), size: r.half.scale(2.0), yaw: r.yaw, house })
+    }
+    let doors: Vec<survey.Door> = []
+    for d in t.doors {
+        let house = if d.inside >= 0 { w.rooms[(first.to_i32() + d.inside).to_u64()].house.clone() } else { "" }
+        doors.push(survey.Door { name: "the door from ${room_name(w, first, d.outside)} to ${room_name(w, first, d.inside)}${if house == "" { "" } else { " of $house" }}", pos: d.hinge.add(v3(d.yaw.cos() * d.width * 0.5, 0.0, -(d.yaw.sin()) * d.width * 0.5)), yaw: d.yaw, wide: d.width, high: d.height })
+    }
+    for d in move doors { w.doors.push(d) }
+    for d in t.doors {
+        // Seen open, but nothing to bump into: a door gives way, and swings shut again behind one.
+        w.model(t.models[d.model.to_u64()], d.at(1.0), .Door)
+    }
+    for k in t.walks { if k.stairs {
+        let (foot, head) = (k.corners[0].add(k.corners[1]).scale(0.5), k.corners[2].add(k.corners[3]).scale(0.5))
+        let room: Option<u64> = if k.room >= 0 { .Some((first.to_i32() + k.room).to_u64()) } else { .None }
+        let house = if room is .Some(q) { w.rooms[q].house.clone() } else { "" }
+        w.stairs.push(survey.Stair { name: if room is .Some(q) { "the stair in the ${w.rooms[q].name}" } else { "a stair" }, foot: if foot.y <= head.y { foot } else { head }, head: if foot.y <= head.y { head } else { foot }, wide: flat(k.corners[0], k.corners[1]), house })
+    } }
+    for i in 0..t.plots.len() {
+        let p: view town.Plot = t.plots[i]
+        w.houses.push(survey.House { name: if i < names.len() { names[i].clone() } else { "" }, pos: v3(p.x, floor_near(t, i, p), p.z), half_x: p.hx, half_z: p.hz, yaw: p.yaw })
+    }
+    // A square, a field and the settlement are wide, a chimney is for smoke: nobody has to stand in the middle of them.
+    for p in t.places { if !["chimney", "settlement", "square", "field", "island", "waterfall"].to_vec().contains(p.kind) { w.places.push(survey.Place { name: p.name.clone(), pos: p.pos }) } }
+    for r in t.roads { w.lines.push(survey.Line { kind: if r.kind == town.Way.Bridge { .Bridge } else { .Road }, name: match r.kind { .Street => "the street", .Lane => "a lane", .Bridge => "the bridge" }, width: r.width, points: r.points.clone() }) }
+    for r in t.waters { w.lines.push(survey.Line { kind: .River, name: "the river", width: r.width, points: r.points.clone() }) }
+    for s in t.slots { w.pieces.push(survey.Piece { name: s.kind.clone(), pos: s.pos }) }
+    for l in t.left_out { w.notes.push(survey.Note { text: "left out: ${l.why}" }) }
+}
+fn room_name(w: survey.World, first: u32, i: i32) -> str { if i < 0 { "outside" } else { "the ${w.rooms[(first.to_i32() + i).to_u64()].name}" } }
+/// The height of the ground floor of a house.
+fn floor_near(t: town.Town, i: u64, p: town.Plot) -> f32 {
+    let low = 1.0e9f32
+    for r in t.rooms { if r.building.to_u64() == i { low = low.min(r.centre.y - r.half.y) } }
+    if low < 1.0e8 { return low }
+    let (y, far) = (0.0f32, 1.0e9f32)
+    for q in t.places { if std.f32.hypot(q.pos.x - p.x, q.pos.z - p.z) < far {
+        far = std.f32.hypot(q.pos.x - p.x, q.pos.z - p.z)
+        y = q.pos.y
+    } }
+    y
+}
+/// Hills with a broad valley floor, moved by the seed: ground for a village that brings none.
+pub fn valley(n: u64) -> geo.Heights {
+    let k = (n % 9973).to_u32()
+    let (ox, oz) = ((n % 811).to_f32() * 3.7, (n % 577).to_f32() * 5.3)
+    geo.Heights.from_fn(449, 1.0) { x, z =>
+        let far = std.f32.smoothstep(60.0, 190.0, (x * x + z * z).sqrt())
+        4.0 * town.noise(v3((x + ox) * 0.012, 0.0, (z + oz) * 0.012), 3 + k) + 1.2 * town.noise(v3((x + ox) * 0.04, 0.0, (z + oz) * 0.04), 4 + k) + far * (16.0 + 13.0 * town.noise(v3((x + ox) * 0.018, 0.0, (z + oz) * 0.018), 9 + k)) + x * 0.018
+    }
+}
+/// A village in a valley. The walk: from the far end of a street through the middle to the place farthest away.
+pub fn village_of(r: town.Recipe, land: geo.Heights) -> survey.World {
+    let why = r.problem()
+    if why != "" { return survey.World.refused(why) }
+    let g = land.clone()
+    let t = r.build(g)
+    t.terrace(mut g)
+    let w = survey.World { recipe: r.text() }
+    w.ground(g, 2)
+    town_in(mut w, t, false)
+    for l in w.lines.clone() { if l.kind == .River { w.ribbon(l, 0.0, .Water) } else { w.ribbon(l, 0.06, .Road) } }
+    for s in t.check(.Some(g.clone())) { w.notes.push(survey.Note { text: s.clone(), wrong: true }) }
+    let mid = math.Vec3.ZERO
+    for p in t.plots { mid = mid.add(v3(p.x, 0.0, p.z).scale(1.0 / t.plots.len().to_f32())) }
+    let (start, far) = (mid, -1.0f32)
+    for q in t.roads { for p in [q.points[0], q.points[q.points.len() - 1]] { if q.kind != town.Way.Bridge && flat(p, mid) > far {
+        far = flat(p, mid)
+        start = p
+    } } }
+    let (goal, name, most) = (mid, "the middle", -1.0f32)
+    for p in w.places { if flat(p.pos, start) > most {
+        most = flat(p.pos, start)
+        goal = p.pos
+        name = p.name.clone()
+    } }
+    // The street nearest to the middle: a house may stand in the middle itself.
+    let (heart, near) = (mid, 1.0e9f32)
+    for q in t.roads { for p in q.points { if q.kind != town.Way.Bridge && flat(p, mid) < near {
+        near = flat(p, mid)
+        heart = p
+    } } }
+    w.stops.push(survey.Place { name: "the end of the street", pos: v3(start.x, g.height(start.x, start.z), start.z) })
+    w.stops.push(survey.Place { name: "the middle of the village", pos: v3(heart.x, g.height(heart.x, heart.z), heart.z) })
+    w.stops.push(survey.Place { name, pos: goal })
+    w
+}
+/// One building on level ground, a castle as well. The walk: from before the front door into the farthest room of the highest floor.
+pub fn house_of(h: town.House) -> survey.World {
+    let why = h.problem()
+    if why != "" { return survey.World.refused(why) }
+    let t = h.build()
+    let w = survey.World { recipe: h.text() }
+    let floors: Vec<f32> = []
+    for r in t.rooms { let y = r.centre.y - r.half.y; if !floors.any({ f => (f - y).abs() < 1.2 }) { floors.push(y) } }
+    floors.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    w.cuts = [f + 1.5 for f in floors]
+    let g = geo.Heights.from_fn(41, 4.0) { _, _ => -0.02 }
+    w.ground(g, 2)
+    town_in(mut w, t, true)
+    for s in t.check(.None) { w.notes.push(survey.Note { text: s.clone(), wrong: true }) }
+    let start = v3(0.0, 0.0, 24.0)
+    if h.kind != "castle" { for i in 0..t.doors.len() {
+        let d = t.doors[i]
+        if d.outside != -1 || d.inside < 0 { continue }
+        let (room, sill) = (t.rooms[d.inside.to_u64()].centre, w.doors[i].pos)
+        let across = v3(d.yaw.sin(), 0.0, d.yaw.cos())
+        start = sill.sub(across.scale(if across.dot(v3(room.x - sill.x, 0.0, room.z - sill.z)) < 0.0 { -3.0 } else { 3.0 }))
+        start.y = 0.0
+        break
+    } }
+    w.stops.push(survey.Place { name: "before the front door", pos: start })
+    let (goal, name, far) = (start, "", -1.0f32)
+    for r in w.rooms {
+        // The highest floor, and on it the farthest.
+        let d = flat(r.pos, start) + r.pos.y * 30.0
+        if d > far {
+            far = d
+            goal = r.pos
+            name = r.name.clone()
+        }
+    }
+    if name != "" { w.stops.push(survey.Place { name: "the $name", pos: goal }) }
+    w
+}
