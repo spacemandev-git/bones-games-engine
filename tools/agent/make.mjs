@@ -261,7 +261,7 @@ export const MAKE = {
     about: 'Finely detailed figures, ships, buildings, rocks and bones from a text of parts and plates, with painted maps and a skeleton: guide (one page; with a word all that it takes), look (eight pictures and what is wrong, the worst first, with its line and the cure), export (.glb), list (examples). For everyday things take model.',
     args: {
       do: act(['guide', 'look', 'export', 'list'], 'what to do'), what: what('a text file or an example of the library; for guide a word such as groove, words for all, or nothing for the one page to begin with'),
-      at: { type: 'string', about: 'for look: a part by its name, to see it close' }, clip: { type: 'string', about: 'for look: the stance to show; without it `stand`, or the first of the text' },
+      at: { type: 'string', about: 'for look: a part by its name, to see it close' }, clip: { type: 'string', about: 'for look: the stance to show; without it `stand`, or the first of the text' }, piece: { type: 'string', about: 'for export: only the helmet, cuirass … that a line `wear NAME` puts together, for others to wear' },
       fine: { type: 'boolean', about: 'for look: with the full map and net, as exported; takes two to four times as long' }, map: { type: 'number', about: 'for export: texels along a side of the maps, 256 to 4096, default 2048' },
       most: { type: 'number', about: 'triangles at most, all parts together, default 20000' }, save: { ...SAVE, about: SAVE.about + ', .glb' }, out: OUT
     },
@@ -270,11 +270,11 @@ export const MAKE = {
       if (a.do === 'guide') return a.what?.trim() ? answer(await program(ctx, 'studio', ['sculpt', 'words', a.what === 'words' ? '' : a.what])) : { text: page('sculpt') }
       const w = need(a, 'what', 'a text file or an example'), f = source('sculpt', w); if (!f) throw new Refusal(`there is no text ${w}`, `write one (bones sculpt guide), or begin from one of: ${list('sculpt').join(', ')}`)
       for (const k of ['at', 'clip', 'fine']) if (a[k] !== undefined && a.do !== 'look') throw new Refusal(`"${a.do}" takes no --${k}`, 'bones sculpt look FILE --at PART')
-      for (const k of ['map', 'save']) if (a[k] !== undefined && a.do !== 'export') throw new Refusal(`"${a.do}" takes no --${k}`, k === 'map' ? 'bones sculpt look FILE --fine shows it with the full map' : 'bones sculpt export FILE --save build/x.glb')
+      for (const k of ['map', 'save', 'piece']) if (a[k] !== undefined && a.do !== 'export') throw new Refusal(`"${a.do}" takes no --${k}`, k === 'map' ? 'bones sculpt look FILE --fine shows it with the full map' : k === 'piece' ? 'bones sculpt export FILE --piece helmet --save build/helmet.glb' : 'bones sculpt export FILE --save build/x.glb')
       if (a.map !== undefined && ![256, 512, 1024, 2048, 4096].includes(a.map)) throw new Refusal(`--map ${a.map} is no size for a map`, 'one of 256, 512, 1024, 2048, 4096')
       if (a.most !== undefined && !(Number.isInteger(a.most) && a.most >= 100 && a.most <= 200000)) throw new Refusal(`--most ${a.most} is no number of triangles`, 'a whole number from 100 to 200000')
       const most = String(a.most ?? 20000)
-      if (a.do === 'export') { const to = saving(need(a, 'save', 'the file to write, such as build/x.glb'), '.glb'); return answer(await program(ctx, 'studio', ['sculpt', 'make', f, to, String(a.map ?? 2048), most], home(), 1200000), [], to) }
+      if (a.do === 'export') { const to = saving(need(a, 'save', 'the file to write, such as build/x.glb'), '.glb'); return answer(await program(ctx, 'studio', ['sculpt', 'make', f, to, String(a.map ?? 2048), most, a.piece ?? ''], home(), 1200000), [], to) }
       const out = shot(ctx, 'sculpt', a.out); return answer(await program(ctx, 'studio', ['sculpt', 'look', f, out, a.fine ? '2048' : '1024', most, a.clip ?? '', a.at ?? ''], home(), 1200000), [out])
     }
   },
