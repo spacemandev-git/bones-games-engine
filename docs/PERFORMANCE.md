@@ -27,24 +27,25 @@ Aims, not measurements: a game in Chrome on an Apple M4.
 Each table names the state of 0.9 that it saw. **Bold** is worse than before.
 
 ### Twelve games with 0.9
-**The untouched starters start as fast as with 0.8.0, and their pictures cost the graphics card the same.** The twelve games that `tools/bones new` makes for one machine, each built with both versions, 0.8.0 → 0.9 (9d2cd1544). 28 December 2026, a DGX Spark (Linux arm64, 20 cores, NVIDIA GB10), Chromium, 1280x720, quality held at Ultra (`BONES_QUALITY=3`), standing still. The middle of three rounds in turns. All of them keep the 60 pictures a second of the screen, with both versions. Each version makes its own starters, so a difference can come from the game as well as from the engine: people have finer heads and clothes in 0.9.
+**The untouched starters start as fast as with 0.8.0, and their pictures cost the graphics card the same.** The twelve games that `tools/bones new` makes for one machine, each built with both versions, 0.8.0 → 0.9 (751ceeefd). 28 December 2026, a DGX Spark (Linux arm64, 20 cores, NVIDIA GB10), Chromium, 1280x720, quality held at Ultra (`BONES_QUALITY=3`), standing still. The middle of three rounds in turns. All of them keep the 60 pictures a second of the screen, with both versions. Each version makes its own starters, so a difference can come from the game as well as from the engine: people have finer heads and clothes in 0.9.
 
 | Game | First picture, second visit, s | The page's thread, at the end, ms a frame | The graphics card, ms a frame |
 | --- | --- | --- | --- |
-| starter | **0.91 → 0.92** | 0.84 → 0.84 | **2.61 → 2.64** |
-| start_first | 0.86 → 0.85 | **0.80 → 0.89** | **1.89 → 1.92** |
-| start_third | 0.98 → 0.97 | **1.79 → 1.91** | **2.96 → 3.01** |
-| start_side | 0.87 → 0.86 | **0.95 → 1.20** | **1.80 → 1.90** |
-| start_top | **0.77 → 0.80** | **1.19 → 1.41** | **1.95 → 2.00** |
-| start_boat | 1.20 → 1.20 | **1.45 → 1.67** | **3.61 → 3.64** |
-| start_flight | 1.23 → 1.23 | **1.27 → 1.32** | **2.79 → 2.90** |
-| start_race | 1.06 → 1.06 | 1.12 → 1.09 | 3.61 → 3.18 |
-| start_tiles | 0.33 → 0.33 | **0.47 → 0.48** | 0.04 → 0.04 |
-| start_blocks | 0.96 → 0.92 | **1.08 → 1.09** | 1.73 → 1.70 |
-| start_coop | 0.97 → 0.95 | **1.19 → 1.52** | 2.34 → 2.26 |
-| start_world | 0.96 → 0.95 | **1.98 → 2.53** | **3.07 → 3.12** |
+| starter | **0.92 → 0.95** | 0.93 → 0.88 | **2.53 → 2.59** |
+| start_first | **0.84 → 0.85** | **0.94 → 1.01** | **1.84 → 1.87** |
+| start_third | 0.99 → 0.98 | **1.65 → 1.72** | 3.06 → 3.03 |
+| start_side | 0.87 → 0.86 | **1.11 → 1.18** | 1.87 → 1.87 |
+| start_top | **0.77 → 0.79** | 1.19 → 1.15 | **1.86 → 1.97** |
+| start_boat | **1.19 → 1.25** | **1.48 → 1.56** | **3.47 → 3.59** |
+| start_flight | **1.23 → 1.29** | 1.25 → 1.24 | 2.82 → 2.80 |
+| start_race | **1.06 → 1.07** | 1.10 → 1.10 | 3.21 → 3.08 |
+| start_tiles | **0.33 → 0.34** | **0.46 → 0.50** | 0.04 → 0.04 |
+| start_blocks | 0.96 → 0.93 | 1.06 → 1.05 | **1.67 → 1.71** |
+| start_coop | 0.97 → 0.93 | 1.40 → 1.39 | **2.28 → 2.34** |
+| start_world | **0.96 → 0.97** | **2.15 → 2.57** | **3.03 → 3.12** |
 
-- **The small differences of the thread say little.** In `start_top` and `start_boat` all parts of the thread are longer by the same share, the browser's own too, so the core was slower then and not the game.
+- **Only `start_world` costs the thread clearly more**: 0.4 ms at the end, and 3.63 instead of 2.50 ms in the first four seconds. The other differences of the thread are hardly larger than those between two rounds of one version.
+- `start_boat` and `start_flight` show their first picture 0.06 s later, in every round.
 - **A first visit can take longer**: with nothing kept, `start_third` shows its first picture after 1.35 instead of 1.21 s, for its people are finer.
 - **How 0.8.0 was measured was at fault.** The tool closed the first visit after a second, often before the game had written down what the second one reads. So first pictures fell into two groups, and `start_top` seemed to start later. Both are gone with a first visit of four seconds.
 
@@ -160,7 +161,7 @@ The other engines were driven by us, with the settings their makers recommend as
 Outside a browser, on the same machine, Bones is ahead of Box3D 0.1.0, Rapier 0.36.1 and Jolt 5.7.0 in every scene but `ballsgentle` by the median, on 1, 4 and 8 threads: 0.55, 0.67 and 0.78 of Box3D's time in the mean. Beside the unreleased Box3D it is **1.09**, **1.25** and **1.30**.
 
 ### Bytes of 0.9
-**Eight of the twelve starters are smaller over the line than with 0.8.0, four are larger.** `game.wasm`, MB, one thread, Linux arm64, 0.8.0 → 0.9 (9d2cd1544):
+**Eight of the twelve starters are smaller over the line than with 0.8.0, four are larger.** `game.wasm`, MB, one thread, Linux arm64, 0.8.0 → 0.9 (751ceeefd):
 
 | Game | As it is | With `gzip -9` | Packed |
 | --- | --- | --- | --- |
@@ -168,13 +169,13 @@ Outside a browser, on the same machine, Bones is ahead of Box3D 0.1.0, Rapier 0.
 | start_first | 7.43 → 6.88 | 2.94 → 2.76 | −6 % |
 | start_third | 8.22 → 8.21 | **3.25 → 3.30** | +1.5 % |
 | start_side | 7.40 → 6.91 | 2.93 → 2.77 | −5 % |
-| start_top | **11.59 → 11.91** | **4.58 → 4.80** | +5 % |
+| start_top | **11.59 → 11.70** | **4.58 → 4.71** | +3 % |
 | start_boat | 3.93 → 3.81 | 1.48 → 1.46 | −2 % |
 | start_flight | 3.93 → 3.82 | 1.48 → 1.46 | −2 % |
 | start_race | 4.01 → 3.90 | 1.51 → 1.49 | −2 % |
 | start_tiles | 1.68 → 1.62 | 0.68 → 0.66 | −3 % |
 | start_blocks | 5.21 → 5.11 | 2.05 → 2.04 | −1 % |
-| start_coop | **12.36 → 12.75** | **4.84 → 5.09** | +5 % |
+| start_coop | **12.36 → 12.54** | **4.84 → 5.01** | +3 % |
 | start_world | **11.63 → 12.09** | **4.59 → 4.86** | +6 % |
 
 ## 0.8.0 beside 0.7.0
