@@ -160,7 +160,7 @@ build/plaza-server --replay film                                         # the l
 build/plaza-server --replay film --replay-to 81234 --replay-near         # only up to that tick, from the last whole state before it
 build/plaza-server --replay film --replay-thing 17                       # what thing 17 looked like whenever it changed; --replay-json for programs
 ```
-In the folder are the inputs of each tick, who came and went, their messages, the store as it was at the start, and for each tick a check of all that `put` showed, of the words and of what was saved. If the replay comes out otherwise, it stops
+In the folder are the inputs of each tick, who came and went, their messages, the store as it was at the start, and for each tick a check of all that `put` showed, of what was saved and, with `--record-words`, of what was told to players. If the replay comes out otherwise, it stops
 at the first tick that does, and says what: `tick 217: thing 3: number 0: 48113 in the recording, 71020 now` (exit status 3). Number 0 is the first of the `put`. When many things differ at once, only their numbers are named.
 - **It only works for a world that always does the same with the same inputs.** The usual culprits are a clock (`std.perf.now_ns` too), chance that is not the world's own, and a world that begins otherwise each time. Draw a seed in `open` and keep it in the store. Play
   it twice: when `now` is another number the second time, it is a clock or chance; when it is the same, this program is not the one that recorded.
