@@ -11,38 +11,57 @@ pub struct Hull {
     pub loops: Vec<u32> = []
     /// Four numbers per edge: corner, corner, face, face.
     pub edges: Vec<u32> = []
-    /// The corners, and the faces with their distances, by fours: four x, four y, four z, four distances. `lay` makes them.
+    /// The same by fours, for vectors: four x, four y, four z. `lay` makes them. Of the corners, the last fills the room left over.
     priv corners: Vec<f32> = []
+    /// Of each face the normal, then its distance and nothing. An empty place holds a face that nothing reaches.
     priv planes: Vec<f32> = []
+    /// Of each edge both ends, both normals, and the second of these across the first. An empty place holds zeros.
+    priv arcs: Vec<f32> = []
 }
-/// Lays corners and faces out by fours. Room left over holds the last corner again, and a plane that nothing reaches.
+/// How many numbers four corners, faces and edges take.
+const CORNERS: u64 = 12
+const PLANES: u64 = 24
+const ARCS: u64 = 60
 fn Hull.lay(mut g: Hull) {
-    g.corners.clear()
-    g.planes.clear()
-    let i: u64 = 0
-    while i < g.verts.len() {
-        for k in 0..16u64 { g.corners.push(if k < 12 { axis_of(g.verts[std.num.min(i + k % 4, g.verts.len() - 1)], k / 4) } else { 0.0 }) }
-        i += 4
+    let (v, f, e): (Vec<math.Vec3>, Vec<math.Vec3>, Vec<math.Vec3>) = (g.verts.clone(), [], [])
+    while v.len() % 4 != 0 { v.push(g.verts[g.verts.len() - 1]) }
+    for k in 0..g.normals.len() {
+        f.push(g.normals[k])
+        f.push(v3(g.offs[k], 0.0, 0.0))
     }
-    i = 0
-    while i < g.normals.len() {
-        for k in 0..16u64 { let j = i + k % 4; g.planes.push(if j >= g.normals.len() { if k < 12 { 0.0 } else { BIG } } else if k < 12 { axis_of(g.normals[j], k / 4) } else { g.offs[j] }) }
-        i += 4
+    while f.len() % 8 != 0 {
+        f.push(V0)
+        f.push(v3(BIG, 0.0, 0.0))
     }
+    for k in 0..g.edges.len() / 4 {
+        for z in 0..2u64 { e.push(g.verts[g.edges[k * 4 + z].to_u64()]) }
+        for z in 2..4u64 { e.push(g.normals[g.edges[k * 4 + z].to_u64()]) }
+        e.push(e[e.len() - 1].cross(e[e.len() - 2]))
+    }
+    while e.len() % 20 != 0 { e.push(V0) }
+    g.corners = lace(v, 1)
+    g.planes = lace(f, 2)
+    g.arcs = lace(e, 5)
+}
+/// Things of `each` times three numbers, four things together.
+fn lace(v: [math.Vec3], each: u64) -> Vec<f32> { Vec.from_fn(v.len() * 3) { j => axis_of(v[(j / (12 * each) * 4 + j % 4) * each + j / 12 % each], j / 4 % 3) } }
+/// Which of four edges, from `u` to `v`, may meet a box.
+@inline(always) fn cross_box(b: Box3, u: W3, v: W3) -> u32 {
+    std.simd.boolx4.bitmask((f4min(u.x, v.x) <= splat(b.hi.x)) & (splat(b.lo.x) <= f4max(u.x, v.x)) & (f4min(u.y, v.y) <= splat(b.hi.y)) & (splat(b.lo.y) <= f4max(u.y, v.y)) & (f4min(u.z, v.z) <= splat(b.hi.z)) & (splat(b.lo.z) <= f4max(u.z, v.z)))
 }
 /// How far four corners, or normals, of `rows` go along `d`.
 @inline(always) fn along4(rows: [f32], i: u64, d: W3) -> simd<f32, 4> { load(rows, i) * d.x + load(rows, i + 4) * d.y + load(rows, i + 8) * d.z }
 @inline(always) fn all_four(d: math.Vec3) -> W3 { W3 { x: splat(d.x), y: splat(d.y), z: splat(d.z) } }
-/// The corner that goes farthest along `d`, or the face that looks that way most.
-fn topmost(rows: [f32], d: math.Vec3) -> u64 {
+/// The corner that goes farthest along `d`, or the face that looks that way most. `wide`: `CORNERS` or `PLANES`.
+fn topmost(rows: [f32], wide: u64, d: math.Vec3) -> u64 {
     let (w, best, at) = (all_four(d), splat(-BIG), splat(0.0))
     let i: u64 = 0
     while i < rows.len() {
         let x = along4(rows, i, w)
         let more = x > best
         best = std.simd.f32x4.select(more, x, best)
-        at = std.simd.f32x4.select(more, splat((i / 4).to_f32()), at)
-        i += 16
+        at = std.simd.f32x4.select(more, splat((i / wide * 4).to_f32()), at)
+        i += wide
     }
     let k = std.simd.boolx4.bitmask(best == splat(most(best))).trailing_zeros().to_u64() & 3
     std.simd.f32x4.to_array(at)[k].to_u64() + k
@@ -55,7 +74,7 @@ fn lowest(rows: [f32], d: math.Vec3, more: f32, enough: f32) -> f32 {
         let x = along4(rows, i, w)
         low = f4min(x, low)
         if std.simd.boolx4.any(x < stop) { break }
-        i += 16
+        i += CORNERS
     }
     least(low) + more
 }
@@ -70,7 +89,7 @@ fn Hull.around(g: Hull, m: math.Mat3, t: math.Vec3) -> Box3 {
             lo[k] = f4min(x, lo[k])
             hi[k] = f4max(x, hi[k])
         }
-        i += 16
+        i += CORNERS
     }
     Box3 { lo: v3(least(lo[0]), least(lo[1]), least(lo[2])).add(t), hi: v3(most(hi[0]), most(hi[1]), most(hi[2])).add(t) }
 }

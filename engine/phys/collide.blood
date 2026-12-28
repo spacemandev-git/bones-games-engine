@@ -96,7 +96,7 @@ fn over_face(p: Pool, a: Convex, b: Convex, m: math.Mat3, t: math.Vec3, was: mat
     let flat = a.core is .Box | .Hull
     if flat {
         let g = p.hulls[a.hull.to_u64()]
-        f = topmost(g.planes, was)
+        f = topmost(g.planes, PLANES, was)
         n = g.normals[f]
         off = g.offs[f]
     } else if !(a.core is .Cylinder && was.y.abs() > 0.9) { return out }
@@ -105,8 +105,8 @@ fn over_face(p: Pool, a: Convex, b: Convex, m: math.Mat3, t: math.Vec3, was: mat
     let (at, room) = if s > 0.0 { (mad(q, n, -s), 0.0f32) } else { (q, s) }
     if flat {
         let g = p.hulls[a.hull.to_u64()]
-        for i in 0..g.planes.len() / 16 {
-            let over = std.simd.boolx4.bitmask(along4(g.planes, i * 16, all_four(at)) - load(g.planes, i * 16 + 12) > splat(room))
+        for i in 0..g.planes.len() / PLANES {
+            let over = std.simd.boolx4.bitmask(along4(g.planes, i * PLANES, all_four(at)) - load(g.planes, i * PLANES + 12) > splat(room))
             if (if i == f / 4 { over & ~(1u32 << (f & 3).to_u32()) } else { over }) != 0 { return out }
         }
     } else if a.h.x + room < 0.0 || at.x * at.x + at.z * at.z > (a.h.x + room) * (a.h.x + room) || at.y * n.y < -off - room { return out }
@@ -218,7 +218,7 @@ fn feature(p: Pool, c: Convex, d: math.Vec3) -> Feat {
         }
         .Box | .Hull => {
             let g = p.hulls[c.hull.to_u64()]
-            f = hull_face(g, topmost(g.planes, d))
+            f = hull_face(g, topmost(g.planes, PLANES, d))
         }
         .Tri => {
             let n = unit(c.t[1].sub(c.t[0]).cross(c.t[2].sub(c.t[0])))
@@ -445,61 +445,62 @@ fn by_sat(a: Hull, b: Hull, m: math.Mat3, t: math.Vec3, margin: f32, mut out: Ve
     }
     let (se, ne, ea, eb) = (-BIG, V0, 0u64, 0u64)
     // The hulls overlap here, so the edges that cross lie where their boxes do.
-    let (ka, kb) = (a.edges.len() / 4, b.edges.len() / 4)
+    let (kb, near_b) = (b.edges.len() / 4, 0u32)
     let (box_a, box_b) = (a.around(math.Mat3.IDENTITY, V0), b.around(m, t))
     let both = grow(Box3 { lo: vmax(box_a.lo, box_b.lo), hi: vmin(box_a.hi, box_b.hi) }, 0.001)
-    let mine = [0u8; 200]
-    let count: u64 = 0
-    for i in 0..ka {
-        let (u, v) = (a.verts[a.edges[i * 4].to_u64()], a.verts[a.edges[i * 4 + 1].to_u64()])
-        if count < 200 && meets(both, Box3 { lo: vmin(u, v), hi: vmax(u, v) }) {
-            mine[count] = i.to_u8()
-            count += 1
-        }
-    }
+    let mine = [0u32; 64]
+    for g in 0..a.arcs.len() / ARCS { mine[g & 63] = cross_box(both, load3(a.arcs, g * 15), load3(a.arcs, g * 15 + 3)) }
+    let r = [all_four(v3(m.x_axis.x, m.y_axis.x, m.z_axis.x)), all_four(v3(m.x_axis.y, m.y_axis.y, m.z_axis.y)), all_four(v3(m.x_axis.z, m.y_axis.z, m.z_axis.z))]
+    let far = all_four(t)
     for j in 0..kb {
+        if j % 4 == 0 {
+            let (u, v) = (load3(b.arcs, j / 4 * 15), load3(b.arcs, j / 4 * 15 + 3))
+            near_b = cross_box(both, W3 { x: w_dot(r[0], u) + far.x, y: w_dot(r[1], u) + far.y, z: w_dot(r[2], u) + far.z }, W3 { x: w_dot(r[0], v) + far.x, y: w_dot(r[1], v) + far.y, z: w_dot(r[2], v) + far.z })
+        }
+        if near_b & (1u32 << (j & 3).to_u32()) == 0 { continue }
         let q = mv(m, b.verts[b.edges[j * 4].to_u64()]).add(t)
-        let r = mv(m, b.verts[b.edges[j * 4 + 1].to_u64()]).add(t)
-        if !meets(both, Box3 { lo: vmin(q, r), hi: vmax(q, r) }) { continue }
-        let v = r.sub(q)
+        let v = mv(m, b.verts[b.edges[j * 4 + 1].to_u64()]).add(t).sub(q)
         let (c, d) = (mv(m, b.normals[b.edges[j * 4 + 2].to_u64()]).neg(), mv(m, b.normals[b.edges[j * 4 + 3].to_u64()]).neg())
-        let dc = d.cross(c)
-        for z in 0..count {
-            let i = mine[z].to_u64()
-            let (n0, n1) = (a.normals[a.edges[i * 4 + 2].to_u64()], a.normals[a.edges[i * 4 + 3].to_u64()])
-            let ba = n1.cross(n0)
-            let (cba, dba, adc, bdc) = (c.dot(ba), d.dot(ba), n0.dot(dc), n1.dot(dc))
-            if cba * dba >= 0.0 || adc * bdc >= 0.0 || cba * bdc <= 0.0 { continue }
-            let o = a.verts[a.edges[i * 4].to_u64()]
-            let u = a.verts[a.edges[i * 4 + 1].to_u64()].sub(o)
-            let x = u.cross(v)
-            let l = x.length_sq()
-            if l < 1.0e-5 * u.length_sq() * v.length_sq() { continue }
-            let n = x.scale(1.0 / l.sqrt())
-            // Outward from a: along the sum of the faces that share the edge.
-            if n.dot(n0.add(n1)) < 0.0 { n = n.neg() }
-            let s = n.dot(q.sub(o))
-            if s > se {
-                se = s
-                ne = n
-                ea = i
-                eb = j
+        let (c4, d4, dc) = (all_four(c), all_four(d), all_four(d.cross(c)))
+        // Four arcs of `a` at a time: only the few that cross this one go on.
+        for g in 0..a.arcs.len() / ARCS {
+            if mine[g & 63] == 0 { continue }
+            let (n0, n1, ba) = (load3(a.arcs, g * 15 + 6), load3(a.arcs, g * 15 + 9), load3(a.arcs, g * 15 + 12))
+            let (cba, dba, adc, bdc) = (w_dot(c4, ba), w_dot(d4, ba), w_dot(n0, dc), w_dot(n1, dc))
+            let hit = mine[g & 63] & std.simd.boolx4.bitmask((cba * dba < splat(0.0)) & (adc * bdc < splat(0.0)) & (cba * bdc > splat(0.0)))
+            while hit != 0 {
+                let i = g * 4 + hit.trailing_zeros().to_u64()
+                hit &= hit - 1
+                let (n0, n1) = (a.normals[a.edges[i * 4 + 2].to_u64()], a.normals[a.edges[i * 4 + 3].to_u64()])
+                let o = a.verts[a.edges[i * 4].to_u64()]
+                let u = a.verts[a.edges[i * 4 + 1].to_u64()].sub(o)
+                let x = u.cross(v)
+                let l = x.length_sq()
+                if l < 1.0e-5 * u.length_sq() * v.length_sq() { continue }
+                let n = x.scale(1.0 / l.sqrt())
+                // Outward from a: along the sum of the faces that share the edge.
+                if n.dot(n0.add(n1)) < 0.0 { n = n.neg() }
+                let s = n.dot(q.sub(o))
+                if s > se {
+                    se = s
+                    ne = n
+                    ea = i
+                    eb = j
+                }
             }
         }
     }
     if se > fmax(sa, sb) + 0.003 {
         let (u0, u1) = (a.verts[a.edges[ea * 4].to_u64()], a.verts[a.edges[ea * 4 + 1].to_u64()])
         let (w0, w1) = (mv(m, b.verts[b.edges[eb * 4].to_u64()]).add(t), mv(m, b.verts[b.edges[eb * 4 + 1].to_u64()]).add(t))
-        let (pa, pb, _s, _u) = segments(u0.add(u1).scale(0.5), u1.sub(u0).scale(0.5), w0.add(w1).scale(0.5), w1.sub(w0).scale(0.5))
-        out.push(one_point(ne, pa.add(pb).scale(0.5), se))
-        return
+        return edges_meet(u0, u1, w0, w1, ne, se, mut out)
     }
     if sa >= sb - 0.001 {
-        let q = hull_face(b, topmost(b.planes, tmv(m, a.normals[fa]).neg())).move_by(m, t)
+        let q = hull_face(b, topmost(b.planes, PLANES, tmv(m, a.normals[fa]).neg())).move_by(m, t)
         let _ = face_contact(hull_face(a, fa), q, 0.0, 0.0, true, margin, mut out)
     } else {
         let r = hull_face(b, fb).move_by(m, t)
-        let _ = face_contact(r, hull_face(a, topmost(a.planes, r.nrm.neg())), 0.0, 0.0, false, margin, mut out)
+        let _ = face_contact(r, hull_face(a, topmost(a.planes, PLANES, r.nrm.neg())), 0.0, 0.0, false, margin, mut out)
     }
 }
 
@@ -757,16 +758,11 @@ fn ball_rests(mut v: Vec<Cand>, from: u64, r: f32) {
 }
 fn tri_hull(g: Hull, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, solid: bool, margin: f32, mut out: Vec<Cand>) {
     let plane = n.dot(t[0])
-    let (lo, hi) = (BIG, -BIG)
-    for v in g.verts {
-        let x = n.dot(v)
-        lo = fmin(lo, x)
-        hi = fmax(hi, x)
-    }
+    let lo = lowest(g.corners, n, 0.0, -BIG)
     let st = lo - plane
     if st > margin { return }
-    if lo + hi < 2.0 * plane {
-        if solid { let _ = face_contact(tri_feat(t, n), hull_face(g, topmost(g.planes, n.neg())), 0.0, 0.0, false, margin, mut out) }
+    if lo - lowest(g.corners, n.neg(), 0.0, -BIG) < 2.0 * plane {
+        if solid { tri_face(g, n, false, t, n, 0, margin, mut out) }
         return
     }
     let (sf, ff) = (-BIG, 0u64)
@@ -779,7 +775,6 @@ fn tri_hull(g: Hull, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, solid: bool, ma
             ff = f
         }
     }
-    let tri = tri_feat(t, n)
     if sharp != 0 {
         let (se, ne, ea, eb) = (-BIG, V0, 0u64, 0u64)
         for k in 0..3u64 {
@@ -794,8 +789,7 @@ fn tri_hull(g: Hull, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, solid: bool, ma
                 let d = x.scale(1.0 / l.sqrt())
                 // From the hull to the triangle, never up through the face.
                 if d.dot(n) > 0.0 { d = d.neg() }
-                let far = -BIG
-                for v in g.verts { far = fmax(far, d.dot(v)) }
+                let far = -lowest(g.corners, d.neg(), 0.0, -BIG)
                 let s = fmin(d.dot(t[0]), fmin(d.dot(t[1]), d.dot(t[2]))) - far
                 if s > margin { return }
                 if s > se && far - d.dot(o) < 1.0e-4 {
@@ -808,24 +802,10 @@ fn tri_hull(g: Hull, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, solid: bool, ma
         }
         if se > fmax(st, sf) + 0.003 {
             let (u0, u1) = (g.verts[g.edges[ea * 4].to_u64()], g.verts[g.edges[ea * 4 + 1].to_u64()])
-            let (w0, w1) = (t[eb], t[(eb + 1) % 3])
-            let (pa, pb, _s, _u) = segments(u0.add(u1).scale(0.5), u1.sub(u0).scale(0.5), w0.add(w1).scale(0.5), w1.sub(w0).scale(0.5))
-            out.push(one_point(ne, pa.add(pb).scale(0.5), se))
-            return
-        }
-        let d = g.normals[ff]
-        if sf > st + 0.003 && d.dot(n) < 0.0 {
-            // A face of the hull meets an edge or corner: only a sharp one may answer.
-            let (x0, x1, x2) = (d.dot(t[0]), d.dot(t[1]), d.dot(t[2]))
-            let low = fmin(x0, fmin(x1, x2)) + 0.001
-            let near_bits: u8 = (if x0 <= low { 1u8 } else { 0 }) | (if x1 <= low { 2u8 } else { 0 }) | (if x2 <= low { 4u8 } else { 0 })
-            let edges: u8 = match near_bits { 1 => 5, 2 => 3, 4 => 6, 3 => 1, 6 => 2, 5 => 4, _ => 0 }
-            if edges & sharp != 0 {
-                if face_contact(hull_face(g, ff), tri, 0.0, 0.0, true, margin, mut out) { return }
-            }
+            return edges_meet(u0, u1, t[eb], t[(eb + 1) % 3], ne, se, mut out)
         }
     }
-    let _ = face_contact(tri, hull_face(g, topmost(g.planes, n.neg())), 0.0, 0.0, false, margin, mut out)
+    tri_face(g, g.normals[ff], sf > st + 0.003, t, n, sharp, margin, mut out)
 }
 
 /// `tri_hull` for a box of half size `h`, which has three directions of edges and mirrors itself: a fraction of the work.
@@ -834,7 +814,7 @@ fn tri_box(g: Hull, h: math.Vec3, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, so
     let st = -span_of(n, h) - plane
     if st > margin { return }
     if plane > 0.0 {
-        if solid { let _ = face_contact(tri_feat(t, n), hull_face(g, topmost(g.planes, n.neg())), 0.0, 0.0, false, margin, mut out) }
+        if solid { tri_face(g, n, false, t, n, 0, margin, mut out) }
         return
     }
     let (sf, df) = (-BIG, V0)
@@ -851,7 +831,6 @@ fn tri_box(g: Hull, h: math.Vec3, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, so
             df = axis_dir(a, -1.0)
         }
     }
-    let tri = tri_feat(t, n)
     if sharp != 0 {
         let (se, ne, ea, eb) = (-BIG, V0, 0u64, 0u64)
         for k in 0..3u64 {
@@ -880,23 +859,27 @@ fn tri_box(g: Hull, h: math.Vec3, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, so
             let mid = v3(if ne.x > 0.0 { h.x } else { -h.x }, if ne.y > 0.0 { h.y } else { -h.y }, if ne.z > 0.0 { h.z } else { -h.z })
             let half = axis_dir(ea, axis_of(h, ea))
             if ea == 0 { mid.x = 0.0 } else if ea == 1 { mid.y = 0.0 } else { mid.z = 0.0 }
-            let (w0, w1) = (t[eb], t[(eb + 1) % 3])
-            let (pa, pb, _s, _u) = segments(mid, half, w0.add(w1).scale(0.5), w1.sub(w0).scale(0.5))
-            out.push(one_point(ne, pa.add(pb).scale(0.5), se))
-            return
-        }
-        if sf > st + 0.003 && df.dot(n) < 0.0 {
-            // A face of the box meets an edge or corner: only a sharp one may answer.
-            let (x0, x1, x2) = (df.dot(t[0]), df.dot(t[1]), df.dot(t[2]))
-            let low = fmin(x0, fmin(x1, x2)) + 0.001
-            let near_bits: u8 = (if x0 <= low { 1u8 } else { 0 }) | (if x1 <= low { 2u8 } else { 0 }) | (if x2 <= low { 4u8 } else { 0 })
-            let edges: u8 = match near_bits { 1 => 5, 2 => 3, 4 => 6, 3 => 1, 6 => 2, 5 => 4, _ => 0 }
-            if edges & sharp != 0 {
-                if face_contact(hull_face(g, topmost(g.planes, df)), tri, 0.0, 0.0, true, margin, mut out) { return }
-            }
+            return edges_meet(mid.sub(half), mid.add(half), t[eb], t[(eb + 1) % 3], ne, se, mut out)
         }
     }
-    let _ = face_contact(tri, hull_face(g, topmost(g.planes, n.neg())), 0.0, 0.0, false, margin, mut out)
+    tri_face(g, df, sf > st + 0.003, t, n, sharp, margin, mut out)
+}
+/// Where two edges cross, the first of `a`.
+fn edges_meet(u0: math.Vec3, u1: math.Vec3, w0: math.Vec3, w1: math.Vec3, n: math.Vec3, s: f32, mut out: Vec<Cand>) {
+    let (pa, pb, _s, _u) = segments(u0.add(u1).scale(0.5), u1.sub(u0).scale(0.5), w0.add(w1).scale(0.5), w1.sub(w0).scale(0.5))
+    out.push(one_point(n, pa.add(pb).scale(0.5), s))
+}
+/// A box or hull on the face of a triangle. If one of its own faces, the one that looks along `d`, is the `nearer`, that one meets an edge or corner of the triangle: only a sharp one may answer.
+fn tri_face(g: Hull, d: math.Vec3, nearer: bool, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, margin: f32, mut out: Vec<Cand>) {
+    let tri = tri_feat(t, n)
+    if nearer && d.dot(n) < 0.0 {
+        let (x0, x1, x2) = (d.dot(t[0]), d.dot(t[1]), d.dot(t[2]))
+        let low = fmin(x0, fmin(x1, x2)) + 0.001
+        let near_bits: u8 = (if x0 <= low { 1u8 } else { 0 }) | (if x1 <= low { 2u8 } else { 0 }) | (if x2 <= low { 4u8 } else { 0 })
+        let edges: u8 = match near_bits { 1 => 5, 2 => 3, 4 => 6, 3 => 1, 6 => 2, 5 => 4, _ => 0 }
+        if edges & sharp != 0 && face_contact(hull_face(g, topmost(g.planes, PLANES, d)), tri, 0.0, 0.0, true, margin, mut out) { return }
+    }
+    let _ = face_contact(tri, hull_face(g, topmost(g.planes, PLANES, n.neg())), 0.0, 0.0, false, margin, mut out)
 }
 /// How far a box of half size `h` reaches along `d`.
 @inline(always) fn span_of(d: math.Vec3, h: math.Vec3) -> f32 { d.x.abs() * h.x + d.y.abs() * h.y + d.z.abs() * h.z }
