@@ -31,7 +31,9 @@ Run from the engine folder. `tools/bones help COMMAND` prints every option; an M
 | One model recipe in many colours, sizes or views | `tools/bones model view RECIPE --variants LIST --save games/NAME/assets/all.png`, or `model export … --save FOLDER`; `model check … --variants LIST` says which are sound; pieces for a board: `--base 38 --view "35 11; map=35 54"`; the list: `tools/bones model guide variants` |
 | A card, badge or icon from a text recipe, or a sheet of them | `tools/bones sprite draw FILE --with "rank=7 size=512"`; `--save games/NAME/assets/cards.png`; one recipe with many settings: `--variants LIST`, one variant a line; the language: `tools/bones sprite guide` |
 | A running game in an art style | `tools/bones style list --what looks`; `tools/bones screenshot NAME --env BONES_STYLE=cel`; to keep it `style art=cel` in the scene |
-| Levels of a 2D game from a text and a seed | `tools/bones level show FILE --seed 3`, `level check`, `level many`; `tools/bones guide levels` |
+| Levels of a 2D game from a text and a seed | `tools/bones level show FILE --seed 3`, `level check` and `level many` (faults, and what is dull in how many levels); `tools/bones guide levels` |
+| A screen from a text file: display, bag, shop, abilities | `tools/bones ui look FILE`, `ui check FILE`, `ui add NAME bag`; `tools/bones guide screens`, `guide abilities` |
+| A film from a file | `tools/bones video add film.mov NAME`, `video check NAME`; `tools/bones guide videos` |
 | Whether a village, dungeon, land or scene is good with other seeds too | `tools/bones world many "river village" --seeds 24`: a sheet, and what is wrong or dull in words; also a scene, a recipe, a game with a `survey_of` |
 | Towns and castles from pieces that fit | `tools/bones pieces print harbour --save build/mine.pieces`, `pieces check`, `pieces look`; `tools/bones pieces guide` |
 | Another look for drawings and models | `tools/bones style list`; `tools/bones style sheet --out build/styles.png`; then `--style NAME` on `sprite draw` and `model`, or `games/NAME/assets/styles.txt` for the whole game |
@@ -93,7 +95,7 @@ combat, give it the way with `--play`, take the danger away with a setting of yo
 | the browser picture finds no Chromium | `npx playwright-core install chromium`, in the checkout |
 | a build stops with `superseded by a newer owner` | another build runs in the same checkout. Wait for it, or give each a store of its own: `BONES_STORE=NAME` before the command |
 | `test` says "does not compile" and names a game that no longer exists | the compiler's memory is stale: `tools/bones check`, then test again |
-| `check` reports a package you did not touch | one broken package stops the whole workspace: fix or remove it first |
+| `check` names another game that does not load | `tools/bones check NAME` leaves it out and checks yours alone; builds and tests wait until it is mended or moved out of `games/` |
 
 ## More tools
 

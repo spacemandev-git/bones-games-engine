@@ -180,7 +180,7 @@ fn below(seed: u32) -> (dungeon.Dungeon, dungeon.Shape) {
     (d, s)
 }   // d.start, d.goal, d.keys, d.foes, d.chests say where; d.map(0) prints a storey in letters
 ```
-Another `seed`, another level. Rooms you draw by hand (`pieces`, or `room` in the text of a recipe), a gate in a hillside or a stair down from open ground (`gate`), and a level made in steps while the game goes on (`r.builder()`): `engine/dungeon/README.md`.
+Another `seed`, another level, and another than in 0.8. `plan: "ring"` (`wings`, `hub`, `court`, `hall`: `dungeon.PLANS`) says what the whole level is; without it the seed picks. `d.notes` says what the recipe asked for and could not have, `d.loops()` how many ways round there are. Rooms you draw by hand (`pieces`, or `room` in the text of a recipe), a gate in a hillside or a stair down from open ground (`gate`), and a level made in steps while the game goes on (`r.builder()`): `engine/dungeon/README.md`.
 
 ### worlds: one map of the land that every maker reads and writes
 Where is a flat place near water, far from the village? What may a road cross? `Chart` knows heights, slopes, water and who has claimed what. Refusals are sentences to show or log.
