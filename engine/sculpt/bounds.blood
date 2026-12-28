@@ -1,6 +1,149 @@
 namespace sculpt
 
 // Boxes round lumps and parts, so that far places are not asked, and the sides of a tight body round some points.
+// And lists, made once for a part, of what can count at a place at all. They leave out only what could not change a single bit of the answer.
+
+/// Which of many pieces can count at a place: a coarse grid, and for each cell a list. Outside of it, or without one, all count.
+struct Few { lo: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, cell: f32 = 1.0, nx: u64 = 0, ny: u64 = 0, nz: u64 = 0, from: Vec<u32> = [], which: Vec<u16> = [] }
+/// The list for a place as a piece of `which`; -1: all count.
+fn Few.at(f: Few, p: math.Vec3) -> i64 {
+    if f.nx == 0 { return -1 }
+    let q = p.sub(f.lo).scale(1.0 / f.cell)
+    if !(q.x >= 0.0 && q.y >= 0.0 && q.z >= 0.0 && q.x < f.nx.to_f32() && q.y < f.ny.to_f32() && q.z < f.nz.to_f32()) { return -1 }
+    ((q.z.to_u64() * f.ny + q.y.to_u64()) * f.nx + q.x.to_u64()).to_i64()
+}
+/// An empty grid over a box, about `n` cells along its longest side.
+fn Few.over(lo: math.Vec3, hi: math.Vec3, n: f32) -> Few {
+    let e = hi.sub(lo)
+    let cell = (e.x.max(e.y).max(e.z) / n).max(0.0005)
+    Few { lo, cell, nx: (e.x / cell).to_u64() + 1, ny: (e.y / cell).to_u64() + 1, nz: (e.z / cell).to_u64() + 1 }
+}
+/// The middle of cell `i`, and how far the cell reaches from there.
+fn Few.mid(f: Few, i: u64) -> math.Vec3 { f.lo.add(v3((i % f.nx).to_f32() + 0.5, (i / f.nx % f.ny).to_f32() + 0.5, (i / (f.nx * f.ny)).to_f32() + 0.5).scale(f.cell)) }
+fn Few.wide(f: Few) -> f32 { f.cell * 0.8661 + 0.00001 }
+/// What of a bent pipe or a many-sided body counts where.
+fn Lump.listed(mut l: Lump) {
+    let n = l.line.len()
+    if l.form == .Hull {
+        if n < 7 { return }
+        let f = Few.over(l.lo.sub(math.Vec3.splat(0.03)), l.hi.add(math.Vec3.splat(0.03)), 12.0)
+        let k = l.round.max(0.0005)
+        for c in 0..f.nx * f.ny * f.nz {
+            f.from.push(f.which.len().to_u32())
+            let (p, w) = (f.mid(c), f.wide())
+            // A side that lies deeper than those before it by more than the rounding leaves the answer as it is.
+            let run: f32 = -1.0e9
+            for i in 0..n {
+                let e = p.dot(l.line[i]) - l.thick[i]
+                if e + w > run - k { f.which.push(i.to_u16()) }
+                run = run.max(e - w)
+            }
+        }
+        f.from.push(f.which.len().to_u32())
+        l.few = move f
+        return
+    }
+    if (l.form != .Limb && l.form != .Pipe) || n < 2 { return }
+    l.runs = []
+    let run: f32 = 0.0
+    for i in 0..n - 1 { l.runs.push(run); run += l.line[i + 1].sub(l.line[i]).length_sq().max(1.0e-12).sqrt() }
+    if n < 6 { return }
+    let f = Few.over(l.lo.sub(math.Vec3.splat(0.03)), l.hi.add(math.Vec3.splat(0.03)), 14.0)
+    let thick: f32 = 0.0
+    for t in l.thick { thick = thick.max(t) }
+    let ring = l.rings.y.abs() * thick
+    let d: Vec<f32> = Vec.filled(n - 1, 0.0f32)
+    for c in 0..f.nx * f.ny * f.nz {
+        f.from.push(f.which.len().to_u32())
+        // Over a cell the distance to a slanting piece changes by at most 1.42 times the way.
+        let (p, w, least) = (f.mid(c), f.wide() * 1.42, 1.0e9f32)
+        for i in 0..n - 1 { d[i] = l.leg(p, i, false); least = least.min(d[i]) }
+        for i in 0..n - 1 { if d[i] - w <= least + w + ring { f.which.push(i.to_u16()) } }
+    }
+    f.from.push(f.which.len().to_u32())
+    l.few = move f
+}
+/// Of each guide of folds the pieces that can be the nearest; none at all where every guide is out of reach.
+fn Stamp.listed(mut s: Stamp, lo: math.Vec3, hi: math.Vec3) {
+    if s.mark == .Facets { s.planes = Planes.over(s.wide, lo, hi) }
+    if s.mark != .Folds { return }
+    s.runs = []
+    for g in s.guides {
+        let (o, run): (Vec<f32>, f32) = ([], 0.0)
+        for k in 1..g.len() { o.push(run); run += g[k].sub(g[k - 1]).length().max(1.0e-6) }
+        s.runs.push(move o)
+    }
+    let f = Few.over(lo, hi, 20.0)
+    s.few = [f.clone() for _g in s.guides]
+    let d: Vec<f32> = []
+    for c in 0..f.nx * f.ny * f.nz {
+        let (p, w) = (f.mid(c), f.wide())
+        d = []
+        let all: f32 = 1.0e9
+        for g in s.guides { for k in 1..g.len() { let e = piece(g, k, p).0.sqrt(); d.push(e); all = all.min(e) } }
+        let first: u64 = 0
+        for i in 0..s.guides.len() {
+            let n = s.guides[i].len() - 1
+            s.few[i].from.push(s.few[i].which.len().to_u32())
+            if all - w < s.reach {
+                let least: f32 = 1.0e9
+                for k in 0..n { least = least.min(d[first + k]) }
+                for k in 0..n { if d[first + k] - w <= least + w { s.few[i].which.push((k + 1).to_u16()) } }
+            }
+            first += n
+        }
+    }
+    for i in 0..s.guides.len() { s.few[i].from.push(s.few[i].which.len().to_u32()) }
+}
+/// The square of the way from `p` to piece `k` of a line, how far along the piece the nearest place is, and how long the piece is.
+@inline fn piece(g: [math.Vec3], k: u64, p: math.Vec3) -> (f32, f32, f32) {
+    let e = g[k].sub(g[k - 1])
+    let l = e.length().max(1.0e-6)
+    let t = unit(p.sub(g[k - 1]).dot(e) / (l * l))
+    (p.distance_sq(g[k - 1].add(e.scale(t))), t, l)
+}
+/// The planes that broken stone is cut by, one in each cell of a crooked grid: where it lies and which way it leans.
+struct Planes { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0, nx: u64 = 0, ny: u64 = 0, nz: u64 = 0, at: Vec<math.Vec3> = [], lean: Vec<math.Vec3> = [] }
+fn plane(g: math.Vec3) -> (math.Vec3, math.Vec3) {
+    let h = g.scale(0.731).add(math.Vec3.splat(0.37))
+    let a = v3(model.noise3(h, 71), model.noise3(h, 72), model.noise3(h, 73))
+    (g.add(math.Vec3.splat(0.5)).add(a.scale(0.7)), a.normalize_or_zero())
+}
+fn Planes.over(wide: f32, lo: math.Vec3, hi: math.Vec3) -> Planes {
+    let (a, b) = (lo.scale(1.0 / wide), hi.scale(1.0 / wide))
+    let s = Planes { x: a.x.floor() - 1.0, y: a.y.floor() - 1.0, z: a.z.floor() - 1.0 }
+    let (x, y, z) = (b.x.floor() - s.x + 2.0, b.y.floor() - s.y + 2.0, b.z.floor() - s.z + 2.0)
+    // Finer than this it is asked each time.
+    if !(x * y * z < 300000.0) { return s }
+    s.nx = x.to_u64(); s.ny = y.to_u64(); s.nz = z.to_u64()
+    for k in 0..s.nz { for j in 0..s.ny { for i in 0..s.nx {
+        let (q, m) = plane(v3(s.x + i.to_f32(), s.y + j.to_f32(), s.z + k.to_f32()))
+        s.at.push(q)
+        s.lean.push(m)
+    } } }
+    s
+}
+/// How deep `q` lies under the lowest plane near it.
+fn Planes.lowest(s: Planes, q: math.Vec3) -> f32 {
+    let c = v3(q.x.floor(), q.y.floor(), q.z.floor())
+    let d: f32 = 1.0e9
+    let (x0, y0, z0) = (c.x - 1.0 - s.x, c.y - 1.0 - s.y, c.z - 1.0 - s.z)
+    if s.nx > 0 && x0 >= 0.0 && y0 >= 0.0 && z0 >= 0.0 && x0 + 3.0 <= s.nx.to_f32() && y0 + 3.0 <= s.ny.to_f32() && z0 + 3.0 <= s.nz.to_f32() {
+        let (i, j, k) = (x0.to_u64(), y0.to_u64(), z0.to_u64())
+        for z in 0..3u64 { for y in 0..3u64 {
+            let from = ((k + z) * s.ny + j + y) * s.nx + i
+            let (at, lean) = (s.at[from..from + 3], s.lean[from..from + 3])
+            for x in 0..3u64 { let e = q.sub(at[x]); d = d.min(e.dot(lean[x]) * 0.6 + e.length_sq() * 0.8) }
+        } }
+        return d
+    }
+    for x in [-1.0f32, 0.0, 1.0] { for y in [-1.0f32, 0.0, 1.0] { for z in [-1.0f32, 0.0, 1.0] {
+        let (at, lean) = plane(c.add(v3(x, y, z)))
+        let e = q.sub(at)
+        d = d.min(e.dot(lean) * 0.6 + e.length_sq() * 0.8)
+    } } }
+    d
+}
 fn Lump.bounded(l: Lump) -> Lump {
     let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
     if l.form == .Hull { return l.clone() }
@@ -34,8 +177,20 @@ fn Lump.bounded(l: Lump) -> Lump {
     o.hi = hi
     o
 }
+/// How far a plate stands off at most, its thickness included.
+fn Part.high(s: Part) -> f32 {
+    let most: f32 = 0.0
+    for v in s.bulge { for x in v { most = most.max(x) } }
+    s.gap + s.thick + s.swell.max(0.0) + s.flare.x.max(s.flare.y).max(0.0) + most * 2.0
+}
 /// The box round a part.
 fn Recipe.bound(mut r: Recipe, i: u64) {
+    if r.parts[i].over >= 0 {
+        // What stands far off a limb is still of that limb, and so are its marks.
+        let high = r.parts[i].high()
+        r.parts[i].board.high = high
+        for t in mut r.parts[i].stamps { t.board.high = high }
+    }
     let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
     for l in r.parts[i].lumps { if !l.carve {
         lo = lo.min(l.lo)
@@ -88,6 +243,34 @@ fn Recipe.bound(mut r: Recipe, i: u64) {
     }
     r.parts[i].lo = lo
     r.parts[i].hi = hi
+    for l in mut r.parts[i].lumps { l.listed() }
+    // A mirrored part is asked on its right side only.
+    let (a, z) = (lo.sub(math.Vec3.splat(0.02)), hi.add(math.Vec3.splat(0.02)))
+    if r.parts[i].mirror { a.x = -0.02 }
+    for t in mut r.parts[i].stamps { t.listed(a, z) }
+}
+/// Whether somebody outside can see the place `p` of a surface that looks along `n`: looks out from it several ways, over a grid of all parts, until
+/// one reaches the open. `turn` turns the ways, so that neighbours do not all look through the same gaps.
+fn Grid.seen(g: Grid, p: math.Vec3, n: math.Vec3, turn: f32) -> bool {
+    let side = n.cross(if n.y.abs() < 0.8 { math.Vec3.Y } else { math.Vec3.X }).normalize_or_zero()
+    let up = n.cross(side)
+    let end = g.o.add(v3((g.nx - 2).to_f32(), (g.ny - 2).to_f32(), (g.nz - 2).to_f32()).scale(g.cell))
+    let first = p.add(n.scale(g.cell * 0.4))
+    // Straight out, then in rings that lie flatter and flatter: into a gap one looks along the surface.
+    for r in [(1.0f32, 1u32), (0.72, 5), (0.42, 8), (0.2, 10), (0.08, 12)] { for i in 0..r.1 {
+        let (sn, cs) = (turn * 2.3999632 + r.0 * 5.0 + i.to_f32() * 6.2831853 / r.1.to_f32()).sin_cos()
+        let flat = (1.0 - r.0 * r.0).max(0.0).sqrt()
+        let way = n.scale(r.0).add(side.scale(cs * flat)).add(up.scale(sn * flat))
+        let q = first
+        for k in 0..80u32 {
+            if q.x < g.o.x || q.y < g.o.y || q.z < g.o.z || q.x > end.x || q.y > end.y || q.z > end.z { return true }
+            let d = g.at(q)
+            // Leaving its own surface it is always near something.
+            if d < 0.0 && k > 0 { break }
+            q = q.add(way.scale((d * 0.6).max(g.cell * 0.4)))
+        }
+    } }
+    false
 }
 /// The sides of the tightest body round some points.
 fn sides_of(p: [math.Vec3]) -> (Vec<math.Vec3>, Vec<f32>) {
