@@ -17,6 +17,7 @@ try {
   expect('driven', 'link')
   game('level', { 'assets/a.scene': 'entity a\n  building kind=house\n  npc who=smith-1\n', 'assets/bell.WAV': '' })
   expect('level', 'houses people facets sounds making dressing')
+  game('sparks', { 'main.blood': 'k.effect("hit", "sparks")' }); expect('sparks', 'effects'); game('smoke', { 'assets/a.scene': 'entity a\n  effect name=smoke\n' }); expect('smoke', 'making effects'); game('taught', { 'main.blood': 'k.add_effect("hit", e) // k.effect(' }); expect('taught', '')
   game('code', { 'main.blood': 'let s = "entity b\\n  vehicle name=truck"; let m = "tower.glb"; let h = town.House { kind: "castle", ruined: 0.5 }' })
   expect('code', 'castles ruined wheels models png jpeg webp making')
   game('parts', { 'main.blood': '' }, 'Dep { name: "code" }'); expect('parts', 'castles ruined wheels models png jpeg webp making')
