@@ -49,12 +49,17 @@ fn Reach.start(p: math.Vec3, g: f32, at: u32) -> Reach { Reach { g, apex: p, lef
 /// Does something `off` to one side of a line lie more than a millimetre beside it? The last bits of a corner do not bend a string.
 fn beyond(off: f32, apex: math.Vec3, side: math.Vec3) -> bool { off > 0.0 && off * off > 0.000001 * ((side.x - apex.x) * (side.x - apex.x) + (side.z - apex.z) * (side.z - apex.z)) }
 /// Who stands on a portal sees half a circle through it, and a way that winds round the corner soon leaves that half: such a portal bounds nothing.
-fn stood_on(p: math.Vec3, a: math.Vec3, b: math.Vec3) -> bool { flat_same(p, nearest_on(p, a, b)) }
+fn stood_on(p: math.Vec3, a: math.Vec3, b: math.Vec3) -> bool {
+    // Mostly the line itself is far off, a centimetre at least, and then nobody need divide.
+    let (off, x, z) = (side_of(a, b, p), b.x - a.x, b.z - a.z)
+    off * off <= 0.0001 * (x * x + z * z) + 0.00000001 && flat_same(p, nearest_on(p, a, b))
+}
 /// Narrows the view by the next portal, unless the string must bend round one of its corners first: its right side may be of this very portal then.
 /// A side that still lies on the apex takes any corner that is not past the other side. That is asked first: the same corner differs in its last bit from
 /// tile to tile, and then `side_of` would keep it there for good, and every detour after it would pass for a straight line.
-fn Reach.narrow(mut v: Reach, right: math.Vec3, left: math.Vec3, id: u32) -> Bend {
-    let (r, l) = (flat_same(v.apex, v.right), flat_same(v.apex, v.left))
+fn Reach.narrow(mut v: Reach, right: math.Vec3, left: math.Vec3, id: u32) -> Bend { v.narrowed(flat_same(v.apex, v.right), flat_same(v.apex, v.left), right, left, id) }
+/// `r` and `l`: does that side still lie on the apex?
+fn Reach.narrowed(mut v: Reach, r: bool, l: bool, right: math.Vec3, left: math.Vec3, id: u32) -> Bend {
     if r && l && stood_on(v.apex, right, left) { return .Straight }
     if r || side_of(v.apex, v.right, right) >= 0.0 {
         if beyond(side_of(v.apex, v.left, right), v.apex, v.left) && !l { return .Left }
@@ -104,7 +109,7 @@ fn Reach.leap(v: Reach, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3, 
 }
 
 /// One way to have come through a link. Search nodes are links, numbered through the whole mesh.
-@derive(Copy) struct Label { shut: bool = false, exact: bool, least: f32, at_a: f32, at_b: f32, from: u32, link: u32, poly: u32, node: u32, next: u32, reach: Reach, a: math.Vec3, b: math.Vec3 }
+@derive(Copy) struct Label { shut: bool = false, bent_left: bool = false, bent_right: bool = false, crossed: bool = true, known: bool = false, exact: bool, area: u8 = 0, least: f32 = 0.0, at_a: f32 = 0.0, at_b: f32 = 0.0, from: u32, link: u32, poly: u32, back: u32 = NOWHERE, node: u32, next: u32 = NOWHERE, depth: u32 = 0, reach: Reach, a: math.Vec3, b: math.Vec3 }
 @derive(Copy) struct Portal { right: math.Vec3, left: math.Vec3, id: u32 }
 @derive(Copy) struct Entry { f: f32, r: u32 }
 /// Working memory for searches. Keep one per thread and use it again; the answers never depend on it.
@@ -115,7 +120,14 @@ pub struct Search {
     mark: u32 = 0
     pool: Vec<Label> = []
     used: u64 = 0
-    row: Vec<Portal> = []
+    /// Labels from `row_of` backwards.
+    row: Vec<u32> = []
+    row_of: u32 = NOWHERE
+    /// What `Search.bent` found, two for each label.
+    turned: Vec<Reach> = []
+    /// Labels in the order they were opened, and those `Search.crossing` still has to do.
+    seen: Vec<u32> = []
+    trail: Vec<u32> = []
     heap: Vec<Entry> = []
     size: u64 = 0
     /// Tiles a big search is held to.
@@ -138,18 +150,29 @@ fn Search.push(mut s: Search, e: Entry) {
     }
     s.heap[i] = e
 }
+/// Takes the least out. The gap goes down to the bottom first, always to the lesser child, and the last entry climbs from there: it nearly always
+/// belongs low. Which child is less nobody can foresee, so it is added up and not branched on. All ends in the same place as if the entry had sunk.
 fn Search.pop(mut s: Search) -> Entry {
     let top = s.heap[0]
     s.size -= 1
-    let e = s.heap[s.size]
-    let i: u64 = 0
-    loop {
-        let c = i * 2 + 1
-        if c >= s.size { break }
-        if c + 1 < s.size && s.heap[c + 1].f < s.heap[c].f { c += 1 }
-        if s.heap[c].f >= e.f { break }
+    let n = s.size
+    let e = s.heap[n]
+    let (i, c) = (0u64, 2u64)
+    while c < n {
+        c -= if s.heap[c - 1].f <= s.heap[c].f { 1u64 } else { 0u64 }
         s.heap[i] = s.heap[c]
         i = c
+        c = i * 2 + 2
+    }
+    if c == n {
+        s.heap[i] = s.heap[c - 1]
+        i = c - 1
+    }
+    while i > 0 {
+        let up = (i - 1) / 2
+        if s.heap[up].f < e.f { break }
+        s.heap[i] = s.heap[up]
+        i = up
     }
     s.heap[i] = e
     top
@@ -165,63 +188,162 @@ fn Search.begin(mut s: Search, nodes: u64) {
     s.used = 0
     s.size = 0
     s.opened = 0
+    s.row_of = NOWHERE
+    s.seen.clear()
 }
 /// Labels kept on one node: a wide portal can be reached round several corners, each best for one end of it.
 const LABELS: u32 = 4
 /// Ways filed in one search before it stops walking corners for exact costs. In a long search they cost a third more time, and what they would save is lost in its length.
 const EXACT: u64 = 256
-/// Makes the three costs of label `id` exact, which `Reach.across` may put too low where the string bends more than once.
-fn Search.exact(mut s: Search, l: Label, id: u32) -> Label {
-    Label { exact: true, at_a: s.walk(l, l.a, id), at_b: s.walk(l, l.b, id), least: s.walk(l, nearest_on(l.reach.apex, l.a, l.b), id), ..l }
+/// The three costs of label `id` made exact, which `Reach.across` may put too low where the string bends more than once.
+fn Search.exact(mut s: Search, id: u32) -> Costs {
+    let o = id.to_u64()
+    s.pool[o].estimate()
+    let (from, v, p, q) = (s.pool[o].from, s.pool[o].reach, s.pool[o].a, s.pool[o].b)
+    // What lies in view was exact from the start.
+    let c = s.pool[o].costs()
+    if v.hides(p) { c.a = s.walk(v, from, p, id) }
+    if v.hides(q) { c.b = s.walk(v, from, q, id) }
+    let near = nearest_on(v.apex, p, q)
+    if v.hides(near) { c.least = s.walk(v, from, near, id) }
+    c
 }
+/// The same, and kept: from then on others are measured by them.
+fn Search.make_exact(mut s: Search, id: u32) -> Costs {
+    let c = s.exact(id)
+    s.pool[id.to_u64()].set_exact(c)
+    c
+}
+fn Label.set_exact(mut l: Label, c: Costs) {
+    l.exact = true
+    l.least = c.least
+    l.at_a = c.a
+    l.at_b = c.b
+}
+fn Reach.hides(v: Reach, p: math.Vec3) -> bool { side_of(v.apex, v.right, p) < 0.0 || side_of(v.apex, v.left, p) > 0.0 }
 /// Cost of the way to a point on the portal of label `id`.
-fn Search.walk(mut s: Search, l: Label, p: math.Vec3, id: u32) -> f32 {
-    let v = l.reach
+fn Search.walk(mut s: Search, view: Reach, from: u32, p: math.Vec3, id: u32) -> f32 {
+    let v = view
     let b = v.toward(p)
-    if !(b is .Straight) {
-        v.bend(b)
-        s.wind(mut v, l.from, Portal { right: p, left: p, id })
-    }
+    if !(b is .Straight) { s.round_corner(mut v, b, from, Portal { right: p, left: p, id }) }
     v.g + v.apex.distance(p)
 }
-fn Label.as_good(o: Label, l: Label) -> bool { o.least <= l.least + 0.001 && o.at_a <= l.at_a + 0.001 && o.at_b <= l.at_b + 0.001 }
-/// Files a way to a node unless one already there is as good at both ends of the portal `a..b` and between.
+/// What it takes to a portal: to its nearest point and to both ends.
+@derive(Copy) struct Costs { least: f32, a: f32, b: f32 }
+fn Label.costs(l: Label) -> Costs { Costs { least: l.least, a: l.at_a, b: l.at_b } }
+/// All that is asked of a way already there.
+@derive(Copy) struct Rival { cost: Costs, next: u32, shut: bool, exact: bool }
+fn Label.rival(mut l: Label) -> Rival {
+    l.estimate()
+    Rival { cost: Costs { least: l.least, a: l.at_a, b: l.at_b }, next: l.next, shut: l.shut, exact: l.exact }
+}
+fn Costs.as_good(o: Costs, c: Costs) -> bool { o.least <= c.least + 0.001 && o.a <= c.a + 0.001 && o.b <= c.b + 0.001 }
+fn Costs.beats(c: Costs, o: Costs) -> bool { c.least <= o.least && c.a <= o.a && c.b <= o.b }
+/// A way to a node through the portal `a..b`.
+fn Label.new(node: u32, poly: u32, link: u32, from: u32, v: Reach, a: math.Vec3, b: math.Vec3) -> Label { Label { exact: from == NOWHERE, from, link, poly, node, reach: v, a, b } }
+/// Makes a draft, whose view is there already, the way through link `l` out of polygon `back`.
+fn Label.enter(mut o: Label, node: u32, l: Link, link: u32, from: u32, back: u32, depth: u32, crossed: bool) {
+    o.shut = false
+    o.crossed = crossed
+    o.known = false
+    o.exact = false
+    o.bent_left = false
+    o.bent_right = false
+    o.area = l.area
+    o.from = from
+    o.link = link
+    o.poly = l.to
+    o.back = back
+    o.node = node
+    o.depth = depth
+    o.a = l.c
+    o.b = l.d
+}
+/// Estimates the three costs. Most nodes are reached by one way only, and then nobody asks for them.
+fn Label.estimate(mut l: Label) {
+    if l.known { return }
+    let v = l.reach
+    l.least = v.across(nearest_on(v.apex, l.a, l.b))
+    l.at_a = v.across(l.a)
+    l.at_b = v.across(l.b)
+    l.known = true
+}
+/// Files a way unless one already there is as good.
+fn Search.reach(mut s: Search, key: f32, l: Label) {
+    s.room()
+    let z = s.used
+    s.pool[z] = l
+    if l.from != NOWHERE { s.pool[z].depth = s.pool[l.from.to_u64()].depth + 1 }
+    if !s.refuses() { s.file(key) }
+}
+/// Makes room for a draft: the label behind the last one filed.
+fn Search.room(mut s: Search) {
+    if s.used == s.pool.len() { for _i in 0..std.num.max(s.pool.len(), 256) { s.pool.push(Label.new(0, 0, NOWHERE, NOWHERE, Reach.start(math.Vec3.ZERO, 0.0, 0), math.Vec3.ZERO, math.Vec3.ZERO)) } }
+}
+/// Is a way already at the node of the draft as good at both ends of the portal and between? Those there that are worse at all three are closed.
 /// Costs begin as estimates that are never too high. They are made exact only where a way would be refused or closed for good:
 /// walking the corners for all took twice the time.
-fn Search.reach(mut s: Search, node: u32, poly: u32, link: u32, from: u32, key: f32, v: Reach, a: math.Vec3, b: math.Vec3) {
-    let n = node.to_u64()
-    let first = if s.stamp[n] == s.mark { s.head[n] } else { NOWHERE }
-    let l = Label { least: v.across(nearest_on(v.apex, a, b)), at_a: v.across(a), at_b: v.across(b), exact: from == NOWHERE, from, link, poly, node, next: first, reach: v, a, b }
+fn Search.refuses(mut s: Search) -> bool {
+    let z = s.used
+    let n = s.pool[z].node.to_u64()
+    if s.stamp[n] != s.mark {
+        s.pool[z].next = NOWHERE
+        return false
+    }
     let count: u32 = 0
-    let i = first
+    let i = s.head[n]
+    s.pool[z].next = i
+    s.pool[z].estimate()
+    let c = s.pool[z].costs()
     while i != NOWHERE {
         let k = i.to_u64()
-        let o = s.pool[k]
-        i = o.next
-        if o.as_good(l) {
-            if s.used > EXACT { return }
-            if !o.exact {
-                o = s.exact(o, k.to_u32())
-                s.pool[k] = o
-            }
-            if o.as_good(l) { return }
-            if !l.exact { l = s.exact(l, s.used.to_u32()) }
-            if o.as_good(l) { return }
-        } else if !o.shut && l.least <= o.least && l.at_a <= o.at_a && l.at_b <= o.at_b {
-            if !l.exact && s.used <= EXACT { l = s.exact(l, s.used.to_u32()) }
-            if l.least <= o.least && l.at_a <= o.at_a && l.at_b <= o.at_b {
+        let w = s.pool[k].rival()
+        i = w.next
+        let o = w.cost
+        if o.as_good(c) {
+            if s.used > EXACT { return true }
+            if !w.exact { o = s.make_exact(k.to_u32()) }
+            if o.as_good(c) { return true }
+            if !s.pool[z].exact { c = s.make_exact(z.to_u32()) }
+            if o.as_good(c) { return true }
+        } else if !w.shut && c.beats(o) {
+            if !s.pool[z].exact && s.used <= EXACT { c = s.make_exact(z.to_u32()) }
+            if c.beats(o) {
                 s.pool[k].shut = true
                 continue
             }
         }
         count += 1
     }
-    if count >= LABELS { return }
-    if s.used == s.pool.len() { for _i in 0..std.num.max(s.pool.len(), 256) { s.pool.push(l) } }
-    s.pool[s.used] = l
+    count >= LABELS
+}
+/// Would `Search.refuses` refuse any way from label `from` to the portal `a..b` of that node? Told from straight lines, which no way undercuts, before
+/// a string is pulled. False where that is not sure, where the way might close another, and as long as exact costs count. A third of all ways is refused, and most of them here.
+fn Search.hopeless(mut s: Search, node: u32, from: u32, a: math.Vec3, b: math.Vec3) -> bool {
+    let n = node.to_u64()
+    if s.used <= EXACT || s.stamp[n] != s.mark { return false }
+    let (g, apex) = (s.pool[from.to_u64()].reach.g * (1.0 - SURE) - SURE * 1000.0, s.pool[from.to_u64()].reach.apex)
+    let c = Costs { least: g + apex.distance(nearest_on(apex, a, b)), a: g + apex.distance(a), b: g + apex.distance(b) }
+    let i = s.head[n]
+    while i != NOWHERE {
+        let k = i.to_u64()
+        let w = s.pool[k].rival()
+        let o = w.cost
+        if o.as_good(c) { return true }
+        if !w.shut && c.beats(o) { return false }
+        i = w.next
+    }
+    false
+}
+/// More than rounding could add up to, as a share of the way and for one kilometre at least.
+const SURE: f32 = 0.000002
+/// Puts the draft on the heap by its `key`, first in the list of its node.
+fn Search.file(mut s: Search, key: f32) {
+    let z = s.used
+    let n = s.pool[z].node.to_u64()
     s.stamp[n] = s.mark
-    s.head[n] = s.used.to_u32()
-    s.push(Entry { f: key, r: s.used.to_u32() })
+    s.head[n] = z.to_u32()
+    s.push(Entry { f: key, r: z.to_u32() })
     s.used += 1
 }
 
@@ -230,41 +352,177 @@ fn Search.onward(mut s: Search, i: u32, right: math.Vec3, left: math.Vec3) -> Re
     let id = s.used.to_u32()
     let v = s.pool[i.to_u64()].reach
     let b = v.narrow(right, left, id)
-    if !(b is .Straight) {
-        v.bend(b)
-        s.wind(mut v, i, Portal { right, left, id })
-    }
+    if !(b is .Straight) { s.round_corner(mut v, b, i, Portal { right, left, id }) }
     v
 }
+/// Bends a view that came through label `i` and was narrowed by `last` round the corner on side `b`.
+fn Search.round_corner(mut s: Search, mut v: Reach, b: Bend, i: u32, last: Portal) {
+    let k = if b is .Left { v.left_at } else { v.right_at }
+    if k == last.id || s.pool[i.to_u64()].depth < s.pool[k.to_u64()].depth + SHORT || !v.like(s.pool[i.to_u64()].reach, b) {
+        v.bend(b)
+        s.wind(mut v, i, last)
+        return
+    }
+    let at = v.at
+    v = s.bent(i, b)
+    v.at = at
+    let more = v.narrow(last.right, last.left, last.id)
+    if !(more is .Straight) {
+        v.bend(more)
+        s.wind(mut v, i, last)
+    }
+}
+/// Would both turn round the same corner on side `b`, at the same cost to the last bit?
+fn Reach.like(v: Reach, o: Reach, b: Bend) -> bool {
+    v.g == o.g && v.apex == o.apex && v.turn == o.turn && (if b is .Left { v.left_at == o.left_at && v.left == o.left } else { v.right_at == o.right_at && v.right == o.right })
+}
+/// The view of label `i` once it has turned round its corner on side `b` and gone on through the portals up to its own.
+/// All labels behind it that turn there begin with this, so it is kept, and made from what is kept of the label before.
+fn Search.bent(mut s: Search, i: u32, b: Bend) -> Reach {
+    let side: u64 = if b is .Left { 0 } else { 1 }
+    let v = s.pool[i.to_u64()].reach
+    let c = v
+    c.bend(b)
+    let k = i
+    loop {
+        let o = k.to_u64()
+        if if side == 0 { s.pool[o].bent_left } else { s.pool[o].bent_right } {
+            c = s.turned[o * 2 + side]
+            break
+        }
+        if k == c.left_at { break }
+        k = s.pool[o].from
+        if k != c.left_at && !v.like(s.pool[k.to_u64()].reach, b) {
+            // Dear ground or a door in between: added up in another order, the last bits would differ.
+            k = c.left_at
+            break
+        }
+    }
+    if k != i {
+        let o = i.to_u64()
+        let last = Portal { right: s.pool[o].a, left: s.pool[o].b, id: i }
+        s.pull(mut c, i, s.back_to(i, k), 1, last)
+        if s.turned.len() < s.pool.len() * 2 { for _i in s.turned.len()..s.pool.len() * 2 { s.turned.push(c) } }
+        s.turned[o * 2 + side] = c
+        if side == 0 { s.pool[o].bent_left = true } else { s.pool[o].bent_right = true }
+    }
+    c
+}
+/// Fewer portals than this are gone through again sooner than looked up.
+const SHORT: u32 = 6
+/// The same into the draft. Made in place, because moving a label costs more than most of what is worked out for it.
+fn Search.draft(mut s: Search, i: u32, on_apex: (bool, bool), right: math.Vec3, left: math.Vec3) {
+    s.room()
+    let z = s.used
+    s.pool[z].reach = s.pool[i.to_u64()].reach
+    let b = s.pool[z].reach.narrowed(on_apex.0, on_apex.1, right, left, z.to_u32())
+    if !(b is .Straight) {
+        let v = s.pool[z].reach
+        s.round_corner(mut v, b, i, Portal { right, left, id: z.to_u32() })
+        s.pool[z].reach = v
+    }
+}
+/// Which sides of the view, right and left, still lie on the apex.
+fn Reach.unopened(v: Reach) -> (bool, bool) { (flat_same(v.apex, v.right), flat_same(v.apex, v.left)) }
 /// From a corner where the string bends on through the portals since, those of label `i` and before, and then through `last`. Every further bend begins again behind the portal
 /// of its corner, and that is a later one each time: both sides start on the apex, `narrow` never bends round one that is there, and only later portals move them. So it ends.
 fn Search.wind(mut s: Search, mut c: Reach, i: u32, last: Portal) {
     if c.left_at == last.id { return }
-    s.row.clear()
-    s.row.push(last)
-    let k = i
-    while k != c.left_at {
-        let o = s.pool[k.to_u64()]
-        s.row.push(Portal { right: o.a, left: o.b, id: k })
-        k = o.from
-    }
-    let n = s.row.len()
-    while n > 0 {
-        let e = s.row[n - 1]
-        let b = c.narrow(e.right, e.left, e.id)
-        n -= 1
-        if !(b is .Straight) {
-            c.bend(b)
-            while n < s.row.len() && s.row[n].id != c.left_at { n += 1 }
+    s.pull(mut c, i, s.back_to(i, c.left_at), 0, last)
+}
+/// Takes a view on through the portals of `n` labels up to number `stop` of those from `i` backwards, and then through `last`. This is `Reach.narrow` over
+/// and over, in one loop for speed: most steps of a search are taken here.
+fn Search.pull(mut s: Search, mut c: Reach, i: u32, first: u64, stop: u64, last: Portal) {
+    let n = first
+    loop {
+        let (ax, az) = (c.apex.x, c.apex.z)
+        let (rx, rz, lx, lz) = (c.right.x - ax, c.right.z - az, c.left.x - ax, c.left.z - az)
+        let (r, l) = (rx * rx + rz * rz < 0.000001, lx * lx + lz * lz < 0.000001)
+        let b: Bend = .Straight
+        loop {
+            let e = last
+            if n > stop {
+                let k = s.row[n - 1].to_u64()
+                e = Portal { right: s.pool[k].a, left: s.pool[k].b, id: k.to_u32() }
+            }
+            let (px, pz, qx, qz) = (e.right.x - ax, e.right.z - az, e.left.x - ax, e.left.z - az)
+            if !(r && l && stood_on(c.apex, e.right, e.left)) {
+                if r || rz * px - rx * pz >= 0.0 {
+                    let off = lz * px - lx * pz
+                    if off > 0.0 && !l && off * off > 0.000001 * (lx * lx + lz * lz) {
+                        b = .Left
+                        break
+                    }
+                    rx = px
+                    rz = pz
+                    r = px * px + pz * pz < 0.000001
+                    c.right = e.right
+                    c.right_at = e.id
+                }
+                if l || lz * qx - lx * qz <= 0.0 {
+                    let off = -(rz * qx - rx * qz)
+                    if off > 0.0 && !r && off * off > 0.000001 * (rx * rx + rz * rz) {
+                        b = .Right
+                        break
+                    }
+                    lx = qx
+                    lz = qz
+                    l = qx * qx + qz * qz < 0.000001
+                    c.left = e.left
+                    c.left_at = e.id
+                }
+            }
+            if n <= stop { return }
+            n -= 1
         }
+        c.bend(b)
+        if c.left_at == last.id { return }
+        n = s.back_to(i, c.left_at)
     }
+}
+/// Labels from `i` back to `k`, without that one: `row` holds them. It is mostly there already, for the ways on from one label ask one after the other.
+fn Search.back_to(mut s: Search, i: u32, k: u32) -> u64 {
+    if s.row_of != i {
+        s.row.clear()
+        s.row.push(i)
+        s.row_of = i
+    }
+    let n = (s.pool[i.to_u64()].depth - s.pool[k.to_u64()].depth).to_u64()
+    while s.row.len() < n {
+        let o = s.row[s.row.len() - 1]
+        s.row.push(s.pool[o.to_u64()].from)
+    }
+    n
 }
 
 /// Extra cost in metres of entering a polygon, or below 0 when it is barred.
-fn Mesh.toll(m: Mesh, p: Poly, f: Filter) -> f32 {
-    if (f.allow >> p.area.to_u32()) & 1 == 0 { return -1.0 }
-    if p.door != 0 && m.shut[p.door.to_u64()] { return f.door_wait }
+fn Mesh.toll(m: Mesh, area: u8, door: u16, f: Filter) -> f32 {
+    if (f.allow >> area.to_u32()) & 1 == 0 { return -1.0 }
+    if door != 0 && m.shut[door.to_u64()] { return f.door_wait }
     0.0
+}
+/// Where a way to `goal` crosses the portal of label `i`. Told from where it crossed the ones before, and only when somebody asks.
+fn Search.crossing(mut s: Search, i: u32, goal: math.Vec3) -> math.Vec3 {
+    let k = i
+    s.trail.clear()
+    while !s.pool[k.to_u64()].crossed {
+        s.trail.push(k)
+        k = s.pool[k.to_u64()].from
+    }
+    let at = s.pool[k.to_u64()].reach.at
+    let n = s.trail.len()
+    while n > 0 {
+        n -= 1
+        let o = s.trail[n].to_u64()
+        at = through(at, goal, s.pool[o].a, s.pool[o].b)
+        s.pool[o].reach.at = at
+        s.pool[o].crossed = true
+    }
+    at
+}
+fn Mesh.barred(m: Mesh, r: u32, f: Filter) -> bool {
+    let p = m.tiles[tile_of(r)].poly[poly_of(r)]
+    m.toll(p.area, p.door, f) < 0.0
 }
 /// The point of a portal on the shortest way from `p` to `goal` over it. When both are on the same side the goal is
 /// mirrored, as light would do.
@@ -311,54 +569,72 @@ fn Mesh.search(m: Mesh, mut s: Search, from: Spot, goal: Spot, f: Filter) -> Pat
     let origin = m.links()
     s.begin(origin.to_u64() + 2)
     let first = from.pos.distance(goal.pos)
-    s.reach(origin, from.poly, NOWHERE, NOWHERE, first, Reach.start(from.pos, 0.0, 0), from.pos, from.pos)
+    s.reach(first, Label { area: m.tiles[tile_of(from.poly)].poly[poly_of(from.poly)].area, ..Label.new(origin, from.poly, NOWHERE, NOWHERE, Reach.start(from.pos, 0.0, 0), from.pos, from.pos) })
     let (best, best_h) = (0u32, first)
     let arrived = false
     let cost: f32 = 0.0
     while s.size > 0 {
         let i = s.pop().r
-        let e = s.pool[i.to_u64()]
-        if e.shut { continue }
-        s.pool[i.to_u64()].shut = true
+        let here = i.to_u64()
+        if s.pool[here].shut { continue }
+        s.pool[here].shut = true
         s.opened += 1
-        let r = e.poly
-        if e.node == origin + 1 {
+        let r = s.pool[here].poly
+        if s.pool[here].node == origin + 1 {
             arrived = true
-            best = e.from
-            cost = e.least
+            best = s.pool[here].from
+            s.pool[here].estimate()
+            cost = s.pool[here].least
             break
         }
         if r == goal.poly {
             // Now that the way is known to the last polygon, its true length decides when it is taken.
             let q = s.onward(i, goal.pos, goal.pos)
             let whole = q.onto(goal.pos)
-            s.reach(origin + 1, r, NOWHERE, i, whole, Reach.start(goal.pos, whole, 0), goal.pos, goal.pos)
+            s.reach(whole, Label.new(origin + 1, r, NOWHERE, i, Reach.start(goal.pos, whole, 0), goal.pos, goal.pos))
         }
-        let v = e.reach
-        let back = if e.from == NOWHERE { NOWHERE } else { s.pool[e.from.to_u64()].poly }
-        let h = v.at.distance(goal.pos)
-        if h < best_h {
-            best_h = h
-            best = i
-        }
+        s.seen.push(i)
         let t = tile_of(r)
-        let dear = f.cost[m.tiles[t].poly[poly_of(r)].area.to_u64()] - 1.0
+        let back = s.pool[here].back
+        let depth = s.pool[here].depth + 1
+        let dear = f.cost[s.pool[here].area.to_u64()] - 1.0
+        let on_apex = s.pool[here].reach.unopened()
         let j = m.joins[t]
         for k in j.first[poly_of(r)]..j.first[poly_of(r) + 1] {
             let l = j.link[k.to_u64()]
             if l.to == back || (l.kind != WALK_LINK && !f.links) { continue }
-            let u = tile_of(l.to)
-            if s.hold != 0 && s.held[u] != s.hold { continue }
-            let toll = m.toll(m.tiles[u].poly[poly_of(l.to)], f)
+            if s.hold != 0 && s.held[tile_of(l.to)] != s.hold { continue }
+            let toll = m.toll(l.area, l.door, f)
             if toll < 0.0 { continue }
-            let q = s.onward(i, l.a, l.b)
-            q.at = through(v.at, goal.pos, l.a, l.b)
-            q.g += toll + dear * v.at.distance(q.at)
-            if l.kind != WALK_LINK { q = q.leap(l.a, l.b, l.c, l.d, l.cost + f.link_cost, s.used.to_u32()) }
-            s.reach(m.link_base[t] + k, l.to, k, i, q.onto(goal.pos), q, l.c, l.d)
+            if dear >= 0.0 && l.kind == WALK_LINK && s.hopeless(m.link_base[t] + k, i, l.c, l.d) { continue }
+            s.draft(i, on_apex, l.a, l.b)
+            let z = s.used
+            // Where the portal is crossed matters only to dear ground and leaps, and to a search that finds no way.
+            let plain = dear == 0.0 && l.kind == WALK_LINK
+            if plain { s.pool[z].reach.g += toll } else {
+                let at = s.crossing(i, goal.pos)
+                let on = through(at, goal.pos, l.a, l.b)
+                s.pool[z].reach.at = on
+                s.pool[z].reach.g += if dear != 0.0 { toll + dear * at.distance(on) } else { toll }
+            }
+            if l.kind != WALK_LINK { s.pool[z].reach = s.pool[z].reach.leap(l.a, l.b, l.c, l.d, l.cost + f.link_cost, z.to_u32()) }
+            s.pool[z].enter(m.link_base[t] + k, l, k, i, r, depth, !plain)
+            if s.refuses() { continue }
+            s.file(s.pool[z].reach.onto(goal.pos))
         }
     }
-    let p = Path { partial: !arrived, epoch: m.epoch, cost: if arrived { cost } else { s.exact(s.pool[best.to_u64()], best).least } }
+    if !arrived {
+        // No way there: go as near as one can. The first that was as near counts.
+        for k in 0..s.seen.len() {
+            let i = s.seen[k]
+            let h = s.crossing(i, goal.pos).distance(goal.pos)
+            if h < best_h {
+                best_h = h
+                best = i
+            }
+        }
+    }
+    let p = Path { partial: !arrived, epoch: m.epoch, cost: if arrived { cost } else { s.exact(best).least } }
     let i = best
     while i != NOWHERE {
         let v = s.pool[i.to_u64()]
@@ -379,7 +655,7 @@ fn Mesh.search(m: Mesh, mut s: Search, from: Spot, goal: Spot, f: Filter) -> Pat
 }
 /// Is every polygon of a path still there, and every door on it as passable as the filter wants?
 pub fn Mesh.fresh(m: Mesh, p: Path, f: Filter) -> bool {
-    for r in p.polys { if m.stamp[tile_of(r)] > p.epoch || m.toll(m.tiles[tile_of(r)].poly[poly_of(r)], f) < 0.0 { return false } }
+    for r in p.polys { if m.stamp[tile_of(r)] > p.epoch || m.barred(r, f) { return false } }
     p.polys.len() > 0
 }
 

@@ -53,17 +53,17 @@ Building and 60 ticks of `nav` in `games/same`, before and after the work on 0.5
 
 **Short ways** (up to 8 m to each side) on ten rough lands, against the corners that see each other, before → after the string and its estimates were mended for 0.9: more than a tenth longer one way than back 43 → 0 of 17,551; longer than they had to be by a tenth 47 → 0, by a hundredth 129 → 18 of 35,102.
 
-What that costs, one fast core of an Intel Core Ultra 9 285K (Linux, shared machine), median and slowest search in µs, before → after:
+What a search takes since then, one small core of an Intel Core Ultra 9 285K (Linux, shared machine), least of eight runs, median and slowest search in µs, before the mends → now:
 
-| | short, up to 8 m to each side | from end to end |
-|---|---|---|
-| maze of 40 m | 0.59 → 0.66, 12 → 27 | 3.9 → 5.0, 22 → 41 |
-| arena of 160 m | 0.57 → 0.62, 9 → 13 | 20 → 30, 83 → 132 |
-| rough land of 200 m | 1.2 → 1.4, 445 → 550 | 179 → 242, 567 → 727 |
-| rough valley of 512 m | 1.6 → 1.8, 291 → 400 | 1,389 → 1,666, 2,653 → 3,168 |
-| 200 m of `worlds.Endless` | 0.53 → 0.58, 1.0 → 1.1 | 13 → 18, 97 → 177 |
+| | to 8 m away | across |
+| --- | --- | --- |
+| maze of 40 m | 0.61 → 0.53, 11 → 20 | 4.4 → 4.2, 25 → 35 |
+| arena of 160 m | 0.57 → 0.49, 8 → 9 | 24 → 24, 100 → 110 |
+| rough land of 200 m | 1.3 → 1.3, 517 → 475 | 211 → 213, 664 → 628 |
+| rough valley of 512 m | 1.2 → 1.1, 310 → 307 | 1,569 → 1,313, 2,945 → 2,453 |
+| 200 m of `worlds.Endless` | 0.54 → 0.43, 1.0 → 0.8 | 16 → 12, 116 → 144 |
 
-A tick with 2,000 walkers in the arena who choose new goals every second, all on that one core: 1.08 → 1.35 ms, a shared route 1.22 → 1.32 ms.
+A tick with 2,000 walkers in the arena who choose new goals every second, all on that one core: 1.29 → 1.33 ms, a shared route 1.43 → 1.51 ms. The longest tick is one full of new searches: with 500 walkers on the rough land 34 → 37 ms on one core. `Crowd.plans_per_tick` (64) spreads them: 16 takes less than half of that, and the last of the 500 has its path after half a second instead of an eighth.
 
 Against a 10 cm grid of any-angle paths: mean length 1.003, worst 1.10; routes 1.002. Demo at 1080p, least seen on a shared GPU: town 2 ms opaque, 0.3 late; arena 2.9 opaque, 0.1 late.
 
