@@ -455,6 +455,7 @@ static PipeRec *pipe_now(uint32_t p) { PipeRec *r = by_hand ? get(PIPE, p) : NUL
 static PipeRec *pipe_single(uint32_t p) { PipeRec *r = get(PIPE, p); if (!r || !many_of(r)) return pipe_now(p); r = single_of(r); refresh(r); if (!r->r) { bones_fail("pipeline %u could not be compiled for one sample a pixel", p); return NULL; } return r; }
 // Pictures of one sample come from now on, or no more. Whether all that was drawn with is there for them: natively it is made when it is first used.
 uint32_t bones_gpu_single(uint32_t on) { ones = on; return 1; }
+uint32_t bones_gpu_aside(const uint32_t *w, size_t n) { (void)w; (void)n; return 0; } // only browsers have a second program
 static int lone(uint32_t id) { ViewRec *w = id & 0x80000000u ? NULL : get(VIEW, id); TexRec *t = get(TEX, w ? w->tex : id & 0x7fffffffu); return t && t->samples < 2; }
 #ifdef BONES_HOST_TEST
 int bones_gpu_made(uint32_t p) { PipeRec *r = get(PIPE, p); return r && (r->r || r->c); }
