@@ -15,7 +15,7 @@ tools/bones graft pack my_first build/my_first-1.0.graft      # the file for pla
 ```
 1. **Read `games/GAME_api/api.blood` first.** `Event` is all a graft hears, `World` all it may ask for. When the wish of your user is not in it, say so: no graft can do it, only the game's author, with a new line there.
 2. Rules go into `on(mut m: Mine, e: Event)`. What it remembers lives in the struct, with `@derive(nerve.Data)`, so that saves carry it. Chance comes from `nerve.Me.random()`.
-3. Models, sounds and pictures lie in its `assets/`. A file with the name of one of the game's replaces it: that alone makes a new look, without code.
+3. Models, sounds and pictures lie in its `assets/`. A file with the name of one of the game's replaces it: that alone makes a new look, without code. New armour and weapons (`gear.txt.add`) only in a game that has equipment itself.
 4. A graft that breaks, or takes more than 3 million instructions a tick, is let go of, and the log says in which function. It is about 25 times slower than the game's code: a few hundred things, no physics.
 
 ## A game that takes grafts
