@@ -51,6 +51,9 @@ struct Narrow {
     first: Vec<u32> = []
     touch: Vec<u8> = []
     stand: Vec<Stand> = []
+    /// For each pair a direction that was seen to part the two, in the space of the one that goes first, see `pack_way`. It only saves looking for one again: with or without
+    /// it the same comes out, so it is in no snapshot.
+    way: Vec<u32> = []
     cands: Vec<Cand> = []
     ids: Vec<u32> = []
     tiles: Vec<Tile> = []
@@ -60,7 +63,7 @@ struct Narrow {
 const CHUNK: u64 = 64
 test "no two threads that find contacts write to one line of memory" {
     // What a chunk needs, and a whole line of the widest kind more.
-    assert std.mem.size_of<Narrow>() >= 24 * 7 + 128
+    assert std.mem.size_of<Narrow>() >= 24 * 8 + 128
 }
 
 /// Works out the contacts of every pair.
@@ -83,23 +86,25 @@ fn World.narrow_chunk(w: World, c: u64, mut o: Narrow) {
     o.first.clear()
     o.touch.clear()
     o.stand.clear()
+    o.way.clear()
     let end = std.num.min((c + 1) * CHUNK, w.pairs.len())
     for i in c * CHUNK..end {
         o.first.push(o.m.len().to_u32())
         let touch = w.touch_pair(i, mut o)
         o.touch.push(if touch { 1 } else { 0 })
+        if o.way.len() < o.touch.len() { o.way.push(0) }
     }
     o.first.push(o.m.len().to_u32())
 }
 /// Where last tick's contacts of a pair lie: in which list, and from where to where.
-@derive(Copy) struct Last { woken: bool, c: u64, lo: u64, hi: u64 }
+@derive(Copy) struct Last { woken: bool, c: u64, lo: u64, hi: u64, way: u32 }
 fn World.last(w: World, i: u64) -> Last {
     let s = w.src[i]
-    if s == NONE { return Last { woken: true, c: 0, lo: 0, hi: 0 } }
+    if s == NONE { return Last { woken: true, c: 0, lo: 0, hi: 0, way: 0 } }
     let woken = s & 0x80000000 != 0
     let (c, k) = if woken { (0u64, (s & 0x7fffffff).to_u64()) } else { (s.to_u64() / CHUNK, s.to_u64() % CHUNK) }
     let q = w.last_list(woken, c)
-    Last { woken, c, lo: q.first[k].to_u64(), hi: q.first[k + 1].to_u64() }
+    Last { woken, c, lo: q.first[k].to_u64(), hi: q.first[k + 1].to_u64(), way: if woken { 0 } else { q.way[k] } }
 }
 @inline(always) fn World.last_list(w: World, woken: bool, c: u64) -> view Narrow { if woken { w.s.woken } else { w.old[c] } }
 fn World.touch_pair(w: World, i: u64, mut o: Narrow) -> bool {
@@ -142,13 +147,26 @@ fn World.touch_pair(w: World, i: u64, mut o: Narrow) -> bool {
         return touch
     }
     let margin = if trigger { 0.0 } else { SPECULATE + room }
+    let d0 = w.pos[kb].sub(w.pos[ka])
+    let single = sa.kind == .Convex && sb.kind == .Convex
+    if l.way != 0 && single {
+        let n = unpack_way(l.way)
+        let nw = mv(w.m[a], n)
+        if parted(w.pool, sa.pieces[0], sb.pieces[0], if a == ka { d0 } else { d0.neg() }, n, nw, tmv(w.m[b], nw), margin + 0.001) {
+            o.way.push(l.way)
+            return false
+        }
+    }
     o.cands.clear()
-    w.collide(a, b, margin, mut o)
-    if o.cands.len() == 0 { return false }
+    let way = V0
+    w.collide(a, b, margin, mut o, mut way)
+    if o.cands.len() == 0 {
+        if single { o.way.push(pack_way(way)) }
+        return false
+    }
     if trigger { return true }
     let touch = false
     let near_gap = if was { SPECULATE } else { 0.005 }
-    let d0 = w.pos[kb].sub(w.pos[ka])
     let e = stand(d0, w.rot[ka], w.rot[kb], room)
     let d = if a == ka { d0.neg() } else { d0 }
     for c in o.cands {
@@ -246,8 +264,8 @@ fn inherit(mut m: Manifold, prev: [Manifold]) {
     }
 }
 
-/// Appends contacts between bodies `a` and `b`, in world directions, from the centre of mass of `a`.
-fn World.collide(w: World, a: u64, b: u64, margin: f32, mut o: Narrow) {
+/// Appends contacts between bodies `a` and `b`, in world directions, from the centre of mass of `a`. `way`: what parts two that are of one piece each, if nothing is found.
+fn World.collide(w: World, a: u64, b: u64, margin: f32, mut o: Narrow, mut way: math.Vec3) {
     let sa = w.pool.shapes[w.shape[a].to_u64()]
     let sb = w.pool.shapes[w.shape[b].to_u64()]
     let (ma, mb) = (w.m[a], w.m[b])
@@ -269,7 +287,7 @@ fn World.collide(w: World, a: u64, b: u64, margin: f32, mut o: Narrow) {
                     if many && !meets(near_a, sb.boxes[z]) { continue }
                     let q = sb.pieces[z]
                     let (rb, ob) = if q.square { (mb, mv(mb, q.pos).add(d)) } else { (mm(mb, q.m), mv(mb, q.pos).add(d)) }
-                    collide_convex(w.pool, k.c, q.c, tmm(ra, rb), tmv(ra, ob.sub(oa)), margin, mut o.cands)
+                    collide_convex(w.pool, k.c, q.c, tmm(ra, rb), tmv(ra, ob.sub(oa)), margin, mut o.cands, mut way)
                 }
             }
             .Mesh => {
