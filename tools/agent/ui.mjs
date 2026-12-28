@@ -12,11 +12,11 @@ const NUMBER = /^(f32|f64|[ui](8|16|32|64))$/
 /// The structs and enums of a source that screens can show: Map of name to { fields: [[name, type]] } or { words: [] }.
 export function shapes(sources) {
   const out = new Map()
-  for (const raw of sources) { const src = raw.replace(/\/\/.*$/gm, ''); for (const m of src.matchAll(/@derive\(([^)]*)\)\s*(?:pub\s+|priv\s+)?(struct|enum)\s+(\w+)[^{]*\{/g)) {
+  for (const raw of sources) { const src = raw.replace(/"(?:\\.|[^"\\\n])*"|\/\/.*$/gm, t => t[0] === '"' ? '""' : ''); for (const m of src.matchAll(/@derive\(([^)]*)\)\s*(?:pub\s+|priv\s+)?(struct|enum)\s+(\w+)[^{]*\{/g)) {
     if (!/\bui\.Shown\b/.test(m[1])) continue; let i = m.index + m[0].length, deep = 1; const from = i; while (deep && i < src.length) { if ('{(['.includes(src[i])) deep++; else if ('})]'.includes(src[i])) deep--; i++ }
     const body = src.slice(from, i - 1)
     if (m[2] === 'enum') { out.set(m[3], { words: body.replace(/\([^)]*\)/g, '').split(/[\s,]+/).filter(w => /^[A-Z]\w*$/.test(w)) }); continue }
-    const flat = body.replace(/@ui\.Shown\(\s*skip[^)]*\)\s*(?:pub\s+)?\w+\s*:/g, '').replace(/"(?:\\.|[^"\\])*"/g, '""'), fields = []
+    const flat = body.replace(/@ui\.Shown\(\s*skip[^)]*\)\s*(?:pub\s+)?\w+\s*:/g, ''), fields = []
     for (const f of flat.matchAll(/(?:^|[\n,])\s*(?:pub\s+|priv\s+)?(\w+)\s*:\s*((?:[\w.]+)(?:<[\w.<>, ]+>)?)/g)) fields.push([f[1], f[2]])
     out.set(m[3], { fields })
   } }
@@ -97,7 +97,7 @@ export const UI = {
       if (a.do === 'add') {
         const [g0, n] = words, g = game(g0), e = all[n]; if (!e) throw new Refusal(n ? `there is no ready screen "${n}"` : 'which screen?', `bones ui add ${g} NAME, with one of: ${Object.keys(all).join(', ')}`); const as = a.as ?? n; if (!/^[a-z][a-z0-9_]*$/.test(as)) throw new Refusal(`"${as}" is no name for a screen`, 'small letters, digits and _')
         const files = graft(g, n, as, e), key = /^screen \S+.*\bkey=(\w+)/m.exec(e.ui)?.[1]
-        return { text: `${n} is in ${g}: ${files.join(', ')}\n${e.about}${key ? `\nIt opens with ${key.toUpperCase()}.` : ''}\nHow it looks: games/${g}/assets/${as}.ui, seen with: bones ui look ${g}/${as}\nWhat it shows and does: games/${g}/${as}.blood. Put your own things into g.${as}.\nThen: bones check ${g}, bones screenshot ${g}${key ? ` --play "Enter, wait 1s, ${key}, wait 1s"` : ''}` }
+        return { text: `${n} is in ${g}: ${files.join(', ')}\n${e.about}${key ? `\nIt opens with ${key.toUpperCase()}.` : ''}\nHow it looks: games/${g}/assets/${as}.ui, seen with: bones ui look ${g}/${as}\nWhat it shows and does: games/${g}/${as}.blood. Put your own things into g.${as}.\nThen: bones check ${g}, bones screenshot ${g}${key ? ` --play "wait 1s, press ${key.toUpperCase()}, wait 1s"` : ''}` }
       }
       const themes = a.theme ?? (a.all ? ALL.theme : 'Midnight'), sizes = a.size ?? (a.all ? ALL.size : 'wide'), out = a.out ? output(a.out, '.png') : ctx.session.path('shots', `ui-${Date.now().toString(36)}.png`)
       if (a.do === 'list' && !words.length) {

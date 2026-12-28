@@ -289,6 +289,47 @@ bones seq sheet games/NAME/assets/intro.film --times 0,2,4,6
 ```
 In a game: `kit.Film.open(k, "intro")`, `follow` once a frame, `show` instead of `Hero.film`.
 
+## screens
+packages: 
+about: display, inventory, shop: text files
+A screen of a game is a text file in its assets. It is taken anew while the game runs, as soon as you save it.
+```
+bones ui list                      the ready ones, with a picture
+bones ui add my_game bag           puts one into the game, with the Blood it needs, working at once
+bones ui look my_game/bag --all    five themes, desktop and phone, on one sheet in a second; no game needed
+bones ui check my_game/bag         every theme, six sizes, letters of 150 %, right to left
+bones check my_game                a wrong word or value in a screen: its line and what exists
+```
+```text
+screen bag key=i pad=y                                  // a window opens with key and pad button
+  window "Inventory"
+    row
+      grid items columns=8 cells=40                     // one for each of the list `items`
+        slot icon={icon} count={count} tone={rarity} picks=chosen moves=move
+      card w=220
+        column items at=chosen empty="Choose a thing"
+          heading "{name}"
+          button "Use" does=use off=count<1
+sample                                                  // for `ui look` only
+  items name icon count rarity
+    "Red potion" potion 12 uncommon
+```
+```blood
+@derive(ui.Shown) pub struct Bag { coins: u32 = 0, items: Vec<BagItem> = [] }   // BagItem too; enums are words
+g.screens.show(mut g.k, "bag", g.bag)            // every frame, after the world is drawn
+if g.screens.did("use") is .Some(i) { .. }       // the row, told once
+if g.screens.moved("move") is .Some(m) { .. }    // dragged from m.0 to m.1
+g.screens.open(mut g.k, "shop")                  // from your rules; also shut, is_open, num, text
+```
+**Where**: `top-left top top-right left center right bottom-left bottom bottom-right`, or a `window`: it stops the round and frees the mouse.
+**Holders** (what is indented below): `row column grid list panel card tip`. With a list's name one for each row: `where="price<=coins"`, `empty="..."`, `most=5`, `at=chosen`. A box takes `w= h= gap= pad= align=`; `w=fill`, `w=40%`. On a phone rows of boxes fold.
+**Parts**: `text small heading title number "words"` · `icon coin` · `picture map` · `bar health of=max icon=heart tone=danger` · `gauge` · `button "Buy" icon=coin does=buy off=price>coins` · `slot` · `option "Row" picks=chosen` · `toggle slider choice field tabs` with `sets=name` · `table players on=me` with `col "Score" "{score}" right` · `map` · `prompt` · `spring rule space` · `draw name`: a room you fill in Blood, `if g.screens.room(mut g.k, "name") { .. g.k.ui.close() }`.
+**Values**: `{coins}`, `{time:clock}`, `{time:lap}`, `{speed:1}`, `{share:%}`, `{boss.name}`, `{nr}` the row. `if=quest` shows a line only then: `if="coins>=5 and !sold"`. `tip="words"` on any part.
+**Colours** `tone=`: `accent good warn danger quiet`, `common uncommon rare epic legendary`, `#ffcc00`.
+**Pictures**: every `icon=` takes an icon of the engine or a file: `icon=bread` is assets/bread.png. Small ones keep their pixels sharp.
+**Your own part**, used like any other: `part price` on the left edge, its lines below, then `price of=12`, where it says `{of}`.
+**The look** is the theme's: `KitDesc.theme`, see bones guide interface. Texts `"@key"` come from the game's words.
+
 ## interface
 packages: ui
 about: widgets that fit every screen

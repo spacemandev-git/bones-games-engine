@@ -13,6 +13,7 @@ Write Blood, run commands and judge the pictures. One game runs natively and in 
 | a game | `tools/bones guide third` (or `first`, `side`): one page, a whole running game with what small 3D games need: all you read before you write. Also `top race tiles blocks board`. Plan: `tools/bones guide "your idea"`. Blank: `tools/bones new my_game --kind third --empty` |
 | a model, also for other programs | `tools/bones assets search "garden chair"` first. Your own: `tools/bones model guide` is one page, all you need; write `build/chair.txt`, then `tools/bones model look build/chair.txt` and `model export build/chair.txt --save build/chair.glb` |
 | a flat picture, icon, tile | `tools/bones sprite guide` is one page, all you need; then `tools/bones sprite draw build/icon.draw --save build/icon.png` |
+| a screen: display, inventory, shop | `tools/bones ui list`, `ui add my_game bag`; all else: `tools/bones guide screens` |
 | a sound | `tools/bones sound render "heavy wooden door slams" --save build/door.wav` |
 | a material | `tools/bones mat show "old mossy brick, wet"` |
 | a person or an animal | `tools/bones character describe "tired old wizard, blue robe"` |
@@ -36,8 +37,8 @@ In `Game.step`, log to the browser console in the same frame as the key.
 if g.k.actions.pressed("jump") { g.k.app.log("jump") }
 ```
 `tools/bones playtest my_game --quick --keys "Enter, hold W 2s, Space, move 320 180, click, shot finish"` tries real input and records pictures and console times. Omit `--quick` for the release build.
-`tools/bones playtest --folder DIR --keys "shot title, Enter"` tests the delivered folder alone. Page or GPU errors, missing files and outside requests fail it.
-`tools/build-web.sh my_game` builds for delivery. Add `--quick` for a trial in `build/try/my_game`. Compare states with `tools/bones playtest my_game --web`.
+`tools/bones playtest --folder DIR --keys "shot title, Enter"` tests the delivered folder alone.
+`tools/build-web.sh my_game` builds for delivery. Add `--quick` for a trial in `build/try/my_game`.
 
 `tools/bones api kit.Level.take kit.Hero ui.Area` answers several names at once. `api --find "shake the camera"` finds one, `scene blocks` lists every block of a scene. With `check` that is enough: never read `engine/` or `library/` source. Later: [live tuning](references/drive.md) · [light](references/pictures.md).
 
@@ -46,7 +47,7 @@ Everything runs in a checkout, the folder with `tools/bones` and `engine/`: the 
 Games are in `games/NAME`. Its `AGENTS.md` says the same as this page.
 
 ## The way
-Run rules in `step` or `tick` at 60 Hz with seeded chance. Draw in `frame`. Try the rules with plain boxes, then [judge the picture](references/looking.md), tune sound and finish the menus.
+Run rules in `step` or `tick` at 60 Hz with seeded chance. Draw in `frame`. Try the rules with plain boxes, then [judge the picture](references/looking.md), tune sound, finish the menus.
 ```sh
 tools/bones check my_game                # after every edit: file, line, reason, fix; recipes too
 tools/bones screenshot my_game --play "hold W 1s"    # open the picture and judge it
