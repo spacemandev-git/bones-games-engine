@@ -7,6 +7,9 @@
 ///   EXPORT=a.glb   writes the first character as glTF, with the clips in MOVES
 ///   OUT=file.png   draws every view of CELLS side by side, each as large as BONES_SIZE, and quits
 ///   CELLS=front:0:walk:0.5,back   view : level : move : seconds; `portrait` alone will do. `N/front` is the Nth recipe
+///                  in place of a move, for judging a face: `face.laugh` or `face.smile*0.5+look_x*-1` (the words of `anim.Face.named`, `*` before a
+///                  weight), `say.Good_morning_my_friend` (spoken from second 0, `_` for a space), `blink` (seconds from the beginning of
+///                  the next blink), `gaze.-40.10` (looks 40 degrees to its right and 10 up from second 0)
 ///   COLS=4         cells in a row
 ///   ASK=describe     TEXT="an old smith|a black cat" as recipes; SEED and LOOK as for random
 ///   ASK=words|check|random|text   prints instead of drawing; MOVES=run,sit or all: what `check` goes through
@@ -294,25 +297,49 @@ fn going(name: str) -> bool { name.is_empty() || name == "stand" || name == "tur
 /// The speed `k` ticks into it.
 fn paced(name: str, v: f32, k: u32) -> f32 { if name == "set_off" { if k >= 60 { 1.4 } else { 0.0 } } else if name == "halt" { if k < 60 { 1.4 } else { 0.0 } } else { v } }
 fn speed(name: str) -> f32 { if name.starts_with("walk") { 1.4 } else if name.starts_with("run") { 4.2 } else if name == "sprint" { 7.0 } else { 0.0 } }
+/// What a cell asks of the face in place of a move: 1 a face by its words, 2 a line to say, 3 a blink, 4 somewhere to look.
+fn asked(name: str) -> u32 { if name.starts_with("face.") { 1 } else if name.starts_with("say.") { 2 } else if name == "blink" { 3 } else if name.starts_with("gaze.") { 4 } else { 0 } }
 /// Lets a fresh actor live up to the moment a cell shows.
 fn Game.begin_cell(mut g: Game, c: Cell) needs { plat.Plat } {
     let i = std.num.min(c.who, g.casts.len() - 1)
     let a = cast.Actor.on(g.casts[i], g.models[i])
     a.walker.yaw = 3.14159
-    let v = speed(c.move_name)
+    let kind = asked(c.move_name)
+    let name = if kind == 0 { c.move_name.clone() } else { "" }
+    let rest: str = if kind == 1 || kind == 4 { c.move_name[5..c.move_name.len()].clone() } else if kind == 2 { c.move_name[4..c.move_name.len()].clone() } else { "" }
+    let face = anim.Face {}
+    if kind == 1 { if anim.Face.named(rest.replace("*", ":")) is .Some(f) { face = f } else { give_up("no face called \"${rest}\"; moods, frown, laugh, surprise, fear, disgust, wink, kiss, or ${std.text.join([n.clone() for n in anim.SHAPE_NAMES], ", ")}, with + between them and * before a weight") } }
+    let line = anim.speak(if kind == 2 { rest.replace("_", " ") } else { "" }, 14.0)
+    let v = speed(name)
     let own = false
-    for k in g.clips { if k.name == c.move_name {
+    for k in g.clips { if k.name == name {
         a.play_clip(k.clone(), false)
         own = true
     } }
-    if v == 0.0 && !own && !going(c.move_name) { a.play(c.move_name, false) catch { cast.Bad { why } => give_up(why) } }
+    if v == 0.0 && !own && !going(name) { a.play(name, false) catch { cast.Bad { why } => give_up(why) } }
     // Cloth and hair settle, and nobody blinks for the picture.
     let ahead = anim.rot(math.Quat.from_rotation_y(a.walker.yaw), math.Vec3.new(0.0, a.cast.eyes, -4.0))
+    let there = ahead
+    if kind == 4 {
+        let p = rest.split(".")
+        let (yaw, pitch) = (number(p[0], 0.0) * 0.0174533, if p.len() > 1 { number(p[1], 0.0) * 0.0174533 } else { 0.0 })
+        there = anim.rot(math.Quat.from_rotation_y(a.walker.yaw + yaw), math.Vec3.new(0.0, a.cast.eyes + 4.0 * pitch.tan(), -4.0))
+    }
     let n = (c.t * 60.0).to_u32()
-    if v > 0.0 || going(c.move_name) { n += 60 }
+    if v > 0.0 || going(name) { n += 60 }
     let k: u32 = 0
-    while k < n || (c.move_name.is_empty() && k < n + 60 && blinks(a)) {
-        a.tick(cast.Act { go: anim.Move { forward: paced(c.move_name, v, k), turn: if c.move_name == "turn" && k >= 60 { 2.6 } else { 0.0 } }, look: if v == 0.0 { .Some(ahead) } else { .None } }, 1.0 / 60.0) { _x, _z => 0.0 }
+    // A blink is shown from its beginning: the wait for it does not count.
+    let wait: u32 = 0
+    while kind == 3 && wait < 600 && (wait < 60 || anim.Face {}.blinking(a.cast.seed, a.time).w[anim.BLINK_L] <= 0.0) {
+        a.tick(cast.Act { look: .Some(ahead) }, 1.0 / 60.0) { _x, _z => 0.0 }
+        wait += 1
+    }
+    if kind == 3 { n = (c.t * 60.0).to_u32() }
+    while k < n || (kind < 2 && name.is_empty() && k < n + 60 && blinks(a)) {
+        // What was asked of the face begins after the second in which everything settles.
+        let now = if k >= 60 { (k - 60).to_f32() / 60.0 } else { 0.0 }
+        let f = if kind == 2 && k >= 60 { a.cast.manner.face.over(line.at(now)) } else { face }
+        a.tick(cast.Act { go: anim.Move { forward: paced(name, v, k), turn: if name == "turn" && k >= 60 { 2.6 } else { 0.0 } }, look: if v == 0.0 { .Some(if kind == 4 && k >= 60 { there } else { ahead }) } else { .None }, face: f }, 1.0 / 60.0) { _x, _z => 0.0 }
         k += 1
     }
     g.actor = [a]
@@ -336,6 +363,11 @@ fn shot(a: cast.Actor, view: str) -> Shot {
             s.tall = head * 2.1
         }
         "face" => {
+            s.to = eyes.add(math.Vec3.new(0.0, -head * 0.06, 0.0))
+            s.tall = head * 1.7
+        }
+        "quarter" => {
+            s.turn = 42.0
             s.to = eyes.add(math.Vec3.new(0.0, -head * 0.06, 0.0))
             s.tall = head * 1.7
         }
