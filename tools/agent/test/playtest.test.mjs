@@ -3,8 +3,9 @@ import { test, before, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
-import { Session, asks } from '../core.mjs'
+import { Session, asks, ROOT } from '../core.mjs'
 import { build } from '../build.mjs'
 import { start, Link, forget } from '../link.mjs'
 import { fromFile } from '../script.mjs'
@@ -121,6 +122,10 @@ test('without drawing goals and controls are still judged', async () => { const 
 test('the browser build does the same, and is caught when it does not', async () => {
   const web = await build(ctx, 'agent_demo', true), good = await playtest(ctx, 'agent_demo', { exe, web }); assert.ok(good.ok, good.text); assert.match(good.text, /browser: 7 keys and 3 pad inputs do the same as natively, the best run ends in the same state there, no page or GPU errors/)
   const bad = await playtest(ctx, 'agent_demo', { exe, web, env: { BUG: 'web' } }), f = bad.findings[0]; assert.deepEqual(bad.findings.map(f => f.kind), ['browser differs'], bad.text); assert.match(f.text, /the player.*after "dash" on the keyboard \(Shift\)/); assert.match(bad.text, /--web/)
+})
+test('GPU=webgl2 plays a browser build as without WebGPU', () => {
+  const r = spawnSync(process.execPath, ['tools/bones', 'screenshot', 'agent_demo', '--web', '--size', '320x180'], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, GPU: 'webgl2', BONES_SESSION: ctx.session.name } })
+  assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /\.png: agent_demo at frame 60, web/)
 })
 test('slow frames are told but not judged while others use the GPU', async () => { const r = await playtest(ctx, 'agent_demo', { exe, env: { BUG: 'spike' }, crowded: 'other programs already use 90% of the GPU: x' }); assert.ok(r.ok, r.text); assert.match(r.text, /slow frames? \(\d+ ms at [\d.]+ s\) not judged, because other programs already use 90% of the GPU: test again/) })
 test('a cancelled test tells what it knows by then', async () => {
