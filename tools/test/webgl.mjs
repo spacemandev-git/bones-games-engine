@@ -2,9 +2,9 @@
 // Says how far the two pictures are apart, in steps of 255, and fails above N (3) in more than one pixel of a thousand, or on any GPU error. Build first: tools/build-web.sh GAME
 // The shadow of smoke is a pattern of 4 by 4 dots, and which dots of it are dark turns with the last bit of a depth. Inside `--dither` (left, top, right, bottom) the means of such squares are compared instead
 // of single dots, by the same limit: a shadow that is missing, elsewhere or of another strength still fails.
-// Three things that are no fault of either way are taken out of both, or they would hide the faults. How sharp a texture is that is seen aslant: NVIDIA's drivers go from one mip to the
-// next over other shares of the way in OpenGL than in Vulkan. The steps of `app.Quality`, which the clock decides. And how the four samples of a pixel are joined, which without compute
-// shaders is by their plain mean. `--played` leaves all three as players have them, to see what they see: then a scene with grass and bright windows is a tenth of its pixels apart.
+// Two things that are no fault of either way are taken out of both, or they would hide the faults. How sharp a texture is that is seen aslant: NVIDIA's drivers go from one mip to the
+// next over other shares of the way in OpenGL than in Vulkan. The steps of `app.Quality`, which the clock decides.
+// `--played` leaves both as players have them, to see what they see.
 // With `--ways` both draw with WebGPU, one on the page and one in a worker, and every pixel must be the same; `--ways=page,page` tells whether a game shows the same twice at all. With `gpu=webgl2` as QUERY they draw with WebGL2.
 import { createServer } from 'node:http'; import { readFileSync, mkdirSync } from 'node:fs'; import { join, extname } from 'node:path'
 import { launch, shoot, home, ISOLATED } from '../browser.mjs'
