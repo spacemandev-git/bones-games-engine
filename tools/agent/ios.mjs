@@ -137,8 +137,11 @@ async function lay(ctx, x, a, kind) {
   await tool(ctx, x, 'tools/pack-assets.sh', [a.game, pack], { what: 'packing the assets' }); await tool(ctx, x, 'tools/bake.sh', [`games/${a.game}/assets`, join(pack, 'assets')], { what: 'baking the levels' })
   const lic = join(pack, 'assets/licences'); await tool(ctx, x, 'cp', ['-R', join(pack, 'licences') + '/.', lic + '/'], { may: true }); mkdirSync(lic, { recursive: true }); for (const [f, t] of [['LICENSE', 'bones.txt'], ['THIRD_PARTY.md', 'third-party.txt'], ['engine/ui/fonts/OFL.txt', 'fonts-ofl.txt']]) writeFileSync(join(lic, t), readFileSync(join(ROOT, f)))
   rmSync(join(dir, 'assets'), { recursive: true, force: true }); renameSync(join(pack, 'assets'), join(dir, 'assets'))
-  let icon = a.icon; if (!icon) { icon = join(dir, 'icon-of-the-game.png'); if (!existsSync(icon)) { const exe = await blood.build(ctx, a.game, false); await exec(exe, [], { signal: ctx.signal, timeout: 120000, env: { BONES_HEADLESS: '1', BONES_FRAMES: '60', BONES_SIZE: '1024x1024', BONES_SHOT: icon, BONES_ASSETS: join(ROOT, 'games', a.game, 'assets') } }); if (!existsSync(icon)) throw new Refusal(`${a.game} has no icon, and no picture could be taken of it`, `put a PNG of 1024x1024 at games/${a.game}/icon.png`) } }
-  rmSync(join(dir, 'Assets.xcassets'), { recursive: true, force: true }); art(a, join(dir, 'Assets.xcassets'), load(icon))
+  // Without an icon of its own a game shows a picture of itself, as in tools/pack.sh, and a plain colour when none can be taken: a store takes neither, and says so before.
+  const own = join(dir, 'icon-of-the-game.png'); let im = a.icon && load(a.icon)
+  if (!im && !existsSync(own)) { ctx.progress?.(`taking a picture of ${a.game} for its icon`); const exe = await blood.build(ctx, a.game, false); await exec(exe, [], { signal: ctx.signal, timeout: 600000, env: { BONES_HEADLESS: '1', BONES_FRAMES: '60', BONES_SIZE: '1024x1024', BONES_SHOT: own, BONES_ASSETS: join(ROOT, 'games', a.game, 'assets') } }).catch(e => { if (!e.refusal || ctx.signal?.aborted) throw e }) }
+  im ??= existsSync(own) ? load(own) : { w: 1, h: 1, px: Buffer.from([...rgb(a.start), 255]) }
+  rmSync(join(dir, 'Assets.xcassets'), { recursive: true, force: true }); art(a, join(dir, 'Assets.xcassets'), im)
   writeFileSync(join(dir, 'Info.plist'), plist(info(a))); writeFileSync(join(dir, 'PrivacyInfo.xcprivacy'), plist(PRIVACY))
   const proj = join(dir, `${a.game}.xcodeproj`), schemes = join(proj, 'xcshareddata/xcschemes'); mkdirSync(schemes, { recursive: true }); writeFileSync(join(proj, 'project.pbxproj'), p.pbx); writeFileSync(join(schemes, `${a.game}.xcscheme`), p.scheme)
   return { dir, proj }
