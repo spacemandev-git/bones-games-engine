@@ -320,7 +320,12 @@ test('scenes may hold the blocks of the organs a game uses', async () => {
   const r = await tool('scene', { do: 'check', what: 'games/lakeside/assets/lake.scene' }); assert.ok(!r.bad, r.text); assert.doesNotMatch(r.text, /not a block/); assert.match(r.text, /0 errors/)
   assert.match((await tool('scene', { do: 'blocks', what: 'lakeside' })).text, /fishing_spot/); assert.doesNotMatch((await tool('scene', { do: 'blocks' })).text, /fishing_spot/)
   // The blocks are a table that fits one reading: every block with a line to copy and every field with its default; one block in sentences by its name.
-  const table = (await tool('scene', { do: 'blocks' })).text; assert.ok(table.length < 9000, `${table.length} letters`)
+  // 0.9 brought ten blocks (gear, video, planet, rings, asteroids, nebula, stars, moon among them): 35 blocks with 289 fields were 10,892 letters. What was said twice
+  // is said once now: a moon has the fields of a planet, fields side by side that differ only in name stand together, a million is 1e6. That leaves 9,900. Below 9,000
+  // it comes only by leaving out names a maker chooses from (the 23 skies, the 24 plants, the 17 kinds of planet) or the line to copy, and those are what the table is read for.
+  const table = (await tool('scene', { do: 'blocks' })).text; assert.ok(table.length < 10000, `${table.length} letters`)
+  for (const w of ['fields as planet, but kind=rock · radius=60', 'haze, clouds, sea, ice=0..1', 'seed=1 0..1e6', 'a, b=x: both are so']) assert.ok(table.includes(w), w)
+  for (const w of ['misty_night', 'mushroom', 'neptune', 'planet: ', 'gear: ', 'video: ', 'asteroids: ']) assert.ok(table.includes(w), w)
   for (const w of ['mesh: A simple solid   e.g. mesh box size=2,1,2', 'kind=box(box|sphere|cylinder', 'power=20 0..100000 cd', 'candle 1, hand lantern 8, torch 20', 'lies=floor(floor|front)', 'pickup: ', 'what=coin', 'This is every block and field']) assert.ok(table.includes(w), w)
   const one = (await tool('scene', { do: 'blocks', name: 'light,pickup' })).text; assert.match(one, /^light: A lamp\./); assert.match(one, /power number \[cd\] 0\.\.100000 = 20  A candle is 1/); assert.match(one, /pickup: /); assert.doesNotMatch(one, /^mesh:/m)
   assert.ok((await tool('scene', { do: 'blocks', name: 'lamp' })).bad)

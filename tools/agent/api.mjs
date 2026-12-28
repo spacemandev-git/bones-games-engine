@@ -69,7 +69,12 @@ export function parse(text) {
     const m = PUB.exec(l)
     if (m) {
       const [whole, marks, kind, name] = m, x = { name, kind, part, doc: doc.join('\n'), line, fields: [], marks: [...hash, marks.trim()].filter(Boolean).join(' ') }; let stop, start = at + marks.length
-      if (kind === 'fn') { stop = body(text, at + whole.length); x.sig = flat(text.slice(start, stop)); stop = text[stop] === '{' ? close(text, stop) : stop }
+      if (kind === 'fn') {
+        stop = body(text, at + whole.length); x.sig = flat(text.slice(start, stop)); const end = text[stop] === '{' ? close(text, stop) : stop
+        // It says nothing itself, or only "See `Actor.ready`", and passes on to the same call of a part: `h.look.equip(..)`. `weigh` gives it that one's words.
+        if (name.includes('.') && (!doc.length || /^See `[\w.]+`\.?$/.test(doc.join(' '))) && new RegExp(`\\w\\.\\w+\\.${name.split('.').pop()}\\(`).test(text.slice(stop, end))) x.passes = true
+        stop = end
+      }
       else if (kind === 'const' || kind === 'type' || kind === 'bundle') { stop = at + whole.length; for (; stop < text.length && text[stop] !== '\n'; stop++) { const n = past(text, stop); if (n > stop) stop = n - 1; else if ('([{'.includes(text[stop])) stop = close(text, stop) - 1 } x.sig = text.slice(start, stop).trim() }
       else {
         const open = text.indexOf('{', at + whole.length); stop = close(text, open); x.sig = flat(text.slice(start, open))
@@ -132,6 +137,8 @@ function weigh(p, games, guides, engine, holds) {
   // that many types share made the rare one of them look as used as the common one. A type that no source names so keeps the bare count.
   const on = (m, n, o) => { const bare = m.get('.' + n) ?? 0, h = holds.get(`${p.name}.${o}`); if (!h) return bare; let sum = 0; for (const i of h) sum += m.get(`${i}>${n}`) ?? 0; return Math.min(sum, bare) }
   const count = (m, x) => { const n = last(x.name), o = ownerOf(x); return o && types.has(o) ? Math.max(on(m, n, o), m.get(`${p.name}.${x.name}`) ?? 0) : m.get(`${p.name}.${n}`) ?? 0 }
+  // A call that only passes on to the same call of a part it holds (`Hero.equip` to `Actor.equip` of its `look`) is told in the words of that one.
+  for (const x of p.items) if (x.passes) { const see = /^See `(\w+\.\w+)`/.exec(x.doc)?.[1], parts = types.get(ownerOf(x))?.fields.map(f => f.type) ?? [], from = p.items.filter(y => y.kind === 'fn' && y.doc && !y.passes && (see ? y.name === see : last(y.name) === last(x.name) && parts.includes(ownerOf(y)))); if (from.length === 1) x.doc = from[0].doc }
   for (const x of p.items) { x.games = count(games, x); x.use = x.games * 3 + count(guides, x) + 6 * (games.get(`${p.name}.${x.name} {`) ?? 0); x.inside = !x.use && !p.lib && others.some(m => count(m, x)) }
   // A struct that no game writes out (`kit.Kit` comes from `Kit.open`) holds state: a field that games read a tenth as often as its most read one, or less, is told by name.
   for (const x of p.items) if (x.kind === 'struct' && holds.has(`${p.name}.${x.name}`) && !(games.get(`${p.name}.${x.name} {`) || guides.get(`${p.name}.${x.name} {`))) { for (const f of x.fields) f.read = on(games, f.name, x.name) + on(guides, f.name, x.name); const most = Math.max(0, ...x.fields.map(f => f.read)); for (const f of x.fields) f.dim = f.read * 10 <= most }
@@ -355,6 +362,9 @@ function beside(x, texts) {
 /// Most letters that one name in full may take: a type with a hundred calls is told as far as games use it, the rest by name.
 const MORE = 'A call or field in full: bones api '
 const FULL = 2700, CALL = 4300
+/// A type with few calls, asked for alone, gets this much: `kit.Hero` has 28, and a fifth more room lets each keep its signature and the new ones their sentence.
+/// A type with a hundred is cut anyway, and stays at FULL.
+const FEW = 40, ROOMY = 3300
 function full(x, most = FULL) {
   const p = all().by[x.pkg], put = d => d.trim().split('\n').map(l => '/// ' + l.trim()).join('\n'), name = `${x.pkg}.${x.name}`, out = [`# ${name}${p.lib ? ' (a library of Blood)' : ''}`]; if (x.doc) out.push(put(x.doc))
   let cut = false, paged = []
@@ -362,7 +372,7 @@ function full(x, most = FULL) {
   else if (x.kind === 'const') out.push(x.sig.length > 2500 ? x.sig.slice(4, 2500) + ' …' : x.sig.slice(4))
   else {
     const shown = x.fields.filter(f => f.pub), every = groups(p.items).find(g => g.items[0] === x)?.items.filter(y => y.kind === 'fn' && !y.inside) ?? [], fns = every.filter(y => !onPage(y)).sort((a, b) => b.games - a.games || b.use - a.use)
-    paged = every.filter(onPage)
+    paged = every.filter(onPage); if (most === FULL && every.length && every.length <= FEW) most = ROOMY
     const whole = f => f.text ?? `${f.name}: ${f.type}${f.def === undefined ? '' : ' = ' + f.def}`, wide = shown.reduce((n, f) => n + whole(f).length + (f.doc ? f.doc.length + 14 : 2), 0) + fns.reduce((n, y) => n + row(y, 3).length + 3, 0)
     // In full when it fits. Else what games use most keeps its comment, in the order of the source, and the rest is told shortly: fields a third, calls the rest.
     cut = wide + out.join('\n').length > most; const told = new Set(), level = new Map(fns.map(y => [y, cut ? 1 : 3]))
@@ -371,7 +381,8 @@ function full(x, most = FULL) {
       for (const f of [...shown].filter(f => f.doc && !f.dim).sort((a, b) => often(b) - often(a))) { const more = first(f.doc, 90).length + 12; if (size + more > (every.length ? most / 3 : most - 400)) break; told.add(f); size += more }
       size = out.join('\n').length + size + fns.reduce((n, y) => n + last(y.name).length + 2, 0)
       const by = [...fns].sort((a, b) => b.games - a.games || b.use - a.use), raise = (l, to) => { for (const y of l) { const more = row(y, to).length + 3 - (to === 2 ? last(y.name).length + 2 : row(y, 2).length + 3); if (level.get(y) === to - 1 && size + more <= most - 300) { level.set(y, to); size += more } } }
-      raise(by.filter(y => y.games), 2); raise(by, 3); raise(by, 2)
+      // What games call comes first, with its sentence. Then what no game calls yet, the newest calls among them: its signature, and its sentence as far as there is room.
+      raise(by.filter(y => y.games), 2); raise(by, 3); raise(by, 2); raise(by, 3)
     }
     out.push(`${x.sig.replace(/^pub /, '')} {${shown.length ? '' : x.fields.length ? ' /* its fields are its own: make it with a function below */ }' : ' }'}`)
     if (shown.length) { let plain = []; const flush = () => { out.push(...packed(plain, '    ')); plain = [] }; for (const f of shown) { if (cut) { if (f.dim) continue; if (told.has(f)) { flush(); out.push(`    ${field(f, 24)}  // ${first(f.doc, 90)}`) } else plain.push(field(f, 24)) } else if (f.doc) { flush(); out.push(`    ${whole(f)}  // ${first(f.doc, 90)}`) } else plain.push(whole(f)) } flush(); if (cut && shown.some(f => f.dim)) out.push(...packed(shown.filter(f => f.dim).map(f => f.name), '    // also: ')); out.push('}') }
