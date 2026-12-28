@@ -24,8 +24,8 @@ pub struct Rack {
     /// Mistakes found where nothing can be logged.
     said: Vec<str> = []
 }
-/// `skins`, from near to far, know which triangle is what, and `lines` are the words of the recipe.
-struct Shape { name: str, looks: cast.Options, skins: Vec<Flesh> = [], lines: Vec<str> = [] }
+/// `skins`, from near to far, know which triangle is what, `lines` are the words of the recipe, and `girths` is how thick the body is at the joints that somebody asked for.
+struct Shape { name: str, looks: cast.Options, skins: Vec<Flesh> = [], lines: Vec<str> = [], girths: Vec<(str, math.Vec2)> = [] }
 /// The cloth of a piece on one wearer, by the key of the piece. `same` has for each of its joints the one of the wearer that leads it, and `was` how it hung a tick before.
 struct Sway { key: str, who: cast.Actor, same: Vec<i32>, was: Vec<math.Mat4> = [] }
 /// A body that shows only what is not covered. Its models, each with its `gfx.Batch.mark`, are made when nothing is being drawn, a mesh at a time; until all are there the old things are worn.
@@ -35,7 +35,7 @@ struct Made { key: str, piece: Option<Piece> = Option.None, hides: Hidden = Hidd
 /// Who asked for a piece: all of the body that it needs to know.
 struct Order { key: str, what: str, name: str, slot: str, hides: str, over: bool, shape: u32, rig: anim.Rig, sockets: Vec<cast.Socket>, eyes: f32, later: bool }
 /// A piece in the making: woven by `job` or brought by `file`, then `models`, then what it covers, then its models go to the graphics card one at a time.
-struct Sewing { order: Order, job: Option<cast.Job> = Option.None, mine: Vec<str> = [], file: Option<Arrival> = Option.None, hanging: Hanging = Hanging {}, models: Vec<geo.Model> = [], feels: Option<Covering> = Option.None, piece: Piece = Piece {}, hides: Hidden = Hidden {}, fault: str = "" }
+struct Sewing { order: Order, job: Option<cast.Job> = Option.None, mine: Vec<str> = [], file: Option<Arrival> = Option.None, hanging: Hanging = Hanging {}, models: Vec<geo.Model> = [], feels: Option<Covering> = Option.None, piece: Piece = Piece {}, hides: Hidden = Hidden {}, fault: str = "", read: bool = false, fitted: u64 = 0 }
 /// Models from near to far, and what carries them: palette entries of the wearer, each with the way from where the piece was made to where it is worn, both at rest. The third is the joint
 /// of the piece itself when it swings and the wearer has none for it. `lifts` are entries for plates on the shoulders: which, the joint of the shoulder, and where the arm begins at rest. All who wear it have a copy, so the rest is in `Hidden`.
 struct Piece { models: Vec<u32> = [], by: Vec<(u32, math.Mat4, u32)> = [], rigid: bool = false, grip: [f32; 2] = [-1.0; 2], lifts: Vec<(u32, u32, math.Vec3)> = [] }
@@ -594,9 +594,29 @@ fn Sewing.begin(mut w: Sewing, mut k: Kit) needs { plat.Plat } fails { cast.Bad,
     let hides = w.order.hides.clone()
     if held.forged() && w.file is .Some(_) {
         let a = std.mem.take(mut w.file) ?? { return }
-        let done = a.step()?
+        let done = w.read || a.step()?
         if done {
+            w.read = true
+            // Who wears it is measured once at each joint that a piece asks for, one in a step.
+            let (body, s) = (girths_in(a.note), w.order.shape.to_u64())
+            for g in body { if !k.rack.bodies[s].girths.any({ q => q.0 == g.0 }) {
+                k.rack.bodies[s].girths.push((g.0.clone(), k.rack.bodies[s].girth(w.order.rig, w.order.eyes, g.0)))
+                w.file = .Some(move a)
+                return
+            } }
+            let grow = grown(a.models[0], w.order, a.wish.size)
+            if body.len() > 0 && w.fitted < a.models.len() && !a.models[0].skeletons.is_empty() {
+                let i = w.fitted
+                let at = trunk_of(a.models[i], body, k.rack.bodies[s].girths, grow)
+                let (nodes, joints) = (std.mem.take(mut a.models[i].nodes), a.models[i].skeletons[0].joints.clone())
+                for g in mut a.models[i].meshes { widen_trunk(mut g, nodes, joints, at) }
+                a.models[i].nodes = move nodes
+                w.fitted += 1
+                w.file = .Some(move a)
+                return
+            }
             w.piece = seated(mut a, w.order)?
+            if body.len() > 0 && !w.piece.rigid { w.piece.fit(w.order.rig, w.order.eyes, body, k.rack.bodies[s].girths, grow) }
             w.models = std.mem.take(mut a.models)
             for h in [a.wish.hides.clone(), said_in(a.note, "hides")] { if hides.is_empty() { hides = h.clone() } }
             if a.pictures.len() > 0 { for q in a.maps(w.models[0]) { if !w.hanging.need.contains((q.2, q.3, q.4)) { w.hanging.need.push((q.2, q.3, q.4)) } } }
@@ -849,17 +869,29 @@ fn seat_of(o: Order, at: str) -> (u32, math.Mat4, math.Vec3) fails { logic.Unwor
     } }
     fail logic.Unworn { why: "there is no place \"$name\"; there are ${std.text.join([s.name.clone() for s in o.sockets], ", ")}" }
 }
+/// By how much a model with a skeleton is made larger for who wears it: as far as their hips are higher up.
+fn grown(m: geo.Model, o: Order, size: f32) -> f32 {
+    if m.skeletons.is_empty() { return size }
+    let hips = o.rig.of(anim.HIPS).to_u64()
+    for j in m.skeletons[0].joints { if m.nodes[j.to_u64()].name == o.rig.names[hips] {
+        let at = j.to_i32()
+        let here = math.Mat4.IDENTITY
+        while at >= 0 {
+            here = m.nodes[at.to_u64()].local.to_mat4().mul(here)
+            at = m.nodes[at.to_u64()].parent
+        }
+        let y = here.w_axis.y
+        if y > 0.05 { return size * o.rig.world[hips].p.y / y }
+    } }
+    size
+}
 /// Hangs a model with a skeleton on the joints of the same names. Somebody of another size gets it larger or smaller round each joint.
 fn bound_to(mut m: geo.Model, o: Order, size: f32) -> Piece fails { logic.Unworn } {
     let s = m.skeletons[0].clone()
     let world: Vec<math.Mat4> = []
     for n in m.nodes { world.push(if n.parent < 0 { n.local.to_mat4() } else { world[n.parent.to_u64()].mul(n.local.to_mat4()) }) }
     let hips = o.rig.of(anim.HIPS).to_u64()
-    let grow = size
-    for j in s.joints { if m.nodes[j.to_u64()].name == o.rig.names[hips] {
-        let y = world[j.to_u64()].w_axis.y
-        if y > 0.05 { grow = size * o.rig.world[hips].p.y / y }
-    } }
+    let grow = grown(m, o, size)
     let p = Piece {}
     let met: u32 = 0
     for i in 0..s.joints.len() {
