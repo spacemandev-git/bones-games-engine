@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync
 import { createHash } from 'node:crypto'
 import { join, dirname, basename } from 'node:path'
 import { ROOT, Refusal, exec, inside, output, rel, game, slashed, bare, lock } from './core.mjs'
-import { build } from './build.mjs'
+import { build, native } from './build.mjs'
 import { blocksOf } from './organ.mjs'
 import { STYLE, choiceFile } from './style.mjs'
 import { doubts, shapes, sizes } from './scale.mjs'
@@ -32,6 +32,7 @@ export function source(kind, w) {
 }
 /// Runs a program of ours in a fresh folder of the session, so that sessions never share files. Returns { code, text, made }.
 export async function program(ctx, g, args = [], env = {}, timeout = 300000) {
+  native()
   const exe = await build(ctx, g, false), dir = join(ctx.session.dir, 'work', `${g}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`); mkdirSync(join(dir, 'build'), { recursive: true })
   const clean = Object.fromEntries(Object.keys(process.env).filter(k => /^(BONES_|VFX)/.test(k)).map(k => [k, undefined])), assets = join(ROOT, 'games', g, 'assets')
   const r = await exec(exe, args.map(slashed), { ...ctx, cwd: dir, timeout, env: { ...clean, ...(existsSync(assets) ? { BONES_ASSETS: assets } : {}), ...env } })

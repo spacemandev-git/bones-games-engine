@@ -5,7 +5,7 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { connect as dial } from 'node:net'
 import { randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { join, basename, dirname } from 'node:path'
+import { join, basename, dirname, relative } from 'node:path'
 import { existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, statSync, writeFileSync, rmSync, readdirSync, lstatSync, realpathSync } from 'node:fs'
 import { ROOT, Refusal, sleep, alive, killGroup, hasAgent, mute } from './core.mjs'
 import { chunks, shown } from './script.mjs'
@@ -16,6 +16,25 @@ const WIN = process.platform === 'win32', began = pid => execFileSync('powershel
 const born = pid => { try { return process.platform === 'linux' ? ticks(pid) : WIN ? began(pid) : execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }).trim() } catch { return '' } }
 /// The whole of a log, from the first line: what goes wrong first is the cause. Of one that is too long, the first 6 MB and the last lines.
 export const wholeLog = r => { try { const b = readFileSync(r.log), n = 6 << 20; return b.length <= n ? b.toString('utf8') : `${b.toString('utf8', 0, n)}\n${b.toString('utf8', b.length - 200000)}` } catch { return '' } }
+/// Lines that the engine writes at every start, not the game.
+const OWN = /^\[bones|^bones: |^level: \d|^theme \w+: picked|^\s*$/
+/// What a game wrote while it was played, by `app.log` and `g.k.app.log`: [[tick, text]], the tick being the one by which the line stood in the log.
+/// What stands there when the link opens is from before the play.
+export class Heard {
+  constructor(r) { this.r = r; this.n = 0; this.lines = []; this.take(0, true) }
+  take(tick, skip = false) { let all; try { all = readFileSync(this.r.log, 'utf8').split('\n') } catch { return this.lines } all.pop(); for (const l of all.slice(this.n)) if (!skip && !OWN.test(l)) this.lines.push([tick, l]); this.n = all.length; return this.lines }
+}
+/// The last lines of them for an answer, and where all of them are: the log is copied to `keep`, for that of a run goes with the run. '' when the game wrote nothing.
+export function logged(lines, r, keep, n = 6) {
+  if (!lines.length) return ''; let file = ''; if (keep) try { writeFileSync(keep, wholeLog(r)); file = keep } catch {}
+  const t = k => `${(k / 60).toFixed(1)} s`.padStart(7), cut = l => l.length > 160 ? l.slice(0, 157) + '…' : l
+  return `\nlogged by the game${lines.length > n ? `, the last ${n} of ${lines.length} lines` : ""}, with the time of the game:\n${lines.slice(-n).map(([k, l]) => `${t(k)}  ${cut(l)}`).join('\n')}${file ? `\nthe whole log: ${relative(ROOT, file)}` : keep === null ? `\nall of it: bones log ${r.game}` : ''}`
+}
+/// The same from the console of a page, whose lines are "+812ms log text".
+export function loggedOnPage(text, file, n = 6) {
+  const lines = text.split('\n').map(l => /^\+(\d+)ms log (.*)$/.exec(l)).filter(m => m && !OWN.test(m[2])); if (!lines.length) return ''
+  return `logged by the game${lines.length > n ? `, the last ${n} of ${lines.length} lines` : ''} (by the time since the page was opened):\n${lines.slice(-n).map(m => `${(m[1] / 1000).toFixed(1).padStart(5)} s  ${m[2].length > 160 ? m[2].slice(0, 157) + '…' : m[2]}`).join('\n')}`
+}
 export const readLog = (r, n = 12) => { try { return readFileSync(r.log, 'utf8').trimEnd().split('\n').slice(-n).join('\n') } catch { return '' } }
 
 /// Traps whose own words do not say what to change in the game: how they read, and what to do. One line more for each that somebody met.
@@ -146,7 +165,7 @@ export class Link {
   }
   constructor(r, s, say) {
     this.ticker = setInterval(() => { if (this.wait.size && starting(r)) say(waitingFor(r)) }, 10000).unref()
-    this.r = r; this.s = s; this.n = 0; this.wait = new Map(); this.closed = false; let buf = []
+    this.r = r; this.s = s; this.n = 0; this.wait = new Map(); this.closed = false; this.heard = new Heard(r); let buf = []
     s.on('data', d => { let i, from = 0; while ((i = d.indexOf(10, from)) >= 0) { buf.push(d.subarray(from, i)); const line = Buffer.concat(buf).toString('utf8'); buf = []; from = i + 1; this.take(line) } if (from < d.length) buf.push(d.subarray(from)) })
     s.on('error', () => {}); s.on('close', () => { this.closed = true; clearInterval(this.ticker); for (const w of this.wait.values()) { clearTimeout(w.timer); w.no(this.gone()) } this.wait.clear() })
   }
@@ -168,7 +187,7 @@ export class Link {
   async play(events, frames, { from = 0, draw = 'settle', each } = {}) {
     const lit = draw === 'all' ? [] : shown(events); if (lit.length && draw === 'settle') lit.push([Math.max(0, frames - 24), frames])
     let last, t = from; const list = chunks(events, frames, from, lit.flat()), all = list.map(([n, e], i) => { const how = lit.some(([a, b]) => t >= a && t < b) ? 'all' : (draw === 'last' || draw === 'settle') && i < list.length - 1 ? 'none' : draw; t += n; const p = this.ask(`step ${n} ${how} ${e}`, { timeout: 600000 }); p.catch(() => {}); return p })
-    for (const p of all) { last = await p; each?.(last) } return last
+    for (const p of all) { last = await p; this.heard?.take(last?.tick ?? 0); each?.(last) } return last
   }
   close() { this.s.destroy() }
 }

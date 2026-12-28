@@ -9,6 +9,7 @@ import { STARTERS, FACE, NEEDS, BEASTS, READY, TOLD, DEEDS, KNOWN } from '../nee
 import { plan, techniques } from '../gameplay.mjs'
 import { guide, recipe, topics } from '../guide.mjs'
 import { items } from '../docs.mjs'
+import { asks, facts } from '../facts.mjs'
 import { ROOT } from '../core.mjs'
 import { empty as blank } from '../empty.mjs'
 import { OPS } from '../ops.mjs'
@@ -75,7 +76,14 @@ test('topics, packages, techniques and recipes answer as they are called; other 
   assert.match(await ask({ topic: 'nav' }), /^# /); assert.match(await ask({ topic: 'coyote time' }), /^Coyote time — /)
   assert.match(await ask({ topic: 'day and night' }), /^Day and night\n/); assert.match(await ask({ topic: 'door' }), /^doors, keys/)
   assert.match(await ask({ topic: 'how do I make a door' }), /^doors, keys/); assert.match(await ask({ topic: 'snake' }), /^Suggested starter {2}--kind/)
-  for (const q of ['taxes', 'zwei kinder spielen verstecken']) await assert.rejects(ask({ topic: q }), /pick a topic/)
+  for (const q of ['taxes', 'zwei kinder spielen verstecken']) await assert.rejects(ask({ topic: q }), /all topics: bones guide/)
+})
+test('the language answers with the screen the first page asks for, and its other parts by name', async () => {
+  const page = await ask({ topic: 'blood' }), file = readFileSync(join(ROOT, 'skills/bones/references/blood.md'), 'utf8')
+  assert.match(page, /^# Blood, as games use it\n\n## What differs from Rust, Swift and TypeScript\n/); assert.match(page, /`use_after_move`/); assert.doesNotMatch(page, /## The shapes you need/); assert.ok(page.length < file.length * 0.55, `${page.length} letters`)
+  assert.match(page, /More, each alone with bones guide blood "PART": the shapes you need \(\d+\) · services \(\d+\) · threads \(\d+\) · reading compiler messages \(\d+\)$/)
+  assert.match(await ask({ topic: 'blood shapes' }), /^# Blood\n## The shapes you need\n/); assert.match(await ask({ topic: 'blood reading compiler messages' }), /^# Blood\n## Reading compiler messages\n/)
+  for (const f of ['AGENTS.md', 'skills/bones/SKILL.md']) assert.match(readFileSync(join(ROOT, f), 'utf8'), /\*\*Before your first line of Blood\*\* run `tools\/bones guide blood`/)
 })
 test('words about feel alone give the techniques as before, and an idea for a game keeps their lines', async () => {
   const how = n => { const t = techniques().find(t => t.name === n); return `${t.name} — ${t.how}` }
@@ -137,3 +145,16 @@ test('every recipe, topic, starter function, creature and model that a plan poin
   for (const d of DEEDS.split(' ')) assert.ok(NEEDS[d], d)
 })
 test('a plan asks nobody: no network and no program beside it', () => { for (const f of ['idea', 'needs']) assert.doesNotMatch(text(`tools/agent/${f}.mjs`), /fetch\(|node:(http|https|net|child_process)|https?:/) })
+test('a question about what the engine can do gets the sentences that state it, at the size of the question', async () => {
+  for (const q of ['can it run on phones?', 'how many bodies can physics hold?', 'Does it run in Safari?', 'is there a visual editor?', 'which browsers are tried?']) assert.ok(asks(q), q)
+  for (const q of ['how do I make the player jump higher?', 'can I make the camera shake?', 'two pirates look for gold on an island', 'lighting']) assert.ok(!asks(q), q)
+  assert.match(facts('can it run on phones?')[0].text, /iPhone and Android/); assert.equal(facts('can it run on phones?')[0].file, 'skills/bones/references/limits.md')
+  for (const [q, says] of [['how many bodies can physics hold?', /5,000 awake bodies/], ['does it run on consoles?', /No consoles/], ['is there a visual editor?', /No visual editor/], ['how large can a world be?', /100 km/], ['does a replay still work after an update?', /do not go on from one version/], ['can it use a real gamepad?', /never with a real one/], ['is hardware ray tracing there in browsers?', /No browser has it/]]) {
+    const t = await ask({ topic: q }); assert.match(t, says, q); assert.match(t, /^What the pages state about this, word for word/); assert.ok(t.length < 1800, `${q}: ${t.length} letters`); assert.match(t, /skills\/bones\/references\/limits\.md/)
+  }
+  // What no page states is not guessed, and a word is not another for sharing its first letters.
+  for (const q of ['can it cook dinner?', 'can it do VR?']) assert.match(await ask({ topic: q }), /^No page states this, so do not promise it/, q)
+  // A way is still a way: how something is done is answered by its calls, a topic by its page.
+  assert.match(await ask({ topic: 'how do I make the player jump higher?' }), /^jumping: /); assert.match(await ask({ topic: 'lighting' }), /^lighting\n/)
+})
+
