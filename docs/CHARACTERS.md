@@ -97,9 +97,10 @@ trousers and boots of the knee. `ease` is the distance from the skin: write `eas
 **Collars, buttons, pockets.** Any shirt or coat in `painted` and `real` takes `collar=crew|collar|stand|lapels`, `front=buttons|zip`, `pockets=chest|hips|both|pouch`,
 `rib=0.05` (knitted ends), `hang=1` (falls straight, not to the waist) and `tuck=yes`: `wear longsleeve collar=collar front=buttons pockets=chest` is a work shirt.
 
-**An earlier look**: `drawn as=0.7` keeps the broad, level shoulders, narrow cloaks and wide arms people had before 0.8.
+**An earlier look**: `drawn as=0.7` keeps the broad, level shoulders, narrow cloaks and wide arms people had before 0.8. `drawn as=0.8` keeps the hair of low-poly people before 0.9, and gives `seed` and `person:N` the very people they had.
 
-**By chance**: `seed 12` fills in whatever the recipe does not mention. `look real`, `seed 12` is already somebody.
+**By chance**: `seed 12` fills in whatever the recipe does not mention. `look real`, `seed 12` is already somebody. In `look facet` the age and the sex you write rule what is dealt:
+`body age=70 sex=female`, `seed 12` has the face, the grey and the cut of an old woman.
 
 ## Proportions: a person of 7 to 7.5 heads
 
