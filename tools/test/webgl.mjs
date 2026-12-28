@@ -5,7 +5,7 @@
 // Three things that are no fault of either way are taken out of both, or they would hide the faults. How sharp a texture is that is seen aslant: NVIDIA's drivers go from one mip to the
 // next over other shares of the way in OpenGL than in Vulkan. The steps of `app.Quality`, which the clock decides. And how the four samples of a pixel are joined, which without compute
 // shaders is by their plain mean. `--played` leaves all three as players have them, to see what they see: then a scene with grass and bright windows is a tenth of its pixels apart.
-// With `--ways` both draw with WebGPU, one on the page and one in a worker, and every pixel must be the same; `--ways=page,page` tells whether a game shows the same twice at all.
+// With `--ways` both draw with WebGPU, one on the page and one in a worker, and every pixel must be the same; `--ways=page,page` tells whether a game shows the same twice at all. With `gpu=webgl2` as QUERY they draw with WebGL2.
 import { createServer } from 'node:http'; import { readFileSync, mkdirSync } from 'node:fs'; import { join, extname } from 'node:path'
 import { launch, shoot, home, ISOLATED } from '../browser.mjs'
 const plain = process.argv.slice(2).filter(a => !a.startsWith('--')), flag = Object.fromEntries(process.argv.slice(2).filter(a => a.startsWith('--')).map(a => a.slice(2).split('=')))
@@ -25,7 +25,7 @@ const fair = !ways && !('played' in flag), alike = () => {
   const real = WebGL2RenderingContext.prototype.getExtension; WebGL2RenderingContext.prototype.getExtension = function (n) { return /anisotropic/.test(n) ? null : real.call(this, n) } }
 const srv = createServer((q, r) => { try { const p = decodeURIComponent(new URL(q.url, 'http://x').pathname); if (p.includes('..')) throw 0; const b = p === '/host.js' ? still(readFileSync(join(root, p), 'utf8')) : readFileSync(p === '/keys.txt' ? flag.script : join(root, p === '/' ? 'index.html' : p)); for (const k in ISOLATED) r.setHeader(k, ISOLATED[k]); r.setHeader('content-type', p === '/' ? 'text/html' : mime[extname(p)] || 'application/octet-stream'); r.end(b) } catch (e) { if (/^host\.js has changed/.test(e?.message)) { console.error(e.message); process.exit(1) } r.statusCode = 404; r.end() } }).listen(0, '127.0.0.1')
 await new Promise(r => srv.once('listening', r)); const said = []
-const run = async second => { const old = second && !ways, b = await launch(old), name = ways ? ways[+second] : old ? 'WebGL2' : 'WebGPU'
+const run = async second => { const old = second && !ways || /\bgpu=webgl2\b/.test(more), b = await launch(old), name = ways ? ways[+second] : old ? 'WebGL2' : 'WebGPU'
   try { const p = await b.newPage({ viewport: { width: 1280, height: 720 } }), logs = []; p.on('console', m => { if (process.env.LOG) console.log(name, m.text().slice(0, 1500)); if (m.type() === 'error' && !m.text().includes('404')) logs.push(m.text().slice(0, 600)) }); p.on('pageerror', e => logs.push(e.message))
     if (fair) await p.addInitScript(alike)
     await p.goto(`http://127.0.0.1:${srv.address().port}/?BONES_HEADLESS=1${fair && !more.includes('BONES_QUALITY') ? '&BONES_QUALITY=2' : ''}&BONES_SIZE=1280x720&BONES_FRAMES=${frames}${flag.script ? '&BONES_SCRIPT=keys.txt' : ''}${more && '&' + more}${old ? '&gpu=webgl2' : ''}${fair || name === 'page' ? '&BONES_WORKER=0' : ''}`)
