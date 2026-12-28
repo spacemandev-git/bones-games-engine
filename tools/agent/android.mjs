@@ -229,7 +229,7 @@ export function steps(text) {
   const add = (o, d = 0) => { out.push({ at: Math.round(t + d), ...o }) }
   for (const s of split(text)) {
     const w = s.split(/\s+/), v = w[0].toLowerCase()
-    if (v === 'swipe') { const n = ms(w[5], '0.3s'); add({ sh: `input swipe ${w.slice(1, 5).map(num).join(' ')} ${Math.round(n)}` }); t += n + 100 }
+    if (v === 'swipe') { const n = ms(w[5], '0.3s'); add({ sh: `input swipe ${[1, 2, 3, 4].map(i => num(w[i])).join(' ')} ${Math.round(n)}` }); t += n + 100 }
     else if (v === 'back') { add({ sh: 'input keyevent BACK' }); t += 200 }
     else if (v === 'away') { const n = ms(w[1], '3s'); add({ sh: 'input keyevent HOME' }); add({ sh: 'BRING' }, n); t += n + 1000 }
     else if (v === 'turn') { const r = { upright: 0, left: 1, right: 3 }[w[1]]; if (r === undefined) throw new Refusal(`"${s}" is no turn`, MORE); add({ sh: `settings put system accelerometer_rotation 0; settings put system user_rotation ${r}`, turn: r }); t += 1500 }
@@ -247,7 +247,7 @@ export function steps(text) {
         else if (e.kind === EV.pad) add({ pad: [e.code, e.x] }, when(e)); else if (e.kind === EV.axis) add({ axis: [e.code, e.x] }, when(e))
         else if (e.kind === EV.delta || e.kind === EV.wheel) throw new Refusal(`"${s}" needs a mouse, which a phone does not have`, 'write a swipe')
       }
-      if (down.size) throw new Refusal('on a phone "down" and "up" must stand in one step', 'write: hold W+Shift 2s'); if (/[^\x20-\x7e]/.test(text)) throw new Refusal('the system types only letters of a plain keyboard', 'tap the keys on the screen for others'); if (text) add({ sh: `input text ${quoted(text.replaceAll('%', '\\%').replaceAll(' ', '%s'))}` })
+      if (v === 'move') throw new Refusal(`"${s}" needs a mouse, which a phone does not have`, 'write a swipe'); if (down.size) throw new Refusal('on a phone "down" and "up" must stand in one step', 'write: hold W+Shift 2s'); if (/[^\x20-\x7e]/.test(text)) throw new Refusal('the system types only letters of a plain keyboard', 'tap the keys on the screen for others'); if (text) add({ sh: `input text ${quoted(text.replaceAll('%', '\\%').replaceAll(' ', '%s'))}` })
       t += frames * 1000 / 60
     }
   }
