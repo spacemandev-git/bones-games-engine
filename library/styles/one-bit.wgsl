@@ -18,7 +18,7 @@ fn look_sky(c: vec3f, d: vec3f) -> vec3f { let blue = saturate((c.b - c.r) / max
 fn look_water(q: InkWater) -> vec3f { let w = look_mark_wave(q); return vec3f(0.12 + 0.75 * smoothstep(0.56, 0.72, w) * (0.4 + 0.6 * q.shadow) + step(0.12, q.foam), look_screen_bit(), 0.5); }
 fn look_other(c: vec3f) -> vec3f { return vec3f(ink_srgb(vec3f(ink_grey(c))).r, 0.5, 0.0); }
 // Fire is a black shape with a white heart, and smoke dots, never solid: a black column would hide that it burns. The page draws a line round both. A glow would only be dirt on the paper by day.
-fn look_effect(q: InkEffect) -> vec4f { let c = ink_effect(q); let g = ink_srgb(vec3f(ink_grey(c.rgb))).r; let hot = ink_most(q.glow) * q.a > 0.3;
+fn look_effect(q: InkEffect) -> vec4f { let c = ink_effect(q); let g = ink_srgb(vec3f(ink_grey(c.rgb))).r; let hot = ink_most(q.glow) > 0.3;
   let l = select(select(0.30 + 0.45 * g, step(0.60, g), hot), saturate(g * 3.0 - 1.0), q.cover < 0.2); return vec4f(l, look_screen_bit(), 0.0, c.a * (1.0 - q.halo * step(c.a, 0.5) * ink_day())); }
 fn look_air(c: vec3f, w: vec3f, haze: vec4f) -> vec3f { return vec3f(mix(c.r, 0.62, 0.7 * smoothstep(60.0, 500.0, distance(w, bones.eye.xyz)) * step(0.02, ink_day())), c.gb); }
 //@page
