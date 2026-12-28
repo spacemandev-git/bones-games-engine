@@ -313,6 +313,8 @@ fn Game.also(mut g: Game, feet: math.Vec3) {
     let ground = g.level.height(feet.x, feet.z)
     let way = g.level.way(feet, g.level.find("lamp") ?? feet)
     let hidden = g.level.hides("", feet, g.level.find("lamp") ?? feet)
+    // A mesh of your own at a place, pushed in `frame`. There is no `translate`.
+    g.k.batch.push(g.can, math.Mat4.from_translation(math.Vec3.new(2.0, 0.5, 0.0)))
     // A shake of the camera, 0..1. Where the player looks from and to, for a shot or a ray.
     g.k.rig.shake.trauma = 0.35
     let (eye, ahead) = (g.k.view.eye, g.k.view.forward())

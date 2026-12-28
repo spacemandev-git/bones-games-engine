@@ -84,7 +84,7 @@ Work in this order, and keep the game running at every step:
 
 The first start of a game can take minutes on a busy Mac, because the system compiles its shaders. The tools say so and wait; let them.
 
-**As MCP tools** (same names, pictures come back as images): `claude mcp add bones -- /path/to/checkout/tools/bones mcp`; for Codex `codex mcp add bones -- /path/to/checkout/tools/bones mcp`. With `mcp --few` at the end the list is a quarter as long: fourteen tools that every game needs, and one tool `bones` that takes any other command as its line.
+**As MCP tools** (same names, pictures come back as images): `claude mcp add bones -- /path/to/checkout/tools/bones mcp`; for Codex `codex mcp add bones -- /path/to/checkout/tools/bones mcp`. With `mcp --few` at the end the list is a quarter as long: fifteen tools that every game needs, and one tool `bones` that takes any other command as its line.
 
 ## How a game is built
 

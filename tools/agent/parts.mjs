@@ -15,7 +15,7 @@ export const PARTS = [
   { name: 'animal', about: 'an animal that follows, sits down, wags and gives voice; the ready animals',
     code: /\bpet\b|\bb\.|barks|"bark"|hound|Ready animals/, rows: ['an animal'], words: /animal|pet|dog|hound|cat|fox|wolf|horse|bear|bird|stag|hare|dragon|lion|tiger|boar|bull|heron|raptor|elephant|caiman/ },
   { name: 'moves', about: 'moves of the body by name, and a pose of your own in words', code: /learn_whole|\.learn\(|\.act\(|acting\(\)/, rows: ['a move', 'a pose of your own'], words: /wave|dance|sit|punch|kick|cheer|bow|crouch|climb|swim|salute|gesture|pose/ },
-  { name: 'carry', about: 'things taken by their name and one carried in the hand', code: /\bcan\b|g\.can|\.grip\(|Carry:|level\.take|Pick up/, scene: /pickup what=/, rows: ['a thing one walks through'], words: /carry|bring|deliver|fetch|pick|collect|gather|key|item/ },
+  { name: 'carry', about: 'things taken by their name and one carried in the hand', code: /\bcan\b|g\.can|\.grip\(|Carry:|level\.take|Pick up/, scene: /pickup what=/, also: /batch\.push/, rows: ['a thing one walks through'], words: /carry|bring|deliver|fetch|pick|collect|gather|key|item/ },
   { name: 'door', about: 'a door of the scene that the game slides open while a key is held beside it, with the hint that names the key',
     code: /"door"|"use"|\.slide\(|let hint|if hint|let was\b|was\.door|fn Game\.near/, scene: /door|yard|prefab wall/, rows: [], words: /door|gate|lock|open|lever|switch|lift|bridge/ },
   { name: 'rules', about: 'rules with more than a count: a key, a thing in hand, a time, and their tests', code: /const DUSK|struct Round|fn Round\.tick|let end = g\.round\.tick|Round \{\}/, tests: true, rows: ['chance'], words: /before|until|time|timer|rule|chance|random|dice/ },
