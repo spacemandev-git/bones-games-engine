@@ -1,5 +1,6 @@
 ### Fixed
 - Whoever walks near a lamp no longer flickers, and the shadow that they throw no longer moves in jerks. Lamp shadow maps were drawn four views a picture in turn, so a figure stood in the shadow of where it had been one or two pictures before. Now every view of a lamp that lights something on screen is drawn in each picture in which something moves in it.
+- On Low the shadow that somebody throws in the sun five to twenty metres away moves evenly. It moved in every other picture only.
 
 ### Faster
 - Shadow maps in which nothing moves rest in more scenes: up to 512 pushed things in view of a map are looked at one by one, 64 before, and what physics has laid down counts as standing still.
