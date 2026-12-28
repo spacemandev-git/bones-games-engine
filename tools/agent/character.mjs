@@ -66,7 +66,7 @@ async function studio(ctx, chars, env, draw = true) {
   const r = await program(ctx, STUDIO, [], set, 600000); if (f) rmSync(f, { force: true })
   const wrong = [...r.text.matchAll(/^wrong\t(.*)$/gm)].map(m => m[1])
   // The recipe a complaint begins with the name of says which look it is.
-  if (wrong.length) { const c = chars?.find(c => c.text && wrong[0].startsWith(c.name + ':')), better = advised(wrong[0], c && lookOf(c.text)); if (better !== wrong[0]) throw new Refusal(better, 'every word: bones character words'); throw new Refusal(brief(wrong[0]), /called "|has no "|there are|did you mean/.test(wrong[0]) ? 'mend that line; every word: bones character words, every name: bones character list' : 'mend that line') }
+  if (wrong.length) { const c = chars?.find(c => c.text && wrong[0].startsWith(c.name + ':')), better = advised(wrong[0], c && lookOf(c.text)); if (better !== wrong[0]) throw new Refusal(better, 'every word: bones character words'); throw new Refusal(brief(wrong[0]), /called "|has no "|there are|did you mean/.test(wrong[0]) ? 'mend that line; every word: bones character words, every name: bones character list' : /found no joint for/.test(wrong[0]) ? 'write such lines into a file NAME.map beside the model, or let it keep its own skeleton with --own' : /has no skeleton|not built like a person/.test(wrong[0]) ? 'try it with --own' : /export (it|the file)/.test(wrong[0]) ? 'export it again as that says' : 'mend that line') }
   if (r.sig || r.code || /\[bones gpu\]|^blood (trap|failure)/m.test(r.text)) throw new Refusal(`the studio failed${r.sig ? ` (${r.sig})` : ''}`, `it said:\n${r.text.slice(-1500)}`)
   return r
 }

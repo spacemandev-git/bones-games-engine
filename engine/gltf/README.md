@@ -103,6 +103,7 @@ It draws with `gfx.Batch`: `batch.add(import.model)` is all a file needs.
 ## Limits
 - glTF models face +Z and are kept so; the engine's forward is -Z. `gltf.turn` changes that; scenes of `engine/kit` do it for you.
 - Not read: Draco, meshopt and supercompressed KTX2 data (Basis Universal, Zstandard; the warning says how to make a file that works), cameras of a glTF, points, lines. `Import.warnings` says what was left out.
+- A clip that is damaged is left out, and a warning names it; the rest of the file is read.
 - FBX, not read, with a warning where the file says so: NURBS and patches, point caches, subdivision (the cage is shown), dual quaternion skinning (done linearly), pictures as EXR or PSD, node materials of single renderers, takes that move the look of a material.
   Without a warning: moves that go on past their last key by a rule hold still there, and uneven scale of a parent under "scale of the parent is not inherited" is only near. A skinned mesh follows its bones alone, as in most engines; Maya moves it once more if its own node was moved too. Versions before 6000 are refused with a sentence.
 - An FBX says its own unit. Old Blender text files (6100) call their metres centimetres, so a model comes out 100 times too small; a warning says so when it is less than 30 cm at its widest, and `Options.unit: 1.0` sets it right.
