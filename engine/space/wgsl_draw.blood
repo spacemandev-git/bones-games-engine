@@ -22,8 +22,16 @@ const PI = 3.14159265;
 fn inward(v: vec3f) -> vec3f { return vec3f(dot(v, b.x.xyz), dot(v, b.y.xyz), dot(v, b.z.xyz)); }
 fn outward(v: vec3f) -> vec3f { return b.x.xyz * v.x + b.y.xyz * v.y + b.z.xyz * v.z; }
 fn past(v: vec3f) -> vec3f { return vec3f(v.x * b.y.w + v.z * b.x.w, v.y, v.z * b.y.w - v.x * b.x.w); }
-// A screen shows 255 steps: half a step of noise, as large as one is at this brightness, hides the edges between them.
-fn dither(c: vec3f, pixel: vec2f) -> vec3f { let e = bitcast<f32>(bones.decals.z); let n = vec3f(bones_noise(pixel), bones_noise(pixel + 37.0), bones_noise(pixel + 71.0)) - 0.5; let l = max(c * e, vec3f(0)); return max(c + n * (pow(l, vec3f(0.55)) * 0.0095 + 0.00012) / e, vec3f(0)); }
+// A screen shows 255 steps: half a step of noise, as large as one is at this brightness, hides the edges between them. The number for the exposure is 0 where light is not weighed, as on the lower two steps of quality.
+fn dither(c: vec3f, pixel: vec2f) -> vec3f { let w = bitcast<f32>(bones.decals.z); let e = select(1.0, w, w > 0.0); let n = vec3f(bones_noise(pixel), bones_noise(pixel + 37.0), bones_noise(pixel + 71.0)) - 0.5; let l = max(c * e, vec3f(0)); return max(c + n * (pow(l, vec3f(0.55)) * 0.0095 + 0.00012) / e, vec3f(0)); }
+// Light that is blended over the scene, the bright of it held back. Weighing does that by itself; where light is not weighed it is done here, so that air, rings, stars and glare look the same on every step.
+fn over(c: vec3f) -> vec3f {
+  let l = bones_weigh(c).rgb;
+//#ink
+  if (bones.eye.w >= 0.0) { return l; }
+//#end
+  return select(l / (1.0 + max(l.r, max(l.g, l.b))), l, bitcast<f32>(bones.decals.z) > 0.0);
+}
 // Air between a point and the sun, times the air above one's head (Schueler, after Chapman).
 fn chapman(x: f32, h: f32, c: f32) -> f32 { let r = sqrt(x + h) * 1.2533; if (c >= 0.0) { return r / (r * c + 1.0) * exp(-h); } let low = sqrt(max(1.0 - c * c, 0.0)) * (x + h); return 2.0 * sqrt(low) * 1.2533 * exp(min(x - low, 40.0)) - r / (1.0 - r * c) * exp(-h); }
 fn left_of_sun(p: vec3f, sun: vec3f) -> vec3f { if (b.air.w <= 0.0) { return vec3f(1); } let r = length(p); return exp(-(b.air.rgb + b.haze.x) * min(chapman(1.0 / b.air.w, max(r - 1.0, 0.0) / b.air.w, dot(p, sun) / r), 1e4)); }
@@ -126,7 +134,7 @@ const HALO: str = """
 //#ink
   if (bones.eye.w >= 0.0) { let thick = 1.0 - dot(w.left, vec3f(0.3333)); let most = max(w.light.r, max(w.light.g, w.light.b)); let o = min(most * 1.5, 1.0) * select(smoothstep(0.0, 0.6, thick), 0.75 * ink_cut(thick, 0.22, 0.02), ink_tones() > 1.5); bones_line = 0.0; bones_inked = true; let c = look_other(w.light / max(most, 1e-4) * ink_day()); return vec4f(c * o, o); }
 //#end
-  let c = bones_weigh(dither(w.light * mix(1.0, others(low, sun) , 0.8), i.p.xy)); return vec4f(c.rgb, clamp(1.0 - dot(w.left, vec3f(0.333)), 0.0, 1.0));
+  let c = over(dither(w.light * mix(1.0, others(low, sun) , 0.8), i.p.xy)); return vec4f(c, clamp(1.0 - dot(w.left, vec3f(0.333)), 0.0, 1.0));
 }
 """
 
@@ -149,7 +157,7 @@ fn fleck(p: vec2f) -> f32 { let q = vec2u(vec2i(p)) * vec2u(1597334677u, 3812015
   if (bones.eye.w >= 0.0) { let o = saturate(a); bones_line = 0.0; bones_inked = true; let c = look_other(color * 1.15 * mix(ink_cool() * 0.45, ink_warm(), ink_cut(lit, 0.5, 0.1))); return vec4f(c * o, o); }
 //#end
   // Light that the lit half of the world throws on its rings, and a trace in the shadow.
-  let shine = 0.030 * max(dot(-normalize(i.q), -sun) * 0.5 + 0.5, 0.0) / (r * r); let o = color * bones.sun_color.rgb * (once * phase * lit * 0.62 + a * shine); let w = bones_weigh(dither(o / max(a, 0.02), i.p.xy)); return vec4f(w.rgb * a, a);
+  let shine = 0.030 * max(dot(-normalize(i.q), -sun) * 0.5 + 0.5, 0.0) / (r * r); let o = color * bones.sun_color.rgb * (once * phase * lit * 0.62 + a * shine); return vec4f(over(dither(o / max(a, 0.02), i.p.xy)) * a, a);
 }
 """
 
@@ -185,13 +193,20 @@ fn below(x: vec2f) -> vec2f { return 0.5 + 0.5 * tanh(x * (0.798 + 0.071 * x * x
 @fragment fn fs(i: S) -> @location(0) vec4f {
   // All the light that falls into the pixel, not that in its middle: the faint ones are smaller than one, and would blink whenever the view turns.
   let r2 = dot(i.q, i.q); let w = max(fwidth(i.q), vec2f(1e-3)); let part = (below(i.q + w * 0.5) - below(i.q - w * 0.5)) / w; var s = 6.2832 * part.x * part.y; if (i.c.a > 5.0) { s += 0.0045 * exp(-r2 * 0.035) + 0.010 * (exp(-abs(i.q.x) * 5.0 - abs(i.q.y) * 0.42) + exp(-abs(i.q.y) * 5.0 - abs(i.q.x) * 0.42)); }
-  return vec4f(bones_weigh(i.c.rgb * s).rgb, 0.0);
+  return vec4f(over(i.c.rgb * s), 0.0);
 }
 struct G { @builtin(position) p: vec4f, @location(0) q: vec2f };
 @vertex fn sun_vs(@builtin(vertex_index) v: u32) -> G { let q = vec2f(f32((v & 1u) * 2u) - 1.0, f32((v >> 1u) * 2u) - 1.0); let c = bones.vp * vec4f(bones.sun_dir.xyz, 0.0); if (c.w <= 0.0) { return G(vec4f(2, 2, 0, 1), q); } let w = k.b.y * 26.0 * bones.proj[1][1]; return G(vec4f(c.xy + q * w * vec2f(bones.screen.y / bones.screen.x, 1.0) * c.w, 0.0, c.w), q); }
 @fragment fn sun_fs(i: G) -> @location(0) vec4f {
   let r = length(i.q) * 26.0; let edge = max(1.0 - length(i.q), 0.0); let disc = smoothstep(1.02, 0.98, r); let limb = 0.45 + 0.55 * sqrt(max(1.0 - r * r, 0.0)); let a = atan2(i.q.y, i.q.x); let rays = 0.75 + 0.25 * sin(a * 7.0 + 1.0) * sin(a * 3.0 + 2.0) ;
-  let glare = (0.55 / (1.0 + r * r * 0.9) + 0.050 / (1.0 + r * 0.55) * rays) * edge * edge; let c = bones.sun_color.rgb * (disc * limb * 34.0 + glare * k.b.x * mix(vec3f(1), normalize(bones.sun_color.rgb + 0.01) * 1.7, 0.5)); return vec4f(bones_weigh(dither1(c, i.p.xy)).rgb, 0.0);
+  let glare = (0.55 / (1.0 + r * r * 0.9) + 0.050 / (1.0 + r * 0.55) * rays) * edge * edge; let c = bones.sun_color.rgb * (disc * limb * 34.0 + glare * k.b.x * mix(vec3f(1), normalize(bones.sun_color.rgb + 0.01) * 1.7, 0.5)); return vec4f(over(dither1(c, i.p.xy)), 0.0);
 }
-fn dither1(c: vec3f, pixel: vec2f) -> vec3f { let e = bitcast<f32>(bones.decals.z); let n = bones_noise(pixel) - 0.5; return max(c + n * (pow(max(c * e, vec3f(0)), vec3f(0.55)) * 0.0095) / e, vec3f(0)); }
+fn over(c: vec3f) -> vec3f {
+  let l = bones_weigh(c).rgb;
+//#ink
+  if (bones.eye.w >= 0.0) { return l; }
+//#end
+  return select(l / (1.0 + max(l.r, max(l.g, l.b))), l, bitcast<f32>(bones.decals.z) > 0.0);
+}
+fn dither1(c: vec3f, pixel: vec2f) -> vec3f { let w = bitcast<f32>(bones.decals.z); let e = select(1.0, w, w > 0.0); let n = bones_noise(pixel) - 0.5; return max(c + n * (pow(max(c * e, vec3f(0)), vec3f(0.55)) * 0.0095) / e, vec3f(0)); }
 """
