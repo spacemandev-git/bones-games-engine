@@ -151,7 +151,7 @@ another thread wrote last comes slowly, and until 0.8 helpers of the solver ofte
 Which cores the threads got decided that, so the same page was fast on one visit and slow on the next.
 
 ## What is patched, and why
-Blood 0.0.25 has atomics and thread-local state, but cannot build wasm for shared memory. Three things are missing, and the link step
+Blood 0.0.25 has atomics and thread-local state, but cannot build wasm for shared memory. Three things are missing and a fourth is slow, and the link step
 supplies them (`tools/wasm-ld-threads.sh`, `tools/wasm/`), without touching the compiler:
 
 1. **Atomics in the list of features.** Every function in Blood's bitcode carries `"target-features"="…,+mutable-globals,…"`, without
@@ -163,6 +163,9 @@ supplies them (`tools/wasm-ld-threads.sh`, `tools/wasm/`), without touching the 
    `threads.mjs after` finds them all by name in the linked file, and with them `asset.team`, which has the shape of `par.team` and decodes the pictures of `asset.Store`:
    `asset` cannot name `par`, for then it would need the capability for threads, and with it every game that names `asset`. Each then leaves its arguments on the stack and calls `bones_team` of
    `threads.c` with its number, by which the threads find the way back to it (`bones_step`).
+4. **Words that have one owner at a time.** The solver's threads share speeds and pushes as `Atomic<u64>`, read and written `.Relaxed`. WebAssembly has no such thing: every atomic access there is in order
+   with all others, and one thread needed up to half as long again in this build as in `game.wasm`. In functions of `phys`, and only there, `threads.mjs after` makes 64-bit atomic loads and stores plain ones.
+   Why nobody else touches such a word at that moment stands at the top of `engine/phys/passes.blood`, and a test there proves it on the solver's own plan. The counters that hand the words on have 32 bits and stay atomic.
 
 **A fault of Safari** (WebKit 26.2 on macOS 26.2; not in the WebKit 26.4 of Playwright, nor in Firefox 150): when one thread makes shared memory larger, `memory.copy` and
 `memory.fill` in the others go on with the old size and trap with "Out of bounds memory access" beyond it. Plain reads and writes are right. Every helper tries for
