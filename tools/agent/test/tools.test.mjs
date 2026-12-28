@@ -116,6 +116,11 @@ test('an idea without a known technique makes the game, ends well and says what 
   assert.equal(result.status, 0, result.stderr); assert.ok(existsSync(join(root, 'games/test_plain/test_plain.blood')))
   assert.match(result.stdout, /Not matched, which is no fault: .*glimmerstones.*plain starter.*bones guide "a lonely gardener/); assert.doesNotMatch(result.stdout, /No technique matches/)
 })
+test('an idea that asks for a screen is answered with the ready ones', t => {
+  const root = workshop(t, 'starter'), made = (name, idea) => { const r = spawnSync(join(root, 'tools/bones'), ['new', name, '--idea', idea], { encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout }
+  assert.match(made('test_shop', 'a shop where I buy three potions with coins and see them in my bag'), /Ready screens for it.*bones ui add test_shop shop, bones ui add test_shop bag/)
+  assert.doesNotMatch(made('test_coins', 'a lonely gardener gathers coins'), /ui add test_coins shop/)
+})
 test('NAME guide is guide NAME, and the browser build is found under every word for it', () => {
   const run = (...w) => { const r = spawnSync(process.execPath, ['tools/bones', ...w], { cwd: ROOT, encoding: 'utf8' }); return { code: r.status, text: r.stdout + r.stderr } }
   for (const [name, head] of [['terrain', /^terrain\n/], ['character', /^characters\n/], ['vfx', /^effects\n/], ['kit', /^start\n/], ['build', /^browser\n/]]) { const r = run(name, 'guide'); assert.equal(r.code, 0, `${name}: ${r.text.slice(0, 200)}`); assert.match(r.text, head) }
