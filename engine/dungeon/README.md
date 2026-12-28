@@ -79,7 +79,7 @@ if d.mouth is .Some(m) {
 `shape` draws the way in and its stones, also in `s.solid`. To cut the hole into the ground is up to the land.
 
 ## In steps
-`r.build()` takes 2 to 12 ms. While a game goes on, let a `par.Later` do it: a `Builder` makes the same level in steps.
+`r.build()` takes 6 to 50 ms, seldom more. While a game goes on, let a `par.Later` do it: a `Builder` makes the same level in steps.
 
 ```blood
 let row: par.Later<dungeon.Builder> = par.Later.new()
@@ -101,19 +101,19 @@ Foes stand where one must pass, more the farther in; every third room is calm, a
 Walls are outlines along the rim of the floor, mitred at corners; the mine bends its own with noise. Pictures are painted from code; nothing solid cuts a room in two or stands before a gate.
 
 ## Numbers
-WebAssembly on one thread (Node, Ryzen, a machine others used too, best of five):
+WebAssembly on one thread (Node, Ryzen, best of five; middle and worst of 15 to 40 seeds):
 
 | | whole | steps | longest step |
 | --- | --- | --- | --- |
-| 16 rooms on 2 storeys, 40 seeds | 1.8 to 3.6 ms | about 200 | |
-| 12 rooms, two drawn, a gate | 3.1 ms | 130 | 1.1 ms |
-| 80 rooms on 6 storeys | 8.4 ms | 734 | 0.6 ms |
-| 80 rooms on 1 storey | 12 ms | 657 | 1.1 ms |
-| the worst text a player can send | 131 ms | 3,059 | 1.5 ms |
+| 14 rooms | 7, 23 ms | 222 | 1.8 ms |
+| 16 rooms on 2 storeys | 9, 45 ms | 287 | 1.8 ms |
+| 12 rooms, two drawn, a gate | 6, 17 ms | 217 | 1.9 ms |
+| 80 rooms on 6 storeys | 40, 135 ms | 1,098 | 1.9 ms |
+| 80 rooms on 1 storey | 52, 607 ms | 1,248 | 1.9 ms |
 
-M4, busy, 16 rooms on 2 storeys: 50 to 100 ms for `shape`, most of it painting; 7 to 24 thousand triangles of wall, 150 to 270 parts, 40 to 90 lamps.
-Tests play 1,000 levels with gates and drawn rooms tile by tile: every key can be had before its door, every tile be reached. In 18 `nav` and a body in `phys` walk past every key and chest to the goal.
-Rays from the walker's eye, on stairs too, find no gap to the sky. `games/same` compares levels to the bit, native and in WebAssembly, on any number of threads.
+M4, 16 rooms on 2 storeys: 50 to 100 ms for `shape`, mostly painting; 7 to 24 thousand triangles of wall, 150 to 270 parts, 40 to 90 lamps.
+Tests play 1,000 levels with gates and drawn rooms tile by tile: every key is had before its door, every tile reached. In 18 `nav` and a body in `phys` walk to every key, chest and the goal.
+Rays from the walker's eye find no gap to the sky. `games/same` compares levels to the bit, native and in WebAssembly.
 
 ## Limits
 - Walls run along two directions. Storeys are 4.6 m apart, and stairs are straight and 8 m long. No ladders, pits, bridges or slopes.
@@ -126,4 +126,4 @@ Rays from the walker's eye, on stairs too, find no gap to the sky. `games/same` 
 
 ## Papers
 Hart, Nilsson and Raphael 1968 (A*), Kruskal 1956 (shortest tree), Toussaint 1980 (relative neighbours). Dormans 2010 has the idea of laying out locks and keys as a mission first; here
-they are laid into a finished plan. Rooms drawn by hand as signs between made ones are an old custom of the kind, best known from Spelunky (Derek Yu 2008).
+they are laid into a finished plan. Rooms drawn by hand between made ones are best known from Spelunky (Derek Yu 2008).
