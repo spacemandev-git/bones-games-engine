@@ -142,7 +142,8 @@ from 10 to 14 fps (103.8 to 70.5 ms): four threads are 1.5 times as fast there, 
 
 ## Jobs too small to share
 Waking a helper costs some microseconds. A place in the code whose work took under 0.03 ms the last time, or was all in one piece, is begun alone, and
-helpers are asked once it takes longer. A place where the page was slower with helpers four times running goes on alone for
+helpers are asked once it takes longer. While helpers wait awake, because another job came soon after this one the last time, 0.01 ms is enough: then they come
+within a microsecond. What counts is the work of all together, not how soon it was done. A place where the page was slower with helpers four times running goes on alone for
 100 turns, unless a turn takes over 4 ms. Both only move work about; they cannot change a result.
 
 `par.crew` is one long job whose hands share it out themselves, as the solver of `phys` does. None of this counts there: the first hand may do all of it, so by the time
