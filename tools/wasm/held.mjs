@@ -36,7 +36,10 @@ export const PARTS = {
   houses: /\bbuildings?\b/, castles: /\b(castles?|palaces?|kinds_of_house)\b/i, ruined: /\bruined\b/, wrecks: /\bbreaks\b|\bwrecks?\b/i, wheels: /\bvehicles?\b/, people: /\bnpc\b/, painted: /\b(painted|courier|falconer|ferryman)\b|\bcast\.(names|described)\b/,
   // Low-poly people: the look, the ready ones, and villagers like `smith-3` by their trade, which code may put together from two texts. `older` is their head of 0.7 and 0.8.
   facets: /\b(facet|fighter|archer|mender|veteran|wayfarer|wanderer|rambler)\b(?!:)|\b(folk|baker|smith|farmer|fisher|trader|guard|child|herder|carpenter|weaver|innkeeper|porter|elder|scribe|florist|woodcutter|townsman|townswoman)(?=["-])|\bcast\.(names|described|TRADES|towns\w+|folk|folk_of)\b/, older: /\bdrawn\b/, beings: /\b(animal_head|golems?)\b|\bcast\.described\b/,
-  stuffs: /\b(materials?|decals?|worn)\b|\.mat\b/, models: /\.(glb|gltf|fbx|obj|stl|ply)\b/i, takes: /\.bvh\b|\.(learn_file|recorded)\s*\(/i, images: /\.(png|jpe?g|webp|bmp|gif)\b/i, png: /\.png\b/i, jpeg: /\.jpe?g\b/i, webp: /\.(webp|gif|bmp|qoi|ppm)\b/i, fbx: /\.fbx\b/i, obj: /\.obj\b/i, ply: /\.ply\b/i, packs: /\.pack\b|\bpack:|\bStoreDesc\.pack\b/i, sounds: /\.(wav|qoa|ogg)\b/i, streams: /\badd_stream\b/, greens: /\bcover\b|\.grows\s*\(/, woods: /\bplants(?=\s+[\w-]+\s*=|\s+["$])|\bword:\s*"plants"/, pictures: /\bstandees?\b|\.doll\s*\(/i,
+  stuffs: /\b(materials?|decals?|worn)\b|\.mat\b/, models: /\.(glb|gltf|fbx|obj|stl|ply)\b/i,
+  // Only what a model file holds tells, see `inside`.
+  reliefs: /(?!)/, squeezed: /(?!)/,
+  takes: /\.bvh\b|\.(learn_file|recorded)\s*\(/i, images: /\.(png|jpe?g|webp|bmp|gif)\b/i, png: /\.png\b/i, jpeg: /\.jpe?g\b/i, webp: /\.(webp|gif|bmp|qoi|ppm)\b/i, fbx: /\.fbx\b/i, obj: /\.obj\b/i, ply: /\.ply\b/i, packs: /\.pack\b|\bpack:|\bStoreDesc\.pack\b/i, sounds: /\.(wav|qoa|ogg)\b/i, streams: /\badd_stream\b/, greens: /\bcover\b|\.grows\s*\(/, woods: /\bplants(?=\s+[\w-]+\s*=|\s+["$])|\bword:\s*"plants"/, pictures: /\bstandees?\b|\.doll\s*\(/i,
   // A name put together in code has its ending somewhere; `k.videos` is where a game reaches one that it has.
   videos: /\.(mp4|m4v|mov|webm)\b/i,
   // A game that is missed here still has its models and people, but all at once. `Track.build(` is a game's own; `s.build(` is the stage's only in a game that has one.
@@ -68,13 +71,15 @@ export const PARTS = {
 const LETTERS = ['serif', 'heavy']
 /** What only the code of the game itself can ask for: no scene and no other file that players bring leads there. */
 const OWN = ['takes', 'link', 'hits', 'streams', 'signs', 'ui_abilities', 'ui_wheels']
-/** What a mod does without unless the game itself has it: 70 kB for sentences that plain words (`big puff of dust`) or a file of the mod can replace, and the worlds of a game in space. */
-const DEAR = ['senses', 'space']
-/** What picture readers an asset needs by what is in it, for names lie: a `.png` may be a JPEG, and most models hold no picture at all. */
-const PICTURES = ['png', 'jpeg', 'webp'], heads = [[/^\x89PNG/, 'png'], [/^\xff\xd8/, 'jpeg'], [/^(RIFF....WEBP|GIF|BM|qoif|P[36]\s)/s, 'webp']]
-const inside = [[/image\/png|\x89PNG/, 'png'], [/image\/jpe?g|\xff\xd8\xff/, 'jpeg'], [/image\/(webp|gif|bmp)|RIFF....WEBP/s, 'webp']]
+/** What a mod does without unless the game itself has it: 70 kB for sentences that plain words (`big puff of dust`) or a file of the mod can replace, the worlds of a game in space,
+ * and two things in model files: the exact lean of a baked relief, and maps under Zstandard, which can lie there without it. */
+const DEAR = ['senses', 'space', 'reliefs', 'squeezed']
+/** What picture readers an asset needs by what is in it, for names lie: a `.png` may be a JPEG, and most models hold no picture at all. The same for baked relief and squeezed maps. */
+const PICTURES = ['png', 'jpeg', 'webp'], MAPS = ['reliefs', 'squeezed'], heads = [[/^\x89PNG/, 'png'], [/^\xff\xd8/, 'jpeg'], [/^(RIFF....WEBP|GIF|BM|qoif|P[36]\s)/s, 'webp'], [/^\xabKTX 20\xbb/, 'squeezed']]
+const inside = [[/image\/png|\x89PNG/, 'png'], [/image\/jpe?g|\xff\xd8\xff/, 'jpeg'], [/image\/(webp|gif|bmp)|RIFF....WEBP/s, 'webp'], [/"normalTexture"/, 'reliefs'], [/image\/ktx2|\xabKTX 20\xbb/, 'squeezed']]
 function pictures(f) {
-  if (/\.(fbx|pack)$/i.test(f)) return PICTURES // squeezed, so nothing can be seen from outside
+  if (/\.(fbx|pack)$/i.test(f)) return [...PICTURES, ...MAPS] // squeezed, so nothing can be seen from outside
+  if (/\.obj$/i.test(f)) return ['reliefs']
   const b = readFileSync(f).toString('latin1')
   return (/\.(glb|gltf)$/i.test(f) ? inside : heads).filter(([is]) => is.test(b)).map(([, part]) => part)
 }
@@ -107,9 +112,9 @@ export function named(game, base = root) {
     // What players add later may name anything that a file can name.
     const open = /\/assets\/grafts\//.test(f) || /\bgraft\.|\brealm\./.test(text)
     const all_of = parts => { for (const p of parts) why[p] ??= name }
-    if (/\/assets\//.test(f)) all_of(pictures(f)); else if (READS.test(text)) all_of([...PICTURES, 'fbx', 'obj', 'ply'])
+    if (/\/assets\//.test(f)) all_of(pictures(f)); else if (READS.test(text)) all_of([...PICTURES, ...MAPS, 'fbx', 'obj', 'ply'])
     // A model that is named and does not lie here may hold anything. A list for tools/assets.sh may turn pictures into JPEG.
-    for (const [end] of text.matchAll(/\.(glb|gltf|fbx|obj)\b/gi)) if (!lies(end.toLowerCase())) all_of(PICTURES)
+    for (const [end] of text.matchAll(/\.(glb|gltf|fbx|obj)\b/gi)) if (!lies(end.toLowerCase())) all_of([...PICTURES, ...MAPS])
     if (/\.(txt|list|rules|json)$/.test(f) && statSync(f).size < 1e6 && /^\s*jpeg\s+\d/m.test(readFileSync(f, 'utf8'))) all_of(['jpeg'])
     // The display face of a game may be called by the name of a theme (engine/ui/faces.blood), and is another file.
     const plain = text.replace(/(\bletters:\s*|\.wear\()"[^"]*"/g, '')
