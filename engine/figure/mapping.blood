@@ -95,7 +95,7 @@ fn meant(s: Said) -> str {
     if s.side == 0 {
         if is_one(c, ["hips", "hip", "pelvis"]) { return "hips" }
         if c.contains("neck") { return "neck" }
-        if c == "head" || (c.ends_with("head") && !c.contains("fore")) { return "head" }
+        if c == "head" || (c.ends_with("head") && !c.contains("fore")) || c.ends_with("headbase") { return "head" }
         if has_one(c, ["jaw", "mandible"]) { return "jaw" }
         if is_one(c, ["lipup", "upperlip", "lipupper"]) { return "lip_up" }
         if has_one(c, ["spine", "chest", "torso", "abdomen", "waist", "thorax", "ribcage"]) { return "spine" }
@@ -168,7 +168,14 @@ fn map_joints(b: [Alien], table: str, shapes: [str]) -> Mapping fails { Bad } {
     let lost: Vec<str> = []
     for n in NEEDED { if m.find(n) < 0 { lost.push(n.clone()) } }
     if lost.len() > 0 { fail Bad { why: "found no joint for ${std.text.join(lost, ", ")}; say which it is in a table, a line `${lost[0]} = NAME` each. The file has ${std.text.join([q.name.clone() for q in b if q.skinned], ", ")}" } }
+    m.trunk_is_there(b)?
     m
+}
+/// Arms that begin where the legs do belong to a crab or a floating thing: our moves would only tear it.
+fn Mapping.trunk_is_there(m: Mapping, b: [Alien]) fails { Bad } {
+    let p = [b[m.find(n).to_u64()].at for n in ["thigh_r", "arm_l", "arm_r", "thigh_l", "shin_l", "foot_l"]]
+    let (trunk, leg) = (p[1].mix(p[2], 0.5).distance(p[0].mix(p[3], 0.5)), p[3].distance(p[4]) + p[4].distance(p[5]))
+    if trunk < 0.35 * leg { fail Bad { why: "arms and legs begin at the same place, with no trunk between them: this is not built like a person" } }
 }
 fn Mapping.read_table(mut m: Mapping, b: [Alien], table: str, shapes: [str]) fails { Bad } {
     let ours: Vec<str> = [q.0.clone() for q in our_joints()]
@@ -216,7 +223,7 @@ fn Mapping.by_name(mut m: Mapping, b: [Alien]) {
         let (over, under) = (false, false)
         for k in 0..n {
             if k == i || say[k].side != say[i].side { continue }
-            let same = if sure[i] == "?leg" { sure[k] == "?leg" || sure[k] == "thigh" || sure[k] == "?hip" && legs_below(b, sure, k) < 2 } else { sure[k] == "?arm" || sure[k] == "arm" }
+            let same = if sure[i] == "?leg" { sure[k] == "?leg" || sure[k] == "thigh" || sure[k] == "?hip" && legs_below(b, sure, k) < 2 } else { sure[k] == "?arm" || sure[k] == "arm" || (sure[i] == "?shoulder" && sure[k] == "?shoulder") }
             if !same { continue }
             if is_above(b, k, i) { over = true }
             if is_above(b, i, k) { under = true }
@@ -228,6 +235,19 @@ fn Mapping.by_name(mut m: Mapping, b: [Alien]) {
         if kind[i].is_empty() || kind[i] == "spine" || b[i].skinned != flesh { continue }
         m.take(i, if say[i].side == 0 { kind[i] } else { "${kind[i]}_${if say[i].side < 0 { "l" } else { "r" }}" }, .Name)
     } }
+    m.hand_on_hand(b, say, kind)
+}
+/// "R_Arm", "R_Hand", "R_Palm": where a hand hangs on a hand and there is no forearm, the upper one is that.
+fn Mapping.hand_on_hand(mut m: Mapping, b: [Alien], say: [Said], kind: [str]) {
+    for q in LR {
+        let i = m.find("hand_${q}")
+        if i < 0 || m.find("fore_${q}") >= 0 || m.how[i.to_u64()] is .Table { continue }
+        for j in 0..b.len() { if kind[j] == "hand" && m.of[j].is_empty() && say[j].side == say[i.to_u64()].side && b[j].skinned && is_above(b, i.to_u64(), j) {
+            m.of[i.to_u64()] = "fore_${q}"
+            m.take(j, "hand_${q}", .Name)
+            break
+        } }
+    }
 }
 /// How many joints below `i` are named as parts of a leg between hip and foot.
 fn legs_below(b: [Alien], sure: [str], i: u64) -> u32 {
@@ -235,18 +255,19 @@ fn legs_below(b: [Alien], sure: [str], i: u64) -> u32 {
     for k in 0..b.len() { if (sure[k] == "?leg" || sure[k] == "thigh" || sure[k] == "shin") && is_above(b, i, k) { n += 1 } }
     n
 }
-/// The two longest pieces of a limb that follow each other: where they begin, meet and end.
+/// The two long pieces of a limb that follow each other: where they begin, meet and end. The first such pair counts, for behind it can come a long
+/// foot or something carried that is longer still.
 fn limb_of(b: [Alien], way: [u64]) -> i32 {
-    let (best, at) = (0.0f32, -1i32)
-    for i in 0..way.len() {
-        if i + 2 >= way.len() { break }
-        let k = std.f32.min(b[way[i]].at.distance(b[way[i + 1]].at), b[way[i + 1]].at.distance(b[way[i + 2]].at))
-        if k > best {
-            best = k
-            at = i.to_i32()
-        }
-    }
-    at
+    let best = limb_long(b, way)
+    for i in 0..way.len() { if i + 2 < way.len() && best > 0.0 && pieces(b, way, i) >= best * 0.7 { return i.to_i32() } }
+    -1
+}
+/// The shorter of the two pieces that begin at place `i` of a way.
+fn pieces(b: [Alien], way: [u64], i: u64) -> f32 { std.f32.min(b[way[i]].at.distance(b[way[i + 1]].at), b[way[i + 1]].at.distance(b[way[i + 2]].at)) }
+fn limb_long(b: [Alien], way: [u64]) -> f32 {
+    let best: f32 = 0.0
+    for i in 0..way.len() { if i + 2 < way.len() { best = std.f32.max(best, pieces(b, way, i)) } }
+    best
 }
 /// Finds the limbs by where the joints are, for skeletons whose names say nothing.
 fn Mapping.by_shape(mut m: Mapping, b: [Alien]) {
@@ -255,8 +276,9 @@ fn Mapping.by_shape(mut m: Mapping, b: [Alien]) {
     if lost == 0 { return }
     let ends: Vec<u64> = []
     for i in 0..b.len() {
+        // A root that holds no skin of its own, with joints further below, is no end.
         let end = b[i].skinned
-        for q in b { if q.parent == i.to_i32() && q.skinned { end = false } }
+        for k in 0..b.len() { if end && b[k].skinned && is_above(b, i, k) { end = false } }
         if end { ends.push(i) }
     }
     if ends.len() < 5 { return }
@@ -301,19 +323,37 @@ fn Mapping.by_shape(mut m: Mapping, b: [Alien]) {
         if at + 3 < way.len() { m.take(way[at + 3], "toe_${s}", .Shape) }
     }
     if hips >= 0 { m.take(hips.to_u64(), "hips", .Shape) }
-    // The hands reach furthest to the sides of all that is not a leg.
-    let far = [-1i32, -1]
+    // The arms are the longest pair of limbs that begins at the same height on either side of all that is not a leg. How far they reach says nothing:
+    // hands meet before the body on a weapon, whose barrel then reaches furthest. A hand known by its name ends its arm.
+    let hand = [m.find("hand_l"), m.find("hand_r")]
+    let tips: Vec<u64> = []
     for e in ends {
-        if legs[0].contains(e) || legs[1].contains(e) || meeting(b, e, first) != hips { continue }
-        for s in 0..2u64 {
-            let o: f32 = if s == 0 { 1.0 } else { -1.0 }
-            if far[s] < 0 || b[e].at.dot(left) * o > b[far[s].to_u64()].at.dot(left) * o { far[s] = e.to_i32() }
-        }
+        let i = e
+        for h in hand { if h >= 0 && (h == e.to_i32() || is_above(b, h.to_u64(), e)) { i = h.to_u64() } }
+        if !tips.contains(i) && !legs[0].contains(i) && !legs[1].contains(i) && (hips < 0 || meeting(b, i, first) == hips || is_above(b, meeting(b, i, first).to_u64(), hips.to_u64())) { tips.push(i) }
     }
-    if far[0] < 0 || far[1] < 0 || far[0] == far[1] { return }
-    let top = meeting(b, far[0].to_u64(), far[1].to_u64())
+    let mid = b[legs[0][x.to_u64()]].at.add(b[legs[1][y.to_u64()]].at).scale(0.5)
+    let (best, pair) = (0.0f32, [0u64, 0])
+    for p in tips { for q in tips {
+        let top = meeting(b, p, q)
+        if p == q || top < 0 || top == p.to_i32() || top == q.to_i32() || (hand[0] >= 0 && p.to_i32() != hand[0]) || (hand[1] >= 0 && q.to_i32() != hand[1]) { continue }
+        let (u, v) = ([i for i in way_down(b, top, p) if !m.of[i].starts_with("clavicle")], [i for i in way_down(b, top, q) if !m.of[i].starts_with("clavicle")])
+        let (i, j) = (limb_of(b, u), limb_of(b, v))
+        if i < 0 || j < 0 { continue }
+        let (s, t) = (b[u[i.to_u64()]].at.sub(mid), b[v[j.to_u64()]].at.sub(mid))
+        // The first of the pair is the left one.
+        if s.dot(left) <= 0.0 || t.dot(left) >= 0.0 { continue }
+        let (l, r) = (limb_long(b, u), limb_long(b, v))
+        let worth = std.f32.min(l, r) - (l - r).abs() * 0.5 - s.sub(left.scale(s.dot(left) * 2.0)).distance(t)
+        if worth > best {
+            best = worth
+            pair = [p, q]
+        }
+    } }
+    if best == 0.0 { return }
+    let top = meeting(b, pair[0], pair[1])
     for s in 0..2u64 {
-        let way = way_down(b, top, far[s].to_u64())
+        let way = [i for i in way_down(b, top, pair[s]) if !m.of[i].starts_with("clavicle")]
         let at = limb_of(b, way)
         if at < 0 { continue }
         let i = at.to_u64()
@@ -351,7 +391,8 @@ fn Mapping.trunk(mut m: Mapping, b: [Alien]) {
             for i in way {
                 let n = 0u32
                 for q in b { if q.parent == i.to_i32() && q.skinned { n += 1 } }
-                if n > 1 {
+                // A neck that two joints hang on is still no head.
+                if n > 1 && m.of[i].is_empty() {
                     at = i
                     break
                 }
@@ -361,7 +402,10 @@ fn Mapping.trunk(mut m: Mapping, b: [Alien]) {
     }
     let head = m.find("head")
     if head >= 0 && m.find("neck") < 0 { for i in way_down(b, top, head.to_u64()) { if i.to_i32() != head { m.take(i, "neck", .Shape) } } }
-    let way = [i for i in way_down(b, hips, top.to_u64()) if m.of[i].is_empty()]
+    // Hips beside the spine and not above it: the spine begins where the two part, and what stands in the hips is no piece of it.
+    let from = if is_above(b, hips.to_u64(), top.to_u64()) { hips } else { meeting(b, hips.to_u64(), top.to_u64()) }
+    let near = 0.05 * b[hips.to_u64()].at.distance(b[top.to_u64()].at)
+    let way = [i for i in way_down(b, from, top.to_u64()) if m.of[i].is_empty() && (from == hips || b[i].at.distance(b[hips.to_u64()].at) > near)]
     if way.len() == 0 { return }
     if way.len() > 1 {
         m.take(way[0], "spine", .Name)

@@ -1,0 +1,87 @@
+namespace gfx
+
+// Relief that was baked for its mesh by another program leans against the tangents of that mesh, see `geo.Material.baked`. A vertex has no room for one, and most games
+// would pay for it without using it. But a tangent stands at a right angle to the normal, so an angle says it all; and that angle, in 1024 steps, lies in the last five bits
+// of both texture coordinates, where it moves them by less than a hundredth of a texel. The other pipelines read such a mesh as they read any other. All this, with the part of the shader
+// that knows it, is only in builds that hold `gltf`.
+
+/// Whether a mesh gets tangents: hair keeps the way its strands run in the place of one, and paint has a shader of its own.
+fn leans(m: geo.Mesh, k: geo.Material, pictured: bool) -> bool { k.baked && pictured && m.uv.len() > 0 && k.strands <= 0.0 && k.paint is .Off }
+/// The two axes at a right angle to a normal from which the angle counts. The shader has the same.
+fn angle_axes(n: math.Vec3) -> (math.Vec3, math.Vec3) {
+    let s: f32 = if n.z >= 0.0 { 1.0 } else { -1.0 }
+    let a = -1.0 / (s + n.z)
+    let b = n.x * n.y * a
+    (math.Vec3.new(1.0 + s * n.x * n.x * a, s * b, -s * n.x), math.Vec3.new(b, s + n.y * n.y * a, -n.y))
+}
+/// A large packed number six steps closer to nought.
+fn inwards(x: u32) -> u32 { if x >= 0x8000 { x + 6 } else { x - 6 } }
+/// Lays the tangents, four numbers a vertex, into vertices as `vertex_words` packs them.
+fn lean(mut v: Vec<u32>, t: [f32]) {
+    if t.len() != v.len() / 2 { return }
+    for i in 0..v.len() / 8 {
+        // On the line where the axes change, card and processor could disagree by the last digit: no normal lies there.
+        let (x, y) = (v[i * 8 + 3] & 0xffff, v[i * 8 + 3] >> 16)
+        let far = (unsnorm(x).abs() + unsnorm(y).abs()) * 32767.0
+        if (far - 32767.0).abs() < 3.0 { v[i * 8 + 3] = if unsnorm(x).abs() > unsnorm(y).abs() { inwards(x) | y << 16 } else { x | inwards(y) << 16 } }
+        let (a, b) = angle_axes(unfolded(v[i * 8 + 3]))
+        let q = math.Vec3.new(t[i * 4], t[i * 4 + 1], t[i * 4 + 2])
+        let k = ((q.dot(b).atan2(q.dot(a)) / std.f32.TAU * 1024.0).round() + 1024.0).to_u32() & 1023
+        for c in 0..2u64 {
+            // The nought has no last bits that a card would keep.
+            let w = v[i * 8 + 4 + c]
+            if w & 0x7fffffff < 0x35800000 { w = 0x35800000 }
+            v[i * 8 + 4 + c] = (w & 0xffffffe0) | (k >> (c * 5).to_u32()) & 31
+        }
+    }
+}
+/// The tangent that a packed vertex holds.
+fn leaned(v: [u32], i: u64) -> math.Vec3 {
+    let (a, b) = angle_axes(unfolded(v[i * 8 + 3]))
+    let w = ((v[i * 8 + 4] & 31) | (v[i * 8 + 5] & 31) << 5).to_f32() / 1024.0 * std.f32.TAU
+    a.scale(w.cos()).add(b.scale(w.sin()))
+}
+
+/// Said in the place of the same words of `BATCH_DRAW`. The tangent takes the place of `local`, which lies in `spot` as well; it is turned round in a mirror image, where the
+/// back of a triangle is outside. What is added up is not made a unit long before, as MikkTSpace asks. Seen from behind, a hill is a hollow.
+const LEAN_WORDS: [(str, str); 7] = [
+    ("fn combed(o0: O, v: V, m: mat3x4f) -> O {\n  var o = o0; if (v.c.a < 1.5) { return o; }", """
+fn combed(o0: O, v: V, m: mat3x4f) -> O {
+  var o = o0; if (v.c.a > -1e30) { let n = unfold(v.n); let k = bitcast<vec2u>(v.uv) & vec2u(31u); let w = f32(k.x | (k.y << 5u)) * 0.0061359232; let s = select(-1.0, 1.0, n.z >= 0.0); let a = -1.0 / (s + n.z); let b = n.x * n.y * a; let t = item_of(v);
+    let d = vec4f(vec3f(1.0 + s * n.x * n.x * a, s * b, -s * n.x) * cos(w) + vec3f(b, s + n.y * n.y * a, -n.y) * sin(w), 0) * m; o.local = normalize(vec3f(dot(t.x.xyz, d), dot(t.y.xyz, d), dot(t.z.xyz, d))) * select(-1.0, 1.0, dot(cross(t.x.xyz, t.y.xyz), t.z.xyz) >= 0.0); return o; }
+"""),
+    ("turn = normalize(tilt + turn * q.z); }", """
+turn = normalize(tilt + turn * q.z); }
+    let up = select(-i.n, i.n, ahead); let green = cross(up, i.local) * select(-1.0, 1.0, dot(up, cross(b, t)) >= 0.0); n = normalize((i.local * q.x + green * q.y) * select(-1.0, 1.0, ahead) + up * q.z);
+"""),
+    // Shadows are looked up a little beside the surface. On a plate whose corners share their normals with the sides, the smooth normal is far from its face, and stripes would come of it.
+    ("  bones_flat_normal = base;\n", """
+  let across = cross(px, py); let face = across * inverseSqrt(max(dot(across, across), 1e-30)) * select(-1.0, 1.0, dot(across, base) >= 0.0);
+  bones_flat_normal = normalize(mix(face, base, select(smoothstep(0.8, 0.96, dot(face, base)), 1.0, m.t.z == KIND_SKIN || m.t.z == KIND_FACE)));
+"""),
+    ("let f = flesh(i.c, i.local,", "let f = flesh(i.c, i.spot.xyz,"),
+    ("s.normal = flakes(n, i.local,", "s.normal = flakes(n, i.spot.xyz,"),
+    ("if (m.t.z == KIND_HAIR) { let way = i.local", "if (false) { let way = i.local"),
+    ("if (materials[o.k.x].t.z != KIND_HAIR) { e -= o.local; e = o.local + e", "if (false) { e = e"),
+]
+fn leant_text() -> str {
+    let t = BATCH_DRAW.clone()
+    for w in LEAN_WORDS { t = t.replace(w.0, w.1) }
+    t
+}
+test "the shader of a baked relief has all of its words" { for w in LEAN_WORDS { assert BATCH_DRAW.split(w.0).len() == 2 } }
+test "a tangent comes back from the last bits of the texture coordinates, and those stay where they were" {
+    let ball = geo.sphere(1.0, 40)
+    for m in [ball, geo.box(math.Vec3.new(1.0, 2.0, 3.0))] {
+        let (t, was) = (m.tangents(), vertex_words(m))
+        let v = was.clone()
+        lean(mut v, t)
+        for i in 0..m.vertex_count() {
+            let q = leaned(v, i)
+            assert q.dot(math.Vec3.new(t[i * 4], t[i * 4 + 1], t[i * 4 + 2])) > 0.99999 && q.dot(m.normal_at(i)).abs() < 0.001
+            assert unfolded(v[i * 8 + 3]).dot(m.normal_at(i)) > 0.999999
+            for c in 0..2u64 { assert (std.f32.from_bits(v[i * 8 + 4 + c]) - m.uv[i * 2 + c]).abs() < 0.000005 }
+            for k in [0u64, 1, 2, 6, 7] { assert v[i * 8 + k] == was[i * 8 + k] }
+        }
+    }
+}

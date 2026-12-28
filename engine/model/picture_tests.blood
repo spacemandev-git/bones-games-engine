@@ -119,3 +119,90 @@ test "the last cell shows the model at 40 pixels and its black outline" { provid
     } }
     assert seen > black && black > 100 && high - low < 42 && high - low > 20
 } }
+test "each mesh of a model bends with its own skeleton, though the first is shorter and they share joints" {
+    provide { std.tasks.PoolTasks } {
+        let at = [math.Vec3.ZERO, v3(0.0, 1.0, 0.0), v3(0.0, 2.0, 0.0), v3(0.0, 3.0, 0.0)]
+        let m = geo.Model { name: "two skins", materials: [geo.Material {}] }
+        for i in 0..4u64 { m.nodes.push(geo.Node { name: "joint$i", parent: i.to_i32() - 1, local: math.Transform.from_translation(if i == 0 { at[0] } else { math.Vec3.Y }) }) }
+        // The body knows joint 1 alone, the coat joints 3, 2 and 1 in that order.
+        let lists: [[u32]; 2] = [[1], [3, 2, 1]]
+        for list in lists {
+            let i = m.skeletons.len()
+            m.skeletons.push(geo.Skeleton { joints: list.to_vec(), inverse_bind: [math.Mat4.from_translation(at[j.to_u64()].neg()) for j in list] })
+            let g = geo.box(math.Vec3.splat(0.2))
+            for k in 0..g.vertex_count() {
+                g.pos[k * 3 + 1] += 1.0 + i.to_f32() * 2.0
+                for q in 0..4u32 {
+                    g.joints.push(0)
+                    g.weights.push(if q == 0 { 1.0 } else { 0.0 })
+                }
+            }
+            m.meshes.push(g)
+            m.nodes.push(geo.Node { name: "mesh$i", local: math.Transform.IDENTITY, mesh: i.to_i32(), skin: i.to_i32() })
+        }
+        // Joint 3 goes half a metre to the side: the coat's box goes along, the body's stays.
+        m.clips.push(geo.Clip { name: "lean", duration: 1.0, tracks: [geo.Track { node: 3, path: .Translation, times: [0.0], values: [0.5, 1.0, 0.0] }] })
+        let (still, lean) = (Scene.new(m, "", 0.0), Scene.new(m, "lean", 0.5))
+        assert still.lo.distance(v3(-0.1, 0.9, -0.1)) < 0.0001 && still.hi.distance(v3(0.1, 3.1, 0.1)) < 0.0001
+        assert lean.lo.distance(v3(-0.1, 0.9, -0.1)) < 0.0001 && lean.hi.distance(v3(0.6, 3.1, 0.1)) < 0.0001
+        // A corner that hangs on the last joint of the longer list: this trapped.
+        m.meshes[1].joints[0] = 2
+        assert Scene.new(m, "", 0.0).hi.distance(v3(0.1, 3.1, 0.1)) < 0.0001
+    }
+}
+fn square(flip: bool, mat: u32) -> geo.Mesh {
+    let g = geo.Mesh { material: mat }
+    for q in [(-0.5f32, -0.5f32), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
+        let _ = g.add(v3(q.0, q.1, 0.0), v3(0.0, 0.0, 1.0), q.0 * 0.8 + 0.5, 0.5 - q.1 * 0.8)
+        for _k in 0..4u32 { g.color.push(1.0) }
+    }
+    g.idx = if flip { [0, 1, 3, 1, 2, 3] } else { [0, 1, 2, 0, 2, 3] }
+    g
+}
+/// A white square of one metre with, exactly on it, a second one of other triangles whose picture is clear on its left half and green on its right.
+fn sticker(over: geo.Material) -> geo.Model {
+    let px: Vec<u8> = []
+    for i in 0..64u32 { for c in [0u8, 200, 0, if i % 8 < 4 { 0 } else { 255 }] { px.push(c) } }
+    geo.Model { meshes: [square(false, 0), square(true, 1)], materials: [geo.Material { rough: 1.0 }, geo.Material { albedo_tex: 0, rough: 1.0, ..over }], textures: [geo.Image { w: 8, h: 8, pixels: px }] }
+}
+fn looked(m: geo.Model) -> geo.Image needs { std.tasks.Tasks } { Scene.new(m, "", 0.0).render(View { yaw: 180.0, pitch: 0.0, back: .Clear, fine: 1 }, 96, 96) }
+/// How a row across the middle looks: w white, g green, d dark, . nothing; neighbours that are alike once.
+fn across(p: geo.Image) -> str {
+    let out = ""
+    let last = ""
+    for x in 0..p.w { for y in [p.h / 2 - 7, p.h / 2 + 5] {
+        let i = ((y * p.w + x) * 4).to_u64()
+        let (r, g, a) = (p.pixels[i], p.pixels[i + 1], p.pixels[i + 3])
+        let c = if a < 100 { "." } else if g > 90 && r.to_i32() < g.to_i32() - 60 { "g" } else if r > 90 { "w" } else { "d" }
+        if c != last { out = "${out}${c}" }
+        last = c
+    } }
+    out
+}
+test "a clear layer that lies on something solid hides nothing where its picture is clear" {
+    provide { std.tasks.PoolTasks } {
+        assert across(looked(sticker(geo.Material { alpha: .Blend, double_sided: true }))) == ".wg."
+        // The same for a glow, which reads as a black layer with a green picture of light.
+        assert across(looked(sticker(geo.Material { alpha: .Blend, double_sided: true, albedo: math.Vec3.ZERO, emissive: v3(0.0, 1.0, 0.0), emissive_tex: 0, ior: 1.0 }))) == ".wg."
+    }
+}
+test "the clear half of a picture casts no shadow" {
+    provide { std.tasks.PoolTasks } {
+        let m = sticker(geo.Material { alpha: .Mask, double_sided: true })
+        m.meshes = [m.meshes[1].clone()]
+        let s = Scene.new(m, "", 0.0)
+        let open = Waits {}
+        let from = [v3(-0.25, 0.1, 1.0), v3(0.25, 0.1, 1.0), v3(9.0, 0.0, 1.0), v3(-0.25, 0.1, 1.0), v3(0.25, 0.1, 1.0), v3(0.0, 9.0, 1.0), v3(0.25, 0.1, 1.0), v3(0.25, 0.1, 1.0)]
+        assert s.shadowed(mut open, .None, from, [v3(0.0, 0.0, -1.0); 8], 10.0, 0x7f) == 0b1010010
+    }
+}
+test "what is cut out by its picture is cut out" {
+    provide { std.tasks.PoolTasks } {
+        let m = sticker(geo.Material { alpha: .Mask, double_sided: true })
+        m.meshes = [m.meshes[1].clone()]
+        let p = looked(m)
+        assert across(p) == ".g."
+        let row = (p.h / 2 * p.w * 4).to_u64()
+        assert p.pixels[row + 30 * 4 + 3] == 0 && p.pixels[row + 60 * 4 + 3] == 255
+    }
+}
