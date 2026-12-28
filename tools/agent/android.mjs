@@ -190,7 +190,10 @@ async function begin(ctx, a, args) {
     const fd = openSync(log, 'w', 0o600), p = spawn(d.k.adb, ['-s', d.serial, 'shell', `logcat -v raw -s bones --pid=${pid} & L=$!; while [ -d /proc/${pid} ]; do sleep 1; done; sleep 1; kill $L`], { stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); p.unref()
     Runs.keep(ctx.session, { id, game: a.game, pid: p.pid, sock, token, log, dir, save, web: false, blind: false, window: true, linked: true, started: Date.now(), env: set, phone: { adb: d.k.adb, serial: d.serial, id: a.id, at: inFiles(a.id, 'shot.png') } })
     // The first start after an install compiles every shader; a picture taken before that would show nothing.
-    ctx.progress?.(`${a.name} loads`); await using(Runs.find(ctx.session, id), l => l.ask('state', { timeout: 300000 }))
+    ctx.progress?.(`${a.name} loads`); for (const t0 = Date.now(); ;) {
+      // Before the game listens, adb takes a call and drops it.
+      try { const r = Runs.find(ctx.session, id); if (!r) throw new Refusal(`${a.name} ended while it loaded`, `its log:\n${await said(d, a, 30)}`); await using(r, l => l.ask('state', { timeout: 300000 })); break } catch (e) { if (!e.gone && !/before it could be reached/.test(e.message) || !await d.pid(a.id) || Date.now() - t0 > 300000 || ctx.signal?.aborted) throw e; await sleep(300) }
+    }
   }
   return { d, text: `${b.text}\nstarted on ${d.serial}${ms ? `, its window stood after ${ms} ms` : ''}${linked ? `; bones state, look, play and log speak to it, too` : ''}` }
 }
