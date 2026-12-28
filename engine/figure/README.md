@@ -16,3 +16,4 @@ In `package.blood`: `Dep { name: "figure", caps: [.Scheduler] }`. Tests: `tools/
 
 **On trial:** `face_tries.blood` holds three other heads for `look facet`, chosen by `face try=a|b|c` ([pictures and what they lack](../../notes/next/faces/tries.md)). They are near only, and
 one of them will replace the present head or none: do not build a game on them.
+`face_sculpt.blood` holds a fourth, `face try=d`, laid over a measured head, with all three levels ([what it is and what it lacks](../../notes/next/faces/sculpt.md)).
