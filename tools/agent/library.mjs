@@ -6,6 +6,7 @@ import { join, basename, dirname, relative } from 'node:path'
 import { ROOT, Refusal, exec, inside, output, rel, game } from './core.mjs'
 import { build } from './build.mjs'
 import { program, saving } from './make.mjs'
+import { choiceFile } from './style.mjs'
 import { load, save, sheet, encode } from './png.mjs'
 import { KINDS, kindOf, find } from './search.mjs'
 export { KINDS, find }
@@ -48,11 +49,16 @@ const advice = e => { const f = e.name + KINDS[e.kind].end; return {
   sounds: e.loops ? `scene file:\n    sound file=${f} range=20` : `scene file, so that the game knows it:\n    sound name=${e.name} file=${f} loop=no\nthen in code: k.hear("${e.name}") or k.hear_at("${e.name}", pos)`
 }[e.kind] }
 
+/// The art style that a model names, so that its picture follows a change there.
+const styleOf = (kind, name) => { const m = kind === 'models' && /^style\b[^#\n]*?\bart=([a-z0-9-]+)/m.exec(readFileSync(file(kind, name), 'utf8')), f = m && join(HOME, 'styles', m[1] + '.style'); return f && existsSync(f) ? readFileSync(f) : '' }
+/// What an entry was drawn from, in twelve letters: another one, and `index` draws it anew.
+export const hashOf = (kind, name, view = '') => createHash('sha256').update(readFileSync(file(kind, name))).update(view).update(styleOf(kind, name)).digest('hex').slice(0, 12)
+
 const shot = (ctx, name, out) => out ? output(out, '.png') : ctx.session.path('shots', `assets-${name}-${Date.now().toString(36)}.png`)
 const number = (re, t, what) => { const m = re.exec(t); if (!m) throw new Refusal(`${what} cannot be measured`, `the tool said:\n${t.slice(-600)}`); return m }
 /// Draws one entry and measures it. Effects go through `effects` below, several at a time.
 const DRAW = {
-  models: async (ctx, name, to) => { const r = await program(ctx, 'model_demo', ['thumb', file('models', name), to, '192']), m = number(/size (\S+) (\S+) (\S+) triangles (\d+)/, r.text, name); return { size: [+m[1], +m[2], +m[3]], triangles: +m[4] } },
+  models: async (ctx, name, to) => { const r = await program(ctx, 'model_demo', ['thumb', file('models', name), to, '192', `--choice=${choiceFile(ctx, {})}`]), m = number(/size (\S+) (\S+) (\S+) triangles (\d+)/, r.text, name); return { size: [+m[1], +m[2], +m[3]], triangles: +m[4] } },
   materials: async (ctx, name, to) => { const r = await program(ctx, 'studio', ['mat', 'show', file('materials', name), '', to, '', '512', '192']); return { size: +number(/([\d.]+) m a tile/, r.text, name)[1] } },
   decals: async (ctx, name, to) => { const r = await program(ctx, 'studio', ['mat', 'show', file('decals', name), '', to, '', '384', 'decal']); return { size: +number(/([\d.]+) m a tile/, r.text, name)[1] } },
   sounds: async (ctx, name, to) => {
@@ -80,7 +86,7 @@ async function reindex(ctx, only) {
     for (const n of names) if (!words[n]) throw new Refusal(`library/words/${kind}.txt says nothing about ${n}`, `add a line "${n} | words people may use | one line about it"`)
     for (const n of Object.keys(words)) if (!names.includes(n)) throw new Refusal(`library/words/${kind}.txt speaks of ${n}, and there is no library/${kind}/${n}${end}`)
     for (const name of names) {
-      const w = words[name], hash = createHash('sha256').update(readFileSync(file(kind, name))).update(w.view ?? '').digest('hex').slice(0, 12), was = before.get(`${kind}/${name}`), e = { name, kind, title: title(name), words: w.words, about: w.about, hash }; entries.push(e)
+      const w = words[name], hash = hashOf(kind, name, w.view), was = before.get(`${kind}/${name}`), e = { name, kind, title: title(name), words: w.words, about: w.about, hash }; entries.push(e)
       for (const k of ['size', 'triangles', 'seconds', 'loops']) if (was?.[k] !== undefined) e[k] = was[k]
       if (was?.hash !== hash || !existsSync(thumb(kind, name))) { if (!only || only === kind) work.push(e); else if (was) e.hash = was.hash; else entries.pop() }
     }

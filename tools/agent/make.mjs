@@ -221,7 +221,7 @@ export const MAKE = {
         const part = join(dirname(keep), `.${basename(keep)}.part`); copyFileSync(out, part); renameSync(part, keep); return answer(r, [...a.out === undefined ? [] : [out], keep], keep)
       }
       /// Sizes that were most likely meant otherwise. They need the place of every part, which the .obj has.
-      const sizesOf = async f => { if (!shapes(readFileSync(f, 'utf8')).length) return []; const o = ctx.session.path('work', `sizes-${process.pid}-${Math.random().toString(36).slice(2, 8)}.obj`); try { await program(ctx, 'model_demo', ['obj', f, o, ...set], home()); return existsSync(o) ? doubts(f, o) : [] } finally { rmSync(o, { force: true }) } }
+      const sizesOf = async f => { if (!shapes(readFileSync(f, 'utf8')).length) return []; const o = ctx.session.path('work', `sizes-${process.pid}-${Math.random().toString(36).slice(2, 8)}.obj`); try { await program(ctx, 'model_demo', ['obj', f, o, ...set, styled(undefined, f)], home()); return existsSync(o) ? doubts(f, o) : [] } finally { rmSync(o, { force: true }) } }
       const hinted = (r, l, name) => { if (l.length) r.text += (name ? `\n${name}` : '') + '\n' + l.join('\n'); return r }
       switch (a.do) {
         case 'check': {
