@@ -15,7 +15,7 @@ import { compile, toFile, fromFile, isFile, chunks, EV, PADS, PAD_NUMBERS, padNa
 import { encode, decode, compare, sheet, suspicious, shrink } from '../png.mjs'
 import { items, search, signature } from '../docs.mjs'
 import { plan, techniques } from '../gameplay.mjs'
-import { shorten, refusals, create, kinds, lost, turn, test as tested } from '../build.mjs'
+import { shorten, refusals, create, kinds, lost, turn, test as tested, lacking, native } from '../build.mjs'
 import { digest, report, regressions, saveBaseline, trace } from '../profile.mjs'
 import { checked, OPS, TROUBLE, unmet } from '../ops.mjs'
 import { difference, address } from '../browser.mjs'
@@ -179,6 +179,16 @@ test('a known trap says what to change in the game', () => {
 })
 test('settings go into the address of the page that --keys visits', () => {
   assert.equal(address({ game: 'agent_demo', env: { BUG: 'dead' } }), 'BUG=dead'); assert.equal(address({ game: 'agent_demo' }), ''); assert.equal(address({ folder: true, game: '/x', env: { START: 'a b' } }), 'START=a+b'); no(() => address({ game: 'agent_demo', env: { BUGG: '1' } }), /reads no setting named BUGG/)
+})
+test('a checkout without the fetched libraries is told so before anything is compiled', () => {
+  const d = mkdtempSync(join(tmpdir(), 'bones-bare-')); try {
+    assert.equal(lacking(d).length, 2); assert.match(lacking(d)[0], /^engine\/rhi\/third_party\/wgpu\/\w/); assert.match(lacking(d)[1], /^engine\/plat\/third_party\/sdl3\/\w/)
+    assert.throws(() => native(d), e => e.refusal && /are not in this checkout yet: engine\/rhi\/third_party\/wgpu\/[\w-]+ and engine\/plat\/third_party\/sdl3\/[\w-]+ are missing\nDo: sh tools\/fetch-native\.sh/.test(e.message))
+    mkdirSync(join(d, lacking(d)[0]), { recursive: true }); assert.equal(lacking(d).length, 1); assert.throws(() => native(d), /sdl3\/[\w-]+ is missing/)
+    mkdirSync(join(d, lacking(d)[0]), { recursive: true }); assert.deepEqual(lacking(d), []); native(d)
+  } finally { rmSync(d, { recursive: true, force: true }) }
+  // `check GAME` and every tool that draws ask this first: here the libraries are in place, and nothing is said.
+  assert.deepEqual(lacking(), []); const src = readFileSync(join(ROOT, 'tools/agent/ops.mjs'), 'utf8'); assert.match(src, /if \(a\.game\) \{ game\(a\.game\); blood\.native\(\) \}\n\s+const text = await blood\.check/)
 })
 test('the page playtest refuses a game that is not there with the nearest one', () => {
   const r = spawnSync(join(ROOT, 'tools/bones'), ['playtest', 'agent_dem', '--quick', '--keys', 'Enter'], { encoding: 'utf8' })
