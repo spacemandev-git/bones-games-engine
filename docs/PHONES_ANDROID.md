@@ -110,7 +110,7 @@ Vulkan can hand a program all it has compiled as one file (`VkPipelineCache`) an
 - **Here:** `libmain.so` puts itself between wgpu and `libvulkan.so` (the linker's `--wrap=dlsym`), gives every `vkCreate…Pipelines` one cache, and writes that into the app's folder after the first whole picture. Some eighty lines in a
   file for Android only. The cache holds for one driver and one build of the game, and is dropped when either changes.
 
-Neither can be proved in the emulator, whose driver leaves the compiling to the Mac: so it was measured on a real phone, and the Mali driver of the Solana Seeker does not remember by itself: its second start takes as long as the first.
+Neither can be proved in the emulator, whose driver leaves the compiling to the Mac: so it was measured on a real phone. On the Solana Seeker `start_third` took as long at its second start as at its first (7.3 and 7.6 s), while a game of buttons, `ui_demo`, took 7.3 s once and about 1.5 s ever since. Why is not known yet.
 
 ## What Blood lacks
 For its makers, found with 0.0.26. `--target android-arm64` compiles and links well; `tools/android-cc.sh` does the rest:

@@ -57,7 +57,7 @@ Bones 0.9 brings games to iPhone and Android, gives people faces, and makes a sc
 
 **Repaired**: flickering shadows near lamps, a night that began too bright, surfaces that fought each other on castles, houses and in dungeons.
 
-**What it cannot do**: consoles. 3D is too slow on the one real Android phone we tried; no real iPhone was tried, and films on no phone. The faces of fine figures do not move. Browsers without WebGPU go without fluids and bounced light, and have fewer particles. The [list](skills/bones/references/limits.md).
+**What it cannot do**: consoles. 3D is too slow on the one real Android phone we tried; on an iPhone only two games were tried, and films on no phone. The faces of fine figures do not move. Browsers without WebGPU go without fluids and bounced light, and have fewer particles. The [list](skills/bones/references/limits.md).
 
 ### Changed
 - This version is made for Blood 0.0.26, which comes by itself. A project in a folder of its own: `blood toolchain use 0.0.26` there, then `blood pkg lock` and `blood pkg fetch`.
@@ -522,7 +522,8 @@ Bones 0.9 brings games to iPhone and Android, gives people faces, and makes a sc
 - A film over the screen stays where `k.videos[n].video.pause()` stopped it; it went on by itself.
 
 ### Known limits
-- Apps for Android were tried in the emulator and on one real phone, a Solana Seeker (Mali-G615 MC2): `start_tiles` shows 107 to 120 pictures a second, `start_third` 5 at the lowest quality, and its first picture takes 7.6 s at every start. They need Vulkan 1.1 and Android 9.
+- Apps for Android were tried in the emulator and on one real phone, a Solana Seeker (Mali-G615 MC2): `start_tiles` shows 107 to 120 pictures a second, `start_third` 5 at the lowest quality, and its first picture takes 7 to 8 s, at a second start too; why is not known yet. They need Vulkan 1.1 and Android 9.
+- One iPhone 15 Pro Max has run two games, put there with a tool that comes after 0.9: `start_tiles` shows 118 pictures a second, `start_third` about 51 at the lowest quality, where it looks soft, and its first picture takes 18 s after an install and 0.9 s later.
 - A game with C files of its own does not link for Android: Blood 0.0.26 has no `ffi` link for it.
 - Without WebGPU at most 12288 particles are in the air for all effects together, and an effect gets at most half of what is left when it starts. Heavy `rain` and `snow` are thinner there. The console says once that effects have fewer.
 - Without WebGPU `collide scene` meets only the ground that the game has given (`set_ground`, `set_floor`), not walls and things.

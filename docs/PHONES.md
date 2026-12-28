@@ -3,7 +3,7 @@
 `tools/bones phone` makes an app of any game, from the same source as on a PC and in browsers. This page is about iOS; [PHONES_ANDROID.md](PHONES_ANDROID.md) is about Android. Both read the same few lines
 of a game and know the same commands.
 
-**How far it is.** Tried in the simulator of an iPhone 17 with iOS 26.5 and Xcode 26.6, on a Mac mini M4: `start_third`, `start_side`, `start_tiles`, `start_coop`, `ui_demo` and `show_isle` with real touches and the system's keyboard, turning, leaving and coming back, saves after the system ended the game, a room with a Mac, and an iPad mini. The archive for the App Store was made without a signature. **No real iPhone or iPad has run it yet**, and nothing was signed or sent to Apple: see "A simulator is not a phone".
+**How far it is.** Tried in the simulator of an iPhone 17 with iOS 26.5 and Xcode 26.6, on a Mac mini M4: `start_third`, `start_side`, `start_tiles`, `start_coop`, `ui_demo` and `show_isle` with real touches and the system's keyboard, turning, leaving and coming back, saves after the system ended the game, a room with a Mac, and an iPad mini. The archive for the App Store was made without a signature. **The tool of this version has put no game on a real iPhone or iPad yet**, and nothing was sent to Apple. A later one has, on an iPhone 15 Pro Max with iOS 26.5: `start_tiles` shows 118 pictures a second; `start_third` about 51 at the lowest quality, soft, since the automatic quality goes down to a third of the screen's width; its first picture takes 18 s after an install and 0.9 s later. Why that is no proof for others: see "A simulator is not a phone".
 
 ## In short
 ```sh
