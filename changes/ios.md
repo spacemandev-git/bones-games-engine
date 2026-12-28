@@ -1,6 +1,7 @@
 ### Added
 - `app.App.edges`: in an app made for a phone, how many pixels the notch, the round corners and the home bar cover. `kit` keeps its interface clear of them by itself.
 
+- `tools/bones phone`: a game as an app for iPhone and iPad. It checks what is missing, builds, starts it in a simulator, films it, plays input and makes the file for the App Store; nothing is uploaded ([docs/PHONES.md](docs/PHONES.md)).
 - `phone.txt` in the folder of a game: its name, id, version, icon and orientation as an app, for iOS and Android.
 
 ### Fixed

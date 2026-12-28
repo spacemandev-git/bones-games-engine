@@ -1,0 +1,39 @@
+// What tools/agent/ios.mjs writes and decides, on any machine: Xcode itself is tried by hand on a Mac (docs/PHONES.md).
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { info, plist, project, choose, unsaid, threaded, square, lacks, PRIVACY, faults } from '../ios.mjs'
+import { about } from '../phone.mjs'
+
+const lantern = more => ({ game: 'lantern', name: 'Lantern Walk', id: 'com.example.lantern', version: '1.2', build: 7, orientation: 'landscape', start: '#102030', start_picture: null, icon: null, online: false, given: new Set(['name', 'id', 'version']), ...more })
+test('the app names a scene, or it would not start with the SDK after iOS 26', () => {
+  const s = info(lantern()).UIApplicationSceneManifest; assert.equal(s.UISceneConfigurations.UIWindowSceneSessionRoleApplication[0].UISceneDelegateClassName, 'SDLUIKitSceneDelegate')
+  assert.match(plist(info(lantern())), /<key>UILaunchScreen<\/key>/)
+})
+test('a game for one way up says so to an iPad too, and one for all turns takes all four there', () => {
+  const wide = info(lantern()), any = info(lantern({ orientation: 'any' })); assert.equal(wide.UIRequiresFullScreen, true); assert.equal(wide.UISupportedInterfaceOrientations.length, 2)
+  assert.equal(any.UIRequiresFullScreen, undefined); assert.equal(any['UISupportedInterfaceOrientations~ipad'].length, 4)
+})
+test('nobody is told that a game with rooms has no encryption', () => {
+  assert.equal(info(lantern()).ITSAppUsesNonExemptEncryption, false); assert.equal(info(lantern({ online: true })).ITSAppUsesNonExemptEncryption, undefined); assert.equal(info(lantern({ online: true, encryption: 'standard' })).ITSAppUsesNonExemptEncryption, true)
+  assert.ok(lacks(lantern({ online: true })).some(([w]) => /encrypts/.test(w)))
+})
+test('a call that wants a reason, and a guarded part of the phone, are found by their names', () => {
+  assert.deepEqual(unsaid(['_stat', '_mach_absolute_time', '_malloc']), []); assert.match(unsaid(['_statfs'])[0], /DiskSpace/); assert.match(unsaid(['_OBJC_CLASS_$_CBCentralManager'])[0], /NSBluetoothAlwaysUsageDescription/)
+  assert.deepEqual(unsaid(['_OBJC_CLASS_$_AVCaptureDevice'], { NSCameraUsageDescription: 'x' }), []); assert.equal(unsaid(['_stat'], {}, { ...PRIVACY, NSPrivacyAccessedAPITypes: [] }).length, 1)
+})
+test('a game whose main has threads gets them on the phone, and another stays as it is', () => {
+  const web = '@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, plat.Plat, par.Web } { std.hot.box_new(init()) } }\n@export("bones_frame") pub fn web_frame(h: u64) {\n    provide { rhi.Host, plat.Plat, par.Web } {\n        let g: Game = std.hot.box_take(h)\n        frame(mut g)\n        std.hot.box_put(h, move g)\n    }\n}\n'
+  const t = threaded('lantern', [web]); assert.equal(t.name, 'lantern_phone'); assert.match(t.source, /std\.tasks\.PoolTasks/); assert.doesNotMatch(t.source, /par\.Web/); assert.match(t.source, /let g: lantern\.Game/); assert.equal(threaded('lantern', [web.replaceAll(', par.Web', '')]), null)
+})
+test('the simulator: the one that runs, else the newest iPhone, and none that is too old', () => {
+  const at = (os, ...l) => [`com.apple.CoreSimulator.SimRuntime.iOS-${os}`, l.map(([name, state = 'Shutdown']) => ({ name, state, udid: `${name} ${os}`, isAvailable: true }))], list = (...e) => ({ devices: Object.fromEntries(e) })
+  assert.equal(choose(list(at('17-5', ['iPhone 15']), at('26-5', ['iPad Air'], ['iPhone 16'], ['iPhone 17']))).udid, 'iPhone 17 26-5'); assert.equal(choose(list(at('17-5', ['iPhone 15', 'Booted']), at('26-5', ['iPhone 17']))).name, 'iPhone 15')
+  assert.equal(choose(list(at('17-2', ['iPhone 15']))), undefined); assert.equal(choose(list(at('26-5', ['iPhone 17'], ['iPad Air'])), 'ipad air').name, 'iPad Air')
+})
+test('the icon is cut square and lets nothing through', () => { const im = { w: 4, h: 2, px: Buffer.alloc(32, 0) }, s = square(im, 2, [10, 20, 30]); assert.deepEqual([...s.px.subarray(0, 4)], [10, 20, 30, 255]) })
+test('the project joins every C file of the engine and holds together', () => {
+  const { pbx } = project(lantern(), 'ABCDE12345'); for (const f of ['main.c', 'platform.c', 'pads.c', 'link.c', 'net.c', 'gpu.c']) assert.ok(pbx.includes(f), f); assert.match(pbx, /DEVELOPMENT_TEAM = ABCDE12345/); assert.match(pbx, /com\.example\.lantern/)
+  const ids = new Set([...pbx.matchAll(/^    ([0-9A-F]{24}) = /gm)].map(m => m[1])); for (const [r] of pbx.matchAll(/\b[0-9A-F]{24}\b/g)) assert.ok(ids.has(r), r)
+})
+test('a game that says nothing of itself is not sent to a store', () => { const l = lacks(about('start_third'), { sdk: '26.5', team: null }).map(([w]) => w).join('\n'); for (const w of [/no id/, /no icon/, /no version/, /nobody signs/]) assert.match(l, w); assert.ok(!/SDK/.test(l)); assert.ok(lacks(lantern(), { sdk: '18.5' }).some(([w]) => /SDK here is iOS 18.5/.test(w))) })
+test('of what Xcode prints the faults stay', () => assert.equal(faults('note: x\n/a/b.c:3:1: error: no such thing\nCompileC …\n/a/b.c:3:1: error: no such thing'), '/a/b.c:3:1: error: no such thing'))

@@ -25,7 +25,8 @@ TEXT
 ver=v29.0.1.1
 v=3.4.14; sdl_sum=30d4aa2b3037718142b32dffd4e72f917ebb6cc5227150e7bb9c45efb2153aeb
 if [ "${1:-}" = ios ]; then
-  # What is missing is said before anything is fetched.
+  # What is missing is said before anything is fetched. An Xcode that is installed but not chosen with xcode-select will do.
+  [ -n "${DEVELOPER_DIR:-}" ] || xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1 || for x in /Applications/Xcode*.app; do [ ! -d "$x/Contents/Developer" ] || export DEVELOPER_DIR="$x/Contents/Developer"; done
   for k in iphoneos iphonesimulator; do xcrun --sdk $k --show-sdk-path >/dev/null 2>&1 || { echo "missing: Xcode with the SDK of iOS. The Command Line Tools alone do not have it: docs/PHONES.md says how to get it." >&2; exit 1; }; done
   for p in curl unzip cmake; do command -v $p >/dev/null || { echo "missing: $p. Run: brew install $p" >&2; exit 1; }; done
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
