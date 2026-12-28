@@ -43,6 +43,11 @@ const GAPS: u64 = 250
 const COST: u64 = 256
 
 const FIRST_WINDOW: u64 = 4 * PAGE
+/// A single loss makes the window no smaller than this; silence makes it one packet.
+const LEAST_CALM: u64 = 4 * PAGE
+/// Loose messages may have this much under way unless there was silence. A game's news are few, and what is late is of no use: ten packets are
+/// what anybody may begin with (RFC 6928).
+const LOOSE_WINDOW: u64 = 10 * PAGE
 const FIRST_RTO: u64 = 500
 const LEAST_RTO: u64 = 400
 const MOST_RTO: u64 = 4000
@@ -55,6 +60,9 @@ const BEAT: u64 = 30000
 const MOST_AIR: u64 = 4096
 /// A loose message that could not leave for so long is old news.
 const STALE: u64 = 500
+/// However full the window is, a loose message may go when none did for a round trip, and for this long: so little harms no line (RFC 8085, 3.1.2),
+/// and a game hears at once that the line is back.
+const LEAST_PROBE: u64 = 100
 
 /// `.Asking` until they answered our first chunk, `.Echoing` until they took their cookie back, `.Leaving` while the end is agreed on.
 @derive(Copy, Eq) enum Stage { Asking, Echoing, Up, Leaving, Left, Gone }
@@ -129,8 +137,12 @@ struct Sctp {
     rto: u64 = FIRST_RTO
     srtt: f32 = 0.0
     var: f32 = 0.0
-    /// When what flies counts as lost. 0: nothing flies.
+    /// When to look for what counts as lost. 0: nothing flies.
     lost_at: u64 = 0
+    /// When they last confirmed something new, or, when nothing flew before, when something left.
+    news_at: u64 = 0
+    /// When a loose message last left.
+    loose_at: u64 = 0
     beat_at: u64 = 0
 
     // What we get.
@@ -529,15 +541,12 @@ fn Sctp.sack(mut s: Sctp, t: u64, b: [u8]) {
         for k in front..newest { if s.air[k].fate == .Flying {
             s.air[k].misses += 1
             if s.air[k].misses >= 3 {
-                if s.base + k >= s.calmed {
-                    s.calm = std.num.max(s.window / 2, 4 * PAGE)
-                    s.window = s.calm
-                    s.grown = 0
-                    s.calmed = s.next
-                }
+                s.slow(k)
                 s.miss(k)
             }
         } }
+        s.news_at = t
+        s.tries = 0
     }
     if front > 0 {
         s.air.drop_front(front)
@@ -567,6 +576,14 @@ fn Sctp.here(mut s: Sctp, k: u64, mut came: u64) -> bool {
     s.flying -= s.air[k].size + CHUNK
     came += s.air[k].size + CHUNK
     true
+}
+/// Chunk `k` got lost while others arrive: half the window, once for all that flew at that time.
+fn Sctp.slow(mut s: Sctp, k: u64) {
+    if s.base + k < s.calmed { return }
+    s.calm = std.num.max(s.window / 2, LEAST_CALM)
+    s.window = s.calm
+    s.grown = 0
+    s.calmed = s.next
 }
 /// Chunk `k` got lost: it goes out again, or its whole message is given up.
 fn Sctp.miss(mut s: Sctp, k: u64) {
@@ -621,12 +638,31 @@ fn Sctp.beaten(mut s: Sctp, t: u64, b: [u8]) {
     let at = std.bytes.load_u64_be(b, 4)
     if at <= t && t - at < 60000 { s.measure(t - at) }
 }
-/// No news for too long: all that flew is lost.
+/// No news for too long: all that flew is lost. While others still arrive, only what has been under way for too long is, and the line is not to blame.
 fn Sctp.expire(mut s: Sctp, t: u64) {
     if s.lost_at == 0 || t < s.lost_at { return }
+    // Something left after the last news, and nobody answers that either.
+    let silent = false
+    for c in s.air { if c.fate == .Flying && c.at >= s.news_at && c.at + s.rto <= t { silent = true } }
+    if !silent && s.tries == 0 {
+        let oldest = NONE
+        for k in 0..s.air.len() {
+            if s.air[k].fate != .Flying { continue }
+            if s.air[k].at + s.rto > t {
+                oldest = std.num.min(oldest, s.air[k].at)
+                continue
+            }
+            s.slow(k)
+            s.miss(k)
+        }
+        // They may not have heard how far they may go on.
+        s.forwarded = s.base
+        s.lost_at = if oldest == NONE { 0 } else { oldest + s.rto }
+        return
+    }
     s.tries += 1
     if s.tries > TRIES { return s.end("The other end does not confirm anything any more.") }
-    s.calm = std.num.max(s.window / 2, 4 * PAGE)
+    s.calm = std.num.max(s.window / 2, LEAST_CALM)
     s.window = PAGE
     s.grown = 0
     s.calmed = s.next
@@ -753,7 +789,10 @@ fn Sctp.sendable(mut s: Sctp, t: u64) -> bool {
     }
     let k = s.repeat()
     let size = if k != NONE { s.air[k].size } else if s.loose.is_empty() && s.firm.is_empty() { return false } else { s.portion() }
-    if s.flying >= s.window || k == NONE && s.air.len() >= MOST_AIR {
+    let loose = k == NONE && s.whose() == LOOSE
+    let probe = loose && t >= s.loose_at + std.num.max(s.srtt.to_u64(), LEAST_PROBE)
+    let window = if loose && s.window >= LEAST_CALM { std.num.max(s.window, LOOSE_WINDOW) } else { s.window }
+    if s.flying >= window && !probe || k == NONE && s.air.len() >= MOST_AIR {
         s.full = true
         return false
     }
@@ -777,7 +816,10 @@ fn Sctp.fill(mut s: Sctp, t: u64, mut q: Vec<u8>) {
         } else { s.launch(t, size) }
         let i = if k == NONE { s.air.len() - 1 } else { k }
         s.flying += size + CHUNK
-        if s.lost_at == 0 { s.lost_at = t + s.rto }
+        if s.lost_at == 0 {
+            s.lost_at = t + s.rto
+            s.news_at = t
+        }
         q.push(C_DATA)
         q.push(s.air[i].flags)
         q.push_u16_be((size + CHUNK).to_u16())
@@ -795,6 +837,7 @@ fn Sctp.fill(mut s: Sctp, t: u64, mut q: Vec<u8>) {
 fn Sctp.launch(mut s: Sctp, t: u64, size: u64) {
     let loose = s.whose() == LOOSE
     let c = Sent { at: t, size, loose: loose && s.forgets, fate: .Flying, misses: 0, again: false, flags: if loose { 4 } else { 0 }, order: if loose { 0 } else { s.order }, kind: 0, data: [] }
+    if loose { s.loose_at = t }
     if loose { s.loose.part(mut c) } else { s.firm.part(mut c) }
     if c.flags & 1 != 0 {
         s.firm_turn = loose

@@ -1,0 +1,148 @@
+/// A direct line beside the WebSocket to a server. A WebSocket hands over everything in order: one lost packet holds up all that come after it. A line of
+/// WebRTC does not. The WebSocket carries both cards and stays open: when the line falls silent, everything goes over it again, and another line is tried later.
+namespace net
+
+/// Without a word for so long, the line counts as dead. Whoever hears less often from the server says so, see `Beside.gap`.
+const BESIDE_SILENT: u64 = 1000
+/// A line that does not stand after this long is given up.
+const BESIDE_TRY: u64 = 12000
+/// The rest after a line that stood, and after one that never did. Each doubles from time to time, up to a limit.
+const BESIDE_REST: u64 = 5000
+const BESIDE_LONG: u64 = 30000
+const BESIDE_LONGEST: u64 = 600000
+/// A line that held this long has made up for those before.
+const BESIDE_GOOD: u64 = 60000
+/// Cards that nobody answered: that server knows nothing of lines.
+const BESIDE_DEAF: u32 = 3
+
+/// Once a frame: `update`, tell the server the `card` when there is one, `read` until nothing is left, then `up` says where to send. What the server says
+/// back goes to `answer`.
+pub struct Beside {
+    ends: Ends = Ends {}
+    handle: i32 = 0
+    open: bool = false
+    /// They answered our card.
+    met: bool = false
+    /// For the server, once.
+    card: str = ""
+    told: bool = false
+    /// Milliseconds between two packets of the server, when that is long.
+    pub gap: u64 = 0
+    began: u64 = 0
+    heard: u64 = 0
+    clock: u64 = 0
+    pub again: u64 = 0
+    pub rest: u64 = BESIDE_REST
+    deaf: u32 = 0
+    /// Only `alive` says that they hear us and we hear them, not just anything that comes.
+    pub strict: bool = false
+    /// There is no use in trying: no lines here, or none there.
+    never: bool = false
+}
+/// Begins, watches and ends the line. True: it stood and is gone, so what was sent last may be lost. `wanted`: the server knows us, and we want a line.
+pub fn Beside.update(mut b: Beside, now: u64, wanted: bool) -> bool needs { plat.Net } {
+    // A pause of our own is no silence of theirs.
+    let pause = now - std.num.min(b.clock, now)
+    if pause > 250 && b.clock != 0 {
+        b.heard += pause
+        b.began += pause
+    }
+    b.clock = std.num.max(now, 1)
+    if b.handle == 0 {
+        if !wanted || b.never || now < b.again { return false }
+        b.handle = b.ends.open(now, true, "")
+        if b.handle < 1 {
+            b.handle = 0
+            b.never = true
+            return false
+        }
+        b.began = now
+    }
+    b.ends.step(now)
+    let s = b.ends.state(b.handle)
+    if b.card.is_empty() && !b.told && s == 0 { b.card = b.ends.card(b.handle) }
+    if s == 1 && !b.open {
+        b.open = true
+        b.began = now
+        b.heard = now
+        b.deaf = 0
+    }
+    if s == 2 || !b.open && now > b.began + BESIDE_TRY || !wanted {
+        let stood = b.open
+        b.end(now)
+        return stood
+    }
+    false
+}
+/// What the server has to be told, once, reliably.
+pub fn Beside.take_card(mut b: Beside) -> Option<str> {
+    if b.card.is_empty() || b.told { return .None }
+    b.told = true
+    // Where we are it need not know: we call. What is no address but a name could not be used there anyway.
+    .Some(b.card.split("\n")[0].clone())
+}
+/// What the server said to that: its card, or nothing when it has no lines.
+pub fn Beside.answer(mut b: Beside, now: u64, card: [u8]) needs { plat.Net } {
+    if card.is_empty() {
+        b.end(now)
+        b.never = true
+        return
+    }
+    if b.handle == 0 || b.met { return }
+    b.met = true
+    b.ends.meet(now, b.handle, std.text.from_utf8_slice(card) ?? return)
+}
+/// The next packet that came on the line. True silence is seen here, too: `.None` after the last one, then ask `silent`.
+pub fn Beside.read(mut b: Beside, now: u64) -> Option<Vec<u8>> needs { plat.Net } {
+    if !b.open { return .None }
+    let data = b.ends.read(b.handle) ?? return .None
+    if !b.strict { b.heard = now }
+    .Some(data)
+}
+/// They answered what we sent on the line.
+pub fn Beside.alive(mut b: Beside, now: u64) { b.heard = now }
+/// It says nothing just now: whatever matters had better go the other way as well.
+pub fn Beside.quiet(b: Beside, now: u64) -> bool { b.open && now > b.heard + QUIET_MS }
+/// After the reading: gives a line up that says nothing any more. True as in `update`.
+pub fn Beside.silent(mut b: Beside, now: u64) -> bool needs { plat.Net } {
+    if !b.open || now <= b.heard + std.num.max(BESIDE_SILENT, b.gap * 3) { return false }
+    b.end(now)
+    true
+}
+/// The other end gave the line up. True as in `update`.
+pub fn Beside.fell(mut b: Beside, now: u64) -> bool needs { plat.Net } {
+    let stood = b.open
+    b.end(now)
+    stood
+}
+/// It was given up for good.
+pub fn Beside.over(b: Beside) -> bool { b.never }
+/// Packets go this way now.
+pub fn Beside.up(b: Beside) -> bool { b.open }
+pub fn Beside.send(mut b: Beside, now: u64, data: [u8]) -> bool needs { plat.Net } { b.open && b.ends.send(now, b.handle, data) }
+/// Ends the line, and says when the next one may begin.
+fn Beside.end(mut b: Beside, now: u64) needs { plat.Net } {
+    if b.handle == 0 { return }
+    b.ends.close(now, b.handle)
+    if b.open && now > b.began + BESIDE_GOOD { b.rest = BESIDE_REST }
+    if !b.open {
+        if !b.met && b.told { b.deaf += 1 }
+        b.rest = std.num.max(b.rest, BESIDE_LONG)
+    }
+    b.never = b.deaf >= BESIDE_DEAF
+    b.again = now + b.rest
+    b.rest = std.num.min(b.rest * 2, BESIDE_LONGEST)
+    b.handle = 0
+    b.open = false
+    b.met = false
+    b.told = false
+    b.card = ""
+}
+/// The server is another one now, or we leave: nothing of before counts.
+pub fn Beside.close(mut b: Beside, now: u64) needs { plat.Net } {
+    b.end(now)
+    b.again = 0
+    b.rest = BESIDE_REST
+    b.deaf = 0
+    b.never = false
+}

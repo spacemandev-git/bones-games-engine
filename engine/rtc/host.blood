@@ -1,0 +1,190 @@
+/// Many peers behind one socket: the end of a server. Browsers tell their cards through a connection that the server has already, and `meet` answers
+/// with the server's own. Pure, as `Peer`: `take` gets what came, `flush` gives what is to be sent.
+///
+/// It never calls anybody: what a card says about where its browser is, is left out, or a card could have us write to others. The browser calls, with
+/// the password that it was told, and until it has answered from there no address gets more bytes than came from it.
+namespace rtc
+
+/// Milliseconds between two connections of the same visitor. Honest ones rest longer.
+const AGAIN: u64 = 2000
+/// Handshakes that begin between two calls of `flush`. The rest ask again.
+const NEW_ONES: u64 = 16
+/// Addresses of one peer that are remembered.
+const MOST_DOORS: u64 = 8
+/// A server that says how the internet sees us is asked soon again while it says nothing, and then once a minute.
+const ASK_SOON: u64 = 500
+const ASK_LATE: u64 = 60000
+
+struct Seat { key: u64, peer: Peer, theirs: str, born: u64, doors: Vec<u64> = [], left: bool = false, stirred: bool = false }
+pub struct Host {
+    /// Where browsers find us. Set it before the first `meet`; later changes count for whoever comes then.
+    pub places: Vec<Address> = []
+    /// What arrived, and from whom; take it out.
+    pub mail: Vec<(u64, Vec<u8>)> = []
+    /// How the internet sees our socket, once a server that `ask` named has said so.
+    pub seen: Option<Address> = .None
+    /// Connections at once.
+    pub most: u64 = 4096
+    /// Cards that came to nothing: unreadable, too soon, or too many.
+    pub refused: u64 = 0
+    pub opened: u64 = 0
+    id: Option<Identity> = .None
+    well: Well
+    all: Vec<Seat> = []
+    /// Places in `all`, by the visitor, by the name that a first packet calls, and by where packets come from.
+    keys: Map<u64, u64>
+    names: Map<str, u64>
+    doors: Map<u64, u64>
+    /// Those where something happened since the last `flush`.
+    stirred: Vec<u64> = []
+    fresh: u64 = 0
+    server: Option<Address> = .None
+    question: [u8; 12] = [0u8; 12]
+    ask_at: u64 = 0
+}
+/// `entropy` must be 32 bytes that nobody can guess.
+pub fn Host.new(entropy: [u8; 32]) -> Host { Host { well: Well { key: std.hash.blake3_derive_key("bones rtc host 1", entropy) }, keys: Map.new<u64, u64>(), names: Map.new<str, u64>(), doors: Map.new<u64, u64>() } }
+/// Whether a packet can be for a `Host` when other things come to the same socket (RFC 7983). Those of `net` begin higher.
+pub fn is_ours(packet: [u8]) -> bool { !packet.is_empty() && packet[0] < 64 }
+fn door(ip: u32, port: u32) -> u64 { ip.to_u64() << 16 | (port & 0xffff).to_u64() }
+/// An address of the open internet: not one of a home, of this machine or of nobody.
+pub fn is_public(ip: u32) -> bool {
+    let a = ip >> 24
+    usable(ip) && a != 10 && a != 127 && ip >> 20 != 0xac1 && ip >> 16 != 0xc0a8 && ip >> 16 != 0xa9fe && ip >> 22 != 0x191 && ip >> 17 != 0x6309 && ip >> 8 != 0xc00000
+}
+/// Asks that server from now on how the internet sees us.
+pub fn Host.ask(mut h: Host, server: Address) {
+    h.server = .Some(server)
+    let b = h.well.draw()
+    for i in 0..12u64 { h.question[i] = b[i] }
+    h.ask_at = 0
+}
+
+/// Whether another newcomer can be taken before the next `flush`. Whoever comes in a rush is best kept until then: a card that is turned away is asked about again much later.
+pub fn Host.ready(h: Host) -> bool { h.fresh < NEW_ONES }
+/// Takes the card of visitor `key` and gives ours for them, with `h.places` that `may` approves; again when they say the same card again. A new card ends the connection before.
+/// `.None`: it is no card, there are too many, or they were here a moment ago.
+pub fn Host.meet(mut h: Host, now: u64, key: u64, card: [u8], may: |Address| -> bool) -> Option<Vec<u8>> {
+    let c = Card.read(card) catch { BadCard { .. } => {
+        h.refused += 1
+        return .None
+    } }
+    if h.keys.get_cloned(key) is .Some(i) {
+        if h.all[i].theirs == c.ufrag { return .Some(h.all[i].peer.card().pack()) }
+        if now < h.all[i].born + AGAIN {
+            h.refused += 1
+            return .None
+        }
+        h.drop(key)
+    }
+    if h.all.len() >= h.most || h.fresh >= NEW_ONES {
+        h.refused += 1
+        return .None
+    }
+    h.fresh += 1
+    if h.id is .None { h.id = .Some(Identity.new(h.well.draw())) }
+    let .Some(id) = h.id else { return .None }
+    let p = Peer.new(id, false, h.well.draw())
+    // What waits in here is news for one player.
+    p.limits = Limits { message: 4096, memory: 131072, waiting: 262144, ..p.limits }
+    for a in h.places { if may(a) { p.place(.Own, a.ip, a.port) } }
+    let theirs = c.ufrag.clone()
+    c.places = []
+    if !p.meet(now, c) { return .None }
+    let ours = p.card().pack()
+    h.keys.insert(key, h.all.len())
+    h.names.insert(p.name(), h.all.len())
+    h.all.push(Seat { key, peer: p, theirs, born: now })
+    .Some(ours)
+}
+/// Takes a packet for which `is_ours` holds. False: nobody here knows it.
+pub fn Host.take(mut h: Host, now: u64, ip: u32, port: u32, packet: [u8]) -> bool {
+    if h.server is .Some(s) { if s.ip == ip && s.port == port {
+        let a = stun_address(packet, h.question) ?? return false
+        h.seen = .Some(a)
+        h.ask_at = now + ASK_LATE
+        return true
+    } }
+    let from = door(ip, port)
+    // A question names whom it is for. Whatever else comes, comes from where such a question came from.
+    let called = callee(packet)
+    let i = if called is .Some(name) { h.names.get_cloned(name) ?? return false } else { h.doors.get_cloned(from) ?? return false }
+    if !h.all[i].peer.receive(now, ip, port, packet) { return false }
+    h.stir(i)
+    if called is .Some(_) { h.learn(i, from) }
+    for m in std.mem.take(mut h.all[i].peer.mail) { if !h.all[i].left { h.mail.push((h.all[i].key, m.data.clone())) } }
+    true
+}
+/// Somebody who knows the password of peer `i` writes from there.
+fn Host.learn(mut h: Host, i: u64, from: u64) {
+    if h.doors.get_cloned(from) is .Some(k) {
+        if k == i { return }
+        // A made-up sender must not cut off whoever is really there.
+        if h.all[k].peer.route() is .Some(a) { if door(a.ip, a.port) == from { return } }
+        h.all[k].doors.retain({ d => d != from })
+    }
+    if h.all[i].doors.len() >= MOST_DOORS {
+        let used = if h.all[i].peer.route() is .Some(a) { door(a.ip, a.port) } else { 0 }
+        let k = if h.all[i].doors[0] == used { 1u64 } else { 0 }
+        let _ = h.doors.remove(h.all[i].doors[k])
+        let _ = h.all[i].doors.try_remove(k)
+    }
+    h.all[i].doors.push(from)
+    h.doors.insert(from, i)
+}
+/// Whether messages for this visitor can go here now.
+pub fn Host.open(h: Host, key: u64) -> bool { if h.keys.get_cloned(key) is .Some(i) { h.all[i].peer.state is .Open } else { false } }
+/// A message that arrives at once or not at all. False: there is no connection.
+pub fn Host.send(mut h: Host, key: u64, data: [u8]) -> bool {
+    let i = h.keys.get_cloned(key) ?? return false
+    h.stir(i)
+    h.all[i].peer.send(data)
+}
+/// The visitor is gone, or wants no connection any more. The other end is told.
+pub fn Host.drop(mut h: Host, key: u64) {
+    let i = h.keys.get_cloned(key) ?? return
+    let _ = h.keys.remove(key)
+    h.all[i].left = true
+    h.all[i].peer.close("")
+}
+/// Connections, also those that are being made or saying goodbye.
+pub fn Host.count(h: Host) -> u64 { h.all.len() }
+/// Once in every step of the server, and whenever something was given to `send` that shall not wait: puts what is to be sent into `out`.
+pub fn Host.flush(mut h: Host, now: u64, mut out: Vec<Packet>) {
+    h.fresh = 0
+    h.stirred.clear()
+    if h.server is .Some(s) { if now >= h.ask_at {
+        h.ask_at = now + ASK_SOON
+        out.push(Packet { ip: s.ip, port: s.port, data: stun_ask(h.question) })
+    } }
+    let i = h.all.len()
+    while i > 0 {
+        i -= 1
+        h.all[i].stirred = false
+        h.all[i].peer.flush(now, mut out)
+        if h.all[i].peer.gone() { h.forget(i) }
+    }
+}
+/// As `flush`, but only for those who got or were given something since: cheap enough after every packet. What waits for a time needs `flush`, every 10 ms or so.
+pub fn Host.hurry(mut h: Host, now: u64, mut out: Vec<Packet>) {
+    for key in std.mem.take(mut h.stirred) {
+        let i = h.keys.get_cloned(key) ?? continue
+        h.all[i].stirred = false
+        h.all[i].peer.flush(now, mut out)
+    }
+}
+fn Host.stir(mut h: Host, i: u64) {
+    if h.all[i].stirred || h.all[i].left { return }
+    h.all[i].stirred = true
+    h.stirred.push(h.all[i].key)
+}
+fn Host.forget(mut h: Host, i: u64) {
+    if !h.all[i].left { let _ = h.keys.remove(h.all[i].key) }
+    let _ = h.names.remove(h.all[i].peer.name())
+    for d in h.all[i].doors { let _ = h.doors.remove(d) }
+    let _ = h.all.swap_remove(i) catch { std.NotFound { .. } => return }
+    if i == h.all.len() { return }
+    if !h.all[i].left { h.keys.insert(h.all[i].key, i) }
+    h.names.insert(h.all[i].peer.name(), i)
+    for d in h.all[i].doors { h.doors.insert(d, i) }
+}
