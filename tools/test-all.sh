@@ -22,7 +22,7 @@ trap 'rm -rf "$out"/copy* "$out/claim"' EXIT; trap 'kill $(jobs -p) 2>/dev/null;
 
 # `blood test PACKAGE` also runs tests of packages that depend on it. So list all tests once and ask for each package's own by their full names.
 BONES_CARD_LOCK= tools/blood test --list > "$out/list.txt" 2> "$out/list.err" || { cat "$out/list.txt" "$out/list.err"; exit 1; }
-sed -n 's/ (depth [0-9]*, [A-Za-z]*) [a-z]*$//p' "$out/list.txt" > "$out/names.txt"
+sed -n 's/ (depth [0-9]*, [A-Za-z]*)[ a-z]*$//p' "$out/list.txt" > "$out/names.txt"
 if [ $gpu = 0 ]; then
   for f in $draws; do
     # A name ends at its first quote: a test on one line may hold more of them.
