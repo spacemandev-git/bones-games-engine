@@ -26,7 +26,7 @@ const keys = t => (t || '').split('+').map(k => { const c = KEYS[k.toLowerCase()
 const button = t => { const b = PADS.indexOf((t || '').toLowerCase()); if (b < 0) throw new Refusal(`"${t ?? ''}" is not a gamepad button`, `use ${PADS.map((_, i) => padName(i)).join(', ')}`); return b }
 const num = (t, what) => { const x = Number(t); if (t === undefined || t === '' || !Number.isFinite(x)) throw new Refusal(`${what} needs a number, not "${t ?? ''}"`); return x }
 /// Splits at commas and line ends outside quotes, brackets and pairs of numbers such as 0,1.
-function split(text) {
+export function split(text) {
   const out = []; let cur = '', depth = 0, q = false
   text = text.replace(/#.*$/gm, ''); let i = -1
   for (const c of text) { i += c.length; if (c === '"') q = !q; if (!q) { if (c === '(') depth++; if (c === ')' && --depth < 0) throw new Refusal('there is a ")" too many') } if (!q && !depth && (c === ',' && !/^\d,[-.\d]/.test(text.slice(Math.max(0, i - 1), i + 2)) || c === ';' || c === '\n')) { out.push(cur); cur = '' } else cur += c }

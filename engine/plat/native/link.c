@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,7 +18,7 @@
 static int lfd = -2, cfd = -1, authed; static char tok[128], in[65536]; static size_t inn;
 
 // $BONES_LINK.start holds the pipelines compiled so far and whether a frame was drawn.
-void bones_link_start(uint32_t pipelines, int drawn) { const char *p = getenv("BONES_LINK"); char f[256]; if (!p || !*p || (size_t)snprintf(f, sizeof f, "%s.start", p) >= sizeof f) return; FILE *h = fopen(f, "w"); if (h) { fprintf(h, "%u %d\n", pipelines, drawn); fclose(h); } }
+void bones_link_start(uint32_t pipelines, int drawn) { const char *p = getenv("BONES_LINK"); char f[256]; if (!p || !*p || *p == '@' || (size_t)snprintf(f, sizeof f, "%s.start", p) >= sizeof f) return; FILE *h = fopen(f, "w"); if (h) { fprintf(h, "%u %d\n", pipelines, drawn); fclose(h); } }
 // With BONES_LINK_ONCE=1 the first client is the only one: when it is gone, by a crash too, so is the link, and the game ends.
 static void hang_up(void) { const char *o = getenv("BONES_LINK_ONCE"); if (authed && o && *o == '1') { close(lfd); lfd = -1; } if (cfd >= 0) close(cfd); cfd = -1; authed = 0; inn = 0; }
 static void start(void) {
@@ -25,7 +26,11 @@ static void start(void) {
   if (!p || !*p) return;
   if (!t || strlen(t) < 16 || strlen(t) >= sizeof tok || strlen(p) >= sizeof a.sun_path) { fprintf(stderr, "[bones] link off: BONES_LINK needs a path under %zu bytes and BONES_LINK_TOKEN 16 to 127 characters\n", sizeof a.sun_path); return; }
   strcpy(tok, t); strcpy(a.sun_path, p); signal(SIGPIPE, SIG_IGN); int s = socket(AF_UNIX, SOCK_STREAM, 0); if (s < 0) return;
-  mode_t m = umask(0177); int r = bind(s, (struct sockaddr *)&a, sizeof a); umask(m);
+  socklen_t len = sizeof a;
+#if defined(__ANDROID__)
+  if (*p == '@') { len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(p)); *a.sun_path = 0; } // a name without a file: a computer reaches it through adb forward, and no file of an app
+#endif
+  mode_t m = umask(0177); int r = bind(s, (struct sockaddr *)&a, len); umask(m);
   if (r || listen(s, 8)) { fprintf(stderr, "[bones] link off: %s: %s\n", p, strerror(errno)); close(s); return; }
   fcntl(s, F_SETFD, FD_CLOEXEC); lfd = s; }
 // Compares every byte, so timing says nothing about the token.

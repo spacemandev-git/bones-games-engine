@@ -52,6 +52,8 @@ export async function launch(old = false, more = [], headed = false, home = '') 
 /// Headless Chromium on Linux leaves the WebGPU canvas black in a picture of the page. So the finished frame is read back and laid over it; `false` when there is none or it is one flat colour.
 const lay = async page => await page.evaluate(async () => { if (!window.bones?.picture) return false; const { w, h, rgba } = await window.bones.picture(), all = new Uint32Array(rgba.buffer), s = document.createElement('canvas'); s.id = 'still'; s.width = w; s.height = h; s.style.cssText = 'position:fixed;inset:0'; s.getContext('2d').putImageData(new ImageData(rgba, w, h), 0, 0); document.getElementById('c').after(s); return all.some(x => x !== all[0]) })
 const lift = page => page.evaluate(() => document.getElementById('still')?.remove())
+/** What Chromium says when the sound device of this machine fails, as that of a remote desktop without its visitor: no fault of a game. */
+export const MACHINE = /^The AudioContext encountered an error from the audio device/
 /** The page's own `screenshot` shows the game, too, on every system: a maker's script uses that one, and a black picture says nothing about why. */
 const seen = page => { if (mac || win || page.plain) return page; page.plain = page.screenshot.bind(page); page.screenshot = async o => { await lay(page).catch(() => {}); try { return await page.plain(o) } finally { await lift(page).catch(() => {}) } }; return page }
 /** Takes a picture of the page as `page.screenshot` does. False when the frame is one flat colour. */
@@ -71,7 +73,7 @@ export async function visit(dir, { size = '1280x720', query = '', old = false, p
     const b = readFileSync(f); r.writeHead(200, { ...ISOLATED, 'content-type': TYPES[f.split('.').pop()] ?? 'application/octet-stream' }); r.end(b) } catch { r.statusCode = 404; r.end() } })
   await new Promise(ok => srv.listen(0, '127.0.0.1', ok)); const [width, height] = size.split('x').map(Number), browser = await launch(old), page = await browser.newPage({ viewport: { width, height } }), lines = [], wrong = []; let at = 0, wake = () => {}
   const end = async () => { await browser.close().catch(() => {}); srv.closeAllConnections(); srv.close() }
-  page.on('pageerror', e => { wrong.push(e.message); wake() }); page.on('console', m => { const t = m.text(); if (/^Failed to load resource\b.*\b404\b/.test(t)) return; if (m.type() === 'error') wrong.push(t); lines.push(t); wake() })
+  page.on('pageerror', e => { if (MACHINE.test(e.message)) return; wrong.push(e.message); wake() }); page.on('console', m => { const t = m.text(); if (MACHINE.test(t) || /^Failed to load resource\b.*\b404\b/.test(t)) return; if (m.type() === 'error') wrong.push(t); lines.push(t); wake() })
   await page.goto(`http://127.0.0.1:${srv.address().port}/?${query}`); const why = await started(page); if (why) { await end(); throw Error(why) }
   // A key that comes before the first pictures finds no title to act on.
   await page.waitForFunction(() => window.bones.stands() && window.bones.frames > 10, null, { timeout: 240000 }).catch(async () => { await end(); throw Error(`the game draws no pictures. Its last lines:\n  ${lines.slice(-8).join('\n  ')}`) })
