@@ -370,6 +370,17 @@ about: widgets that fit every screen
 `k.ui` draws widgets by name, sized in units that fit every screen. `bones state` shows a note `interface` with clipped, overlapping, off-screen, too small or
 low-contrast widgets of the present frame; `bones preflight GAME --only interface` looks at every screen at five sizes.
 **One look for title, menus, counters and end**: `KitDesc.theme: "Timber"`, or Midnight, Parchment, Redline, Meadow, Relay, Lagoon, Brass, Neon, Chalk, Blocks, Comic, Arcade, Plain; each brings its letters, frames, buttons, movements and sounds. Without a name the game gets one that suits it, and a line of the console says which. `"old"` is the look of Bones 0.7. Your own is a few lines of text in the same field. Letters set free, turned, bent or dancing: `Canvas.free`, `Canvas.letters`.
+**Marks in the world**, one line each, in `step`. Each player of a split screen sees them in their part:
+```blood
+if g.k.prompt_at(feet, chest, "use", "Open") { .. }   // the key and "Open" over the nearest; hold: 0.8 for a long press; every tick
+g.k.bar_over(head, hp / most, "Wolf")                  // hidden while full
+g.k.number_at(head, 27.0, .Warn, 1.4)                  // once, when it happens
+g.k.marker_at(goal, .Flag)                             // with metres, and an arrow at the edge when out of sight
+g.k.says_at(head, "Halt!")
+```
+Walls do not hide them by themselves: `if g.level.sees(g.k, head) { .. }`.
+**Abilities**: `g.k.abilities([("fire", ui.Cell { icon: .Flame, wait: left, of: 4.0 })])` in the display: keys, clicks, and buttons at the thumb on phones. A wheel while a key is held: `if g.k.wheel("tools", [ui.Slice { name: "Rope", cell: ui.Cell { icon: .Key } }, ..]) is .Some(n) { .. }`.
+**Cells by hand**: `ui.cell("a3", ui.Cell { icon: .Potion, count: 5 })`, then `ui.tip(ui.Tip { name: "Red potion", says: "Heals 40." })`, `ui.carries("thing", 3)`, `ui.lands("thing", true)`. A whole bag is shorter as a text file: bones guide screens.
 **Several languages**, in a kit game: put a table into a file `words.blood` of the game:
 ```blood
 const MY_WORDS: str = """
