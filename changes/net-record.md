@@ -5,3 +5,4 @@
 - `net.packed`, `net.unpacked`: any data that derives `bind.Pack` as bytes and back.
 ### Changed
 - `realm`: after a line stood still for a second, what a player does counts in time again after about 5 s instead of 20 (`net.Server.hurry`).
+- A replay asked for a thing that never was (`--replay-thing N`) says so and names the numbers there are.
