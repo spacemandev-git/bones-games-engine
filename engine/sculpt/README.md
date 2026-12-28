@@ -10,7 +10,7 @@ let seen = r.look(o, sculpt.Show { at: "helm" })?  // seen.sheet: eight pictures
 gltf.turn(mut o.model)                            // files face +Z, everything in Bones -Z
 let bytes = gltf.write(o.model)?
 ```
-From the command line: `tools/bones sculpt guide`, `look`, `export`. The figure behind a line `body` comes from `cast.build` and `Cast.export`; `games/studio/sculpt.blood` shows it. A game takes the finished `.glb` and does not name this package. Eight designs of our own: `library/sculpts`. 
+From the command line: `tools/bones sculpt guide`, `look`, `export`. The figure behind a line `body` comes from `cast.build` and `Cast.export`; `games/studio/sculpt.blood` shows it. A game takes the finished `.glb` and does not name this package. Designs of our own: `library/sculpts`.
 Numbers: on 12 cores of a busy machine a first look at our examples takes 6 to 8 s and at a figure in 88 parts 12 to 17 s, an export 10 to 40 s. Limits: 400 parts, 6 m in the text's own size (`scale=` for more), one square of maps; no faces of its own.
 
 Why it is made this way: [ways.md](../../notes/next/sculpt/ways.md).
@@ -47,15 +47,26 @@ Each file begins with the promises of its interface. Whoever keeps them can work
 | the frame | `make.blood`, `look.blood`, `place.blood`, `small.blood`, `board.blood`, `package.blood`, this page | `games/studio/sculpt.blood`, `sculpt` in `tools/agent/make.mjs` |
 | A, words and guide | `words.blood`, `read.blood`, `faults.blood`, `guide.blood` | |
 | B, shapes | `distance.blood`, `bounds.blood` | |
-| C, mesh and map | `net.blood`, `grid.blood`, `unwrap.blood`, `bake.blood` | |
+| C, mesh and map | `net.blood`, `grid.blood`, `thin.blood`, `zones.blood`, `far.blood`, `unwrap.blood`, `lay.blood`, `bake.blood`, `module.blood`, `rim.blood` | |
 | D, painter | `paint.blood`, `marks.blood` | the fields of `Place` |
 | E, bodies and hands | `body.blood`, `hands.blood` | |
 
 `recipe.blood` belongs to nobody alone: add fields at the end of their struct, each with a default under which old recipes stay what they were. The same for `read.blood` while A has not begun: B, D and E add the line in `words.blood` that lists their word and the one that reads it, nothing else. Need a change in a file of others? Ask its owner, or put it into a commit of its own and say so. The same text gives the same bytes: after a change that should not alter the picture compare the sums of the examples.
 
+## Several things on one map, and pieces that meet
+`module wall wall_stones wall_foot at=(0,0,0) wide=1` makes the parts it names one of several things in a file: walls, a gate, a crate, all on one square of maps, so a whole street of them is one set of pictures on the card. [masonry.txt](../../library/sculpts/masonry.txt) has seven. A scene takes one by name: `model file=masonry.glb part=wall`.
+- `wide=1` cuts it there: it can be set beside itself. `fits=wall` lets a window or a gate stand beside the wall, `left=` and `right=` say where a corner is cut. Parts must go on 12 % of the width past a cut; `look` says so when they do not.
+- At a joint the mesh has the same corners on both sides, on every level of detail; bricks are counted from the ends, so they run on; paint and relief fade to the same picture. The middle of each piece is its own.
+- Stand modules 100 mm apart or more in the text, or they darken each other. Flat walls are best told with `scale=2` and `blend=0.0005`: details under 7 mm of the text's size go into the relief alone.
+- It joins along level rows only: no storeys on top of each other, no slopes that meet.
+
+`sculpt ground scale=10 tile=1.2,1.2` is a piece of ground that fits itself on all four sides, with the same joint. A strip hangs below its borders, for the moment when the piece beside it shows another level of detail.
+
 ## Net and map, what holds
 
 - The light mesh is closed, keeps every sharp edge and thin plate, and is at most `Made.off` from the shape. Triangles go where eyes go: `zones.blood` cuts large nets into zones that are thinned side by side.
+- No more than a thousandth of the surface lies folded onto itself (`Made.folded`; measured 0.01 to 0.07 % on our designs). More is told in `Made.said`, with the part.
+- Fewer triangles than a thing needs to look like itself are not made: `sculpt` then makes the fewest that do and says how many. A far level that would save less than an eighth is left out.
 - `Made.levels()` gives three levels, about 100, 40 and 12 percent of the triangles, on one set of maps. A game's scene changes them where the difference is about a pixel at 1080p: 21 and 69 metres for a person.
 - The map has one texel size for all parts, 4 texels of room between patches at 2048 (2 at 1024), and is cut at sharp rims, where the normals are split too.
 - Time for all of it at 2048 on 8 fast cores: ship 9 s, diver 12 s, gatehouse 9 s. Files with 2048 maps: ship 5.5 MB, diver 5.7 MB; as BC7 for the card 7.4 and 9.3 MB, or 3.9 and 4.6 MB at 1024, a sixteenth of the memory.

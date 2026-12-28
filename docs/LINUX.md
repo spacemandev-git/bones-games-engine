@@ -12,7 +12,7 @@ In headless Chromium those 30 ran on the RTX 5090 and 28 of them on the GB10; th
 
 ## From a fresh clone
 
-1. Tools: `git`, `curl`, `unzip`, `zip`, `xz`, `ar` (binutils), `cmake`, Node 20.14 or newer with `npm` (from [nodejs.org](https://nodejs.org) or conda-forge if your system's is older), Clang and LLD. Clang and LLD 23.1 from conda-forge are what we test with.
+1. Tools: `git`, `curl`, `unzip`, `zip`, `xz`, `ar` (binutils), `cmake`, `make`, Node 20.14 or newer with `npm` (from [nodejs.org](https://nodejs.org) or conda-forge if your system's is older), Clang and LLD. Clang and LLD 23.1 from conda-forge are what we test with.
    LLD 20 could not link browser builds on aarch64 (`undefined symbol: __truncsfhf2`); 23 can.
 2. Headers that decide what SDL can do. Without the first line there is no window, without the second no sound.
 
@@ -20,7 +20,7 @@ In headless Chromium those 30 ran on the RTX 5090 and 28 of them on the GB10; th
    | --- | --- | --- |
    | Windows | `libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev` | `libx11 libxext libxrandr libxcursor libxi libxfixes libxss libxtst libxkbcommon wayland wayland-protocols` |
    | Sound | `libasound2-dev libpulse-dev libpipewire-0.3-dev` | `alsa-lib libpulse pipewire` |
-   | Tools | `git curl unzip cmake ninja-build` | `git curl unzip cmake ninja` |
+   | Tools | `git curl unzip cmake make ninja-build` | `git curl unzip cmake make ninja` |
 
    No administrator rights? Everything can come from conda-forge with `micromamba` (this is how we built):
    `clang clangxx lld cmake ninja zip unzip xorg-libx11 xorg-libxext xorg-libxrandr xorg-libxcursor xorg-libxi xorg-libxfixes xorg-libxrender xorg-libxscrnsaver xorg-libxtst xorg-xorgproto libxkbcommon alsa-lib pulseaudio-client`,
@@ -32,7 +32,7 @@ In headless Chromium those 30 ran on the RTX 5090 and 28 of them on the GB10; th
    ```sh
    npm ci                                   # playwright-core
    npx playwright-core install chromium     # only for browser pictures
-   sh tools/fetch-native.sh                 # wgpu-native, glibc 2.31 to link releases against, and SDL3 built from source
+   sh tools/fetch-native.sh                 # wgpu-native, glibc 2.31 to link releases against, SDL3 and the player for videos built from source
    tools/blood pkg fetch                    # the libraries in package.lock
    tools/blood check
    tools/shot.sh starter build/s.png        # a native picture, no display needed
@@ -40,6 +40,7 @@ In headless Chromium those 30 ran on the RTX 5090 and 28 of them on the GB10; th
    ```
 
 A game packed by `tools/pack.sh` needs only glibc 2.31 or newer, a Vulkan driver and its loader (`libvulkan.so.1`). X11, Wayland and sound libraries are loaded when present.
+A game with a [film](../engine/video/README.md#linux) brings its own small player, 0.34 MB packed, and needs the film as `.webm`: `tools/bones video add film.mov my_game` makes it. Seen without a window only; [what is not tried](../engine/video/README.md#not-tried-on-a-real-machine).
 
 Playwright keeps its browsers in one folder for all projects (`~/.cache/ms-playwright`), and an install removes those that no project it knows of still uses.
 If other checkouts share the machine, install with `PLAYWRIGHT_SKIP_BROWSER_GC=1`. `CHROME=path` makes the tools use a browser of your own.

@@ -209,6 +209,13 @@ fn house(png: Vec<u8>) -> floorplan.House fails { floorplan.Unreadable } {
 }
 ```
 
+### space: planets, moons, rings, asteroids, nebulae, stars
+The same words stand in a scene, a block each: `bones guide space`. `k.cosmos[0]` holds what is there.
+```blood
+fn system(mut k: kit.Kit) needs { rhi.Host, plat.Plat } { k.space("planet gas storm radius=300 at=0,0,-900\nrings\nstars milky_way\nnebula #a8506a #5a98b8") }
+fn other_seed(mut k: kit.Kit) { if k.cosmos[0].space.planet(0) is .Some(p) { k.cosmos[0].space.change(0, space.Planet { seed: p.seed + 1, ..p }) } }
+```
+
 ### globe: a whole planet, from orbit to the ground
 From a seed or from map data in files. Copy the frame of [`globe_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/globe_demo) (v0.4.0): the world's origin moves with the camera (`Frame.rebase`). No plants or rivers of its own; near the ground use `terrain` or `city`.
 ```blood

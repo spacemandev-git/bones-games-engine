@@ -50,7 +50,7 @@ For a picture take `tools/bones screenshot NAME --web` or `node tools/web-shot.m
 
 Look at yours with `?gpu=webgl2` in the address, and with `?gpu=software` as on a machine without a graphics card.
 
-- **Left out by itself**, with one line in the log that begins "without WebGPU": grass and flowers of `foliage` (what `cover` grows in a scene stays), particles of `vfx` (their lights stay), spray, `fluid`, bounced light (`gi`).
+- **Left out by itself**, with one line in the log that begins "without WebGPU": grass and flowers of `foliage` (what `cover` grows in a scene stays), spray, `fluid`, bounced light (`gi`).
 - **A game with compute shaders of its own** asks `rhi.caps().compute` first and does without them; if it draws what they would have made, it ends with "This game needs WebGPU".
 - **Without a graphics card** light, shadows, clouds, water, grass and distant models get plainer by themselves, and the picture is drawn as small as it must be for 30 a second. More: [engine/rhi](../../../engine/rhi/README.md#browsers-without-webgpu).
 

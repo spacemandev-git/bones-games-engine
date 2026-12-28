@@ -1,0 +1,196 @@
+namespace sculpt
+
+// Where two pieces meet: the end of a wall and the next wall, the border of a tile and that of the tile beside it. Each net was thinned by itself, so the second takes
+// over the outline of the first, corner for corner: no crack shows between them, not even one as thin as a hair.
+
+/// The outline at a joint: its edges, and what hangs together.
+struct Rim { a: Vec<math.Vec3> = [], b: Vec<math.Vec3> = [], at: Map<str, Vec<u64>> = Map.new() }
+/// A place on it: which edge, how far along, and where.
+@derive(Copy) struct OnRim { edge: u64, t: f32, p: math.Vec3, off: f32 }
+
+/// How far the net of a tile goes on beyond its border before it is cut there, metres.
+const PAST: f32 = 0.02
+fn key(p: math.Vec3) -> str { "${p.x.to_bits()} ${p.y.to_bits()} ${p.z.to_bits()}" }
+fn Rim.add(mut r: Rim, a: math.Vec3, b: math.Vec3) {
+    if key(a) == key(b) { return }
+    for p in [a, b] { let l = r.at.lookup(key(p)) ?? []; l.push(r.a.len()); r.at.insert(key(p), l) }
+    r.a.push(a)
+    r.b.push(b)
+}
+fn Rim.hold(r: Rim, p: math.Vec3) -> Option<OnRim> {
+    let o: Option<OnRim> = .None
+    for i in 0..r.a.len() {
+        let way = r.b[i].sub(r.a[i])
+        let t = unit(p.sub(r.a[i]).dot(way) / way.length_sq().max(1.0e-20))
+        let c = if t <= 0.0 { r.a[i] } else if t >= 1.0 { r.b[i] } else { r.a[i].add(way.scale(t)) }
+        if o is .Some(q) && q.off <= c.distance(p) { continue }
+        o = .Some(OnRim { edge: i, t, p: c, off: c.distance(p) })
+    }
+    o
+}
+/// The nearest loose end to `p`.
+fn Rim.loose(r: Rim, p: math.Vec3) -> Option<math.Vec3> {
+    let (o, d): (Option<math.Vec3>, f32) = (.None, 1.0e9)
+    for i in 0..r.a.len() { for q in [r.a[i], r.b[i]] { if q.distance(p) < d && (r.at.lookup(key(q)) ?? []).len() == 1 { d = q.distance(p); o = .Some(q) } } }
+    o
+}
+/// The corners between two places on the outline, along the shorter way; none if it is much longer than straight across.
+fn Rim.between(r: Rim, a: OnRim, b: OnRim) -> Vec<math.Vec3> {
+    let best: Vec<math.Vec3> = []
+    let most = a.p.distance(b.p) * 1.6 + 0.002
+    if a.edge == b.edge { return best }
+    let found = false
+    for end in [r.b[a.edge], r.a[a.edge]] {
+        let (at, i, far) = (end, a.edge, a.p.distance(end))
+        let o: Vec<math.Vec3> = [end]
+        while far < most && o.len() < 200 {
+            // The place itself may be a corner, and then on another edge that ends there.
+            if at.distance(b.p) == 0.0 || i == b.edge { break }
+            let l = r.at.lookup(key(at)) ?? []
+            if l.len() != 2 { far = 1.0e9; break }
+            i = if l[0] == i { l[1] } else { l[0] }
+            if i == b.edge { far += at.distance(b.p); break }
+            let to = if key(r.a[i]) == key(at) { r.b[i] } else { r.a[i] }
+            far += at.distance(to)
+            at = to
+            o.push(to)
+        }
+        if far < most { most = far; best = move o; found = true }
+    }
+    if !found { return [] }
+    [p for p in best if p.distance(a.p) > 0.00001 && p.distance(b.p) > 0.00001]
+}
+/// At the corner of a tile the strip below its other border ends upright: that is no outline of the ground.
+fn End.beyond(e: End, a: math.Vec3, b: math.Vec3) -> bool { let w = v3(e.out.z.abs(), 0.0, e.out.x.abs()); e.half > 0.0 && a.dot(w).abs() > e.half - 0.0001 && b.dot(w).abs() > e.half - 0.0001 }
+/// The edges of a mesh that end at a border, as pairs of places: triangles that lie in the border themselves do not count.
+fn rim_at(g: geo.Mesh, e: End) -> Vec<(math.Vec3, math.Vec3)> {
+    let had: Map<str, bool> = Map.new()
+    let there: Vec<(math.Vec3, math.Vec3)> = []
+    for f in 0..g.idx.len() / 3 {
+        let p = [g.at(g.idx[f * 3].to_u64()), g.at(g.idx[f * 3 + 1].to_u64()), g.at(g.idx[f * 3 + 2].to_u64())]
+        let on = [e.off(q).abs() < 0.002 for q in p]
+        if on[0] && on[1] && on[2] && p[1].sub(p[0]).cross(p[2].sub(p[0])).normalize_or_zero().dot(e.out).abs() > 0.95 { continue }
+        for k in 0..3u64 { let j = (k + 1) % 3; if on[k] && on[j] && !e.beyond(p[k], p[j]) && key(p[k]) != key(p[j]) { had.insert("${key(p[k])} ${key(p[j])}", true); there.push((p[k], p[j])) } }
+    }
+    [q for q in there if had.lookup("${key(q.1)} ${key(q.0)}").is_none()]
+}
+/// New corners on edges of a mesh: `cuts` names an edge by its two places and tells them in the order from the first to the second. Everything else is mixed from the ends.
+fn cut_edges(mut g: geo.Mesh, cuts: Map<str, Vec<math.Vec3>>) {
+    if cuts.len() == 0 { return }
+    let keys = [key(g.at(v)) for v in 0..g.vertex_count()]
+    let (made, out): (Map<str, u32>, Vec<u32>) = (Map.new(), [])
+    let plain = g.vertex_count()
+    for f in 0..g.idx.len() / 3 {
+        let wait: Vec<[u32; 3]> = [[g.idx[f * 3], g.idx[f * 3 + 1], g.idx[f * 3 + 2]]]
+        while !wait.is_empty() {
+            let t = wait.pop() ?? [0; 3]
+            let done = true
+            for k in 0..3u64 {
+                let (i, j, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3])
+                if i.to_u64() >= plain || j.to_u64() >= plain { continue }
+                let (here, back) = (cuts.lookup("${keys[i.to_u64()]} ${keys[j.to_u64()]}"), false)
+                if here.is_none() { here = cuts.lookup("${keys[j.to_u64()]} ${keys[i.to_u64()]}"); back = true }
+                let .Some(l) = here else { continue }
+                let row: Vec<u32> = [i]
+                for n in 0..l.len() {
+                    let p = l[if back { l.len() - 1 - n } else { n }]
+                    let name = "${std.num.min(i, j)} ${std.num.max(i, j)} ${key(p)}"
+                    row.push(made.lookup(name) ?? { let v = corner_between(mut g, i.to_u64(), j.to_u64(), p); made.insert(name, v); v })
+                }
+                row.push(j)
+                for n in 0..row.len() - 1 { let q = row.len() - 2 - n; wait.push([row[q], row[q + 1], c]) }
+                done = false
+                break
+            }
+            if done { for i in t { out.push(i) } }
+        }
+    }
+    g.idx = move out
+}
+/// One corner more at `p`, between two others.
+fn corner_between(mut g: geo.Mesh, i: u64, j: u64, p: math.Vec3) -> u32 {
+    let (v, a, b) = (g.vertex_count(), g.at(i), g.at(j))
+    let t = unit(p.sub(a).dot(b.sub(a)) / b.sub(a).length_sq().max(1.0e-20))
+    let n = g.normal_at(i).mix(g.normal_at(j), t).normalize_or_zero()
+    for q in [p.x, p.y, p.z] { g.pos.push(q) }
+    for q in [n.x, n.y, n.z] { g.nrm.push(q) }
+    if g.uv.len() == v * 2 { for k in 0..2u64 { g.uv.push(mixf(g.uv[i * 2 + k], g.uv[j * 2 + k], t)) } }
+    if g.color.len() == v * 4 { for k in 0..4u64 { g.color.push(mixf(g.color[i * 4 + k], g.color[j * 4 + k], t)) } }
+    v.to_u32()
+}
+/// Gives the border `e` of a mesh the outline `to`: every corner lies on it, those near a corner of it lie there, and corners that are missing are put in.
+/// Answers how far the worst one was off, and where.
+fn Rim.onto(to: Rim, mut g: geo.Mesh, e: End, far: f32) -> Vec<(f32, math.Vec3)> {
+    let rim = rim_at(g, e)
+    let own = Rim {}
+    for q in rim { own.add(q.0, q.1) }
+    let (held, off): (Map<str, OnRim>, Vec<(f32, math.Vec3)>) = (Map.new(), [])
+    for q in rim { for p in [q.0, q.1] {
+        if held.lookup(key(p)).is_some() { continue }
+        let at = e.there(p.sub(e.out.scale(e.off(p))))
+        let .Some(h) = to.hold(at) else { continue }
+        off.push((h.off, p))
+        // What has no partner there stays where it is.
+        if h.off > (far * 3.0).max(0.004) { continue }
+        let mine = own.at.lookup(key(p)) ?? []
+        let room: f32 = 1.0e9
+        for i in mine { room = room.min(own.a[i].distance(own.b[i])) }
+        // Corners of the edge that it lies on: another part may have its outline close by.
+        let c = if to.a[h.edge].distance(at) < to.b[h.edge].distance(at) { to.a[h.edge] } else { to.b[h.edge] }
+        // As near as a third of the next edge: a corner between them would only make a splinter.
+        if c.distance(at) < room * 0.34 { h = to.hold(c) ?? h }
+        // The end of an outline that is not closed lies on the end of the other.
+        if mine.len() == 1 && to.loose(at) is .Some(q) && q.distance(at) < (far * 6.0).max(0.008) { h = to.hold(q) ?? h }
+        held.insert(key(p), h)
+    } }
+    let cuts: Map<str, Vec<math.Vec3>> = Map.new()
+    for q in rim { if held.lookup(key(q.0)) is .Some(a) { if held.lookup(key(q.1)) is .Some(b) {
+        let l = to.between(a, b)
+        if !l.is_empty() { cuts.insert("${key(q.0)} ${key(q.1)}", [e.back(p) for p in l]) }
+    } } }
+    let n = g.vertex_count()
+    cut_edges(mut g, cuts)
+    for v in 0..n { if held.lookup(key(g.at(v))) is .Some(h) { set_at(mut g, v, e.back(h.p)) } }
+    off
+}
+fn set_at(mut g: geo.Mesh, v: u64, p: math.Vec3) { g.pos[v * 3] = p.x; g.pos[v * 3 + 1] = p.y; g.pos[v * 3 + 2] = p.z }
+/// The first border of a joint: it is laid flat, and what it looks like then counts for the others.
+fn Rim.first(mut to: Rim, mut g: geo.Mesh, e: End) {
+    let on: Map<str, bool> = Map.new()
+    for q in rim_at(g, e) {
+        for p in [q.0, q.1] { on.insert(key(p), true) }
+        to.add(e.there(q.0.sub(e.out.scale(e.off(q.0)))), e.there(q.1.sub(e.out.scale(e.off(q.1)))))
+    }
+    for v in 0..g.vertex_count() { let p = g.at(v); if on.lookup(key(p)).is_some() { set_at(mut g, v, p.sub(e.out.scale(e.off(p)))) } }
+}
+/// The borders of a piece of ground, each side after the one that it fits.
+fn Recipe.tile_ends(r: Recipe) -> Vec<End> {
+    let (x, z) = (v3(r.tile.x * 0.5, 0.0, 0.0), v3(0.0, 0.0, r.tile.y * 0.5))
+    if r.tile.x <= 0.0 { return [] }
+    [End { p: x.neg(), out: v3(-1.0, 0.0, 0.0), right: false, to: x.neg(), first: true, half: z.z }, End { p: x, out: v3(1.0, 0.0, 0.0), right: true, to: x.neg(), half: z.z }
+        End { p: z.neg(), out: v3(0.0, 0.0, -1.0), right: false, to: z.neg(), joint: 1, first: true, half: x.x }, End { p: z, out: v3(0.0, 0.0, 1.0), right: true, to: z.neg(), joint: 1, half: x.x }]
+}
+/// Where part `k` is cut: at the ends of its module, or the borders of the tile.
+fn Recipe.ends_of(r: Recipe, k: u64) -> Vec<End> { if r.modules.is_empty() { return r.tile_ends() }; let h = r.homes()[k]; if h == NONE { [] } else { r.ends(h.to_u64()) } }
+/// A strip that hangs down from the borders of a tile, inside of the ground: where the piece beside it shows another level of detail, one sees earth and not the sky.
+fn Recipe.skirted(r: Recipe, mut m: geo.Model, own: [u64]) {
+    for i in 0..own.len() { for e in r.tile_ends() {
+        let deep = v3(0.0, r.cell(own[i]) * -2.5, 0.0)
+        let g = m.meshes[i].clone()
+        let on: Map<str, bool> = Map.new()
+        for q in rim_at(g, e) { on.insert("${key(q.0)} ${key(q.1)}", true) }
+        if on.len() == 0 { continue }
+        let low: Map<u32, u32> = Map.new()
+        for c in 0..m.meshes[i].idx.len() {
+            let (a, b) = (g.idx[c], g.idx[near(c, 1)])
+            if on.lookup("${key(g.at(a.to_u64()))} ${key(g.at(b.to_u64()))}").is_none() || g.normal_at(a.to_u64()).y < 0.3 || g.normal_at(b.to_u64()).y < 0.3 { continue }
+            // It looks as the ground above it, and takes the paint of that.
+            for v in [a, b] { if low.lookup(v).is_none() { low.insert(v, corner_between(mut g, v.to_u64(), v.to_u64(), g.at(v.to_u64()).add(deep))) } }
+            let (la, lb) = (low.lookup(a) ?? a, low.lookup(b) ?? b)
+            for v in [b, a, la, b, la, lb] { g.idx.push(v) }
+        }
+        m.meshes[i] = move g
+    } }
+}
+/// Whether a place lies on the border of a tile.
+fn Recipe.at_border(r: Recipe, p: math.Vec3) -> bool { r.tile.x > 0.0 && (p.x.abs() > r.tile.x * 0.5 - 0.002 || p.z.abs() > r.tile.y * 0.5 - 0.002) }

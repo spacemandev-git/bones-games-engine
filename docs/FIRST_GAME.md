@@ -419,7 +419,7 @@ tools/bones playtest my_stars --env CALM=1       # walks to every star; CALM is 
 ## 4. Sky, effects, sound, words
 
 Effects and sounds come from words. `vfx.Effect.describe` and `mixer.Sfx.describe` take a sentence and follow fixed rules: a word they do not know is skipped.
-The first try at this game asked for a “golden” burst and got a purple one. So log what was not understood, as `effect` does below. `preset` takes a name; `tools/bones docs mixer.PRESETS` lists the sounds.
+The first try at this game asked for a “golden” burst and got a purple one. So log what was not understood, as `effect` does below. `preset` takes a name; `tools/bones api mixer.PRESETS` lists the sounds.
 
 **Replace `pub struct Game` in `my_stars.blood`**:
 

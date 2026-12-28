@@ -297,6 +297,19 @@ test "a wall hides what stands behind it, whoever walks about does not" {
         assert l.hides("chest", here, math.Vec3.new(5.0, 1.0, 0.0))
     }
 }
+test "the box that a mark stands in does not hide it, a wall before it does" {
+    let l = Level { world: phys.World.new(), schemas: schemas(), file: scene.Watch.new(""), path: "", places: nav.World.new(), crowd: nav.Crowd.new(), search: nav.Search.new() }
+    provide { std.tasks.PoolTasks } {
+        let (here, bar) = (math.Vec3.new(0.0, 1.0, 0.0), math.Vec3.new(8.0, 2.0, 0.0))
+        let foe = l.world.add(phys.BodyDesc { shape: l.world.box(math.Vec3.new(1.2, 1.8, 1.2)), kind: .Static, pos: math.Vec3.new(8.0, 1.8, 0.0) })
+        l.world.step()
+        let round = l.world.overlap(phys.Convex.ball(0.05), bar, math.Quat.IDENTITY, phys.Filter {})
+        assert round == [foe] && l.hides("", here, bar) && !l.between("", here, bar, round)
+        let _ = l.world.add(phys.BodyDesc { shape: l.world.box(math.Vec3.new(0.2, 3.0, 3.0)), kind: .Static, pos: math.Vec3.new(4.0, 1.0, 0.0) })
+        l.world.step()
+        assert l.between("", here, bar, round)
+    }
+}
 test "a scene lays decals and names them, and a house may be worn" {
     let s = schemas()
     let d = scene.parse("scene all min=-9,-1,-9 max=9,9,9\nentity a\n  decal file=poster.mat with=\"worn=0.8\" lies=front size=0.9 turn=5\nentity b\n  decal name=hit file=bullet_hole.mat lay=no\nentity c\n  building kind=cottage worn=0.6 ruined=0.4\n", s)
@@ -405,22 +418,65 @@ test "a castle is structures side by side, and one of its towers comes down with
         let _ = w.add(phys.BodyDesc { shape: w.box(math.Vec3.new(120.0, 2.0, 120.0)), kind: .Static, pos: math.Vec3.new(0.0, -1.0, 0.0) })
         let r = ruin.Ruins.new(mut w, ruin.Options {})
         let ids: Vec<u32> = []
-        for q in blueprints(town.House { kind: "castle", style: "brick", seed: 1 }) {
+        for q in blueprints(town.House { kind: "castle", plan: "court", style: "brick", seed: 1 }) {
             let p = try { ruin.build(q.text)? } catch { ruin.Bad { what, line } => {
                 assert what.is_empty() && line == 0
                 return
             } }
             ids.push((try { r.add(mut w, p, q.at, math.Quat.IDENTITY)? }).ok() ?? NONE)
         }
-        assert ids.len() == 13
+        assert ids.len() >= 13
         for _t in 0..30u32 { r.step(mut w) }
         for i in ids { assert r.standing(i).0 == r.standing(i).1 }
         // The tower at the front on the right.
         assert r.blast(mut w, math.Vec3.new(11.9, 2.0, 18.5), 5.0, 9000000.0) > 20
         for _t in 0..240u32 { r.step(mut w) }
         let left = [r.standing(i).0.to_f32() / r.standing(i).1.to_f32() for i in ids]
-        assert left.any({ x => x < 0.4 }) && left[0] > 0.99 && [x for x in left if x > 0.97].len() >= 9
+        // The short wall between it and the gate goes with it; what is hit by stones keeps nine tenths.
+        assert left.any({ x => x < 0.4 }) && left[0] > 0.99 && [x for x in left if x > 0.9].len() + 2 >= ids.len()
     }
+}
+/// Whether the keep of a castle of this plan, and the first of its walls, towers and gates, can be built in pieces.
+fn breaks(plan: str) -> bool {
+    let had: Vec<str> = []
+    for q in blueprints(town.House { kind: "castle", plan: plan.clone(), style: "stone", seed: 3 }) {
+        let name = q.text.lines()[0].clone()
+        if had.contains(name) { continue }
+        had.push(name)
+        let said = try { let _ = ruin.build(q.text)?; "" } catch { ruin.Bad { what, line } => "$plan, line $line: $what" }
+        if said != "" {
+            dbg(said)
+            return false
+        }
+    }
+    true
+}
+test "a castle with a square yard can be built in pieces" { assert breaks("court") }
+test "a round castle can be built in pieces" { assert breaks("ring") }
+test "a castle with its keep in the wall can be built in pieces" { assert breaks("wall") }
+test "a castle with its keep as the gate can be built in pieces" { assert breaks("gate") }
+test "a castle of two walls can be built in pieces" { assert breaks("double") }
+test "a castle that comes to a point can be built in pieces" { assert breaks("spur") }
+test "people find the way through the open gate of every castle" {
+    for plan in town.PLANS {
+        let h = town.House { kind: "castle", plan: plan.clone(), style: "stone", seed: 3 }
+        for w in walls_of(h, true) { for z in 7..21u32 { assert w.0.x.abs() > w.1.x + 0.3 || (w.0.z - z.to_f32()).abs() > w.1.z + 0.01 || w.0.z - w.1.z < 6.0 } }
+    }
+}
+test "what stands in a house at its height stands on its floor" {
+    let s = schemas()
+    let d = scene.parse("entity ground at=1,0,0\n  mesh box size=40,0.1,40 offset=0,-0.1,0\nentity inn at=3,1,2 yaw=40\n  building kind=inn seed=5\nentity chair parent=inn at=2,0,1\n  mesh box size=0.4,1,0.4\nentity shelf parent=inn at=2,1.2,1\n  mesh box size=0.4,1,0.4\nentity tree at=20,1,2\n  mesh box size=0.4,1,0.4\nentity guest parent=inn at=-1,0,0\n  npc\nentity wreck at=-20,0,0\n  building kind=inn seed=5 breaks=yes\nentity stool at=-20,0,1\n  mesh box size=0.4,1,0.4\n", s)
+    let b = d.build(s, { _m => .None }, { _x, _z => 0.0 })
+    let homes: Vec<Home> = []
+    meet(mut homes, b.flat, s)
+    furnish(mut b, homes)
+    let high = [b.flat.items[(b.flat.find(n) ?? return).to_u64()].pos().y for n in ["ground", "inn", "chair", "shelf", "tree", "guest", "stool"]]
+    let want = [0.0f32, 1.0, 1.04, 2.2, 1.0, 1.04, 0.0]
+    for i in 0..want.len() { assert (high[i] - want[i]).abs() < 0.001 }
+    let q = b.solids.all[b.solids.range(b.flat.find("chair") ?? return).0]
+    assert (q.lo.y - 1.04).abs() < 0.001 && (q.unit.w_axis.y - 1.04).abs() < 0.001
+    let e = extents(b.flat, s)
+    assert e.len() == 2 && e[0].0 == "building kind=inn seed=5" && e[0].1.max.x > 5.0
 }
 test "a building of a scene breaks when it says so, and stands again after a reset" {
     provide { std.tasks.PoolTasks } {
@@ -639,9 +695,11 @@ test "nothing grows on a path, in water, on a cliff or where a house stands, and
     let l = bare_level()
     let house = l.world.add(phys.BodyDesc { shape: l.world.box(math.Vec3.new(6.0, 4.0, 6.0)), kind: .Static, pos: math.Vec3.new(20.0, 2.0, 20.0) })
     let roof = l.world.add(phys.BodyDesc { shape: l.world.box(math.Vec3.new(4.0, 0.2, 4.0)), kind: .Static, pos: math.Vec3.new(8.0, 3.0, 16.0) })
+    // A floor hardly higher than the ground.
+    let floor = l.world.add(phys.BodyDesc { shape: l.world.box(math.Vec3.new(4.0, 0.25, 4.0)), kind: .Static, pos: math.Vec3.new(4.0, 0.04 - 0.125, 4.0) })
     l.world.refresh()
-    for b in [house, roof] { l.keep_off(g, l.world.bounds(b), mut look) }
-    for q in [(14.0f32, 10.0f32, false), (14.0, 14.0, true), (8.0, 26.0, false), (15.0, 26.0, true), (36.0, 20.0, false), (20.0, 20.0, false), (17.5, 17.5, false), (24.0, 20.0, true), (8.0, 16.0, true)] {
+    for b in [house, roof, floor] { l.keep_off(g, l.world.bounds(b), mut look) }
+    for q in [(14.0f32, 10.0f32, false), (14.0, 14.0, true), (8.0, 26.0, false), (15.0, 26.0, true), (36.0, 20.0, false), (20.0, 20.0, false), (17.5, 17.5, false), (24.0, 20.0, true), (8.0, 16.0, true), (4.0, 4.0, false), (8.0, 4.0, true)] {
         let k = ((q.1 * 2.0).to_u64() * 81 + (q.0 * 2.0).to_u64()) * 4 + 3
         assert (look[k] > 0.5) == q.2
     }
@@ -732,7 +790,7 @@ test "a name that nobody taught the kit is told with those there are" {
     assert no_such("effect", "x", ["$i" for i in 0..14u32]).ends_with("10, 11 and 2 more")
 }
 test "a block says which materials of its file are skin, hair and eyes, and the same file without the words stays as it was" {
-    let d = scene.parse("scene all\nentity a\n  model file=man.glb\nentity b\n  model file=man.glb skin=Body hair=none\nentity c\n  model file=man.glb eyes=auto\nentity d\n  model file=man.glb skin=Fell\n", schemas())
+    let d = scene.parse("scene all\nentity a\n  model file=man.glb\nentity b\n  model file=man.glb skin=Body hair=none\nentity c\n  model file=man.glb eyes=auto\nentity d\n  model file=man.glb skin=Fell\nentity e\n  model file=man.glb part=hat\n", schemas())
     assert d.problems.len() == 0
     let (got, keys): (Vec<str>, Vec<str>) = ([], [])
     provide { plat.Plat } {
@@ -744,7 +802,7 @@ test "a block says which materials of its file are skin, hair and eyes, and the 
             keys.push(prop_key(b))
         } }
     }
-    assert got == ["---", "s-e", "-he", "---"] && keys[0] == "man.glb"
+    assert got == ["---", "s-e", "-he", "---", "---"] && keys[0] == "man.glb" && keys[4] == "man.glb part=hat"
 }
 test "looks can change for ever: files that a game has not, and empty ones, give their place back" {
     provide { plat.Plat } {

@@ -38,7 +38,7 @@ test('plain words find what is meant', () => {
   assert.equal(top('car')[0], 'model car'); assert.deepEqual(find(index(), 'qqqq'), []); assert.deepEqual(find(index(), 'something for the'), []); assert.ok(find(index(), 'rain sound').every(h => h.entry.kind === 'sounds')); assert.equal(find(index(), 'materials').length, index().filter(e => e.kind === 'materials').length)
 })
 test('search and show answer with words and a picture over the protocol', async () => {
-  const t = (await ask('tools/list')).result.tools.find(t => t.name === 'assets'); assert.deepEqual(t.inputSchema.required, ['do']); assert.equal(t.annotations.readOnlyHint, false)
+  const t = (await ask('tools/list')).result.tools.find(t => t.name === 'assets'); assert.deepEqual(t.inputSchema.required, ['do']); assert.ok(!t.annotations?.readOnlyHint)
   const r = await assetsOp('search', { say: 'something to sit on' }); assert.ok(!r.bad, r.text); assert.match(r.text, /model stool: .* triangles\)/); assert.equal(r.pictures, 1)
   const none = await assetsOp('search', { what: 'qqqq' }); assert.ok(none.bad); assert.match(none.text, /Do: try other words/)
   const s = await assetsOp('show', { what: 'crate' }); assert.match(s.text, /model file=crate\.txt/); assert.equal(s.pictures, 1); assert.match((await assetsOp('show', { what: 'crat' })).text, /did you mean crate/); assert.match((await assetsOp('show', { what: 'blast_small' })).text, /say which: "effect blast_small"/); assert.match((await assetsOp('show', { what: 'sound blast_small' })).text, /k\.hear\("blast_small"\)/)
