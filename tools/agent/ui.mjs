@@ -76,8 +76,8 @@ export function graft(g, name, as, entry) {
   const out = join(dir, as + '.blood'), asset = join(dir, 'assets', as + '.ui'); for (const f of [out, asset]) if (existsSync(f)) throw new Refusal(`${rel(f)} is there already`, `give the screen another name with --as, or look at yours: bones ui look ${rel(asset)}`)
   let t = main.t; const field = [/\bscreens\s*:\s*kit\.Screens\b/.test(t) ? '' : '    /// Screens from assets/*.ui.\n    screens: kit.Screens = kit.Screens {}\n', `    ${as}: ${type} = ${type}.sample()\n`].join('')
   t = t.replace(/(\bstruct Game\s*\{[^]*?\n)(\})/, (_, a, z) => a + field + z)
-  // The screens come after the world and the game's own display, before what modules draw.
-  const call = `    g.${as}_screen()\n`, frame = within(t, /\bfn frame\(mut g: Game\)[^{]*(?:\{[^}]*\}[^{]*)?\{\n[^]*?\n\}/, 'fn frame(mut g: Game)'), body = frame[0], lines = body.split('\n'), at = lines.findIndex(l => /^\s*g\.organs\.show\(/.test(l))
+  // The screens come after the world and the game's own display, before what finishes the picture: what is drawn after `k.show()` nobody sees.
+  const call = `    g.${as}_screen()\n`, frame = within(t, /\bfn frame\(mut g: Game\)[^{]*(?:\{[^}]*\}[^{]*)?\{\n[^]*?\n\}/, 'fn frame(mut g: Game)'), body = frame[0], lines = body.split('\n'), at = lines.findLastIndex(l => /^ {4}\S/.test(l) && /\bk\.show(_flat)?\(|\bg\.(?!screens\b)[\w.\[\]]+\.show\(mut g\.k\b/.test(l))
   lines.splice(at > 0 ? at : lines.length - 1, 0, call.trimEnd()); t = t.replace(body, () => lines.join('\n'))
   // The keys that a screen names are bound before the kit is ready.
   if (new RegExp(`^fn ${as}_keys\\(`, 'm').test(code)) { const ready = /^([ \t]*)(\w+)\.ready\(\)/m; if (!ready.test(t)) throw new Refusal(`cannot find k.ready() in ${rel(main.f)}`, 'write the lines yourself: bones ui show NAME prints them'); t = t.replace(ready, (all, gap, k) => `${gap}${as}_keys(mut ${k})\n${all}`) }
