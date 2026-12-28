@@ -353,6 +353,10 @@ tools/bones character film "a wolf" --move uphill                      # walk ru
 tools/bones character export build/cow.txt --save build/cow.glb        # with the clips stand, walk and run; others with --move
 ```
 
+A colour in the name of a kind belongs to it: `red fox`, `black bear`, `grey wolf`, `brown cow`, `white tiger`, `blue tit` have the coat of that kind, `a purple fox` is dyed. Seed 1 is the kind as the book has it;
+every other seed has a build, ears, tail and coat of its own, all written in the recipe: `describe "a cat" --seed 2` shows four. `giant spider`, `crab`, `scorpion` and the names below are made too.
+What there is not (`snake`, `shark`, `gorilla`, an unknown word alone) is refused, with the nearest that there is. In a program the same stands in `cast.described(…).refused`; `cast.animal_kinds()` lists all kinds.
+
 Views of an animal are `three side front back other behind top portrait face profile nape feet`. A name that is a person too, as `fox`, gives the person: `"a fox"` is the animal.
 
 Since 0.9 legs and heads are larger, a fox, a cat and an eagle have bodies of their own, and ruffs, manes and tails are masses of hair with a torn hem. Animals of older games get this by themselves;
