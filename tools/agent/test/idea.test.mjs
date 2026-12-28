@@ -77,6 +77,13 @@ test('topics, packages, techniques and recipes answer as they are called; other 
   assert.match(await ask({ topic: 'how do I make a door' }), /^doors, keys/); assert.match(await ask({ topic: 'snake' }), /^Suggested starter {2}--kind/)
   for (const q of ['taxes', 'zwei kinder spielen verstecken']) await assert.rejects(ask({ topic: q }), /all topics: bones guide/)
 })
+test('the language answers with the screen the first page asks for, and its other parts by name', async () => {
+  const page = await ask({ topic: 'blood' }), file = readFileSync(join(ROOT, 'skills/bones/references/blood.md'), 'utf8')
+  assert.match(page, /^# Blood, as games use it\n\n## What differs from Rust, Swift and TypeScript\n/); assert.match(page, /`use_after_move`/); assert.doesNotMatch(page, /## The shapes you need/); assert.ok(page.length < file.length * 0.55, `${page.length} letters`)
+  assert.match(page, /More, each alone with bones guide blood "PART": the shapes you need \(\d+\) · services \(\d+\) · threads \(\d+\) · reading compiler messages \(\d+\)$/)
+  assert.match(await ask({ topic: 'blood shapes' }), /^# Blood\n## The shapes you need\n/); assert.match(await ask({ topic: 'blood reading compiler messages' }), /^# Blood\n## Reading compiler messages\n/)
+  for (const f of ['AGENTS.md', 'skills/bones/SKILL.md']) assert.match(readFileSync(join(ROOT, f), 'utf8'), /\*\*Before your first line of Blood\*\* run `tools\/bones guide blood`/)
+})
 test('words about feel alone give the techniques as before, and an idea for a game keeps their lines', async () => {
   const how = n => { const t = techniques().find(t => t.name === n); return `${t.name} — ${t.how}` }
   assert.equal(await ask({ idea: 'coyote time, no shake' }), 'Leave out  Screen shake\n' + how('Coyote time'))

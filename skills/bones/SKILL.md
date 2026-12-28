@@ -56,7 +56,7 @@ tools/bones test my_game  # your tests of the rules
 tools/bones playtest my_game  # plays to your goals; a fault has its picture
 tools/bones screenshot my_game --web  # in a browser, as players have it
 ```
-**Before your first line of Blood** read the first screen of [blood.md](references/blood.md): what differs from Rust, Swift and TypeScript. `tools/blood`, never `blood`.
+**Before your first line of Blood** run `tools/bones guide blood`: one screen, what differs from Rust, Swift and TypeScript. `tools/blood`, never `blood`.
 
 **Done**: `check` is clean, your tests pass, the playtest reaches the goal, the browser picture shows the game without errors, and you mended the worst thing you saw, more than once.
 

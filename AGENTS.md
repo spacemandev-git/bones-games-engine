@@ -52,7 +52,7 @@ tools/bones playtest my_game --web                   # plays the browser build, 
 ```
 A checkout just made or updated needs `sh tools/fetch-native.sh`, `npm ci` and `tools/blood pkg fetch` once; models alone need only the last. Always `tools/blood`, never `blood`.
 
-**Before your first line of Blood** read the first screen of [skills/bones/references/blood.md](skills/bones/references/blood.md): what differs from Rust, Swift and TypeScript.
+**Before your first line of Blood** run `tools/bones guide blood`: one screen, what differs from Rust, Swift and TypeScript.
 
 For WebGPU in headless Chromium use `screenshot --web` or `launch` from `tools/browser.mjs`. A plain launch may give a smaller, simpler picture.
 

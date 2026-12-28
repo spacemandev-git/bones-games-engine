@@ -16,7 +16,7 @@ const WAYS = ['multiplayer', 'online', 'coop', 'mmo', 'server', 'publish', 'itch
 /// The topic that a word of a wish names, if it asks for a way: two words together count before one.
 export function topicFor(text) { const w = text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean); for (const q of [...w.slice(1).map((x, i) => `${w[i]} ${x}`), ...w]) if (WAYS.includes(q) && Object.hasOwn(SAME, q)) return SAME[q] }
 /// Is there a guide of exactly this name: a topic, another word for one, or a package?
-export const hasGuide = name => { const q = name.toLowerCase(); return games.includes(q) || Object.hasOwn(topics(), q) || Object.hasOwn(SAME, q) || packages().some(p => /^(engine|organs)\//.test(p) && p.replace(/^\w+\//, '') === q && readme(q) !== '') }
+export const hasGuide = name => { const q = name.toLowerCase(); return q === 'blood' || games.includes(q) || Object.hasOwn(topics(), q) || Object.hasOwn(SAME, q) || packages().some(p => /^(engine|organs)\//.test(p) && p.replace(/^\w+\//, '') === q && readme(q) !== '') }
 /// One recipe of docs/RECIPES.md by its title, in any case.
 export function recipe(title) {
   const q = title.toLowerCase(), part = readFileSync(join(ROOT, 'docs/RECIPES.md'), 'utf8').split(/^## /m).slice(1).find(t => t.slice(0, t.indexOf('\n')).trim().toLowerCase() === q)
@@ -85,6 +85,12 @@ async function lookup(a) {
   const q = a.topic.trim().toLowerCase(), key = Object.hasOwn(all, q) ? q : SAME[q], t = all[key]
   const game = SAME[q] ?? q
   if (games.includes(game)) { const text = readFileSync(join(ROOT, 'skills/bones/references', game + '.md'), 'utf8').trim(); return { text: wholes.includes(game) ? text : await withGame(game, text), whole: true } }
+  // The language: the screen that the first page asks every reader for, alone; the other parts by their names.
+  if (q === 'blood' || q.startsWith('blood ')) {
+    const parts = partsOf(readFileSync(join(ROOT, 'skills/bones/references/blood.md'), 'utf8')), named = parts.filter(p => p.title), w = q.split(/\s+/).slice(1)
+    if (w.length) { const one = named.find(p => label(p.title) === w.join(' ')) ?? named.find(p => w.every(x => p.title.toLowerCase().includes(x))); if (one) return { text: `# Blood\n${one.text.trim()}`, whole: true } }
+    else return { text: `${parts[0].text.trim()}\n\n${named[0].text.trim()}\n\nMore, each alone with bones guide blood "PART": ${named.slice(1).map(p => `${label(p.title)} (${p.text.length})`).join(' · ')}`, whole: true }
+  }
   if (q === 'package blocks') return { text: readme('blocks') }
   if (key === 'gameplay') return { text: t.text + '\n\n' + advice({ hits: techniques(), omit: [] }, a.short) }
   if (t) {
@@ -101,6 +107,6 @@ async function lookup(a) {
   const how = recipe(q); if (how) return { text: how }
   if (q && speaks(q)) { const p = plan(a.topic); return a.short ? { text: advice(p, true) } : planned(a.topic, p) }
   if (q.split(/\s+/).length > 2) throw new Refusal(`none of these words says what the game needs: "${a.topic.slice(0, 80)}"`, `say in English who the player is, what the player does, and from where it is seen; a call by what it does: bones api --find "${a.topic.slice(0, 80)}"; all topics: bones guide`)
-  const near = nearest(q, [...Object.keys(all), ...Object.keys(SAME), ...names, ...games]).map(n => Object.hasOwn(all, n) || names.includes(n) || games.includes(n) ? n : SAME[n]).filter((n, i, l) => l.indexOf(n) === i)
+  const near = nearest(q, [...Object.keys(all), ...Object.keys(SAME), ...names, ...games, 'blood']).map(n => Object.hasOwn(all, n) || names.includes(n) || games.includes(n) || n === 'blood' ? n : SAME[n]).filter((n, i, l) => l.indexOf(n) === i)
   throw new Refusal(`there is no guide "${a.topic}"${near.length ? '; near it: ' + near.join(', ') : ''}`, `${near.length ? `bones guide ${/\s/.test(near[0]) ? JSON.stringify(near[0]) : near[0]}; ` : ''}all topics: bones guide; a call by what it does: bones api --find "${a.topic}"; a search of all papers: bones docs ${a.topic}`)
 }
