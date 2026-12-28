@@ -1,0 +1,313 @@
+namespace vfx
+
+// The review of an effect: one sheet that shows it as a player meets it, and what is wrong with it in words.
+// Sheets hide three things: how it starts, how small it is in a game, and what it does to a scene by night.
+
+/// What is wrong with an effect. `change` is a sentence for `Effect.refine` that mends it.
+pub struct Complaint { pub fault: Fault, pub weight: f32 = 0.0, pub text: str = "", pub change: str = "" }
+@derive(Copy, Eq) pub enum Fault { White, Pool, PopsIn, PopsOut, Small, Shines, Dark, Fills }
+pub struct Review { pub sheet: image.Image, pub film: Film, pub complaints: Vec<Complaint> = [], pub away: f32 = 0.0 }
+
+/// The picture in which an effect is judged, as a player sees it: 960 by 540.
+const PLAY_H: f32 = 540.0
+/// Metres to the camera of a game: near enough for a hit, far enough for an explosion.
+fn away(near: f32) -> f32 { (near * 2.5).clamp(12.0, 34.0) }
+/// What `area` pixels are wide, as a square.
+fn across(area: f32) -> f32 { area.sqrt() }
+
+/// One moment at play distance: pixels of the player's picture that the effect changes and that it burns out to white, how strongly in all, and the
+/// columns between which nine tenths of it lie.
+@derive(Copy) struct Glance { time: f32 = 0.0, area: f32 = 0.0, white: f32 = 0.0, power: f32 = 0.0, wide: f32 = 0.0, light: f32 = 0.0 }
+fn glance(m: image.Image, empty: image.Image, time: f32) -> Glance {
+    let g = Glance { time }
+    let cols: Vec<f32> = Vec.filled(m.w.to_u64(), 0.0f32)
+    let k = PLAY_H / m.h.to_f32()
+    let shine: f32 = 0.0
+    for i in 0..(m.w * m.h).to_u64() {
+        let (a, b, c) = (m.pixels[i * 4], m.pixels[i * 4 + 1], m.pixels[i * 4 + 2])
+        let (x, y, z) = (empty.pixels[i * 4], empty.pixels[i * 4 + 1], empty.pixels[i * 4 + 2])
+        let d = std.num.max(apart8(a, x), std.num.max(apart8(b, y), apart8(c, z)))
+        if d < 5 { continue }
+        g.power += d.to_f32()
+        if d <= 15 { continue }
+        g.area += 1.0
+        shine += a.to_f32() * 0.2126 + b.to_f32() * 0.7152 + c.to_f32() * 0.0722
+        cols[i % m.w.to_u64()] += 1.0
+        if std.num.min(a, std.num.min(b, c)) > 247 { g.white += 1.0 }
+    }
+    if g.area > 0.0 { g.light = shine / g.area / 255.0 }
+    g.wide = (span(cols, g.area)) * k
+    g.area *= k * k
+    g.white *= k * k
+    g.power *= k * k / 255.0
+    g
+}
+fn apart8(a: u8, b: u8) -> u32 { if a > b { (a - b).to_u32() } else { (b - a).to_u32() } }
+/// How many columns hold all but a twentieth at either side.
+fn span(cols: [f32], sum: f32) -> f32 {
+    if sum <= 0.0 { return 0.0 }
+    let (run, from, to) = (0.0f32, 0u64, 0u64)
+    for i in 0..cols.len() {
+        if run <= sum * 0.05 { from = i }
+        run += cols[i]
+        if run < sum * 0.95 { to = i + 1 }
+    }
+    (to - std.num.min(from, to)).to_f32() + 1.0
+}
+fn Shots.glances(s: Shots) -> Vec<Glance> { [glance(s.frames[i], s.empty, s.times[i]) for i in 0..s.frames.len()] }
+fn peak(g: [Glance], of: |Glance| -> f32 from {}) -> f32 {
+    let m: f32 = 0.0
+    for q in g { m = std.f32.max(m, of(q)) }
+    m
+}
+
+fn Effect.under(e: Effect, stage: str) -> Effect {
+    let o = e.clone()
+    o.stage = stage.clone()
+    o
+}
+/// The effect with only the layers that `keep` wants, and children whose parents stay.
+fn Effect.only(e: Effect, keep: |Layer| -> bool from {}) -> Effect {
+    let o = e.clone()
+    // A parent that is not wanted still has to give birth, so it stays and is seen through.
+    let bears: Vec<str> = [l.from.clone() for l in e.layers if !l.from.is_empty() && keep(l)]
+    o.layers = []
+    for l in e.layers {
+        if keep(l) { o.layers.push(l.clone()) } else if bears.contains(l.name) {
+            let q = l.clone()
+            q.alpha = flat(0.0)
+            o.layers.push(q)
+        }
+    }
+    o
+}
+fn Layer.lights(l: Layer) -> bool { l.kind is .Light | .Flash | .Shake }
+/// Things that give no light of their own, by what they look like.
+fn Layer.matter(l: Layer) -> bool {
+    l.on_gpu() && (l.look is .Smoke | .Leaf | .Chip | .Drop | .Snow | .Splash | .Rock | .Shard | .Petal | .Splat | .Dust) && l.cover.peak() > 0.3
+}
+/// How bright a light it gives off itself.
+fn Layer.gives(l: Layer) -> f32 {
+    let m: f32 = 0.0
+    for c in l.glow.c { m = std.f32.max(m, lit(c)) }
+    m
+}
+/// Six moments after the first six frames: early for what is over soon, evenly for a loop.
+fn after(e: Effect, from: f32, count: u32) -> Vec<f32> {
+    let all = moments(e, 12)
+    let total = all[all.len() - 1]
+    let out: Vec<f32> = []
+    let last = (from * 60.0).round()
+    for i in 0..count {
+        let t = from + ((i + 1).to_f32() / count.to_f32()).pow(if e.looping { 1.0 } else { 1.5 }) * std.f32.max(total - from, 0.0)
+        last = std.f32.max((t * 60.0).round(), last + 1.0)
+        out.push(last / 60.0)
+    }
+    out
+}
+/// What covers and what glows, from the same moments over black and over white: the outline without the ground, the light or the sky.
+fn matte(on_black: image.Image, black: image.Image, on_white: image.Image, white: image.Image) -> image.Image {
+    let m = blank(on_black.w, on_black.h, (24, 26, 34))
+    for i in 0..(m.w * m.h).to_u64() {
+        let (hid, shone) = (0.0f32, 0.0f32)
+        for c in 0..3u64 {
+            let (b, w) = (black.pixels[i * 4 + c].to_f32(), white.pixels[i * 4 + c].to_f32())
+            let (p, q) = (on_black.pixels[i * 4 + c].to_f32(), on_white.pixels[i * 4 + c].to_f32())
+            hid = std.f32.max(hid, 1.0 - (q - p) / std.f32.max(w - b, 1.0))
+            shone = std.f32.max(shone, (p - b) / 255.0)
+        }
+        let k = std.f32.max(hid, shone).clamp(0.0, 1.0)
+        for c in 0..3u64 { m.pixels[i * 4 + c] = (m.pixels[i * 4 + c].to_f32() * (1.0 - k) + 245.0 * k).to_u8() }
+    }
+    m
+}
+const CELL_W: u32 = 320
+const CELL_H: u32 = 180
+/// Two thirds of a picture's size, by averaging; and its middle, pixel for pixel.
+fn lessened(m: image.Image) -> image.Image {
+    let o = blank(CELL_W, CELL_H, (0, 0, 0))
+    for y in 0..CELL_H { for x in 0..CELL_W {
+        let (x0, x1) = (x * m.w / CELL_W, std.num.max((x + 1) * m.w / CELL_W, x * m.w / CELL_W + 1))
+        let (y0, y1) = (y * m.h / CELL_H, std.num.max((y + 1) * m.h / CELL_H, y * m.h / CELL_H + 1))
+        for c in 0..3u32 {
+            let (sum, n) = (0u32, 0u32)
+            for v in y0..y1 { for u in x0..x1 {
+                sum += m.pixels[((v * m.w + u) * 4 + c).to_u64()].to_u32()
+                n += 1
+            } }
+            o.pixels[((y * CELL_W + x) * 4 + c).to_u64()] = (sum / n).to_u8()
+        }
+    } }
+    o
+}
+fn middle(m: image.Image) -> image.Image {
+    let o = blank(CELL_W, CELL_H, (0, 0, 0))
+    let (x0, y0) = ((m.w - std.num.min(m.w, CELL_W)) / 2, (m.h - std.num.min(m.h, CELL_H)) / 2)
+    for y in 0..std.num.min(m.h, CELL_H) { for x in 0..std.num.min(m.w, CELL_W) {
+        let (from, to) = ((((y + y0) * m.w + x + x0) * 4).to_u64(), ((y * CELL_W + x) * 4).to_u64())
+        for c in 0..3u64 { o.pixels[to + c] = m.pixels[from + c] }
+    } }
+    o
+}
+fn time_of(t: f32) -> str { "${num((t * 100.0).round() / 100.0)} S" }
+
+/// Plays an effect as a player meets it and says what is wrong with it. The sheet: its first six frames, then its life, near by day and by night, then
+/// from as far as a game looks at it, in the pixels of a 960 by 540 picture, and its outline.
+pub fn Studio.review(mut s: Studio, e: Effect) -> Review needs { rhi.Host } {
+    let near = s.aim(e, moments(e, 12))
+    let first: Vec<f32> = [i.to_f32() / 60.0 for i in 1..7u32]
+    let life = after(e, 0.1, 6)
+    let both = first.clone()
+    for t in life { both.push(t) }
+    let own = s.shoot(e.under("day"), both, near)
+    let night = s.shoot(e.under("night"), life, near)
+    let far = away(near.eye.z)
+    let wide = aimed(far, near.target.y)
+    // The middle quarter of the player's picture: as many pixels as they get.
+    let close = gfx.Camera { fov: 2.0 * std.f32.atan2((wide.fov * 0.5).tan() * 0.5, 1.0), ..wide }
+    let day_far = s.shoot(e.under("day"), life, close)
+    let night_far = s.shoot(e.under("night"), life, close)
+    let bare = e.only { l => !l.lights() }
+    let sides: Vec<Shots> = []
+    for v in [0u8, 215u8] {
+        s.set_plate(.Some(blank(16, 9, (v, v, v))))
+        sides.push(s.shoot(bare.under("day"), life, near))
+    }
+    s.set_plate(.None)
+    let cells: Vec<image.Image> = []
+    let labels: Vec<str> = []
+    for i in 0..12u64 {
+        cells.push(lessened(own.frames[i]))
+        labels.push(if i < 6 { "FRAME ${i + 1}" } else { "${time_of(both[i])} DAY" })
+    }
+    for i in 0..6u64 {
+        cells.push(lessened(night.frames[i]))
+        labels.push("${time_of(life[i])} NIGHT")
+    }
+    for i in 0..6u64 {
+        cells.push(middle(day_far.frames[i]))
+        labels.push("FROM ${num(far.round())} M, DAY")
+    }
+    for i in 0..6u64 {
+        cells.push(middle(night_far.frames[i]))
+        labels.push("FROM ${num(far.round())} M, NIGHT")
+    }
+    for i in 0..6u64 {
+        cells.push(lessened(matte(sides[0].frames[i], sides[0].empty, sides[1].frames[i], sides[1].empty)))
+        labels.push("OUTLINE")
+    }
+    Review { sheet: sheet(e.name, cells, labels, 6), film: own.measure(), complaints: s.complaints(e, near), away: far }
+}
+/// Frames of its life one after the other, none left out, to see flicker, jumps and seams: `count` from its start, or from a second on where it loops.
+pub fn Studio.reel(mut s: Studio, e: Effect, count: u32) -> Vec<image.Image> needs { rhi.Host } {
+    let from: u32 = if e.looping { 60 } else { 0 }
+    s.shoot(e, [(from + i + 1).to_f32() / 60.0 for i in 0..count], s.aim(e, moments(e, 12))).frames
+}
+/// Twenty-four of them on one sheet.
+pub fn Studio.strip(mut s: Studio, e: Effect) -> image.Image needs { rhi.Host } {
+    let f = s.reel(e, 24)
+    let from: u32 = if e.looping { 60 } else { 0 }
+    sheet("${e.name}, frame by frame", [lessened(m) for m in f], ["FRAME ${from + i + 1}" for i in 0..24u32], 6)
+}
+/// Every frame of the first two seconds, then every other one, to where the last trace is gone (at most six seconds).
+fn frames_of(e: Effect) -> Vec<f32> {
+    let total = if e.looping { std.f32.max(std.f32.min(e.duration, 6.0), 4.0) } else { std.f32.min(e.length() + 0.1, 6.0) }
+    let n = (total * 60.0).ceil().to_u32()
+    let out: Vec<f32> = []
+    for i in 1..=n { if i <= 120 || i % 2 == 0 { out.push(i.to_f32() / 60.0) } }
+    out
+}
+/// The layer that shows most by `of` when each is played alone. A child has its parent with it, unseen.
+fn Studio.culprit(mut s: Studio, e: Effect, stage: str, times: [f32], cam: gfx.Camera, of: |Glance| -> f32 from {}) -> str needs { rhi.Host } {
+    let (name, best) = ("", 0.0f32)
+    for l in e.layers { if !(l.kind is .Light | .Shake) {
+        let q = peak(s.shoot(e.only { x => x.name == l.name }.under(stage), times, cam).glances()) { g => of(g) }
+        if q > best {
+            best = q
+            name = l.name.clone()
+        }
+    } }
+    name
+}
+/// What is wrong with it, the worst first. `near` is the camera that holds it.
+pub fn Studio.complaints(mut s: Studio, e: Effect, near: gfx.Camera) -> Vec<Complaint> needs { rhi.Host } {
+    let wide = aimed(away(near.eye.z), near.target.y)
+    let whole = PLAY_H * PLAY_H * s.w.to_f32() / s.h.to_f32()
+    let (every, lamps, bodies) = (frames_of(e), e.only { l => l.kind is .Light }, e.only { l => !l.lights() })
+    let day = s.shoot(e.under("day"), every, wide).glances()
+    // The floor in its light is not the effect.
+    let bare = if bodies.layers.len() == e.layers.len() { [g for g in day] } else { s.shoot(bodies.under("day"), every, wide).glances() }
+    let some: Vec<f32> = [2.0 / 60.0, 5.0 / 60.0]
+    for t in after(e, 0.1, 8) { some.push(t) }
+    let night = s.shoot(e.under("night"), some, wide).glances()
+    let out: Vec<Complaint> = []
+    let most = peak(bare) { g => g.area }
+    let seen = across(most) >= 20.0
+    // Burnt out.
+    let burnt: Vec<f32> = [g.time for g in day if g.white > whole * 0.25]
+    if burnt.len() > 2 {
+        let (n, share) = (s.culprit(e, "day", burnt.slice(0, 3), wide) { g => g.white }, peak(day) { g => g.white } / whole)
+        out.push(Complaint { fault: .White, weight: 5.0 + share, text: "white over ${percent(share)} of the picture, ${burnt.len()} frames long: the player sees nothing else", change: if n.is_empty() { "darker" } else { "$n.size *${two((0.12 / share).sqrt().clamp(0.3, 0.8))}, $n.alpha *0.4, $n.bright *0.4" } })
+    }
+    if !seen { out.push(Complaint { fault: .Small, weight: 4.0 + (20.0 - across(most)) / 20.0, text: "${num(across(most).round())} pixels wide at its largest, from ${num(wide.eye.z.round())} m in a picture of 960x540: hardly seen", change: "${two((24.0 / std.f32.max(across(most), 1.0)).clamp(1.25, 6.0))}x bigger" }) }
+    // How it starts and ends. What is over within a quarter of a second is a flash, and may.
+    let quarter: f32 = 0.0
+    for g in bare { if g.time <= 0.26 { quarter = g.area } }
+    if seen && bare[0].area > most * 0.5 && quarter > most * 0.5 {
+        let (n, k) = (s.culprit(bodies, "day", [1.0 / 60.0], wide) { g => g.area }, bare[0].area / most)
+        out.push(Complaint { fault: .PopsIn, weight: 3.0 * k, text: "`$n` is there in the very first frame, and the effect has ${percent(k)} of its size: it pops in", change: "$n.grow 0:0.1 0.2:1" })
+    }
+    if seen && !e.looping { for i in 2..bare.len() {
+        // Two frames; later on only every other one is there.
+        let back = if bare[i].time - bare[i - 1].time > 0.025 { i - 1 } else { i - 2 }
+        if bare[i].time > 0.25 && bare[back].area > most * 0.4 && bare[i].area < most * 0.05 {
+            let (n, k) = (s.culprit(bodies, "day", [bare[back].time], wide) { g => g.area }, bare[back].area / most)
+            out.push(Complaint { fault: .PopsOut, weight: 3.0 * k, text: "`$n` is cut off: ${percent(k)} of the effect's size at ${two(bare[back].time)} s, and gone two frames later", change: "$n.alpha 0:0 0.1:1 0.4:0.6 0.75:0.12 1:0" })
+            break
+        }
+    } }
+    if lamps.layers.len() > 0 {
+        // Its light alone, against what is there to give it, in the light that shows that better.
+        let pool = peak(s.shoot(lamps.under("night"), some, wide).glances()) { g => g.wide }
+        let body = std.f32.max(std.f32.max(peak(bare) { g => g.wide }, peak(s.shoot(bodies.under("night"), some, wide).glances()) { g => g.wide }), 8.0)
+        if pool > body * 3.0 { out.push(Complaint { fault: .Pool, weight: std.f32.min(pool / body, 9.0) * 0.6, text: "by night its light on the floor is ${two(pool / body)} times as wide as the effect: one sees a lamp, not the effect", change: "${std.text.join([l.name.clone() for l in lamps.layers], "+")}.size *${two((body * 2.0 / pool).clamp(0.02, 0.7).pow(1.4))}" }) }
+    }
+    let left = peak(night) { g => g.area } / std.f32.max(most, 1.0)
+    if seen && left < 0.15 { out.push(Complaint { fault: .Dark, weight: 1.0, text: "by night ${if left < 0.01 { "nothing" } else { "only ${percent(left)}" }} is left of what one sees by day", change: std.text.join(["${l.name}.glow #222a34" for l in bodies.layers if l.gives() < 0.001 && l.size.hi > 0.02], ", ") }) }
+    let matter = e.only { l => l.matter() }
+    if matter.layers.len() > 0 {
+        let (a, b) = (s.shoot(matter.under("day"), some, near).glances(), s.shoot(matter.under("night"), some, near).glances())
+        let (k, most_lit) = (0u64, 0.0f32)
+        for i in 0..a.len() { if a[i].area * a[i].light > most_lit {
+            most_lit = a[i].area * a[i].light
+            k = i
+        } }
+        let share = b[k].light / std.f32.max(a[k].light, 0.01)
+        if most_lit > 400.0 && share > 0.6 && b[k].area > a[k].area * 0.3 {
+            let n = s.culprit(matter, "night", [some[k]], near) { g => g.area * g.light }
+            out.push(Complaint { fault: .Shines, weight: 2.8 * share, text: "`$n` is ${percent(share)} as bright by night as by day, though it is no light", change: "$n.lit 1, $n.glow #000000" })
+        }
+    }
+    // A loop that is on, but not to be seen yet.
+    if e.looping {
+        let (sum, n) = (0.0f32, 0.0f32)
+        for g in bare { if g.time > bare[bare.len() - 1].time * 0.6 {
+            sum += g.power
+            n += 1.0
+        } }
+        let full: f32 = 0.0
+        for g in bare { if full == 0.0 && g.power >= sum / std.f32.max(n, 1.0) * 0.8 { full = g.time } }
+        if full > 1.0 {
+            // All that keep coming: a negative delay lets them begin as if they had run so long already.
+            let slow = std.text.join(["${l.name}.delay -${two(std.f32.min(l.life.hi, full * 1.5))}" for l in bodies.layers if l.rate > 0.0 && l.life.hi > 0.5], ", ")
+            out.push(Complaint { fault: .Fills, weight: 1.5 + full * 0.3, text: "takes ${two(full)} s until it is all there", change: slow })
+        }
+    }
+    out.sort_by { a, b => b.weight.cmp(a.weight) }
+    out
+}
+/// What is wrong in lines, the worst first, each with a sentence for `refine`.
+pub fn Review.report(r: Review) -> str {
+    if r.complaints.is_empty() { return "no complaints" }
+    std.text.join(["${i + 1}. ${r.complaints[i].text}${if r.complaints[i].change.is_empty() { "" } else { "\n   refine: ${r.complaints[i].change}" }}" for i in 0..r.complaints.len()], "\n")
+}
