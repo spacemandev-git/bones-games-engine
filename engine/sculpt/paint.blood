@@ -17,6 +17,11 @@ fn Age.at(s: Age, p0: math.Vec3) -> f32 {
     let t = unit(ap.dot(ab) / ab.length_sq().max(1.0e-9))
     s.strong * (1.0 - smooth(s.r * 0.35, s.r, ap.sub(ab.scale(t)).length()))
 }
+/// Chance without corners: two grids that lie askew to one another, or squares would show wherever it is cut off sharply.
+fn rough_(p: math.Vec3, seed: u32) -> f32 {
+    let q = v3(p.x * 0.62 + p.y * 0.55 - p.z * 0.56, p.y * 0.71 - p.x * 0.70 + p.z * 0.05, p.z * 0.83 + p.x * 0.35 + p.y * 0.44)
+    (model.noise3(p, seed) + model.noise3(q.scale(1.13), seed + 100)) * 0.72
+}
 /// The colour, roughness and metal of a place, from what it is made of and how it lies: edges rub bright, hollows keep dirt.
 pub fn Mat.paint(m0: Mat, at: Place) -> Texel {
     let (p, n, curve, hollow, open, low, line, seam, tint, flow, aged) = (at.at, at.out, at.edge, at.hollow, at.open, at.low, at.rim, at.seam, at.tint, at.flow, at.aged)
@@ -30,7 +35,7 @@ pub fn Mat.paint(m0: Mat, at: Place) -> Texel {
     let p1 = v3(p.x * 0.7071 - p.z * 0.7071, p.x * 0.4082 + p.y * 0.8165 + p.z * 0.4082, p.x * 0.5774 - p.y * 0.5774 + p.z * 0.5774)
     let q = p1.scale(1.0 / m.size)
     let (big, small, fine) = (model.fractal(q, 11), model.fractal(q.scale(3.7), 12), model.noise3(p.scale(420.0), 13))
-    let tiny = model.fractal(q.scale(11.0), 14)
+    let tiny = rough_(q.scale(8.0), 14) * 0.7 + rough_(q.scale(19.0), 19) * 0.35
     // How shut in the place is: here colours deepen.
     let shade = unit((1.0 - open) * 1.15 + hollow * 1.3)
     let c = m.color.scale(1.0 + tint * 0.40 + big * 0.06 + tiny * 0.05 + fine * 0.04)
@@ -40,7 +45,7 @@ pub fn Mat.paint(m0: Mat, at: Place) -> Texel {
     if m.spots > 0.0 { c = c.mix(m.third, smooth(0.62 - m.spots * 0.4, 0.70 - m.spots * 0.4, model.fractal(q.scale(2.3), 17) * 0.8 + tiny * 0.55 + fine * 0.12) * 0.9 * unit(low * 0.5 + hollow * 2.0 + (1.0 - open) * 1.2)) }
     if m.weave > 0.0 {
         let (a, b) = (((p.x + p.y * 0.5) * 3.14159 / m.weave).sin(), ((p.y - p.x * 0.5 + p.z) * 3.14159 / m.weave).sin())
-        c = c.scale(1.0 + 0.45 * a * b * m.drawn * (0.5 + 0.5 * open))
+        c = c.scale(1.0 + 0.14 * a * b * m.drawn * (0.5 + 0.5 * open))
     }
     if m.lines > 0.0 {
         // Growth: hair lines and broader bands that run the whole length, never quite of one strength.
@@ -58,8 +63,8 @@ pub fn Mat.paint(m0: Mat, at: Place) -> Texel {
         c = c.scale(1.0 + 0.45 * back).mix(m.worn, back * 0.14)
     }
     if m.wear > 0.0 {
-        // From an edge or a bolt inwards. Horn and bone have no paint to lose: they are only polished along their rims.
-        let much = m.wear * if m.lines > 0.0 && form.grown { 0.0 } else { 1.0 }
+        // From an edge or a bolt inwards. Horn, bone and cloth have no paint to lose: they are only rubbed along their rims.
+        let much = m.wear * if (m.lines > 0.0 && form.grown) || m.weave > 0.0 { 0.0 } else { 1.0 }
         let far = at.bite * much
         let deep = (far - at.brink).max(at.tongue * much - at.ahead - 0.0005)
         let k = if much <= 0.0 { 0.0 } else { smooth(-thin_, thin_, deep) }.max(smooth(-thin_, thin_, (far * 0.7).min(0.004) - at.bolt - 0.0004))
@@ -73,14 +78,15 @@ pub fn Mat.paint(m0: Mat, at: Place) -> Texel {
         let a = form.at.add(if form.grown { v3(0.0, lean, 0.0) } else { v3(lean, 0.0, 0.0) })
         let s = model.noise3(v3(a.x * hairs, a.y * hairs, a.z * 26.0), 21)
         let there = smooth(0.24, 0.30, model.fractal(p1.scale(7.0), 22) + at.proud * 0.25 + aged[1] * 0.3 - 0.06)
-        c = c.mix(m.worn, smooth(0.54, 0.62, s) * there * unit(m.wear) * 0.6)
+        c = c.mix(m.worn, smooth(0.54, 0.62, s) * there * unit(m.wear) * if m.weave > 0.0 { 0.0 } else { 0.6 })
     }
     if m.dirt > 0.0 {
         // Dirt lies in hollows and under what stands out, runs down from bolts, openings and ledges, and gathers at the lower rim.
         let across = p.sub(flow.scale(flow.dot(p)))
-        let streak = model.noise3(across.scale(190.0).add(flow.scale(flow.dot(p) * 5.0)), 31)
-        let run = at.drip * smooth(0.0, 0.35, streak + at.drip * 0.45 - 0.18)
-        let foot = smooth(0.42, 0.72, low * 0.75 + at.ledge * 0.55 + aged[0] * 0.75 + hollow * 0.8 + streak * 0.30 + tiny * 0.2)
+        let down = flow.scale(flow.dot(p) * 5.0)
+        let streak = rough_(across.scale(75.0).add(down), 31) * 0.6 + rough_(across.scale(210.0).add(down), 32) * 0.5
+        let run = at.drip * smooth(0.0, 0.45, streak + at.drip * 0.50 - 0.20)
+        let foot = smooth(0.35, 1.15, low * 0.70 + at.ledge * 0.55 + aged[0] * 0.75 + hollow * 0.8 + streak * 0.16 + tiny * 0.08)
         // A soft shade from rims and seams.
         c = c.scale(1.0 - 0.22 * (1.0 - smooth(0.0, 0.020, line)) * unit(m.dirt))
         let k = unit((smooth(0.20, 0.95, shade + tiny * 0.08) * 0.9 + run * 0.55 + foot * 0.55) * m.dirt)
