@@ -1,0 +1,9 @@
+### Changed
+- `tools/bones screenshot --play` draws the frame in which a key falls, and all while a window of `kit.Screens` is open, so that screens hear it.
+
+### Added
+- Screens as text files: `assets/bag.ui` says what a display, an inventory or a shop shows, `g.screens.show(mut g.k, "bag", g.bag)` shows it with a struct of the game (`@derive(ui.Shown)`), and `g.screens.did("use")` tells what was pressed and in which row. Places, rows, grids, cards, windows, bars, slots to drag, tabs, tables, conditions and sample values stand in the file; mouse, touch, keys, gamepad, phones, letters of 150 % and right to left come with every part. A saved file is taken while the game runs, in browsers too. A game without screens carries none of it.
+- `tools/bones ui`: `list` shows the ready screens, `add GAME NAME` puts one into a game with the Blood it needs, `look FILE` draws one with its sample values without the game (`--all`: five themes on desktop and phones), and `check FILE` goes through every theme, six sizes, letters of 150 % and right to left. Ready to take: `hud`, `bag`, `shop`. The page to read is `tools/bones guide screens`.
+- `tools/bones check GAME` reads screens and the text of a theme: every wrong word at once, each with its line and the words that exist; also a value that the game has not, a button nobody asks for, and a screen that is not there.
+- `ui`: `Ui.table`, `Ui.window`, `Ui.cell`, `Ui.meter` and `Ui.tip_box`, the parts of these screens as calls. An icon may be a picture of the game's own (`icon=bread` is `assets/bread.png`). `Image.sharp` keeps the pixels of a small picture hard-edged, `Area.narrow` gives a row another direction on a phone, `ui.theme_faults` tells all faults of a theme's text.
+- `Ui.check` tells of a word that is wider than its room and breaks in the middle, and of a button that lies outside the box it is in.
