@@ -3,7 +3,7 @@
 import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync, copyFileSync, renameSync, statSync, realpathSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join, dirname, basename } from 'node:path'
-import { ROOT, Refusal, exec, inside, output, rel, game, slashed, bare } from './core.mjs'
+import { ROOT, Refusal, exec, inside, output, rel, game, slashed, bare, lock } from './core.mjs'
 import { build } from './build.mjs'
 import { blocksOf } from './organ.mjs'
 import { STYLE, choiceFile } from './style.mjs'
@@ -172,6 +172,18 @@ const sceneOf = w => { const f = w && !/[/\\]/.test(w) && !w.endsWith('.scene') 
 export const scenesOf = g => { const d = join(ROOT, 'games', g, 'assets'); return existsSync(d) ? readdirSync(d, { recursive: true }).filter(f => f.endsWith('.scene')).map(f => join(d, f)).sort() : [] }
 const firstScene = g => scenesOf(game(g))[0]
 const vec = (s, n) => { const v = s.split(',').map(Number); if (v.length !== n || v.some(x => !Number.isFinite(x))) throw new Refusal(`"${s}" is not ${n} numbers with commas`); return v }
+
+/// Whether a game has a maker of its own that can be looked at: `pub fn survey_of(n: u64) -> survey.World`.
+const makerOf = g => readdirSync(join(ROOT, 'games', g)).some(f => f.endsWith('.blood') && /^pub fn survey_of\(/m.test(readFileSync(join(ROOT, 'games', g, f), 'utf8')))
+/// Looks at the seeds of a game's own maker: a small program round it, which is taken away again.
+const surveyed = (ctx, g, args) => lock(`survey-${g}`, async () => {
+  const name = `survey_of_${g}`.slice(0, 40), dir = join(ROOT, 'games', name), put = (f, t) => writeFileSync(join(dir, f), t); rmSync(dir, { recursive: true, force: true }); mkdirSync(dir)
+  try {
+    put('package.blood', `Package {\n    name: "${name}"\n    entry: "${name}.main"\n    caps: [.Scheduler, .Fs, .Env, .Stdio]\n    deps: [Dep { name: "${g}", caps: [.Scheduler, .Fs], allow_ffi: true }, Dep { name: "world_tool", caps: [.Scheduler, .Fs, .Env, .Stdio] }, Dep { name: "survey", caps: [.Scheduler] }]\n}\n`)
+    put(`main.blood`, `namespace ${name}\n\nfn main() -> u8 {\n    provide { std.sys.Host, std.tasks.PoolTasks } {\n        try { let _ = world_tool.run("${g}", std.os.args(), { _, some => for s in mut some { provide { std.tasks.Tasks.Deterministic } { s.look(${g}.survey_of(s.seed)) } } })? } catch { world_tool.Failed { why } => {\n            std.sys.Stdio.eprintln("error: $why")\n            return 1\n        } }\n        0\n    }\n}\n`)
+    return await program(ctx, name, args)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+}, { signal: ctx.signal })
 
 /// The demo shows hills when a recipe is wrong; here that is a failure.
 const checkedLand = r => { if (/^(mistake: )?terrain: /m.test(r.text)) r.code ||= 1; return r }
@@ -355,6 +367,18 @@ export const MAKE = {
       const f = source('', /[/\\]/.test(w) ? w : `./${w}`), more = [...a.hero ? [`hero=${a.hero}`] : [], ...a.pick ? [`pick=${a.pick}`] : []]
       if (a.do === 'show') { const out = shot(ctx, 'level', a.out), r = await program(ctx, 'sprite_tool', ['level', 'show', f, `seed=${a.seed ?? 1}`, ...more, `out=${out}`]); return answer(r, [out]) }
       return answer(await program(ctx, 'sprite_tool', ['level', a.do, f, ...a.do === 'many' ? [`seeds=${a.seeds ?? 200}`] : [], ...more]))
+    }
+  },
+  world: {
+    about: 'Many seeds of any maker of 3D worlds beside each other, and in words what is wrong and what is dull, worst first, each with how many seeds, an example and what to change: ways, stairs, doors, rooms, rivers, roads, trees, dead ends, seeds that look alike. A body walks them.',
+    args: { do: act(['many'], 'what to do'), what: what('words ("river village with an inn", "flooded crypt", castle, city), a .scene or .pieces file, a recipe file, or a game with a `survey_of`; without one its first scene'), seeds: { type: 'string', about: 'how many, or which: 24, 100..123, 5,9,12. Default 24' }, seed: { type: 'string', about: 'only this one, in large' }, at: { type: 'string', about: 'with seed: look at this spot, x,y,z as a finding names it' }, maker: { type: 'string', choices: ['dungeon', 'village', 'house', 'castle', 'land', 'city', 'harbour', 'station'], about: 'when the words alone would choose another' }, pair: { type: 'string', about: 'PNG file under build/ for the two seeds most alike, in large' }, body: { type: 'string', choices: ['yes', 'no'], about: 'no: only `nav` looks for ways, quicker' }, out: OUT },
+    run: async (ctx, a) => {
+      const w = a.what?.trim() ?? ''; if (!w && !a.maker) throw new Refusal('"many" needs what: words, a file or a game', 'bones world many "river village" --seeds 12'); if (a.at && !a.seed) throw new Refusal('--at needs --seed', 'a finding names both')
+      const out = shot(ctx, 'world', a.out), pair = a.pair && output(a.pair, '.png'), more = [...a.seed ? [`seed=${a.seed}`] : [`seeds=${a.seeds ?? 24}`], ...a.at ? [`at=${a.at}`] : [], ...a.body === 'no' ? ['body=no'] : [], ...pair ? [`pair=${pair}`] : [], `out=${out}`]
+      const g = !a.maker && /^[a-z][a-z0-9_]*$/.test(w) && existsSync(join(ROOT, 'games', w, 'package.blood')) ? w : '', own = g && makerOf(g)
+      if (own) return answer(await surveyed(ctx, g, more), [out, pair].filter(Boolean))
+      const f = g ? sceneOf(g) : /[/\\]/.test(w) || /\.(scene|pieces)$/.test(w) ? source('', /[/\\]/.test(w) ? w : `./${w}`) : ''
+      return answer(await program(ctx, 'world_tool', [...f ? [`file=${f}`] : w ? w.replaceAll('=', ' ').split(/\s+/) : [], ...a.maker ? [`maker=${a.maker}`] : [], ...more], { BONES_PROJECT: ROOT, ...f.endsWith('.scene') ? await blocksOf(ctx, f) : {} }), [out, pair].filter(Boolean))
     }
   },
   scene: {
