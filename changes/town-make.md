@@ -1,6 +1,6 @@
 ### Added
 - `town`: a castle has one of six plans, by seed or `plan court|ring|wall|gate|double|spur`: a square yard, a round wall about a round keep, the keep in the wall or as the gate, two walls, a wall that comes to a point; with two to four storeys, round or square towers, roofs or battlements. `House.castle()` gives its walls, towers and keep as numbers.
-- `town`: a village lies in one of six ways, by seed, word or `lie bridge|ford|road|green|crossing|hill`: "village round a green", "hamlet on a hill", "town at a crossroads". Its tracks lead off the map or to a farm; fields lie along them, low in the land.
+- `town`: a village lies in one of six ways, by seed, word or `lie bridge|ford|road|green|crossing|hill`: "village round a green", "hamlet on a hill", "town at a crossroads". Its tracks lead to a farm or off the map, with a tree and a bench to rest at on the way; fields lie along them, low in the land.
 - `Town.check` names every room that a body as it comes cannot walk into, by house and place, and every stair that is too steep.
 - `ruin`: `piece 0.8` on a wall of stone sets the length of its stones.
 
