@@ -57,7 +57,7 @@ pub struct Replay {
 /// The bytes of one part, unpacked: all pieces that are whole.
 fn unreel(raw: [u8]) -> Vec<u8> {
     let out: Vec<u8> = []
-    let unzip = std.compress.zstd.Decoder.with_options(std.compress.zstd.DecodeOptions { max_out: 1 << 36 })
+    let unzip = std.compress.zstd.Decoder.with_options(std.compress.zstd.DecodeOptions { max_out: 1 << 32 })
     let at: u64 = 0
     while at + 12 <= raw.len() {
         let n = std.bytes.load_u32_le(raw, at).to_u64()
@@ -69,8 +69,13 @@ fn unreel(raw: [u8]) -> Vec<u8> {
     }
     out
 }
-/// Opens a recording: the last run in a folder, `run` of it, or one file.
-pub fn Replay.open(d: ReplayDesc, server: net.ServerDesc) -> Replay needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, Trouble } {
+/// Opens the recording that `game.replay` names, for a world with these settings: the last run in a folder, `run` of it, or one file. In a test:
+/// ```
+/// let r = realm.Replay.open(realm.RealmDesc { replay: realm.ReplayDesc { from: "tests/sunday.rec" }, ..town_desc() })?
+/// while r.step(mut town) { assert town.gold() >= 0 }
+/// ```
+pub fn Replay.open(game: RealmDesc) -> Replay needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, Trouble } {
+    let d = game.replay
     let files: Vec<str> = []
     if d.from.ends_with(".rec") { files.push(d.from.clone()) } else {
         let all = parts_of(d.from)?
@@ -79,7 +84,7 @@ pub fn Replay.open(d: ReplayDesc, server: net.ServerDesc) -> Replay needs { std.
         for p in all { if p.0 == run { files.push(p.2.clone()) } }
         if files.is_empty() { fail Trouble { why: "there is no run $run in ${d.from}" } }
     }
-    Replay.of([std.sys.Fs.read(f)? for f in files], server, d)?
+    Replay.of([std.sys.Fs.read(f)? for f in files], game)?
 }
 /// What stands at the beginning of a part.
 struct Head { game: str, version: u32, tick_rate: u32, began: u64, first: bool, words: bool, tick: u32, saved: u64, round: u64, left_out: u64 }
@@ -97,8 +102,9 @@ fn read_head(mut t: net.Slip) -> Head fails { Trouble } {
 fn low32(v: u64) -> u32 { (v & 0xffffffff).to_u32() }
 fn text_of(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
 /// Plays the parts of one run that lie in memory: for tests that carry their recording with them.
-pub fn Replay.of(move parts: Vec<Vec<u8>>, server: net.ServerDesc, d: ReplayDesc) -> Replay needs { std.sys.Random } fails { Trouble } {
-    let r = Replay { server: net.Server.new(server), store: Store.in_memory()?, parts }
+pub fn Replay.of(move parts: Vec<Vec<u8>>, game: RealmDesc) -> Replay needs { std.sys.Random } fails { Trouble } {
+    let d = game.replay
+    let r = Replay { server: net.Server.new(game.server_desc()), store: Store.in_memory()?, parts }
     if d.near && d.to != 0 {
         for i in 0..r.parts.len() {
             let t = net.Slip { data: unreel(first_piece(r.parts[i])) }
@@ -256,7 +262,7 @@ fn Replay.changed<W: World>(mut r: Replay, w: W) -> u32 {
 /// Runs a recording to its end, or to `d.to`, and says how it went, in words or as JSON. The exit status: 0 it came out the same, 3 it did not, 1 it could not be played.
 fn replay<W: World>(d: RealmDesc, mut w: W) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let p = d.replay
-    let r = try { Replay.open(p, d.server_desc())? } catch {
+    let r = try { Replay.open(d)? } catch {
         std.sys.IoError { kind, path } => {
             say("replay: ${kind.message()}: $path")
             return 1
@@ -281,7 +287,7 @@ fn replay<W: World>(d: RealmDesc, mut w: W) -> u8 needs { std.sys.Fs, std.sys.St
         if !r.faults.is_empty() { break }
     }
     let ms = (std.sys.Clock.now() - began) / 1000000
-    if r.game != d.game && !r.game.is_empty() { say("replay: this is a recording of ${r.game}, not of ${d.game}") }
+    if r.ticks > 0 && (r.game != d.game || r.version != d.version) { say("replay: this is a recording of ${r.game} ${r.version}, and this program is ${d.game} ${d.version}: where they differ, so may what comes out") }
     let rate = std.num.max(r.tick_rate, 1).to_u64()
     if p.json {
         print(std.json.encode(Told { game: r.game.clone(), version: r.version, tick: r.tick, ticks: r.ticks, seconds: r.ticks / rate, ms, faults: r.faults.clone(), blanks: r.blanks, first_blank: r.first_blank, left_out: r.left_out, trouble: r.trouble.clone(), track }))
