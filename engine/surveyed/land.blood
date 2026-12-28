@@ -1,0 +1,83 @@
+namespace surveyed
+
+/// Rivers and lakes, to be seen and to be asked about.
+pub fn water_in(mut w: survey.World, all: terrain.Water) {
+    for i in 0..all.rivers.len() {
+        let l = survey.Line { kind: .River, name: "river ${i + 1}", points: all.rivers[i].line(), widths: all.rivers[i].widths() }
+        w.ribbon(l, 0.0, .Water)
+        w.lines.push(l)
+    }
+    for i in 0..all.lakes.len() {
+        let level = all.lakes[i].level
+        let l = survey.Line { kind: .Lake, name: "lake ${i + 1}", points: [v3(q.x, level, q.y) for q in all.lakes[i].ring()] }
+        w.lake(l)
+        w.lines.push(l)
+    }
+}
+/// The plants of `least` metres and more, as stand-ins of their true height and reach.
+pub fn plants_in(mut w: survey.World, s: foliage.Scatter, least: f32) {
+    for p in s.plants {
+        let k = s.plan.kinds[p.species.to_u64()]
+        if k.height * p.scale >= least { w.tree(survey.Tree { pos: p.pos, height: k.height * p.scale, reach: k.reach * p.scale, trunk: if k.trunk > 0.1 { k.trunk * p.scale * 0.5 } else { 0.0 } }) }
+    }
+}
+/// A square cut out of a height map on its own samples, and the numbers of `with` that belong to them.
+fn piece(g: geo.Heights, with: [f32], a: math.Vec3, b: math.Vec3, more: f32) -> (geo.Heights, Vec<f32>) {
+    let cut: Vec<f32> = []
+    let side = (a.x - b.x).abs().max((a.z - b.z).abs()) + more * 2.0
+    let n = std.num.min((side / g.cell).ceil().to_u32() + 1, g.n)
+    let i0 = (((a.x + b.x - side) * 0.5 - g.origin_x) / g.cell).round().clamp(0.0, (g.n - n).to_f32()).to_u32()
+    let j0 = (((a.z + b.z - side) * 0.5 - g.origin_z) / g.cell).round().clamp(0.0, (g.n - n).to_f32()).to_u32()
+    let out = geo.Heights { n, cell: g.cell, origin_x: g.origin_x + i0.to_f32() * g.cell, origin_z: g.origin_z + j0.to_f32() * g.cell, h: [], ground: [] }
+    for j in 0..n { for i in 0..n {
+        let k = ((j0 + j) * g.n + i0 + i).to_u64()
+        out.h.push(g.h[k])
+        if g.ground.len() > 0 { out.ground.push(g.ground[k]) }
+        if with.len() > 0 { cut.push(with[k]) }
+    } }
+    (out, cut)
+}
+/// Land with its water, and the plants that `foliage` proposes for the same `words` within 220 m of the walk. The walk: from the most level dry spot to the highest
+/// one within 700 m that has a way.
+pub fn land_of(r: terrain.Recipe, words: str) -> survey.World needs { std.tasks.Tasks } {
+    let land = terrain.build(r) catch { terrain.Bad { why } => return survey.World.refused(why) }
+    let w = survey.World { recipe: r.print(), sea: if land.water.sea > -9000.0 { land.water.sea } else { -1.0e9 } }
+    let g = land.heights.clone()
+    w.ground(g, std.num.max(g.n / 512, 1))
+    water_in(mut w, land.water)
+    for l in land.left_out { w.notes.push(survey.Note { text: "left out: $l" }) }
+    for l in r.doubts() { w.notes.push(survey.Note { text: l.clone(), wrong: true }) }
+    for l in r.unknown { w.notes.push(survey.Note { text: "unknown word: $l" }) }
+    let (start, best): (Option<math.Vec3>, f32) = (.None, 1.0e9)
+    let spots: Vec<math.Vec3> = []
+    for j in 0..9u32 { for i in 0..9u32 {
+        let (x, z) = ((i.to_f32() / 8.0 - 0.5) * r.size * 0.6, (j.to_f32() / 8.0 - 0.5) * r.size * 0.6)
+        let k = (((z - g.origin_z) / g.cell).round().to_u32() * g.n + ((x - g.origin_x) / g.cell).round().to_u32()).to_u64()
+        let p = v3(x, g.height(x, z), z)
+        if p.y < w.sea + 0.5 || land.pool[k] > 0.1 || land.flow[k] > 40.0 { continue }
+        spots.push(p)
+        let steep = 1.0 - g.normal(x, z).y
+        if steep < best {
+            best = steep
+            start = .Some(p)
+        }
+    } }
+    let .Some(from) = start else {
+        w.notes.push(survey.Note { text: "no dry spot to begin at", wrong: true })
+        return w
+    }
+    let near_by = [p for p in spots if flat(p, from) > 1.0 && flat(p, from) < 700.0]
+    near_by.sort_by({ a, b => if a.y > b.y { .Less } else if a.y < b.y { .Greater } else { .Equal } })
+    let far = if near_by.len() > 0 { near_by[0] } else { from }
+    w.stops.push(survey.Place { name: "the most level spot", pos: from })
+    // Nobody promised a way up a mountain: the highest spot that one gets to.
+    w.goals = [survey.Place { name: "a high spot within 700 m", pos: p } for p in near_by]
+    let wild = foliage.Wild.describe(words, foliage.Site { size: r.size, sea: land.water.sea, snow: r.snow_line(), x: from.x, z: from.z, seed: r.seed })
+    wild.water(g, land.damp())
+    wild.plan.seed = r.seed
+    let (near, damp) = piece(g, wild.plan.damp, from, far, 220.0)
+    wild.plan.damp = damp
+    let wrong = wild.plan.problem(near)
+    if wrong == "" { plants_in(mut w, foliage.Scatter.new(wild.plan.clone(), near), 2.5) } else { w.notes.push(survey.Note { text: "planting: $wrong", wrong: true }) }
+    w
+}

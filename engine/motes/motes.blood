@@ -24,6 +24,8 @@ const NOBODY: Mote = Mote { at: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, age: 0.0, 
 @derive(Copy) struct Run {
     def: u64, base: u64, cap: u64, from: u32, end: u32, up: u32, fresh: bool, trail: u32
     scale: f32, grid: f32, seed: u32, shown: f32
+    /// How far a layer that lasts has opened.
+    open: f32
     x: math.Vec3, y: math.Vec3, z: math.Vec3, at: math.Vec3, was: math.Vec3
     tint: math.Vec3, alpha: f32
 }
@@ -103,7 +105,7 @@ fn bits(x: f32) -> u32 { x.to_bits() }
     Run {
         def: bits(w[0]).to_u64() * DEF, base: bits(w[1]).to_u64(), cap: bits(w[2]).to_u64(), from: bits(w[3])
         end: bits(w[4]), up: bits(w[5]), fresh: bits(w[6]) == 1, trail: bits(w[7])
-        scale: w[8], grid: w[9], seed: bits(w[10]), shown: w[11]
+        scale: w[8], grid: w[9], seed: bits(w[10]), shown: w[11], open: w[27]
         x: v3(w[12], w[13], w[14]), y: v3(w[16], w[17], w[18]), z: v3(w[20], w[21], w[22]), at: v3(w[15], w[19], w[23])
         was: v3(w[24], w[25], w[26]), tint: v3(w[28], w[29], w[30]), alpha: w[31]
     }
@@ -148,7 +150,7 @@ fn Motes.pick(mut m: Motes, lo: f32, hi: f32) -> f32 { lerp(lo, hi, m.roll()) }
     let u = d.cross(if d.y.abs() > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }).normalize_or_zero()
     d.scale(c).add(u.scale(a.cos()).add(d.cross(u).scale(a.sin())).scale(s))
 }
-@inline(never) @overflow(wrap) fn Motes.birth(mut m: Motes, r: Run, seed: u32, part: f32, parent: Option<(math.Vec3, math.Vec3)>) -> Mote {
+@inline(never) @overflow(wrap) fn Motes.birth(mut m: Motes, r: Run, seed: u32, part: f32, parent: Option<(math.Vec3, math.Vec3)>, wind: Wind) -> Mote {
     let d = head(m.defs, r.def)
     m.state = seed
     let ext = v3(d[13], d[14], d[15])
@@ -206,12 +208,33 @@ fn Motes.pick(mut m: Motes, lo: f32, hi: f32) -> f32 { lerp(lo, hi, m.roll()) }
     let v = way.scale(m.pick(d[4], d[5]))
     v = v.add(n.scale(m.pick(d[6], d[7])))
     if rl > 0.0001 { v = v.add(v3(o.z, 0.0, -o.x).scale(m.pick(d[32], d[33]) / rl)) }
-    let early = (1.0 - part) * DT
+    let span = if r.fresh && parent.is_none() && d[52] > 0.0 { d[52] } else { DT }
+    let early = (1.0 - part) * span
     let (base, own) = if parent is .Some(q) { q } else { (r.was.add(r.at.sub(r.was).scale(part)), r.at.sub(r.was).scale(1.0 / DT)) }
     let vel = r.turn(v).scale(r.scale).add(own.scale(d[23]))
     let life = m.pick(d[0], d[1])
     let angle = m.pick(d[36], d[37]) * std.f32.PI / 180.0
-    Mote { at: base.add(r.turn(o).scale(r.scale)).add(vel.scale(early)), age: early, v: vel, life, seed, angle, run: 0, flags: 0 }
+    let born = base.add(r.turn(o).scale(r.scale))
+    let p = Mote { at: born.add(vel.scale(early)), age: early, v: vel, life, seed, angle, run: 0, flags: 0 }
+    if span > DT { m.ahead(mut p, born, d, r.scale, wind) }
+    p
+}
+/// A particle of a layer with a negative delay is as old at the start as if it had been born then: where weight, drag and wind had taken it, without noise.
+@inline(never) @overflow(wrap) fn Motes.ahead(m: Motes, mut p: Mote, born: math.Vec3, d: [f32], scale: f32, wind: Wind) {
+    let k = std.f32.max(d[21] + d[22], 0.01)
+    let e = (-k * p.age).exp()
+    let last = v3(wind.x * d[22], -d[20] * scale, wind.z * d[22]).scale(1.0 / k)
+    let rest = p.v.sub(last)
+    p.at = born.add(last.scale(p.age)).add(rest.scale((1.0 - e) / k))
+    p.v = last.add(rest.scale(e))
+    let mode = d[48].to_u32()
+    let low = m.height(p.at.x, p.at.z)
+    if mode & 3 != 1 || p.at.y >= low { return }
+    p.at.y = low + size_of(d, p.seed) * scale * 0.35
+    if mode >> 2 == 2 { p.life = -1.0 } else {
+        p.flags = REST
+        p.v = math.Vec3.ZERO
+    }
 }
 
 //# The ground
@@ -360,7 +383,7 @@ fn noise(p: math.Vec3, slopes: [math.Vec3]) -> f32 {
     if r.up == 0 {
         for o in r.from..r.end {
             let s = o.to_u64() % r.cap
-            let p = m.birth(r, mixed(r.seed, o), ((o - r.from).to_f32() + 0.5) / (r.end - r.from).to_f32(), .None)
+            let p = m.birth(r, mixed(r.seed, o), ((o - r.from).to_f32() + 0.5) / (r.end - r.from).to_f32(), .None, wind)
             p.run = slot
             m.pool[r.base + s] = p
             if r.trail != NONE { m.note(r, s, p, true, d) }
@@ -375,7 +398,7 @@ fn noise(p: math.Vec3, slopes: [math.Vec3]) -> f32 {
         for j in 0..std.num.min(per, r.cap - i * per) {
             let n = j.to_u32()
             if on == 1 && (p.flags >> 8) != ((n.to_f32() + hash01(p.seed, n)) / per.to_f32() * p.life / DT).to_u32() { continue }
-            let c = m.birth(r, mixed(p.seed, n + 7919), hash01(p.seed, n + 31), .Some((p.at, p.v)))
+            let c = m.birth(r, mixed(p.seed, n + 7919), hash01(p.seed, n + 31), .Some((p.at, p.v)), wind)
             c.run = slot
             m.pool[r.base + i * per + j] = c
             if r.trail != NONE { m.note(r, i * per + j, c, true, d) }
@@ -520,6 +543,9 @@ fn noise(p: math.Vec3, slopes: [math.Vec3]) -> f32 {
             }
             let dist = s.eye.distance(x)
             if s.flat > 0.0 { dist = (1.0 - seen(v, x).z / c.w) * s.flat / s.deep }
+            // What opens upright rises from its foot.
+            size *= r.open
+            if facing == 3 { x.y -= (1.0 / std.f32.max(r.open, 0.05) - 1.0) * size * d[42] }
             let axis = math.Vec3.ZERO
             let turn = p.angle
             if facing == 1 {
@@ -680,17 +706,23 @@ fn rgb9(c: math.Vec3) -> u32 {
 @inline(never) fn cell_of(lo: math.Vec3, hi: math.Vec3) -> math.Vec3 { hi.sub(lo).max(math.Vec3.splat(0.01)).scale(1.0 / 16.0) }
 @inline(never) @overflow(wrap) fn thicken(mut o: [f32], d: [f32], p: Mote, alpha: f32, s: f32, lo: math.Vec3, hi: math.Vec3) {
     let t = p.age / p.life
-    let k = lut(d, 0, 3, t) * alpha * lut(d, 2, 1, t) * (1.0 - 0.7 * lut(d, 2, 0, t))
+    let k = lut(d, 0, 3, t) * alpha * lut(d, 2, 1, t) * holds(d[40] == 28.0, lut(d, 2, 0, t))
     if k <= 0.0 { return }
     let c = cell_of(lo, hi)
     // Dust holds the light back in its first half metre, so that seen against the sun its rim is the bright part.
-    let w = std.f32.min((if d[40] == 28.0 { 6.0f32 } else { 2.2 }) / (c.x * c.y * c.z) / 8.0 * k * s * s, 1000.0)
+    let w = std.f32.min((if d[40] == 28.0 { 3.5f32 } else { 2.2 }) / (c.x * c.y * c.z) / 8.0 * k * s * s, 1000.0)
     let (at, cell) = ([p.at.x - lo.x, p.at.y - lo.y, p.at.z - lo.z], [c.x, c.y, c.z])
     for q in 0..8u64 {
         let to = 0u64
         for k in 0..3u64 { to += spot(at[k] + (if q >> k & 1 == 1 { s * 0.45 } else { s * -0.45 }), cell[k]) << (4 * k) }
         o[to] += w
     }
+}
+/// What is left of a particle that thins out: dust goes as its picture does.
+fn holds(dust: bool, erode: f32) -> f32 {
+    if !dust { return 1.0 - 0.7 * erode }
+    let k = ((0.75 - erode) / 0.8).clamp(0.0, 1.0)
+    k * k * (3.0 - 2.0 * k)
 }
 @inline(never) fn spot(x: f32, cell: f32) -> u64 { (x / cell).clamp(0.0, 15.0).to_u64() }
 /// How much light comes to every cell from `dir`: eleven looks along the way. Each look goes the same number of cells on from all of them.

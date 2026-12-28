@@ -1,0 +1,278 @@
+namespace survey
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+/// Metres between two points on the map.
+fn flat(a: math.Vec3, b: math.Vec3) -> f32 { std.f32.hypot(a.x - b.x, a.z - b.z) }
+
+/// What a triangle belongs to.
+@derive(Copy, Eq) pub enum Of { Ground, Water, Built, Thing, Plant, Road, Door }
+fn Of.number(o: Of) -> u8 { match o { .Ground => 0, .Water => 1, .Built => 2, .Thing => 3, .Plant => 4, .Road => 5, .Door => 6 } }
+/// Colour of what has none of its own, linear.
+fn Of.color(o: Of) -> math.Vec3 {
+    match o { .Ground => v3(0.19, 0.27, 0.10), .Water => v3(0.05, 0.18, 0.32), .Built => v3(0.45, 0.38, 0.30), .Thing => v3(0.42, 0.24, 0.12), .Plant => v3(0.06, 0.16, 0.05), .Road => v3(0.42, 0.33, 0.21), .Door => v3(0.45, 0.13, 0.06) }
+}
+/// `ink` is red, green, blue in one number, each the root of its linear value times 255.
+@derive(Copy) struct Tri { a: math.Vec3, b: math.Vec3, c: math.Vec3, ink: u32, of: Of }
+fn ink_of(c: math.Vec3) -> u32 {
+    let out: u32 = 0
+    for v in [c.x, c.y, c.z] { out = out * 256 + (v.clamp(0.0, 1.0).sqrt() * 255.0 + 0.5).to_u32() }
+    out
+}
+
+/// A box: middle, half its size, its turn. `walk`: one may stand on it.
+@derive(Copy) pub struct Block { pub pos: math.Vec3, pub half: math.Vec3, pub rot: math.Quat = math.Quat.IDENTITY, pub walk: bool = true }
+struct Stand { mesh: geo.Mesh, pos: math.Vec3, rot: math.Quat }
+/// A place with a name: a stop of the walk, a chest, a well, a gate. Everything in `World.places` must be reached on foot.
+pub struct Place { pub name: str, pub pos: math.Vec3 }
+/// A room. `pos` is a free spot on its floor, `size` its width, height and length, `links` the rooms one can go to from it.
+pub struct Room {
+    /// What it is for: "treasury", "bedroom". Empty: nobody knows, and that is a fault where other rooms have a use.
+    pub name: str = ""
+    pub pos: math.Vec3
+    pub size: math.Vec3
+    pub yaw: f32 = 0.0
+    pub links: Vec<u32> = []
+    /// The house it is in.
+    pub house: str = ""
+    /// Passages and stairs: no use is asked of them, and nobody calls them a dead end.
+    pub way: bool = false
+}
+/// A doorway, open: the middle of its sill, which way its wall runs (`yaw` turns +X along it), how wide and high.
+pub struct Door { pub name: str = "", pub pos: math.Vec3, pub yaw: f32, pub wide: f32 = 0.9, pub high: f32 = 2.0 }
+/// A flight of stairs, from the middle of its lowest edge to the middle of its highest.
+pub struct Stair { pub name: str, pub foot: math.Vec3, pub head: math.Vec3, pub wide: f32 = 1.0, pub house: str = "" }
+/// Degrees.
+pub fn Stair.steep(s: Stair) -> f32 { std.f32.atan2(s.head.y - s.foot.y, flat(s.foot, s.head)) * 57.29578 }
+/// The ground a house stands on: middle at the height of its floor, half its width and depth.
+pub struct House {
+    pub name: str = ""
+    pub pos: math.Vec3
+    pub half_x: f32
+    pub half_z: f32, pub yaw: f32 = 0.0
+    /// Its true outline, when it is no rectangle.
+    pub ring: Vec<math.Vec3> = []
+}
+fn House.holds(h: House, p: math.Vec3, more: f32) -> bool {
+    if h.ring.len() > 2 {
+        let l = Line { kind: .Lake, points: h.ring.clone() }
+        return if more >= 0.0 { l.rings(p) || l.near(p).0 <= more } else { l.rings(p) && l.near(p).0 >= -more }
+    }
+    let (s, c) = h.yaw.sin_cos()
+    let (dx, dz) = (p.x - h.pos.x, p.z - h.pos.z)
+    (dx * c - dz * s).abs() <= h.half_x + more && (dx * s + dz * c).abs() <= h.half_z + more
+}
+fn House.corner(h: House, i: u32) -> math.Vec3 {
+    let (s, c) = h.yaw.sin_cos()
+    let (x, z) = (if i == 0 || i == 3 { -h.half_x } else { h.half_x }, if i < 2 { -h.half_z } else { h.half_z })
+    v3(h.pos.x + x * c + z * s, h.pos.y, h.pos.z - x * s + z * c)
+}
+/// A tree by its foot. `trunk`: half its thickness, 0 for bushes, which one walks through.
+@derive(Copy) pub struct Tree { pub pos: math.Vec3, pub height: f32, pub reach: f32, pub trunk: f32 = 0.2 }
+/// A thing one sees again: a crate, a kind of house, a statue. The survey looks for the same name again within sight.
+pub struct Piece { pub name: str, pub pos: math.Vec3 }
+@derive(Copy, Eq) pub enum Course { River, Lake, Road, Bridge }
+/// A river from its source to where it ends, a road, a bridge, or the shore of a lake (closed). Points lie on its surface.
+pub struct Line {
+    pub kind: Course
+    pub name: str = ""
+    pub width: f32 = 3.0
+    /// Metres across at each point, where it changes. Else empty.
+    pub widths: Vec<f32> = []
+    pub points: Vec<math.Vec3>
+}
+fn Line.half(l: Line, i: u64) -> f32 { if i < l.widths.len() { l.widths[i] * 0.5 } else { l.width * 0.5 } }
+/// Metres to the middle of the line, its height and half its width there.
+fn Line.near(l: Line, p: math.Vec3) -> (f32, f32, f32) {
+    let best = (1.0e9f32, 0.0f32, 0.0f32)
+    for k in 1..l.points.len() {
+        let (a, b) = (l.points[k - 1], l.points[k])
+        let (dx, dz) = (b.x - a.x, b.z - a.z)
+        let t = (((p.x - a.x) * dx + (p.z - a.z) * dz) / (dx * dx + dz * dz).max(0.000001)).clamp(0.0, 1.0)
+        let d = std.f32.hypot(p.x - a.x - dx * t, p.z - a.z - dz * t)
+        if d < best.0 { best = (d, a.y + (b.y - a.y) * t, l.half(k - 1) + (l.half(k) - l.half(k - 1)) * t) }
+    }
+    best
+}
+/// Whether a point lies inside of a closed line.
+fn Line.rings(l: Line, p: math.Vec3) -> bool {
+    let (inside, j) = (false, l.points.len() - 1)
+    for i in 0..l.points.len() {
+        let (a, b) = (l.points[i], l.points[j])
+        if (a.z > p.z) != (b.z > p.z) && p.x < (b.x - a.x) * (p.z - a.z) / (b.z - a.z) + a.x { inside = !inside }
+        j = i
+    }
+    inside
+}
+/// What the maker itself has to say. `wrong`: it calls this a fault; else it is only told.
+pub struct Note { pub text: str, pub wrong: bool = false }
+
+/// One seed of a maker, as the survey wants it: triangles to see, solids for feet, and what stands where. Fill in what your maker has and leave out
+/// the rest: a list that is empty is not asked about.
+pub struct World {
+    /// Not made: `why` says what to change. Give `World.refused(why)`.
+    pub ok: bool = true
+    pub why: str = ""
+    /// The recipe as text, so that whoever reads the sheet can change it.
+    pub recipe: str = ""
+    /// The walk: first where one begins, last the goal, between them what one must pass.
+    pub stops: Vec<Place> = []
+    /// Where the walk may end when the maker has no goal of its own: the first of these that has a way to it becomes the last stop.
+    pub goals: Vec<Place> = []
+    pub places: Vec<Place> = []
+    pub rooms: Vec<Room> = []
+    pub doors: Vec<Door> = []
+    pub stairs: Vec<Stair> = []
+    pub houses: Vec<House> = []
+    pub trees: Vec<Tree> = []
+    pub pieces: Vec<Piece> = []
+    pub lines: Vec<Line> = []
+    pub notes: Vec<Note> = []
+    /// A level under a roof: nobody may see out of it, and the plan is drawn without ceilings.
+    pub closed: bool = false
+    /// Heights at which the plan is cut, one for each storey, so that rooms can be seen. Empty: from the sky.
+    pub cuts: Vec<f32> = []
+    /// All of the land is there to be played in, so that places in one corner of it are a fault.
+    pub whole: bool = false
+    /// Height of open water.
+    pub sea: f32 = -1.0e9
+    /// Metres of a voxel for `nav`; 0: the survey chooses.
+    pub cell: f32 = 0.0
+    tris: Vec<Tri> = []
+    land: Vec<geo.Heights> = []
+    solids: Vec<Stand> = []
+    blocks: Vec<Block> = []
+    hulls: Vec<Vec<math.Vec3>> = []
+}
+pub fn World.refused(why: str) -> World { World { ok: false, why: why.clone() } }
+pub fn World.triangles(w: World) -> u64 { w.tris.len() }
+pub fn World.tri(mut w: World, a: math.Vec3, b: math.Vec3, c: math.Vec3, of: Of) { w.tris.push(Tri { a, b, c, ink: ink_of(of.color()), of }) }
+/// To be seen: a mesh in the colour of its corners times `color`. Give `of.color` nothing: without colours it gets that of its kind.
+fn World.painted(mut w: World, g: geo.Mesh, at: math.Mat4, of: Of, color: math.Vec3) {
+    let own = g.color.len() == g.pos.len() / 3 * 4
+    let p = [at.transform_point3(g.at(i)) for i in 0..g.vertex_count()]
+    let plain = ink_of(color)
+    for t in 0..g.triangle_count() {
+        let (i, j, k) = (g.idx[t * 3].to_u64(), g.idx[t * 3 + 1].to_u64(), g.idx[t * 3 + 2].to_u64())
+        let ink = if own { ink_of(v3(g.color[i * 4] * color.x, g.color[i * 4 + 1] * color.y, g.color[i * 4 + 2] * color.z)) } else { plain }
+        w.tris.push(Tri { a: p[i], b: p[j], c: p[k], ink, of })
+    }
+}
+/// To be seen, not to be bumped into: a mesh in the colour of its kind.
+pub fn World.mesh(mut w: World, g: geo.Mesh, at: math.Mat4, of: Of) { w.painted(g, at, of, of.color()) }
+/// The colour of a picture as a whole, linear, from some thousand of its points.
+fn mean(p: geo.Image) -> math.Vec3 {
+    let (sum, n, i) = (math.Vec3.ZERO, 0.0f32, 0u64)
+    let step = (p.pixels.len() / 4 / 2048 * 2 + 1) * 4
+    while i + 3 < p.pixels.len() {
+        let c = v3(p.pixels[i].to_f32(), p.pixels[i + 1].to_f32(), p.pixels[i + 2].to_f32()).scale(1.0 / 255.0)
+        sum = sum.add(if p.srgb { c.mul(c) } else { c })
+        n += 1.0
+        i += step
+    }
+    if n == 0.0 { math.Vec3.ONE } else { sum.scale(1.0 / n) }
+}
+/// To be seen: a model with its nodes and the colours of its materials. Skinned meshes are left out.
+pub fn World.model(mut w: World, m: geo.Model, at: math.Mat4, of: Of) {
+    let look = [q.albedo.mul(if q.albedo_tex >= 0 && q.albedo_tex.to_u64() < m.textures.len() { mean(m.textures[q.albedo_tex.to_u64()]) } else { math.Vec3.ONE }) for q in m.materials]
+    let paint = [(if g.material.to_u64() < look.len() { look[g.material.to_u64()] } else { of.color() }) for g in m.meshes]
+    if m.nodes.len() == 0 { for i in 0..m.meshes.len() { w.painted(m.meshes[i], at, of, paint[i]) } }
+    let world: Vec<math.Mat4> = []
+    for n in m.nodes {
+        let l = n.local.to_mat4()
+        world.push(if n.parent < 0 { at.mul(l) } else { world[n.parent.to_u64()].mul(l) })
+        if n.mesh >= 0 && m.meshes[n.mesh.to_u64()].joints.len() == 0 { w.painted(m.meshes[n.mesh.to_u64()], world[world.len() - 1], of, paint[n.mesh.to_u64()]) }
+    }
+}
+/// A box to be seen and to be bumped into.
+pub fn World.box(mut w: World, b: Block, of: Of) {
+    w.mesh(geo.box(b.half.scale(2.0)), math.Mat4.from_rotation_translation(b.rot, b.pos), of)
+    w.blocks.push(b)
+}
+/// To be bumped into, not to be seen: boxes, meshes, convex points.
+pub fn World.block(mut w: World, b: Block) { w.blocks.push(b) }
+pub fn World.solid(mut w: World, g: geo.Mesh, pos: math.Vec3, rot: math.Quat) { w.solids.push(Stand { mesh: g.clone(), pos, rot }) }
+pub fn World.hull(mut w: World, points: [math.Vec3]) { w.hulls.push(points.to_vec()) }
+/// Land to be seen, a triangle pair every `step` samples, and to be walked on in full. Water lies over it up to `w.sea`, so set that first.
+pub fn World.ground(mut w: World, g: geo.Heights, step: u32) {
+    let j: u32 = 0
+    while j + step < g.n {
+        let i: u32 = 0
+        while i + step < g.n {
+            let (a, b, c, d) = (corner(g, i, j), corner(g, i + step, j), corner(g, i, j + step), corner(g, i + step, j + step))
+            let ink = ink_of(ground_color(if g.ground.len() > 0 { g.ground[(j * g.n + i).to_u64()].to_u32() } else { geo.GRASS }))
+            w.tris.push(Tri { a, b: c, c: b, ink, of: .Ground })
+            w.tris.push(Tri { a: b, b: c, c: d, ink, of: .Ground })
+            if a.y.min(b.y).min(c.y.min(d.y)) < w.sea {
+                let y = w.sea
+                w.tri(v3(a.x, y, a.z), v3(c.x, y, c.z), v3(b.x, y, b.z), .Water)
+                w.tri(v3(b.x, y, b.z), v3(c.x, y, c.z), v3(d.x, y, d.z), .Water)
+            }
+            i += step
+        }
+        j += step
+    }
+    w.land.push(g.clone())
+}
+fn corner(g: geo.Heights, i: u32, j: u32) -> math.Vec3 { v3(g.origin_x + i.to_f32() * g.cell, g.h[(j * g.n + i).to_u64()], g.origin_z + j.to_f32() * g.cell) }
+fn ground_color(k: u32) -> math.Vec3 {
+    if k == geo.ROCK { v3(0.26, 0.24, 0.22) } else if k == geo.DIRT || k == geo.MUD { v3(0.25, 0.17, 0.10) } else if k == geo.SAND { v3(0.62, 0.48, 0.28) } else if k == geo.SNOW || k == geo.ICE { v3(0.82, 0.86, 0.9) } else if k == geo.GRAVEL || k == geo.ASPHALT { v3(0.3, 0.29, 0.28) } else { Of.Ground.color() }
+}
+/// A ribbon along a line, `lift` metres over it: a road, a river, a wall walk.
+pub fn World.ribbon(mut w: World, l: Line, lift: f32, of: Of) {
+    for k in 1..l.points.len() {
+        let (a, b) = (l.points[k - 1].add(v3(0.0, lift, 0.0)), l.points[k].add(v3(0.0, lift, 0.0)))
+        let s = v3(a.z - b.z, 0.0, b.x - a.x).normalize_or_zero()
+        let (p, q) = (s.scale(l.half(k - 1)), s.scale(l.half(k)))
+        w.tri(a.sub(p), a.add(p), b.sub(q), of)
+        w.tri(a.add(p), b.add(q), b.sub(q), of)
+    }
+}
+/// The surface of a lake inside its shore.
+pub fn World.lake(mut w: World, l: Line) { for k in 2..l.points.len() { w.tri(l.points[0], l.points[k], l.points[k - 1], .Water) } }
+/// A stand-in for a tree: a trunk and a pointed crown of its height and reach, and the trunk for feet. What the maker's own leaves look like is not asked here.
+pub fn World.tree(mut w: World, t: Tree) {
+    let (r, h) = (t.reach.clamp(0.3, 6.0), t.height)
+    let e = (0.1 + h * 0.012).max(t.trunk)
+    let (knee, top) = (t.pos.add(v3(0.0, h * 0.4, 0.0)), t.pos.add(v3(0.0, h, 0.0)))
+    let bark = ink_of(v3(0.13, 0.08, 0.05))
+    if t.trunk > 0.0 { for q in [v3(e, 0.0, 0.0), v3(0.0, 0.0, e)] { w.tris.push(Tri { a: t.pos.sub(q), b: t.pos.add(q), c: knee, ink: bark, of: .Plant }) } }
+    let (low, wide): (f32, f32) = if t.trunk > 0.0 { (0.25, 0.42) } else { (0.0, 0.4) }
+    for k in 0..5u32 {
+        let ((s, c), (u, v)) = ((k.to_f32() * 1.2566).sin_cos(), ((k + 1).to_f32() * 1.2566).sin_cos())
+        let (a, b) = (t.pos.add(v3(c * r, h * wide, s * r)), t.pos.add(v3(v * r, h * wide, u * r)))
+        w.tri(top, b, a, .Plant)
+        w.tri(t.pos.add(v3(0.0, h * low, 0.0)), a, b, .Plant)
+    }
+    if t.trunk > 0.0 { w.blocks.push(Block { pos: t.pos.add(v3(0.0, 1.5, 0.0)), half: v3(t.trunk, 1.8, t.trunk), walk: false }) }
+    w.trees.push(t)
+}
+/// The exact height of the land under a point, by the finest map that has it.
+fn World.land_at(w: World, p: math.Vec3) -> Option<f32> {
+    let (best, cell): (Option<f32>, f32) = (.None, 1.0e9)
+    for g in w.land {
+        let side = (g.n - 1).to_f32() * g.cell
+        if g.cell < cell && p.x >= g.origin_x && p.z >= g.origin_z && p.x <= g.origin_x + side && p.z <= g.origin_z + side {
+            best = .Some(g.facet(p.x, p.z).0)
+            cell = g.cell
+        }
+    }
+    best
+}
+/// How high the water stands over a point on the map, and which water that is; nothing on dry land. `in_by` metres from the bank do not count.
+fn World.water_at(w: World, p: math.Vec3, in_by: f32) -> Option<(f32, str)> {
+    for l in w.lines {
+        if l.points.len() < 2 { continue }
+        if l.kind == .River {
+            let (d, y, half) = l.near(p)
+            if d < half - in_by { return .Some((y, if l.name == "" { "the river" } else { l.name.clone() })) }
+        } else if l.kind == .Lake && l.rings(p) && l.near(p).0 > in_by { return .Some((l.points[0].y, "a lake")) }
+    }
+    if w.sea > -1.0e8 && w.land_at(p) is .Some(h) { if h < w.sea - in_by * 0.1 { return .Some((w.sea, "the sea")) } }
+    .None
+}
+/// The box around all that was made.
+fn World.bounds(w: World) -> math.Aabb {
+    let b = math.Aabb.EMPTY
+    for t in w.tris { b = b.expand(t.a).expand(t.b).expand(t.c) }
+    b
+}

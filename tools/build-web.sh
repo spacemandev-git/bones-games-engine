@@ -34,11 +34,13 @@ if [ "${BONES_THREADS:-1}" != 0 ]; then
     *"no parallel work"*) ;;
     *) echo "$g runs on one thread in browsers: $(echo "$why" | grep -o -m1 'threads: .*' || echo "$why" | grep -m1 error || echo "$why" | tail -1)" >&2 ;; esac
   rm -f "$t.names"
+  [ ! -f "$t" ] || node tools/wasm/fold.mjs "$t"
 fi
 # For browsers without WebGPU, fetched by them alone: WebGL2 behind the same commands, and what turns the shaders into its language.
 cp "$(tools/wgsl-wasm.sh)" engine/rhi/web/webgl.js "$o/"
 cp engine/rhi/web/host.js engine/rhi/web/perf.js engine/rhi/web/perf-overlay.js engine/rhi/web/isolate.js engine/rhi/web/index.html "$o/"
 [ -f "$t" ] || { sed 's/^const THREADS = true/const THREADS = false/' engine/rhi/web/host.js > "$o/host.js"; sed 's/{const THREADS=true,/{const THREADS=false,/' engine/rhi/web/index.html > "$o/index.html"; rm "$o/isolate.js"; }
+node tools/web-video.mjs "$o"
 node tools/wasm/evening.mjs "$g" "$o/index.html"
 for part in $BONES_WITHOUT; do
   if [ "$part" = link ]; then

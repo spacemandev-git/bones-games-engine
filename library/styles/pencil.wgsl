@@ -2,10 +2,10 @@
 //@light
 //@with strokes.wgsl
 @diagnostic(off, derivative_uniformity) fn look_light(q: Ink) -> vec3f {
-  let c = look_mark_own(q); let own = look_mark_grey(c); var tone = look_mark_light(q) * (0.50 + 0.72 * own); if (look_mark_body(q)) { tone = saturate(tone * 1.3 + 0.15); } if (look_mark_small(q)) { tone = saturate(tone * 1.25 + 0.12); } if (q.what == BONES_EYE) { tone = own; } tone = saturate(tone + ink_grey(q.glow));
+  let c = look_mark_own(q); let own = look_mark_grey(c); var tone = look_mark_light(q) * (0.50 + 0.72 * own); if (look_mark_body(q)) { tone = saturate(tone * 1.3 + 0.15) * look_mark_skin(q, own, 0.50); } if (look_mark_small(q)) { tone = saturate(tone * 1.25 + 0.12); } if (q.what == BONES_EYE) { tone = own; } tone = saturate(tone + ink_grey(q.glow));
   let p = look_mark_face(q); var k = (1.0 - tone) * LOOK_HATCH; if (q.living) { k *= select(0.72, 0.55, look_mark_body(q)); } k = min(k, 0.84); let turn = f32(u32(q.beat * LOOK_BEAT + 0.5) % 4u) * 0.21 * q.foot * LOOK_STROKES; let g = LOOK_STROKES; let r = LOOK_SHARP; let a1 = p.x * 0.55 + p.y * 0.83 + turn; let s1 = p.x * 0.83 - p.y * 0.55;
   let a = look_mark_strokes(a1, s1, q.foot, g, g * 0.72 * smoothstep(0.08, 0.60, k), r); let b = look_mark_strokes(p.x * 0.94 - p.y * 0.34 + turn, p.y, q.foot, g * 1.1, g * 0.72 * smoothstep(0.40, 0.82, k), r); let e = look_mark_strokes(p.y - turn, p.x, q.foot, g * 0.9, g * 0.88 * smoothstep(0.62, 1.0, k), r);
-  let soft = smoothstep(0.10, 1.0, k) * 0.40; let ink = 1.0 - (1.0 - a * 0.42) * (1.0 - b * 0.42) * (1.0 - e * 0.5) * (1.0 - soft); return mix(vec3f(1.0 - ink), mix(vec3f(1), saturate(c * 1.05), 0.35 + 0.65 * ink), LOOK_TINT);
+  let soft = smoothstep(0.10, 1.0, k) * 0.40; let ink = 1.0 - (1.0 - a * 0.42) * (1.0 - b * 0.42) * (1.0 - e * 0.5) * (1.0 - soft) * (1.0 - 0.42 * look_mark_lips(q)) * (1.0 - 0.30 * look_mark_under(q)); return mix(vec3f(1.0 - ink), mix(vec3f(1), saturate(c * 1.05), 0.35 + 0.65 * ink), LOOK_TINT);
 }
 @diagnostic(off, derivative_uniformity) fn look_sky(c: vec3f, d: vec3f) -> vec3f {
   let p = vec2f(atan2(d.x, -d.z), d.y) * 30.0; let blue = saturate((c.b - c.r) / max(max(c.r, max(c.g, c.b)), 1e-4)); let day = ink_day(); let k = mix(0.75, smoothstep(0.10, 0.60, blue) * (0.12 + 0.30 * smoothstep(0.05, 0.6, d.y)), day); let foot = 30.0 * 2.0 / (bones.proj[1][1] * bones.screen.y);

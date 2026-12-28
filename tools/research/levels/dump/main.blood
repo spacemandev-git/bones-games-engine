@@ -1,0 +1,107 @@
+/// levels_dump FILE.level SEEDS.txt [hero=WORDS] [pick=NAME:WORD,…]: one line of JSON for each seed, to the output.
+/// The reading of the text and of the hero follows games/sprite_tool/level.blood, so that the bench sees what `bones level show` shows.
+namespace levels_dump
+
+struct Failed { why: str }
+@derive(Copy) struct Body { feel: sprite.Feel, w: f32 = 10.0, h: f32 = 14.0, cell: f32 = 16.0 }
+fn Body.hero(b: Body) -> sprite.Jumper { sprite.Jumper.new(b.cell, b.cell, b.feel, sprite.Walker { x: 0.0, y: 0.0, w: b.w, h: b.h }) }
+fn body_of(words: str) -> Body fails { Failed } {
+    let b = Body { feel: sprite.Feel {} }
+    for w in words.replace(",", " ").split(" ") {
+        if w.is_empty() { continue }
+        let i = w.find("=") ?? w.len()
+        let (name, t) = (w[0..i].clone(), w[std.num.min(i + 1, w.len())..w.len()].clone())
+        let v = (std.num.parse_f64(t) catch { _ => fail Failed { why: "hero: \"$w\" is not a name and a number" } }).to_f32()
+        match name {
+            "speed" => b.feel.speed = v, "start" => b.feel.start = v, "stop" => b.feel.stop = v, "air" => b.feel.air = v, "jump" => b.feel.jump = v, "rise" => b.feel.rise = v.max(0.02)
+            "fall" => b.feel.fall = v, "max_fall" => b.feel.max_fall = v, "cut" => b.feel.cut = v, "coyote" => b.feel.coyote = v, "buffer" => b.feel.buffer = v, "air_jumps" => b.feel.air_jumps = v.to_u32()
+            "w" => b.w = v, "h" => b.h = v, "cell" => b.cell = v.max(1.0)
+            _ => fail Failed { why: "hero: there is no '$name'" }
+        }
+    }
+    b
+}
+fn word_of(a: [str], name: str) -> str { for w in a { if w.starts_with("$name=") { return w[name.len() + 1..w.len()].clone() } }; "" }
+/// A text as JSON wants it.
+fn q(s: str) -> str {
+    let out: str = "\""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '"' { out.push("\\\"") } else if c == '\\' { out.push("\\\\") } else if c < 32 || c > 126 { out.push(" ") } else { out.push(std.text.from_utf8([c]) ?? "") }
+    }
+    out.push("\"")
+    out
+}
+fn line_of(name: str, n: u64, body: Body, l: gen.Level) -> str {
+    let o: str = "{\"recipe\":${q(name)},\"seed\":\"$n\",\"view\":\"${if l.side { "side" } else { "top" }}\",\"w\":${l.w},\"h\":${l.h},\"ok\":${l.ok},\"why\":${q(l.why)},\"tries\":${l.tries},\"mends\":${l.mends}"
+    o.push(",\"start\":[${l.start.0},${l.start.1}],\"goal\":[${l.goal.0},${l.goal.1}]")
+    o.push(",\"picks\":[${std.text.join(["[${q(p.0)},${q(p.1)}]" for p in l.picks], ",")}]")
+    o.push(",\"kinds\":[${std.text.join(["[${q(std.text.from_utf8([k.letter]) ?? "")},${q(k.name)},${k.flags}]" for k in l.kinds], ",")}]")
+    o.push(",\"rows\":[${std.text.join([q(r) for r in l.print(false).split("\n") if !r.is_empty()], ",")}]")
+    o.push(",\"rooms\":[${std.text.join(["[${r.x},${r.y},${r.w},${r.h},${q(r.role)},${q(r.name)},${r.depth},${r.tension}]" for r in l.rooms], ",")}]")
+    o.push(",\"doors\":[${std.text.join(["[${d.x},${d.y},${q(d.key)},${d.way}]" for d in l.doors], ",")}]")
+    o.push(",\"spots\":[${std.text.join(["[${q(s.role)},${q(s.name)},${s.x},${s.y},${s.room}]" for s in l.spots], ",")}]")
+    o.push(",\"left_out\":[${std.text.join([q(s) for s in l.left_out], ",")}]")
+    o.push(",\"faults\":[${std.text.join([q(s) for s in l.proof.faults], ",")}],\"notes\":[${std.text.join([q(s) for s in l.proof.notes], ",")}]")
+    o.push(",\"steps\":[${std.text.join(["[${q(s.what)},${q(s.name)},${s.x},${s.y}]" for s in l.proof.steps], ",")}]")
+    let path: Vec<str> = []
+    if l.proof.ok {
+        if l.side {
+            // Where the hero is at each second tick of the proved way, in hundredths of a cell.
+            let h = body.hero()
+            h.enter(l)
+            h.stand(l.start.0, l.start.1)
+            for _ in 0..240u32 { if h.pose().ground { break }; h.step(0) }
+            let t = 0u32
+            for p in l.proof.presses {
+                h.step(p)
+                if t % 2 == 0 { let at = h.pose(); path.push("[${(at.x * 100.0).to_i32()},${(at.y * 100.0).to_i32()},${if at.ground { "1" } else { "0" }}]") }
+                t += 1
+            }
+            o.push(",\"presses\":\"${std.text.join(["${std.text.from_utf8([97u8 + (p & 31)]) ?? ""}" for p in l.proof.presses if true], "")}\"")
+        } else {
+            // Doors stay shut until the steps open them, so the line is a way that one can go.
+            let (shut, at, wall) = (l.clone(), l.start, 0u8)
+            for k in l.kinds { if k.flags & gen.SOLID != 0 && wall == 0 { wall = k.letter } }
+            for d in l.doors { if !d.key.is_empty() || d.way != 0 { shut.put(d.x, d.y, wall) } }
+            for s in l.proof.steps {
+                if s.what == "open" { shut.put(s.x, s.y, l.at(s.x, s.y)) }
+                let line = shut.way_back(shut.steps([at]), s.x, s.y)
+                for c in line { path.push("[${c.0},${c.1}]") }
+                at = (s.x, s.y)
+            }
+        }
+    }
+    o.push(",\"path\":[${std.text.join(path, ",")}]}")
+    o
+}
+fn run(a: [str]) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    if a.len() < 2 { fail Failed { why: "levels_dump FILE.level SEEDS.txt [name=NAME] [hero=WORDS] [pick=NAME:WORD,…]" } }
+    let text = std.text.from_utf8_lossy(std.sys.Fs.read(a[0]) catch { std.sys.IoError { .. } => fail Failed { why: "cannot read ${a[0]}" } }).replace("\r", "")
+    let rules = gen.parse(text) catch { gen.Bad { text } => fail Failed { why: text } }
+    for w in word_of(a, "pick").replace(":", "=").split(",") {
+        let i = w.find("=") ?? w.len()
+        if !w.is_empty() && !rules.choose(w[0..i], w[std.num.min(i + 1, w.len())..w.len()]) { fail Failed { why: "pick: the text has no '$w'" } }
+    }
+    let words = word_of(a, "hero")
+    if words.is_empty() { for l in text.split("\n") { let t = l.trim(); if t.starts_with("// hero:") { words = t[8..t.len()].clone() } } }
+    let body = body_of(words)?
+    let name = word_of(a, "name")
+    let seeds = std.text.from_utf8_lossy(std.sys.Fs.read(a[1]) catch { std.sys.IoError { .. } => fail Failed { why: "cannot read ${a[1]}" } })
+    for t in seeds.split("\n") {
+        let n: Option<u64> = try std.num.parse_u64(t.trim())
+        let .Some(k) = n else { continue }
+        let l = if rules.side { rules.make_for(seed.Seed.new(k), body.hero()) } else { rules.make(seed.Seed.new(k)) }
+        std.sys.Stdio.write_out("${line_of(name, k, body, l)}\n") catch { std.sys.IoError { .. } => fail Failed { why: "cannot write" } }
+    }
+    true
+}
+fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let good = run(std.os.args()) catch { e => {
+            std.sys.Stdio.eprintln("error: ${e.why}")
+            return 1
+        } }
+        if good { 0 } else { 1 }
+    }
+}

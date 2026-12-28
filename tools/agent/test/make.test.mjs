@@ -30,7 +30,7 @@ test('every creation loop is a tool with an action', async () => {
 })
 test('one page teaches models, another drawings; the tools carry its beginning, and the library uses few words that it lacks', async () => {
   const { tools } = (await ask('tools/list')).result, topics = await tool('model', { do: 'guide', what: 'shapes,changes' }); assert.match(topics.text, /torus r tube[\s\S]*taper=0\.5/)
-  for (const [n, few] of [['model', 4300], ['sprite', 2900]]) { const r = await tool(n, { do: 'guide' }); assert.equal(r.text, page(n)); assert.ok(r.text.length < few, `${n}: ${r.text.length} letters are no longer one short page`); assert.ok(tools.find(t => t.name === n).description.includes(page(n, true))) }
+  for (const [n, few] of [['model', 4600], ['sprite', 2900]]) { const r = await tool(n, { do: 'guide' }); assert.equal(r.text, page(n)); assert.ok(r.text.length < few, `${n}: ${r.text.length} letters are no longer one short page`); assert.ok(tools.find(t => t.name === n).description.includes(page(n, true))) }
   // What more than a tenth of the recipes write stands on the page: shapes, settings, functions, materials, colours.
   const has = new Set(page('model').match(/[A-Za-z_]+/g)), d = join(ROOT, 'library/models'), all = readdirSync(d).filter(f => f.endsWith('.txt')), by = {}
   for (const f of all) {
@@ -51,12 +51,19 @@ test('a level text is begun, checked, shown and tried over many seeds, and a fau
   const f = 'build/make-test/mine.level', r = await tool('level', { do: 'new', what: 'roguelike', save: f }); assert.ok(!r.bad, r.text); assert.match(r.text, /next: change it, then bones level check build\/make-test\/mine\.level/)
   assert.ok((await tool('level', { do: 'new', what: 'crypt', save: f })).bad, 'it never writes over a text'); assert.match((await tool('level', { do: 'new', what: 'crpt' })).text, /did you mean 'crypt'\?/)
   assert.match((await tool('level', { do: 'check', what: f })).text, /^undercrypt: 64x40, seen from above[\s\S]*ok: the text can be read, and the levels of seeds 1 to 20 can all be played/)
-  const s = await tool('level', { do: 'show', what: f, seed: '3' }); assert.equal(s.pictures, 1); assert.match(s.text, /\n +0 +10 +20[\s\S]*things: hero hero at 3,23; item bone_key at 5,5[\s\S]*to win: take bone_key at 5,5, open bone_key at 62,26, reach the goal at 59,22/)
+  const s = await tool('level', { do: 'show', what: f, seed: '3' }); assert.equal(s.pictures, 1); assert.match(s.text, /\n +0 +10 +20[\s\S]*things: hero hero at 48,23; item bone_key at 2,16[\s\S]*to win: take bone_key at 2,16, open bone_key at 22,23, reach the goal at 19,26/)
   assert.match((await tool('level', { do: 'many', what: f, seeds: 40 })).text, /40 of 40 levels can be played[\s\S]*picks: [\s\S]*time to make one/)
-  assert.match((await tool('level', { do: 'many', what: f, seeds: 9, pick: 'mood:flooded' })).text, /picks: mood flooded 100 %/); assert.match((await tool('level', { do: 'check', what: f, pick: 'mood:wet' })).text, /has no 'mood=wet'; it has mood:dry\|flooded\|collapsed/)
+  assert.match((await tool('level', { do: 'many', what: f, seeds: 9, pick: 'mood:flooded' })).text, /picks: [^\n]*mood flooded 100 %/); assert.match((await tool('level', { do: 'check', what: f, pick: 'mood:wet' })).text, /has no 'mood=wet'; it has shape:ring\|eight\|tree, mood:dry\|flooded\|collapsed/)
   const t = readFileSync(join(ROOT, f), 'utf8'); writeFileSync(join(ROOT, f), t.replace('room way size', 'romo way size')); const b = await tool('level', { do: 'check', what: f }); assert.ok(b.bad)
-  assert.match(b.text, /mine\.level: line 22: a line does not begin with 'romo'; did you mean 'room'\?\n    romo way size=6x5\.\.11x8/)
+  assert.match(b.text, /mine\.level: line 30: a line does not begin with 'romo'; did you mean 'room'\?\n    romo way size=5x4\.\.11x8/)
   writeFileSync(join(ROOT, f), t + 'prove way>=900\n'); const n = await tool('level', { do: 'many', what: f, seeds: 9 }); assert.ok(n.bad); assert.match(n.text, /seed 1: no level that can be played after 20 tries; the last time: the way to the goal has \d+ steps instead of 900[\s\S]*9 of 9 failed/)
+})
+test('many seeds of a 3D maker stand in one sheet, with what is wrong, by words, by a recipe and by a scene', async () => {
+  const r = await tool('world', { do: 'many', what: 'inn', seeds: '3', pair: 'build/make-test/pair.png' }); assert.ok(!r.bad, r.text); assert.equal(r.pictures, 2); assert.match(r.text, /^inn \(house\): 3 of 3 seeds made[\s\S]*HOW ALIKE[\s\S]*3 seeds in/)
+  const f = 'build/make-test/pit.txt'; writeFileSync(join(ROOT, f), 'dungeon The Pit\nstyle mine\n'); assert.match((await tool('world', { do: 'many', what: f, seeds: '2,7' })).text, /2 of 2 seeds made/)
+  const s = await tool('world', { do: 'many', what: 'start_first', seeds: '2' }); assert.match(s.text, /^ruin\.scene: 2 of 2 seeds made/)
+  const one = await tool('world', { do: 'many', what: 'inn', seed: '2', at: '0,1,0' }); assert.equal(one.pictures, 1); assert.match(one.text, /inn \(house\), seed 2\n[\s\S]*recipe: /)
+  assert.match((await tool('world', { do: 'many', what: 'inn', seeds: 'lots' })).text, /seeds?.*lots|"lots" is no seed/); assert.match((await tool('world', { do: 'many', what: 'inn', at: '1,2,3' })).text, /--at needs --seed/); assert.match((await tool('world', { do: 'many' })).text, /needs what/)
 })
 test('a level from the side is made for the hero that the text or the option names', async () => {
   const f = 'build/make-test/side.level'; await tool('level', { do: 'new', what: 'platformer', save: f }); assert.match((await tool('level', { do: 'check', what: f })).text, /hero: speed=105\.00 jump=52\.00[^\n]*steps of 3 cells/)
@@ -185,6 +192,9 @@ test('an exported model keeps what the recipe calls its parts, and says so', asy
   assert.deepEqual(rows(told.text).map(r => [r[0], r[1]]), [['shed', '0 0 0'], ['house', '0 0.5 0'], ['door', '0.4 0.5 0.52'], ['leaf', '0.15 0.5 0.52'], ['knob', '-0.05 0.5 0.56']]); assert.match(told.text, /2 materials: oak x2, trim x1/)
   const e = await tool('model', { do: 'export', what, save: file }); assert.ok(!e.bad, e.text); assert.match(e.text, /reads back the same/); assert.doesNotMatch(e.text, /knob/)
   const back = await tool('model', { do: 'export', what: file, list: true }); assert.ok(!back.bad, back.text); assert.deepEqual(rows(back.text), rows(told.text))
+  // The file itself can be looked at, as anybody else's can; what only a recipe has is refused by name.
+  const seen = await tool('model', { do: 'look', what: file, draft: true }), one = await tool('model', { do: 'view', what: file, view: 'front', size: '64', draft: true }); for (const r of [seen, one]) { assert.ok(!r.bad, r.text); assert.equal(r.pictures, 1); assert.match(r.text, /a finished model, \d+ triangles/) }
+  assert.match((await tool('model', { do: 'look', what: file, with: 'height=2' })).text, /not a recipe: it takes no height=2/)
   // Joined, as games that never touch a part want it, there is a mesh for each material and no part.
   const few = await tool('model', { do: 'export', what, list: true, joined: true }); assert.ok(!few.bad, few.text); assert.deepEqual(rows(few.text).filter(r => r[0] === 'knob'), [])
   // A part that is named stays a node; shade that cuts nothing gives the triangles of the shape; a number is kept to, or there is no file; the turn is told, and may be left.

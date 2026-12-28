@@ -1,0 +1,102 @@
+/// An effect as it stands in a game: the sheet of `bones vfx review --game`. VFX is an effect as a file, VFX_OUT where the sheet goes, BONES_STYLE the art style.
+/// The upper two rows are by day, the lower two by moonlight: the first frames, then its life, the middle of the picture pixel for pixel. The camera stands where that of a game in third person does.
+namespace vfx_stage
+
+/// Ticks after which the light is even, and when each half begins.
+const CALM: u64 = 60
+/// Pictures by day, and by night.
+const EACH: u64 = 8
+pub struct Game {
+    pub k: kit.Kit
+    level: kit.Level
+    hero: kit.Hero
+    effect: vfx.Effect
+    /// Ticks after its start at which a picture is taken.
+    marks: Vec<u64>
+    playing: vfx.Playing = vfx.Playing {}
+    shots: Vec<image.Image> = []
+    /// The tick at which this half of the sheet begins, and that of the effect, 0 before it.
+    from: u64 = 0
+    began: u64 = 0
+    night: bool = false
+}
+/// Its first frames, then its life; a loop from its start, too.
+fn marks_of(e: vfx.Effect) -> Vec<u64> {
+    let out: Vec<u64> = [1, 3, 5]
+    let life = vfx.moments(e, 7)
+    for t in life { if out.len() < EACH { out.push(std.num.max((t * 60.0).round().to_u64(), out[out.len() - 1] + 2)) } }
+    out
+}
+pub fn init() -> Game needs { rhi.Host, plat.Plat } {
+    let k = kit.Kit.open(kit.KitDesc { title: "Stage", assets: "games/vfx_stage/assets", camera: "orbit distance 7 height 1.3 pitch -12" })
+    k.ready()
+    let p = vfx.parse(std.text.from_utf8(app.load_now(app.env("VFX") ?? "") ?? []) ?? "effect none\n")
+    if !p.errors.is_empty() { app.log(p.errors) }
+    k.add_effect("it", p.effect)
+    let level = kit.Level.open(k, "world")
+    let hero = kit.Hero.new(mut k, mut level.world, anim.HumanDesc {}, math.Vec3.ZERO, 0.0)
+    Game { k, level, hero, marks: marks_of(p.effect), effect: p.effect }
+}
+fn Game.start(mut g: Game) {
+    // Upright and flying ones at the breast of the foe, the others on the ground between the two.
+    let at = vfx.stage_place(g.effect)
+    g.playing = g.k.burst_as("it", vfx.Place { pos: math.Vec3.new(0.55, at.pos.y, 0.15), ..at })
+    g.began = g.k.ticks
+}
+fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
+    if g.k.ticks == 1 {
+        g.level.reset()
+        g.hero.spawn(mut g.level, "player")
+    }
+    if g.k.ticks == g.from + CALM { g.start() }
+    g.hero.step(mut g.level.world, math.Vec3.ZERO, false, false, false)
+    g.level.step(mut g.k, g.hero.body.pos)
+}
+pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
+    if !g.k.begin() { return }
+    if g.level.follow(mut g.k) { g.hero.spawn(mut g.level, "player") }
+    // One tick a picture, so that no frame of the effect is missed.
+    if g.level.ready { while g.k.tick() { g.step() } }
+    g.k.rig.face(0.0, -0.2)
+    g.hero.film(mut g.k, g.level.world)
+    if !g.k.drawing() { return }
+    g.level.draw(mut g.k)
+    g.hero.draw(mut g.k)
+    g.k.show()
+    if g.began == 0 { return }
+    let half: u64 = if g.night { EACH } else { 0 }
+    let n = g.shots.len() - half
+    if n < EACH && g.k.ticks >= g.began + g.marks[n] {
+        g.shots.push(seen(g.k.app.w, g.k.app.h))
+        if n + 1 < EACH { return }
+        if g.night {
+            g.done()
+            return
+        }
+        g.night = true
+        g.k.fx.kill(g.playing)
+        g.k.wear_named("moonlit")
+        g.began = 0
+        g.from = g.k.ticks
+    }
+}
+/// The middle of the picture, 480 by 270 pixels of it.
+fn seen(w: u32, h: u32) -> image.Image needs { rhi.Host } {
+    let p = rhi.read_pixels(rhi.SCREEN, w, h, true)
+    let (mw, mh) = (std.num.min(w, 480), std.num.min(h, 270))
+    let m = vfx.blank(mw, mh, (0, 0, 0))
+    for y in 0..mh { for x in 0..mw {
+        let from = (((y + (h - mh) * 6 / 10) * w + x + (w - mw) / 2) * 4).to_u64()
+        for c in 0..3u64 { m.pixels[((y * mw + x) * 4).to_u64() + c] = p[from + c] }
+    } }
+    m
+}
+fn Game.done(mut g: Game) needs { plat.Plat } {
+    let labels: Vec<str> = []
+    for half in ["DAY", "NIGHT"] { for m in g.marks { labels.push(if m < 7 { "FRAME $m $half" } else { "${vfx.num((m.to_f32() / 0.6).round() / 100.0)} S $half" }) } }
+    let style = app.env("BONES_STYLE") ?? ""
+    let png = image.png_encode(vfx.sheet("${g.effect.name} in a game${if style.is_empty() { "" } else { ", $style" }}", g.shots, labels, 4)) catch { _ => [] }
+    let to = app.env("VFX_OUT") ?? "build/stage.png"
+    if plat.Plat.file_write(to, png) == 0 { app.log("wrote $to") } else { app.log("vfx: cannot write $to; does its folder exist?") }
+    g.k.app.quit = true
+}

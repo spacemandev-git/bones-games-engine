@@ -32,7 +32,7 @@ export const seeks = (code, wide = true) => { const all = new Set(), mark = /\/\
   return [...all] }
 
 /** The scripts of a page, those of engine/rhi/web, and one of them without its comments, as far as each has a line of its own. The empty lines stay, so messages name the same line. */
-export const SCRIPTS = ['host.js', 'webgl.js', 'perf.js', 'perf-overlay.js', 'isolate.js']
+export const SCRIPTS = ['host.js', 'webgl.js', 'perf.js', 'perf-overlay.js', 'isolate.js', 'video.js']
 export const page = t => t.replace(/^[ \t]*\/\/\/? .*$/gm, '')
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..'), blood = dir => readdirSync(join(root, dir), { recursive: true }).map(f => join(root, dir, f)).filter(f => /\.blood$/.test(f) && !/tests?\.blood$/.test(f))

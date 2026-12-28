@@ -1,0 +1,430 @@
+/// What is wrong with a world and what is dull about it. `rules` is a list, and it is meant to grow: a new rule is a name, what to change, and a
+/// function that looks at a `Case` and says where it fires. Give each one a test that must fire and one that must not (`find_tests.blood`).
+namespace survey
+
+@derive(Copy, Eq) pub enum Weight { Wrong, Dull, Told }
+/// All that a rule may look at.
+struct Case { w: World, l: Laid, f: Feet, k: Walk, who: phys.CharacterDesc }
+struct Rule {
+    name: str
+    weight: Weight
+    /// What is counted: "stairs", "rooms". Empty: the world as a whole.
+    unit: str = ""
+    /// What to change in a recipe or a maker.
+    mend: str
+    /// Says each place where it fires, worst first, and gives how many were asked.
+    ask: fn(Case, mut Vec<str>) -> u64
+}
+/// The rules, worst first.
+fn rules() -> Vec<Rule> {
+    [
+        Rule { name: "no ground at the start", weight: .Wrong, mend: "move the start, or level the ground there", ask: no_start }
+        Rule { name: "no way to a stop of the walk", weight: .Wrong, unit: "stops", mend: "open the way: a wider gap, a bridge, a gentler slope", ask: no_way }
+        Rule { name: "the body stops where there should be a way", weight: .Wrong, mend: "look at the spot: too narrow for a body, a step too high, something not in the plan of the maker", ask: body_stops }
+        Rule { name: "stairs too steep for the body", weight: .Wrong, unit: "stairs", mend: "give the flight more run or a turn, below 45 degrees", ask: stair_steep }
+        Rule { name: "stairs with something in the way", weight: .Wrong, unit: "stairs", mend: "free the flight: a railing, a beam or a wall crosses it", ask: stair_barred }
+        Rule { name: "places nobody gets to", weight: .Wrong, unit: "places", mend: "a door, a stair or a gap is missing or too narrow", ask: cut_off }
+        Rule { name: "stairs to nowhere", weight: .Wrong, unit: "stairs", mend: "a floor at both ends, or no stair", ask: stair_nowhere }
+        Rule { name: "doors into a wall", weight: .Wrong, unit: "doors", mend: "free the metre before and behind the door", ask: door_wall }
+        Rule { name: "one sees out of the level", weight: .Wrong, unit: "looks", mend: "close the wall there; the pink in the pictures is the outside", ask: outside }
+        Rule { name: "houses in water", weight: .Wrong, unit: "houses", mend: "keep plots off the water, or raise them", ask: house_wet }
+        Rule { name: "rivers uphill", weight: .Wrong, unit: "rivers", mend: "let the river follow the fall of the land", ask: river_uphill }
+        Rule { name: "roads too steep", weight: .Wrong, unit: "roads", mend: "lead the road along the slope, or cut it into the ground", ask: road_steep }
+        Rule { name: "roads under water", weight: .Wrong, unit: "roads", mend: "a bridge there, or another way round", ask: road_wet }
+        Rule { name: "trees in the air", weight: .Wrong, unit: "trees", mend: "plant after the last change to the ground, on its exact height", ask: tree_air }
+        Rule { name: "trees where none can stand", weight: .Wrong, unit: "trees", mend: "keep roads, houses and water clear when planting", ask: tree_place }
+        Rule { name: "rooms without a use", weight: .Wrong, unit: "rooms", mend: "give the room a purpose or leave it out", ask: useless }
+        Rule { name: "the maker itself finds", weight: .Wrong, mend: "as it says", ask: { c, mut out => notes(c, true, mut out) } }
+        Rule { name: "one long way without anything on it", weight: .Dull, mend: "a place, a house, a find half way, or a shorter way", ask: empty_way }
+        Rule { name: "only one way", weight: .Dull, mend: "one loop at least, best through start and goal (dungeon: loops=1)", ask: no_loop }
+        Rule { name: "many dead ends", weight: .Dull, unit: "rooms", mend: "join two of them, or put something worth the way into each", ask: dead_ends }
+        Rule { name: "no room stands out", weight: .Dull, mend: "one hall much larger or higher than the rest, best the goal", ask: no_hall }
+        Rule { name: "all places in one corner", weight: .Dull, mend: "spread them, or make the land smaller", ask: one_corner }
+        Rule { name: "the same piece again within sight", weight: .Dull, mend: "more kinds, or fewer of this one", ask: same_again }
+        Rule { name: "the maker says", weight: .Told, mend: "only if you wanted it", ask: { c, mut out => notes(c, false, mut out) } }
+    ]
+}
+
+fn tenth(x: f32) -> str {
+    let n = (x.abs() * 10.0).round().to_u64()
+    "${if x < 0.0 && n > 0 { "-" } else { "" }}${n / 10}${if n % 10 > 0 { ".${n % 10}" } else { "" }}"
+}
+/// A spot as x,y,z.
+fn spot(p: math.Vec3) -> str { "${tenth(p.x)},${tenth(p.y)},${tenth(p.z)}" }
+fn whole(x: f32) -> str { "${x.max(0.0).round().to_u64()}" }
+fn of_house(name: str, house: str) -> str { if house == "" { name.clone() } else if name == "" { house.clone() } else { "$name of $house" } }
+/// What is at a spot, in words: the stair, the door, the room or the nearest place with a name.
+fn World.where_is(w: World, p: math.Vec3) -> str {
+    for s in w.stairs {
+        let (lo, hi) = (s.foot.min(s.head).sub(v3(0.6, 0.5, 0.6)), s.foot.max(s.head).add(v3(0.6, 0.9, 0.6)))
+        if p.x > lo.x && p.x < hi.x && p.y > lo.y && p.y < hi.y && p.z > lo.z && p.z < hi.z { return "on ${of_house(s.name, s.house)} (${whole(s.steep())} degrees)" }
+    }
+    for d in w.doors { if d.pos.distance(p) < 1.1 { return "at ${if d.name == "" { "a door" } else { d.name.clone() }}" } }
+    for r in w.rooms {
+        let q = House { pos: r.pos, half_x: r.size.x * 0.5, half_z: r.size.z * 0.5, yaw: r.yaw }
+        if q.holds(p, 0.2) && (p.y - r.pos.y).abs() < 1.5 { return "in ${of_house(if r.name == "" { "a room" } else { r.name.clone() }, r.house)}" }
+    }
+    let (best, far) = ("", 25.0f32)
+    for h in w.houses { if h.name != "" && flat(h.pos, p) < far {
+        far = flat(h.pos, p)
+        best = "near ${h.name}"
+    } }
+    for h in w.places { if h.pos.distance(p) < far {
+        far = h.pos.distance(p)
+        best = "near ${h.name}"
+    } }
+    if best == "" { "in the open" } else { best }
+}
+fn no_start(c: Case, mut out: Vec<str>) -> u64 {
+    if !c.k.asked { return 0 }
+    if !c.k.start { out.push("nothing to stand on at ${spot(c.w.stops[0].pos)}") }
+    1
+}
+fn no_way(c: Case, mut out: Vec<str>) -> u64 {
+    if !c.k.asked || !c.k.start { return 0 }
+    for q in c.k.lost_stops {
+        let p: view Place = c.w.stops[q]
+        let why = ""
+        for i in c.k.too_steep { if c.w.stairs[i].head.y < p.pos.y + 0.6 && c.w.stairs[i].foot.y < p.pos.y - 1.0 && flat(c.w.stairs[i].head, p.pos) < 12.0 { why = "; ${of_house(c.w.stairs[i].name, c.w.stairs[i].house)} is too steep (${whole(c.w.stairs[i].steep())} degrees)" } }
+        for (i, _) in c.k.barred { if why == "" && c.w.stairs[i].head.y < p.pos.y + 0.6 && c.w.stairs[i].foot.y < p.pos.y - 1.0 && flat(c.w.stairs[i].head, p.pos) < 12.0 { why = "; something is in the way on ${of_house(c.w.stairs[i].name, c.w.stairs[i].house)}" } }
+        out.push("no way to ${p.name} at ${spot(p.pos)}, ${c.w.where_is(p.pos)}$why")
+    }
+    c.w.stops.len() - 1
+}
+fn body_stops(c: Case, mut out: Vec<str>) -> u64 {
+    if c.k.body == .NotAsked { return 0 }
+    if c.k.body == .Stopped { out.push("it stops at ${spot(c.k.stuck)}, ${c.w.where_is(c.k.stuck)}, on its way to ${spot(c.k.toward)}") }
+    1
+}
+fn Stair.under(s: Stair, r: Room) -> bool { s.house == r.house && r.pos.y > s.foot.y + 1.0 }
+/// Whether a room is cut off because nobody gets up the stair to it: that is one fault, not two.
+fn Case.by_stair(c: Case, r: Room) -> bool {
+    c.k.too_steep.any({ i => c.w.stairs[i].under(r) }) || c.k.barred.any({ b => c.w.stairs[b.0].under(r) })
+}
+/// The rooms that are cut off by a stair, in words.
+fn Case.behind(c: Case, i: u64) -> str {
+    let gone = [(if c.w.rooms[q].name == "" { "a room" } else { c.w.rooms[q].name.clone() }) for q in c.k.lost_rooms if c.w.stairs[i].under(c.w.rooms[q])]
+    if gone.len() == 0 { "" } else { "; behind it: ${std.text.join(gone, ", ")}" }
+}
+fn stair_barred(c: Case, mut out: Vec<str>) -> u64 {
+    let rest: Vec<str> = []
+    for (i, at) in c.k.barred {
+        let s: view Stair = c.w.stairs[i]
+        let text = "${of_house(s.name, s.house)} at ${spot(s.foot)}, ${whole(s.steep())} degrees, stops a body at ${spot(at)}${c.behind(i)}"
+        if text.contains("behind it") { out.push(text) } else { rest.push(text) }
+    }
+    for t in move rest { out.push(t) }
+    c.w.stairs.len()
+}
+fn stair_steep(c: Case, mut out: Vec<str>) -> u64 {
+    // Stairs that cut something off come first.
+    let rest: Vec<str> = []
+    for i in c.k.too_steep {
+        let s: view Stair = c.w.stairs[i]
+        let text = "${of_house(s.name, s.house)} at ${spot(s.foot)} rises ${whole(s.steep())} degrees, a body climbs ${whole(c.who.max_slope * 57.29578)}${c.behind(i)}"
+        if text.contains("behind it") { out.push(text) } else { rest.push(text) }
+    }
+    for t in move rest { out.push(t) }
+    c.w.stairs.len()
+}
+fn Case.halt(c: Case, i: u64, room: bool) -> str {
+    for h in c.k.halts { if h.0 == i && h.1 == room { return "; the body stops at ${spot(h.2)}, ${c.w.where_is(h.2)}" } }
+    ""
+}
+fn cut_off(c: Case, mut out: Vec<str>) -> u64 {
+    if !c.k.start { return 0 }
+    for i in c.k.lost_places { out.push("${c.w.places[i].name} at ${spot(c.w.places[i].pos)}${c.halt(i, false)}") }
+    for i in c.k.lost_rooms { if !c.by_stair(c.w.rooms[i]) { out.push("${of_house(if c.w.rooms[i].name == "" { "a room" } else { c.w.rooms[i].name.clone() }, c.w.rooms[i].house)} at ${spot(c.w.rooms[i].pos)}${c.halt(i, true)}") } }
+    c.w.places.len() + c.w.rooms.len()
+}
+fn Case.ray(c: Case, from: math.Vec3, way: math.Vec3, far: f32) -> Option<f32> { if c.f.world.ray(from, way, far, phys.Filter {}) is .Some(h) { .Some(h.t) } else { .None } }
+fn stair_nowhere(c: Case, mut out: Vec<str>) -> u64 {
+    for s in c.w.stairs {
+        let d = v3(s.head.x - s.foot.x, 0.0, s.head.z - s.foot.z).normalize_or_zero()
+        if d.length() < 0.5 { continue }
+        let side = v3(-d.z, 0.0, d.x)
+        for (end, on, name) in [(s.head, d, "top"), (s.foot, d.neg(), "foot")] {
+            // Somewhere to step off: ahead, or to a side, a floor with nothing in the way.
+            let free = false
+            for q in [on.scale(0.45), on.scale(0.45).add(side.scale(s.wide * 0.5 + 0.35)), on.scale(0.45).sub(side.scale(s.wide * 0.5 + 0.35)), side.scale(s.wide * 0.5 + 0.35).add(on.scale(-0.2)), side.scale(-(s.wide * 0.5 + 0.35)).add(on.scale(-0.2))] {
+                let eye = end.add(v3(0.0, 0.9, 0.0))
+                if c.ray(eye, q.normalize_or_zero(), q.length()) is .Some(_) { continue }
+                if c.ray(eye.add(q), math.Vec3.NEG_Y, 1.45) is .Some(t) { if t > 0.4 { free = true } }
+            }
+            if !free { out.push("${of_house(s.name, s.house)} has no floor at its $name, ${spot(end)}") }
+        }
+    }
+    c.w.stairs.len()
+}
+fn door_wall(c: Case, mut out: Vec<str>) -> u64 {
+    for d in c.w.doors {
+        let (s, k) = d.yaw.sin_cos()
+        let through = v3(s, 0.0, k)
+        let along = v3(k, 0.0, -s)
+        for (way, name) in [(through, "one side"), (through.neg(), "the other side")] {
+            // A body's width at the height of its hips and its chest: all of it blocked is a wall, a corner of something is not.
+            let shut: u32 = 0
+            for h in [0.6f32, 1.3] { for a in [-0.22f32, 0.0, 0.22] { if c.ray(d.pos.add(v3(0.0, h, 0.0)).add(along.scale(a * d.wide)), way, 0.65) is .Some(_) { shut += 1 } } }
+            if shut == 6 { out.push("${if d.name == "" { "the door" } else { d.name.clone() }} at ${spot(d.pos)} is walled up on $name") }
+        }
+    }
+    c.w.doors.len()
+}
+fn outside(c: Case, mut out: Vec<str>) -> u64 {
+    if !c.w.closed || !c.k.start { return 0 }
+    let (asked, gaps) = c.w.gaps(c.l, c.k)
+    gaps.sort_by({ a, b => if a.share > b.share { .Less } else if a.share < b.share { .Greater } else { .Equal } })
+    for g in gaps { out.push("at ${spot(g.at)}, ${c.w.where_is(g.at)}, looking ${if g.way.x.abs() > g.way.z.abs() { if g.way.x > 0.0 { "east" } else { "west" } } else if g.way.z > 0.0 { "south" } else { "north" }}: ${tenth((g.share * 100.0).max(0.1))} % of the view") }
+    asked.to_u64()
+}
+fn house_wet(c: Case, mut out: Vec<str>) -> u64 {
+    for h in c.w.houses {
+        let wet: u32 = 0
+        let name = ""
+        for p in [h.pos, h.corner(0), h.corner(1), h.corner(2), h.corner(3)] {
+            if c.w.water_at(p, 0.6) is .Some((y, water)) { if y > h.pos.y - 0.25 {
+                wet += 1
+                name = water
+            } }
+        }
+        if wet > 0 { out.push("${if h.name == "" { "a house" } else { h.name.clone() }} at ${spot(h.pos)} stands in $name with $wet of 5 points") }
+    }
+    c.w.houses.len()
+}
+fn river_uphill(c: Case, mut out: Vec<str>) -> u64 {
+    let n: u64 = 0
+    for l in c.w.lines {
+        if l.kind != .River || l.points.len() < 2 { continue }
+        n += 1
+        let (low, most, at) = (l.points[0].y, 0.0f32, l.points[0])
+        for p in l.points {
+            if p.y - low > most {
+                most = p.y - low
+                at = p
+            }
+            low = low.min(p.y)
+        }
+        if most > 0.3 { out.push("${if l.name == "" { "the river" } else { l.name.clone() }} climbs ${tenth(most)} m by ${spot(at)}") }
+    }
+    n
+}
+fn road_steep(c: Case, mut out: Vec<str>) -> u64 {
+    let n: u64 = 0
+    for l in c.w.lines {
+        if l.kind != .Road && l.kind != .Bridge { continue }
+        n += 1
+        let (metres, worst, at) = (0.0f32, 0.0f32, math.Vec3.ZERO)
+        for k in 1..l.points.len() {
+            let (a, b) = (l.points[k - 1], l.points[k])
+            let d = flat(a, b)
+            if d < 0.3 { continue }
+            let g = (b.y - a.y).abs() / d
+            // 20 degrees.
+            if g > 0.364 { metres += d }
+            if g > worst {
+                worst = g
+                at = a
+            }
+        }
+        if metres > 2.0 { out.push("${if l.name == "" { "a road" } else { l.name.clone() }}: ${whole(metres)} m steeper than 20 degrees, ${whole(worst.atan() * 57.29578)} at ${spot(at)}") }
+    }
+    n
+}
+fn road_wet(c: Case, mut out: Vec<str>) -> u64 {
+    let n: u64 = 0
+    for l in c.w.lines {
+        if l.kind != .Road { continue }
+        n += 1
+        for p in l.points {
+            let .Some((y, water)) = c.w.water_at(p, 0.5) else { continue }
+            if y < p.y + 0.15 || c.w.lines.any({ b => b.kind == .Bridge && b.near(p).0 < b.width * 0.5 + 2.0 }) { continue }
+            out.push("${if l.name == "" { "a road" } else { l.name.clone() }} lies ${tenth(y - p.y)} m under $water at ${spot(p)}")
+            break
+        }
+    }
+    n
+}
+fn tree_air(c: Case, mut out: Vec<str>) -> u64 {
+    for t in c.w.trees {
+        let .Some(h) = c.w.land_at(t.pos) else { continue }
+        if t.pos.y - h < 0.45 { continue }
+        // It may stand on a wall or a terrace.
+        if c.ray(t.pos.add(v3(0.0, 0.2, 0.0)), math.Vec3.NEG_Y, 0.65) is .Some(_) { continue }
+        out.push("a tree at ${spot(t.pos)} hangs ${tenth(t.pos.y - h)} m over the ground")
+    }
+    c.w.trees.len()
+}
+fn tree_place(c: Case, mut out: Vec<str>) -> u64 {
+    let n: u64 = 0
+    // Only streets, rivers and houses near a tree are asked: a wood has thousands of trees.
+    let boxes = [l.box() for l in c.w.lines]
+    for t in c.w.trees {
+        if t.trunk <= 0.0 { continue }
+        n += 1
+        let said = false
+        for i in 0..c.w.lines.len() {
+            let l: view Line = c.w.lines[i]
+            if l.kind != .Road || said || t.pos.x < boxes[i].min.x || t.pos.x > boxes[i].max.x || t.pos.z < boxes[i].min.z || t.pos.z > boxes[i].max.z { continue }
+            let (d, y, half) = l.near(t.pos)
+            if d < half - 0.1 && (y - t.pos.y).abs() < 3.0 {
+                out.push("a tree at ${spot(t.pos)} stands on ${if l.name == "" { "a road" } else { l.name.clone() }}")
+                said = true
+            }
+        }
+        for h in c.w.houses { if !said && flat(h.pos, t.pos) < std.f32.hypot(h.half_x, h.half_z) * 1.5 + 1.0 && h.holds(t.pos, -0.2) {
+            out.push("a tree at ${spot(t.pos)} stands in ${if h.name == "" { "a house" } else { h.name.clone() }}")
+            said = true
+        } }
+        if said || !c.w.lines.any({ l => l.kind == .River || l.kind == .Lake }) && c.w.sea < -1.0e8 { continue }
+        if c.w.water_at(t.pos, 0.7) is .Some((y, water)) { if y > t.pos.y + 0.4 { out.push("a tree at ${spot(t.pos)} stands ${tenth(y - t.pos.y)} m deep in $water") } }
+    }
+    n
+}
+fn Line.box(l: Line) -> math.Aabb {
+    let (b, more) = (math.Aabb.EMPTY, 0.0f32)
+    for i in 0..l.points.len() {
+        b = b.expand(l.points[i])
+        more = more.max(l.half(i))
+    }
+    math.Aabb { min: b.min.sub(math.Vec3.splat(more)), max: b.max.add(math.Vec3.splat(more)) }
+}
+fn Room.holds(r: Room, p: math.Vec3) -> bool { House { pos: r.pos, half_x: r.size.x * 0.5, half_z: r.size.z * 0.5, yaw: r.yaw }.holds(p, 0.3) && (p.y - r.pos.y).abs() < r.size.y.max(2.5) }
+fn useless(c: Case, mut out: Vec<str>) -> u64 {
+    let (n, named): (u64, bool) = (0, c.w.rooms.any({ r => !r.way && r.name != "" }))
+    if !named { return 0 }
+    for r in c.w.rooms {
+        if r.way || r.links.len() == 0 { continue }
+        n += 1
+        if r.name == "" { out.push("nobody knows what the room at ${spot(r.pos)} is for") } else if r.links.len() == 1 && c.w.pieces.len() > 0 && !c.w.pieces.any({ p => r.holds(p.pos) }) && !c.w.places.any({ p => r.holds(p.pos) }) && !c.w.stops.any({ p => r.holds(p.pos) }) { out.push("the ${r.name} at ${spot(r.pos)} is a dead end with nothing in it") }
+    }
+    n
+}
+fn notes(c: Case, wrong: bool, mut out: Vec<str>) -> u64 {
+    for n in c.w.notes { if n.wrong == wrong { out.push(if n.text.ends_with(".") { n.text[0..n.text.len() - 1].clone() } else { n.text.clone() }) } }
+    1
+}
+/// Metres of the longest stretch of the way with nothing within 15 m of it, and where it begins.
+fn Case.empty(c: Case) -> (f32, math.Vec3) {
+    let (most, at, now, from): (f32, math.Vec3, f32, math.Vec3) = (0.0, math.Vec3.ZERO, 0.0, math.Vec3.ZERO)
+    for (p, _) in c.k.along(3.0) {
+        let some = c.w.pieces.any({ q => q.pos.distance(p) < 15.0 }) || c.w.houses.any({ q => q.holds(p, 15.0) }) || c.w.places.any({ q => q.pos.distance(p) < 15.0 }) || c.w.doors.any({ q => q.pos.distance(p) < 15.0 }) || c.w.lines.any({ q => q.kind == .Bridge && q.near(p).0 < 15.0 })
+        if some {
+            now = 0.0
+            continue
+        }
+        if now == 0.0 { from = p }
+        now += 3.0
+        if now > most {
+            most = now
+            at = from
+        }
+    }
+    (most, at)
+}
+fn empty_way(c: Case, mut out: Vec<str>) -> u64 {
+    // Bare land has nothing on it, and nobody expected it.
+    if c.k.turns.len() < 2 || c.w.pieces.len() + c.w.houses.len() + c.w.places.len() + c.w.doors.len() < 3 { return 0 }
+    let (metres, at) = c.empty()
+    if metres > 120.0 { out.push("${whole(metres)} m from ${spot(at)} on, ${whole(metres / PACE)} s at a run, with no house, place, door, bridge or thing within 15 m") }
+    1
+}
+/// Ways round, more than one way to the same room: 0 is a tree.
+fn World.loops(w: World) -> i32 {
+    let (edges, group): (i32, Vec<u64>) = (0, [i for i in 0..w.rooms.len()])
+    let sets = w.rooms.len().to_i32()
+    for i in 0..w.rooms.len() { for q in w.rooms[i].links {
+        let j = q.to_u64()
+        if j <= i { continue }
+        edges += 1
+        let (a, b) = (group[i], group[j])
+        if a == b { continue }
+        sets -= 1
+        for g in mut group { if g == b { g = a } }
+    } }
+    edges - (w.rooms.len().to_i32() - sets)
+}
+fn World.netted(w: World) -> bool { w.rooms.any({ r => r.links.len() > 0 }) }
+fn no_loop(c: Case, mut out: Vec<str>) -> u64 {
+    let n: u64 = 0
+    for r in c.w.rooms { if !r.way && r.links.len() > 0 { n += 1 } }
+    if n < 5 || !c.w.netted() { return 0 }
+    if c.w.loops() == 0 { out.push("$n rooms and no way round: who has been at an end walks back the way they came") }
+    1
+}
+fn dead_ends(c: Case, mut out: Vec<str>) -> u64 {
+    if !c.w.netted() { return 0 }
+    let (n, ends): (u64, Vec<str>) = (0, [])
+    for r in c.w.rooms {
+        if r.way || r.links.len() == 0 { continue }
+        n += 1
+        // Where one begins and where one wants to go may be an end.
+        if r.links.len() == 1 && !r.holds(c.w.stops[0].pos) && !r.holds(c.w.stops[c.w.stops.len() - 1].pos) { ends.push(if r.name == "" { "a room" } else { r.name.clone() }) }
+    }
+    if n < 5 || ends.len() * 10 < n * 3 { return 0 }
+    for e in move ends { out.push(e) }
+    n
+}
+/// The largest room, and how many times as large as the middle one it is.
+fn World.hall(w: World) -> Option<(str, f32)> {
+    let (sizes, best, name): (Vec<f32>, f32, str) = ([], 0.0, "")
+    for r in w.rooms {
+        if r.way { continue }
+        // Height counts as well: a dome stands out as a wide hall does.
+        let v = r.size.x * r.size.z * r.size.y.max(2.0).sqrt()
+        sizes.push(v)
+        if v > best {
+            best = v
+            name = r.name.clone()
+        }
+    }
+    if sizes.len() < 5 { return .None }
+    sizes.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    .Some((name, best / sizes[sizes.len() / 2].max(0.01)))
+}
+fn no_hall(c: Case, mut out: Vec<str>) -> u64 {
+    if !c.w.netted() { return 0 }
+    let .Some((name, times)) = c.w.hall() else { return 0 }
+    if times < 1.8 { out.push("the largest, ${if name == "" { "a room" } else { name }}, is only ${tenth(times)} times the middle one") }
+    1
+}
+fn one_corner(c: Case, mut out: Vec<str>) -> u64 {
+    if !c.w.whole || c.w.places.len() + c.w.houses.len() < 4 { return 0 }
+    let (all, b) = (c.w.bounds(), math.Aabb.EMPTY)
+    for p in c.w.places { b = b.expand(p.pos) }
+    for p in c.w.houses { b = b.expand(p.pos) }
+    let share = ((b.max.x - b.min.x) / (all.max.x - all.min.x).max(1.0)).max((b.max.z - b.min.z) / (all.max.z - all.min.z).max(1.0))
+    let off = (((b.max.x + b.min.x) * 0.5 - (all.max.x + all.min.x) * 0.5) / (all.max.x - all.min.x).max(1.0)).abs().max((((b.max.z + b.min.z) * 0.5 - (all.max.z + all.min.z) * 0.5) / (all.max.z - all.min.z).max(1.0)).abs())
+    if share < 0.4 && off > 0.15 { out.push("${c.w.places.len() + c.w.houses.len()} places and houses within ${whole((b.max.x - b.min.x).max(b.max.z - b.min.z))} m of ${whole((all.max.x - all.min.x).max(all.max.z - all.min.z))}, to one side") }
+    1
+}
+/// The piece that comes most often within 12 m of the walker, how often, and where.
+fn Case.again(c: Case) -> (str, u32, math.Vec3) {
+    let (name, most, at): (str, u32, math.Vec3) = ("", 0, math.Vec3.ZERO)
+    for (p, _) in c.k.along(4.0) {
+        let (names, count, all): (Vec<str>, Vec<u32>, u32) = ([], [], 0)
+        for q in c.w.pieces {
+            if flat(q.pos, p) > 12.0 || (q.pos.y - p.y).abs() > 3.0 { continue }
+            all += 1
+            let i: u64 = 0
+            while i < names.len() && names[i] != q.name { i += 1 }
+            if i == names.len() {
+                names.push(q.name.clone())
+                count.push(0)
+            }
+            count[i] += 1
+        }
+        // Many of one kind among many others is a full room; half of all that stands there is a row of the same.
+        for i in 0..names.len() { if count[i] > most && count[i] * 2 >= all {
+            most = count[i]
+            name = names[i].clone()
+            at = p
+        } }
+    }
+    (name, most, at)
+}
+fn same_again(c: Case, mut out: Vec<str>) -> u64 {
+    if c.w.pieces.len() < 2 || c.k.turns.len() < 2 { return 0 }
+    let (name, n, at) = c.again()
+    if n >= 8 { out.push("$n times \"$name\" within 12 m of ${spot(at)}, half of all that stands there") }
+    1
+}

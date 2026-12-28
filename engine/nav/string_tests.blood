@@ -1,0 +1,182 @@
+namespace nav
+
+priv fn on_map(x: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, 0.0, z) }
+/// A goal behind the apex lies outside the view on both sides.
+test "a goal behind the view is as far as it is over the nearest point of the opening" {
+    let v = Reach { right: on_map(-3.0, 1.0), left: on_map(1.0, 1.0), ..Reach.start(on_map(0.0, 0.0), 0.0, 0) }
+    assert (v.onto(on_map(1.0, -1.0)) - 10.0f32.sqrt()).abs() < 0.001
+    // Seen, and beyond the one corner and the other.
+    assert (v.onto(on_map(0.0, 4.0)) - 4.0).abs() < 0.001
+    assert (v.onto(on_map(5.0, 1.0)) - 2.0f32.sqrt() - 4.0).abs() < 0.001
+    assert (v.onto(on_map(-5.0, 1.0)) - 10.0f32.sqrt() - 2.0).abs() < 0.001
+}
+/// As at a bend right behind another one: the right side is still where the string turned, and the next portal lies past the left one.
+test "a side on the corner takes no corner past the other side" {
+    let v = Reach { left: on_map(1.0, 1.0), left_at: 1, ..Reach.start(on_map(0.0, 0.0), 0.0, 0) }
+    assert v.narrow(on_map(3.0, 1.0), on_map(3.0, 2.0), 2) is .Left
+    // Up to there it does.
+    let w = Reach { left: on_map(1.0, 1.0), left_at: 1, ..Reach.start(on_map(0.0, 0.0), 0.0, 0) }
+    assert w.narrow(on_map(0.5, 1.0), on_map(1.0, 1.00001), 2) is .Straight
+    assert w.right_at == 2 && w.left_at == 2
+}
+/// Far from the middle of a world the last bit of a place is a millimetre. Two past a portal it is seen from behind, and the string bends round that portal's own corner:
+/// asked to go on from the corner before, it stood on the same one for ever.
+test "a start just past its first portal comes to an end" {
+    let (from, right, left) = (on_map(0.0, 0.302), on_map(-0.6, 0.3), on_map(0.6, 0.3))
+    let s = Search.new()
+    s.begin(10)
+    s.reach(0.0, Label.new(0, 0, NOWHERE, NOWHERE, Reach.start(from, 0.0, 0), from, from))
+    let q = s.onward(0, right, left)
+    assert q.left_at == 1 && flat_same(q.apex, right)
+    s.reach(0.0, Label.new(1, 0, 0, 0, q, right, left))
+    assert s.onward(1, on_map(0.0, 2.0), on_map(0.0, 2.0)).onto(on_map(0.0, 2.0)) < 3.0
+}
+test "a portal that the string stands on bounds nothing" {
+    let v = Reach.start(on_map(0.0, 0.3), 0.0, 0)
+    assert v.narrow(on_map(-0.6, 0.3), on_map(0.6, 0.3), 1) is .Straight
+    assert flat_same(v.left, v.apex) && flat_same(v.right, v.apex)
+}
+
+/// A row of triangles, each on a side of the one before. It may wind over itself, as ways on two storeys do.
+priv struct Strip { right: Vec<math.Vec3> = [], left: Vec<math.Vec3> = [], end: math.Vec3 }
+priv fn sleeve(seed: u64, n: u64) -> Strip {
+    let s = Strip { end: on_map(0.0, 0.0) }
+    let (r, l) = (on_map(-0.6, 0.3), on_map(0.6, 0.3))
+    let turn = noise(seed, 1) * 1.3 - 0.15
+    let k: u64 = 10
+    while s.right.len() < n {
+        // Ends of a portal that is met twice differ in their last bits, as they do from tile to tile.
+        let hair = (noise(seed, k + 3) - 0.5) * 0.00004
+        s.right.push(on_map(r.x + hair, r.z - hair))
+        s.left.push(on_map(l.x - hair, l.z + hair))
+        if noise(seed, k + 4) < 0.1 {
+            s.right.push(r)
+            s.left.push(l)
+        }
+        // The next corner lies beyond the portal, on the grid of the voxels.
+        let (dx, dz) = (l.x - r.x, l.z - r.z)
+        let mid = on_map((l.x + r.x) * 0.5, (l.z + r.z) * 0.5)
+        loop {
+            k += 5
+            let p = on_map(((mid.x + noise(seed, k) * 4.0 - 2.0) / 0.3).round() * 0.3, ((mid.z + noise(seed, k + 1) * 4.0 - 2.0) / 0.3).round() * 0.3)
+            if (p.x - r.x) * dz - (p.z - r.z) * dx > -0.05 { continue }
+            s.end = r.add(l).add(p).scale(1.0 / 3.0)
+            if noise(seed, k + 2) < turn { r = p } else { l = p }
+            break
+        }
+    }
+    s
+}
+/// Does the straight line from `a` to `b` pass portals `i` to `j`, in their order?
+priv fn passes(s: Strip, a: math.Vec3, b: math.Vec3, i: u64, j: u64) -> bool {
+    let from: f32 = 0.0
+    for k in i..j {
+        let (r, l) = (s.right[k], s.left[k])
+        let (da, db) = (side_of(r, l, a) / r.distance(l), side_of(r, l, b) / r.distance(l))
+        if da.abs() < 0.0015 && db.abs() < 0.0015 { continue }
+        if da < -0.0015 || db > 0.0015 { return false }
+        let t = da / (da - db)
+        if t < from - 0.01 { return false }
+        from = from.max(t)
+        let q = a.mix(b, t.max(0.0).min(1.0))
+        if q.distance(r) + q.distance(l) > r.distance(l) + 0.0015 { return false }
+    }
+    true
+}
+/// The shortest string by trying every corner after every other one.
+priv fn taut(s: Strip, from: math.Vec3) -> f32 {
+    let n = s.right.len()
+    let (corner, best): (Vec<math.Vec3>, Vec<f32>) = ([from], [0.0])
+    for k in 0..n {
+        corner.push(s.right[k])
+        corner.push(s.left[k])
+    }
+    corner.push(s.end)
+    for j in 1..corner.len() {
+        let to = std.num.min((j - 1) / 2, n)
+        let least = std.f32.INFINITY
+        for i in 0..j {
+            let first = (i + 1) / 2
+            if first > to + 1 || best[i] + corner[i].distance(corner[j]) >= least { continue }
+            if first >= to || passes(s, corner[i], corner[j], first, to) { least = best[i] + corner[i].distance(corner[j]) }
+        }
+        best.push(least)
+    }
+    best[corner.len() - 1]
+}
+test "the string of a search is as long as the shortest one through its portals" {
+    let s = Search.new()
+    let (wrong, worst, said) = (0u32, 0.0f32, "")
+    for seed in 0..10000u64 {
+        let t = sleeve(seed, 2 + seed / 5 % 23)
+        let hair = (noise(seed, 5) - 0.5) * 0.0012
+        let from = match seed % 5 {
+            0 => on_map(0.0, 0.3 + hair),
+            1 => on_map(-0.6, 0.3 + hair),
+            2 => on_map(0.6 + hair, 0.3),
+            3 => on_map(-0.6 - hair, 0.3 - hair),
+            _ => on_map(0.0, 0.0),
+        }
+        s.begin(100)
+        s.reach(0.0, Label.new(0, 0, NOWHERE, NOWHERE, Reach.start(from, 0.0, 0), from, from))
+        for k in 0..t.right.len() {
+            let q = s.onward(k.to_u32(), t.right[k], t.left[k])
+            s.reach(0.0, Label.new(k.to_u32() + 1, 0, 0, k.to_u32(), q, t.right[k], t.left[k]))
+        }
+        let (got, want) = (s.onward(s.used.to_u32() - 1, t.end, t.end).onto(t.end), taut(t, from))
+        if (got - want).abs() > 0.01 {
+            wrong += 1
+            if (got - want).abs() > worst {
+                worst = (got - want).abs()
+                said = "strip $seed: $got instead of $want"
+            }
+        }
+    }
+    assert "$wrong wrong; $said" == "0 wrong; "
+}
+/// The same with nothing kept and nothing taken together: one portal after the other, and from the corner again after every bend.
+priv fn plainly(t: Strip, from: math.Vec3, n: u64) -> Reach {
+    let v = Reach.start(from, 0.0, 0)
+    let k: u64 = 1
+    while k <= n {
+        let b = v.narrow(t.right[k - 1], t.left[k - 1], k.to_u32())
+        if b is .Straight { k += 1 } else {
+            v.bend(b)
+            k = v.left_at.to_u64() + 1
+        }
+    }
+    v
+}
+test "what a search keeps of its strings changes no bit of them" {
+    let s = Search.new()
+    let (other, long) = (0u32, 0u32)
+    for seed in 0..2000u64 {
+        let t = sleeve(seed, 30)
+        let from = on_map(noise(seed, 6) * 1.2 - 0.6, 0.0)
+        s.begin(100)
+        s.reach(0.0, Label.new(0, 0, NOWHERE, NOWHERE, Reach.start(from, 0.0, 0), from, from))
+        for k in 0..t.right.len() {
+            let (q, v) = (s.onward(k.to_u32(), t.right[k], t.left[k]), plainly(t, from, k + 1))
+            if q.g != v.g || q.apex != v.apex || q.left != v.left || q.right != v.right || q.left_at != v.left_at || q.right_at != v.right_at || q.turn != v.turn { other += 1 }
+            s.reach(0.0, Label.new(k.to_u32() + 1, 0, 0, k.to_u32(), q, t.right[k], t.left[k]))
+            if s.pool[k].bent_left || s.pool[k].bent_right { long += 1 }
+        }
+    }
+    assert other == 0
+    // Long enough that something was kept.
+    assert long > 100
+}
+test "the heap gives out the least first" {
+    let s = Search.new()
+    s.begin(1)
+    for n in 1..60u64 {
+        for i in 0..n { s.push(Entry { f: (noise(n, i) * 20.0).floor(), r: i.to_u32() }) }
+        let last: f32 = -1.0
+        for _i in 0..n {
+            let e = s.pop()
+            assert e.f >= last && e.f == (noise(n, e.r.to_u64()) * 20.0).floor()
+            last = e.f
+        }
+        assert s.size == 0
+    }
+}

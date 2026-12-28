@@ -1,0 +1,168 @@
+namespace nav
+
+/// Rough land, no jumps: many small things in the way.
+priv fn rough(seed: u64) -> geo.Heights {
+    let k = seed.to_f32()
+    geo.Heights.from_fn(161, 1.25) { x, z => (x * 0.11 + k).sin() * (z * 0.09 - k * 0.7).cos() * 5.0 + (x * 0.37 + z * 0.21 + k * 2.1).sin() * 1.2 + (x * 0.9 - z * 0.7 + k).sin() * 0.35 }
+}
+/// The corners a shortest way over a mesh of one floor can turn at, each a hair out from what it goes round, and which of them see each other.
+/// It asks `raycast` alone, so it shares nothing with the search.
+struct Sight { spots: Vec<Spot> = [], first: Vec<u32> = [], to: Vec<u32> = [], far: Vec<f32> = [], dist: Vec<f32> = [] }
+priv fn within(m: Mesh, x: f32, z: f32) -> u32 {
+    let t = m.tile_at(x, z)
+    if t < 0 { return NOWHERE }
+    let k = t.to_u64()
+    for i in 0..m.tiles[k].poly.len() { if m.tiles[k].closest(m.tiles[k].poly[i], x, z).0 == 0.0 { return make_ref(k, i) } }
+    NOWHERE
+}
+/// Is the straight line free? A ray along a wall or through a corner is asked again a hair to each side.
+priv fn clear(m: Mesh, a: Spot, b: math.Vec3) -> bool {
+    let (dx, dz) = (b.x - a.pos.x, b.z - a.pos.z)
+    let l = (dx * dx + dz * dz).sqrt().max(0.001)
+    for k in [0.0f32, 0.001, -0.001] {
+        let (ox, oz) = (dz / l * k, -dx / l * k)
+        let r = if k == 0.0 { a.poly } else { within(m, a.pos.x + ox, a.pos.z + oz) }
+        if r != NOWHERE && m.raycast(Spot { poly: r, pos: a.pos.add(math.Vec3.new(ox, 0.0, oz)) }, b.add(math.Vec3.new(ox, 0.0, oz)), Filter {}).t >= 1.0 { return true }
+    }
+    false
+}
+/// Two millimetres in from the edge of its polygon.
+priv fn inward(m: Mesh, a: Spot) -> Spot {
+    let c = m.tiles[tile_of(a.poly)].poly[poly_of(a.poly)].mid.sub(a.pos)
+    let l = (c.x * c.x + c.z * c.z).sqrt().max(0.002)
+    Spot { poly: a.poly, pos: a.pos.add(math.Vec3.new(c.x / l * 0.002, 0.0, c.z / l * 0.002)) }
+}
+priv fn sight(m: Mesh, reach: f32) -> Sight {
+    let g = Sight {}
+    let seen: Set<(i32, i32)> = Set.new()
+    for t in m.tiles { for p in t.poly { for n in 0..p.n.to_u64() {
+        let c = t.vert[p.v[n].to_u64()]
+        if !seen.insert(((c.x * 200.0).round().to_i32(), (c.z * 200.0).round().to_i32())) { continue }
+        let open: Vec<bool> = []
+        for k in 0..16u32 {
+            let a = (k.to_f32() + 0.37) * 0.3926991
+            open.push(within(m, c.x + a.cos() * 0.004, c.z + a.sin() * 0.004) != NOWHERE)
+        }
+        // The widest run of open directions; more than half a turn makes it a corner to go round.
+        let (best, mid): (u64, f32) = (0, 0.0)
+        for k in 0..16u64 {
+            let n: u64 = 0
+            while n < 16 && open[(k + n) % 16] { n += 1 }
+            if n > best {
+                best = n
+                mid = (k.to_f32() + (n.to_f32() - 1.0) * 0.5 + 0.37) * 0.3926991
+            }
+        }
+        if best < 9 || best == 16 { continue }
+        let at = math.Vec3.new(c.x + mid.cos() * 0.0015, c.y, c.z + mid.sin() * 0.0015)
+        let r = within(m, at.x, at.z)
+        if r != NOWHERE { g.spots.push(Spot { poly: r, pos: at }) }
+    } } }
+    for i in 0..g.spots.len() {
+        g.first.push(g.to.len().to_u32())
+        for j in 0..g.spots.len() {
+            let d = g.spots[i].pos.distance(g.spots[j].pos)
+            if i == j || d > reach || !clear(m, g.spots[i], g.spots[j].pos) { continue }
+            g.to.push(j.to_u32())
+            g.far.push(d)
+        }
+    }
+    g.first.push(g.to.len().to_u32())
+    g
+}
+/// The length of the shortest way, or `most` when there is none below it.
+priv fn Sight.length(mut g: Sight, m: Mesh, mut s: Search, a: Spot, b: Spot, most: f32) -> f32 {
+    if clear(m, a, b.pos) { return a.pos.distance(b.pos) }
+    let n = g.spots.len()
+    g.dist = Vec.filled(n, most)
+    let last = Vec.filled(n, most)
+    let best = most
+    s.size = 0
+    for i in 0..n {
+        let q = g.spots[i].pos
+        let (d, e) = (a.pos.distance(q), q.distance(b.pos))
+        if d + e >= most { continue }
+        if clear(m, b, q) { last[i] = e }
+        if clear(m, a, q) {
+            g.dist[i] = d
+            s.push(Entry { f: d, r: i.to_u32() })
+        }
+    }
+    while s.size > 0 {
+        let e = s.pop()
+        let i = e.r.to_u64()
+        if e.f >= best { break }
+        if e.f > g.dist[i] { continue }
+        best = best.min(e.f + last[i])
+        for k in g.first[i].to_u64()..g.first[i + 1].to_u64() {
+            let j = g.to[k].to_u64()
+            if e.f + g.far[k] >= g.dist[j] { continue }
+            g.dist[j] = e.f + g.far[k]
+            s.push(Entry { f: g.dist[j], r: g.to[k] })
+        }
+    }
+    best
+}
+/// What was counted: ways asked for in both directions, those longer one way than back, not as long as believed, and longer than the truth by a hundredth and by a tenth.
+@derive(Copy) priv struct Tally { ways: u32 = 0, uneven: u32 = 0, unlike: u32 = 0, hair: u32 = 0, long: u32 = 0 }
+priv struct Land { m: Mesh, g: geo.Heights, t: Tally = Tally {} }
+priv fn Land.count(mut l: Land, n: u64, truth: bool) {
+    let (s, aux) = (Search.new(), Search.new())
+    let v = if truth { sight(l.m, 20.0) } else { Sight {} }
+    for i in 0..n {
+        let a = math.Vec3.new(noise(1, i) * 180.0 - 90.0, 0.0, noise(2, i) * 180.0 - 90.0)
+        let b = math.Vec3.new(a.x + noise(3, i) * 16.0 - 8.0, 0.0, a.z + noise(4, i) * 16.0 - 8.0)
+        a.y = l.g.height(a.x, a.z)
+        b.y = l.g.height(b.x, b.z)
+        let (from, to) = (l.m.nearest(a, 2.0), l.m.nearest(b, 2.0))
+        if !from.found() || !to.found() { continue }
+        let p = l.m.path_between(mut s, from, to, Filter {})
+        let q = l.m.path_between(mut s, to, from, Filter {})
+        if p.partial || q.partial { continue }
+        l.t.ways += 1
+        let (long, short) = (p.length.max(q.length), p.length.min(q.length))
+        if long > short * 1.1 + 0.3 { l.t.uneven += 1 }
+        for (d, c) in [(p.length, p.cost), (q.length, q.cost)] { if (d - c).abs() > 0.5 + c * 0.02 { l.t.unlike += 1 } }
+        if !truth { continue }
+        let best = v.length(l.m, mut aux, inward(l.m, from), inward(l.m, to), short + 1.0)
+        for c in [p.cost, q.cost] {
+            if c > best * 1.01 + 0.05 { l.t.hair += 1 }
+            if c > best * 1.1 + 0.3 { l.t.long += 1 }
+        }
+    }
+}
+priv fn tally(lands: u64, n: u64, truth: bool) -> Tally needs { std.tasks.Tasks } {
+    let all: Vec<Land> = []
+    for seed in 0..lands {
+        let g = rough(seed)
+        let w = World.new()
+        w.ground(g)
+        all.push(Land { m: Mesh.bake(w, Bake { cell: 0.3, walker: Walker { radius: 0.35, step: 0.4, slope: 0.6, jump_up: 0.0, jump_far: 0.0, drop: 0.0 } }), g })
+    }
+    par.chunks(mut all, 1) { _, mut c => c[0].count(n, truth) }
+    let t = Tally {}
+    for l in all {
+        let o = l.t
+        t.ways += o.ways
+        t.uneven += o.uneven
+        t.unlike += o.unlike
+        t.hair += o.hair
+        t.long += o.long
+    }
+    t
+}
+/// Before the string and its estimates were mended, 43 of these 17,551 ways were more than a tenth longer one way than back.
+test "short ways are as long there as back, and as long as the search believed" {
+    provide { std.tasks.PoolTasks } {
+        let t = tally(10, 2000, false)
+        assert t.ways > 15000
+        assert "${t.uneven} uneven, ${t.unlike} unlike what was believed" == "0 uneven, 0 unlike what was believed"
+    }
+}
+/// Both directions can be wrong alike, so there is a truth from outside. Of these 5,312 pairs 32 ways were too long by a hundredth before, 11 by a tenth.
+test "short ways are as short as they can be" {
+    provide { std.tasks.PoolTasks } {
+        let t = tally(3, 2000, true)
+        assert t.ways > 5000 && t.long == 0 && t.hair <= 3
+    }
+}

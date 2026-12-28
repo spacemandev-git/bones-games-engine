@@ -181,7 +181,7 @@ It never fails: what the words leave open is dealt by the seed, and what it coul
 **Small and round.** "small and round knight" in a sentence, or `body proportions=round` in a recipe, is a whole way to be drawn: under three heads tall, thick limbs, large eyes, a small nose and mouth.
 It is made for `look painted` and good in `facet`; on the skin of `real` it looks strange.
 
-**As before 0.8.** `drawn as=0.7` in a recipe, or `Options { extra: "drawn as=0.7" }`, gives the shapes and arms of 0.7 again.
+**As before 0.8.** `drawn as=0.7` in a recipe, or `Options { extra: "drawn as=0.7" }`, gives the shapes and arms of 0.7 again. `drawn as=0.8` keeps the face, the hair and the dealt people that `look facet` had before 0.9.
 
 **Of your own.** Three ways, all without a change in the engine:
 

@@ -79,7 +79,7 @@ pub fn recipe(name: str) -> str fails { Bad } {
     for r in RECIPES { if r.0 == name { return r.1.clone() } }
     for r in HEROES { if r.0 == name { return r.1.clone() } }
     for r in WANDERERS { if r.0 == name { return r.1.clone() } }
-    if folk_named(name) is .Some(r) { return r }
+    if held.facets() { if folk_named(name) is .Some(r) { return r } } else if name.starts_with("folk-") || TRADES[..].any({ t => name.starts_with("$t-") }) { fail Bad { why: held.missing("villagers") } }
     fail Bad { why: "no character called \"${name}\"; there are ${std.text.join(names(), ", ")}" }
 }
 /// Names and values of the colours a character can change.
@@ -172,8 +172,11 @@ pub fn from_text_with(name: str, text: str, o: Options, own: |mut Job, mut Sculp
         } }
         if !found { fail Bad { why: "${name} has no colour called \"${c.0}\"; it has ${std.text.join([p.0.clone() for p in j.paints], ", ")}" } }
     }
-    let b = Body { plain: j.facet || j.painted, planes: j.facet, old: j.old()? }
+    let b = Body { plain: j.facet || j.painted, planes: j.facet, old: j.old()?, kept: j.kept() }
     if (j.look == .Real || !b.old && (j.facet || j.painted)) && !have_part(j.lines, "cuirass") && !have_part(j.lines, "pauldrons") { b.slope = 1.0 }
+    // Low-poly people have a carved head, made for a skull as high as in life.
+    let carved = held.facets() && j.facet && !b.kept && (have_part(j.lines, "face") || have_part(j.lines, "beard"))
+    if carved { b.crown = 0.78 }
     for l in j.lines { if l.part == "body" {
         b.height = if o.height > 0.0 { o.height } else { l.num("height", b.height)? }
         b.head = l.num("head", b.head)?
@@ -189,8 +192,9 @@ pub fn from_text_with(name: str, text: str, o: Options, own: |mut Job, mut Sculp
         b.baby = l.num("baby", 0.0)?
         b.age = l.num("age", b.age)?
         b.muscle = l.num("muscle", b.muscle)?
-        b.female = l.num("female", b.female)?
-        b.crown = l.num("crown", 1.0)?
+        // A recipe that says nothing of the sex may tell it by the body.
+        b.female = l.num("female", if carved && b.bust > 0.2 { 1.0 } else { b.female })?
+        b.crown = l.num("crown", b.crown)?
         b.waist = l.num("waist", 1.0)?
         b.shoulders = l.num("shoulders", 1.0)?
         b.slope = l.num("slope", b.slope)?
@@ -201,11 +205,12 @@ pub fn from_text_with(name: str, text: str, o: Options, own: |mut Job, mut Sculp
         let bones = l.word("bones", "all")
         if bones != "all" && bones != "few" { fail Bad { why: "body bones=${bones}: all, or few for people in crowds" } }
         b.crowd = bones == "few"
-        if j.facet && !b.old {
+        b.trial = if j.facet { l.num("trial", 0.0)?.to_u32() } else { 0 }
+        if b.trial > 0 { b.try_build() } else if j.facet && !b.old {
             // Broad is told from slim by less than the numbers say, and heads are a little larger: at ten metres a frame as wide as it is written looks padded.
-            b.chest = leaner(b.chest, 0.94, 0.45)
-            b.limbs = leaner(b.limbs, 0.92, 0.50)
-            b.hips = leaner(b.hips, 1.00, 0.55)
+            b.chest = eased(b.chest, 0.94, 0.45)
+            b.limbs = eased(b.limbs, 0.92, 0.50)
+            b.hips = eased(b.hips, 1.00, 0.55)
             b.belly *= if b.belly > 0.0 { 0.80 } else { 1.0 }
             b.head *= 1.0 + 0.13 * (1.0 - b.baby)
         }
@@ -213,10 +218,17 @@ pub fn from_text_with(name: str, text: str, o: Options, own: |mut Job, mut Sculp
         b.few = l.word("joints", "all") == "few"
         if !j.facet && !j.painted { b.long = l.num("long", 1.0)? }
     } }
+    if carved {
+        // A beard without a face holds on to a plain one.
+        let face = Line { part: "face", text: "face" }
+        for l in j.lines { if l.part == "face" { face = l.clone() } }
+        b.kin = Kin.of(face, b)?
+    }
     j.joints = b.joints()
     if j.painted && held.painted() { b.shape() }
     j.body = b.clone()
     j.gait = b.gait()
+    if b.bent > 0.0 && !have_part(j.lines, "stoop") { j.stoop = 15.0 * b.bent }
     for l in j.lines { if l.part == "gait" { j.gait = gait_of(l, j.gait)? } }
     j.scale = b.height / b.tall()
     j.plan_skirt()?
@@ -232,11 +244,15 @@ pub fn from_text_with(name: str, text: str, o: Options, own: |mut Job, mut Sculp
     for f in j.levels() { j.sculpt.push(Sculpt.new(f)) }
     j
 }
-/// What of a broad frame shows in flat planes.
-fn leaner(x: f32, from: f32, share: f32) -> f32 { if x > from { from + (x - from) * share } else { x } }
 /// Whether the recipe asks for the shapes of Bones 0.7.
 fn Job.old(j: Job) -> bool fails { Bad } {
     for l in j.lines { if l.part == "drawn" { return l.word("as", "now") == "0.7" } }
+    false
+}
+/// Whether it asks for the face and the hair that low-poly people had before 0.9.
+fn Job.kept(j: Job) -> bool { held.older() && is_kept(j.lines) }
+fn is_kept(lines: [Line]) -> bool {
+    for l in lines { if l.part == "drawn" { return l.word("as", "now") != "now" } }
     false
 }
 /// How a body of this build carries itself: heavy ones wide and rocking, children quick and bouncing. Large feet on short legs need room to pass.
@@ -281,6 +297,9 @@ fn Job.read(mut j: Job, text: str, o: Options) fails { Bad } {
     if someone_unseen(all, o.words) { j.look = .Real }
     j.facet = j.look == .Facet
     j.painted = j.look == .Painted
+    if j.facet && !held.facets() { fail Bad { why: held.missing("people of look facet") } }
+    if j.facet && is_kept(all) && !held.older() { fail Bad { why: held.missing("people as Bones 0.7 and 0.8 drew them") } }
+    if !held.beings() && all.any({ l => l.is_being() }) { fail Bad { why: held.missing("people with the head of an animal and no golems") } }
     if j.painted && !held.painted() { fail Bad { why: held.missing("people of look painted") } }
     let seeded = false
     for l in all { if l.part == "seed" {
@@ -288,7 +307,11 @@ fn Job.read(mut j: Job, text: str, o: Options) fails { Bad } {
         // What the recipe does not mention comes from a person met by chance.
         let have = [q.part.clone() for q in all]
         let (dressed, covered) = all_covers(all, j.look.name(), o)?
-        for q in parse(random(l.num("n", 1.0)?.to_u32(), if j.look == .Real { "real" } else { "" }, l.word("style", "folk")))? {
+        let n = l.num("n", 1.0)?.to_u32()
+        // In flat planes the age, the sex and the skin of the recipe rule what is dealt. As Bones 0.8 drew them they did not.
+        let dealt = held.facets() && j.facet && !is_kept(all)
+        for q in parse(if dealt { random_like(n, "facet", l.word("style", "folk"), wish_of(all, n)?) } else { random(n, if j.look == .Real { "real" } else { "" }, l.word("style", "folk")) })? {
+            if dealt && have.contains(q.part) { fill_line(mut all, q) }
             let clothes = q.part == "wear" || q.part == "gear"
             if !clothes && have.contains(q.part) && q.part != "colours" { continue }
             let x = q.clone()
@@ -304,6 +327,7 @@ fn Job.read(mut j: Job, text: str, o: Options) fails { Bad } {
         }
         break
     } }
+    if held.facets() && j.facet && !is_kept(all) { deal_person(mut all)? }
     let easy = j.look != .Plain || seeded
     if easy { j.fill_person(mut all, o.words) }
     let body: Option<Line> = .None
@@ -316,6 +340,8 @@ fn Job.read(mut j: Job, text: str, o: Options) fails { Bad } {
         for i in 0..made.len() {
         let q = made[i].clone()
         q.check(o.words)?
+        // Nothing grows on a bare scalp. In flat planes the line stays: brows and a beard take their colour from it.
+        if q.part == "hair" && q.word("cut", "") == "bald" && !(j.facet && !is_kept(all)) { continue }
         if !l.added && (o.without.contains(q.part) || (!q.name.is_empty() && o.without.contains(q.name))) { continue }
         if q.part == "colours" { for k in q.keys {
             let c = q.tint(k.1)?
@@ -506,7 +532,7 @@ fn Job.layer(mut j: Job, own: [Word]) fails { Bad } {
 fn Job.of_look(mut j: Job, mut s: Sculpt, l: Line) -> bool fails { Bad } {
     match j.look {
         .Plain => false
-        .Facet => j.facet_part(mut s, l)?
+        .Facet => held.facets() && j.facet_part(mut s, l)?
         .Painted => held.painted() && j.painted_part(mut s, l)?
         .Real => j.real_part(mut s, l)?
     }
@@ -629,7 +655,7 @@ fn Job.close(mut j: Job) -> bool fails { Bad } {
     let g = n - 1 - j.locks.len()
     if g == 0 {
         j.hat = Canopy {}
-        if j.look == .Facet {
+        if j.look == .Facet && held.facets() {
             let (meshes, pieces) = s.facets(j.scale, j.level == 0, j.whole)
             j.pieces.push(pieces)
             j.done.push(meshes)
@@ -657,7 +683,10 @@ fn Job.close(mut j: Job) -> bool fails { Bad } {
     true
 }
 /// How many heads tall it stands, chin to crown without hair.
-pub fn Job.heads(j: Job) -> f32 { (j.body.neck_y() / j.body.head + 0.228) / 0.263 }
+pub fn Job.heads(j: Job) -> f32 {
+    let skull = 0.123 * j.body.crown
+    (j.body.neck_y() / j.body.head + 0.105 + skull) / (0.140 + skull)
+}
 /// Share of the work done, 0..1.
 pub fn Job.progress(j: Job) -> f32 { ((if !j.far { j.level } else if j.level < j.sculpt.len() { (j.level + 2) % j.sculpt.len() } else { j.level }).to_f32() + j.at.to_f32() / (j.lines.len() + 1).to_f32()) / LEVELS.len().to_f32() }
 
@@ -694,6 +723,10 @@ pub fn Job.progress(j: Job) -> f32 { ((if !j.far { j.level } else if j.level < j
     pub gait: anim.Style = anim.Style {}
     /// It is drawn and stands as in Bones 0.7: the recipe says `drawn as=0.7`.
     pub old: bool = false
+    /// Its face and hair are those of Bones 0.8.
+    kept: bool = false
+    /// Where a head lies under its carved hair, before the scale; empty without.
+    pillow: Vec<math.Vec3> = []
     pub look: Look = .Plain
     /// How it stands, moves and looks when nobody says otherwise.
     pub manner: Manner = Manner {}
@@ -701,6 +734,8 @@ pub fn Job.progress(j: Job) -> f32 { ((if !j.far { j.level } else if j.level < j
     pub lids: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
     /// How this one smiles, for `anim.FaceRig.smile`.
     pub smile: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    /// How far its brows go, for `anim.FaceRig.bold`.
+    pub bold: f32 = 1.0
     /// Weapons and tools that can be in a hand or stowed.
     pub weapons: Vec<Weapon> = []
     /// What each fist closes on, in the bind pose: +Y out of it on the side of the thumb, +X where the knuckles look.
@@ -758,7 +793,10 @@ fn Cast.measure(mut c: Cast) {
     if c.models.len() == 0 { return }
     if c.models.len() > 2 { c.shell.shod(c.rig, c.models[1].meshes) }
     // What a body lies on when it has fallen, and how far a lantern reaches down.
-    let solid = solid_points(c.models[std.num.min(1, c.models.len() - 1)], c.rig)
+    let near = std.num.min(1, c.models.len() - 1)
+    let solid = solid_points(c.models[near], c.rig, c.combed(near))
+    let head = c.rig.of(anim.HEAD)
+    if head >= 0 { for p in c.pillow { solid.push((head.to_u32(), p)) } }
     c.rig.set_pads(solid)
     let held = c.rig.find("lantern")
     if held >= 0 { for q in solid { if q.0 == held.to_u32() {
@@ -780,16 +818,43 @@ fn Cast.measure(mut c: Cast) {
 }
 /// Every point of a model that is not hair, with the joint it follows most. Nobody lies on
 /// the neck, which is hollow between shoulders and head, and what is worn round it is soft.
-fn solid_points(m: geo.Model, r: anim.Rig) -> Vec<(u32, math.Vec3)> {
+fn solid_points(m: geo.Model, r: anim.Rig, hair: [(u64, Vec<bool>)]) -> Vec<(u32, math.Vec3)> {
     let out: Vec<(u32, math.Vec3)> = []
-    for q in m.meshes {
+    for at in 0..m.meshes.len() {
+        let q = m.meshes[at]
         if q.material == STRANDS || q.joints.len() < q.vertex_count() * 4 { continue }
         for i in 0..q.vertex_count() {
+            if (hair.any { h => h.0 == at && h.1[i] }) { continue }
             let k = i * 4
             for n in 1..4u64 { if q.weights[i * 4 + n] > q.weights[k] { k = i * 4 + n } }
             if q.weights[k] > 0.5 && q.joints[k].to_u64() < r.len() && q.joints[k].to_i32() != r.of(anim.NECK) { out.push((q.joints[k], q.at(i))) }
         }
     }
+    out
+}
+/// Which corners of a level are carved hair, by mesh. That of `drawn as=0.8` counts as solid, as it did then.
+fn Cast.combed(c: Cast, level: u64) -> Vec<(u64, Vec<bool>)> {
+    let out: Vec<(u64, Vec<bool>)> = []
+    if !(c.look is .Facet) || c.kept || level >= c.pieces.len() { return out }
+    for p in c.pieces[level] {
+        if c.parts[p.line.to_u64()] != "hair" { continue }
+        for g in 0..c.models[level].meshes.len() {
+            if c.models[level].meshes[g].material != p.mat { continue }
+            let mine: Vec<bool> = Vec.filled(c.models[level].meshes[g].vertex_count(), false)
+            for i in p.first.to_u64()..(p.first + p.count).to_u64() { mine[c.models[level].meshes[g].idx[i].to_u64()] = true }
+            out.push((g, mine))
+        }
+    }
+    out
+}
+/// Hair gives way under a lying head, so what carries it is the scalp and a finger of hair, whatever the cut.
+fn Body.pillow(b: Body, scale: f32) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for q in [(0.012f32, 0.016f32), (0.06, 0.016), (0.10, 0.016), (0.14, 0.018), (0.18, 0.020), (0.21, 0.024), (0.2284, 0.028)] { for k in 0..12u64 {
+        // Below the ears there is hair only behind.
+        if q.0 < 0.08 && (k < 4 || k > 8) { continue }
+        out.push(at_head(b, b.soft(skull(k.to_f32() / 12.0 * std.f32.TAU, q.0, q.1))).scale(scale))
+    } }
     out
 }
 fn hairy(done: [Vec<geo.Mesh>]) -> bool {
@@ -820,7 +885,7 @@ pub fn Job.finish_with(move j: Job, mut kept: Swatches) -> Cast fails { Bad } {
     let springs: Vec<anim.Spring> = []
     for s in j.springs { springs.push(anim.Spring.new(rig, s.0, s.1 * j.scale, s.2) catch { anim.Bad { why } => { fail Bad { why } } }) }
     let b = j.body
-    let lids = if rig.find("lid_low_l") < 0 { math.Vec2 { x: 0.0, y: 0.0 } } else { j.looks.lids() }
+    let lids = if rig.find("lid_low_l") < 0 { math.Vec2 { x: 0.0, y: 0.0 } } else if b.kin.on { Gaze.of(j.looks, b.kin).lids() } else { j.looks.lids() }
     let loose = std.mem.take(mut j.loose)
     let body = j.bones_below(.Cloak, 0.0)?
     for q in j.laid { body.push(Cone { give: .Gear, ..q }) }
@@ -836,7 +901,7 @@ pub fn Job.finish_with(move j: Job, mut kept: Swatches) -> Cast fails { Bad } {
     } }
     let limbs = fasten(rig, body, j.scale)
     let rests = if rig.find("braid_l1") < 0 || j.painted || j.facet { [] } else { braid_rests(rig, b, j.scale) }
-    let c = Cast { name: j.name.clone(), sockets: j.fixed(rig)?, rig, rests, models, springs, drapes: [Drape.new(rig, h, j.scale) for h in j.hangs], dangles: [Dangle.new(l, j.scale) for l in loose], limbs, height: b.height, eyes: (b.head_at().y + EYE_AT.y * b.head) * j.scale, pieces: j.pieces.clone(), parts: [l.part.clone() for l in j.lines], seed: j.seed, grip: j.grip, gait: j.gait, old: j.body.old, look: j.look, manner: j.manner.clone(), lids, smile: j.smile, weapons: weapons_in(j.weapons, j.scale), fists: [sized(b.fist(0, 0.0), j.scale), sized(b.fist(1, 0.0), j.scale)], rest: j.rest, stoop: j.stoop, coily }
+    let c = Cast { name: j.name.clone(), sockets: j.fixed(rig)?, rig, rests, models, springs, drapes: [Drape.new(rig, h, j.scale) for h in j.hangs], dangles: [Dangle.new(l, j.scale) for l in loose], limbs, height: b.height, eyes: (b.head_at().y + EYE_AT.y * b.head) * j.scale, pieces: j.pieces.clone(), parts: [l.part.clone() for l in j.lines], seed: j.seed, grip: j.grip, gait: j.gait, old: j.body.old, kept: j.body.kept, pillow: if j.facet && !j.kept() && j.has("hair") { j.body.pillow(j.scale) } else { [] }, look: j.look, manner: j.manner.clone(), lids, smile: if b.kin.on { v3(j.smile.x * 1.2, j.smile.y * 1.5, j.smile.z) } else { j.smile }, bold: if b.kin.on { 1.7 } else { 1.0 }, weapons: weapons_in(j.weapons, j.scale), fists: [sized(b.fist(0, 0.0), j.scale), sized(b.fist(1, 0.0), j.scale)], rest: j.rest, stoop: j.stoop, coily }
     c.measure()
     c
 }
@@ -1224,10 +1289,12 @@ fn Job.plan(mut j: Job, l: Line) fails { Bad } {
             for i in 0..6u64 { j.joints.push(anim.Joint { name: LONG_HAIR[i].0, parent: if i % 2 == 0 { "head" } else { LONG_HAIR[i - 1].0 }, at: b.head_at().add(LONG_HAIR[i].1.scale(b.head)) }) }
             for i in [0u64, 2, 4] { j.springs.push((LONG_HAIR[i].0, 0.07, anim.SpringDesc { hertz: 2.2, damping: 0.42, gravity: 3.0, bend: 32.0 })) }
         }
-    } else if l.part == "hair" && j.facet && (l.word("cut", "") == "ponytail" || l.word("cut", "") == "braid") {
-        let at = tail_places(b, if l.has("long") { l.num("long", 0.28)? / 0.28 } else { 1.0 })
+    } else if l.part == "hair" && j.facet && !j.kept() && l.facet_cut() == "braids" { if !j.has("braids") { j.hang_braids() } } else if l.part == "hair" && j.facet && (l.word("cut", "") == "ponytail" || l.word("cut", "") == "braid") {
+        let up_high = l.num("seed", 3.0)?.to_u32() % 2 == 1
+        let at = tail_places(b, if l.has("long") { l.num("long", 0.28)? / 0.28 } else { 1.0 }, up_high)
         for k in 0..3u32 { j.joints.push(anim.Joint { name: "tail${k + 1}", parent: if k == 0 { "head" } else { "tail${k}" }, at: at[k.to_u64()] }) }
-        j.springs.push(("tail1", 0.10, anim.SpringDesc { hertz: 1.9, damping: 0.32, gravity: 7.0, bend: 55.0 }))
+        // A tail from on top is drawn as it hangs: more weight would turn it into the head.
+        j.springs.push(("tail1", 0.10, if up_high && !j.kept() { anim.SpringDesc { hertz: 2.4, damping: 0.32, gravity: 0.8, bend: 16.0 } } else { anim.SpringDesc { hertz: 1.9, damping: 0.32, gravity: 7.0, bend: 55.0 } }))
     } else if l.part == "tail" {
         for k in 0..5u32 { j.joints.push(anim.Joint { name: "tail${k + 1}", parent: if k == 0 { "hips" } else { "tail${k}" }, at: tail_at(b, k) }) }
         j.springs.push(("tail1", 0.12, anim.SpringDesc { hertz: 7.0, damping: 0.55, gravity: 1.5, bend: 40.0 }))
@@ -1449,7 +1516,8 @@ fn Job.has(j: Job, part: str) -> bool {
 /// Flat planes and painted masses have cuts of their own; every other cut is made of strands.
 fn Job.in_strands(j: Job, l: Line) -> bool {
     if !j.facet { return !j.painted || (l.has("cut") && !l.has("style")) }
-    for q in FACET_CUTS { if q == l.word("cut", "swept") { return false } }
+    if !j.kept() { return false }
+    for q in FACET_CUTS_08 { if q == l.word("cut", "swept") { return false } }
     true
 }
 /// The haircut a `hair` line asks for.

@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process'
 import { lock, ROOT } from '../agent/core.mjs'
 import { sources } from './held.mjs'
 import { paint } from './evening.mjs'
-import { named } from '../library-files.mjs'
+import { named, twin } from '../library-files.mjs'
 import { packed, stamp, version } from '../web-version.mjs'
 
 const [g, , option] = process.argv.slice(2)
@@ -47,7 +47,7 @@ async function quick() {
   const code = hash(tree([...config, ...engine, ...own.filter(f => f.endsWith('.blood'))]), process.env.BONES_WASM_LD ?? '', process.env.BLOOD_TOOLCHAIN ?? '')
   const wgsl = tree([...config, ...files('engine/wgsl'), ...files('games/wgsl_lab'), 'tools/wasm-ld-deep.sh', 'tools/wgsl-wasm.sh'])
   const extra = named(assets)
-  const page = hash(tree([...own, ...extra, ...files('engine/rhi/web'), ...files('engine/ui/packs'), ...files('library/styles'), 'engine/ui/faces.blood', 'tools/web-fonts.mjs', 'tools/web-styles.mjs', 'tools/library-files.mjs', 'tools/web-version.mjs']), process.env.BONES_FONTS ?? '')
+  const page = hash(tree([...own, ...extra, ...files('engine/rhi/web'), ...files('engine/ui/packs'), ...files('library/styles'), 'engine/ui/faces.blood', 'tools/web-fonts.mjs', 'tools/web-styles.mjs', 'tools/web-video.mjs', 'tools/library-files.mjs', 'tools/web-version.mjs']), process.env.BONES_FONTS ?? '')
   const wasm = join(dir, 'game.wasm'), translator = join(dir, 'wgsl.wasm')
   const current = Object.fromEntries(files(dir).map(f => [f, digest(f)]))
   const valid = name => current[name] && current[name] === old.outputs?.[name]
@@ -73,6 +73,7 @@ async function quick() {
         put(f, join(dir, name))
       }
       for (const f of extra) put(f, join(dir, f))
+      twin(assets, dir)
       for (const f of ['webgl.js', 'perf.js', 'perf-overlay.js']) put('engine/rhi/web/' + f, join(dir, f))
       const host = readFileSync('engine/rhi/web/host.js', 'utf8').replace(/^const THREADS = true/m, 'const THREADS = false')
       writeFileSync(dir + '/host.js', packed(host, existsSync(dir + '/game.pack')))
@@ -91,6 +92,7 @@ async function quick() {
     const bad = (await Promise.allSettled(tasks)).find(r => r.status === 'rejected')
     if (bad) throw bad.reason
     if (translate && process.env.BLOOD_DB) await shader()
+    await run(process.execPath, ['tools/web-video.mjs', dir, '--all'])
   }
   const index = join(dir, 'index.html')
   let html = readFileSync(index, 'utf8')
