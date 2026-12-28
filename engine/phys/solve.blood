@@ -215,14 +215,13 @@ fn World.solve_part(mut w: World, awake: [u32], care: Care, hands: bool, mut all
     let (ea, eb): (Vec<u32>, Vec<u32>) = ([], [])
     let bounces = false
     for c in 0..w.now.len() {
-        for k in 0..w.now[c].m.len() {
-            let (a, b) = (s.slot[w.now[c].m[k].a.to_u64()], s.slot[w.now[c].m[k].b.to_u64()])
+        for k in 0..w.now[c].edge.len() {
+            let e = w.now[c].edge[k]
+            let (a, b) = (s.slot[e.a.to_u64()], s.slot[e.b.to_u64()])
             if !moves[a.to_u64()] && !moves[b.to_u64()] { continue }
-            // What carries or stops a body resists its rolling, as far as its weight goes; what stands on top does not.
-            let down = w.now[c].m[k].n.dot(gravity) / fmax(gravity.length(), 1.0e-6)
-            if down > -0.5 { s.brake(a, b) }
-            if down < 0.5 { s.brake(b, a) }
-            if w.now[c].m[k].bounce > 0.0 { bounces = true }
+            if e.how & HOLDS_A != 0 { s.brake(a, b) }
+            if e.how & HOLDS_B != 0 { s.brake(b, a) }
+            if e.how & BOUNCES != 0 { bounces = true }
             refs.push((c << 32) | k)
             ea.push(a)
             eb.push(b)
@@ -267,7 +266,7 @@ fn World.solve_part(mut w: World, awake: [u32], care: Care, hands: bool, mut all
                     q.b[l] = eb[e]
                     if moves[ea[e].to_u64()] { q.wa |= 1u32 << l.to_u32() }
                     if moves[eb[e].to_u64()] { q.wb |= 1u32 << l.to_u32() }
-                    q.points = std.num.max(q.points, w.now[refs[e] >> 32].m[refs[e] & 0xffffffff].count)
+                    q.points = std.num.max(q.points, w.now[refs[e] >> 32].edge[refs[e] & 0xffffffff].how & 7)
                 }
             }
         }
@@ -313,6 +312,11 @@ fn World.solve_part(mut w: World, awake: [u32], care: Care, hands: bool, mut all
                 o[0].m[k].jw = t
                 o[0].m[k].hit = std.simd.f32x4.to_array(load_push(imp, i * WORDS + 14))[l]
             }
+            // They were apart when the tick began and met during it.
+            for k in 0..o[0].touch.len() {
+                if o[0].touch[k] & TOUCH != 0 { continue }
+                for z in o[0].first[k]..o[0].first[k + 1] { if o[0].m[z.to_u64()].hit > 0.0 { o[0].touch[k] |= TOUCH } }
+            }
         }
     }
     w.joints_back(mut s, mut joints, h)
@@ -356,10 +360,10 @@ fn World.slot_of(w: World, id: u32, at: u64, gravity: math.Vec3) -> Slot {
 }
 /// Rolling resistance on slot `a` from touching slot `by`. The strongest touch counts.
 fn Solver.brake(mut s: Solver, a: u32, by: u32) {
-    let (x, y) = (s.slots[a.to_u64()], s.slots[by.to_u64()])
-    if x.im == 0.0 { return }
-    let share = if y.im > x.im { x.im / y.im } else { 1.0 }
-    s.slots[a.to_u64()].drag = fmax(x.drag, x.rolls * share)
+    let (im, other, rolls) = (s.slots[a.to_u64()].im, s.slots[by.to_u64()].im, s.slots[a.to_u64()].rolls)
+    if im == 0.0 || rolls == 0.0 { return }
+    let share = if other > im { im / other } else { 1.0 }
+    s.slots[a.to_u64()].drag = fmax(s.slots[a.to_u64()].drag, rolls * share)
 }
 /// Spin lost per second by a body that rests on something: its weight on a lever that grows with `inner`, against its inertia about the
 /// axis it turns on. For a ball that is `rolling * gravity / radius`; a pillar that tips over loses next to nothing.
@@ -457,17 +461,17 @@ fn World.travel(w: World, b: Slot, dir: math.Vec3, far: f32) -> f32 {
     max
 }
 
+/// Whether pair `i` touches, as of the last step.
+@inline(always) fn World.touched(w: World, i: u64) -> bool { w.now[i / CHUNK].touch[i % CHUNK] & TOUCH != 0 }
 /// Turns touching pairs into events.
 fn World.report(mut w: World) {
     for i in 0..w.pairs.len() {
+        let (c, k) = (i / CHUNK, i % CHUNK)
+        if !w.now[c].tell { continue }
         let key = w.pairs[i]
         let (a, b) = (key >> 32, key & 0xffffffff)
-        let (c, k) = (i / CHUNK, i % CHUNK)
         let (lo, hi) = (w.now[c].first[k].to_u64(), w.now[c].first[k + 1].to_u64())
-        let (was, is_) = (w.touch[i] != 0, w.now[c].touch[k] != 0)
-        // They were apart when the tick began and met during it.
-        if !is_ { for z in lo..hi { if w.now[c].m[z].hit > 0.0 { is_ = true } } }
-        w.touch[i] = if is_ { 1 } else { 0 }
+        let (was, is_) = (w.now[c].touch[k] & TOUCHED != 0, w.touched(i))
         let f = w.flags[a] | w.flags[b]
         if f & (TRIGGER | EVENTS) == 0 || (!was && !is_) { continue }
         let e = Event { phase: if !was { .Enter } else if is_ { .Stay } else { .Exit }, a: a.to_u32(), b: b.to_u32(), trigger: f & TRIGGER != 0, pos: w.pos[b] }

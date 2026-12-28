@@ -48,8 +48,13 @@ const KEEP_TURN: f32 = 0.999924
 /// The contacts of 64 neighbouring pairs. Pair k of the chunk owns `m[first[k]..first[k + 1]]`, and beside each contact in `stand` is how the pair stood.
 struct Narrow {
     m: Vec<Manifold> = []
+    /// What the solver has to know of each contact to put them in order.
+    edge: Vec<Edge> = []
     first: Vec<u32> = []
+    /// For each pair: `TOUCH`, and `TOUCHED` if somebody listens.
     touch: Vec<u8> = []
+    /// Whether a pair of these may have something to tell.
+    tell: bool = false
     stand: Vec<Stand> = []
     /// For each pair a direction that was seen to part the two, in the space of the one that goes first, see `pack_way`. It only saves looking for one again: with or without
     /// it the same comes out, so it is in no snapshot.
@@ -61,9 +66,17 @@ struct Narrow {
     apart: [u64; 16] = [0u64; 16]
 }
 const CHUNK: u64 = 64
+/// They touch now; they did a tick ago.
+const TOUCH: u8 = 1
+const TOUCHED: u8 = 2
+/// The bodies of a contact, how many points it has, and what it does: whether each takes weight or is stopped by it, and whether it bounces.
+@derive(Copy) struct Edge { a: u32, b: u32, how: u32 }
+const HOLDS_A: u32 = 8
+const HOLDS_B: u32 = 16
+const BOUNCES: u32 = 32
 test "no two threads that find contacts write to one line of memory" {
     // What a chunk needs, and a whole line of the widest kind more.
-    assert std.mem.size_of<Narrow>() >= 24 * 8 + 128
+    assert std.mem.size_of<Narrow>() >= 24 * 9 + 128
 }
 
 /// Works out the contacts of every pair.
@@ -74,15 +87,19 @@ fn World.narrow(mut w: World) needs { std.tasks.Tasks } {
     now.truncate(chunks)
     now.reserve(chunks - now.len())
     while now.len() < chunks { now.push(Narrow {}) }
-    par.chunks(mut now, 1) { c, mut o => w.narrow_chunk(c, mut o[0]) }
+    let down = w.gravity.scale(0.5 / fmax(w.gravity.length(), 1.0e-6))
+    par.chunks(mut now, 1) { c, mut o => w.narrow_chunk(c, down, mut o[0]) }
     w.now = now
     if w.stale {
         w.stale = false
         for f in mut w.flags { f &= ~STALE }
     }
 }
-fn World.narrow_chunk(w: World, c: u64, mut o: Narrow) {
+/// `down`: half a unit vector.
+fn World.narrow_chunk(w: World, c: u64, down: math.Vec3, mut o: Narrow) {
     o.m.clear()
+    o.edge.clear()
+    o.tell = false
     o.first.clear()
     o.touch.clear()
     o.stand.clear()
@@ -91,20 +108,29 @@ fn World.narrow_chunk(w: World, c: u64, mut o: Narrow) {
     for i in c * CHUNK..end {
         o.first.push(o.m.len().to_u32())
         let touch = w.touch_pair(i, mut o)
-        o.touch.push(if touch { 1 } else { 0 })
+        // Few ask for events: only for those it is looked up whether a pair that now is apart did touch.
+        let told = (w.flags[w.pairs[i] >> 32] | w.flags[w.pairs[i] & 0xffffffff]) & (TRIGGER | EVENTS) != 0
+        let was = told && w.last(i).was
+        if told && (touch || was || o.m.len() > o.first[o.first.len() - 1].to_u64()) { o.tell = true }
+        o.touch.push((if touch { TOUCH } else { 0 }) | (if was { TOUCHED } else { 0 }))
         if o.way.len() < o.touch.len() { o.way.push(0) }
     }
     o.first.push(o.m.len().to_u32())
+    for m in o.m {
+        // What carries or stops a body resists its rolling, as far as its weight goes; what stands on top does not.
+        let x = m.n.dot(down) * 4.0
+        o.edge.push(Edge { a: m.a, b: m.b, how: m.count | (if x > -1.0 { HOLDS_A } else { 0 }) | (if x < 1.0 { HOLDS_B } else { 0 }) | (if m.bounce > 0.0 { BOUNCES } else { 0 }) })
+    }
 }
 /// Where last tick's contacts of a pair lie: in which list, and from where to where.
-@derive(Copy) struct Last { woken: bool, c: u64, lo: u64, hi: u64, way: u32 }
+@derive(Copy) struct Last { was: bool, woken: bool, c: u64, lo: u64, hi: u64, way: u32 }
 fn World.last(w: World, i: u64) -> Last {
     let s = w.src[i]
-    if s == NONE { return Last { woken: true, c: 0, lo: 0, hi: 0, way: 0 } }
+    if s == NONE { return Last { was: false, woken: true, c: 0, lo: 0, hi: 0, way: 0 } }
     let woken = s & 0x80000000 != 0
     let (c, k) = if woken { (0u64, (s & 0x7fffffff).to_u64()) } else { (s.to_u64() / CHUNK, s.to_u64() % CHUNK) }
     let q = w.last_list(woken, c)
-    Last { woken, c, lo: q.first[k].to_u64(), hi: q.first[k + 1].to_u64(), way: if woken { 0 } else { q.way[k] } }
+    Last { was: q.touch[k] & TOUCH != 0, woken, c, lo: q.first[k].to_u64(), hi: q.first[k + 1].to_u64(), way: if woken { 0 } else { q.way[k] } }
 }
 @inline(always) fn World.last_list(w: World, woken: bool, c: u64) -> view Narrow { if woken { w.s.woken } else { w.old[c] } }
 fn World.touch_pair(w: World, i: u64, mut o: Narrow) -> bool {
@@ -114,8 +140,8 @@ fn World.touch_pair(w: World, i: u64, mut o: Narrow) -> bool {
     let moving = (w.im[ka] > 0.0 && !w.asleep[ka]) || (w.im[kb] > 0.0 && !w.asleep[kb])
     // The boxes of many pairs only come near each other.
     if far && (moving || trigger) { return false }
-    let was = w.touch[i] != 0
     let l = w.last(i)
+    let was = l.was
     let prev = w.last_list(l.woken, l.c)
     let stale = (w.flags[ka] | w.flags[kb]) & STALE != 0
     if !moving && !trigger {
