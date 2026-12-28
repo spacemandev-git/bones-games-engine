@@ -1,6 +1,6 @@
 # kit: a game in under 200 lines
 
-The wiring every game shares, over the other packages: window, frame, sky, camera, input on keys and gamepad, sound, effects, menus, settings, and a world read from a
+The wiring every game shares: window, frame, sky, camera, input on keys and gamepad, sound, effects, menus, settings, and a world read from a
 scene file that changes while the game runs. Whole games: `games/start_*` (`tools/bones new NAME --kind KIND` copies one). Every block at once: `games/scene_view/assets/yard.scene`.
 
 ```

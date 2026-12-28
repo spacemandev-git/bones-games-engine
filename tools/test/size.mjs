@@ -32,8 +32,8 @@ try {
   game('screen', { 'assets/bag.ui': 'window "Bag"\n  // field name\n  text "field"\n', 'main.blood': 'g.screens.show(mut g.k, "bag", g.bag)' }); expect('screen', '')
   game('ask', { 'assets/ask.ui': 'window "Who?"\n  field name\n' }); expect('ask', 'ui_fields')
   expect('elsewhere', Object.keys(PARTS).join(' '))
-  game('mods', { 'assets/grafts/list.txt': '' }); expect('mods', Object.keys(PARTS).filter(p => p !== 'serif' && p !== 'heavy' && p !== 'senses' && p !== 'link' && p !== 'takes' && p !== 'hits' && p !== 'streams').join(' '))
-  game('mods2', { 'assets/grafts/list.txt': '', 'main.blood': 'h.learn_file(mut k, "dance", f, kit.Take {})' }); expect('mods2', Object.keys(PARTS).filter(p => p !== 'serif' && p !== 'heavy' && p !== 'senses' && p !== 'link' && p !== 'hits' && p !== 'streams').join(' '))
+  game('mods', { 'assets/grafts/list.txt': '' }); expect('mods', Object.keys(PARTS).filter(p => p !== 'serif' && p !== 'heavy' && p !== 'senses' && p !== 'link' && p !== 'takes' && p !== 'hits' && p !== 'streams' && p !== 'signs').join(' '))
+  game('mods2', { 'assets/grafts/list.txt': '', 'main.blood': 'h.learn_file(mut k, "dance", f, kit.Take {})' }); expect('mods2', Object.keys(PARTS).filter(p => p !== 'serif' && p !== 'heavy' && p !== 'senses' && p !== 'link' && p !== 'hits' && p !== 'streams' && p !== 'signs').join(' '))
   game('felt', { 'main.blood': 'let _ = k.hit("light", kit.Hit { pos })' }); expect('felt', 'hits'); game('unfelt', { 'main.blood': 'let h = Hit { pos }\nw.hit(h)' }); expect('unfelt', '')
   // Letters come as files when they are drawn after all; these are the ways to have them in the game from the start.
   for (const [i, [code, parts]] of [['font: ui.BOLD, size: 3.0', ''], ['font: 1', ''], ['font: ui.SERIF', 'serif'], ['let d = draw.pictures(text, "")?', 'serif heavy'], ['draw.paint_in(r, s, c)', 'serif heavy'], ['g.draw.paint(1)', ''], ['theme: "Parchment"', 'serif'], ['theme: "Redline"', 'heavy'], ['letters: "Parchment"', ''], ['font: 2', 'heavy'], ['font: pick(k)', 'serif heavy'], ['ui.themes()', 'serif heavy'],

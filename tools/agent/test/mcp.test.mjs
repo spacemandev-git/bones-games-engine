@@ -36,6 +36,8 @@ test('the handshake', async () => {
   const hints = name => tools.find(t => t.name === name).annotations
   // A hint is written where it differs from what the protocol takes without it: not read-only, open world.
   for (const name of ['test', 'preflight', 'compare']) assert.ok(!hints(name)?.readOnlyHint)
+  assert.deepEqual(tools.filter(t => t.annotations?.readOnlyHint).map(t => t.name).sort(), ['api', 'check', 'docs', 'guide', 'lint', 'list', 'log', 'state', 'status'])
+  assert.deepEqual(tools.filter(t => t.annotations?.openWorldHint === false).map(t => t.name).sort(), ['api', 'check', 'compare', 'docs', 'guide', 'lint', 'list', 'log', 'state', 'status', 'stop'])
   assert.equal(hints('organ'), undefined); assert.deepEqual(hints('check'), { readOnlyHint: true, openWorldHint: false }); assert.deepEqual(hints('compare'), { openWorldHint: false })
   assert.deepEqual(hints('docs'), { readOnlyHint: true, openWorldHint: false })
   for (const t of tools) { assert.equal(t.inputSchema.type, 'object'); assert.equal(t.inputSchema.additionalProperties, false); assert.ok(t.description.length > 15) }
