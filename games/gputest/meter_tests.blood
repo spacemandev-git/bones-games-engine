@@ -1,0 +1,87 @@
+namespace gputest
+
+/// The exposure for `px` (red, green, blue, alpha), by the steps that stand in where there are no compute shaders. They are compute shaders too, so they run here.
+fn metered(w: u32, h: u32, px: [f32]) -> (Vec<f32>, f32) needs { rhi.Host } {
+    let wgsl = ""
+    for s in gfx.shaders() { if s.1.contains("heaps") { wgsl = s.0.clone() } }
+    let cs = rhi.COMPUTE
+    let layout = rhi.layout([rhi.Slot.uniform(0, cs), rhi.Slot.texture_raw(1, cs, .D2), rhi.Slot.read(2, cs), rhi.Slot.image_write(4, cs, .D2, rhi.Format.RGBA32U), rhi.Slot.texture_uint(7, cs, .D2)])
+    let src = rhi.texture(rhi.TextureDesc { w, h, format: rhi.Format.RGBA32F, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    rhi.write_texture_f32(src, rhi.Region { w, h }, w * 16, px)
+    // Full strength, no bounds that matter, at once and not slowly.
+    let look: Vec<f32> = Vec.filled(60, 0.0f32)
+    for (i, v) in [(8u64, 1.0f32), (9, -30.0), (10, 30.0), (41, 1.0), (42, 1.0)] { look[i] = v }
+    let uni = rhi.buffer_f32(look, rhi.BUF_UNIFORM)
+    let old = rhi.buffer_f32([0.0, 0.0, 0.0, 0.0], rhi.BUF_STORAGE)
+    let lists = [rhi.texture(rhi.TextureDesc { w: s.0, h: s.1, format: rhi.Format.RGBA32U, usage: rhi.TEX_BIND | rhi.TEX_STORAGE | rhi.TEX_COPY_SRC }) for s in [(32u32, 72u32), (32, 1), (1, 1)]]
+    let s = rhi.shader(wgsl)
+    let c = rhi.Cmd.new()
+    c.compute(0)
+    for i in 0..3u64 {
+        c.pipeline(rhi.compute(s, ["rows", "heaps", "expose"][i], [layout]))
+        c.group(0, rhi.group(layout, [rhi.Bind.buffer(0, uni), rhi.Bind.texture(1, src), rhi.Bind.buffer(2, old), rhi.Bind.texture(4, lists[i]), rhi.Bind.texture(7, lists[(i + 1) % 2])]))
+        c.dispatch([2u32, 2, 1][i], [8u32, 1, 1][i], 1)
+    }
+    c.end()
+    let out = rhi.buffer(1024, rhi.BUF_COPY_DST | rhi.BUF_COPY_SRC)
+    c.copy_to_buffer(lists[1], rhi.Region { w: 32, h: 1 }, out, 0, 512)
+    c.copy_to_buffer(lists[2], rhi.Region { w: 1, h: 1 }, out, 512, 256)
+    assert c.submit()
+    assert rhi.take_error() == ""
+    let bytes = rhi.read_now(out, 0, 1024)
+    let all: Vec<f32> = [f32.from_bits(bytes[i * 4].to_u32() | bytes[i * 4 + 1].to_u32() << 8 | bytes[i * 4 + 2].to_u32() << 16 | bytes[i * 4 + 3].to_u32() << 24) for i in 0..256u64]
+    (all[0..128].to_vec(), all[129])
+}
+
+test "without compute shaders the meter's short steps weigh each brightness as one list of all samples does" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        // A picture of the usual size, one whose samples do not fit evenly, the one with the most samples, and one smaller than their number.
+        for size in [(320u32, 180u32), (203, 101), (127, 71), (40, 20)] {
+            let (w, h) = size
+            let px: Vec<f32> = []
+            for y in 0..h { for x in 0..w {
+                // Bright and dark in patches over 20 stops.
+                let v = ((x * 7 % 31).to_f32() * 0.6 - 12.0 + (y / 9 % 4).to_f32()).exp2()
+                for c in [v, v * 0.5, v * 2.0, 1.0] { px.push(c) }
+            } }
+            let want: Vec<f64> = Vec.filled(128, 0.0f64)
+            let (hx, hy) = (std.num.max(w / 64, 1), std.num.max(h / 36, 1))
+            let y = hy / 2
+            while y < h {
+                let x = hx / 2
+                while x < w {
+                    let i = ((y * w + x) * 4).to_u64()
+                    let (u, v) = ((x.to_f32() + 0.5) / w.to_f32() * 2.0 - 1.0, (y.to_f32() + 0.5) / h.to_f32() * 2.0 - 1.0)
+                    let l = std.num.max(px[i] * 0.2126 + px[i + 1] * 0.7152 + px[i + 2] * 0.0722, 1e-6).log2()
+                    let k = (std.num.min(std.num.max(l, -14.0), 8.0) + 14.0) / 22.0 * 127.0
+                    want[k.to_u64()] += (1.0 - 0.3 * (u * u + v * v)).to_f64()
+                    x += hx
+                }
+                y += hy
+            }
+            let (heaps, ev) = metered(w, h, px)
+            // A brightness that lies on the edge of two steps may fall to either by its last bit: so what is compared is all up to a step, with one step of play.
+            let (a, low, high) = (0.0f64, 0.0f64, want[0])
+            for i in 0..128u64 {
+                a += heaps[i].to_f64()
+                if i > 0 { low += want[i - 1] }
+                high = if i < 127 { high + want[i + 1] } else { high }
+                assert a > low - 0.01 && a < high + 0.01
+            }
+            let total = 0.0f64
+            for x in want { total += x }
+            assert (a - total).abs() < 0.01
+            let (skip, keep, sum, t) = (total * 0.4, total * 0.57, 0.0f64, 0.0f64)
+            for i in 0..128u64 {
+                let s = std.num.min(want[i], skip)
+                skip -= s
+                let b = std.num.min(want[i] - s, keep)
+                keep -= b
+                sum += b * (i.to_f64() / 127.0 * 22.0 - 14.0)
+                t += b
+            }
+            assert (ev.to_f64() - (-1.55 - sum / t)).abs() < 0.02
+        }
+    }
+}

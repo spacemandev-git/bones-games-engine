@@ -17,7 +17,7 @@ wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it w
 
 ## Browsers without WebGPU
 `host.js` then fetches `webgl.js`, a device shaped like WebGPU's over WebGL2, and `wgsl.wasm`, which turns the shaders into its language
-([wgsl](../wgsl/README.md)) and moves the particles of `vfx` (`engine/motes`, asked through `rhi.aside`). Experimental. Nobody else loads them: 40 KB and 0.6 MB, together 242 KB with gzip. `?gpu=webgl2` in the address takes this way anywhere.
+([wgsl](../wgsl/README.md)) and moves the particles of `vfx` (`engine/motes`, asked through `rhi.aside`). Experimental. Nobody else loads them: 40 KB and 0.6 MB, together 246 KB with gzip. `?gpu=webgl2` in the address takes this way anywhere.
 The game waits for both files, so its first effect is there however slow the line is. A `wgsl.wasm` of an older build is asked for once more, past the cache; when that one is old too, the game plays without particles and the console says so.
 **Never make shaders from text that came from a player, a graft or a room.**
 
@@ -41,13 +41,14 @@ The game waits for both files, so its first effect is there however slow the lin
 - Asking for other compute work is no fault: what it would have written counts as owed. The first draw that reads such a thing, or whose shader cannot be translated,
   ends the game with a sentence for the player, "This game needs WebGPU, …", and names shader, line and reason on the console. A buffer with `BUF_STORAGE` and
   `BUF_INDIRECT` ends it when it is made, before the first picture. It never shows a black picture instead.
-- Shaders are translated when their pipeline is made, a few milliseconds each. Compressed textures, storage buffers bound from their middle and GPU times are missing.
+- Shaders are translated when their pipeline is made, a few milliseconds each. Compressed textures and storage buffers bound from their middle are missing.
+- **GPU times are for whoever measures.** With `BONES_PROFILE=1` in the address (not Ctrl+Alt+P later: the clock is asked for when the card is opened), where the browser has `EXT_disjoint_timer_query_webgl2` (Chromium has), `webgl.js` answers `timestampWrites` with a query of its own for each pass, and `bones.perf()` gives `gpu` and `passes` as with WebGPU. WebGL2 knows how long a pass took, not when: its first stamp is when the page played it. The time runs from the first call of a pass to its last, so beside the card's work it holds what the card waited for the page's next call, 1 to 2 µs a draw; and the copies a pass makes before it can read something count as its own. A game is told nothing (`caps().timestamps` is false, `rhi.timing` gives 0), as on a player's page, so that `app.Quality` decides the same whether somebody measures or not. Proof that the clock tells the truth, and what every pass costs: [notes/next/webgl/card.md](../../notes/next/webgl/card.md).
 - A browser that has `navigator.gpu` but no adapter is asked ten times, 2.3 seconds in all; the two files are fetched after the second refusal. One whose WebGL2 names a renderer on the processor, as headless browsers do, is believed at the first refusal: that saves two seconds.
 - `tools/test.sh webgl2` translates every shader that the engine makes there, without a browser and in half a minute: `games/webgl2_lab` opens each package that draws. A shader that is refused, or that nobody
   makes in the lab, is wrong until it has a line there or a reason in `tools/test/webgl2.mjs`. Every drawn look of `library/styles` is put on each of them that has the
   light of the prelude, so a clash of names shows as well.
 - `node tools/test/webgl.mjs GAME` compares the same frame of a build both ways: slowly at first, so that both build the world in the same frame of the game, or waves and
-  clouds would be moments apart. `tools/test-web-host.mjs "without WebGPU"` tests the way itself, and
+  clouds would be moments apart. It takes out of both what is no fault of either: the driver's taste in sharpening slanted textures, the quality steps of the clock, and how samples are joined; `--played` leaves them in. `tools/test-web-host.mjs "without WebGPU"` tests the way itself, and
   `tools/test.sh webgl` starts every starter and show game this way, on the graphics card and without one: each has to show a picture. `node tools/web-paths.mjs GAME` measures all three ways.
 
 Speed at 1920x1080: medians of three runs, both ways in turn, in Chromium on Linux, x86-64, 24 cores, NVIDIA. **The machine was busy with other work** (load 25 to 55),
