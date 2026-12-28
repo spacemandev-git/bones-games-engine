@@ -86,7 +86,7 @@ async function draw(ctx, chars, list, out, w, h, cols, env = {}, bare = false) {
   try {
     const r = await studio(ctx, chars, { OUT: raw, CELLS: list.map(c => c.cell).join(','), BONES_SIZE: `${w}x${h}`, COLS: String(cols), ...env })
     // Bare: the pictures as they were drawn, edge to edge, for whoever cuts them apart or must not read a name.
-    save(out, bare ? load(raw) : sheet(cells(load(raw), w, h, list.length).map((im, i) => list[i].small ? far(im, list[i].small) : im), list.map(c => c.label), w, cols)); return r
+    save(out, bare ? load(raw) : sheet(cells(load(raw), w, h, list.length).map((im, i) => list[i].small ? far(im, list[i].small) : im), list.map(c => typeof c.label === 'function' ? c.label(r.text) : c.label), w, cols)); return r
   } finally { rmSync(raw, { force: true }) }
 }
 /// `--size 680x680` as two numbers, or what the command takes by itself.
@@ -97,6 +97,8 @@ const across = (a, n) => { if (a.cols === undefined) return n; if (!(a.cols >= 1
 
 /// What shows whether a model from elsewhere sits right on our joints.
 const ADOPTED = [['three', 'standing'], ['back', 'back'], ['portrait', 'portrait'], ['hands', 'hands'], ['feet', 'feet'], ['three:0:walk:1.3', 'walk'], ['three:0:run:1.2', 'run'], ['three:0:sit:1.5', 'sit'], ['three:0:wave:0.9', 'wave'], ['side:0:punch:0.35', 'punch']]
+/// The same for one that keeps its own skeleton and clips. A time below 0 is a share of the clip.
+const OWN = [['three', 'standing'], ['back', 'back'], ['portrait', 'near'], ['side:0:idle:-0.5', 'idle'], ['side:0:walk:-0.1', 'walk'], ['side:0:walk:-0.35', 'walk'], ['side:0:walk:-0.6', 'walk'], ['three:0:attack:-0.4', 'attack'], ['three:0:hit:-0.5', 'hit'], ['three:0:die:-1.2', 'die']]
 const VIEWS = ['front', 'side', 'back', 'other', 'three', 'behind', 'top', 'portrait', 'face', 'quarter', 'profile', 'nape', 'chest', 'hands', 'feet']
 /// Everything there is to see of one character. Farther levels are drawn as large as the nearest: what is lost shows.
 const ALL = [['three', 'three quarters'], ['front', 'front'], ['side', 'side'], ['back', 'back'], ['portrait', 'portrait'], ['profile', 'profile'], ['nape', 'behind'], ['hands', 'hands'], ['chest', 'chest'], ['feet', 'feet'], ['three:1', 'level 1, middle'], ['three:2', 'level 2, far'], ['three:0:walk:1.3', 'walk'], ['three:0:run:1.2', 'run'], ['three:0:sit:1.5', 'sit'], ['front:0:wave:0.9', 'wave']]
@@ -279,6 +281,7 @@ export const CHARACTER = {
       move: { type: 'string', about: 'for film: walk, run, sprint, a move from the list (an animal: walk, run, gallop, uphill, or its own), or a file whose moves this character shall do: motion capture as .bvh, a .glb or an .fbx, dance.bvh or dance.fbx:NAME; for film also what a face does: face.laugh or face.smile*0.5+look_x*-1 (moods, frown, laugh, surprise, fear, disgust, wink, kiss and single shapes), say.Good_morning_my_friend (a spoken line, _ for a space), blink, gaze.-40.10 (looks 40 degrees to its right and 10 up); for check: the moves to go through, with commas, or all; for export: the clips to write, with commas' },
       seconds: { type: 'number', about: 'for film: how long, default 1.6' }, frames: { type: 'number', about: 'for film: how many pictures, default 12' },
       seed: { type: 'number', about: 'for random and describe, and for words in place of a recipe: the first number' }, style: { type: 'string', choices: ['folk', 'city', 'sport', 'work', 'fantasy'], about: 'for random: how they dress' },
+      own: { type: 'boolean', about: 'for adopt: it keeps the skeleton and the clips of its file, whatever they are, and the sheet shows it standing, walking, attacking and dying by them; in a game that is anim.Own' },
       height: { type: 'number', about: 'for adopt: metres from the soles to the crown, when the file has another size' },
       save: { type: 'string', about: 'for random, describe and text: a .txt file under games/NAME/assets/ or build/ for the recipes; for adopt: a .map file to write the table of joints to (beside the model it is found by itself); for export: the .glb to write' }, out: { type: 'string', about: 'PNG file under build/ to write' }
     },
@@ -339,6 +342,11 @@ export const CHARACTER = {
         case 'adopt': {
           if (!/\.(glb|gltf|fbx)$/i.test(a.what?.trim() ?? '')) throw new Refusal('adopt takes a .glb, .gltf or .fbx file with a skeleton', 'bones character adopt games/mine/assets/hero.glb')
           const { list: l } = foreign(a.what.trim()), out = shot(ctx, 'adopt', a.out), to = a.save && saving(a.save, '.map'); l[0].height = a.height
+          if (a.own) {
+            const of = (t, k) => t.split('\n').filter(x => x.startsWith(k + '\t')).map(x => x.slice(k.length + 1)), can = t => (of(t, 'can')[0] ?? '').split(', ')
+            const r = await draw(ctx, l, OWN.map(([c, label]) => ({ cell: `0/${c}`, label: t => c.includes(':') && !can(t).includes(label) ? `no clip: ${label}` : label })), out, 320, 420, 5, { OWN: '1' }), [tall, joints, tris] = of(r.text, 'size')[0].split('\t'), can1 = can(r.text), lacks = ['idle', 'walk', 'attack', 'die'].filter(d => !can1.includes(d))
+            return { text: [`${rel(l[0].file)}: ${(+tall).toFixed(2)} m, ${joints} moving nodes, ${tris} triangles`, ...of(r.text, 'note').map(n => `note: ${n}`), `by its own clips it can: ${can1.join(', ')}`, lacks.length ? `no clip for: ${lacks.join(', ')} (a clip is found by such a word in its name)` : '', ...of(r.text, 'clip').map(c => c.split('\t')).map(([n, s, deed, pace, round]) => `  ${n}: ${(+s).toFixed(2)} s${round === 'true' ? ', goes round' : ''}${deed ? `, ${deed}` : ''}${+pace > 0 ? `, feet hold at ${(+pace).toFixed(2)} m/s` : ''}`), 'in a game: anim.Own, see docs/CHARACTERS.md', rel(out)].filter(Boolean).join('\n'), images: [out] }
+          }
           const r = await draw(ctx, l, ADOPTED.map(([c, label]) => ({ cell: `0/${c}`, label })), out, 320, 420, 5), of = k => r.text.split('\n').filter(x => x.startsWith(k + '\t')).map(x => x.slice(k.length + 1))
           const [tall, joints, tris] = of('size')[0].split('\t'), map = of('map').join('\n'), clips = of('clip').map(c => c.split('\t')); if (to) writeFileSync(to, map + '\n')
           return { text: [`${rel(l[0].file)}: ${(+tall).toFixed(2)} m, ${joints} joints, ${tris} triangles`, ...of('note').map(n => `note: ${n}`), clips.length ? `its own clips: ${clips.map(([n, s]) => `${n} ${(+s).toFixed(1)} s`).join(', ')}` : '', to ? `saved ${rel(to)}` : `which joint is which (wrong? correct the line in a file ${rel(l[0].file).replace(/\.\w+$/, '.map')}):\n${map}`, rel(out)].filter(Boolean).join('\n'), images: [out] }

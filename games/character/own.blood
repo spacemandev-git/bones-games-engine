@@ -1,0 +1,93 @@
+/// Models from elsewhere that move by their own skeleton and their own clips: OWN=1 beside FILE. HEIGHT makes them as tall as a game would.
+namespace character
+
+pub struct Guest { kind: anim.Own, m: geo.Model, id: u32, who: anim.Acting, name: str }
+
+/// Takes such a model in, and tells what it can do.
+fn Game.take_own(mut g: Game, path: str) needs { rhi.Host, plat.Plat } {
+    let name = ""
+    for w in path.split("/") { name = w.clone() }
+    let size = plat.Plat.file_size(g.asked)
+    if size == -1 && g.out.is_empty() { return }
+    let why = try {
+        if size < 0 { fail cast.Bad { why: "cannot read ${name}" } }
+        let bytes: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
+        let _ = plat.Plat.file_read(g.asked, mut bytes)
+        let m = model_in(path, bytes)?
+        gltf.turn(mut m)
+        if m.name.is_empty() { m.name = name.clone() }
+        let kind = anim.Own.of(m, number(setting("HEIGHT", "0"), 0.0))?
+        for i in 0..kind.moves.len() { app.log("clip\t${kind.moves[i].name}\t${kind.moves[i].duration}\t${kind.deed(i)}\t${kind.pace[i]}\t${kind.moves[i].looped}") }
+        let n: u64 = 0
+        for q in m.meshes { n += q.triangle_count() }
+        app.log("size\t${kind.tall}\t${kind.rig.len()}\t${n}")
+        if kind.still { app.log("note\tthe file has no idle clip: it stands as it was built, without breathing") }
+        app.log("can\t${std.text.join(kind.can(), ", ")}")
+        let id = g.batch.add(m)
+        if !g.batch.trouble.is_empty() { app.log("note\t${g.batch.trouble}") }
+        let who = kind.actor()
+        g.guest = [Guest { kind: move kind, m: move m, id, who: move who, name: name.clone() }]
+        g.names.push(name.clone())
+        g.kin.push(Kin { wild: false, at: 0 })
+        ""
+    } catch {
+        cast.Bad { why } => why
+        anim.Bad { why } => why
+        gltf.Error { message } => "${name}: ${message}"
+    }
+    g.asked = NOTHING
+    if !why.is_empty() { give_up(why) }
+}
+/// Lets it begin afresh and do what a cell shows: a deed, or the name of a clip. A time below 0 is a share of the clip, and then a missing clip is no mistake.
+fn Guest.begin(mut q: Guest, name: str, t: f32) needs { plat.Plat } {
+    q.who = q.kind.actor()
+    for _i in 0..30 { let _ = q.who.tick(q.kind, 1.0 / 60.0) }
+    let round = if q.kind.find(name) is .Some(i) { q.kind.moves[i].looped } else { true }
+    let done = if name.is_empty() { true } else if round { q.who.go(q.kind, name) } else { q.who.once(q.kind, name) }
+    if !done && t >= 0.0 { give_up("${q.name} has no clip for \"${name}\"; it can ${std.text.join(q.kind.can(), ", ")}") }
+    let long = if t >= 0.0 { t } else { -t * q.kind.moves[q.who.shows].duration }
+    // A gait has its first round to come out of the standing.
+    if t < 0.0 && round && !name.is_empty() { long += q.kind.moves[q.who.shows].duration * (0.4 / q.kind.moves[q.who.shows].duration).ceil() }
+    for _i in 0..(long * 60.0).to_u32() { let _ = q.who.tick(q.kind, 1.0 / 60.0) }
+}
+fn Guest.step(mut q: Guest) { let _ = q.who.tick(q.kind, 1.0 / 60.0) }
+fn Guest.push(q: Guest, mut b: gfx.Batch) { b.push_posed(q.id, math.Mat4.from_rotation_y(3.1415927), q.who.nodes(q.kind, q.m), []) }
+/// Where the camera stands for it: the whole of it, or its upper third from near by.
+fn Guest.shot(q: Guest, view: str) -> Shot {
+    let h = q.kind.tall
+    // Who falls far from where it stood is still in the picture.
+    let hips = q.kind.rig.of(anim.HIPS)
+    let at = if hips >= 0 { math.Mat4.from_rotation_y(3.1415927).mul(q.who.at(q.kind, q.m, q.kind.rig.names[hips.to_u64()]) ?? math.Mat4.IDENTITY).w_axis } else { math.Vec4.ZERO }
+    let s = Shot { to: math.Vec3.new(at.x, h * 0.5, at.z), tall: h * 1.22 }
+    s.turn = match view {
+        "side" => 90.0
+        "other" => -90.0
+        "back" => 180.0
+        "three" => 38.0
+        "behind" => 142.0
+        "portrait" => 26.0
+        _ => 0.0
+    }
+    if view == "portrait" {
+        s.to.y = h * 0.80
+        s.tall = h * 0.52
+    }
+    s
+}
+/// The window: turned by the mouse, the next deed with space.
+fn Game.live_own(mut g: Game) needs { rhi.Host, plat.Plat } {
+    if g.app.input.button[0] { g.turn -= g.app.input.mouse_dx * 0.01 }
+    g.near = (g.near * (1.0 - g.app.input.wheel * 0.08)).clamp(0.12, 2.0)
+    if g.app.input.hit(app.KEY_SPACE) {
+        let can = g.guest[0].kind.can()
+        g.move_at = (g.move_at + 1) % can.len()
+        app.log(can[g.move_at])
+        g.guest[0].begin(can[g.move_at], 0.0)
+    }
+    g.guest[0].step()
+    g.size = std.f32.max(g.guest[0].kind.tall / 1.8, 0.05)
+    let s = g.guest[0].shot("front")
+    s.turn = g.turn * 57.29578
+    s.tall *= g.near
+    g.draw(s, 0, 0.5)
+}
