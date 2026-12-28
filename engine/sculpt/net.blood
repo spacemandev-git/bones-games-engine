@@ -40,6 +40,8 @@ fn Recipe.net(r: Recipe, k: u64, cell: f32, least: f32) -> model.Solid needs { s
         e.m = r.lean(k, e.p, least, cell * 0.08)
     } }
     let id: Vec<u32> = Vec.filled(nx * ny * nz, NONE)
+    // Per point how the surface leans in its cell; nought where it bends there.
+    let flat: Vec<math.Vec3> = []
     for z in 0..nz - 1 { for y in 0..ny - 1 { for x in 0..nx - 1 {
         let i = (z * ny + y) * nx + x
         let low = g.d[i] < 0.0
@@ -58,7 +60,10 @@ fn Recipe.net(r: Recipe, k: u64, cell: f32, least: f32) -> model.Solid needs { s
         // Where the sides of a cell lean differently its point goes to where they meet: corners and rims come out straight and sharp.
         let (xx, xy, xz, yy, yz, zz) = (0.04f32, 0.0f32, 0.0f32, 0.04f32, 0.0f32, 0.04f32)
         let q = math.Vec3.ZERO
+        let (sum, even) = (math.Vec3.ZERO, true)
         for w in 0..n {
+            sum = sum.add(cuts[few[w].to_u64()].m)
+            if cuts[few[w].to_u64()].m.dot(cuts[few[0].to_u64()].m) < 0.998 { even = false }
             let (p, m) = (cuts[few[w].to_u64()].p, cuts[few[w].to_u64()].m)
             xx += m.x * m.x; xy += m.x * m.y; xz += m.x * m.z; yy += m.y * m.y; yz += m.y * m.z; zz += m.z * m.z
             q = q.add(m.scale(m.dot(p.sub(c))))
@@ -71,7 +76,10 @@ fn Recipe.net(r: Recipe, k: u64, cell: f32, least: f32) -> model.Solid needs { s
             c = c.add(if l > cell * 0.9 { v.scale(cell * 0.9 / l) } else { v })
         }
         id[i] = s.point(c)
+        flat.push(if even { sum.normalize_or_zero() } else { math.Vec3.ZERO })
     } } }
+    let to = gathered(s.p, flat, id, nx, ny, nz, START * r.coarse * r.coarse * 0.25)
+    for i in mut id { if i != NONE { i = to[i.to_u64()] } }
     for z in 1..nz - 1 { for y in 1..ny - 1 { for x in 1..nx - 1 {
         let i = (z * ny + y) * nx + x
         let a = g.d[i] < 0.0
@@ -89,6 +97,33 @@ fn Recipe.net(r: Recipe, k: u64, cell: f32, least: f32) -> model.Solid needs { s
         for f in 0..m { let c = s.face(f); let back = [n.to_u32() + c[c.len() - 1 - i] for i in 0..c.len()]; s.add(back, 0) }
     }
     s
+}
+/// For each point of a net the one that stands for it. In a block of cells through which the surface runs flat, but for `off` metres, one does for all: first in blocks of
+/// two cells, then of four and eight. `flat` is how each point leans, nought where it must stay.
+fn gathered(p: [math.Vec3], flat: [math.Vec3], id: [u32], nx: u64, ny: u64, nz: u64, off: f32) -> Vec<u32> {
+    let to = [i.to_u32() for i in 0..p.len()]
+    let whole: Vec<bool> = Vec.filled(p.len(), true)
+    let all: Vec<u32> = []
+    for b in [2u64, 4, 8] { for z in 0..(nz + b - 1) / b { for y in 0..(ny + b - 1) / b { for x in 0..(nx + b - 1) / b {
+        all.clear()
+        for k in z * b..std.num.min(z * b + b, nz) { for j in y * b..std.num.min(y * b + b, ny) { for i in x * b..std.num.min(x * b + b, nx) {
+            let v = id[(k * ny + j) * nx + i]
+            if v != NONE { all.push(v) }
+        } } }
+        if all.len() < 2 { continue }
+        let (mid, lean, ok) = (math.Vec3.ZERO, math.Vec3.ZERO, true)
+        for v in all { mid = mid.add(p[v.to_u64()]); lean = lean.add(flat[v.to_u64()]); if !whole[v.to_u64()] || flat[v.to_u64()] == math.Vec3.ZERO { ok = false } }
+        lean = lean.normalize_or_zero()
+        mid = mid.scale(1.0 / all.len().to_f32())
+        let (best, least) = (all[0], 1.0e30f32)
+        for v in all {
+            let d = p[v.to_u64()].sub(mid)
+            if flat[v.to_u64()].dot(lean) < 0.996 || d.dot(lean).abs() > off { ok = false; break }
+            if d.length_sq() < least { least = d.length_sq(); best = v }
+        }
+        for v in all { if ok { to[v.to_u64()] = best } else { whole[v.to_u64()] = false } }
+    } } } }
+    to
 }
 /// Turns the edges of a fine net that cut across a ridge or a furrow, so that every ridge runs along edges: there the middle of an edge lies on the surface.
 fn Recipe.ridged(r: Recipe, k: u64, mut s: model.Solid, cell: f32, least: f32) {
@@ -142,14 +177,23 @@ fn Recipe.bared(r: Recipe, k: u64, s: model.Solid, cell: f32, far: Grid) -> (mod
     let n = s.p.len()
     let lean: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
     for f in 0..s.faces() { let (c, m) = (s.face(f), s.normal(f)); for i in c { lean[i.to_u64()] = lean[i.to_u64()].add(m) } }
-    let hid: Vec<bool> = []
+    // What is hidden is cut back by 16 mm below, so one of all points that lie within 5 mm and look the same way speaks for them.
+    let (hid, told): (Vec<bool>, Map<u64, bool>) = ([], Map.new())
     for i in 0..n {
-        let m = lean[i].normalize_or_zero()
-        // Most can be seen: that is the quicker question.
-        if far.seen(s.p[i], m, i.to_f32()) { hid.push(false); continue }
+        let (p, m) = (s.p[i], lean[i].normalize_or_zero())
+        let e = m.abs()
+        let side: u64 = if e.x >= e.y && e.x >= e.z { if m.x > 0.0 { 0 } else { 1 } } else if e.y >= e.z { if m.y > 0.0 { 2 } else { 3 } } else if m.z > 0.0 { 4 } else { 5 }
+        let q = p.sub(r.parts[k].lo).scale(200.0)
+        let key = (((q.x + 64.0).max(0.0).to_u64() & 0xfffff) << 43) | (((q.y + 64.0).max(0.0).to_u64() & 0xfffff) << 23) | (((q.z + 64.0).max(0.0).to_u64() & 0xfffff) << 3) | side
+        if told.lookup(key) is .Some(h) { hid.push(h); continue }
         let h = false
-        for d in [0.007f32, 0.015, 0.024, 0.036, 0.055, 0.080] { if !h && r.distance_all(s.p[i].add(m.scale(d)), k, 1.0e9) < 0.0 { h = true } }
-        hid.push(h && !r.sees(far, s.p[i], m, i.to_f32()))
+        // Most can be seen: that is the quicker question.
+        if !far.seen(p, m, i.to_f32()) {
+            for d in [0.007f32, 0.015, 0.024, 0.036, 0.055, 0.080] { if !h && r.distance_all(p.add(m.scale(d)), k, 1.0e9) < 0.0 { h = true } }
+            h = h && !r.sees(far, p, m, i.to_f32())
+        }
+        told.insert(key, h)
+        hid.push(h)
     }
     let dark = hid.clone()
     for _ring in 0..(0.016 / cell).to_u32() + 1 {
@@ -299,6 +343,19 @@ fn Recipe.light(r: Recipe, whole: [u64], most: u64, far: Grid) -> (Vec<model.Sol
         out[0] = Thin.of(o.p, o.idx, [], [band(rings, o.p[o.idx[f * 3].to_u64()].add(o.p[o.idx[f * 3 + 1].to_u64()]).add(o.p[o.idx[f * 3 + 2].to_u64()]).scale(1.0 / 3.0)) for f in 0..o.idx.len() / 3], lax)
     } }
     let limit = START * r.coarse * r.coarse
+    // Large nets are thinned in zones first, those of all parts side by side.
+    let cuts: Vec<Vec<Vec<u32>>> = [[] for _k in whole]
+    par.chunks(mut cuts, 1) { i, mut out => { if thin[i].left >= SHARE * 2 { out[0] = thin[i].zones() } } }
+    let borders = [if cuts[i].len() > 1 { thin[i].borders(cuts[i]) } else { [] } for i in 0..thin.len()]
+    let which: Vec<(u64, u64)> = []
+    for i in 0..cuts.len() { if cuts[i].len() > 1 { for z in 0..cuts[i].len() { which.push((i, z)) } } }
+    let zones: Vec<Zone> = [Zone {} for _w in which]
+    par.chunks(mut zones, 1) { b, mut out => {
+        let (i, z) = which[b]
+        out[0] = thin[i].cut(i, cuts[i][z], borders[i])
+        out[0].t.run(limit, 4)
+    } }
+    par.chunks(mut thin, 1) { i, mut out => { if cuts[i].len() > 1 { out[0].joined(i, zones) } } }
     for _k in 0..60u32 {
         par.chunks(mut thin, 1) { _i, mut out => { out[0].run(limit, 4); out[0].turned(limit) } }
         let n: u64 = 0
