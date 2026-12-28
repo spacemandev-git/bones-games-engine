@@ -26,6 +26,8 @@ if held.wheels() { … } else { app.log("level: $name: ${held.missing("cars")}")
 | `making` | models made over several frames during play, `live`: without it they are made at once | | `.model(`, `.build(`, `.ask(`, a scene |
 | `dressing` | people of `cast` whose near model comes later: without it all at once | | `.actor(`, `.cast(`, `npc` |
 | `scenes` | no code: without it the kit compiles nothing for scenes, effects and pools when it starts | 0 | `.show(`, `open_scene`, `open_view`, `gfx`, `.frame` |
+| `effects` | effects from words, `vfx` | | `.effect(`, a block `effect` |
+| `senses` | what happens (`the boss lands`) and the files of library/effects, `vfx` and `kit` | 72 | a sentence that says more than what an effect is made of, or words that are worked out. Mods alone do not bring it |
 | `styles` | art styles of models and drawings, `style` | 30 | `style.Choice`, `style.gather`, `art=` |
 | `serif` | `ui.SERIF`, the theme Parchment | 74 | `SERIF`, `Parchment`, `strong 3`, `font: 3` or a `font:` that is worked out, `draw.pictures(` |
 | `heavy` | `ui.HEAVY`, the theme Redline | 62 | `HEAVY`, `Redline`, `strong 2`, as above |

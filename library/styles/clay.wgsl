@@ -1,5 +1,6 @@
 //@light
 //@with hand.wgsl
+//@with faces.wgsl
 /// The nearest thumb dent: the way to its middle in xyz, its kind in w.
 fn hand_thumb(q: vec3f) -> vec4f { let c0 = floor(q - 0.5); var near_ = 9.0; var o = vec4f(9.0); for (var i = 0; i < 8; i++) { let c = c0 + vec3f(f32(i & 1), f32((i >> 1u) & 1), f32(i >> 2u)); let h = ink_hash3(c); if (h < 0.30) { continue; } let r = 0.2 + 0.6 * fract(vec3f(h * 57.3, h * 191.7, h * 733.1)); let v = q - c - r; let d = dot(v, v); if (d < near_) { near_ = d; o = vec4f(v, h); } } return o; }
 /// How high the clay stands: dents with the lines of the skin in them, and lumps.
@@ -9,10 +10,11 @@ fn hand_relief(q: vec3f, fine: f32) -> f32 {
 }
 fn look_light(q: Ink) -> vec3f {
   let kept = hand_kept(q);
-  let at = hand_on(q); let g = hand_grow(LOOK_THUMB, 30.0 * LOOK_THUMB / 0.16, at.foot); let size = LOOK_THUMB * g.x; let p = at.p / size + floor(q.beat * max(LOOK_BEAT, 0.0)) * 0.13 * LOOK_BOIL; let fine = saturate(2.0 - at.foot * 46.0 / size) * LOOK_PRINTS; let h = hand_relief(p, fine); let n = hand_bump(q, h * size * 0.60 * LOOK_DENTS * kept * (1.0 - 0.3 * g.y));
+  let at = hand_on(q); let g = hand_grow(LOOK_THUMB, 30.0 * LOOK_THUMB / 0.16, at.foot); let size = LOOK_THUMB * g.x; let p = at.p / size + floor(q.beat * max(LOOK_BEAT, 0.0)) * 0.13 * LOOK_BOIL; let fine = saturate(2.0 - at.foot * 46.0 / size) * LOOK_PRINTS * select(1.0, 0.3, q.what == BONES_HAIR); let h = hand_relief(p, fine); let n = hand_bump(q, h * size * 0.60 * LOOK_DENTS * kept * (1.0 - 0.3 * g.y));
   let mixed = smoothstep(0.55, 0.75, hand_fbm(at.p * vec3f(1.6, 4.0, 1.6))); let self_ = hand_own(q); let l = ink_grey(self_); let own = clamp(mix(vec3f(l), self_, 1.25) * 1.22 + 0.012, vec3f(0.01), vec3f(0.92)) * (0.80 + 0.45 * h * kept) * mix(vec3f(1.0), vec3f(1.12, 1.02, 0.90), mixed);
   // Wax in the clay: light goes a little way in and softens the border of shade; the surface has a dull shine.
-  let sun = bones.sun_dir.xyz; let s = hand_sun(q, n, 0.25); let up = 0.62 + 0.38 * n.y; let rough = 0.30 + 0.25 * ink_noise3(p * 2.0); let hv = normalize(q.v + sun); let glint = pow(saturate(dot(n, hv)), 2.0 / (rough * rough)) * q.shadow * 0.28; let top = normalize(q.v + vec3f(0.0, 1.0, 0.0)); let gleam = pow(saturate(dot(n, top)), 14.0) * 0.10; let bump = saturate(0.5 + 0.5 * dot(n, q.v)) / saturate(0.5 + 0.5 * dot(q.n, q.v) + 1e-3);
+  let sun = bones.sun_dir.xyz; let s = hand_sun(q, n, 0.25); let up = 0.62 + 0.38 * n.y; let rough = 0.30 + 0.25 * ink_noise3(p * 2.0); let hv = normalize(q.v + sun); let dull = mix(1.0, saturate(l * 2.2), max(hand_skin(q), look_mark_lock(q))); let glint = pow(saturate(dot(n, hv)), 2.0 / (rough * rough)) * q.shadow * 0.28 * select(1.0, dull, look_mark_planes(q));  // Of dark skin and hair made of planes a shine would leave grey plates.
+  let top = normalize(q.v + vec3f(0.0, 1.0, 0.0)); let gleam = pow(saturate(dot(n, top)), 14.0) * 0.10 * dull; let bump = saturate(0.5 + 0.5 * dot(n, q.v)) / saturate(0.5 + 0.5 * dot(q.n, q.v) + 1e-3);
   return q.glow + own * hand_sum(hand_cool(q) * up + (q.warm - q.cool * 0.45) * smoothstep(0.0, 0.85, s), q.lamps * bump) + (mix(own, q.warm, 0.6) * glint * bones.sun_dir.w + (q.cool + q.lamps) * gleam) * LOOK_GLINT;
 }
 fn look_sky(c: vec3f, d: vec3f) -> vec3f {
