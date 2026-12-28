@@ -101,10 +101,10 @@ function gamesOf(dir, root, seen = new Set()) {
 export function linked(dir, root = ROOT) {
   const to = join(root, ALONE); rmSync(to, { recursive: true, force: true }); mkdirSync(to, { recursive: true }); let n = 0
   const walk = (from, into) => { mkdirSync(into, { recursive: true }); for (const e of readdirSync(from, { withFileTypes: true })) { if (e.isDirectory()) { if (!/^(third_party|node_modules|build|\.git)$/.test(e.name)) walk(join(from, e.name), join(into, e.name)) } else if (e.isFile()) { try { linkSync(join(from, e.name), join(into, e.name)) } catch { copyFileSync(join(from, e.name), join(into, e.name)) } n++ } } }
-  for (const d of ['engine', 'organs', dir, ...gamesOf(dir, root).map(g => `games/${g}`)]) if (existsSync(join(root, d))) walk(join(root, d), join(to, d))
+  for (const d of ['engine', 'organs', 'tools/model_files', dir, ...gamesOf(dir, root).map(g => `games/${g}`)]) if (existsSync(join(root, d))) walk(join(root, d), join(to, d))
   if (existsSync(join(root, 'package.lock'))) copyFileSync(join(root, 'package.lock'), join(to, 'package.lock'))
   const toolchain = /toolchain: "([^"]+)"/.exec(readFileSync(join(root, 'workspace.blood'), 'utf8'))?.[1]
-  writeFileSync(join(to, 'workspace.blood'), `Workspace { ${toolchain ? `toolchain: "${toolchain}", ` : ''}members: ["engine/*", "games/*", "organs/*"] }\n`); return n
+  writeFileSync(join(to, 'workspace.blood'), `Workspace { ${toolchain ? `toolchain: "${toolchain}", ` : ''}members: ["engine/*", "games/*", "organs/*"${existsSync(join(to, 'tools/model_files')) ? ', "tools/model_files"' : ''}] }\n`); return n
 }
 /// Refuses with the errors when `dir`, or the workspace without one, does not type check.
 /// Gives '' as a rule, and a few words when another game had to be left out for it.

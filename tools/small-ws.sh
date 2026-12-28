@@ -1,7 +1,7 @@
 #!/bin/sh
 # tools/small-ws.sh TO [FOLDER…]: makes in TO the small workspace in which demos of the site are built, for the meadow (site/scene)
 # is no game of the engine's own. It holds engine/, library/styles (tools/web-styles.mjs reads it for every game), games/wgsl_lab, games/studio and games/model_demo (tools/wgsl-wasm.sh and tools/bake.sh build them) and the FOLDERs, and its
-# workspace.blood names only these. The tools come along as programs, not as packages: they may depend on games that are not here.
+# workspace.blood names only these. The tools come along as programs, not as packages, for they may depend on games that are not here; only tools/model_files is one, which model_demo and studio need.
 # With a game FOLDER come the games it is made of, and FOLDER_api, if there is one: what grafts may do in it.
 # Tests stay behind, for some need rights that only a whole workspace gives. What was built in TO before stays.
 # TO is new, empty, or was made by this script, which leaves the file .small-ws in it: everything else is refused, for engine/, tools/, games/ and library/ in TO are replaced.
@@ -19,4 +19,4 @@ bring() {
 }
 for d in "$@"; do bring "${d%/}"; done
 pin=$(sed -n 's/.*\(toolchain: "[0-9.]*", \).*/\1/p' workspace.blood)  # the same compiler
-echo "Workspace { ${pin}members: [\"engine/*\", \"games/*\"] }" > "$to/workspace.blood"
+echo "Workspace { ${pin}members: [\"engine/*\", \"games/*\", \"tools/model_files\"] }" > "$to/workspace.blood"
