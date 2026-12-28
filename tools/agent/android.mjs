@@ -55,7 +55,7 @@ ${a.online ? '  <uses-permission android:name="android.permission.INTERNET"/>\n'
     <meta-data android:name="SDL_ENV.SDL_ANDROID_TRAP_BACK_BUTTON" android:value="1"/>
     <meta-data android:name="SDL_ENV.SDL_ORIENTATIONS" android:value="${turns}"/>
     <activity android:name="${ACTIVITY}" android:label="${label(a.name)}" android:exported="true" android:launchMode="singleInstance" android:alwaysRetainTaskState="true" android:screenOrientation="${turn}" android:preferMinimalPostProcessing="true"
-      android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation">
+      android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|density|keyboard|keyboardHidden|navigation">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
   </application>
@@ -181,6 +181,7 @@ const inFiles = (id, f) => `/data/user/0/${id}/files/${f}`
 async function begin(ctx, a, args) {
   const { d, b } = await put(ctx, a), linked = hasAgent(a.game), id = `${a.game}-${randomBytes(3).toString('hex')}`, token = randomBytes(24).toString('hex'), set = { ...(args.env ?? {}), ...(linked ? { BONES_LINK: `@${id}`, BONES_LINK_TOKEN: token } : {}) }; for (const r of Runs.list(ctx.session)) if (r.phone && r.game === a.game) Runs.stop(ctx.session, r)
   if (Object.entries(set).some(([k, v]) => /[\n=]/.test(k) || /\n/.test(v))) throw new Refusal('a setting may not hold a line break'); await d.sh(`input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard${d.serial.startsWith('emulator-') ? '; settings put secure immersive_mode_confirmations confirmed; settings put system screen_off_timeout 1800000' : ''}`) // the hint of the system about full screens would lie over the game
+  writeFileSync(home(a.game, 'since'), await d.sh('date "+%m-%d %H:%M:%S.000"'))
   const r = await d.sh(`am start -S -W -n ${a.id}/${ACTIVITY} --es bones ${quoted(Object.entries(set).map(([k, v]) => `${k}=${v}`).join('\n'))}`), ms = /TotalTime: (\d+)/.exec(r)?.[1]; if (/Error/.test(r)) throw new Refusal(`${a.id} did not start\n${r}`)
   let pid = 0; for (let i = 0; i < 20 && !(pid = await d.pid(a.id)); i++) await sleep(100); if (!pid) throw new Refusal(`${a.name} ended at once`, `its log:\n${await said(d, a, 30)}`)
   if (linked) {
@@ -193,7 +194,7 @@ async function begin(ctx, a, args) {
 }
 /// What the game and the system said about it since it was started last.
 async function said(d, a, lines) {
-  const t = await d.sh(`logcat -d -v tag -s bones:V SDL:W AndroidRuntime:E DEBUG:F libc:F`, { timeout: 60000 }), all = t.split('\n').filter(l => !/^-+ beginning/.test(l)); return all.slice(-lines).map(l => l.replace(/^I\/bones\s*: ?/, '')).join('\n')
+  const f = home(a.game, 'since'), t = await d.sh(`logcat -d -v tag ${existsSync(f) ? `-T '${readFileSync(f, 'utf8').trim()}' ` : ''}-s bones:V SDL:W AndroidRuntime:E DEBUG:F libc:F`, { timeout: 60000 }), all = t.split('\n').filter(l => !/^-+ beginning|s_glBindAttribLocation|ANDROID: Parsing APK/.test(l)); return all.slice(-lines).map(l => l.replace(/^I\/bones\s*: ?/, '')).join('\n')
 }
 const shotFile = (ctx, a, out) => out ? output(out, '.png') : ctx.session.path('shots', `${a.game}-android-${Date.now().toString(36)}.png`)
 /// What the screen shows, with everything of the system that lies over the game.

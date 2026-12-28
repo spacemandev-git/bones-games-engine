@@ -140,7 +140,13 @@ static void make_target(void) { TexRec *r = T[TEX].n > 1 ? T[TEX].p[1] : calloc(
   r->t = wgpuDeviceCreateTexture(D, &d); r->v = wgpuTextureCreateView(r->t, NULL); if (T[TEX].n <= 1) put(TEX, r); }
 // Windows of phones take RGBA, and the engine's pictures are BGRA: there the last step paints the picture into the window, where elsewhere it is copied.
 static int painted;
-static void config_surface(void) { if (!S) return; WGPUSurfaceConfiguration c = { .device = D, .format = SF, .usage = WGPUTextureUsage_RenderAttachment | (painted ? 0 : WGPUTextureUsage_CopyDst), .width = W, .height = H, .alphaMode = WGPUCompositeAlphaMode_Auto, .presentMode = WGPUPresentMode_Fifo }; wgpuSurfaceConfigure(S, &c); }
+// Android takes a window away at any moment, and wgpu ends the program when it shall set up one that is gone. Such a surface shows nothing until `bones_gpu_move` brings another.
+#if defined(__ANDROID__)
+static int gone(void) { WGPUSurfaceCapabilities k = { 0 }; int none = wgpuSurfaceGetCapabilities(S, A, &k) != WGPUStatus_Success || !k.formatCount; wgpuSurfaceCapabilitiesFreeMembers(k); return none; }
+#else
+static int gone(void) { return 0; }
+#endif
+static void config_surface(void) { if (!S || gone()) return; WGPUSurfaceConfiguration c = { .device = D, .format = SF, .usage = WGPUTextureUsage_RenderAttachment | (painted ? 0 : WGPUTextureUsage_CopyDst), .width = W, .height = H, .alphaMode = WGPUCompositeAlphaMode_Auto, .presentMode = WGPUPresentMode_Fifo }; wgpuSurfaceConfigure(S, &c); }
 static uint32_t fit(uint32_t v) { return v < 1 ? 1 : v > lim.maxTextureDimension2D ? lim.maxTextureDimension2D : v; }
 #ifdef __GLIBC__
 // At exit the NVIDIA driver frees what its own compiler thread may still read, and now and then a game that had ended well died of it.
@@ -197,7 +203,7 @@ static int32_t open_card(uint32_t kind, void *display, void *window, uint32_t w,
   WGPUSurface s = surface_of(kind, display, window); return s ? start(s, w, h) : -12; }
 // The old window goes, or a new one comes: device, pipelines and pictures stay as they are.
 int32_t bones_gpu_move(uint32_t kind, void *display, void *window) { if (S) { if (D) wgpuSurfaceUnconfigure(S); wgpuSurfaceRelease(S); S = NULL; } if (!window) return 0;
-  if (!D || lost || !(S = surface_of(kind, display, window))) return -12; config_surface(); return 0; }
+  if (!D || lost || !(S = surface_of(kind, display, window))) return -12; if (gone()) { wgpuSurfaceRelease(S); S = NULL; return -12; } config_surface(); return 0; }
 // A size of nothing (a window rolled up) keeps the last one.
 void bones_gpu_resize(uint32_t w, uint32_t h) { if (!D || !w || !h || (fit(w) == W && fit(h) == H)) return; W = fit(w); H = fit(h); config_surface(); make_target(); }
 void bones_gpu_size(uint32_t *w, uint32_t *h) { *w = W ? W : 1; *h = H ? H : 1; }
