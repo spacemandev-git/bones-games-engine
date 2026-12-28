@@ -2,7 +2,8 @@
 - `bones sculpt export` writes three levels of detail that share one set of maps, and the maps as JPEG at 42 decibels: a figure with maps of 2048 takes 5.7 MB instead of 10.1. `--exact` keeps PNG, for who paints on or packs for the card.
 - `gltf.write(…, jpeg: 92)` and `gltf.write_lods(…, jpeg: 92)`; `gltf.read_lods` reads every level of a file; `gltf.notes_of` carries over what a file says of itself.
 - `blocks.cook(…, thrift: 8.0)`: blocks of BC7 and ASTC that pack a quarter to a third smaller for the download.
-- `gfx`: maps of 1024 and more are kept in blocks by themselves, in builds that can read models and on cards that have BC7 or ASTC: four of 2048 take 22 MB there instead of 87. A game that wants the same for its small maps calls `pack_textures` as before.
+- `gfx`: maps of 1024 and more are kept in blocks by themselves, in builds that can read models and on cards that have BC7 or ASTC: four of 2048 take 22 MB there instead of 87. The shader for it is made with the first such map, but only until the first picture of the game: a large map that comes later, in a game that had none before, stays plain rather than stop the game for half a second. A game that wants the same for its small maps calls `pack_textures` as before.
+- `gfx`: a model with three maps of 2048 is taken in in 6 ms instead of 19: pictures that are there already are recognised six times faster.
 - `sculpt`: several things in one text that share one set of maps, a line `module` for each: walls, windows, gates and corners that can be set beside each other in any order, without a joint to be seen. Example `library/sculpts/masonry.txt`.
 - Scenes: `model file=set.glb part=wall` takes one thing out of a file that holds several, at the origin, and its placement rules measure that part. The file is read once and the parts share its pictures on the card. In code `gltf.part` and `gltf.parts`.
 

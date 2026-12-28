@@ -80,6 +80,10 @@ struct Shelf {
     press: Option<press.Press>
     /// The same for the large sizes alone, made with the first picture of theirs.
     mill: Option<press.Press> = .None
+    /// Somebody plays already, and a stop would be seen: what packs is then not made any more. Large pictures stay plain if there is nothing that packs by then.
+    playing: bool = false
+    /// A large picture lies there plain, and so do all that follow: pages of one size have one format.
+    broad: bool = false
     desks: Vec<rhi.Texture>
     /// Whether the shelves of `COOKED` hold ASTC 4x4 rather than BC7: the first model that comes ready decides.
     astc: bool = false
@@ -96,6 +100,26 @@ fn size_for(edge: u32) -> u64 {
     4
 }
 
+/// Large pictures come while a game is played: four rows of eight bytes are stirred in side by side.
+@overflow(wrap) fn stirred(h0: u64, p: [u8]) -> u64 {
+    let h = h0
+    let (a, b, c, d, at) = (h ^ p.len(), h ^ 1, h ^ 2, h ^ 3, 0u64)
+    while at + 32 <= p.len() {
+        a = (a ^ std.bytes.load_u64_le(p, at)) * 1099511628211
+        b = (b ^ std.bytes.load_u64_le(p, at + 8)) * 1099511628211
+        c = (c ^ std.bytes.load_u64_le(p, at + 16)) * 1099511628211
+        d = (d ^ std.bytes.load_u64_le(p, at + 24)) * 1099511628211
+        // What is high in the product comes back down.
+        a = a ^ (a >> 32)
+        b = b ^ (b >> 32)
+        c = c ^ (c >> 32)
+        d = d ^ (d >> 32)
+        at += 32
+    }
+    while at < p.len() { a = (a ^ p[at].to_u64()) * 1099511628211; a = a ^ (a >> 32); at += 1 }
+    for v in [a, b, c, d] { h = (h ^ v) * 1099511628211; h = h ^ (h >> 32) }
+    h
+}
 fn Shelf.new(p: Option<press.Press>) -> Shelf needs { rhi.Host } {
     let blit_layout = rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2), rhi.Slot.sampler(1, rhi.FRAGMENT)])
     let layout = rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2Array), rhi.Slot.texture(1, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(2, rhi.FRAGMENT)])
@@ -160,9 +184,10 @@ fn Shelf.reserve(mut s: Shelf, size: u64, colour: bool) -> u32 needs { rhi.Host 
     let edge = side_of(size)
     let mips = mips_of(edge)
     let at = size * 2 + if colour { 0 } else { 1 }
-    if held.models() && size >= LARGE && size < COOKED && s.press is .None && s.mill is .None && rhi.caps().compute {
+    if held.models() && size >= LARGE && size < COOKED && s.press is .None && s.mill is .None && !s.broad && rhi.caps().compute {
         let format = press.format_of(rhi.caps(), .Data)
-        if format.code != 0 { s.mill = .Some(press.Press.new([format])) }
+        // Its shader is made in 0.1 to 0.8 s.
+        if format.code != 0 && !s.playing { s.mill = .Some(press.Press.new([format])) } else { s.broad = true }
     }
     let plain = rhi.TextureDesc { w: edge, h: edge, mips, format: page_format(colour), usage: rhi.TEX_BIND | rhi.TEX_RENDER | rhi.TEX_COPY_SRC | rhi.TEX_COPY_DST }
     if size < COOKED && s.by(size) is .Some(_) && s.desks[at].id == 0 { s.desks[at] = rhi.texture(plain) }
@@ -316,22 +341,7 @@ fn Shelf.shrink(mut s: Shelf, size: u64, colour: bool, layer: u32, leaves: bool)
 /// Tells pictures apart, so that models which share one store it once.
 @overflow(wrap) fn fingerprint(img: geo.Image, size: u64, colour: bool) -> u64 {
     let h = (14695981039346656037 ^ size ^ (if colour { 256 } else { 0 }) ^ (img.w.to_u64() << 32)) * 1099511628211
-    // A file of blocks is large: eight bytes at a time. Those past the last eight are the end of its last block.
-    let at: u64 = 0
-    while at + 8 <= img.ktx.len() {
-        h = (h ^ std.bytes.load_u64_le(img.ktx, at)) * 1099511628211
-        h = h ^ (h >> 32)
-        at += 8
-    }
-    // Four bytes, one texel, at a time; what is high in the product comes back down.
-    let p = img.pixels
-    let i: u64 = 0
-    while i + 4 <= p.len() {
-        h = (h ^ (p[i].to_u64() | (p[i + 1].to_u64() << 8) | (p[i + 2].to_u64() << 16) | (p[i + 3].to_u64() << 24))) * 1099511628211
-        h = h ^ (h >> 32)
-        i += 4
-    }
-    h
+    stirred(stirred(h, img.ktx), img.pixels)
 }
 
 test "sizes round up and stop at the largest" {
