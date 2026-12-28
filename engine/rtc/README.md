@@ -33,6 +33,7 @@ match p.state { .Waiting | .Trying => {}, .Open => {}, .Closed(why) => show(why)
 | Not there | IPv6, ICE restart (make a new peer), channels opened later (DCEP), closing one channel (close the connection), DTLS 1.3, certificates without a P-256 key |
 | Message | 256 KB (`Limits.message`). Up to 1,132 bytes travel in one packet; a longer loose one is lost when any of its packets is |
 | Kept for one peer | 1 MB not read, 1 MB not sent, 16 KB of an unfinished handshake. A loose message that could not leave for half a second is dropped |
+| Under way, not confirmed | Loose messages: ten packets at least. After silence one packet, and one more a round trip; reliable ones wait up to 4 s then, or until the line is heard again |
 | Strangers | No answer without the password of the card. An address that only a packet names never gets more bytes than came from it |
 | An end that dies | noticed after 15 s; a router that changes its address costs under a second when the other end is reachable |
 

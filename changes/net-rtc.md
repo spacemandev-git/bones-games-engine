@@ -1,0 +1,2 @@
+### Fixed
+- `rtc`: on a line that is dead for a moment now and then, or loses a few packets, games between browsers and native games stood still for up to 1.7 s now and then, although the line was dead for 150 ms: a single lost message set off the alarm for a silent line, which shrinks what may be under way to one packet and waits twice as long each time. Now only silence does that, and even then a packet a round trip goes out, so that the game goes on as soon as the line is back.
