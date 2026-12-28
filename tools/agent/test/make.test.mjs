@@ -269,6 +269,8 @@ test('a character leaves as a file and is taken in again under other names', asy
   // Walking and running are no clips of a person: said so, with what to do, before anything is built. Lines of a recipe may stand on one line.
   const w = await c({ do: 'export', what: 'ranger', move: 'walk,run,wave', save: glb }); assert.ok(w.bad); assert.match(w.text, /an export of a person carries no "walk" or "run".*\nDo: leave them out: --move wave .*bones character list moves.*bones character film ranger --move walk/s)
   const m = await c({ do: 'export', what: 'ranger', move: 'wavee', save: glb }); assert.ok(m.bad); assert.match(m.text, /no built-in move "wavee"; near it: wave\nDo: every clip there is: bones character list moves/)
+  // A person of the painted look: the writer refused it for a list that a .glb has no place for ("loose must hold one value per vertex"), and named no line.
+  const p = await c({ do: 'export', what: 'look painted\nhair crop\nwear tshirt\nwear jeans', save: glb }); assert.ok(!p.bad, p.text); assert.match(p.text, /^saved build\/make-test\/guest\.glb: \d+ triangles/m)
   const k = await c({ do: 'check', what: 'look facet; hair kind=bald; wear tshirt; wear jeans' }); assert.ok(k.bad); assert.match(k.text, /"hair kind=bald": hair has no "kind"; nearest in look facet: `hair shaved`/)
   // As another program would name and scale it.
   const f = join(dir, 'guest.glb'), b = readFileSync(f), n = b.readUInt32LE(12), j = JSON.parse(b.subarray(20, 20 + n)), other = { arm: 'Arm', fore: 'ForeArm', hand: 'Hand', thigh: 'UpLeg', shin: 'Leg', foot: 'Foot', clavicle: 'Shoulder' }
