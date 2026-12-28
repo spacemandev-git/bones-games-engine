@@ -8,6 +8,28 @@
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdirSync } from 'node:fs'; import { join, dirname } from 'node:path'; import { spawnSync } from 'node:child_process'; import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url)), root = join(here, '../..')
+const read = f => readFileSync(join(root, f), 'utf8'), table = (text, name) => { const at = text.indexOf(`const ${name}:`), end = text[text.indexOf('= ', at) + 2] === '[' ? /\]\n/g : /"\n/g; end.lastIndex = at; return text.slice(at, end.exec(text).index + 1) }
+let words
+/** Whether `Effect.describe` understands a sentence by the things an effect is made of alone, without what happens and without the library (engine/vfx/senses.blood). In doubt it does not. */
+export function plain(say) {
+  words ??= (() => {
+    const w = read('engine/vfx/words.blood'), s = read('engine/vfx/senses.blood'), split = t => t.split(' '), first = (t, n = 0) => [...t.matchAll(/^ {4}\((.*)\),$/gm)].flatMap(m => split([...m[1].matchAll(/"([^"]*)"/g)][n][1])), one = (t, n) => split(/"([^"]*)"/.exec(table(t, n))[1])
+    return { presets: new Set([...table(read('engine/vfx/presets.blood'), 'PRESETS').matchAll(/\("(\w+)"/g)].map(m => m[1])), things: new Set(first(table(w, 'THINGS'))),
+      known: new Set([...first(table(w, 'THINGS')), ...first(table(w, 'ELEMENTS'), 1), ...first(table(w, 'MODS')), ...one(w, 'LOUDER'), ...one(w, 'QUIETER'), ...one(w, 'FILLER'), ...[...table(read('engine/vfx/text.blood'), 'COLORS').matchAll(/\("(\w+)"/g)].flatMap(m => [m[1], m[1] + 'en']), ...split('puff more less with without then plus while but and also no')]),
+      raw: new Set([...one(s, 'RAW'), 'footstep']), told: new Set([...one(s, 'WHENS'), ...one(s, 'PLACES'), ...one(s, 'HERE')]), pairs: [...first(table(s, 'SENSES')), ...first(table(s, 'STUFFS')), ...[...table(s, 'LIBRARY').matchAll(/\("(\w+)", "/g)].map(m => m[1])].filter(p => p.includes('_')) }
+  })()
+  let text = say.trim().toLowerCase(); if (words.presets.has(text)) return true
+  for (const p of words.known) if (p.includes('_')) text = text.replaceAll(p.replaceAll('_', ' '), p)
+  const bare = w => w.length > 3 && w.endsWith('s') && !words.known.has(w) ? w.slice(0, -1) : w
+  return text.split(/[,;.]|\b(?:with|without|then|plus|while|but|and|also|no|minus)\b/).every(part => {
+    const own = part.split(/[^a-z0-9_]+/).filter(Boolean), said = own.map(bare), flat = `_${said.join('_')}__${own.join('_')}_`
+    return said.every(w => words.known.has(w) && !words.told.has(w)) && !words.pairs.some(p => !words.known.has(p) && flat.includes(`_${p}`)) && (!said.some(w => words.raw.has(w)) || said.some(w => words.things.has(w) && w !== 'footstep'))
+  })
+}
+/** Whether the code or the scene `text` teaches an effect in words that are not plain, or in words that cannot be read here. */
+const tells = text => [...text.matchAll(/\.effect\s*\(([^\n]*)/g)].some(m => { const both = /^\s*"[^"$\\]*"\s*,\s*"([^"$\\]*)"\s*\)/.exec(m[1]); return both ? !plain(both[1]) : !/^[^(),]*(\([^()]*\)[^(),]*)*\)/.test(m[1]) })
+  || [...text.matchAll(/\beffect(?=\s+[\w-]+\s*=|\s+["$])([^\n]*)/g)].some(m => { if (/\bfile=/.test(m[1])) return false; const of = n => new RegExp(`\\b${n}=(?:\\\\?"([^"$\\\\]*)\\\\?"|([\\w-]+)(?!\\S))`).exec(m[1]), s = /\bsay=/.test(m[1]) ? of('say') : of('name'); return !s || !plain(s[1] ?? s[2]) })
+  || /\bword:\s*"effect"|\bEffect\.describe/.test(text)
 /** The words that ask for a part. One anywhere in a scene or in the code of the game is enough, comments aside: too much costs only size. */
 export const PARTS = {
   // A release gets its pack from tools/pack.sh, which says so by BONES_PACKED=1: no file of the game does.
@@ -23,6 +45,8 @@ export const PARTS = {
   drawn: /\bstyle\s+art=|\bstyle:\s*"[a-z]|\.draw_as\s*\(/,
   // Effects by words: the call in the code, or the block of a scene.
   effects: /\.effect\s*\(|\beffect(?=\s+[\w-]+\s*=|\s+["$])|\bword:\s*"effect"/,
+  // The same where they tell what happens, or name a file of library/effects.
+  senses: { test: tells },
   // Letters by their name, by a theme that has them, or by a number: a `font:` that is worked out may be either.
   // A drawing of `draw` is painted once, with words like `font=serif` in its recipe, so letters that come later would come too late.
   serif: /\b(SERIF|Parchment)\b|(?<![.\w])draw\.(pictures|paint|paint_in)\s*\(|\bthemes\s*\(|\b(body|strong|display|font)\b\s*[:=]?\s*3\b|\bfont:(?!\s*(\d|(ui\.)?(SANS|BOLD|HEAVY)\b))/, heavy: /\b(HEAVY|Redline)\b|(?<![.\w])draw\.(pictures|paint|paint_in)\s*\(|\bthemes\s*\(|\b(body|strong|display|font)\b\s*[:=]?\s*2\b|\bfont:(?!\s*(\d|(ui\.)?(SANS|BOLD|SERIF)\b))/,
@@ -33,6 +57,8 @@ export const PARTS = {
 const LETTERS = ['serif', 'heavy']
 /** What only the code of the game itself can ask for: no scene and no other file that players bring leads there. */
 const OWN = ['takes', 'link']
+/** What a mod does without unless the game itself has it: 70 kB for sentences that plain words (`big puff of dust`) or a file of the mod can replace. */
+const DEAR = ['senses']
 /** What picture readers an asset needs by what is in it, for names lie: a `.png` may be a JPEG, and most models hold no picture at all. */
 const PICTURES = ['png', 'jpeg', 'webp'], heads = [[/^\x89PNG/, 'png'], [/^\xff\xd8/, 'jpeg'], [/^(RIFF....WEBP|GIF|BM|qoif|P[36]\s)/s, 'webp']]
 const inside = [[/image\/png|\x89PNG/, 'png'], [/image\/jpe?g|\xff\xd8\xff/, 'jpeg'], [/image\/(webp|gif|bmp)|RIFF....WEBP/s, 'webp']]
@@ -79,7 +105,7 @@ export function named(game, base = root) {
     // A theme and a recipe may lie in a text file, and a recipe may say `look painted` where no scene and no code does.
     const theme = /\/assets\/.*\.(txt|theme|json)$/.test(f) && statSync(f).size < 1e6 ? spoken(readFileSync(f, 'utf8')) : ''
     if (theme) for (const p of ['styles', 'painted', 'facets', 'older', 'beings', ...LETTERS]) if (!why[p] && PARTS[p].test(theme)) why[p] = name
-    for (const [part, words] of Object.entries(PARTS)) if (!why[part] && (open && !LETTERS.includes(part) && !OWN.includes(part) || words.test(LETTERS.includes(part) ? plain : part === 'making' && !staged ? text.replace(/\.build\s*\(/g, '(') : text) || /\/assets\//.test(f) && words.test(name))) why[part] = name
+    for (const [part, words] of Object.entries(PARTS)) if (!why[part] && (open && !LETTERS.includes(part) && !OWN.includes(part) && !DEAR.includes(part) || words.test(LETTERS.includes(part) ? plain : part === 'making' && !staged ? text.replace(/\.build\s*\(/g, '(') : text) || /\/assets\//.test(f) && words.test(name))) why[part] = name
   }
   return why
 }

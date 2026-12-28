@@ -8,6 +8,7 @@
 ### Changed
 - An effect from words that nobody would see at play distance is made larger before `describe` hands it out, and the line for the game says so.
 - Games that name no effect in code or scene leave the words of effects out of the browser build.
+- Games whose effects are named in plain words (`small puff of brown dust`), as in all starters, leave the 72 kB that understand what happens out of the browser build. A mod cannot bring them: there it is plain words or a file.
 
 ### Fixed
 - `refine` with "1.4x bigger", as `compare` advises it, was taken for a layer named `1`.

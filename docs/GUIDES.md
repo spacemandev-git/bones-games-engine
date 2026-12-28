@@ -228,11 +228,11 @@ From the first figure to a hero, step by step: `docs/CHARACTERS.md`; every word 
 
 ## effects
 packages: vfx
-about: particles from words, and what is wrong with them
+about: particles from words, and their faults
 ```
-bones vfx describe --say "the boss lands"     a sheet, faults, the line for the game
-bones vfx refine NAME --say "smaller, longer sparks" --save FILE.vfx
-bones vfx review hit_impact                   --game, --style cel, --film x.png
+bones vfx describe --say "the boss lands"   sheet, faults, line for the game
+bones vfx refine NAME --say "longer sparks" --save FILE.vfx
+bones vfx review hit_impact    --game, --style cel, --film x.png
 ```
 Once `k.effect("hit", "the sword hits metal")`, then `k.burst("hit", pos)`. In a scene: `effect name=fire`.
 Good: half a metre, brightest in 3 frames, over in 0.4 s, white only in the core. Bad: "huge white explosion": it hides who was hit.

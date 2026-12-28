@@ -5,7 +5,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { sources } from './wasm/held.mjs'
+import { plain, sources } from './wasm/held.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const STYLE = /^[ \t]*style\b[^#\n]*?\bart[ \t]*=[ \t]*(["']?)([a-z0-9-]+)(@\d+)?/gm
@@ -41,6 +41,7 @@ export function shelved(texts, root = ROOT) {
   const rows = ['SENSES', 'STUFFS'].flatMap(t => [...from(t).matchAll(/^ {4}\("([^"]+)".*$/gm)].map(m => ({ words: m[1].split(' '), leads: [...m[0].matchAll(/lib:(\w+)/g)].map(l => l[1]) })))
   const same = (a, b) => a === b || Math.min(a.length, b.length) > 2 && a.slice(0, 4).startsWith(b.slice(0, Math.min(a.length, 4)))
   for (const text of texts) {
+    if (plain(text)) continue
     const said = text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean), says = w => { const p = w.split('_'); return said.some((_, i) => p.every((q, j) => i + j < said.length && same(said[i + j], q))) }
     for (const f of files) if (says(f)) out.add(f)
     if (['beam', 'laser', 'ray'].some(says)) out.add('laser_hit') // these two stand in the code of `Clause.guess`, not in a table
