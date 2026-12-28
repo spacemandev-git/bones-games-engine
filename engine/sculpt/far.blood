@@ -1,0 +1,159 @@
+namespace sculpt
+
+// Far levels: the light mesh once more with fewer triangles, on the same map. Colour and relief stay where they were on the surface, so nothing jumps when one
+// level takes over from another. All parts of a far level are one mesh: far away a figure should be one thing to draw.
+
+/// How many triangles the far levels have, as shares of the light mesh.
+const FAR: [f32; 2] = [0.4, 0.12]
+
+/// The patch of the map that every triangle belongs to: patches have no corner in common.
+fn patches_of(g: geo.Mesh) -> Vec<u32> {
+    let to = [i.to_u32() for i in 0..g.vertex_count()]
+    for f in 0..g.idx.len() / 3 { for k in 1..3u64 { join(mut to, g.idx[f * 3], g.idx[f * 3 + k]) } }
+    [root(to, g.idx[f * 3]) for f in 0..g.idx.len() / 3]
+}
+fn root(to: [u32], i0: u32) -> u32 { let i = i0; while to[i.to_u64()] != i { i = to[i.to_u64()] }; i }
+fn join(mut to: Vec<u32>, a: u32, b: u32) {
+    let (x, y) = (root(to, a), root(to, b))
+    let least = std.num.min(x, y)
+    to[x.to_u64()] = least
+    to[y.to_u64()] = least
+    for k in [a, b] { let i = k; while to[i.to_u64()] != i { let up = to[i.to_u64()]; to[i.to_u64()] = least; i = up } }
+}
+/// A mesh with its map as a thinner takes it; `wide` is how many metres the whole map is wide.
+fn Recipe.thinner(r: Recipe, k: u64, g: geo.Mesh, wide: f32) -> Thin {
+    let (p, lax, to): (Vec<math.Vec3>, Vec<f32>, Vec<u32>) = ([], [], [])
+    let known: Map<u64, u32> = Map.new()
+    let next: Vec<u32> = []
+    for i in 0..g.vertex_count() {
+        let q = g.at(i)
+        let key = q.x.to_bits().to_u64() << 32 ^ q.y.to_bits().to_u64() << 11 ^ q.z.to_bits().to_u64()
+        let j = known.lookup(key) ?? NONE
+        while j != NONE && p[j.to_u64()] != q { j = next[j.to_u64()] }
+        if j == NONE {
+            j = p.len().to_u32()
+            p.push(q)
+            next.push(known.lookup(key) ?? NONE)
+            known.insert(key, j)
+            // What lies right under another part may be far off: nobody sees it from there.
+            let n = g.normal_at(i)
+            let hid = false
+            for d in [0.007f32, 0.015, 0.024] { if !hid && r.distance_all(q.add(n.scale(d)), k, 1.0e9) < 0.0 { hid = true } }
+            lax.push(r.care(k, q) * if hid { 4.0 } else { 1.0 })
+        }
+        to.push(j)
+    }
+    Thin.of(p, [to[i.to_u64()] for i in g.idx], [v2(g.uv[i.to_u64() * 2], g.uv[i.to_u64() * 2 + 1]).scale(wide) for i in g.idx], patches_of(g), lax)
+}
+/// Loose pieces that are smaller than `size` metres go as a whole.
+fn Thin.shed(mut t: Thin, size: f32) {
+    let to = [i.to_u32() for i in 0..t.p.len()]
+    for f in 0..t.tri.len() / 3 { if t.tri[f * 3] != NONE { for k in 1..3u64 { join(mut to, t.tri[f * 3], t.tri[f * 3 + k]) } } }
+    let (lo, hi): (Vec<math.Vec3>, Vec<math.Vec3>) = (Vec.filled(t.p.len(), math.Vec3.splat(1.0e9)), Vec.filled(t.p.len(), math.Vec3.splat(-1.0e9)))
+    for i in t.tri { if i != NONE { let w = root(to, i).to_u64(); lo[w] = lo[w].min(t.p[i.to_u64()]); hi[w] = hi[w].max(t.p[i.to_u64()]) } }
+    for f in 0..t.tri.len() / 3 {
+        let i = t.tri[f * 3]
+        if i == NONE { continue }
+        let w = root(to, i).to_u64()
+        if hi[w].distance(lo[w]) >= size { continue }
+        let v = [i, t.tri[f * 3 + 1], t.tri[f * 3 + 2]]
+        for k in 0..3u64 { t.tri[f * 3 + k] = NONE }
+        for e in v { t.tidy(e) }
+        t.head[f] = NONE
+        t.left -= 1
+    }
+}
+/// The mesh that a thinner has come to. Normals are those of the light mesh `g` at the same place of the map, so that its relief stays right.
+fn Thin.on_map(t: Thin, g: geo.Mesh, wide: f32) -> geo.Mesh {
+    let zone = patches_of(g)
+    let of: Map<u32, Vec<u32>> = Map.new()
+    for f in 0..zone.len() { let l = of.lookup(zone[f]) ?? []; l.push(f.to_u32()); of.insert(zone[f], move l) }
+    let o = geo.Mesh { name: g.name.clone() }
+    let (head, next): (Vec<u32>, Vec<u32>) = (Vec.filled(t.p.len(), NONE), [])
+    for c in 0..t.tri.len() {
+        let v = t.tri[c]
+        if v == NONE { continue }
+        let uv = t.uv[c].scale(1.0 / wide)
+        let (least, n) = (1.0e30f32, math.Vec3.Y)
+        for f in of.lookup(t.zone[c / 3]) ?? [] {
+            let (i, j, k) = (g.idx[f.to_u64() * 3].to_u64(), g.idx[f.to_u64() * 3 + 1].to_u64(), g.idx[f.to_u64() * 3 + 2].to_u64())
+            let a = v3(g.uv[i * 2], g.uv[i * 2 + 1], 0.0)
+            let (d, x, y) = on_tri(v3(g.uv[j * 2], g.uv[j * 2 + 1], 0.0).sub(a), v3(g.uv[k * 2], g.uv[k * 2 + 1], 0.0).sub(a), v3(uv.x, uv.y, 0.0).sub(a))
+            if d < least { least = d; n = g.normal_at(i).scale(1.0 - x - y).add(g.normal_at(j).scale(x)).add(g.normal_at(k).scale(y)) }
+            if d == 0.0 { break }
+        }
+        n = n.normalize_or_zero()
+        let e = head[v.to_u64()]
+        while e != NONE && (g_uv(o, e) != uv || o.normal_at(e.to_u64()).dot(n) < 0.9999) { e = next[e.to_u64()] }
+        if e == NONE {
+            e = o.vertex_count().to_u32()
+            let _ = o.add(t.p[v.to_u64()], n, uv.x, uv.y)
+            next.push(head[v.to_u64()])
+            head[v.to_u64()] = e
+        }
+        o.idx.push(e)
+    }
+    o
+}
+fn g_uv(g: geo.Mesh, i: u32) -> math.Vec2 { v2(g.uv[i.to_u64() * 2], g.uv[i.to_u64() * 2 + 1]) }
+/// The far levels of the unwrapped light mesh `o`, one mesh a part, and how far each may be off, metres.
+fn Recipe.levels(r: Recipe, o: geo.Model, own: [u64]) -> Vec<(geo.Model, f32)> needs { std.tasks.Tasks } {
+    let (all, solid, flat): (u64, f32, f32) = (0, 0.0, 0.0)
+    for g in o.meshes { for f in 0..g.idx.len() / 3 {
+        let (i, j, k) = (g.idx[f * 3], g.idx[f * 3 + 1], g.idx[f * 3 + 2])
+        solid += g.at(j.to_u64()).sub(g.at(i.to_u64())).cross(g.at(k.to_u64()).sub(g.at(i.to_u64()))).length()
+        flat += cross2(g_uv(g, i), g_uv(g, j), g_uv(g, k)).abs()
+        all += 1
+    } }
+    let wide = (solid / flat.max(1.0e-12)).sqrt()
+    let thin: Vec<Thin> = [Thin {} for _g in o.meshes]
+    par.chunks(mut thin, 1) { i, mut out => { out[0] = r.thinner(own[i], o.meshes[i], wide) } }
+    let (limit, out): (f32, Vec<(geo.Model, f32)>) = (START * 2.0, [])
+    for share in FAR {
+        let most = (all.to_f32() * share).to_u64()
+        for _k in 0..50u32 {
+            let n: u64 = 0
+            for t in thin { n += t.left }
+            if n <= most { break }
+            limit *= 1.15
+            par.chunks(mut thin, 1) { _i, mut some => { some[0].shed(limit * 3.0); some[0].run(limit, 4); some[0].turned(limit) } }
+        }
+        let m = geo.Model { name: o.name.clone(), nodes: o.nodes.clone(), materials: o.materials.clone() }
+        m.meshes = [geo.Mesh {} for _g in thin]
+        par.chunks(mut m.meshes, 1) { i, mut some => { some[0] = thin[i].on_map(o.meshes[i], wide) } }
+        out.push((move m, limit))
+    }
+    out
+}
+/// All meshes of a model as one, with the place of each part in it.
+fn joined(mut m: geo.Model) {
+    let o = geo.Mesh { name: m.name.clone() }
+    let first: u64 = 0
+    while first < m.nodes.len() && m.nodes[first].mesh < 0 { first += 1 }
+    for g in m.meshes {
+        if g.idx.is_empty() { continue }
+        let base = o.vertex_count().to_u32()
+        o.pieces.push(geo.Piece { name: g.name.clone(), from: (o.idx.len() / 3).to_u32() })
+        for x in g.pos { o.pos.push(x) }
+        for x in g.nrm { o.nrm.push(x) }
+        for x in g.uv { o.uv.push(x) }
+        for x in g.joints { o.joints.push(x) }
+        for x in g.weights { o.weights.push(x) }
+        for i in g.idx { o.idx.push(base + i) }
+    }
+    // The nodes of the parts go but for the first; those of bones move up.
+    let to: Vec<i32> = []
+    let nodes: Vec<geo.Node> = []
+    for i in 0..m.nodes.len() {
+        if m.nodes[i].mesh >= 0 && i != first { to.push(-1); continue }
+        to.push(nodes.len().to_i32())
+        let n = m.nodes[i].clone()
+        if i == first { n.mesh = 0; n.name = m.name.clone() }
+        if n.parent >= 0 { n.parent = to[n.parent.to_u64()] }
+        nodes.push(n)
+    }
+    for s in mut m.skeletons { for j in mut s.joints { j = to[j.to_u64()].to_u32() } }
+    for c in mut m.clips { for t in mut c.tracks { t.node = to[t.node.to_u64()].to_u32() } }
+    m.nodes = move nodes
+    m.meshes = [move o]
+}
