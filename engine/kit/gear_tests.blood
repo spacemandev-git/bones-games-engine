@@ -10,8 +10,7 @@ fn sewn(o: Order, body: Shape) -> (Piece, cast.Cast) fails { cast.Bad } {
     let (job, mine) = o.begin(body)?
     while !(job.step_with() { _j, _s, l => !mine.contains(l.text.trim()) }?) {}
     let c = job.finish()?
-    let p = fitted(mut c, o)
-    o.covering(mut p, c.models[0], "", []) catch { logic.Unworn { why } => { fail cast.Bad { why } } }
+    let (p, _) = fitted(mut c, o)
     (p, c)
 }
 /// Where the corners of a piece are on somebody who stands at rest.
@@ -108,7 +107,8 @@ test "a thing without joints has its place by its slot, and a wrong place is nam
 /// How many triangles of a person are left.
 fn left_of(c: cast.Cast, u: Unseen) -> u64 {
     let n: u64 = 0
-    for q in skin_of(c.models[0], c.pieces[0], c.parts, c.rig, c.eyes).left(u, 0) { n += q.len() / 3 }
+    let own = skin_of(c.models[0], c.pieces[0], c.parts, c.rig, c.eyes)
+    for i in 0..own.meshes.len() { n += own.left(u, 0, i).len() / 3 }
     n
 }
 test "armour hides what nobody sees of a shirt, never its sleeves, and every word of hides= is known" {
@@ -124,11 +124,13 @@ test "armour hides what nobody sees of a shirt, never its sleeves, and every wor
     let own = skin_of(c.models[0], c.pieces[0], c.parts, c.rig, c.eyes)
     let o = asked(c, "chest", "cuirass color=steel + pauldrons color=steel")
     let (p, m) = sewn(o, body)?
-    o.covering(mut p, m.models[0], "", [own.clone()])?
+    let (q, h) = (Covering {}, Hidden {})
+    let all_of_it = [own.clone()]
+    while !q.step(o, p, mut h, m.models[0], all_of_it) {}
     // The hem of a short tunic goes whole.
-    assert p.mask == 1u32 << SKIRT
+    assert h.mask == 1u32 << SKIRT
     let (arms, trunk): (u64, u64) = (0, 0)
-    for i in 0..own.meshes.len() { for t in 0..own.meshes[i].need.len() { if p.under[0][i][t / 64] >> (t % 64).to_u32() & 1 == 1 {
+    for i in 0..own.meshes.len() { for t in 0..own.meshes[i].need.len() { if h.under[0][i][t / 64] >> (t % 64).to_u32() & 1 == 1 {
         let q = own.meshes[i].need[t]
         if q & ((bits_of("forearms") ?? 0) | (bits_of("hands") ?? 0)) != 0 { arms += 1 }
         if q & ((bits_of("chest") ?? 0) | (bits_of("belly") ?? 0)) != 0 { trunk += 1 }
@@ -145,11 +147,14 @@ test "what lies under a helmet is known by its direction, and hair below its rim
     let (_, c) = wayfarer("nora")?
     let mid = middle(c.rig, c.eyes)
     let cap = geo.Model { meshes: [geo.sphere(0.14, 24)] }
-    let whole = Unseen { shell: shell_of(cap, mid) { g, v => at_corner(g, v).add(mid) } }
-    let half = Unseen { shell: shell_of(cap, mid) { g, v => {
-        let p = at_corner(g, v)
-        math.Vec3.new(p.x, p.y.max(0.02), p.z).add(mid)
-    } } }
+    let (whole, half) = (Unseen { shell: shell() }, Unseen { shell: shell() })
+    let g = cap.meshes[0]
+    for t in 0..g.idx.len() / 3 {
+        let v = [at_corner(g, g.idx[t * 3 + k].to_u64()) for k in 0..3u64]
+        let _ = shell_on(mut whole.shell, v[0], v[1], v[2])
+        for q in mut v { q.y = q.y.max(0.02) }
+        let _ = shell_on(mut half.shell, v[0], v[1], v[2])
+    }
     let bald = left_of(c, Unseen { mask: 1 })
     let all = left_of(c, Unseen {})
     // What is far inside may stay: nobody sees it.
@@ -157,5 +162,54 @@ test "what lies under a helmet is known by its direction, and hair below its rim
 }
 test "a file says what it is" {
     let bytes = gltf.noted(gltf.write(geo.Model { meshes: [geo.box(math.Vec3.ONE)], materials: [geo.Material {}] })?, "gear", "\"slot=chest layer=armour hides=chest,belly\"")
-    assert said_in(bytes, "hides") == "chest,belly" && said_in(bytes, "layer") == "armour" && said_in(bytes, "slot") == "chest" && said_in(bytes, "size") == "" && said_in([1, 2], "hides") == ""
+    let note = note_in(bytes)
+    assert said_in(note, "hides") == "chest,belly" && said_in(note, "layer") == "armour" && said_in(note, "slot") == "chest" && said_in(note, "size") == "" && note_in([1, 2]) == ""
+}
+/// All steps of a ready thing.
+fn unpacked(w: Wish, bytes: Vec<u8>) -> Arrival fails { logic.Unworn } {
+    let a = Arrival { wish: w.clone(), bytes: bytes.clone() }
+    while !a.unpack()? {}
+    a
+}
+test "a thing from a file is made ready when the game is built, and is the same thing" {
+    let (_, c) = wayfarer()?
+    let px: Vec<u8> = [(if i % 4 == 3 { 255 } else { i * 7 % 251 }).to_u8() for i in 0..64u64 * 64 * 4]
+    let plate = geo.Model { meshes: [geo.box(math.Vec3.new(0.4, 0.5, 0.3))], materials: [geo.Material { albedo_tex: 0, rough: 0.3 }], textures: [geo.Image { w: 64, h: 64, pixels: px.clone() }] }
+    let files = [("plate.glb", gltf.noted(gltf.write(plate)?, "gear", "\"slot=chest hides=hands\"")), ("body.glb", gltf.write(c.models[2])?), ("axe.txt", std.bytes.of_str("model axe\nshaft: cylinder 0.014 0.66 at=(0,0.2,0) walnut\n"))]
+    let list = "plate slot=chest = file plate.glb\nsuit slot=chest = file body.glb size=1.1\naxe slot=main hand = file axe.txt\nwide axe slot=main hand = file axe.txt at=grip_l\nlost slot=head = file gone.glb"
+    let (made, bad) = bake_gear(list) { n => {
+        for f in files { if f.0 == n { return f.1.clone() } }
+        []
+    } }
+    assert std.text.join(bad, "\n") == "gear.txt, \"lost\": the file gone.glb is missing"
+    assert [q.0.clone() for q in made] == ["plate.glb.worn", "body.glb.worn", "axe.txt.worn"]
+    let a = unpacked(Wish.of("file plate.glb")?, made[0].1)?
+    let above: Vec<u8> = []
+    assert said_in(a.note, "hides") == "hands" && a.models.len() == 1 && a.rows(a.pictures[0], 0, 64, mut above) == px && a.models[0].materials[0].albedo_tex == 0
+    let (loose, _, _) = read_worn("body.glb", files[1].1)?
+    let b = unpacked(Wish.of("file body.glb")?, made[1].1)?
+    assert b.models[0].skeletons[0].joints.len() == loose[0].skeletons[0].joints.len() && corners(b.models[0]) == corners(loose[0])
+    let o = asked(c, "chest", "file body.glb")
+    let (p, q) = (bound_to(mut b.models[0], o, 1.0)?, bound_to(mut loose[0], o, 1.0)?)
+    let (x, y) = (at_rest(p, b.models[0], c.rig), at_rest(q, loose[0], c.rig))
+    for i in 0..x.len() { assert x[i].distance(y[i]) < 0.001 }
+    // Damage is told, not walked into.
+    for n in [3u64, 40, made[0].1.len() / 2] { assert (try { unpacked(Wish.of("file plate.glb")?, made[0].1[0..n].to_vec())? }) is .Err(_) }
+}
+test "large pictures come in strips and are never far from what they were" {
+    let t = geo.Image { w: 300, h: 260, pixels: [((i / 4 * 13 + i % 4 * 50 + i * i / 977) % 256).to_u8() for i in 0..300u64 * 260 * 4] }
+    for by in [3i32, 5] {
+        let b = std.bytes.Bytes.new()
+        put_rows(mut b, t, by)
+        let a = Arrival { wish: Wish {}, bytes: b.into_vec() }
+        let p = Drawn { w: 300, h: 260, deep: a.bytes[8], by: a.bytes[9], from: 10 }
+        let above: Vec<u8> = []
+        let y: u32 = 0
+        while y < 260 {
+            let n = std.num.min(100, 260 - y)
+            let got = a.rows(p, y, n, mut above)
+            for i in 0..got.len() { assert (got[i].to_i32() - t.pixels[y.to_u64() * 1200 + i].to_i32()).abs() <= by / 2 + 2 }
+            y += n
+        }
+    }
 }

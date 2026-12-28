@@ -51,6 +51,10 @@ done
 [ -d "games/$g/assets" ] && cp -R "games/$g/assets/." "$o/" || true
 node tools/library-files.mjs "games/$g/assets" "$o"
 tools/bake.sh "games/$g/assets" "$o"
+# Things to wear travel zipped, and the page opens them (`file_open` in engine/rhi/web/host.js).
+find "$o" -name '*.worn' -exec sh -c 'for f; do gzip -9nc "$f" > "$f.gz" && mv "$f.gz" "$f"; done' _ {} +
+# A model that is worn went into its ready thing, and this build has nothing that could read it.
+case " $BONES_WITHOUT " in *" models "*) find "$o" -name '*.worn' | while read -r f; do case $f in *.txt.worn | *.txt.*.worn) ;; *) rm -f "${f%.worn}" ;; esac; done ;; esac
 rm -f "$o"/fonts/*.ttf; [ -d "games/$g/assets/fonts" ] && cp -R "games/$g/assets/fonts" "$o/" || true
 node tools/web-fonts.mjs "$g" "$o"
 node tools/web-styles.mjs "$g" "$o"
