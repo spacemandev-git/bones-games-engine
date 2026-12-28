@@ -1464,7 +1464,7 @@ A browser fetches and compiles all of `game.wasm` before the first picture. `too
    blanks, so 1.4 % less comes over the line. It counts for your own shaders too. A comment stays when code looks for it: when a `replace`, `split`, `find` or `contains` of the game names words of it (`//`, capitals or several words;
    one small word is no mark), or any text in the code has its `//` and what follows. `//#later` and the other marks for `host.js` stay. `BONES_COMMENTS=1 tools/build-web.sh GAME` keeps all of them.
 6. **No comments in the page's scripts.** Those that have a line of their own leave `host.js` and its kind in the same step: 51 kB with Brotli become 38. The empty lines stay, so a message names the same line. `BONES_COMMENTS=1` keeps these too.
-7. **Linked with `-O2`, not with Blood's `-O3`.** 2 % smaller and no slower: loops are written out less often. What needs its copy says `@inline(always)`. In Firefox alone two of 34 systems lost 3 to 4 % (`town`, `net`).
+7. **Linked with `-O2`, not with Blood's `-O3`.** 2 % smaller and no slower: loops are written out less often. What needs its copy says `@inline(always)`. In Firefox no system of 34 lost more than about 2 %.
 8. **Equal functions are one.** `tools/wasm/fold.mjs` joins them after the link and checks the result against the old file. `--quick` leaves it out.
 
 What each game weighs now stands [above](#bytes-of-080). What the first two brought in 0.5, at 9f0e2142:
