@@ -138,6 +138,8 @@ Where two bring the same file, the one that loads later wins. The game's log say
 [graft] slime.txt: frost_garden
 [graft] garden.scene: ghost_wolf adds to it
 ```
+Armour, clothes and weapons that people put on (`gear.txt`, `gear` and `npc wears=` in a scene): a graft brings new ones only to a game that has such things itself. `gear.txt.add` puts them behind the game's list, with their recipes and models beside it.
+In another game they work natively, but its page in the browser leaves them out, and its log says so.
 
 ### When something is wrong
 | The game says | Do |
