@@ -1,9 +1,12 @@
 /// Effects without compute shaders, as in a browser without WebGPU: `motes` moves the particles on the processor, chooses and orders them, and what draws them stays as it is.
 namespace vfx
 
-/// Sprites and particles for a start here, and the most there are. A few thousand cover the screen as well as many do, and all of them pass through one thread.
+/// Sprites and particles for a start here, and the most slots there are, of which about half are in use at once: a child waits in its own until its parent dies.
 const HAND_FEW: u32 = 4096
-const HAND_MOST: u32 = 16384
+const HAND_MOST: u32 = 65536
+/// How many all effects together have in the air, for all of them pass through one thread. Each takes at most half of what is left, and what a layer gets however many there are.
+const HAND_ROOM: f64 = 12288.0
+const HAND_LEAST: f64 = 24.0
 const HAND_TRAILS: u32 = 1024
 /// Pictures after which a game that may play effects, and has none yet, begins to get ready for them.
 const HAND_CALM: u32 = 90
@@ -32,6 +35,8 @@ const NONE: u32 = 0xffffffff
     tried: u32 = 0
     /// Pictures in which `motes` has rehearsed.
     dry: u32 = 0
+    /// An effect began with fewer particles than it asks for, and the log does not know.
+    thinned: bool = false
     /// The shader of the pipeline `of`, which comes next.
     text: rhi.Shader = rhi.Shader {}
     of: u32 = 0
@@ -174,6 +179,49 @@ fn Vfx.core_by_hand(mut v: Vfx) needs { rhi.Host } {
     // All looks at once: each that came later would have the shaders made again while the game runs.
     for p in LOOK_PARTS { rhi.part_gently(p.0) }
 }
+/// What part of its particles each layer of `e` gets when it starts now, and what part of its slots will live at once. An effect that wants more than there is for it gives up where most are in the air,
+/// for there one misses a particle least: a downpour loses a quarter of its drops and keeps all of its mist.
+fn Vfx.shares(mut v: Vfx, e: Effect, end: f64) -> Vec<(f64, f64)> {
+    let (slots, flying) = (0u32, 0.0f64)
+    for i in v.all { if i.live { for r in i.runs { if !r.gone {
+        slots += r.blocks * BLOCK
+        flying += r.cap.to_f64() * r.lives
+    } } } }
+    let room = std.num.max((HAND_ROOM - std.num.min(flying, HAND_ROOM)) / 2.0, HAND_LEAST)
+    let space = v.particles.saturating_sub(slots).to_f64() * 0.6
+    let most: f64 = 1000000000.0
+    while true {
+        let (sum, taken, top) = (0.0f64, 0.0f64, 0.0f64)
+        let out: Vec<(f64, f64)> = []
+        let caps: Vec<(f64, f32)> = []
+        for l in e.layers {
+            let (cap, hold) = (0.0f64, 0.0f32)
+            if !l.on_gpu() { } else if l.from.is_empty() {
+                hold = l.life.hi
+                for c in e.layers { if c.from == l.name { hold = std.f32.max(hold, l.life.hi + c.life.hi) } }
+                if l.rate > 0.0 { cap = room_for(l, true, hold, end).to_f64() }
+                if l.burst > 0 { cap += room_for(l, false, hold, end).to_f64() }
+                // A burst lives all at once.
+                if l.rate <= 0.0 { hold = 0.0 }
+            } else if e.find(l.from) is .Some(j) && j < caps.len() {
+                cap = caps[j].0 * std.num.max(l.count, 1).to_f64()
+                hold = caps[j].1
+            }
+            let lives = if hold > l.life.hi { (l.life.hi / hold).to_f64() } else { 1.0 }
+            let part = if cap * lives > most { most / (cap * lives) } else { 1.0 }
+            cap *= part
+            sum += cap * lives
+            taken += cap + BLOCK.to_f64()
+            top = std.num.max(top, cap * lives)
+            caps.push((cap, hold))
+            out.push((part, lives))
+        }
+        if sum <= room && taken <= space || top <= HAND_LEAST * 1.01 { return out }
+        v.ahead.thinned = true
+        most = std.num.max(top * 0.9, HAND_LEAST)
+    }
+    []
+}
 /// Room for so many particles and for all definitions.
 fn Vfx.room_by_hand(mut v: Vfx, held: u32) needs { rhi.Host } {
     let defs = (v.def_count + 127) / 64 * 64
@@ -266,6 +314,8 @@ fn Vfx.bake_more(mut v: Vfx) -> bool needs { rhi.Host } {
 /// `upload`: what the shaders that draw read of the ticks is only the newest. The ticks themselves wait for `compute`, which knows the wind.
 fn Vfx.upload_by_hand(mut v: Vfx) needs { rhi.Host } {
     v.ahead.pictures += 1
+    if v.ahead.thinned { rhi.without("effects of `vfx` that want thousands of particles have fewer of them: each at most half of what is left of 12288 for all") }
+    v.ahead.thinned = false
     if v.known.is_empty() && (!v.ahead.asked || v.ahead.pictures < HAND_CALM) {
         v.records.clear()
         v.lists.clear()
@@ -275,7 +325,8 @@ fn Vfx.upload_by_hand(mut v: Vfx) needs { rhi.Host } {
     // Natively nobody waits for shaders, and a tool wants the first picture whole.
     let whole = !(std.os.target() is .Wasm) || v.ahead.pictures < HAND_COVER
     let busy = v.prepare()
-    if whole { while busy { busy = v.prepare() } }
+    // Without a graphics card nothing is ever made.
+    if whole { for _ in 0..200 { if busy { busy = v.prepare() } } }
     if !whole && !busy && v.blocks.top == 0 && v.ahead.dry < 12 {
         v.ahead.dry += 1
         rehearsal(v.ahead.dry % 2 == 0)

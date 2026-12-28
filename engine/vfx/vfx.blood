@@ -245,7 +245,7 @@ pub fn Vfx.bare(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
     let trails = std.num.clamp(d.trails, 64, if can { 65536 } else { HAND_TRAILS }) / BLOCK * BLOCK
     let c = rhi.COMPUTE
     let tile = rhi.sampler(rhi.SamplerDesc { wrap: .Repeat })
-    if !rhi.caps().compute { rhi.without("particles of `vfx` are moved by the processor, fewer of them, and those with `collide scene` meet only the ground") }
+    if !rhi.caps().compute { rhi.without("particles of `vfx` are moved by the processor, and those with `collide scene` meet only the ground") }
     let sim_l = own_layout(can, [rhi.Slot.uniform_dynamic(0, c), rhi.Slot.storage(1, c), rhi.Slot.read(2, c), rhi.Slot.read(3, c), rhi.Slot.read(4, c), rhi.Slot.storage(5, c), rhi.Slot.read(6, c), rhi.Slot.texture(7, c, .D3), rhi.Slot.sampler(8, c)])
     let gather_l = own_layout(can, [rhi.Slot.uniform(0, c), rhi.Slot.read(1, c), rhi.Slot.read(2, c), rhi.Slot.read(3, c), rhi.Slot.storage(4, c), rhi.Slot.storage(5, c), rhi.Slot.storage(6, c), rhi.Slot.read(7, c), rhi.Slot.texture(8, c, .D3), rhi.Slot.uniform(9, c)])
     let shade_l = own_layout(can, [rhi.Slot.uniform(0, c), rhi.Slot.read(1, c), rhi.Slot.read(2, c), rhi.Slot.read(3, c), rhi.Slot.storage(4, c), rhi.Slot.storage(5, c), rhi.Slot.image_write(6, c, .D3, gfx.HDR)])
@@ -568,6 +568,7 @@ pub fn Vfx.play(mut v: Vfx, k: Known, place: Place) -> Playing {
     v.next_age += 1
     // Children find their parent's first run by layer.
     let run_of: Vec<i64> = Vec.filled(e.layers.len(), -1i64)
+    let shares: Vec<(f64, f64)> = if v.can { [] } else { v.shares(e, end) }
     let smoky = false
     for i in 0..e.layers.len() {
         let l = e.layers[i]
@@ -589,7 +590,9 @@ pub fn Vfx.play(mut v: Vfx, k: Known, place: Place) -> Playing {
             if l.burst > 0 { plans.push((false, room_for(l, false, hold, end))) }
         }
         for q in plans {
-            let (steady, cap) = q
+            let (steady, all) = q
+            let (part, lives) = if v.can { (1.0f64, 1.0f64) } else { shares[i] }
+            let cap = if part == 1.0 { all } else { (all.to_f64() * part).ceil().to_u32() }
             if cap == 0 { continue }
             let blocks = (cap + BLOCK - 1) / BLOCK
             let slot = if v.run_free.len() > 0 { v.run_free.pop() ?? 0 } else {
@@ -606,7 +609,7 @@ pub fn Vfx.play(mut v: Vfx, k: Known, place: Place) -> Playing {
             }
             if run_of[i] < 0 { run_of[i] = it.runs.len().to_i64() }
             let own = if e.looping { 1000000000.0f64 } else { l.ends(e.duration).to_f64() + 0.1 }
-            it.runs.push(Run { slot, layer: i, steady, base: (base ?? 0) * BLOCK, blocks, cap, parent, level, trail: trail ?? 0, ends: if parent >= 0 { it.runs[parent.to_u64()].ends + l.life.hi.to_f64() } else { own } })
+            it.runs.push(Run { slot, layer: i, steady, base: (base ?? 0) * BLOCK, blocks, cap, share: part, lives, parent, level, trail: trail ?? 0, ends: if parent >= 0 { it.runs[parent.to_u64()].ends + l.life.hi.to_f64() } else { own } })
         }
     }
     // A parent keeps its slots until its children are done with them.
@@ -784,11 +787,11 @@ fn Vfx.emit(mut v: Vfx, i: u64, mut words: Vec<f32>) {
         let r = v.all[i].runs[k]
         if r.gone { continue }
         let l = v.known[known].effect.layers[r.layer]
-        let born = if r.parent >= 0 || v.all[i].dying { r.born } else { std.num.max(born_by(l, r.steady, t, end), r.born) }
+        let born = if r.parent >= 0 || v.all[i].dying { r.born } else { std.num.max(r.part(born_by(l, r.steady, t, end)), r.born) }
         if l.kind is .Sprites {
             v.layered = v.layered || l.hides()
             v.mixed = v.mixed || !l.adds()
-            v.most += std.num.min(if r.parent >= 0 || r.late || v.all[i].dying { r.cap } else { alive_by(l, r.steady, t, end) }, r.cap)
+            v.most += std.num.min(if r.parent >= 0 || r.late || v.all[i].dying { r.cap } else { r.part(alive_by(l, r.steady, t, end)) }, r.cap)
         }
         // Older births than slots would only overwrite each other.
         let from = if born - r.born > r.cap { born - r.cap } else { r.born }
