@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// faults.mjs: what only Bones' own data can tell (rooms by their purpose, pieces, picks), counted over all seeds. Prints one line a finding; rows go to build/counts/faults.json.
+// faults.mjs [DATA_DIR OUT.json]: what only Bones' own data can tell (rooms by their purpose, pieces, picks), counted over all seeds. Prints one line a finding; rows go to build/counts/faults.json.
 import fs from 'node:fs'
 import { lines, fromBones } from './lib/plain.mjs'
 import * as walk from './lib/walk.mjs'
-const D = new URL('./data/', import.meta.url).pathname, out = {}, say = (k, v) => { out[k] = v; console.log(k, JSON.stringify(v)) }
+const D = process.argv[2] ? process.argv[2].replace(/\/?$/, '/') : new URL('./data/', import.meta.url).pathname, out = {}, say = (k, v) => { out[k] = v; console.log(k, JSON.stringify(v)) }
 const med = v => [...v].sort((a, b) => a - b)[v.length >> 1]
 for (const name of ['crypt', 'rogue', 'cave', 'isle', 'farm']) { const raw = lines(`${D}${name}.jsonl`), n = raw.length
   // Rooms at the end of a side way (treasure, crystal, camp, shrine, mine …) that hold nothing but a light.
@@ -28,4 +28,4 @@ for (const name of ['ridge', 'platform']) { const raw = lines(`${D}${name}.jsonl
   for (const b of raw) { const seq = b.rooms.filter(r => r[4] === 'way').map(r => r[5]); per.push(new Set(seq).size); let rep = 0; for (let i = 1; i < seq.length; i++) if (seq[i] === seq[i - 1]) rep++; twice.push(rep); if (rep > 0) same++; for (const s of seq) kinds[s] = (kinds[s] ?? 0) + 1 }
   say(`${name}: pieces on the way`, { kinds, different_in_one_level_middle: med(per), pieces_in_one_level_middle: med(raw.map(b => b.rooms.filter(r => r[4] === 'way').length)), same_piece_twice_running: `${same} of ${raw.length} levels`, picks: raw.reduce((m, b) => { for (const p of b.picks) m[p[1]] = (m[p[1]] ?? 0) + 1; return m }, {}), left_out: raw.filter(b => b.left_out.length).length, tries_over_one: raw.filter(b => b.tries > 1).length }) }
 { const raw = lines(`${D}farm.jsonl`); const L = fromBones(raw[0]), d = walk.steps(L, [L.start]); const near = {}; for (let y = 0; y < L.h; y++) for (let x = 0; x < L.w; x++) if (walk.openAt(L, x, y) && d[y * L.w + x] < 0) { const k = [L.rows[y - 1]?.[x], L.rows[y + 1]?.[x], L.rows[y][x - 1], L.rows[y][x + 1]].filter(Boolean).sort().join(''); near[k] = (near[k] ?? 0) + 1 } say('farm: what walls in the cells nobody reaches (first seed)', near) }
-fs.writeFileSync(new URL('./build/counts/faults.json', import.meta.url), JSON.stringify(out, null, 1))
+fs.writeFileSync(process.argv[3] ?? new URL('./build/counts/faults.json', import.meta.url), JSON.stringify(out, null, 1))

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// rivals/make.mjs WHO SEEDS.txt > FILE.jsonl: the levels of a rival in the plain form. WHO: agent-floor agent-stage rot-digger rot-uniform rot-rogue rot-cellular nethack supertux.
+// rivals/make.mjs WHO SEEDS.txt > FILE.jsonl: the levels of a rival in the plain form. WHO: agent-floor agent-stage agent2-floor agent2-stage rot-digger rot-uniform rot-rogue rot-cellular nethack supertux.
 // Run rivals/fetch.sh first. Makers that give only walls and floor get their things from lib/dress.mjs, and their name says so.
 import fs from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -8,7 +8,7 @@ import { dress } from '../lib/dress.mjs'
 const here = new URL('.', import.meta.url).pathname, got = here + '../build/rivals/', [who, seedFile] = process.argv.slice(2)
 const seeds = seedFile ? fs.readFileSync(seedFile, 'utf8').split('\n').filter(l => /^\d+$/.test(l.trim())).map(l => l.trim()) : []
 const out = l => console.log(JSON.stringify(l))
-if (who.startsWith('agent-')) for (const s of seeds) { const l = JSON.parse(execFileSync('node', [`${here}agent/${who.slice(6)}.mjs`, s])); out({ id: `${who}-${s}`, maker: who, ...l }) }
+if (/^agent2?-/.test(who)) for (const s of seeds) { const [dir, part] = who.split('-'), l = JSON.parse(execFileSync('node', [`${here}${dir}/${part}.mjs`, s])); out({ id: `${who}-${s}`, maker: who, ...l }) }
 else if (who.startsWith('rot-')) {
   const ROT = createRequire(import.meta.url)(got + 'rot-js/dist/rot.js'), kind = who.slice(4), [w, h] = kind === 'cellular' ? [72, 44] : [64, 40]
   for (const s of seeds) { ROT.RNG.setSeed(Number(BigInt(s) % 2147483647n)); const g = Array.from({ length: h }, () => Array(w).fill('#'))

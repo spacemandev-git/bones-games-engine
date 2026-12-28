@@ -9,7 +9,11 @@ struct Body {
     things: Vec<(str, geo.Model)> = []
     /// How far its hands close of what they could: less between plates.
     stiff: f32 = 1.0
-    g: Grid, m: geo.Model, at: Vec<math.Vec3> = [], joints: Vec<u32> = [], weights: Vec<f32> = [], names: Vec<str> = [], where_: Vec<math.Vec3> = [], heads: Map<u64, u32> = Map.new(), next: Vec<u32> = [] }
+    g: Grid, m: geo.Model, at: Vec<math.Vec3> = [], joints: Vec<u32> = [], weights: Vec<f32> = [], names: Vec<str> = [], where_: Vec<math.Vec3> = [], heads: Map<u64, u32> = Map.new(), next: Vec<u32> = []
+    /// The head once more on a finer grid, where it is, and the colours the skin came with: head.blood. Only for a text that shows it bare.
+    face: Grid = Grid { o: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, cell: 1.0, nx: 0, ny: 0, nz: 0, d: [], per: 1.0, last: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+    skull: Option<Skull> = .None
+    tones: Vec<math.Vec3> = [] }
 const REACH: f32 = 0.11
 fn to_tri(p: math.Vec3, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> f32 {
     let (ab, ac, ap) = (b.sub(a), c.sub(a), p.sub(a))
@@ -31,13 +35,19 @@ fn to_tri(p: math.Vec3, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> f32 {
     ap.sub(ab.scale(vb * k)).sub(ac.scale(vc * k)).length_sq()
 }
 fn cell_key(p: math.Vec3) -> u64 { let q = p.scale(50.0); ((q.x.floor() + 512.0).to_u64() << 40) | ((q.y.floor() + 512.0).to_u64() << 20) | (q.z.floor() + 512.0).to_u64() }
-fn Body.of(move m: geo.Model, cell: f32) -> Body needs { std.tasks.Tasks } {
+/// `bare`: its head will be seen, and gets a grid of its own.
+fn Body.of(move m: geo.Model, cell: f32, bare: bool = false) -> Body needs { std.tasks.Tasks } {
     let (p, joints, weights): (Vec<math.Vec3>, Vec<u32>, Vec<f32>) = ([], [], [])
     let tri: Vec<u32> = []
+    let (kinds, tones): (Vec<u32>, Vec<math.Vec3>) = ([], [])
     for g in m.meshes {
         let first = p.len().to_u32()
+        let kind = if bare { mesh_kind(m, g) } else { 0 }
+        // Single hairs would be lumps on the skin.
+        if kind == 2 { continue }
         for i in 0..g.vertex_count() {
             p.push(g.at(i))
+            if bare { kinds.push(kind); tones.push(if kind == 0 && g.color.len() > i * 4 + 2 { v3(g.color[i * 4], g.color[i * 4 + 1], g.color[i * 4 + 2]) } else { math.Vec3.splat(-1.0) }) }
             for k in 0..4u64 { joints.push(g.joints[i * 4 + k]); weights.push(g.weights[i * 4 + k]) }
         }
         for i in g.idx { tri.push(first + i) }
@@ -45,20 +55,41 @@ fn Body.of(move m: geo.Model, cell: f32) -> Body needs { std.tasks.Tasks } {
     let (lo, hi) = (p[0], p[0])
     for q in p { lo = lo.min(q); hi = hi.max(q) }
     let g = Grid.of(lo.sub(math.Vec3.splat(REACH)), hi.add(math.Vec3.splat(REACH)), cell)
-    let (nx, ny, o) = (g.nx, g.ny, g.o)
+    g.wrapped(p, tri, REACH, 0.045)
+    let s = Body { g: move g, at: move p, joints: move joints, weights: move weights, m: geo.Model {}, tones: move tones }
+    s.next = Vec.filled(s.at.len(), 0xffffffffu32)
+    for i in 0..s.at.len() {
+        let k = cell_key(s.at[i])
+        if s.heads.lookup(k) is .Some(j) { s.next[i] = j }
+        s.heads.insert(k, i.to_u32())
+    }
+    let world: Vec<math.Mat4> = []
+    for q in m.nodes { world.push(if q.parent >= 0 { world[q.parent.to_u64()].mul(q.local.to_mat4()) } else { q.local.to_mat4() }) }
+    for j in m.skeletons[0].joints {
+        s.names.push(m.nodes[j.to_u64()].name.clone())
+        let w = world[j.to_u64()].w_axis
+        s.where_.push(v3(w.x, w.y, w.z))
+    }
+    s.m = move m
+    if bare { s.carve_face(tri, kinds) }
+    s
+}
+/// How far every place of a grid is from a skin of triangles, below nought inside of it, at most `reach`; nearer than `by` it is always asked.
+fn Grid.wrapped(mut g: Grid, p: [math.Vec3], tri: [u32], reach: f32, by: f32) needs { std.tasks.Tasks } {
+    let (nx, ny, o, cell) = (g.nx, g.ny, g.o, g.cell)
     par.chunks(mut g.d, nx * ny * 4) { b, mut out => {
-        for d in mut out { d = REACH * REACH }
+        for d in mut out { d = reach * reach }
         // How far the nearest triangle's plane is: of two that are equally near, at an edge, the steeper one knows the side.
         let flat: Vec<f32> = Vec.filled(out.len(), 0.0f32)
         let (z0, deep) = (b * 4, out.len() / (nx * ny))
-        let (za, zb) = (o.z + (z0.to_f32()) * cell - REACH, o.z + (z0 + deep).to_f32() * cell + REACH)
+        let (za, zb) = (o.z + (z0.to_f32()) * cell - reach, o.z + (z0 + deep).to_f32() * cell + reach)
         for f in 0..tri.len() / 3 {
             let (a, c, e) = (p[tri[f * 3].to_u64()], p[tri[f * 3 + 1].to_u64()], p[tri[f * 3 + 2].to_u64()])
             let (l, h) = (a.min(c).min(e), a.max(c).max(e))
             if h.z < za || l.z > zb { continue }
             // Near by all places are asked, farther off only what is left: a ball round the triangle is enough of a test.
-            let (x0, x1) = (((l.x - 0.045 - o.x) / cell).max(0.0).to_u64(), std.num.min(((h.x + 0.045 - o.x) / cell).to_u64() + 1, nx))
-            let (y0, y1) = (((l.y - 0.045 - o.y) / cell).max(0.0).to_u64(), std.num.min(((h.y + 0.045 - o.y) / cell).to_u64() + 1, ny))
+            let (x0, x1) = (((l.x - by - o.x) / cell).max(0.0).to_u64(), std.num.min(((h.x + by - o.x) / cell).max(0.0).to_u64() + 1, nx))
+            let (y0, y1) = (((l.y - by - o.y) / cell).max(0.0).to_u64(), std.num.min(((h.y + by - o.y) / cell).max(0.0).to_u64() + 1, ny))
             let mid = a.add(c).add(e).scale(1.0 / 3.0)
             let r = a.distance(mid).max(c.distance(mid)).max(e.distance(mid))
             let n = c.sub(a).cross(e.sub(a)).normalize_or_zero()
@@ -96,28 +127,17 @@ fn Body.of(move m: geo.Model, cell: f32) -> Body needs { std.tasks.Tasks } {
         }
         g.d[i] = if near { d2[i] } else { -d2[i].abs() }
     } }
-    let s = Body { g: move g, at: move p, joints: move joints, weights: move weights, m: geo.Model {} }
-    s.next = Vec.filled(s.at.len(), 0xffffffffu32)
-    for i in 0..s.at.len() {
-        let k = cell_key(s.at[i])
-        if s.heads.lookup(k) is .Some(j) { s.next[i] = j }
-        s.heads.insert(k, i.to_u32())
-    }
-    let world: Vec<math.Mat4> = []
-    for q in m.nodes { world.push(if q.parent >= 0 { world[q.parent.to_u64()].mul(q.local.to_mat4()) } else { q.local.to_mat4() }) }
-    for j in m.skeletons[0].joints {
-        s.names.push(m.nodes[j.to_u64()].name.clone())
-        let w = world[j.to_u64()].w_axis
-        s.where_.push(v3(w.x, w.y, w.z))
-    }
-    s.m = move m
-    s
 }
 /// The field between the places of the grid, as a cubic spline: round where the grid is not.
 fn Body.away(s: Body, p: math.Vec3) -> f32 {
     let g = s.g
     let far = box_away(p, g.o, g.place(g.nx - 1, g.ny - 1, g.nz - 1))
     if far > 0.0 { return far + REACH }
+    let d = g.spline(p)
+    if d.abs() < 0.012 { if s.skull is .Some(k) { return s.near_face(k, p, d) } }
+    d
+}
+fn Grid.spline(g: Grid, p: math.Vec3) -> f32 {
     let q = p.sub(g.o).scale(1.0 / g.cell)
     let (bx, by, bz) = (q.x.floor(), q.y.floor(), q.z.floor())
     let (fx, fy, fz) = (q.x - bx, q.y - by, q.z - bz)

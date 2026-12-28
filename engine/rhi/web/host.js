@@ -42,7 +42,8 @@ const PACKED = null
 const THREADS = true
 const NO_LINK = ''
 // How many helper threads to use: none when the page may not share memory. BONES_THREADS=n in the address asks for n threads in all.
-let solo = false // `steady` found that helpers are of no use here
+// `steady` found that helpers are of no use here, or a game in this tab stopped on a memory that cannot grow (`fixed` in `threaded`).
+const FULL = 'bones~full '; let solo = false; try { solo = !!sessionStorage[FULL + location.pathname] } catch { }
 export const helpers = (ask = new URLSearchParams(location.search)) => { if (!THREADS || solo || !globalThis.crossOriginIsolated || typeof Worker === 'undefined') return 0; const n = +(ask.get('BONES_THREADS') || NaN)
   // One core is left for the browser's own work, or a helper that waits for a core would hold up the frame. Seven gained little over three.
   return Number.isInteger(n) ? Math.min(15, Math.max(0, n - 1)) : Math.max(0, Math.min(3, (navigator.hardwareConcurrency || 1) - 2)) }
@@ -58,6 +59,8 @@ const small=new WebAssembly.Memory({initial:1,maximum:2,shared:true}),fill=new W
 // through this module (GATE, 200 bytes), which does the call and then, while its `on` is 1, asks whether to stop. A frame, for which `on` is 0, never does.
 const GATE = 'AGFzbQEAAAABGwRgAABgAn9/AX9gBH9/f38Bf2AFf39/f38BfwIfBgABcAAAAAFhAAEAAWIAAQABYwABAAFkAAIAAWUAAwMGBQEBAQIDBgYBfwFBAAsHGgYBYQAGAWIABwFjAAgBZAAJAWUACgJvbgMAClsFDwAgACABEAEjAARAEAALCw8AIAAgARACIwAEQBAACwsPACAAIAEQAyMABEAQAAsLEwAgACABIAIgAxAEIwAEQBAACwsVACAAIAEgAiADIAQQBSMABEAQAAsL'
 const apple = () => navigator.vendor === 'Apple Computer, Inc.'
+// Safari on a Mac, where a game with that fault gets all its memory at the start. An iPad calls itself a Mac, but has a screen for fingers; nobody has tried it there.
+const mac = () => apple() && /^Mac/.test(navigator.platform) && !navigator.maxTouchPoints
 // The file of the game for several threads.
 // What the page added to this file's address, `?v=…`, says which build this is (tools/web-version.mjs). Every file of the build is asked for with it.
 const BUILD = new URL(import.meta.url).search
@@ -68,25 +71,25 @@ const WASM = 'application/wasm', compiled = async (url, got) => { const r = awai
   return WebAssembly.compileStreaming(type === WASM ? r : new Response(r.body, { headers: { 'content-type': WASM } })) }
 // Whether helpers start here and see each other's memory: one is asked. For a page that must choose the file before the game starts (tools/pack.html).
 export const steady = () => new Promise(done => { if (!helpers()) return done(false); let w; const say = ok => { clearTimeout(bell); w?.terminate(); solo = !ok; done(ok) }, bell = setTimeout(say, 3000, false)
-  try { const src = URL.createObjectURL(new Blob([HELPER], { type: 'text/javascript' })); w = new Worker(src); w.onmessage = ({ data }) => { if (data?.grow) { data.grow(1); w.postMessage(0) } else { URL.revokeObjectURL(src); say(data === true) } }; w.onerror = e => { e.preventDefault(); say(false) } } catch { say(false) } })
+  try { const src = URL.createObjectURL(new Blob([HELPER], { type: 'text/javascript' })); w = new Worker(src); w.onmessage = ({ data }) => { if (data?.grow) { data.grow(1); w.postMessage(0) } else { URL.revokeObjectURL(src); say(data || mac()) } }; w.onerror = e => { e.preventDefault(); say(false) } } catch { say(false) } })
 // The game on several threads, or nothing when anything is in the way: then it runs on one, with the same results. `env` may be a promise: file and helpers come meanwhile.
 export const threaded = async (url, env, step = () => {}, page = { compile: (url, how) => compiled(url, fetch(url, how)) }) => {
   const n = helpers(page.params); if (!n) return
-  const crew = [], late = new AbortController(), wait = ms => new Promise(r => setTimeout(r, ms)), end = () => { for (const w of crew) w.terminate() }
+  let fixed = false; const crew = [], late = new AbortController(), wait = ms => new Promise(r => setTimeout(r, ms)), end = () => { for (const w of crew) w.terminate() }
   try {
     const src = URL.createObjectURL(new Blob([HELPER], { type: 'text/javascript' })); for (let i = 0; i < n; i++) crew.push(new Worker(src))
     // Helpers start while the game loads. When none can, the load is given up at once.
-    const first = Promise.any(crew.map((w, i) => new Promise((r, no) => { w.onmessage = ({ data }) => { if (typeof data === 'string') console.error('[bones] a helper stopped: ' + data); else if (data?.grow) { data.grow(1); w.postMessage(0) } else if (typeof data === 'boolean') { step('helper ' + (i + 1)); r(data) } }; w.onerror = e => { e.preventDefault(); no() } }))).catch(() => { throw Error('no helper can start') }).then(ok => { if (!ok) throw Error('threads here lose the size of shared memory') }).catch(e => { late.abort(); throw e })
+    const first = Promise.any(crew.map((w, i) => new Promise((r, no) => { w.onmessage = ({ data }) => { if (typeof data === 'string') console.error('[bones] a helper stopped: ' + data); else if (data?.grow) { data.grow(1); w.postMessage(0) } else if (typeof data === 'boolean') { step('helper ' + (i + 1)); r(data) } }; w.onerror = e => { e.preventDefault(); no() } }))).catch(() => { throw Error('no helper can start') }).then(ok => { if (!ok && !(fixed = mac())) throw Error('threads here lose the size of shared memory') }).catch(e => { late.abort(); throw e })
     const file = page.compile(url, { signal: late.signal }), load = file.then(m => { step('game file'); return m }), [mod] = await Promise.all([load, Promise.race([first, load.then(() => wait(500)).then(() => { throw Error('no helper started in time') })])]); URL.revokeObjectURL(src); env = await env
     for (const i of WebAssembly.Module.imports(mod)) if (!env[i.name] && i.name !== 'memory' && i.name !== 'bones_now') throw Error('unknown host function ' + i.name)
-    // Phones may refuse to set aside all that a game could ever ask for.
-    let memory; for (const maximum of [65536, 32768, 16384]) try { memory = new WebAssembly.Memory({ initial: 512, maximum, shared: true }); break } catch {}
+    // Phones may refuse to set aside all that a game could ever ask for. With the fault, the memory never grows: it is there whole from the start, and takes room in the machine only where the game writes.
+    let memory; for (const maximum of fixed ? [16384, 8192, 4096] : [65536, 32768, 16384]) try { memory = new WebAssembly.Memory({ initial: fixed ? maximum : 512, maximum, shared: true }); break } catch {}
     const X = (await WebAssembly.instantiate(mod, { env: { ...env, memory, bones_now: () => performance.now() } })).exports; X.__wasm_call_ctors?.()
     const own = await file.copy, size = 1 << 20; delete file.copy; for (const w of crew) { const stack = X.blood_alloc(size, 16) >>> 0, tls = X.blood_alloc(X.__tls_size.value, X.__tls_align.value) >>> 0; if (!stack || !tls) break; w.postMessage({ mod: own ?? mod, memory, stack: stack + size, tls }) }
     // Work is shared only with helpers that are there. One that comes later still helps.
     for (const t = performance.now(); X.bones_helpers() < n && performance.now() - t < 100;) await wait(2)
     step('helpers at work: ' + X.bones_helpers() + ',')
-    return { X, memory, end }
+    return { X, memory, end, fixed }
   } catch (e) { late.abort(); end(); console.info('[bones] on one thread: ' + (e.message || e)) }
 }
 // What only a page has: the box of the canvas, keys, mouse and fingers, the phone's keyboard, sound, saves, direct lines to other browsers. The game (`play`)
@@ -234,15 +237,18 @@ const face = canvas => {
 }
 // `stopped` is told, in a sentence for the player, when the game cannot go on: it trapped, or the GPU was reset.
 // Before the first picture stood nobody loses anything: then a page whose GPU went away loads itself anew, once for each tab and address, and never where a tool counts frames.
-const anew = () => { const k = 'bones~anew ' + location.pathname, q = new URLSearchParams(location.search); try { if (['BONES_HEADLESS', 'BONES_FRAMES', 'BONES_LINK', 'BONES_SCRIPT'].some(k => q.has(k)) || sessionStorage[k]) return false; sessionStorage[k] = 1; if (!sessionStorage[k]) return false } catch { return false }
-  console.warn('[bones] the GPU went away before the first picture: the page loads itself once more'); location.reload(); return true }
+// So does one whose game stopped on a memory that cannot grow, at any time: it goes on with one thread, whose memory grows.
+const anew = (k = 'bones~anew ', why = 'the GPU went away before the first picture') => { const q = new URLSearchParams(location.search); try { k += location.pathname; if (['BONES_HEADLESS', 'BONES_FRAMES', 'BONES_LINK', 'BONES_SCRIPT'].some(k => q.has(k)) || sessionStorage[k]) return false; sessionStorage[k] = 1; if (!sessionStorage[k]) return false } catch { return false }
+  console.warn(`[bones] ${why}: the page loads itself once more`); location.reload(); return true }
 export async function boot(wasmUrl, canvas, told = m => console.error(m)) { const stopped = (m, blank) => { if (!blank || !anew()) told(m) }, page = face(canvas); page.compile(helpers(page.params) ? many(wasmUrl) : wasmUrl); const state = await hire(wasmUrl, canvas, stopped, page) ?? await play(wasmUrl, canvas, stopped, page); if (NO_LINK) state.noLink = NO_LINK; return state }
 // The worker way. The page's thread keeps `face`; the game, its memory and the graphics card go to a worker of their own, which draws to the canvas through an
 // OffscreenCanvas. What holds up the page then holds up no picture, and a heavy frame does not hold up the page. All between the two are messages, [name, …];
 // what a game asks for and must have at once is sent before it asks. A canvas can be given away only once, so that comes last, when the worker has its graphics
 // card: until then anything in the way means that the game runs on the page's thread, as it does where browsers cannot do this. So does BONES_WORKER=0 in the address.
+// Without WebGPU, too (webgl.js), where that was played: in Chrome and its kin. Others need BONES_WORKER=1 in the address for it. Where a processor draws the game stays on the page.
+const drawsAside = params => !!navigator.userAgentData || params.get('BONES_WORKER') === '1'
 const hire = async (wasmUrl, canvas, stopped, page) => {
-  const { params, on, events } = page; if (params.get('BONES_WORKER') === '0' || ['webgl2', 'software'].includes(params.get('gpu')) || params.get('BONES_GPU') === 'none' || !navigator.gpu || !canvas.transferControlToOffscreen || typeof Worker === 'undefined') return
+  const { params, on, events } = page; if (params.get('BONES_WORKER') === '0' || params.get('gpu') === 'software' || params.get('BONES_GPU') === 'none' || !(navigator.gpu && params.get('gpu') !== 'webgl2' || drawsAside(params)) || !canvas.transferControlToOffscreen || typeof Worker === 'undefined') return
   // WebKit (Safari, and every browser on an iPhone) gives a worker its frames by a timer and not by the screen: games are slower and less even there. A page could see that only
   // by comparing a dozen frames, a fifth of a second at every start, so the engine's name decides. BONES_WORKER=1 asks for the worker all the same.
   if (params.get('BONES_WORKER') !== '1' && apple()) { console.info("[bones] on the page's own thread: this browser draws more evenly there"); return }
@@ -306,9 +312,10 @@ export const serve = () => {
     peer: (calls, stun, say) => { const id = ++n; let going = 0, load = 0; lines.set(id, (k, v, l) => { if (k === 'sent') { going -= v; load = l } else say(k, v) }); post(['peer', id, calls, stun])
       return { send: b => { if (words) return words(id, 0, b); going += b.length; post(['line', id, 'send', b], [b.buffer]) }, load: () => going + load, meet: t => post(['line', id, 'meet', t]), close: () => { lines.delete(id); post(['line', id, 'close']) } } },
     // Frames are asked for while the card is still on its way.
-    stage: async D => { if (!D) throw Error('a worker has no graphics card here'); const c = new OffscreenCanvas(1, 1).getContext('webgpu'); if (!c) throw Error('no WebGPU on an OffscreenCanvas'); c.configure({ device: D, format: 'bgra8unorm', alphaMode: GLASS }); c.unconfigure()
+    stage: async D => { const c = new OffscreenCanvas(1, 1).getContext(D ? 'webgpu' : 'webgl2'); let most; if (D) { if (!c) throw Error('no WebGPU on an OffscreenCanvas'); c.configure({ device: D, format: 'bgra8unorm', alphaMode: GLASS }); c.unconfigure(); most = D.limits.maxTextureDimension2D }
+      else { if (!c || !drawsAside(page.params) || page.tried === BARE || byHand()) throw Error('a worker has no graphics card here'); most = Math.min(c.getParameter(c.MAX_TEXTURE_SIZE), 8192); c.getExtension('WEBGL_lose_context')?.loseContext() }
       if (!hidden && !await Promise.race([frame, new Promise(r => setTimeout(r, 2500))]) && !hidden) throw Error('a worker gets no frames here')
-      return new Promise(r => { does.canvas = (c, size, h) => { room = size; hidden = h; staged = true; r(c) }; post(['ready', D.limits.maxTextureDimension2D]) }) },
+      return new Promise(r => { does.canvas = (c, size, h) => { room = size; hidden = h; staged = true; r(c) }; post(['ready', most]) }) },
     news: () => { if (!page.state) return; const s = page.state; const now = [s.frames, s.errors(), s.text(), s.busy(), s.threads(), !!on.talks?.(), s.stands()]; if (now.every((v, i) => v === was[i])) return; post(['news', now[0], now[1], now[2] === was[2] ? null : now[2], now[3], now[4], now[5], now[6]]); was = now } }
   for (const k of ['crewed', 'start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save', 'beat']) page[k] = (...a) => post([k, ...a])
   /*video*/ page.film = port => post(['film', port], [port])
@@ -386,7 +393,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   /*video*/ const films = VIDEO ? import('./video.js' + BUILD) : null
   // Chrome on Linux with an NVIDIA card finds no adapter the first time it is asked, and may start its GPU process anew
   // between the adapter and the device. Asking again helps. After two refusals the way without WebGPU is fetched meanwhile.
-  // A worker asks three times, and the page goes on counting from there.
+  // A worker that cannot draw without WebGPU asks three times, and the page goes on counting from there.
   // The game file and the helpers need no graphics card, so they do not wait for one.
   let hosted, unhosted; const hosts = new Promise((r, no) => { hosted = r; unhosted = no }), single = () => page.compile(wasmUrl).then(m => { step('game file'); return m })
   // Firefox (162, Linux) once in some hundred times never comes back from `new Worker` in a worker. So the page is told when that is done, and starts the game itself if it hears nothing.
@@ -399,7 +406,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // loaded it from the side in 50 of 50 starts, twice at once in 2, and those 2 died; with a new number it came in ahead of them in 60 of 60. A first picture on a second visit comes 2 to 7 ms later
   // for it (`start_top` 880 to 882, a small page 479 to 486, 10 visits each), on a first visit no later. A card without a name may be one of theirs and gets it, too.
   const prime = (D, a) => { if ((a.info?.vendor || 'nvidia') === 'nvidia' && /Linux(?!; Android)/.test(navigator.userAgent)) D.createComputePipeline({ layout: 'auto', compute: { module: D.createShaderModule({ code: `@group(0) @binding(0) var<storage, read_write> n: u32; @compute @workgroup_size(1) fn main() { n = ${Math.random() * 2 ** 32 >>> 0}u; }` }) } }); return D }
-  let adapter, offered, D, why, met; const other = () => import('./webgl.js' + BUILD), known = new Promise(r => { met = r }), open = async () => { let D; if (page.tried > 1) other().catch(() => {}); for (let i = page.tried ?? 0; i < (page.stage ? 3 : 10) && !D && !old; page.tried = ++i) { if (i) await new Promise(r => setTimeout(r, 50 * i)); try { const first = globalThis.bonesCard; delete globalThis.bonesCard; adapter = await within(first ?? navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })); step('adapter'); if (adapter) { offered ??= adapter; met() } if (adapter) D = prime(await within(adapter.requestDevice(needs(adapter, mode))), adapter) } catch (e) { why = e; if (/does not answer/.test(e.message)) { page.tried = 10; break } } if (!D && !i && byHand()) { page.tried = BARE; break } if (!D && i === 1 && !page.stage) other().catch(() => {}) }
+  let adapter, offered, D, why, met; const waits = page.stage && !drawsAside(params), other = () => import('./webgl.js' + BUILD), known = new Promise(r => { met = r }), open = async () => { let D; if (page.tried > 1) other().catch(() => {}); for (let i = page.tried ?? 0; i < (waits ? 3 : 10) && !D && !old; page.tried = ++i) { if (i) await new Promise(r => setTimeout(r, 50 * i)); try { const first = globalThis.bonesCard; delete globalThis.bonesCard; adapter = await within(first ?? navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })); step('adapter'); if (adapter) { offered ??= adapter; met() } if (adapter) D = prime(await within(adapter.requestDevice(needs(adapter, mode))), adapter) } catch (e) { why = e; if (/does not answer/.test(e.message)) { page.tried = 10; break } } if (!D && !i && byHand()) { page.tried = BARE; break } if (!D && i === 1 && !waits) other().catch(() => {}) }
   // While the page still has its canvas: a game that began early was told what this card can do.
   if (early && offered) { const had = promised(); if (!D || able(D).some((v, i) => i < 16 && v !== had[i])) throw Error('another card than was asked for') }
   timed.card = performance.now() - begun; if (page.stage) canvas = await page.stage(D).catch(e => { unhosted(e); throw e })
@@ -496,7 +503,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   let resting = false, wake = 0, asked = true, nap = 40, top = 0; const stir = () => { nap = 40; wake = 0 }
   // Nanoseconds in which any of these passes ran: passes may overlap and count once.
   const busy = (t, used) => { let sum = 0n, at = 0n; for (const [a, b] of [...used].map(k => [t[k * 2], t[k * 2 + 1]]).sort((p, q) => p[0] < q[0] ? -1 : 1)) if (b > at && b > a) { sum += b - (a > at ? a : at); at = b } return sum }
-  const readTimers = () => { if (resting) { resting = qbusy || !asked || performance.now() < wake; return } if (late.length) return; const used = qused, now = qnow; qnow = new Set(); if (!used.size || qbusy) return; qbusy = true; qused = new Set(); resting = !D.webgl; asked = false; wake = performance.now() + nap * (1 + Math.random())
+  const readTimers = () => { if (resting) { resting = qbusy || !asked || performance.now() < wake; return } if (late.length) return; const used = qused, now = qnow; qnow = new Set(); if (!used.size || qbusy) return; qbusy = true; qused = new Set(); resting = !D.webgl; asked = !!perf; wake = performance.now() + nap * (1 + Math.random())
     sent = () => Q.onSubmittedWorkDone().then(() => { const E = D.createCommandEncoder(); E.resolveQuerySet(qs, 0, 128, qres, 0); E.copyBufferToBuffer(qres, 0, qmap, 0, 1024); Q.submit([E.finish()]); return mapped(qmap) }).then(() => { const t = new BigUint64Array(qmap.getMappedRange()); for (const k of used) ms[k] = Number(t[k * 2 + 1] - t[k * 2]) / 1e6; const all = ms[64] = Number(busy(t, now)) / 1e6; if (all > top * 1.15 || all < top * .5) { top = all; nap = 40 } else { top = Math.max(top * .97, all); nap = Math.min(nap * 2, 640) } qmap.unmap(); qbusy = false }, () => { qbusy = false }) }
   // Pipelines are made side by side, off the browser's GPU thread: a dozen seconds of shaders take a third of that. A submit
   // that needs one still in the making waits in `late`, and with it all that must come after it. The game's frame goes on; the
@@ -963,6 +970,9 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     await mapped(b); const red = turned ? 0 : 2, p = new Uint8Array(b.getMappedRange()), rgba = new Uint8ClampedArray(w * h * 4); for (let y = 0, o = 0; y < h; y++) for (let i = y * row, end = i + w * 4; i < end; i += 4, o += 4) { rgba[o] = p[i + red]; rgba[o + 1] = p[i + 1]; rgba[o + 2] = p[i + 2 - red]; rgba[o + 3] = 255 } b.destroy(); return { w, h, rgba } }
   await Promise.race([shelf.ready, new Promise(r => setTimeout(r, 400))]) // a store that hangs holds up nobody
   const failed = e => { let gone = false; try { page.keep(EARLY, BUILD + ' plain'); gone = page.kept(EARLY) === BUILD + ' plain' } catch { } if (page.stage || !gone) throw e; location.reload(); return new Promise(() => {}) }; let game
+  // A memory that cannot grow. At nine tenths the maker is told: the game's allocator is asked for a tenth in one piece, and gets it back.
+  // A game that stops there may have wanted more than was left; nobody can tell from outside. So the page loads itself anew, with one thread: a fault of the game's own then shows again.
+  let warned = false; const spent = () => { const n = mem.buffer.byteLength / 10, p = X.blood_alloc(n, 16); if (p) X.blood_free(p, n); return !p }, renewed = e => threads?.fixed && anew(FULL, `the game stopped (${e.message || e}), perhaps for want of memory, which cannot grow here; with one thread it can`)
   // No card has a name: nothing has begun yet, so all goes on in the plain way, with what `open` found instead.
   if (early) { await Promise.race([known, opened]); if (!offered) { D = await opened; tape = null; early = false; if (D.webgl) stays = true; for (const f of needy.splice(0)) f() } }
   if (early) try { let over = false; const landed = opened.then(land); landed.catch(() => {}).then(() => { over = true; if (gate) gate.on.value = 0; arrived?.() }); const t = performance.now(), cut = () => { reels.push(tape); tape = [] }
@@ -972,13 +982,13 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     const settling = () => new Promise(r => { if (!fetching) return setTimeout(r); let bell = setTimeout(r, 50), n = fetching; arrived = () => { if (over || !fetching) { clearTimeout(bell); r() } else if (fetching < n) { n = -1; clearTimeout(bell); bell = setTimeout(r, 3) } } })
     for (let still = 0; !over && still < 3 && reels.length < 13;) { const n = births, a = fetching; began = performance.now(); X.bones_frame(game); cut(); still = births === n && !fetching && !a ? still + 1 : 0; await settling(); arrived = null }
     await landed; tape = null } catch (e) { return failed(e) }
-  else { const t = performance.now(); game = X.bones_start(); timed.start = performance.now() - t; step('game started') }
+  else { const t = performance.now(); try { game = X.bones_start() } catch (e) { if (renewed(e)) await new Promise(() => {}); throw e } timed.start = performance.now() - t; step('game started') }
   const state = { frames: 0, stands: () => state.frames > (veiled ? 1 : 7), errors: () => errCount, text: () => errs, busy: () => behind && !above || trying > 0 || starting && short, threads: () => 1 + (threads ? X.bones_helpers() : 0), device: D, link, picture }; page.state = state
   let reel = null; const frame = () => { if (reel) replay(reel); else X.bones_frame(game) }
   const measure = () => { if (!perf) return; X = perf.game(X); state.perf = perf.join({ device: D, adapter: D.webgl ? null : D.adapterInfo ?? adapter?.info, size: () => [W, H], threads: state.threads, memory: () => mem.buffer.byteLength, late: () => late.length, loading: () => starting, errors: () => errCount, source: page.source }) }; measure()
   page.on.watch = () => { if (perf) return false; watch().then(measure); return true }
   // Whoever plays with others goes on 20 times a second while the graphics card is busy with something new: they would take a longer silence for a farewell.
-  const once = held => { const old = due, bare = !late.length, was = loads; made = short = touched = loads = due = false; inside = true; try { frame() } catch (e) { quit = true; setTimeout(() => threads?.end(), 500) /* a helper that trapped first still says why */; stopped('The game stopped: ' + (e.message || e)); throw e } finally { inside = false; release(false) } ran = true; const left = bare && old && !due; due ||= old; if (!due && !state.frames) veiled = true; if (!held && due) state.frames++; if (quiet < 3) quiet = made || loads || !due ? 0 : quiet + 1; if (held && due) heap++; if (late.length && !above && due) { if (left) show(was); else hang() } if (!held) { if (fresh && !behind) settle(); else show() } send(); if (!framed) { fill(); glass() } }
+  const once = held => { const old = due, bare = !late.length, was = loads; made = short = touched = loads = due = false; inside = true; try { frame() } catch (e) { quit = true; setTimeout(() => threads?.end(), 500) /* a helper that trapped first still says why */; if (!renewed(e)) stopped('The game stopped: ' + (e.message || e) + (threads?.fixed ? '. Its memory may be full: it cannot grow in this browser.' : '')); throw e } finally { inside = false; release(false) } ran = true; const left = bare && old && !due; due ||= old; if (!due && !state.frames) veiled = true; if (!held && due && !(++state.frames % 600) && threads?.fixed && !warned && (warned = spent())) console.warn('[bones] nine tenths of the memory are full; with several threads it cannot grow in this browser'); if (quiet < 3) quiet = made || loads || !due ? 0 : quiet + 1; if (held && due) heap++; if (late.length && !above && due) { if (left) show(was); else hang() } if (!held) { if (fresh && !behind) settle(); else show() } send(); if (!framed) { fill(); glass() } }
   const round = t0 => { eager = false; seen = performance.now(); if (!ran) step('first frame'); const held = behind && !above; if (starting && !held && quiet > 2) started(true); const idle = !(t0 - began > 45 && talks()); if (link?.hold || idle && (!starting || short) && !link?.fast && crowded() || held && ((quiet > 2 || heap > 19) && idle || soon() || ahead++ > 200)) { missed = held ? t0 : 0; return } if (!held) fit(); went = performance.now(); if (!(t0 < began && began - t0 < 50)) began = t0; do once(held); while (!behind && link?.fast && performance.now() - t0 < 14); page.news?.() }, loop = t0 => { if (quit) return; beats(t0); if ((!page.hidden() || quiet < 3) && (starting || behind || link || wants || !holds(t0))) round(t0); requestAnimationFrame(loop) }
   // Browsers ask nothing of a page that nobody sees, but Chrome and Safari go on asking its workers: `loop` leaves those frames out once the start is over, or a
   // game would play, sound and heat the machine in a hidden tab. A game would stand still while the others in the room wait for it. As long as it talks to somebody

@@ -92,56 +92,78 @@ fn put_quat(mut out: Vec<u16>, q0: math.Quat) {
 pub fn Raw.pack(raw: Raw, rig: Rig, tolerance: f32) -> Anim {
     let n = rig.len()
     let frames = raw.poses.len() / n
+    let reach = raw.reach(n)
     for step in [8u64, 4u64, 2u64] {
         if frames < step + 1 || (frames - 1) % step != 0 { continue }
-        let a = raw.pack_every(rig, step)
-        a.error = raw.error_of(a, rig)
-        if a.error <= tolerance { return a }
+        let a = raw.press(rig, step, reach)
+        a.error = raw.error_within(a, rig, step, tolerance)
+        if a.error <= tolerance {
+            a.mark_contacts(rig)
+            return a
+        }
     }
-    let a = raw.pack_every(rig, 1)
+    let a = raw.press(rig, 1, reach)
     a.error = raw.error_of(a, rig)
+    a.mark_contacts(rig)
     a
 }
-fn Raw.error_of(raw: Raw, a: Anim, rig: Rig) -> f32 {
+fn Raw.error_of(raw: Raw, a: Anim, rig: Rig) -> f32 { raw.error_within(a, rig, 1, std.f32.INFINITY) }
+/// The same, but done as soon as it is above `most`. Half way between two samples it is the largest, so those poses come first.
+fn Raw.error_within(raw: Raw, a: Anim, rig: Rig, step: u64, most: f32) -> f32 {
     let n = rig.len()
     let frames = raw.poses.len() / n
     let p: Vec<Xf> = Vec.filled(n, Xf {})
     let (u, v): (Vec<Xf>, Vec<Xf>) = (p.clone(), p.clone())
     let worst: f32 = 0.0
-    for f in 0..frames {
+    for turn in 0..2u32 { for f in 0..frames {
+        if (f % step == step / 2) != (turn == 0) { continue }
         a.sample(raw.duration * f.to_f32() / (frames - 1).to_f32(), mut p)
         to_world(rig, p, mut u)
         to_world(rig, raw.poses[f * n..f * n + n], mut v)
         // A point 10 cm along each axis catches rotation errors at the ends of chains.
         for j in 0..n { worst = std.f32.max(worst, u[j].point(v3(0.06, 0.06, 0.06)).distance(v[j].point(v3(0.06, 0.06, 0.06)))) }
-    }
+        if worst > most { return worst }
+    } }
     worst
 }
 fn Raw.pack_every(raw: Raw, rig: Rig, step: u64) -> Anim {
-    let n = rig.len()
-    let frames = raw.poses.len() / n
-    let at = [i * step for i in 0..(frames - 1) / step + 1]
-    let a = Anim { name: raw.name.clone(), duration: raw.duration, looped: raw.looped, events: raw.events.clone(), shapes: raw.shapes.clone(), samples: at.len() }
-    for f in at { a.root.push(if raw.root.len() > f { raw.root[f] } else { Motion {} }) }
-    let hi: Vec<math.Vec3> = []
+    let a = raw.press(rig, step, raw.reach(rig.len()))
+    a.mark_contacts(rig)
+    a
+}
+/// What a joint does in all poses together: from where to where it goes, whether it turns, and whether it changes its size.
+@derive(Copy) struct Reach { lo: math.Vec3, top: math.Vec3, turns: bool, sizes: bool }
+fn Raw.reach(raw: Raw, n: u64) -> Vec<Reach> {
+    let out: Vec<Reach> = []
     for j in 0..n {
         let first = raw.poses[j]
-        a.fixed.push(first)
         let (lo, top) = (first.p, first.p)
         let (turns, sizes) = (false, false)
-        for f in 0..frames {
+        for f in 0..raw.poses.len() / n {
             let x = raw.poses[f * n + j]
             lo = lo.min(x.p)
             top = top.max(x.p)
             if x.q.dot(first.q).abs() < 0.9999999 { turns = true }
             if (x.s - first.s).abs() > 0.0005 { sizes = true }
         }
+        out.push(Reach { lo, top, turns, sizes })
+    }
+    out
+}
+fn Raw.press(raw: Raw, rig: Rig, step: u64, reach: [Reach]) -> Anim {
+    let n = rig.len()
+    let frames = raw.poses.len() / n
+    let at = [i * step for i in 0..(frames - 1) / step + 1]
+    let a = Anim { name: raw.name.clone(), duration: raw.duration, looped: raw.looped, events: raw.events.clone(), shapes: raw.shapes.clone(), samples: at.len() }
+    for f in at { a.root.push(if raw.root.len() > f { raw.root[f] } else { Motion {} }) }
+    for j in 0..n {
+        a.fixed.push(raw.poses[j])
+        let Reach { lo, top, turns, sizes } = reach[j]
         if turns { a.rot_joint.push(j.to_u32()) }
         if sizes { a.size_joint.push(j.to_u32()) }
         if top.sub(lo).length() > 0.0002 {
             a.pos_joint.push(j.to_u32())
             a.pos_lo.push(lo)
-            hi.push(top)
             a.pos_step.push(top.sub(lo).scale(1.0 / 65535.0))
         }
     }
@@ -155,7 +177,6 @@ fn Raw.pack_every(raw: Raw, rig: Rig, step: u64) -> Anim {
         }
         for j in a.size_joint { a.size.push(raw.poses[f * n + j.to_u64()].s) }
     }
-    a.mark_contacts(rig)
     a
 }
 
@@ -327,6 +348,14 @@ pub fn fixed(x: f32, places: u32) -> str {
 fn keys_around(times: [f32], step: bool, x: f32) -> (u64, u64, f32) {
     let n = times.len()
     let (lo, hi) = (0u64, n)
+    // Most clips have a key in every frame of their program, so the place can be told from the time.
+    if n > 2 && x > 0.0 && x < times[n - 1] {
+        let g = std.num.min((x / times[n - 1] * (n - 1).to_f32()).to_u64(), n - 2)
+        for i in [g, g + 1] { if i + 1 < n && times[i] <= x && times[i + 1] > x {
+            lo = i + 1
+            hi = lo
+        } }
+    }
     while lo < hi {
         let m = (lo + hi) / 2
         if times[m] <= x { lo = m + 1 } else { hi = m }

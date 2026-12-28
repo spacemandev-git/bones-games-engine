@@ -60,6 +60,13 @@ test('what was edited while it ran is not kept', () => {
   put('engine/low/low.blood', readFileSync(join(at, 'engine/low/low.blood'), 'utf8') + '// three\n'); say('high.up', 'edit'); let r = run(); assert.equal(r.code, 0, r.out); assert.match(r.out, /not kept, for files changed meanwhile: [^;]*engine\/low/); quiet()
   r = run(); assert.deepEqual(r.ran, ['high.up', 'low.disk', 'low.pure'])
 })
+// A test file that no suite names is run by nobody: two were red for days and no run said so.
+test('every test file of the tools is named by a suite, and every file a suite names is there', async () => {
+  const walk = d => readdirSync(join(ROOT, d), { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(`${d}/${e.name}`) : e.name.endsWith('.test.mjs') ? [`${d}/${e.name}`] : [])
+  const named = new Set(); for (const f of readdirSync(join(ROOT, 'tools/test/suites')).filter(f => f.endsWith('.mjs'))) { const s = (await import(`../../test/suites/${f}`)).default; for (const a of [...s.run ?? [], ...s.bare ?? []]) if (typeof a === 'string' && a.endsWith('.test.mjs')) named.add(a) }
+  const files = walk('tools/agent'); assert.ok(files.length > 30); for (const f of files) assert.ok(named.has(f), `${f} is in no suite of tools/test/suites: put it into the one whose \`of\` names what it tests`)
+  for (const f of named) assert.ok(existsSync(join(ROOT, f)), `a suite names ${f}, which is not there`)
+})
 test('passes go to another machine: all to one of the same kind, to others only what is bit-exact', () => {
   assert.equal(run(['--export', 'mine.passes']).code, 0); const there = { BONES_TEST_STORE: join(at, 'store/there') }; let r = run(['--import', 'mine.passes'], there); assert.equal(r.code, 0, r.out); assert.deepEqual(r.ran, [])
   r = run([], there); assert.deepEqual(r.ran, [], r.out); assert.match(r.out, new RegExp(`of them on ${process.platform}-${process.arch}`))
