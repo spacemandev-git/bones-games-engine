@@ -6,6 +6,7 @@
 
 ### Fixed
 - A graphics card that lacks indirect draws or gives a shader fewer than eight storage buffers, as in the simulator of iOS and in some old phones, gets the picture of a browser without WebGPU by itself, with one line in the log. Before, the screen stayed black. `BONES_GPU=small` tries it on any machine.
+- `kit`: a setting that was just changed is kept when the player goes to another app and the system ends the game there.
 - `vfx` makes nothing for particles where they are left out: such a start has some 20 pipelines less.
 - The keyboard of a phone no longer comes up as soon as a game opens: natively, text input begins there only when a field waits (`app.App.keyboard`, which `kit` calls). Desktops are as before. A finger on the field brings the keyboard back after the player put it away.
 - `ui`: the keyboard of a phone takes an emoji of several code points away whole and leaves the letters before it alone.
