@@ -112,6 +112,7 @@ function describe(s, part) {
   if (part === 'entities') return rows.length ? rows.join('\n') : 'no entities: the game names none with agent.marker or agent.entity'
   o.push(`tick ${s.tick} (${(s.tick / 60).toFixed(1)} s)${s.paused ? ', paused' : ''}${s.speed !== undefined && s.speed !== 1 ? `, speed ${n(s.speed)}` : ''}${s.size ? `, ${s.size.join('x')}` : ''}`)
   if (s.player) o.push(`player ${pos(s.player)} heading ${n(+(s.player[3] * 180 / Math.PI).toFixed(1))} degrees`)
+  if (s.camera?.at && !s.camera.at.includes(null)) o.push(`camera ${pos(s.camera.at)}${s.camera.far ? `, ${n(+s.camera.far.toFixed(1))} m from the player` : ''}${s.camera.met ? `; "${s.camera.met}" stands between them and keeps it nearer` : ''}`)
   list('values', Object.entries(s.values).map(([k, v]) => `${k} ${n(v)}${s.ranges?.[k] ? ` [set ${n(s.ranges[k][0])}..${n(s.ranges[k][1])}]` : ''}`)); list('notes', Object.entries(s.notes).map(([k, v]) => `${k} "${v}"`)); list('goals', Object.entries(s.goals).map(([k, v]) => `${k} ${v ? 'done' : 'open'}`))
   if (s.commands) list('commands', Object.keys(s.commands)); if (s.controls) list('controls', Object.entries(s.controls).map(([k, v]) => `${k} ${keyName(v)}`))
   list('sounds', Object.entries(s.cues).map(([k, [c, , peak]]) => `${k} x${c}${peak < 0.001 ? ' SILENT' : ''}`)); if (rows.length) o.push('entities, nearest first:', ...rows); if (s.gpuErrors) o.push(`GPU ERRORS: ${s.gpuErrors}, the first of them above or in bones log`); return o.join('\n')
@@ -256,12 +257,28 @@ export const OPS = {
       return { ok: !reg.bad || !!a.save, text: `${report(d, `${a.game} ${size}`, raw)}\n${reg.text}${saved}${[busy(), crowded].filter(Boolean).map(n => '\nnote: ' + n).join('')}\ntrace: ${rel(file)} (open in ui.perfetto.dev)` }
     }
   },
+  go: {
+    about: 'What to run after every edit of a game, in one call: check, its own tests, playtest and one picture of where the best run ended. About ten lines when all is well. The step that is wrong answers in full, and after a wrong check or test nothing else is run. A game that says nothing of itself to the playtester gets check, tests and a picture.',
+    args: { game: GAME, play: { type: 'string', about: 'input for the playtest to play first, as in playtest' }, seconds: { type: 'number', about: 'game time to try each goal for, default 60' }, web: { type: 'boolean', about: 'playtest and picture of the browser build, too' }, env: ENV },
+    run: async (ctx, a) => {
+      game(a.game); const lines = [], head = t => t.split('\n')[0], left = step => { const all = ['check', 'tests', 'playtest', 'picture'], rest = all.slice(all.indexOf(step) + 1); return rest.length ? `\nnot run: ${rest.join(', ')}` : '' }
+      const stop = (step, e) => { if (!e.refusal) throw e; return { ok: false, text: [`FAIL ${a.game}: ${step}`, ...lines, `${step}: ${e.message}`].join('\n') + left(step) } }
+      try { lines.push('check: ' + (await OPS.check.run(ctx, { game: a.game })).text.replace(/^ok: /, '')) } catch (e) { return stop('check', e) }
+      try { const t = await blood.test(ctx, pkg(a.game)); lines.push('tests: ' + (/has no tests yet/.test(t) ? `none yet; a first one goes into games/${a.game}/${a.game}_tests.blood` : head(t).replace(/^ok: /, ''))) } catch (e) { return stop('tests', e) }
+      // Played to its goals, where the game names any; the picture is of the end of the best run.
+      let p = null, wrong = []; try { p = await OPS.playtest.run(ctx, { game: a.game, play: a.play, seconds: a.seconds, web: a.web, env: a.env }) } catch (e) { if (!e.refusal || !/cannot be playtested/.test(e.message)) return stop('playtest', e); lines.push('playtest: left out, ' + head(e.message).replace(/^.*cannot be playtested: /, '')) }
+      if (p) { const t = p.text.split('\n'), tail = t.findIndex(l => l.startsWith('best run: ')); if (p.ok) lines.push(`playtest: ${t[1]}`, ...t.slice(tail + 1)); else { wrong.push('playtest'); lines.push(...t.map((l, i) => i ? l : `playtest: ${l}`)) } }
+      let s; try { s = await OPS.screenshot.run(ctx, { game: a.game, web: a.web, env: a.env, ...(p?.frames ? { script: p.replay, frame: p.frames } : {}) }) } catch (e) { return stop('picture', e) }
+      if (s.ok) lines.push(`picture: ${head(s.text)}${p?.frames ? ', the end of the best run' : ''}`); else { wrong.push('picture'); lines.push(...s.text.split('\n').map((l, i) => i ? l : `picture: ${l}`)) }
+      return { ok: !wrong.length, text: [wrong.length ? `FAIL ${a.game}: ${wrong.join(', ')}` : `PASS ${a.game}: check, tests, ${p ? 'playtest, ' : ''}picture`, ...lines].join('\n'), images: [...s.images.slice(-1), ...(p?.images ?? [])].slice(0, 6) }
+    }
+  },
   playtest: {
     about: 'Plays the game by itself, thousands of ticks per second, towards its declared goals, and reports crashes, falls, stuck players, soft locks, dead controls, unreachable goals, silent sounds, slow frames, GPU errors, broken numbers and non-determinism, each with time, picture and a replayable input file. What the game logged (`app.log`) in the best run ends the answer. With web it then repeats every control and the best run in the browser build and compares the states.',
     args: { game: GAME, strategy: { type: 'string', choices: ['all', 'seek', 'climb', 'monkey', 'scripted'], about: 'all (default); seek walks to markers, climb searches at random for shorter distances, monkey presses anything, scripted only plays the input' }, play: PLAY, script: SCRIPT, seconds: { type: 'number', about: 'game time to try each goal for, default 60' }, spike: { type: 'number', about: 'a frame slower than this many ms is a spike, default 25' }, web: { type: 'boolean', about: 'also check the browser build: real key presses, the pad, the best run, page and GPU errors' }, draw: DRAW, pad: { type: 'boolean', about: 'plays on a gamepad instead of the keys: is it enough to win?' }, paths: { type: 'boolean', about: 'also write where the player went in every run, as text' }, env: ENV },
     run: async (ctx, a) => {
       game(a.game); { const m = mute(a.game); if (m) throw new Refusal(`${a.game} cannot be playtested: ${m[0]}`, `${m[1]}. The playtester wants player, control, goal and marker, too. Without them: bones screenshot ${a.game} --play "hold W 1s"`) } if (a.strategy === 'scripted' && a.play === undefined && a.script === undefined) throw new Refusal('the scripted strategy needs play or script'); const env = settings(a.game, a.env); if (a.play !== undefined && a.script !== undefined) throw new Refusal('give play or script, not both')
-      const { web } = a.web ? await target(ctx, a.game, true) : {}, { exe } = await target(ctx, a.game, false), r = await playtest(ctx, a.game, { exe, web, draw: a.draw, pad: a.pad, paths: a.paths, env, strategy: a.strategy, seconds: range(a.seconds ?? 60, 5, 600, 'seconds'), spike: a.spike, script: a.script !== undefined ? readText(a.script) : a.play }); return { ok: r.ok, text: r.text, images: r.images.slice(0, 6) }
+      const { web } = a.web ? await target(ctx, a.game, true) : {}, { exe } = await target(ctx, a.game, false), r = await playtest(ctx, a.game, { exe, web, draw: a.draw, pad: a.pad, paths: a.paths, env, strategy: a.strategy, seconds: range(a.seconds ?? 60, 5, 600, 'seconds'), spike: a.spike, script: a.script !== undefined ? readText(a.script) : a.play }); return { ok: r.ok, text: r.text, images: r.images.slice(0, 6), replay: r.replay, frames: r.frames }
     }
   },
   record: {

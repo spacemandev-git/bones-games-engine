@@ -1,12 +1,14 @@
 // node --test --test-force-exit tools/agent/test/playtest.test.mjs (one alone: --test-name-pattern="dead|fall"): every bug games/agent_demo can switch on is found, and the healthy game passes.
 import { test, before, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Session, asks } from '../core.mjs'
 import { build } from '../build.mjs'
 import { start, Link, forget } from '../link.mjs'
 import { fromFile } from '../script.mjs'
-import { playtest, judged, signature, keepsAhead, bendSpeed, Pilot, helping, placing, hop } from '../playtest.mjs'
+import { playtest, judged, signature, keepsAhead, bendSpeed, Pilot, helping, placing, hop, between } from '../playtest.mjs'
 
 let exe; before(async () => { exe = await build({ session: new Session('test-play') }, 'agent_demo', false) })
 /// A folder of its own for every bug, so that they can be looked for side by side.
@@ -136,5 +138,28 @@ test('a small hop of the camera is slight; a real one comes with what else chang
   const wall = hop(at(5.7), at(2.2)); assert.equal(wall.slight, false); assert.match(wall.text, /^0 degrees round them; in that frame nothing else changed, so it looks like a wall that came between them or a zoom$/)
   const cut = hop(at(5), at(0, 5, { notes: { room: 'cellar' } })); assert.equal(cut.slight, false); assert.match(cut.text, /^90 degrees round them; in that frame room became "cellar"$/)
   assert.match(hop(at(5), at(0, 5)).text, /another camera$/); assert.equal(hop(at(5), {}), null)
+})
+test('go is check, tests, playtest and one picture in one short answer', async () => {
+  const { OPS } = await import('../ops.mjs'), r = await OPS.go.run(ctx, { game: 'agent_demo' }), lines = r.text.split('\n')
+  assert.match(lines[0], /^(PASS agent_demo: check, tests, playtest, picture|FAIL agent_demo: playtest)$/); assert.match(lines[1], /^check: agent_demo type checks/); assert.match(lines[2], /^tests: (\d+ tests pass|none yet)/)
+  assert.ok(lines.some(l => /^playtest: /.test(l)), r.text); assert.ok(lines.some(l => /^picture: \S+\.png: agent_demo at frame \d+, the end of the best run$/.test(l)), r.text); assert.ok(r.images.length >= 1)
+  // All well, it is short: one line a step, and the last lines that the game logged.
+  if (r.ok) assert.ok(lines.length <= 14, r.text)
+  // A game that is not there is refused as everywhere.
+  await assert.rejects(() => OPS.go.run(ctx, { game: 'agent_demi' }), e => e.refusal && /agent_demo/.test(e.message))
+})
+test('a jump for a thing of the scene names it, its line and the one line to write', t => {
+  const root = mkdtempSync(join(tmpdir(), 'bones-between-')); t.after(() => rmSync(root, { recursive: true, force: true })); mkdirSync(join(root, 'games/yard/assets'), { recursive: true })
+  writeFileSync(join(root, 'games/yard/yard.blood'), 'fn init() {\n    let d = kit.KitDesc {\n        camera: "orbit distance 5.2 height 1.5 pitch -14 recenter 2.5"\n    }\n}\n')
+  writeFileSync(join(root, 'games/yard/assets/world.scene'), 'entity start at=0,0.1,10\n  spawn who=player\n\nentity wall_a at=6.75,0,12   // the yard\n  mesh box size=10.5,2.2,0.3\n\nentity tower at=3,0,3 yaw=20\n  mesh box size=2,6,2\n')
+  // What is low the camera looks over, with the game's own line made steeper.
+  assert.deepEqual(between('wall_a', 'yard', root), { text: '"wall_a" (games/yard/assets/world.scene:4) came between the camera and the player', hint: 'it is 2.2 m high: let the camera look over it, games/yard/yard.blood:3: camera: "orbit distance 5.2 height 1.5 pitch -30 recenter 2.5"' })
+  // What is high it must not begin behind.
+  assert.equal(between('tower', 'yard', root).hint, 'if the camera begins behind it, turn the start, games/yard/assets/world.scene:1: entity start at=0,0.1,10 yaw=180, or keep 6 m between it and where the player starts')
+  assert.match(between('a rock of the land', 'yard', root).text, /^"a rock of the land" came between/)
+  const at = (z, more = {}) => ({ player: [0, 0, 0], camera: { at: [0, 0.9, z], ...more }, notes: {}, goals: {} }), h = hop(at(5.7), at(2.2, { met: 'wall_a' }))
+  assert.equal(h.met, 'wall_a'); assert.match(h.text, /in that frame nothing else changed$/)
+  // Going out again it is not the thing that came between.
+  assert.equal(hop(at(2.2, { met: 'wall_a' }), at(5.7)).met, undefined)
 })
 test('a control that the game asks for by its name is told from one that nothing reads', () => { assert.equal(asks('agent_demo', 'dash'), false); assert.equal(asks('start_first', 'use'), true) })

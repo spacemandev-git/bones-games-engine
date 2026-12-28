@@ -1,8 +1,9 @@
 // The automatic playtester. It drives a headless game through the link, thousands of ticks per real second, and proves
 // each finding by replaying the same input from the start: games are deterministic, so two replays that differ in one key
 // differ only because of that key.
-import { writeFileSync, rmSync } from 'node:fs'
-import { Refusal, rel, busy, gpuBusy, reads, asks } from './core.mjs'
+import { writeFileSync, rmSync, readFileSync, readdirSync, existsSync } from 'node:fs'
+import { join, relative, sep } from 'node:path'
+import { Refusal, ROOT, rel, busy, gpuBusy, reads, asks } from './core.mjs'
 import { start, Link, forget, wholeLog, remedy, logged } from './link.mjs'
 import { troubles } from './shaders.mjs'
 import { mistakes, problems } from './told.mjs'
@@ -25,7 +26,7 @@ const wrap = a => Math.atan2(Math.sin(a), Math.cos(a))
 /// What `agent` says of a camera that does not serve the player, see engine/agent/film.blood: kind, text, hint.
 const far = x => x.toFixed(1) + ' m', CUT = 'if the game wants it so, let it say `agent.busy("scene")` for as long'
 export const CAMERA = {
-  jumps: (a, b) => ['camera jumps', `from ${far(a)} to ${far(b)} away from the player in one frame, though the view was not turned`, `let the rig move it: change \`rig.desc\`, not the view, and give \`follow\` the walls; ${CUT}`],
+  jumps: (a, b) => ['camera jumps', `from ${far(a)} to ${far(b)} away from the player in one frame, with the view turned by less than 3 degrees`, `let the rig move it: change \`rig.desc\`, not the view, and give \`follow\` the walls; ${CUT}`],
   walled: a => ['camera behind a wall', `for 0.4 s something solid stands between the camera, ${far(a)} away, and the player`, `give \`follow\` the first wall of a ray, and the rig a radius above 0; ${CUT}`],
   gone: a => ['camera loses the player', `for ${a.toFixed(0)} s the player is not in the picture`, `follow the one whom \`agent.player\` names; ${CUT}`],
   hidden: a => ['camera loses the player', `for ${a.toFixed(0)} s something solid hides the player from the camera`, `a steeper pitch, a lower wall, or a rig with a radius above 0, which walls push in; ${CUT}`],
@@ -93,7 +94,34 @@ export function hop(was, now, events = []) {
   if (![was?.camera?.at, was?.player, now?.camera?.at, now?.player].every(p => p && !p.includes(null))) return null
   const off = s => [0, 1, 2].map(i => s.camera.at[i] - s.player[i] - (i === 1 ? 0.9 : 0)), [a, b] = [off(was), off(now)], [m, n] = [Math.hypot(...a), Math.hypot(...b)], turn = Math.acos(Math.max(-1, Math.min(1, (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (m * n || 1)))) * 180 / Math.PI, went = Math.hypot(...[0, 1, 2].map(i => now.player[i] - was.player[i]))
   const also = [...Object.keys(now.notes ?? {}).filter(k => k !== 'interface' && now.notes[k] !== was.notes?.[k]).map(k => `${k} became "${now.notes[k]}"`), ...Object.keys(now.goals ?? {}).filter(k => now.goals[k] && !was.goals?.[k]).map(k => `goal "${k}" was reached`), ...went > 0.5 ? [`the player was moved ${went.toFixed(1)} m`] : [], ...events.filter(e => e.kind === EV.down).map(e => `${keyName(e.code)} was pressed`), ...now.busy !== was.busy ? [`"${now.busy ?? was.busy}" ${now.busy ? 'began' : 'ended'}`] : []]
-  return { slight: turn < 7 && Math.abs(m - n) < Math.max(0.35, m / 8), text: `${turn.toFixed(0)} degrees round them; in that frame ${also.length ? also.slice(0, 3).join(', ') : `nothing else changed, so it looks like ${turn >= 15 ? 'another camera' : n < m ? 'a wall that came between them or a zoom' : 'a wall that no longer stood between them or a zoom'}`}` }
+  // What the level saw between the camera's own place and the player in these frames.
+  const met = n < m ? now.camera.met ?? was.camera.met : undefined
+  return { slight: turn < 7 && Math.abs(m - n) < Math.max(0.35, m / 8), met, text: `${turn.toFixed(0)} degrees round them; in that frame ${also.length ? also.slice(0, 3).join(', ') : met ? 'nothing else changed' : `nothing else changed, so it looks like ${turn >= 15 ? 'another camera' : n < m ? 'a wall that came between them or a zoom' : 'a wall that no longer stood between them or a zoom'}`}` }
+}
+/// For a camera that jumped in because a thing of the scene came between it and the player: { text, hint }, where that thing stands in the scene and the one line that keeps
+/// it out of the way. What is low the camera can look over. Round the rest it must begin on the player's side.
+export function between(name, g, root = ROOT) {
+  const at = f => relative(root, f).replaceAll(sep, '/'), dir = join(root, 'games', g), assets = join(dir, 'assets'), scenes = existsSync(assets) ? readdirSync(assets, { recursive: true }).filter(f => f.endsWith('.scene')).sort().map(f => join(assets, f)) : []
+  let where = '', top = null, start = null
+  for (const f of scenes) {
+    const lines = readFileSync(f, 'utf8').split('\n'), block = i => { const out = []; for (let k = i + 1; k < lines.length && /^\s+\S/.test(lines[k]) && !/^\s*entity\b/.test(lines[k]); k++) out.push(lines[k]); return out }
+    lines.forEach((l, i) => {
+      const m = /^\s*entity\s+(\S+)(.*)$/.exec(l); if (!m) return
+      if (m[1] === name && !where) { where = ` (${at(f)}:${i + 1})`; const y = Number(/\bat=[^,\s]+,([^,\s]+)/.exec(m[2])?.[1] ?? 0); for (const b of block(i)) { const size = /^\s*mesh\b.*\bsize=[^,\s]+,([^,\s]+)/.exec(b); if (size) top = Math.max(top ?? 0, y + Number(size[1])) } }
+      if (!start && (m[1] === 'start' || block(i).some(b => /^\s*spawn\b(?!.*\bwho=(?!player))/.test(b)))) start = { line: l.trim().replace(/\s*\/\/.*$/, ''), at: `${at(f)}:${i + 1}` }
+    })
+  }
+  const text = `"${name}"${where} came between the camera and the player`
+  if (top !== null && top <= 2.6) {
+    for (const f of existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.blood')).sort() : []) {
+      const lines = readFileSync(join(dir, f), 'utf8').split('\n'), i = lines.findIndex(l => /\bcamera:\s*"[^"]*"/.test(l)); if (i < 0) continue
+      const old = /\bcamera:\s*"([^"]*)"/.exec(lines[i])[1], steep = /\bpitch\s+-?[\d.]+/.test(old) ? old.replace(/\bpitch\s+-?[\d.]+/, 'pitch -30') : old + ' pitch -30'
+      return { text, hint: `it is ${top.toFixed(1)} m high: let the camera look over it, ${at(join(dir, f))}:${i + 1}: camera: "${steep}"` }
+    }
+    return { text, hint: `it is ${top.toFixed(1)} m high: let the camera look over it with a steeper pitch, "pitch -30" in the words of the rig` }
+  }
+  const turned = start && (/\byaw=/.test(start.line) ? start.line.replace(/\byaw=(-?[\d.]+)/, (_, y) => `yaw=${(Number(y) + 180) % 360}`) : start.line + ' yaw=180')
+  return { text, hint: `if the camera begins behind it, ${turned ? `turn the start, ${start.at}: ${turned}, or ` : ''}keep 6 m between it and where the player starts` }
 }
 /// How a maker gives the tester a hand, where it is at the marker (`here`) or did not come there.
 /// For a goal that says nowhere where it is.
@@ -500,7 +528,7 @@ export async function playtest(ctx, g, o = {}) {
       const goal = order[n]
       if (w.findings.some(f => f.kind === 'crash' || f.kind === 'soft lock')) { missed.push(goal); continue }
       if (pilot.run.state.goals[goal] || pilot.run.met.has(goal)) { done.push([goal, pilot.run.t]); continue }
-      say(`goal "${goal}"`); w.ends = []; w.closest = { d: Infinity }; const mark = s => s.markers[goal], measured = `${goal} distance` in pilot.run.state.values, distance = s => measured ? s.values[goal + ' distance'] : mark(s) && s.player ? Math.hypot(flat(s.player, mark(s)), Math.max(0, Math.abs(s.player[1] - mark(s)[1]) - 1)) : Infinity, before = w.findings.length, from = pilot.run.t; let r = { why: 'it has no marker and no value named "' + goal + ' distance" to walk towards' }
+      say(`goal "${goal}"`); w.ends = []; w.closest = { d: Infinity }; const mark = s => s.markers[goal], measured = `${goal} distance` in pilot.run.state.values, distance = s => measured ? s.values[goal + ' distance'] : mark(s) && s.player ? Math.hypot(flat(s.player, mark(s)), Math.max(0, Math.abs(s.player[1] - mark(s)[1]) - 1)) : Infinity, before = w.findings.length, from = pilot.run.t; let r = { why: !strategies.has('seek') && (mark(pilot.run.state) || measured) ? 'nobody walked to it: with this strategy only the given input is played' : 'it has no marker and no value named "' + goal + ' distance" to walk towards' }
       try {
         // Nowhere to go yet: people may want to say something first.
         if (strategies.has('seek') && model.movers.length && !measured && !mark(pilot.run.state) && !pilot.run.met.has(goal)) { await pilot.talk(goal, false, mark); if (pilot.run.met.has(goal)) r = { done: true } }
@@ -570,7 +598,7 @@ export async function playtest(ctx, g, o = {}) {
       if (w.signal?.aborted) throw new Refusal('cancelled'); const p = start(w.session, g, { exe: w.exe, web: f.web && w.web, size: '960x540', env: w.env, paused: true, idle: 60, blind: w.blind }); w.runs.add(p.r); try { const l = await Link.open(p.r, { dead: () => p.code !== undefined }), file = ctx.session.path('playtest', n + '.png'), { t } = f.history, jump = f.camera?.[0] === 'jumps' && t > 1, first = file.replace(/png$/, 'before.png')
         // A jump shows in two pictures, the frame before it and its own.
         let was; if (jump) { was = await l.play(f.history.events, t - 1); if (!w.blind) await l.ask('shot ' + first) }
-        const s = await l.play(f.history.events, Math.max(1, t), { draw: w.blind ? 'none' : 'settle', from: jump ? t - 1 : 0 }); f.gone = sure && (f.proof ? proof(s) !== f.proof : f.camera && !s.camera?.faults?.some(c => c[0] === f.camera[0] && c[1] === f.camera[1])); const how = jump && hop(was, s, f.history.events.filter(e => e.t >= t - 2 && e.t < t)); if (!f.gone && how?.slight) { slight.push(t); f.gone = f.slight = true; rmSync(first, { force: true }); return } if (how) f.text += `, ${how.text}`; if (w.blind) return; await l.ask('shot ' + file); l.close(); if (jump) { save(file, sheet([load(first), load(file)], [`FRAME ${t - 1}`, `FRAME ${t}`], 960)); rmSync(first, { force: true }) } f.picture = file; const odd = suspicious(load(file)); if (odd) f.text += `; ${odd}`; images[i] = file } catch (e) { if (!e.refusal) throw e } finally { w.runs.delete(p.r); w.leave(p.r) }
+        const s = await l.play(f.history.events, Math.max(1, t), { draw: w.blind ? 'none' : 'settle', from: jump ? t - 1 : 0 }); f.gone = sure && (f.proof ? proof(s) !== f.proof : f.camera && !s.camera?.faults?.some(c => c[0] === f.camera[0] && c[1] === f.camera[1])); const how = jump && hop(was, s, f.history.events.filter(e => e.t >= t - 2 && e.t < t)); if (!f.gone && how?.slight) { slight.push(t); f.gone = f.slight = true; rmSync(first, { force: true }); return } if (how) f.text += `, ${how.text}`; if (how?.met) { const b = between(how.met, g); f.text += `: ${b.text}`; f.hint = b.hint } if (w.blind) return; await l.ask('shot ' + file); l.close(); if (jump) { save(file, sheet([load(first), load(file)], [`FRAME ${t - 1}`, `FRAME ${t}`], 960)); rmSync(first, { force: true }) } f.picture = file; const odd = suspicious(load(file)); if (odd) f.text += `; ${odd}`; images[i] = file } catch (e) { if (!e.refusal) throw e } finally { w.runs.delete(p.r); w.leave(p.r) }
     }
     // Hardly seen: the next widest jump of this run may be a real one.
     await pool(w.findings, Math.min(2, w.lab.size), async (f, i) => { await prove(f, i); for (let n = 0; f.slight && f.hops?.length && n < 6; n++) { Object.assign(f, f.hops.shift(), { gone: false, slight: false }); await prove(f, i) } })
@@ -586,7 +614,7 @@ export async function playtest(ctx, g, o = {}) {
     const found = w.findings, traced = w.paths && ctx.session.path('playtest', `${g}-paths.txt`); if (traced) writeFileSync(traced, pathsText(g, w, zero, done, missed, found))
     for (const r of w.runs) mistakes(wholeLog(r), w.wrong); const n = w.wrong.size, many = [found.length && `${found.length} finding${found.length > 1 ? 's' : ''}`, n && `${n} mistake${n > 1 ? 's' : ''}`].filter(Boolean).join(' and ')
     const text = `${many ? `FAIL ${g}: ${many}` : `PASS ${g}`}\n${facts.join('; ')}\n` + found.map((f, i) => `${i + 1}. ${f.kind.toUpperCase()} at ${secs(f.history.t)}: ${f.text}${f.more ? ` (${f.more} more)` : ''}\n   hint: ${f.hint}\n   replay: bones play ${g} --script ${rel(f.script)} --frame ${f.history.t}${f.web ? ' --web' : ''}${env}${f.picture ? `\n   picture: ${rel(f.picture)}` : ''}`).join('\n') + (found.length ? '\n' : '') + `best run: ${rel(replay)}${best?.t ? ` (to its end: bones play ${g} --script ${rel(replay)} --frame ${best.t})` : ''}${traced ? `\npaths: ${rel(traced)}` : ''}${w.said ?? ''}${problems(w.wrong)}`
-    return { ok: !found.length && !n, text, images: images.filter(Boolean), findings: found, done, missed, laps }
+    return { ok: !found.length && !n, text, images: images.filter(Boolean), findings: found, done, missed, laps, replay: rel(replay), frames: best?.t ?? 0 }
   } catch (e) {
     // Stopped by a time limit or by hand: what is known by now is worth having.
     if (e.refusal && w.signal?.aborted && w.far) throw new Refusal(`cancelled after ${Math.round((Date.now() - t0) / 1000)} s; ${w.far()}${w.findings.map(f => `\n${f.kind.toUpperCase()} at ${secs(f.history.t)}: ${f.text}`).join('')}`, 'give it more time; --seconds 20 tries each goal for less')
