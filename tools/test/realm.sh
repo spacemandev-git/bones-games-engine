@@ -5,7 +5,7 @@
 #           Few connections a second, because Linux remembers each for two minutes and the table is shared with every other program
 #   long    500 players for 30 minutes (MINUTES=n, 10 or more to judge memory), of whom CHURN=3 % leave each second; fails when the
 #           server's memory keeps growing
-#   siege   the same among seven kinds of hostile clients. `foes` and `siege` wait for each other; run them when no other network test runs
+#   siege   the same among nine kinds of hostile clients. `foes` and `siege` wait for each other; run them when no other network test runs
 # On macOS only `short` and `long` run, without a look at the server's memory: it has one address for this machine, so hostile clients and honest
 # players would be the same stranger to the server.
 # SERVER_CPUS and BOT_CPUS (as taskset takes them, Linux) keep the players from taking the server's time.
@@ -43,20 +43,20 @@ players() { (on "${BOT_CPUS:-}" "$SWARM" bots key="$key" port=$port pid=$world s
 case "${1:-short}" in
   short)
     open; foe kind=named seconds=9 count=4 rate=1000
-    players players=300 threads=4 settle=3 seconds=6 churn=6 silences=16 most_mb=250; calm; shut ;;
+    players players=300 direct=2 threads=4 settle=3 seconds=6 churn=6 silences=16 most_mb=250; calm; shut ;;
   foes)
     alone; turn=0
-    for k in "connects rate=500" "halfopen count=1200 rate=1200" "slow count=1200 rate=600" "breaker rate=300" "claims count=300 rate=300" "noise rate=50000" "hellos rate=20000" "begun rate=5000 count=500" "replay count=20" "spam count=20 rate=20000" "deaf count=40" "named count=4 rate=5000" "pointed count=20"; do
+    for k in "connects rate=500" "halfopen count=1200 rate=1200" "slow count=1200 rate=600" "breaker rate=300" "claims count=300 rate=300" "noise rate=50000" "hellos rate=20000" "begun rate=5000 count=500" "replay count=20" "spam count=20 rate=20000" "deaf count=40" "named count=4 rate=5000" "pointed count=20" "cards count=20 rate=2000" "stuns rate=20000" "lines count=20 rate=5000"; do
       case " ${KINDS:-${k%% *}} " in *" ${k%% *} "*) ;; *) continue ;; esac
       turn=$((turn + 1)); crowd=; open; echo "== $k"
       # shellcheck disable=SC2086
-      foe seconds=9 kind=$k; players players=100 threads=2 settle=3 seconds=6 churn=5 most_mb=400; calm; shut
+      foe seconds=9 kind=$k; players players=100 direct=2 threads=2 settle=3 seconds=6 churn=5 most_mb=400; calm; shut
     done ;;
   long|siege)
     s=$((${MINUTES:-30} * 60)); [ "$1" = long ] || alone; open
     if [ "$1" = siege ]; then
-      foe kind=replay seconds=$s count=6; foe kind=spam seconds=$s count=4 rate=2000; foe kind=begun seconds=$s rate=300; foe kind=breaker seconds=$s count=20 rate=40; foe kind=claims seconds=$s count=20 rate=40; foe kind=slow seconds=$s count=200; foe kind=deaf seconds=$s count=20
+      foe kind=replay seconds=$s count=6; foe kind=spam seconds=$s count=4 rate=2000; foe kind=begun seconds=$s rate=300; foe kind=breaker seconds=$s count=20 rate=40; foe kind=claims seconds=$s count=20 rate=40; foe kind=slow seconds=$s count=200; foe kind=deaf seconds=$s count=20; foe kind=cards seconds=$s count=10 rate=100; foe kind=lines seconds=$s count=10 rate=1000
     fi
-    players players=500 threads=4 seconds=$s churn=${CHURN:-3} most_mb=600 watch=60; calm; shut ;;
+    players players=500 direct=2 threads=4 seconds=$s churn=${CHURN:-3} most_mb=600 watch=60; calm; shut ;;
   *) sed -n '2,9p' "$0"; exit 2 ;;
 esac

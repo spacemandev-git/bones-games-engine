@@ -6,6 +6,17 @@ const LAN_PORTS: u32 = 16
 
 /// The relay's name for everyone who watches.
 const ALL_VIEWERS: u64 = 0xffffffff
+/// The relay itself, and what we have to say to it: see `tools/relay/hub.blood`.
+const THE_RELAY: u64 = 0xfffffffe
+const WORD_CARD: u8 = 1
+const WORD_PULSE: u8 = 2
+const WORD_HOME: u8 = 3
+/// So many packets a second through the relay are a game that wants a better way there than a WebSocket; after so many seconds of them it gets one, later when it
+/// looks for ways around the relay; and after so many without it goes.
+const MUCH: u64 = 5
+const SOON: u32 = 1
+const LATER: u32 = 6
+const IDLE: u32 = 30
 
 /// Carries a `Room`'s packets: UDP on this machine or the local network, or a WebSocket to a relay.
 ///
@@ -43,6 +54,16 @@ pub struct Wire {
     ends: Ends = Ends {}
     /// The port at which the relay answers such questions.
     stun_port: u64 = 0
+    /// A line of our own to the relay, for what takes no other way: there a lost packet holds up nothing. The relay sees who we are in any case.
+    beside: Beside = Beside { strict: true }
+    /// The relay has such lines.
+    lined: bool = false
+    pulse_at: u64 = 0
+    /// Packets through the relay since `count_at`; seconds with many of them, and seconds since the last such.
+    through: u64 = 0
+    count_at: u64 = 0
+    busy: u32 = 0
+    calm: u32 = 0
     /// How many players were in the room when the relay let us in, and how often it has; unknown with a relay from before 0.4.
     before: Option<u64> = .None
     visits: u32 = 0
@@ -128,13 +149,55 @@ fn Wire.drain(mut w: Wire, now: u64, hear: |u64, [u8]| -> () from {}) needs { pl
             if !w.anywhere && !private(from[0]) { continue }
             hear((from[0].to_u64() << 16) | from[1].to_u64(), w.buffer[0..size])
         } else if size > 4 {
-            let id = std.bytes.load_u32_le(w.buffer, 0)
-            if id == 0 { w.heed(now, size) } else if !w.direct || !w.lines.hear(now, id.to_u64(), w.buffer[4..size]) { hear(id.to_u64(), w.buffer[4..size]) }
+            let p = w.buffer.slice(0, size)
+            w.passed_on(now, p, hear)
         }
     }
+    if !w.url.is_empty() && !w.hand { w.drain_beside(now, hear) }
     if w.me != 0 { w.down_at = 0 } else if w.down_at == 0 { w.down_at = std.num.max(now, 1) }
     if w.direct { w.drain_lines(now, hear) }
 }
+/// Takes what the relay passed on, by either way.
+fn Wire.passed_on(mut w: Wire, now: u64, p: [u8], hear: |u64, [u8]| -> () from {}) needs { plat.Net } {
+    let id = std.bytes.load_u32_le(p, 0).to_u64()
+    if id == 0 { w.heed(now, p) } else if id == THE_RELAY {
+        if p[4] == WORD_CARD { w.beside.answer(now, p[5..]) } else if p[4] == WORD_PULSE { w.beside.alive(now) } else if p[4] == WORD_HOME { let _ = w.beside.fell(now) }
+    } else if !w.direct || !w.lines.hear(now, id, p[4..]) { hear(id, p[4..]) }
+}
+/// Makes and breaks the line to the relay, and takes what came on it.
+fn Wire.drain_beside(mut w: Wire, now: u64, hear: |u64, [u8]| -> () from {}) needs { plat.Net } {
+    if now >= w.count_at + 1000 {
+        w.busy = if w.through >= MUCH { std.num.min(w.busy + 1, 1000) } else { 0 }
+        w.calm = if w.through >= MUCH { 0 } else { std.num.min(w.calm + 1, 1000) }
+        w.through = 0
+        w.count_at = now
+    }
+    let used = w.beside.handle != 0
+    let gone = w.beside.update(now, w.me != 0 && w.lined && (if used { w.calm < IDLE } else { w.busy >= (if w.direct { LATER } else { SOON }) }))
+    if w.beside.take_card() is .Some(c) { w.say(WORD_CARD, std.bytes.of_str(c)) }
+    for _ in 0..512u32 {
+        let .Some(p) = w.beside.read(now) else { break }
+        w.bytes_in += p.len()
+        if p.len() > 4 { w.passed_on(now, p, hear) }
+    }
+    if w.beside.up() && now >= w.pulse_at + PULSE_MS {
+        w.pulse_at = now
+        let _ = w.beside.send(now, relay_word(WORD_PULSE, []))
+    }
+    // At once, or the relay goes on for a moment with what we do not hear any more.
+    if w.beside.silent(now) || gone { w.say(WORD_HOME, []) }
+}
+fn relay_word(kind: u8, data: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(5 + data.len())
+    b.push_u32_le(THE_RELAY.to_u32())
+    b.push_byte(kind)
+    b.push_bytes(data)
+    std.bytes.Bytes.into_vec(move b)
+}
+/// Tells the relay itself something.
+fn Wire.say(mut w: Wire, kind: u8, data: [u8]) needs { plat.Net } { w.raw(0, 0, relay_word(kind, data)) }
+/// Packets go to the relay on a line of WebRTC and not over the WebSocket.
+pub fn Wire.beside_relay(w: Wire) -> bool { w.beside.up() }
 /// What we are waiting for, in words for the player, or "" while the relay has us in the room.
 fn Wire.waits(w: Wire, now: u64) -> str {
     if w.url.is_empty() || w.hand || w.me != 0 { return "" }
@@ -188,7 +251,7 @@ fn Wire.drain_lines(mut w: Wire, now: u64, hear: |u64, [u8]| -> () from {}) need
     }
     let said = std.mem.take(mut w.lines.out)
     if w.hand { return }
-    for p in said { w.pass(p.to, p.data) }
+    for p in said { w.pass(now, p.to, p.data) }
 }
 fn Wire.hang_up(mut w: Wire, now: u64, i: u64) needs { plat.Net } {
     if w.lines.paths[i].handle > 0 { w.ends.close(now, w.lines.paths[i].handle) }
@@ -219,16 +282,18 @@ fn host_of(url: str) -> str {
 /// How many of the others are reached without the relay right now.
 pub fn Wire.lines_open(w: Wire) -> u64 { w.lines.paths.count { p => p.open } }
 /// A word from the relay itself: our number, or 0 and why it does not want us.
-fn Wire.heed(mut w: Wire, now: u64, size: u64) {
+fn Wire.heed(mut w: Wire, now: u64, p: [u8]) {
+    let size = p.len()
     if size < 8 { return }
-    w.refused = if std.bytes.load_u32_le(w.buffer, 4) != 0 { "" } else { std.text.from_utf8_slice(w.buffer[8..size]) ?? "" }
+    w.refused = if std.bytes.load_u32_le(p, 4) != 0 { "" } else { std.text.from_utf8_slice(p[8..size]) ?? "" }
     if !w.refused.is_empty() {
         w.retry_at = now + 10000
         return
     }
-    w.me = std.bytes.load_u32_le(w.buffer, 4)
-    if size >= 10 { w.stun_port = std.bytes.load_u16_le(w.buffer, 8).to_u64() }
-    w.before = if size >= 11 { .Some(w.buffer[10].to_u64()) } else { .None }
+    w.me = std.bytes.load_u32_le(p, 4)
+    if size >= 10 { w.stun_port = std.bytes.load_u16_le(p, 8).to_u64() }
+    w.before = if size >= 11 { .Some(p[10].to_u64()) } else { .None }
+    w.lined = size >= 12 && p[11] == 1
     w.visits += 1
 }
 /// Calls the relay anew, which then says again who is there.
@@ -237,6 +302,7 @@ fn Wire.redial(mut w: Wire, now: u64) needs { plat.Net } {
     w.handle = plat.Net.ws(w.url)
     w.greeted = false
     w.me = 0
+    w.beside.close(now)
     w.called_at = now
     w.retry_at = now + 2000
 }
@@ -275,10 +341,10 @@ fn Wire.send(mut w: Wire, now: u64, to: u64, data: [u8]) needs { plat.Net } {
         let (line, relay) = w.lines.route(now, to)
         if line is .Some(i) { if w.along(now, i, data) && !relay { return } }
     }
-    w.pass(to, data)
+    w.pass(now, to, data)
 }
 /// Sends by UDP or through the relay.
-fn Wire.pass(mut w: Wire, to: u64, data: [u8]) needs { plat.Net } {
+fn Wire.pass(mut w: Wire, now: u64, to: u64, data: [u8]) needs { plat.Net } {
     if w.url.is_empty() && to == 0 {
         for i in 0..LAN_PORTS {
             if LAN_PORT + i != w.port { w.raw(0x7f000001, LAN_PORT + i, data) }
@@ -290,6 +356,15 @@ fn Wire.pass(mut w: Wire, to: u64, data: [u8]) needs { plat.Net } {
         let b = std.bytes.Bytes.with_capacity(data.len() + 4)
         b.push_u32_le((to & 0xffffffff).to_u32())
         b.push_bytes(data)
+        // The show is for the WebSocket: those who watch have nothing else, and the relay keeps it in order.
+        if to != ALL_VIEWERS {
+            w.through += 1
+            if w.beside.send(now, b) {
+                w.bytes_out += b.len()
+                w.packets_out += 1
+                if !w.beside.quiet(now) { return }
+            }
+        }
         w.raw(0, 0, b)
     }
 }
@@ -303,10 +378,11 @@ fn Wire.raw(mut w: Wire, ip: u32, port: u32, data: [u8]) needs { plat.Net } {
 pub fn Wire.show(mut w: Wire, s: Show, n: u64, data: [u8]) -> bool needs { plat.Net } {
     if w.url.is_empty() || !w.greeted { return false }
     let p = s.seal(n, data) ?? return false
-    w.pass(ALL_VIEWERS, p)
+    w.pass(0, ALL_VIEWERS, p)
     true
 }
 pub fn Wire.close(move w: Wire) needs { plat.Net } {
+    w.beside.close(w.count_at)
     for i in 0..w.lines.paths.len() { w.hang_up(w.lines.paths[i].heard_at, i) }
     plat.Net.close(w.handle)
 }
@@ -335,7 +411,8 @@ pub fn Watch.pump(mut v: Watch, now: u64) -> Vec<Vec<u8>> needs { plat.Net } {
         v.wire.bytes_in += size
         if size <= 4 { continue }
         if std.bytes.load_u32_le(v.wire.buffer, 0) == 0 {
-            v.wire.heed(now, size)
+            let p = v.wire.buffer.slice(0, size)
+            v.wire.heed(now, p)
             continue
         }
         if v.key.open(v.last, v.wire.buffer[4..size]) is .Some(p) {

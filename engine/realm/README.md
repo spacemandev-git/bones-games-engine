@@ -67,6 +67,7 @@ v.flush(now)
 ```
 `v.state()` and `v.words()` say how it stands, in words for the player. When UDP is not answered it goes on over WebSocket by itself; when the address changes or the socket breaks the
 session goes on and nobody in the world notices; when the server begins again it comes back. In browsers `udp://` means `ws://`, and pages of `https://` need `wss://`.
+A browser gets a **direct line** beside its WebSocket by itself (see [below](#direct-lines-for-browsers)); `v.direct()` says whether it goes by UDP or such a line just now.
 Others are shown two snapshots and two ticks late, by what the server says about its snapshots; a `net.ClientDesc` as the last argument changes that. `v.leave(now)` says goodbye.
 The key belongs in your game: with it, nobody else can pose as your server.
 
@@ -81,6 +82,7 @@ The key belongs in your game: with it, nobody else can pose as your server.
 | `--data realm-data` | `REALM_DATA` | folder of the key and the world, readable by its owner only |
 | `--origins https://play.example.org` | `REALM_ORIGINS` | web pages that may connect, with commas between them. Keeps other people's pages away, not programs |
 | `--proxy X-Forwarded-For`, `--proxy-from 127.0.0.1` | `REALM_PROXY`, `REALM_PROXY_FROM` | believe this header about who is calling, from this address only |
+| `--address WHERE` | `REALM_ADDRESS` | where browsers reach the UDP port: an address or a name (`:PORT` when it is another), `stun:NAME:PORT` to ask, `none` for WebSockets only. Without it: this machine's own public addresses |
 | `--stats FILE`, `--json` | `REALM_STATS`, `REALM_JSON=1` | numbers for machines, see below |
 
 The first start makes `realm-data/server.key` and prints its public part. **Keep a copy of that file:** with another key no game that is already out there gets in.
@@ -117,7 +119,7 @@ CapabilityBoundingSet=
 [Install]
 WantedBy=multi-user.target
 ```
-A container (written down, **not tried**). The binary needs a glibc at least as new as that of the machine it was built on, and nothing of graphics. Use the host's network: behind Docker's own, visitors may all seem to come from one address.
+A container (written down, **not tried**). The binary needs a glibc at least as new as that of the machine it was built on, and nothing of graphics. Use the host's network: behind Docker's own, visitors may all seem to come from one address, and browsers need `--address` for a direct line.
 ```dockerfile
 FROM debian:stable-slim
 COPY build/plaza-server /usr/local/bin/plaza-server
@@ -129,9 +131,25 @@ ENTRYPOINT ["/usr/local/bin/plaza-server", "--lan", "--data", "/data"]
 # docker run --network host --stop-timeout 60 --ulimit nofile=65536 -v plaza:/data plaza
 ```
 - **For browsers on `https://` pages** put a TLS proxy before it (the server speaks `ws://` only): `play.example.org { reverse_proxy 127.0.0.1:24700 }` in Caddy, and `--proxy X-Forwarded-For`.
-  Leave UDP open past the proxy for native games.
+  Leave UDP open past the proxy, for native games and for the direct lines of browsers: start it with `--lan` and let only UDP through the firewall to that port.
 - **On Linux with a firewall** raise `net.netfilter.nf_conntrack_max`: a flood of connections fills that table before the server sees any of it, and then the whole machine loses packets ([ws](../ws/README.md)).
 - **A new version of the game:** raise `RealmDesc.version`. Older games are told that they are another version, and ask again now and then.
+
+### Direct lines for browsers
+A WebSocket hands over everything in order, so one lost packet holds up all that come after it. Once a browser is in the world, it also opens a WebRTC data channel to the server's **UDP port, the one native games use**, and its
+session moves there. The WebSocket stays open: after a second without a word everything goes over it again, and a new line is tried after 5 s, later more rarely. Nobody leaves the world for that and no input counts twice.
+Games change nothing. The first words of the server say what it found; `--json` counts `direct`, the lines that stand.
+
+| Your server | What to do |
+|---|---|
+| has a public IPv4 address of its own (most rented machines) | `--lan`, and let UDP through the firewall |
+| at home or in an office, behind a router | forward the UDP port to it, and `--address stun:stun.example.org:3478` (that server learns your address; it is asked once a minute, so a new address at night does no harm) or `--address my-name.example.org` (looked up once, at the start). When the router gives it another port outside: `NAME:PORT` |
+| in a container with a network of its own, or in a cloud that maps addresses | publish the port for UDP as well (`-p 24700:24700 -p 24700:24700/udp`), and `--address` with the address of the machine outside |
+| only behind a proxy or a tunnel that passes no UDP | nothing: browsers stay on the WebSocket. `--address none` saves them the attempt |
+| you do not want it | `--address none` |
+
+A wrong address does no harm: whoever does not get through within 12 s stays on the WebSocket, and asks again half a minute later, then more and more rarely. A server without a public address tells its private ones only to visitors
+from private networks. IPv4 only. In code: `RealmDesc.address`, and `RealmDesc.stun` for whom to ask when neither the owner nor the machine knows an address.
 
 ## Measured
 With [tools/swarm](../../tools/swarm/README.md): real encrypted connections over loopback, half UDP and half WebSocket, on a machine with 24 cores that other work kept busy
@@ -164,8 +182,12 @@ at the same time. Times are mostly waiting for a core; bytes and errors do not s
 | words that wait for a visitor whose line is slow | `limits.waiting` 512 KB | sent away, counted as `slow` |
 | silence | 2 s, 20 s | no more snapshots, out of the world |
 | a WebSocket that belongs to nobody | 10 s | hung up on |
+| direct lines | one for each visitor, and another after 2 s at the earliest; 16 begin in one step | the card is not answered, their game asks again later |
+| what goes to an address that a line was asked for | nothing to one that only a card names; to one that writes, as many bytes as came, until it has shown that it knows the password | waits |
+| what waits on one direct line | 256 KB, one message 4 KB, 128 KB of unfinished ones | dropped |
+| a direct line in somebody else's name | none: a line carries only the session that asked for it | dropped, counted as `nonsense` |
 
-Tests: `gate_tests.blood`, `rude_tests.blood`, `visit_tests.blood`, `engine/net/rude_tests.blood`; [swarm](../../tools/swarm/README.md) sends 13 kinds of hostile clients beside honest players over real sockets.
+Tests: `gate_tests.blood`, `rude_tests.blood`, `visit_tests.blood`, `engine/net/rude_tests.blood`; [swarm](../../tools/swarm/README.md) sends 16 kinds of hostile clients beside honest players over real sockets.
 How it works inside: [INSIDE.md](INSIDE.md). The sockets have limits of their own: [ws](../ws/README.md#limits). What the encryption protects and what not: [net](../net/README.md).
 
 ## What it does not do
@@ -178,6 +200,7 @@ How it works inside: [INSIDE.md](INSIDE.md). The sockets have limits of their ow
 - It does not catch up: ticks that a slow world misses are left out and counted. In a world of one process the inputs that players sent meanwhile are then dropped, so their own figures are put back
   by a step or more after a stall. Worlds of [several zones](ZONES.md) already catch up; one process does not.
 - The world is not in charge of cheating in your rules: check every wish in `mail` and `tick`.
+- **Direct lines for browsers** were tried with Chromium and Firefox in networks that a computer acted out, not yet with Safari, a real router or a phone. The code under them ([rtc](../rtc/README.md)) nobody has audited; the session's own encryption lies inside.
 - No IPv6 and no `wss://` in the server; native games speak `ws://` and UDP only. The packets are encrypted anyway.
 - `Visit` lives in the same package as the server, so a client's `package.blood` has to grant what a server needs. The web build does not contain the server's code. On macOS a server links the graphics frameworks.
 - Measured on Linux. On macOS with 300 players for some seconds, server and players on one machine: news at least every 63 ms for 99 %, longest wait 252 ms. On Windows a server does not start yet: Blood has no signals there, and `serve` waits for them.

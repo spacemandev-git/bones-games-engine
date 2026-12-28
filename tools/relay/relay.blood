@@ -21,20 +21,26 @@ const MAX_QUEUE: u64 = 262144
 /// Unsent bytes the system may hold for one connection (Linux counts double). More would only be old news.
 const PLAYER_BUFFER: i32 = 131072
 const VIEWER_BUFFER: i32 = 32768
-const USAGE: str = "usage: relay [port] [--lan] [--clients N] [--viewers N] [--per-address N] [--proxy HEADER] [--proxy-from ADDRESS] [--serve FOLDER [--at ADDRESS]]
+/// How often direct lines get what waits for a time and not for a packet. And how long one may say nothing before packets take the WebSocket as well, and instead.
+const LINES_MS: u64 = 10
+const LINE_QUIET: u64 = 600
+const LINE_DEAD: u64 = 1000
+const USAGE: str = "usage: relay [port] [--lan] [--clients N] [--viewers N] [--per-address N] [--proxy HEADER] [--proxy-from ADDRESS] [--address WHERE] [--serve FOLDER [--at ADDRESS]]
   --lan           listen on every network, not just this machine
   --clients       connections in all, 16 to 16384 (4096)
   --viewers       viewers in one room, beside its 16 players (1024)
   --per-address   connections from one address (32)
   --proxy         believe this header about who is calling, such as X-Forwarded-For
   --proxy-from    but only from this address (127.0.0.1)
+  --address       where browsers reach the same port number by UDP: an address or a name, stun:NAME:PORT to ask, none for WebSockets only.
+                  Without it: the public addresses of this machine itself
   --serve         also give out a game on the same port: build/web/GAME, as tools/build-web.sh makes it
   --at            what friends open to get here, such as https://example.org
-On the same port number, by UDP, it tells players their own address (STUN), so that they can find direct lines."
+On the same port number, by UDP, it tells players their own address (STUN), so that they can find direct lines, and has direct lines of its own for those who find none."
 
 fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
 
-struct Order { port: u16 = 47790, lan: bool = false, clients: u64 = 4096, viewers: u64 = 1024, per_address: u64 = 32, proxy: str = "", proxy_from: u64 = ws.LOOPBACK, folder: str = "", address: str = "" }
+struct Order { port: u16 = 47790, lan: bool = false, clients: u64 = 4096, viewers: u64 = 1024, per_address: u64 = 32, proxy: str = "", proxy_from: u64 = ws.LOOPBACK, folder: str = "", address: str = "", reach: str = "" }
 /// What the command line asks for, or none when it makes no sense.
 fn order(args: [str]) -> Option<Order> {
     let o = Order {}
@@ -59,7 +65,7 @@ fn order(args: [str]) -> Option<Order> {
         if a == "--proxy" && !v.is_empty() { o.proxy = std.text.ascii_lower_str(v) } else if a == "--proxy-from" {
             let .Some(from) = ws.address(v) else { return .None }
             o.proxy_from = from
-        } else if a == "--serve" && !v.is_empty() { o.folder = v.clone() } else if a == "--at" && is_address(v) { o.address = v.clone() } else if n == 0 || n > 16384 { return .None } else if a == "--clients" && n >= 16 { o.clients = n } else if a == "--viewers" { o.viewers = n } else if a == "--per-address" { o.per_address = n } else { return .None }
+        } else if a == "--address" && !v.is_empty() { o.reach = v.clone() } else if a == "--serve" && !v.is_empty() { o.folder = v.clone() } else if a == "--at" && is_address(v) { o.address = v.clone() } else if n == 0 || n > 16384 { return .None } else if a == "--clients" && n >= 16 { o.clients = n } else if a == "--viewers" { o.viewers = n } else if a == "--per-address" { o.per_address = n } else { return .None }
     }
     .Some(o)
 }
@@ -80,17 +86,22 @@ pub fn main() -> u8 {
                 }
             }
         }
-        serve(o, move pages) catch { std.sys.IoError { .. } => {
+        serve(o, move pages) catch { std.sys.IoError { path, .. } => {
+            if path.starts_with("--") {
+                say("relay: $path.")
+                return 2
+            }
             say("relay: cannot listen on port ${o.port}. Is another relay running?")
             return 1
         } }
         0
     }
 }
-fn serve(o: Order, move pages: Vec<ws.Page>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
+fn serve(o: Order, move pages: Vec<ws.Page>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
     let (files, bytes) = (pages.len(), pages.fold(0u64) { n, p => n + p.weight() })
     let r = Relay.open(o, move pages)?
     say("relay on ws://${if o.lan { "0.0.0.0" } else { "127.0.0.1" }}:${o.port}, ${o.clients} connections, ${o.per_address} from one address")
+    say("relay: ${r.lines.words()}")
     if files > 0 { say("relay: the game is at http://${if o.lan { "0.0.0.0" } else { "localhost" }}:${o.port}/, $files files, ${bytes / 1024} KB to fetch") }
     let told_at: u64 = 0
     while true {
@@ -117,8 +128,12 @@ struct Relay {
     round_at: u64 = 0
     sweep_at: u64 = 0
     answers: Allowance
+    /// Direct lines to players beside their WebSockets, each by its client's `link`; and when something last came on it, by `ws.seat`, 0 for who has none.
+    lines: ws.Lines
+    heard: Vec<u64>
+    lines_at: u64 = 0
 }
-fn Relay.open(o: Order, move pages: Vec<ws.Page>) -> Relay needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
+fn Relay.open(o: Order, move pages: Vec<ws.Page>) -> Relay needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     let s = ws.Server.open(ws.ServerDesc {
         port: o.port, lan: o.lan, udp_buffer: 262144, connections: o.clients, per_address: o.per_address, max_message: MAX_FRAME, max_waiting: MAX_QUEUE,
         // The hub counts more strictly, and drops what is too much; this holds up floods before they get that far.
@@ -131,14 +146,20 @@ fn Relay.open(o: Order, move pages: Vec<ws.Page>) -> Relay needs { std.sys.Net, 
     hub.next = first_number(std.bytes.load_u32_le(chance, 0))
     // Behind a proxy on this machine nobody outside reaches the port, and asking in vain costs them seconds.
     if o.lan || o.proxy.is_empty() { hub.stun = o.port }
-    Relay { s, hub, turn: o.clients, answers: Allowance.new(ANSWERS, 0) }
+    // A proxy passes on no UDP. Whoever has one and says nothing more has none of it reach this machine.
+    let lines = match ws.Lines.open(if o.reach.is_empty() && !o.proxy.is_empty() && !o.lan { "none" } else { o.reach }, "", s.port(), o.lan, o.clients) {
+        .Ok(l) => l
+        .Err(why) => fail std.sys.IoError { kind: .Invalid, path: "--address: $why" }
+    }
+    hub.lines = lines.on()
+    Relay { s, hub, turn: o.clients, answers: Allowance.new(ANSWERS, 0), lines, heard: Vec.filled(o.clients, 0u64) }
 }
-/// Any number but those that mean everybody.
-fn first_number(chance: u32) -> u32 { std.num.clamp(chance, 1, VIEWERS - 1) }
+/// Any number but those that mean everybody or us.
+fn first_number(chance: u32) -> u32 { std.num.clamp(chance, 1, SELF - 1) }
 /// Waits for something to happen, a moment at most, and handles it.
 fn Relay.step(mut r: Relay) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
     let n = r.hub.clients.len()
-    r.s.wait(if r.turn < n { 0 } else if r.hub.news { ROUND_MS / 2 } else { SWEEP_MS }, mut r.events)?
+    r.s.wait(if r.turn < n { 0 } else if r.lines.host.count() > 0 { LINES_MS } else if r.hub.news { ROUND_MS / 2 } else { SWEEP_MS }, mut r.events)?
     let now = std.sys.Clock.now() / 1000000
     for e in r.events {
         match e {
@@ -147,10 +168,20 @@ fn Relay.step(mut r: Relay) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, st
                 let watching = r.hub.viewers
                 r.hub.message(id, data, now)
                 if r.hub.viewers > watching { r.s.send_buffer(id, VIEWER_BUFFER) }
+                r.answer(now, false)
             }
-            .Closed { id, .. } => r.hub.left(id),
+            .Closed { id, .. } => {
+                r.hub.left(id)
+                r.part(id)
+            }
             .Datagram { from, data } => {
-                if rtc.stun_answer(data, (from >> 16).to_u32(), (from & 0xffff).to_u32()) is .Some(a) { if r.answers.take(1, now) { let _ = r.s.udp_send(from, a) } }
+                if r.lines.take(now, from, data) {
+                    for m in move std.mem.take(mut r.lines.host.mail) {
+                        r.heard[ws.seat(m.0)] = now
+                        r.hub.message(m.0, m.1, now)
+                        r.answer(now, true)
+                    }
+                } else if rtc.stun_answer(data, (from >> 16).to_u32(), (from & 0xffff).to_u32()) is .Some(a) { if r.answers.take(1, now) { let _ = r.s.udp_send(from, a) } }
             }
             _ => {}
         }
@@ -159,8 +190,14 @@ fn Relay.step(mut r: Relay) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, st
     if now >= r.sweep_at + SWEEP_MS {
         r.sweep_at = now
         r.hub.sweep(now)
+        // The one with a line that died hears of it, for all may be well at their end.
+        for i in 0..n { if r.heard[i] != 0 && now > r.heard[i] + LINE_DEAD { r.go_home(r.hub.clients[i].link) } }
     }
     r.post()
+    if r.lines.host.count() > 0 {
+        let _ = r.lines.post(now, mut r.s, now >= r.lines_at + LINES_MS)
+        if now >= r.lines_at + LINES_MS { r.lines_at = now }
+    }
     if r.turn == n && r.hub.news && now >= r.round_at + ROUND_MS {
         r.hub.news = false
         r.round_at = now
@@ -175,12 +212,42 @@ fn Relay.step(mut r: Relay) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, st
 /// Sends the hub's letters.
 fn Relay.post(mut r: Relay) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     if r.hub.letters.is_empty() { return }
-    for l in r.hub.letters { if !r.s.send(l.link, r.hub.mail.view_range(l.at, l.at + l.len)) { r.hub.dropped += 1 } }
+    let now = std.sys.Clock.now() / 1000000
+    for l in r.hub.letters {
+        let at = r.heard[ws.seat(l.link)]
+        if l.loose && at != 0 && now <= at + LINE_DEAD { if r.lines.host.send(l.link, r.hub.mail.view_range(l.at, l.at + l.len)) && now <= at + LINE_QUIET { continue } }
+        if !r.s.send(l.link, r.hub.mail.view_range(l.at, l.at + l.len)) { r.hub.dropped += 1 }
+    }
     for h in r.hub.hang_up { r.s.close(h.0, 4000, h.1) }
     r.hub.letters.clear()
     r.hub.hang_up.clear()
     if r.hub.mail.cap() > 1048576 { r.hub.mail = std.bytes.Bytes.new() } else { r.hub.mail.clear() }
     r.s.flush()
+}
+fn word(kind: u8, data: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(5 + data.len())
+    b.push_u32_le(SELF)
+    b.push_byte(kind)
+    b.push_bytes(data)
+    std.bytes.Bytes.into_vec(move b)
+}
+/// Answers what players say to the relay itself. `line`: it came on their direct line.
+fn Relay.answer(mut r: Relay, now: u64, line: bool) {
+    for w in move std.mem.take(mut r.hub.words) {
+        if w.1 == WORD_PULSE { if line { let _ = r.lines.host.send(w.0, word(WORD_PULSE, [])) } } else if w.1 == WORD_HOME { r.part(w.0) } else if w.1 == WORD_CARD {
+            r.heard[ws.seat(w.0)] = 0
+            if r.lines.meet(now, w.0, r.s.address_of(w.0), w.2) is .Some(c) { let _ = r.s.send(w.0, word(WORD_CARD, c)) }
+        }
+    }
+}
+/// Ends somebody's direct line, if there is one.
+fn Relay.part(mut r: Relay, link: u64) {
+    r.heard[ws.seat(link)] = 0
+    r.lines.host.drop(link)
+}
+fn Relay.go_home(mut r: Relay, link: u64) {
+    r.part(link)
+    let _ = r.s.send(link, word(WORD_HOME, []))
 }
 /// Sends one viewer what is new of the show. True when that took a call to the system.
 fn Relay.entertain(mut r: Relay, i: u64, now: u64) -> bool needs { std.sys.Net } {

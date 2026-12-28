@@ -18,8 +18,9 @@ p.send(data)                                            // at once or never; `te
 p.flush(now, mut out)                                   // send all of `out`: ip, port, data
 match p.state { .Waiting | .Trying => {}, .Open => {}, .Closed(why) => show(why) }
 ```
-- **Many players, one socket:** remember who a packet's address belongs to; for a new address `rtc.callee(packet)` is the `name()` of the peer it calls.
-  [`tools/rtc_echo`](../../tools/rtc_echo/rtc_echo.blood) is a whole server in 120 lines.
+- **A server, one socket for all:** `rtc.Host`. Put its addresses into `places`; `meet(now, key, card, may)` answers the card of visitor `key` with the server's own; `take` every packet for which `is_ours` holds and look into `mail`; `send(key, data)`;
+  `flush` every 10 to 50 ms, and `hurry` after single packets, which only looks at those where something happened. `ask` finds out by STUN how the internet sees the socket. Two cards of one visitor lie 2 s apart at least, and it calls nobody.
+  By hand: remember who a packet's address belongs to; for a new address `rtc.callee(packet)` is the `name()` of the peer it calls. [`tools/rtc_echo`](../../tools/rtc_echo/rtc_echo.blood) does that in 120 lines.
 - **A browser** opens `createDataChannel('', { negotiated: true, id: 0, ordered: false, maxRetransmits: 0 })`, and if it likes `{ negotiated: true, id: 1 }` for
   `tell`. `sdpOf` and `cardOf` in [`tools/test/rtc-page.js`](../../tools/test/rtc-page.js) turn cards into SDP and back. It hides its own addresses, so it must be able to reach one of yours.
 - **STUN alone:** `stun_ask(id)` with 12 random bytes, `stun_address(packet, id)` for the reply, `stun_answer(packet, ip, port)` for a server, which keeps nothing.
@@ -47,4 +48,4 @@ On an M4 with other work (load average 30), best of five runs of `build/rtc_echo
 | an idle peer | 0.1 to 1 us a tick, one packet a second, 10 KB |
 
 Tests: the samples of RFC 5769; two ends on a pretend road with loss, delay, repeats and three kinds of routers; broken input at every layer.
-`node tools/test/rtc.mjs` talks to Chromium in both roles (12,000 messages of 1 byte to 16 KB, goodbyes, ends that die), `--webkit` to the WebKit of macOS. Firefox is untried.
+`node tools/test/rtc.mjs` talks to Chromium in both roles (12,000 messages of 1 byte to 16 KB, goodbyes, ends that die), `--webkit` to the WebKit of macOS. Firefox 150 and Chromium 148 play over it in [`tools/net_line`](../../tools/net_line/README.md).

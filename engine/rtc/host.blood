@@ -15,7 +15,7 @@ const MOST_DOORS: u64 = 8
 const ASK_SOON: u64 = 500
 const ASK_LATE: u64 = 60000
 
-struct Seat { key: u64, peer: Peer, theirs: str, born: u64, doors: Vec<u64> = [], left: bool = false }
+struct Seat { key: u64, peer: Peer, theirs: str, born: u64, doors: Vec<u64> = [], left: bool = false, stirred: bool = false }
 pub struct Host {
     /// Where browsers find us. Set it before the first `meet`; later changes count for whoever comes then.
     pub places: Vec<Address> = []
@@ -35,6 +35,8 @@ pub struct Host {
     keys: Map<u64, u64>
     names: Map<str, u64>
     doors: Map<u64, u64>
+    /// Those where something happened since the last `flush`.
+    stirred: Vec<u64> = []
     fresh: u64 = 0
     server: Option<Address> = .None
     question: [u8; 12] = [0u8; 12]
@@ -106,6 +108,7 @@ pub fn Host.take(mut h: Host, now: u64, ip: u32, port: u32, packet: [u8]) -> boo
     let called = callee(packet)
     let i = if called is .Some(name) { h.names.get_cloned(name) ?? return false } else { h.doors.get_cloned(from) ?? return false }
     if !h.all[i].peer.receive(now, ip, port, packet) { return false }
+    h.stir(i)
     if called is .Some(_) { h.learn(i, from) }
     for m in std.mem.take(mut h.all[i].peer.mail) { if !h.all[i].left { h.mail.push((h.all[i].key, m.data.clone())) } }
     true
@@ -130,7 +133,11 @@ fn Host.learn(mut h: Host, i: u64, from: u64) {
 /// Whether messages for this visitor can go here now.
 pub fn Host.open(h: Host, key: u64) -> bool { if h.keys.get_cloned(key) is .Some(i) { h.all[i].peer.state is .Open } else { false } }
 /// A message that arrives at once or not at all. False: there is no connection.
-pub fn Host.send(mut h: Host, key: u64, data: [u8]) -> bool { if h.keys.get_cloned(key) is .Some(i) { h.all[i].peer.send(data) } else { false } }
+pub fn Host.send(mut h: Host, key: u64, data: [u8]) -> bool {
+    let i = h.keys.get_cloned(key) ?? return false
+    h.stir(i)
+    h.all[i].peer.send(data)
+}
 /// The visitor is gone, or wants no connection any more. The other end is told.
 pub fn Host.drop(mut h: Host, key: u64) {
     let i = h.keys.get_cloned(key) ?? return
@@ -143,6 +150,7 @@ pub fn Host.count(h: Host) -> u64 { h.all.len() }
 /// Once in every step of the server, and whenever something was given to `send` that shall not wait: puts what is to be sent into `out`.
 pub fn Host.flush(mut h: Host, now: u64, mut out: Vec<Packet>) {
     h.fresh = 0
+    h.stirred.clear()
     if h.server is .Some(s) { if now >= h.ask_at {
         h.ask_at = now + ASK_SOON
         out.push(Packet { ip: s.ip, port: s.port, data: stun_ask(h.question) })
@@ -150,9 +158,23 @@ pub fn Host.flush(mut h: Host, now: u64, mut out: Vec<Packet>) {
     let i = h.all.len()
     while i > 0 {
         i -= 1
+        h.all[i].stirred = false
         h.all[i].peer.flush(now, mut out)
         if h.all[i].peer.gone() { h.forget(i) }
     }
+}
+/// As `flush`, but only for those who got or were given something since: cheap enough after every packet. What waits for a time needs `flush`, every 10 ms or so.
+pub fn Host.hurry(mut h: Host, now: u64, mut out: Vec<Packet>) {
+    for key in std.mem.take(mut h.stirred) {
+        let i = h.keys.get_cloned(key) ?? continue
+        h.all[i].stirred = false
+        h.all[i].peer.flush(now, mut out)
+    }
+}
+fn Host.stir(mut h: Host, i: u64) {
+    if h.all[i].stirred || h.all[i].left { return }
+    h.all[i].stirred = true
+    h.stirred.push(h.all[i].key)
 }
 fn Host.forget(mut h: Host, i: u64) {
     if !h.all[i].left { let _ = h.keys.remove(h.all[i].key) }
