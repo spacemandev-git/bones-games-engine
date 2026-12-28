@@ -4,7 +4,7 @@
 - `bones check` names an icon that does not exist in a file's own list, with its line. It writes `[for x in xs { f(x) }]` and `.normalize()` right.
 
 ### Changed
-- The plan of `bones new --idea`, `bones api --find` and the pages for whole games lead from "abilities", "tool wheel", "health bars over the enemies", "inventory" and "shop" to the text files and the ready screens.
+- `bones new --idea` names the ready screens that an idea asks for. Its plan, `bones api --find` and the pages for whole games lead from "abilities", "tool wheel", "health bars over the enemies", "inventory" and "shop" to the text files and the ready screens.
 - A playtest sees that a wheel opened and that an ability was used, and calls their keys dead no more.
 
 ### Fixed
