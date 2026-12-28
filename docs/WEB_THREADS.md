@@ -23,8 +23,9 @@ and the canvas is handed to it (`transferControlToOffscreen`). `play` is the gam
 **When the game stays on the page**, as before 0.5, with a line in the console that says why:
 
 - Safari, and every browser on an iPhone or iPad, unless the address says `BONES_WORKER=1`: see below
-- `BONES_WORKER=0` in the address, or `gpu=webgl2`, or a browser without WebGPU
-- no `OffscreenCanvas`, no WebGPU in workers or on such a canvas, no `requestAnimationFrame` in workers
+- `BONES_WORKER=0` in the address, or `gpu=software`, or no graphics card
+- a browser without WebGPU that is not of Chrome's kin, unless the address says `BONES_WORKER=1`: nobody has played WebGL2 in a worker of Firefox yet
+- no `OffscreenCanvas`, neither WebGPU nor WebGL2 in workers or on such a canvas, no `requestAnimationFrame` in workers
 - a page whose rules forbid workers from `blob:` addresses (`Content-Security-Policy: worker-src`), or a worker that does not answer in five seconds
 
 The canvas can be handed over only once, so that comes last, when the worker has shown that it has everything.
