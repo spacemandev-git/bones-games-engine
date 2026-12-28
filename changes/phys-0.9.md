@@ -8,7 +8,7 @@
 - Browser builds with threads: a job of a single piece wakes nobody, so small worlds no longer pay for helpers.
 - `phys`: a tick takes a quarter to a half less time than in 0.8: 5,000 bodies in a heap 6.4 ms instead of 10.7 on one thread and 2.6 instead of 4.0 on four, 160 ragdolls 1.7 instead of 2.3, a drum of tumbling things half.
 - `phys`: cars on a mesh take half the time, and now share it among threads.
-- Browser builds with threads: the solver no longer pays for atomic access that it does not need, and helpers stay awake where another job follows at once.
+- Browser builds with threads: the solver no longer pays for atomic access that it does not need, and helpers stay awake where another job follows at once. Those that are awake share jobs from 0.01 ms of work on, no longer only from 0.03: with four threads 100 ragdolls take about a tenth less time, fast bullets a sixth in Chrome.
 
 ### Fixed
 - `phys`: great pyramids and walls no longer sway for ever after some ways to set them down.
