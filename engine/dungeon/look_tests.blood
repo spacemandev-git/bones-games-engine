@@ -1,0 +1,104 @@
+namespace dungeon
+
+// Looks out of the walker's eye: every ray has to end on the front of a wall, a floor or a ceiling, and never to pass the back of one before that.
+
+/// The triangles of a level by the tiles they lie over.
+struct Sight { n: i32, at: Vec<Vec<u32>>, tris: Vec<(math.Vec3, math.Vec3, math.Vec3)> }
+fn Sight.new(d: Dungeon, q: Shape) -> Sight {
+    let s = Sight { n: d.n + 8, at: [Vec.new() for _i in 0..((d.n + 8) * (d.n + 8)).to_u64()], tris: [] }
+    for m in q.model.meshes { for t in 0..m.triangle_count() {
+        let (a, b, c) = (m.at(m.idx[t * 3].to_u64()), m.at(m.idx[t * 3 + 1].to_u64()), m.at(m.idx[t * 3 + 2].to_u64()))
+        if b.sub(a).cross(c.sub(a)).length() < 1.0e-9 { continue }
+        let (x0, x1) = (a.x.min(b.x).min(c.x), a.x.max(b.x).max(c.x))
+        let (z0, z1) = (a.z.min(b.z).min(c.z), a.z.max(b.z).max(c.z))
+        for z in (z0 - 0.001).floor().to_i32()..(z1 + 0.001).floor().to_i32() + 1 { for x in (x0 - 0.001).floor().to_i32()..(x1 + 0.001).floor().to_i32() + 1 {
+            if x >= -4 && z >= -4 && x < s.n - 4 && z < s.n - 4 { s.at[((z + 4) * s.n + x + 4).to_u64()].push(s.tris.len().to_u32()) }
+        } }
+        s.tris.push((a, b, c))
+    } }
+    s
+}
+/// How far a ray gets, and whether it ends on a front; below 0 when it leaves the level.
+fn Sight.cast(s: Sight, from: math.Vec3, way: math.Vec3) -> (f32, bool) {
+    let (best, front, t) = (1.0e9f32, false, 0.0f32)
+    let (x, z) = (from.x.floor().to_i32(), from.z.floor().to_i32())
+    while x >= -4 && z >= -4 && x < s.n - 4 && z < s.n - 4 && t < 200.0 {
+        for i in s.at[((z + 4) * s.n + x + 4).to_u64()] {
+            let (a, b, c) = s.tris[i.to_u64()]
+            let (e, f) = (b.sub(a), c.sub(a))
+            let p = way.cross(f)
+            let det = e.dot(p)
+            if det.abs() < 1.0e-8 { continue }
+            let o = from.sub(a)
+            let u = o.dot(p) / det
+            let r = o.cross(e)
+            let v = way.dot(r) / det
+            // A hair past the edge of a front still counts, so that no ray slips between two that share it; the rim of a back does not.
+            let edge: f32 = if det > 0.0 { -0.0005 } else { 0.003 }
+            if u < edge || v < edge || u + v > 1.0 - edge { continue }
+            let k = f.dot(r) / det
+            if k > 0.0001 && k < best - 0.0001 { best = k; front = det > 0.0 } else if k > 0.0001 && k < best + 0.0001 && det > 0.0 { front = true }
+        }
+        // The tile the ray comes to next.
+        let (tx, tz) = (if way.x > 0.0 { (x.to_f32() + 1.0 - from.x) / way.x } else if way.x < 0.0 { (x.to_f32() - from.x) / way.x } else { 1.0e9f32 }, if way.z > 0.0 { (z.to_f32() + 1.0 - from.z) / way.z } else if way.z < 0.0 { (z.to_f32() - from.z) / way.z } else { 1.0e9f32 })
+        t = tx.min(tz)
+        if best <= t + 0.01 { return (best, front) }
+        if tx < tz { x += if way.x > 0.0 { 1i32 } else { -1i32 } } else { z += if way.z > 0.0 { 1i32 } else { -1i32 } }
+    }
+    (-1.0, false)
+}
+fn out_of_doors(d: Dungeon, storey: u32, eye: math.Vec3, way: math.Vec3) -> bool {
+    if d.mouth is .None || storey > 0 { return false }
+    for k in 1..400u32 {
+        let p = eye.add(way.scale(k.to_f32() * 0.2))
+        let a = d.area_of(0, p.x.floor().to_i32(), p.z.floor().to_i32())
+        if a < 0 { return false }
+        if d.areas[a.to_u64()].kind is .Mouth { return true }
+    }
+    false
+}
+const NEAR: f32 = 0.55
+/// Looks about from every `every`-th tile, and says where a ray finds no front.
+fn leaks(d: Dungeon, every: u32, rays: u32) -> Vec<str> {
+    let s = Sight.new(d, d.shape(Look {}))
+    let (out, dice, k): (Vec<str>, seed.Dice, u32) = ([], seed.Seed.new(d.seed.to_u64()).of("eyes", 0).dice(), 0)
+    for f in 0..d.tiles.len().to_u32() { for z in 0..d.n { for x in 0..d.n {
+        let a = d.area_of(f, x, z)
+        if a < 0 || d.areas[a.to_u64()].kind is .Mouth || (d.areas[a.to_u64()].kind is .Stairs) { continue }
+        k += 1
+        if k % every != 0 { continue }
+        // As near to a wall as a body comes.
+        let at = [dice.unit(), dice.unit()]
+        for q in [(0u64, -1i32, 0i32), (0, 1, 0), (1, 0, -1), (1, 0, 1)] { if d.area_of(f, x + q.1, z + q.2) < 0 { let v = at[q.0]; at[q.0] = if q.1 + q.2 < 0 { v.max(NEAR) } else { v.min(1.0 - NEAR) } } }
+        let corner = false
+        for q in [(-1i32, -1i32), (1, -1), (-1, 1), (1, 1)] { if d.area_of(f, x + q.0, z + q.1) < 0 && (if q.0 < 0 { at[0] } else { 1.0 - at[0] }) < NEAR && (if q.1 < 0 { at[1] } else { 1.0 - at[1] }) < NEAR { corner = true } }
+        if corner { at = [0.5, 0.5] }
+        let eye = v3(x.to_f32() + at[0], floor_of(f) + 1.6, z.to_f32() + at[1])
+        for _i in 0..rays {
+            let (yaw, y) = (dice.span(-3.1416, 3.1416), dice.span(-0.8, 0.8))
+            let r = (1.0 - y * y).sqrt()
+            let way = v3(yaw.sin() * r, y, yaw.cos() * r)
+            let (far, front) = s.cast(eye, way)
+            // Out by the way in one may look.
+            if front || out_of_doors(d, f, eye, way) { continue }
+            let p = eye.add(way.scale(far.max(0.0)))
+            out.push("${d.style} ${d.seed} ${if far < 0.0 { "sky" } else { "back" }} from ${short(eye.x)} ${short(eye.z)} storey $f to ${short(p.x)} ${short(p.y - floor_of(f))} ${short(p.z)} way ${short(way.x)} ${short(way.y)} ${short(way.z)}")
+        }
+    } } }
+    out
+}
+/// Levels of a style with every plan, with and without a gate, on one storey and two.
+fn no_sky(s: str) {
+    for i in 0..5u32 {
+        let r = Recipe { style: s.clone(), plan: PLANS[i.to_u64()].clone(), rooms: 9 + i, storeys: 1 + i % 2, seed: i * 53 + 7 }
+        if i % 3 == 0 { r.gate = .Some(GateDesc {}) }
+        let q = leaks(r.build(), 7, 60)
+        for k in 0..std.num.min(q.len(), 8) { dbg(q[k].clone()) }
+        assert q.len() == 0
+    }
+}
+test "no wall of a crypt lets the sky in" { no_sky("crypt") }
+test "no wall of a sewer lets the sky in" { no_sky("sewer") }
+test "no wall of a mine lets the sky in" { no_sky("mine") }
+test "no wall of a bunker lets the sky in" { no_sky("bunker") }
+test "no wall of a station lets the sky in" { no_sky("station") }

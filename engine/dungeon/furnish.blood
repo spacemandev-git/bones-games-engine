@@ -143,7 +143,7 @@ fn wishes(style: str, role: str) -> Vec<Wish> {
 }
 
 /// What stands on each tile while a level is furnished: 0 nothing, 1 kept free, 2 taken. And what is drawn, and where corridors have light already.
-struct Floor { used: Vec<Vec<u8>>, dice: seed.Dice, stamps: Vec<Wanted> = [], lit: Vec<math.Vec3> = [], lit_storey: u32 = 0, cells: Vec<u8> = [], cell: u64 = 0 }
+struct Floor { used: Vec<Vec<u8>>, dice: seed.Dice, stamps: Vec<Wanted> = [], heat: Vec<f32> = [], lit: Vec<math.Vec3> = [], lit_storey: u32 = 0, cells: Vec<u8> = [], cell: u64 = 0 }
 /// A place at a wall: the first tile, the way into the room, the way along the wall.
 @derive(Copy) struct Berth { x: i32, z: i32, dx: i32, dz: i32 }
 /// An area without its lists, to be copied freely.
@@ -564,7 +564,9 @@ fn Dungeon.put_key(mut d: Dungeon, mut f: Floor, k: u64) {
 fn Dungeon.put_loot(mut d: Dungeon, mut f: Floor, area: u64, r: Recipe) {
     if f.dressed(area) { return }
     let role = d.areas[area].role.clone()
-    let n: u32 = if role == "treasury" || role == "goal" { if r.loot > 0.0 { 1 + (r.loot * 2.0 * f.dice.unit() + 0.3).to_u32() } else { 0 } } else if role != "entrance" && f.dice.chance(r.loot * 0.45) { 1 } else { 0 }
+    // Nobody walks into a dead end for nothing: a key lies there, or a chest.
+    let waits = role == "treasury" || role == "goal" || (d.areas[area].links.len() == 1 && role != "entrance" && !(d.keys.any { k => k.area.to_u64() == area }))
+    let n: u32 = if waits { if r.loot > 0.0 { 1 + (r.loot * 2.0 * f.dice.unit() + 0.3).to_u32() } else { 0 } } else if role != "entrance" && f.dice.chance(r.loot * 0.45) { 1 } else { 0 }
     let part = d.part_named("chest").to_u64()
     for _i in 0..n {
         let all = d.berths(f, area, 1, 1, true)
@@ -621,7 +623,8 @@ fn Dungeon.hang_lamps(mut d: Dungeon, mut f: Floor, area: u64, r: Recipe) {
         } }
         return
     }
-    let n = (size / 22.0 * r.light + 0.5).to_u32()
+    // The goal's hall is the brightest.
+    let n = (size / (if area == d.goal.area.to_u64() { 13.0f32 } else { 22.0f32 }) * r.light + 0.5).to_u32()
     if n == 0 && r.light > 0.0 && f.dice.chance(r.light * 2.0) { n = 1 }
     let have: Vec<math.Vec3> = []
     for _i in 0..n {
@@ -638,6 +641,28 @@ fn Dungeon.hang_lamps(mut d: Dungeon, mut f: Floor, area: u64, r: Recipe) {
         let .Some(b) = best else { return }
         have.push(v3(b.x.to_f32(), 0.0, b.z.to_f32()))
         d.at_wall(mut f, area, part, b, 1, 1)
+    }
+}
+/// A lamp at each side of the goal's doors, on the side from which one comes: they are seen from afar.
+fn Dungeon.light_doors(mut d: Dungeon, mut f: Floor, r: Recipe) {
+    if r.light <= 0.0 { return }
+    let part = d.part_named("lamp").to_u64()
+    for g in d.gates.clone() {
+        if g.a != d.goal.area && g.b != d.goal.area { continue }
+        let (area, s, out) = (if g.a == d.goal.area { g.b } else { g.a }, d.areas[g.area.to_u64()].storey, if g.a == d.goal.area { 1.0f32 } else { -1.0f32 })
+        let (dx, dz) = ((g.yaw.sin() * out).round().to_i32(), (g.yaw.cos() * out).round().to_i32())
+        for side in [-1.0f32, 1.0f32] {
+            let off = side * (g.wide * 0.5 + 0.5)
+            let (x, z) = ((g.pos.x + dx.to_f32() + dz.to_f32().abs() * off).floor().to_i32(), (g.pos.z + dz.to_f32() + dx.to_f32().abs() * off).floor().to_i32())
+            if d.area_of(s, x, z) != area.to_i32() || d.area_of(s, x - dx, z - dz) >= 0 || f.of(d, s, x, z) == 2 { continue }
+            if d.style == "bunker" || d.style == "station" {
+                // Theirs hang from the ceiling: one before the door is enough.
+                if side > 0.0 { continue }
+                let p = v3(g.pos.x + dx.to_f32() * 1.2, floor_of(s) + d.areas[area.to_u64()].high, g.pos.z + dz.to_f32() * 1.2)
+                d.placed.push(Placed { part: part.to_u32(), at: math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(g.yaw), p), area })
+                d.light(area.to_u64(), p.add(d.parts[part].flame), d.parts[part].light, false)
+            } else { d.at_wall(mut f, area.to_u64(), part, Berth { x, z, dx, dz }, 1, 1) }
+        }
     }
 }
 /// Lamps at both ends of stairs.
@@ -734,6 +759,19 @@ fn Dungeon.mid_way(d: Dungeon, s: u32, x: i32, z: i32) -> bool {
     for j in -1..2i32 { for i in -1..2i32 { if d.area_of(s, x + i, z + j) != a { return false } } }
     true
 }
+/// How much danger there is in each room: none at the entrance and before the goal, more the farther one comes, and after every two rooms one to catch one's
+/// breath in.
+fn Dungeon.heat(d: Dungeon) -> Vec<f32> {
+    let order: Vec<(f32, u64)> = [(d.areas[i].depth, i) for i in 0..d.areas.len() if d.areas[i].kind is .Room]
+    order.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { a.1.cmp(b.1) } }
+    let (out, most) = (Vec.filled(d.areas.len(), 0.0f32), order[order.len() - 1].0.max(1.0))
+    for k in 0..order.len() { out[order[k].1] = if k % 3 == 0 { 0.15 } else { 0.45 + 1.1 * order[k].0 / most } }
+    // Who wants the key or the treasure has to pass somebody.
+    for q in d.keys { out[q.area.to_u64()] = out[q.area.to_u64()].max(1.0) }
+    for i in 0..d.areas.len() { if d.areas[i].role == "treasury" { out[i] = out[i].max(1.0) } }
+    for i in d.before_goal() { if !(d.keys.any { q => q.area == i }) { out[i.to_u64()] = 0.0 } }
+    out
+}
 /// More foes the farther from the entrance; none within eight metres of it. In a room drawn with things those that are drawn.
 fn Dungeon.put_foes(mut d: Dungeon, mut f: Floor, i: u64, r: Recipe) {
     if r.danger <= 0.0 { return }
@@ -748,10 +786,16 @@ fn Dungeon.put_foes(mut d: Dungeon, mut f: Floor, i: u64, r: Recipe) {
         return
     }
     if i == d.start.area.to_u64() || i == d.goal.area.to_u64() { return }
-    let deep: f32 = 1.0
-    for a in d.areas { if a.kind is .Room { deep = deep.max(a.depth) } }
+    if f.heat.len() == 0 { f.heat = d.heat() }
+    if f.heat[i] <= 0.0 { return }
     let a = d.extent(i)
-    let want = r.danger * (a.wide() * a.long()).to_f32() / 28.0 * (0.4 + 0.9 * d.areas[i].depth / deep)
+    let want = r.danger * (a.wide() * a.long()).to_f32() / 28.0 * f.heat[i]
+    if f.heat[i] >= 1.0 { want = want.max(r.danger * 2.0) }
+    // The way through the room: from the gate one comes in by to the one farthest from that.
+    let (way, on) = (d.way_to(i.to_u32()), d.middle(i.to_u32()))
+    let (low, wide): (f32, f32) = (1.0e9, 0.0)
+    for g in d.gates { if g.a.to_u64() == i || g.b.to_u64() == i { let q = d.areas[(if g.a.to_u64() == i { g.b } else { g.a }).to_u64()].depth; if q < low { low = q; way = g.pos } } }
+    for g in d.gates { if (g.a.to_u64() == i || g.b.to_u64() == i) && g.pos.distance(way) > wide { wide = g.pos.distance(way); on = g.pos } }
     let free: Vec<math.Vec3> = []
     for z in a.z0..a.z1 { for x in a.x0..a.x1 {
         let p = v3(x.to_f32() + 0.5, floor_of(a.storey), z.to_f32() + 0.5)
@@ -759,9 +803,12 @@ fn Dungeon.put_foes(mut d: Dungeon, mut f: Floor, i: u64, r: Recipe) {
     } }
     for _k in 0..(want + f.dice.unit()).to_u32() {
         if free.len() == 0 { break }
-        let p = free[f.dice.index(free.len())]
+        // Of three places the one nearest to that way, looking at who comes in.
+        let (p, best) = (free[0], 1.0e9f32)
+        for _t in 0..3u32 { let q = free[f.dice.index(free.len())]; let v = q.distance(way) + q.distance(on); if v < best { best = v; p = q } }
         free = [q for q in free if q.distance(p) > 1.6]
-        d.foes.push(Spot { pos: p, yaw: f.dice.span(-3.1, 3.1), area: i.to_u32() })
+        let t = way.sub(p)
+        d.foes.push(Spot { pos: p, yaw: std.f32.atan2(t.x, t.z) + f.dice.span(-0.5, 0.5), area: i.to_u32() })
     }
 }
 /// A way into an area, or its middle.
@@ -770,12 +817,17 @@ fn Dungeon.way_to(d: Dungeon, area: u32) -> math.Vec3 {
     for q in d.gates { if q.a == area || q.b == area { way = q.pos } }
     way
 }
-/// The last foe guards the goal, unless that room is drawn with things in it.
+/// The last foes guard the goal, one before each door first, unless that room is drawn with things in it.
 fn Dungeon.guard_goal(mut d: Dungeon, f: Floor, r: Recipe) {
     let g = d.goal.area
     if r.danger <= 0.0 || f.dressed(g.to_u64()) { return }
-    let way = d.way_to(g)
-    let p = d.free_near(f, g, d.middle(g).mix(way, 0.35))
-    let t = way.sub(p)
-    d.foes.push(Spot { pos: p, yaw: std.f32.atan2(t.x, t.z), area: g })
+    let (ways, a) = ([q.pos for q in d.gates if q.a == g || q.b == g], d.extent(g.to_u64()))
+    let n = std.num.max(ways.len(), 1 + (r.danger * (a.wide() * a.long()).to_f32() / 80.0).to_u64())
+    for k in 0..n {
+        let way = if ways.len() == 0 { d.middle(g) } else { ways[k % ways.len()] }
+        let p = d.free_near(f, g, d.middle(g).mix(way, if k < ways.len() { 0.35 } else { 0.7 }))
+        let t = way.sub(p)
+        if d.foes.any({ q => q.pos.distance(p) < 1.2 }) { continue }
+        d.foes.push(Spot { pos: p, yaw: std.f32.atan2(t.x, t.z), area: g })
+    }
 }

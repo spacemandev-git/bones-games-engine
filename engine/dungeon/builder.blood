@@ -1,12 +1,16 @@
 namespace dungeon
 
 /// What a `Builder` does next. Most take one step for each room, storey or door.
-@derive(Copy, Eq) enum Stage { Ground, Exact, Sink, Drawn, Rooms, Pairs, Join, Halls, From, Start, Depth, Goal, Locks, Roles, Parts, Doors, Set, Keys, Loot, Lamps, Fill, Lines, Foes, Done }
+@derive(Copy, Eq) enum Stage { Ground, Exact, Sink, Drawn, Plans, Rooms, Pairs, Join, Halls, From, Start, Depth, Goal, Round, Locks, Roles, Parts, Doors, Set, Keys, Loot, Lamps, Fill, Lines, Foes, Done }
 /// Throws of the dice before a level gives up: at most so many, and so many for each wish that is given up on the way.
 const THROWS: u32 = 200
 const TRIES: u32 = 8
+/// After so many a large plan gives way to a ring, which goes anywhere.
+const PLANNED: u32 = 12
 /// How much more ground, on a side, a throw gets after one that had too little.
-const MORE: f32 = 0.05
+const MORE: f32 = 0.07
+/// Throws for want of a way round, before a level goes without.
+const ROUNDS: u32 = 16
 
 /// A level in the making, a little at a time, for a game that goes on meanwhile. `Recipe.build` takes the same steps, so both give the same level.
 ///
@@ -23,13 +27,18 @@ pub struct Builder {
     /// Where the stage stands.
     i: u64 = 0
     turn: u32 = 0
-    grow: f32 = 0.96
+    grow: f32
+    /// One of `PLANS`.
+    plan: str
+    rounds: u32 = 0
+    spots: Vec<Stop> = []
     /// The drawn rooms that are still in.
     pieces: Vec<Asked> = []
     dig: Vec<Dig> = []
     join: Vec<Join> = []
     d: Dungeon
     far: Vec<f32> = []
+    below: u32 = 0
     dice: seed.Dice
     f: Floor
 }
@@ -61,8 +70,29 @@ pub fn Recipe.builder(r_: Recipe) -> Builder {
     }
     let root = seed.Seed.new(r.seed.to_u64()).of("dungeon", 0)
     let pieces = [Asked { i } for i in 0..r.pieces.len()]
+    let first = root.of("plan", 0).dice()
+    let plan = r.plan_of(mut first)
+    if r.plan != "" && plan != r.plan { notes.push("The plan '${r.plan}' wants ${least_rooms(r.plan)} rooms on a storey; with fewer they make a ring.") }
+    r.dull(mut notes)
     let d = Dungeon { name: plain(r.name), style: r.style.clone(), seed: r.seed, n: 1, tiles: [[0]], areas: [], gates: [], flights: [] }
-    Builder { r, root, notes, pieces, d, dice: root.dice(), f: Floor { used: [], dice: root.dice() } }
+    // Stairs, a gate and drawn rooms stand in the way of the others.
+    let grow: f32 = 0.96 + (if r.storeys > 1 { 0.05f32 } else { 0.0f32 }) + (if r.gate is .Some(_) { 0.05f32 } else { 0.0f32 }) + 0.03 * r.pieces.len().to_f32().min(3.0)
+    Builder { r, root, notes, grow, plan, pieces, d, dice: root.dice(), f: Floor { used: [], dice: root.dice() } }
+}
+/// The plan that is asked for or drawn, among those for which there are rooms enough.
+fn Recipe.plan_of(r: Recipe, mut dice: seed.Dice) -> str {
+    let per = (r.rooms / r.storeys).to_u64()
+    if r.plan != "" { return if per < least_rooms(r.plan) { "ring" } else { r.plan.clone() } }
+    let drawn = r.pieces.any { p => p.role == "goal" }
+    // A court is a way round, and has the goal in its middle.
+    let some = [p.clone() for p in PLANS if per >= least_rooms(p) && !(p == "court" && (drawn || r.loops <= 0.0))]
+    some[dice.index(some.len())].clone()
+}
+/// Says where the numbers of a recipe make a level dull.
+fn Recipe.dull(r: Recipe, mut notes: Vec<str>) {
+    if r.loops <= 0.0 && r.rooms >= 8 { notes.push("With loops 0 one walks back from the goal the way one came; 0.1 is enough for a way round.") }
+    if r.rooms < 5 { notes.push("${r.rooms} rooms leave nothing to choose on the way; from 6 on there is something aside.") }
+    if r.danger <= 0.0 && r.loot <= 0.0 && r.locks == 0 { notes.push("Without danger, loot and locks nothing waits in any room.") }
 }
 /// Builds the level at once: some milliseconds. The same recipe gives the same level everywhere.
 pub fn Recipe.build(r: Recipe) -> Dungeon {
@@ -104,8 +134,12 @@ pub fn Builder.step(mut b: Builder) -> bool {
         .Done => return false
         .Ground => {
             let own = b.root.of("throw", b.turn.to_u64())
+            if b.turn == PLANNED && b.plan != "ring" {
+                if b.r.plan != "" { b.notes.push("The plan '${b.plan}' found no place among the stairs, the gate and the drawn rooms: it is a ring.") }
+                b.plan = "ring"
+            }
             let at: Vec<u64> = [p.i for p in b.pieces]
-            b.dig = [Dig.new(b.r, at, own, b.grow)]
+            b.dig = [Dig.new(b.r, b.plan, at, own, b.grow)]
             b.dice = own.of("roles", 0).dice()
             b.f.dice = own.of("things", 0).dice()
             b.go(.Exact)
@@ -120,26 +154,39 @@ pub fn Builder.step(mut b: Builder) -> bool {
         }
         .Sink => {
             if b.i + 1 >= b.r.storeys.to_u64() { b.go(.Drawn); return true }
-            if !b.dig[0].sink_stairs(b.i.to_u32()) { b.again("the stairs found no place beside it", MORE, -1); return true }
+            // Two flights from storey to storey where there are to be ways round.
+            for k in 0..(if b.r.loops > 0.0 { 2u32 } else { 1u32 }) { if !b.dig[0].sink_stairs(b.i.to_u32()) { b.again("the stairs found no place beside it", MORE, -1); return true } }
             b.i += 1
         }
         .Drawn => {
-            if b.i >= b.dig[0].wanted.len() { b.go(.Rooms); return true }
+            if b.i >= b.dig[0].wanted.len() { b.go(.Plans); return true }
             if !b.dig[0].place_free(b.i) { let w = b.dig[0].why.clone(); let i = b.i.to_i32(); b.again(w, MORE, i); return true }
             b.i += 1
         }
-        .Rooms => {
+        .Plans => {
             // The storeys share the rooms out evenly, the upper ones take what is over; drawn ones are among them.
+            let (s, last) = (b.i.to_u32(), b.r.storeys - 1)
+            if s > last {
+                // Of a deep level the goal's hall comes first, so that nothing lies over it.
+                if last > 0 && !b.dig[0].place(last, 0) { b.again("the hall of the goal found no place beside it", MORE, -1); return true }
+                b.go(.Rooms)
+                return true
+            }
+            let drawn: u64 = 0
+            for w in b.dig[0].wanted { if w.storey == s { drawn += 1 } }
+            let count = (b.r.rooms / b.r.storeys + (if s < b.r.rooms % b.r.storeys { 1u32 } else { 0u32 })).to_u64()
+            let q = b.dig[0].scheme(s, b.plan, if count > drawn { count - drawn } else { 0 }, s == last && !b.dig[0].wanted.any { w => w.role == "goal" }, b.r.loops > 0.0)
+            b.dig[0].schemes.push(q)
+            b.i += 1
+        }
+        .Rooms => {
             let left = b.i
             for s in 0..b.r.storeys {
-                let count = (b.r.rooms / b.r.storeys + (if s < b.r.rooms % b.r.storeys { 1u32 } else { 0u32 })).to_u64()
-                let drawn: u64 = 0
-                for w in b.dig[0].wanted { if w.storey == s { drawn += 1 } }
-                count = if count > drawn { count - drawn } else { 0 }
+                let count = b.dig[0].schemes[s.to_u64()].slots.len()
                 if left >= count { left -= count; continue }
                 // A few rooms in each step.
-                for i in left..std.num.min(count, left + 3) {
-                    if !b.dig[0].place_room(s, i == 0 && drawn == 0, s + 1 == b.r.storeys && i + 1 == count && !b.dig[0].wanted.any { w => w.role == "goal" }) { b.again("the other rooms found no place beside it", MORE, -1); return true }
+                for i in left..std.num.min(count, left + 2) {
+                    if !b.dig[0].place(s, i) || !b.dig[0].walk(s, i, b.r.loops > 0.0) { b.again("the other rooms found no place beside it", MORE, -1); return true }
                     b.i += 1
                 }
                 return true
@@ -150,7 +197,7 @@ pub fn Builder.step(mut b: Builder) -> bool {
             let s = if b.join.len() > 0 { b.join[0].storey + 1 } else { 0 }
             b.join = []
             if s >= b.r.storeys { b.go(.Halls); return true }
-            b.join.push(Join.new(b.dig[0], s))
+            b.join.push(Join.new(b.dig[0], s, b.r.loops > 0.0))
             b.stage = .Join
         }
         .Join => {
@@ -177,14 +224,18 @@ pub fn Builder.step(mut b: Builder) -> bool {
             b.go(.From)
         }
         .From => {
-            b.far = if b.d.mouth is .Some(_) { [] } else { b.d.from_below() }
+            if b.d.mouth is .None {
+                let q = b.d.from_below()
+                b.far = q.0
+                b.below = q.1
+            }
             b.go(.Start)
         }
         .Start => {
             b.pull()
             let more = b.i < b.f.stamps.len() && b.d.mouth is .None
             if more { b.i += 1; return true }
-            b.d.set_start(b.far)
+            b.d.set_start(b.far, b.below, b.r.loops > 0.0)
             b.go(.Depth)
         }
         .Depth => {
@@ -196,7 +247,16 @@ pub fn Builder.step(mut b: Builder) -> bool {
             let who = b.missed(false)
             if who >= 0 { b.again("it did not come to lie so", 0.0, who); return true }
             let _ = b.missed(true)
+            b.spots = b.d.stops()
+            b.go(.Round)
+        }
+        .Round => {
+            // With ways round there is one past every place between entrance and goal; without, none at all. Else it is thrown again, but not for ever.
+            let good = if b.r.loops <= 0.0 { b.d.loops() == 0 } else if b.i < b.spots.len() { b.d.passes(b.spots[b.i]) } else { true }
+            if good && b.r.loops > 0.0 && b.i < b.spots.len() { b.i += 1; return true }
+            if !good && b.rounds < ROUNDS { b.rounds += 1; b.again("no way round was found", 0.01, -1); return true }
             b.d.notes = [n.clone() for n in b.notes]
+            if !good { b.d.notes.push(if b.r.loops > 0.0 { "No way round from the entrance to the goal was found: one walks back a part of the way one came. More rooms, or a second + in a drawn one, make place for it." } else { "Ways meet although loops is 0." }) }
             b.go(.Locks)
         }
         .Locks => {
@@ -240,7 +300,7 @@ pub fn Builder.step(mut b: Builder) -> bool {
                 return true
             }
             match b.stage {
-                .Loot => b.go(.Lamps)
+                .Loot => { b.d.light_doors(mut b.f, b.r); b.go(.Lamps) }
                 .Lamps => b.go(.Fill)
                 .Fill => { b.d.settle_goal(b.f); b.go(.Lines) }
                 _ => {
