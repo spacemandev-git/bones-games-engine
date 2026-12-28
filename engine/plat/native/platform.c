@@ -194,15 +194,28 @@ static void typing_waits(void) {}
 static void typing_on(void) { SDL_PropertiesID p = SDL_CreateProperties(); SDL_SetBooleanProperty(p, SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, !SDL_HasKeyboard()); SDL_StartTextInputWithProperties(win, p); SDL_DestroyProperties(p); }
 void bones_plat_keyboard(uint32_t on) { if (win && !(PHONE && on && SDL_TextInputActive(win) && SDL_ScreenKeyboardShown(win))) { if (on && PHONE) typing_on(); else if (on) SDL_StartTextInput(win); else SDL_StopTextInput(win); } }
 #endif
-static SDL_AudioStream *sound(void) { SDL_AudioSpec s = { SDL_AUDIO_F32, 2, 48000 }; return SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &s, NULL, NULL); }
-// A phone opens its sound beside the game: that takes a while, and a device that never answers would hold the screen for ever. Until then `queued` says that nobody hears.
-static int opening; static int SDLCALL sound_beside(void *u) { (void)u; SDL_AudioStream *a = sound(); if (!a) { fprintf(stderr, "[bones] no sound: %s\n", SDL_GetError()); return 0; } PUT(au, a); if (!GET(away)) SDL_ResumeAudioStreamDevice(a); return 0; }
-uint32_t bones_plat_audio_open(void) { if (headless || GET(au) || opening) return 48000; if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return 0;
-  if (PHONE) { SDL_Thread *t = SDL_CreateThread(sound_beside, "bones sound", NULL); if (!t) return 0; opening = 1; SDL_DetachThread(t); return 48000; }
-  if (!(au = sound())) return 0; SDL_ResumeAudioStreamDevice(au); return 48000; }
-uint32_t bones_plat_audio_queued(void) { if (opening && !GET(au)) return 48000; return au ? (uint32_t)(SDL_GetAudioStreamQueued(au) / 8) : 0; }
+#if defined(BONES_HOST_TEST)
+int bones_plat_slow_sound; // ms that the sound device of the tests takes to answer
+#endif
+static SDL_AudioStream *sound(void) { SDL_AudioSpec s = { SDL_AUDIO_F32, 2, 48000 };
+#if defined(BONES_HOST_TEST)
+  if (bones_plat_slow_sound) SDL_Delay((Uint32)bones_plat_slow_sound);
+#endif
+  return SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &s, NULL, NULL); }
+// The sound opens beside the game, for some devices never answer: that of a remote desktop without its visitor, for one. A desktop waits a second for it, far longer than a healthy one takes, so that
+// no first sound loses its beginning; a phone shows its picture at once. As long as it is `opening` nobody hears, and `queued` says so with a number that the mixer knows (engine/mixer). 2: it came to nothing.
+static int opening, late; static SDL_Semaphore *answered; enum { PATIENT = 1000 };
+static int SDLCALL sound_beside(void *u) { (void)u; double t = bones_plat_now_ms(); SDL_AudioStream *a = sound();
+  if (a) { if (!GET(away)) SDL_ResumeAudioStreamDevice(a); PUT(au, a); if (GET(late)) fprintf(stderr, "[bones] the sound device answered after %.0f s: there is sound now\n", (bones_plat_now_ms() - t) / 1000); }
+  else if (PHONE || GET(late)) fprintf(stderr, "[bones] no sound: %s\n", SDL_GetError());
+  PUT(opening, !a && (PHONE || GET(late)) ? 2 : 0); SDL_SignalSemaphore(answered); return 0; }
+uint32_t bones_plat_audio_open(void) { if (headless || GET(au) || GET(opening) == 1) return 48000; if (!SDL_InitSubSystem(SDL_INIT_AUDIO) || !(answered = SDL_CreateSemaphore(0))) return 0;
+  PUT(opening, 1); SDL_Thread *t = SDL_CreateThread(sound_beside, "bones sound", NULL); if (!t) { PUT(opening, 0); return 0; } SDL_DetachThread(t); if (PHONE) return 48000;
+  if (SDL_WaitSemaphoreTimeout(answered, PATIENT)) return GET(au) ? 48000 : 0;
+  PUT(late, 1); fprintf(stderr, "[bones] the sound device of this machine does not answer: the game goes on in silence until it does\n"); return 48000; }
+uint32_t bones_plat_audio_queued(void) { SDL_AudioStream *a = GET(au); return a ? (uint32_t)(SDL_GetAudioStreamQueued(a) / 8) : GET(opening) ? 48000 : 0; }
 // BONES_SOUND=out.f32 keeps what a game without a window plays: 48000 pairs of floats per second.
-void bones_plat_audio_push(const float *p, size_t n) { static FILE *f; static int asked; if (!asked++ && headless && getenv("BONES_SOUND")) f = fopen(getenv("BONES_SOUND"), "wb"); if (f) fwrite(p, 4, n, f); if (au) SDL_PutAudioStreamData(au, p, (int)(n * 4)); }
+void bones_plat_audio_push(const float *p, size_t n) { static FILE *f; static int asked; if (!asked++ && headless && getenv("BONES_SOUND")) f = fopen(getenv("BONES_SOUND"), "wb"); if (f) fwrite(p, 4, n, f); if (GET(au)) SDL_PutAudioStreamData(au, p, (int)(n * 4)); }
 void bones_plat_log(const uint8_t *p, size_t n) { fprintf(stderr, "%.*s\n", (int)n, p); }
 // Windows also starts a full path with a drive or a backslash.
 static int full_path(const uint8_t *p, size_t n) {
