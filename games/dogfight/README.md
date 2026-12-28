@@ -50,7 +50,7 @@ Cloudflare (`stun` in `room()`), and only once a room is open; whoever plays alo
 Raise `version` in `room()` whenever the rules or the island change: others are then turned away with a sentence.
 
 **The island** comes from a recipe and some drawing in `land` (`made`), which takes a second or two. So the game brings the finished heights along instead.
-After a change there, write them again with `tools/blood run --release dogfight_land.main`; a test fails until you do. Ground, fields and roads are laid at the start, from
+After a change there, write them again with `tools/blood run --release dogfight.write_land.main`; a test fails until you do. Ground, fields and roads are laid at the start, from
 `COVER`, `FIELDS` and `WAYS`: a change to those needs nothing more. Trees and sounds come while the title already stands (`Game.later`).
 
 ```sh

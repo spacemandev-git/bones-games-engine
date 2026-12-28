@@ -55,7 +55,7 @@ Package {
     name: "beacons"
     entry: "beacons.main"
     caps: [.Scheduler]
-    deps: [Dep { name: "agent" }, Dep { name: "app" }, Dep { name: "cast", caps: [.Scheduler] }, Dep { name: "anim", caps: [.Scheduler] }, Dep { name: "foliage", caps: [.Scheduler] }, Dep { name: "gfx" }, Dep { name: "geo" }, Dep { name: "model", caps: [.Scheduler] }, Dep { name: "phys", caps: [.Scheduler] }, Dep { name: "sky" }, Dep { name: "vfx" }, Dep { name: "mixer" }, Dep { name: "ui" }, Dep { name: "par", caps: [.Scheduler] }, Dep { name: "plat", allow_ffi: true }, Dep { name: "rhi", allow_ffi: true }, Dep { name: "math", source: .Blood }]
+    deps: [Dep { name: "agent" }, Dep { name: "app" }, Dep { name: "input" }, Dep { name: "cast", caps: [.Scheduler] }, Dep { name: "figure", caps: [.Scheduler] }, Dep { name: "anim", caps: [.Scheduler] }, Dep { name: "foliage", caps: [.Scheduler] }, Dep { name: "gfx" }, Dep { name: "geo" }, Dep { name: "model", caps: [.Scheduler] }, Dep { name: "phys", caps: [.Scheduler] }, Dep { name: "sky" }, Dep { name: "vfx" }, Dep { name: "mixer" }, Dep { name: "ui" }, Dep { name: "par", caps: [.Scheduler] }, Dep { name: "plat", allow_ffi: true }, Dep { name: "rhi", allow_ffi: true }, Dep { name: "math", source: .Blood }]
     ffi: Ffi { symbols: ["bones_start", "bones_frame"] }
 }
 ```

@@ -14,6 +14,8 @@ levels=; [ "${BONES_BAKE:-1}" != 0 ] && [ -n "$(find "$1" -name '*.scene' -exec 
 in=$(cd "$1" && pwd); out=$(cd "$2" && pwd); cd "$(dirname "$0")/.."; mkdir -p build
 # A game without the file is slower to start and nothing else, so a fault here stops no build.
 why=$(tools/blood build studio.main -o build/studio-bake 2>&1) || { echo "tools/bake.sh: $(echo "$why" | tail -3); the levels work their recipes out when they load" >&2; [ -z "$gear" ] || exit 1; exit 0; }
+# Windows looks for a program's libraries beside it and in PATH.
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) PATH=$PWD/engine/plat/third_party/sdl3/windows/lib:$PATH; export PATH ;; esac
 if [ -n "$gear" ]; then
   find "$out" -name '*.worn' -exec rm -f {} +
   build/studio-bake gear "$in" "$out" >&2 || { echo "tools/bake.sh: a thing of gear.txt cannot be made ready, see above" >&2; exit 1; }

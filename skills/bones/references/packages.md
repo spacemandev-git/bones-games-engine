@@ -74,7 +74,7 @@ Never guess a signature: `tools/bones api gfx` lists what a package offers, `too
 | --- | --- |
 | `rhi`, `plat` | `Dep { name: "rhi", allow_ffi: true }, Dep { name: "plat", allow_ffi: true }` |
 | `math` | `Dep { name: "math", source: .Blood }` |
-| threaded: `phys ruin nav anim cast model live terrain vgeo par` | `Dep { name: "phys", caps: [.Scheduler] }` |
+| threaded: `phys ruin nav anim cast figure model live terrain vgeo par` | `Dep { name: "phys", caps: [.Scheduler] }` |
 | threaded and with own GPU code: `foliage cloth logic stage` | `Dep { name: "foliage", caps: [.Scheduler], allow_ffi: true }` |
 | `net` | `Dep { name: "net", allow_ffi: true }` |
 | `realm` | as in `games/realm_demo/package.blood` for a server, `games/realm_visitor/package.blood` for a player: it needs the rights of a server on both sides |

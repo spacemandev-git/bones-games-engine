@@ -107,7 +107,7 @@ def clips(folder, length, split="train"):
             part = frames[start:start + length]
             yield [picture(f["rgb.png"]) for f in part], [json.loads(f["json"])["action"]["vector"] for f in part[:-1]]
 ```
-To try your own loader without recording anything: `tools/blood build record_check.main -o build/record_check`, then `build/record_check --sample data/sample` writes three
+To try your own loader without recording anything: `tools/blood build data_check.main -o build/record_check`, then `build/record_check --sample data/sample` writes three
 episodes of a small world of boxes whose labels are exact.
 
 ## What to rely on, and what not

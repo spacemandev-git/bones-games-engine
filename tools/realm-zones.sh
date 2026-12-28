@@ -7,7 +7,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 dir=${1:-realm-zones}; port=${PORT:-24700}; side=${SIDE:-200}
-[ -n "${ZONES_SERVER:-}" ] || { mkdir -p build; ZONES_SERVER=build/zones_demo; tools/blood build zones_demo.server.main --release -o "$ZONES_SERVER"; }
+[ -n "${ZONES_SERVER:-}" ] || { mkdir -p build; ZONES_SERVER=build/zones_demo; tools/blood build zone_server.main --release -o "$ZONES_SERVER"; }
 mkdir -p "$dir"
 # Both get their names when they are whole, so that a start that was cut short does not stand in the way of the next.
 [ -f "$dir/realm.key" ] || (umask 077; head -c 32 /dev/urandom >"$dir/realm.key.part"; mv "$dir/realm.key.part" "$dir/realm.key"; sync)

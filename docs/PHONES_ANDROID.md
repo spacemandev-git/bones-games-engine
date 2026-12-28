@@ -113,7 +113,7 @@ Vulkan can hand a program all it has compiled as one file (`VkPipelineCache`) an
 Neither can be proved in the emulator, whose driver leaves the compiling to the Mac: so it was measured on a real phone, and the Mali driver of the Solana Seeker does not remember by itself: its second start takes as long as the first.
 
 ## What Blood lacks
-For its makers, found with 0.0.25. `--target android-arm64` compiles and links well; `tools/android-cc.sh` does the rest:
+For its makers, found with 0.0.26. `--target android-arm64` compiles and links well; `tools/android-cc.sh` does the rest:
 
 1. **`Ffi` has no link for Android.** With
    ```blood

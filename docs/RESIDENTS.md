@@ -7,7 +7,7 @@ Residents are characters who live in your world for days: they have a home, wish
 **In a shared world** three live on the hill of `start_world`:
 ```sh
 tools/blood build start_world.main -o build/start_world --release
-tools/blood build residents.thinker.main -o build/thinker --release
+tools/blood build thinker.main -o build/thinker --release
 build/start_world serve --residents games/start_world/residents --thinker "$PWD/build/thinker" --data hill
 ```
 Leave `--thinker` out and they live by habit alone. **To stop all thinking at once, without stopping the world, make a file**: `touch hill/habits-only`. Within a second the
@@ -91,5 +91,5 @@ others, and a family behind one address shares.
 [engine/residents](../engine/residents/README.md) has the calls and the numbers. Two games to copy from: [`start_world`](../games/start_world/residents.blood) for many players on a server, and
 [`residents_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/residents_demo) of v0.4.0, a mill, its miller and you, for one player without a server. To see days pass in seconds, with visitors who chat, order, threaten and flood:
 ```sh
-tools/blood build residents_day.main -o build/residents_day --release && build/residents_day --visits 40 --mind scripted --words
+tools/blood build start_world.day.main -o build/residents_day --release && build/residents_day --visits 40 --mind scripted --words
 ```

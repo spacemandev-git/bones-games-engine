@@ -55,7 +55,7 @@ export async function main(words) {
   // Sharing a game goes on until somebody ends it, and tells links on the way.
   if (name === 'share') { const { main } = await import('./share.mjs'); if (rest.includes('--help')) { console.log(SHARE); return 0 } try { return await main(rest) } catch (e) { if (!e.refusal) throw e; console.error(e.message); return 1 } }
   // Recording episodes, testing with players and playing tasks are programs of their own, written in Blood: tools/record, tools/players, tools/bench and tools/bench_models.
-  const own = { record: 'record.main', players: 'players.main', bench: 'bench_run.main', bench_models: 'bench_models.main' }
+  const own = { record: 'recorder.main', players: 'players.main', bench: 'bench_run.main', bench_models: 'model_bench.main' }
   if (name === 'bench' && rest[0] === 'models') return main(['bench_models', ...rest.slice(1)])
   if (Object.hasOwn(own, name)) { const { spawn, spawnSync } = await import('node:child_process'), b = spawnSync('tools/blood', ['build', own[name], '-o', `build/${name}`, '--release'], { cwd: ROOT, encoding: 'utf8' })
     if (b.status !== 0) { console.error((b.stdout ?? '') + (b.stderr ?? b.error)); return 1 }

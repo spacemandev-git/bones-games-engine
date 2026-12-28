@@ -120,6 +120,7 @@ A game that uses a threaded package changes three things; [frame.md](frame.md#a-
 | `convention_mismatch … takes argument by move` | `move x`, `x.clone()`, or make a small struct `@derive(Copy)` |
 | `mut parameter g is left moved-out`, `use_after_move` | `let r = g.rules` moves a struct that is not `Copy` out of `g`. To read it, write `g.rules.x` or pass it: `show(g.rules)` lends it |
 | `missing_struct_field` | the struct has a field without a default; look for a `Type.new()` |
+| `… belongs to package `input`, which … does not list` | add the `Dep` line that it names: every package whose types you touch stands in `package.blood`, also those that come to you through `kit` (keys: `input`; people: `figure`) |
 | `hands 'vgeo' the capability 'Scheduler' it may not reach` | `caps` on the `Dep` line do not match the table in [packages.md](packages.md) |
 | `unsupported closure` | a closure that uses a variable around it can only stand in the call that takes it, not in a `let`; write a named `fn` |
 | `package.lock: … exceeds its package.blood edge: the ref pin` | this compiler belongs to another version of Bones: README, "Updating" |

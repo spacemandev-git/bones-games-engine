@@ -235,7 +235,7 @@ export function create(name, kind, settings = [], lighting = [], empty = false) 
   if (kind !== undefined) {
     const old = 'start_' + kindOf(kind), word = new RegExp(`\\b${old}(?=\\b|_tests\\b)`, 'g')
     const source = settings.length && tuneStarter(readFileSync(join(ROOT, 'games', old, old + '.blood'), 'utf8'), settings)
-    cpSync(join(ROOT, 'games', old), to, { recursive: true, filter: f => basename(f) !== 'still.webp' })
+    cpSync(join(ROOT, 'games', old), to, { recursive: true, filter: f => !/^(still\.webp|day(_\w+)?\.blood)$/.test(basename(f)) }) // the day_ files of start_world try its people for ourselves
     if (source) writeFileSync(join(to, old + '.blood'), source)
     rmSync(join(to, 'assets/grafts'), { recursive: true, force: true }) // made for that game, not for this one
     for (const f of readdirSync(to, { recursive: true }).map(f => join(to, f)).filter(f => /\.(blood|scene|film|task|txt|md)$/.test(f))) {

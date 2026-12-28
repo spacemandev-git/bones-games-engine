@@ -216,7 +216,7 @@ tools/bones test my_stars        # ok: 2 tests pass
 Package {
     name: "my_stars"
     entry: "my_stars.main"
-    deps: [Dep { name: "agent" }, Dep { name: "app" }, Dep { name: "gfx" }, Dep { name: "geo" }, Dep { name: "sky" }, Dep { name: "vfx" }, Dep { name: "mixer" }, Dep { name: "ui" }, Dep { name: "plat", allow_ffi: true }, Dep { name: "rhi", allow_ffi: true }, Dep { name: "math", source: .Blood }]
+    deps: [Dep { name: "agent" }, Dep { name: "app" }, Dep { name: "input" }, Dep { name: "gfx" }, Dep { name: "geo" }, Dep { name: "sky" }, Dep { name: "vfx" }, Dep { name: "mixer" }, Dep { name: "ui" }, Dep { name: "plat", allow_ffi: true }, Dep { name: "rhi", allow_ffi: true }, Dep { name: "math", source: .Blood }]
     ffi: Ffi { symbols: ["bones_start", "bones_frame"] }
 }
 ```

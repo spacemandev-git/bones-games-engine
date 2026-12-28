@@ -15,7 +15,7 @@ for (const q of quotes) tell(code.includes(q), `the guide quotes ${q.match(/def 
 tell(quotes.length > 0, 'the guide shows how to read')
 
 rmSync(join(root, set), { recursive: true, force: true })
-const built = run('tools/blood', 'build', 'record_check.main', '-o', 'build/record_check'); if (!built.ok) { console.log(built.text); process.exit(1) }
+const built = run('tools/blood', 'build', 'data_check.main', '-o', 'build/record_check'); if (!built.ok) { console.log(built.text); process.exit(1) }
 const made = run('build/record_check', '--sample', set); tell(made.ok, 'a sample is written', made.text)
 const fine = run('build/record_check', set); tell(fine.ok, 'record_check finds no fault in it', fine.text)
 if (!run('python3', '--version').ok) console.log('skip no python3 here')
@@ -27,7 +27,7 @@ else {
   }
 }
 // The way of a model through tools/bench_models, on the same set: questions, answers in files, the report.
-const model = run('tools/blood', 'build', 'bench_models.main', '--release', '-o', 'build/bench_models'), ask = (...a) => run('build/bench_models', ...a); tell(model.ok, 'bench_models is built', model.text)
+const model = run('tools/blood', 'build', 'model_bench.main', '--release', '-o', 'build/bench_models'), ask = (...a) => run('build/bench_models', ...a); tell(model.ok, 'bench_models is built', model.text)
 const plan = ask('plan', set, '--seconds', '2', '--shown', '0.5'); tell(plan.ok && / questions, 0 of them/.test(plan.text), 'bench models writes questions', plan.text)
 const told = read(`${set}/questions/plan.jsonl`) + read(`${set}/questions/plan.json`) + run('tar', 'tf', `${set}/questions/shown.tar`).text
 tell(!/episode|variant|world|known|tests|from|moment|\.json/.test(told) && existsSync(join(root, `${set}/questions.key`)), 'what a model gets does not say what is asked', told.slice(0, 300))

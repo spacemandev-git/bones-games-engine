@@ -9,7 +9,7 @@ to the next, and exact labels: distance, which thing, what kind of thing, the sl
 
 **You need** a working checkout ([README, Quick start](../../README.md#quick-start)) and Python 3. For the loader at the end: `pip install numpy torch pillow`.
 **Recording needs a graphics card**, also with `--layers none`. Everything after it does not. Without a card, make a small set of boxes with exact labels and go on at step 4 with `data/sample`:
-`tools/blood build record_check.main -o build/record_check`, then `build/record_check --sample data/sample`.
+`tools/blood build data_check.main -o build/record_check`, then `build/record_check --sample data/sample`.
 An **episode** is one uncut stretch of play. A **variant** is a number from which the game makes another world.
 
 ## From nothing to a batch of clips

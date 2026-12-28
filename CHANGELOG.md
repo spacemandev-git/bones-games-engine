@@ -40,7 +40,9 @@ Bones 0.9 brings games to iPhone and Android, gives people faces, and makes a sc
 - `bones go` checks, tests, plays and photographs a game in one call. The page a model reads first is less than half as long, and answers name the line to write.
 
 **What you have to do**
-- `git pull`, `tools/fetch-native.sh`, then build your game again. Upload all files of a build together. The compiler stays Blood 0.0.25.
+- `git pull`, `tools/fetch-native.sh`, then build your game again. Upload all files of a build together. The compiler is Blood 0.0.26 now and comes by itself.
+- `package.blood` of your game needs a line more: Blood wants every package named whose types you touch. `tools/bones check` says which; mostly it is `Dep { name: "input" }`, with people also `Dep { name: "figure", caps: [.Scheduler] }`.
+- A server's world from 0.8 is brought over once with `realm-data`: [how](engine/realm/README.md#the-tool-toolsrealm-data).
 - Record replays again, and raise `version` in `RoomDesc` and `RealmDesc`: 0.8 and 0.9 do not go together.
 - A seed gives another level, dungeon, village and castle than in 0.8. Count seeds in old saves as gone.
 - Look at your people once: `drawn as=0.8` in a recipe keeps the earlier body, face and hair.
@@ -58,6 +60,11 @@ Bones 0.9 brings games to iPhone and Android, gives people faces, and makes a sc
 **What it cannot do**: consoles. 3D is too slow on the one real Android phone we tried; no real iPhone was tried, and films on no phone. The faces of fine figures do not move. Browsers without WebGPU go without fluids and bounced light, and have fewer particles. The [list](skills/bones/references/limits.md).
 
 ### Changed
+- This version is made for Blood 0.0.26, which comes by itself. A project in a folder of its own: `blood toolchain use 0.0.26` there, then `blood pkg lock` and `blood pkg fetch`.
+- Blood 0.0.26 refuses a package that uses the types of another one without naming it in `deps`, even where they come through a third: `k.actions.pressed("jump")` belongs to `input`. The message names the line to add, and new games have it.
+- Blood 0.0.26 refuses `provide { rhi.Host }` in the `main` of a package that another one lists in its `deps`. If one of your games is also a library for a second one, put what they share into a package without a `main`. In Bones that gave these programs new names: `plaza_server.main` (was `realm_demo.server.main`), `zone_server.main`, `thinker.main` (was `residents.thinker.main`), `recorder.main`, `data_check.main`, `model_bench.main`, `start_world.day.main` (was `residents_day.main`), `dogfight.write_land.main`. The commands of `tools/bones` are the same.
+- `realm`: the folder of a world has format 2. One written by 0.8 or older is refused and left as it is; `realm-data export` of the old version and `realm-data import` of this one bring it over ([how](engine/realm/README.md#the-tool-toolsrealm-data)).
+- `logic.Queue`, `logic.Sequence`, and `logic.State` for lists and options: what they hold must own what it reaches (`std.Storable`), as all plain structs do. Only a generic function of your own over `logic.State` needs `T: logic.State + std.Storable`.
 - `cast`: animals have legs that carry and heads that are seen: in flat planes about a quarter to a third as thick as the trunk is deep (a sixth before), in painted and real a part of that. A fox is low and long with a tail nearly as large as its trunk, a cat small and round-headed with its tail up, an eagle upright on feathered legs; a dragon has a deep chest, a heavy head and wings that stand over its back. Ruffs, manes, cheeks and tails are masses with a torn hem instead of loose blades. Animals of existing games change by themselves; `drawn as=0.8` keeps the earlier body.
 
 - `cast.described`: seeds other than 1 give animals of one kind that differ in build, ears, tail and coat, no longer by 6 % of size; the numbers stand in the recipe. Seed 1 is the plain kind.
@@ -378,6 +385,7 @@ Bones 0.9 brings games to iPhone and Android, gives people faces, and makes a sc
 - Every game made with the kit is 20 kB smaller in browsers (10 kB as it is sent): the search for faults of an interface goes only into builds with a tool link.
 
 ### Fixed
+- `tools/pack.sh NAME TITLE windows` on Windows works the levels out beforehand again (it did not find `SDL3.dll` and left it to the game's start), and no longer asks for `zip`, which it does not use there.
 - The report of the measuring panel (Ctrl+Alt+C) no longer tells the secret in the address of a picture or script that held the page up as it arrived: `SCRIPT[src="…?BONES_TOKEN=…"].onload` stood in it whole, since 0.8.0 too. The address now ends before its `?`.
 - `kit`: a figure that is posed once, as the hand with the torch in `start_first`, is no longer torn in pictures between two ticks: on every screen that does not show exactly 60 pictures a second, and on slow machines. `Actor.settle` once is enough.
 - Last Post (`show_sprites`) no longer logs a sound that is missing at every blow.
@@ -514,7 +522,7 @@ Bones 0.9 brings games to iPhone and Android, gives people faces, and makes a sc
 
 ### Known limits
 - Apps for Android were tried in the emulator and on one real phone, a Solana Seeker (Mali-G615 MC2): `start_tiles` shows 107 to 120 pictures a second, `start_third` 5 at the lowest quality, and its first picture takes 7.6 s at every start. They need Vulkan 1.1 and Android 9.
-- A game with C files of its own does not link for Android: Blood 0.0.25 has no `ffi` link for it.
+- A game with C files of its own does not link for Android: Blood 0.0.26 has no `ffi` link for it.
 - Without WebGPU at most 12288 particles are in the air for all effects together, and an effect gets at most half of what is left when it starts. Heavy `rain` and `snow` are thinner there. The console says once that effects have fewer.
 - Without WebGPU `collide scene` meets only the ground that the game has given (`set_ground`, `set_floor`), not walls and things.
 - Without WebGPU effects are made ready one thing a picture, from a second and a half after a game has said that it may play some. One that is played before that may show late.

@@ -45,7 +45,7 @@ Settings from the environment work as elsewhere; in PowerShell: `$env:BONES_HEAD
 
 Tried on a PC without Visual Studio and without administrator rights. Everything is a folder that you unpack:
 
-- Blood 0.0.25, the Windows archive of its [release](https://github.com/anomalyco/blood/releases). Blood calls its Windows version experimental.
+- Blood 0.0.26, the Windows archive of its [release](https://github.com/anomalyco/blood/releases). Blood calls its Windows version experimental.
 - Clang, `lld-link` and `wasm-ld`: `clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz` from [LLVM](https://github.com/llvm/llvm-project/releases). The `tar` of Windows 10 cannot open it; we unpacked it on Linux. That of Windows 11 can, the user of issue 7 reports: 47 s.
 - Microsoft's headers and libraries, the `SDK` folder of xwin from above. We copied the one made on Linux. xwin has a program for Windows too, and the same user reports that `xwin --accept-license splat --output SDK` makes the folder there in 25 s (xwin 0.10.0).
 - [Portable Git](https://git-scm.com/download/win), which brings `sh`, and [Node](https://nodejs.org).

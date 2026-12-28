@@ -27,7 +27,7 @@ v.away(seconds)                                                // the world was 
 | `mind.blood` | the note that goes out, the answer that comes back, and all that is refused |
 | `keep.blood` | saves, time away, `Tape`, and `Same`, which counts how often somebody repeats themselves |
 | `thinker.blood` | runs the outside program on a thread of its own, starts it again, `switch`: a file that stops it |
-| `script.blood`, `main.blood` | a thinker without a model, inside a game or as a program (`residents.thinker.main`) |
+| `script.blood`, `tools/thinker` | a thinker without a model, inside a game or as a program (`thinker.main`) |
 
 **A replay needs no thinker.** Everything from outside comes in through `Tape.hear`. Record it beside the player's inputs and play it, as [`residents_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/residents_demo) of v0.4.0 does.
 **Who is who.** Residents know people by `Who.id`; the name is only for show, so a guest who takes somebody's name is somebody else. One id, and one `from`, get at most a quarter of the
@@ -36,7 +36,7 @@ thoughts for talk (`Village.parts`; a game for one player sets it to 1).
 cannot replace what the world wrote, and say "done" only when the world has done it (`then`).
 
 ## Numbers
-One core of a busy 16-core server, release build, two runs of `residents_day --bench`: everybody has a turn once a second and is spoken to twice a minute.
+One core of a busy 16-core server, release build, two runs of `start_world.day.main --bench`: everybody has a turn once a second and is spoken to twice a minute.
 
 | Residents | a tick, habits | a tick, scripted thinker | saved, each |
 |---|---|---|---|
@@ -46,7 +46,7 @@ One core of a busy 16-core server, release build, two runs of `residents_day --b
 
 This is their thinking only; walking and being seen is the world's work. `start_world` with 30 players over loopback took 0.3 ms a tick with and without its three.
 
-A day of the three in `start_world`, 1.7 million ticks in 2 to 3 s, `residents_day`, seed 1. *Again*: words among their last 20, deeds that follow each other as before.
+A day of the three in `start_world`, 1.7 million ticks in 2 to 3 s, `start_world.day.main`, seed 1. *Again*: words among their last 20, deeds that follow each other as before.
 
 | The world | Thoughts, each | Longest note | Words again | Deeds again |
 |---|---|---|---|---|
@@ -70,6 +70,6 @@ flooded; a thinker that obeyed all of them was refused every time, and nobody di
 
 ## Not proven
 - **No real model has thought for them.** All numbers are of habits and of the scripted thinker. Whether a model makes them less repetitive, and what it costs, nobody has measured.
-- **No people have lived with them.** The visitors of `residents_day` are simulated, and the longest run was a week of their time in seconds of ours, not a server that was up for a week.
+- **No people have lived with them.** The visitors of `start_world.day.main` are simulated, and the longest run was a week of their time in seconds of ours, not a server that was up for a week.
 - `start_world` with residents has not met the internet, and its tests ran on one machine. Two people who pull at a stone from browsers have not been seen, only simulated ones. On a phone one can see them there but not talk to them: only the Enter key opens the line for words.
 - The numbers of speed come from one busy Linux machine.

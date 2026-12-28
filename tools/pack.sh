@@ -27,7 +27,7 @@ if [ "$(uname -s)" = Darwin ]; then d=macos-arm64; from=brew; node=node; else d=
 for f in "rhi/third_party/wgpu/$d" "plat/third_party/sdl3/$d" $([ "$d" != linux ] || echo rhi/third_party/sysroot); do [ -d "engine/$f" ] || miss "engine/$f (run tools/fetch-native.sh$([ $d != windows ] || echo " windows"))"; done
 [ "$d" != windows ] || tool clang "clang, 16 or newer"
 [ "$d" != linux ] || { tool clang "clang, 16 or newer"; tool "$(clang -print-prog-name=ld.lld 2>/dev/null || echo ld.lld)" lld; tool readelf binutils; }
-tool "${BONES_WASM_LD:-wasm-ld}" "lld, 23 for browser builds"; tool node "$node, 20.14 or newer"; tool zip zip
+tool "${BONES_WASM_LD:-wasm-ld}" "lld, 23 for browser builds"; tool node "$node, 20.14 or newer"; [ "$d" = windows ] || tool zip zip
 [ -z "$packages" ] || echo "Packages come from $from; docs/LINUX.md says what to do when those are too old." >&2; [ -z "$short" ] || exit 1
 file=$(echo "$title" | tr ' ' -); out=build/release/$g; rm -rf "$out"; mkdir -p "$out/assets"
 bytes() { wc -c < "$1" | tr -d ' '; }

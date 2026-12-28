@@ -11,7 +11,7 @@ cd "$(dirname "$0")/../.."; mkdir -p build
 # When a zone was killed is told by the clock its log uses.
 [ "${1:-walk}" != kill ] || [ -r /proc/uptime ] || { echo "zones: killing them is only audited on Linux, left out"; exit 0; }
 how=${1:-walk}; walkers=${2:-96}; seconds=${3:-40}; crews=$((walkers / 12))
-[ -n "${ZONES_SERVER:-}" ] || { ZONES_SERVER=build/zones_demo; tools/blood build zones_demo.server.main --release -o "$ZONES_SERVER"; }
+[ -n "${ZONES_SERVER:-}" ] || { ZONES_SERVER=build/zones_demo; tools/blood build zone_server.main --release -o "$ZONES_SERVER"; }
 [ -n "${WALKERS:-}" ] || { WALKERS=build/zones_walkers; tools/blood build zones_walkers.main --release -o "$WALKERS"; }
 dir=${DIR:-$(mktemp -d)}; mkdir -p "$dir"
 port=$((20000 + $$ % 480 * 20)); export REALM_MOVES=1 REALM_PER_ADDRESS=4000

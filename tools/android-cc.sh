@@ -1,5 +1,5 @@
 #!/bin/sh
-# tools/android-cc.sh ARGS…: what BLOOD_CC names when a game is built for Android: the NDK's clang, which also makes what Blood 0.0.25 leaves out there.
+# tools/android-cc.sh ARGS…: what BLOOD_CC names when a game is built for Android: the NDK's clang, which also makes what Blood 0.0.26 leaves out there.
 # - `Ffi` in a package.blood has links for macOS, Linux and Windows and none for Android, which takes only `common`. So the C files of `plat` and `rhi` and their
 #   libraries come in here.
 # - Android starts a library, not a program, and Blood lets nobody but the system call `main`, which gives a game its threads. So GAME.main is linked as a library, whose

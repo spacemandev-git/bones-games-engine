@@ -153,7 +153,7 @@ another thread wrote last comes slowly, and until 0.8 helpers of the solver ofte
 Which cores the threads got decided that, so the same page was fast on one visit and slow on the next.
 
 ## What is patched, and why
-Blood 0.0.25 has atomics and thread-local state, but cannot build wasm for shared memory. Three things are missing and a fourth is slow, and the link step
+Blood 0.0.26 has atomics and thread-local state, but cannot build wasm for shared memory. Three things are missing and a fourth is slow, and the link step
 supplies them (`tools/wasm-ld-threads.sh`, `tools/wasm/`), without touching the compiler:
 
 1. **Atomics in the list of features.** Every function in Blood's bitcode carries `"target-features"="…,+mutable-globals,…"`, without

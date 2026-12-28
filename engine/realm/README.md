@@ -6,7 +6,7 @@ between the game and the server. For up to 16 players without a server, take `ne
 
 ```sh
 tools/bones new my_world --kind world && tools/bones run my_world --window                # a small game to begin from, with its server
-tools/blood build realm_demo.server.main -o build/plaza-server && build/plaza-server       # prints its key
+tools/blood build plaza_server.main -o build/plaza-server && build/plaza-server       # prints its key
 REALM_KEY=… tools/blood run realm_visitor.main                                              # a window into it; start several
 ```
 
@@ -347,6 +347,10 @@ players who crossed a border in between are there twice or not at all.
 `export` writes a text file with a checksum that later versions read, whatever becomes of the folder's format: make one before you change
 to another version of Bones or Blood. The file gets its name when it is whole, so an export that failed can be repeated; one that was killed leaves a hidden
 `.FILE.blood-tmp-…` beside it, with the passwords' hashes in it: delete that. `trial` kills a trading server over and over on your disk and audits what it leaves behind.
+
+**Worlds from before 0.9.** The tables on the disk have changed with Blood 0.0.26, so a folder written by Bones 0.8 or older is refused, untouched. Bring it
+over once, with the server stopped: in the old copy of Bones `build/realm-data export world world.txt`, in the new one `build/realm-data import world.txt world-new`,
+then put `world-new` in the place of `world` and keep the old folder until the world runs. `server.key` lies beside it and stays as it is.
 
 ### Measured: saving
 On a shared 20-core ARM machine (Linux, NVMe, other work running), characters of 600 bytes, with `realm-data measure` and `trial`:

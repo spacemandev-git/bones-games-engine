@@ -374,7 +374,7 @@ export const OPS = {
       if ([a.game, a.check, a.again].filter(x => x !== undefined).length !== 1) throw new Refusal('record needs one of game, check and again'); if (a.game !== undefined) game(a.game)
       const words = a.game !== undefined ? [a.game] : a.check !== undefined ? ['--check', inside(a.check, ROOT, 'check')] : ['--again', inside(a.again, ROOT, 'again')]
       for (const k of ['hours', 'episodes', 'length', 'size', 'layers', 'fps', 'players', 'branches', 'seed', 'jobs']) if (a[k] !== undefined) words.push('--' + k, String(a[k])); if (a.out !== undefined) words.push('--out', inside(a.out, ROOT, 'out'))
-      const b = await exec('tools/blood', ['build', 'record.main', '-o', 'build/record', '--release'], { signal: ctx.signal }); if (b.code) throw new Refusal(`the recorder does not build\n${b.all.slice(-2000)}`)
+      const b = await exec('tools/blood', ['build', 'recorder.main', '-o', 'build/record', '--release'], { signal: ctx.signal }); if (b.code) throw new Refusal(`the recorder does not build\n${b.all.slice(-2000)}`)
       const r = await exec('build/record', words, { signal: ctx.signal, timeout: 86400000 }); return { ok: r.code === 0, text: r.all.trim().split('\n').slice(-40).join('\n') }
     }
   },

@@ -125,7 +125,7 @@ Node and `lld` are often older there: [Linux](docs/LINUX.md) says where to get t
 
 ```sh
 # 1. The Blood compiler, in the version this engine is tested with
-curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.25
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.26
 export PATH="$HOME/.blood/bin:$PATH"
 
 # 2. The engine
@@ -173,18 +173,19 @@ tools/blood check
 
 - **Build your game again** afterwards, for browsers too: more speed comes with the build, not with the checkout. If friends play it together, raise `version` in its `net.RoomDesc` before you put the new build out, or old and new builds meet in one room and drift apart.
 - **Publish all of `build/web/GAME`**, the new folder `fonts/` too: some letters lie there now and are fetched when they are first drawn.
-- **From 0.7.0** a game builds as it is, once the compiler is there (below). Then:
+- **From 0.8.0** `tools/bones check` names the lines that `package.blood` lacks, mostly `Dep { name: "input" }`: Blood 0.0.26 wants every package named whose types you touch. A server's world is brought over once: [how](engine/realm/README.md#the-tool-toolsrealm-data).
+- **From 0.7.0** also:
   - Record again what you play back, and raise `RoomDesc.version` and `RealmDesc.version`: contacts, joints and some functions of the compiler's library give other bits, so replays, snapshots and rooms of 0.7 do not go on.
   - Look at your game once, for it looks better without being asked. What shall stay as it was, one word each: `theme: "old"` in `KitDesc` (title and menus), `cover none` (bare ground), `sky black=1` (nights as dark as before), `drawn as=0.7` in a character's text, `materials=1` in a model recipe.
   - Drive a page over `BONES_LINK` with your own tool? Build it with `BONES_AGENT=1`: a plain build leaves that part out.
 - **From 0.6.0** also look at lakes wider than 300 m, which are a sea now, and raise `version` in `net.RoomDesc` as said above. A shader of your own that calls `bones_shaped` or `bones_decals` between `//#more` and `//#end` needs `//#shaped` or `//#decals` there now ([why](engine/rhi/README.md#parts-of-a-shader-for-later)).
 - **From 0.5 or older, record again** what you play back: recorded runs, and partners in `rollback`, do not agree with builds of 0.6.0 and later, for the compiler's library works out the lengths of vectors more exactly since then.
 - **What your game may have to change** stands under Changed and Removed of each version in the [changelog](CHANGELOG.md), with what to do.
-- **The compiler: `blood toolchain install 0.0.25`** (about 230 MB, into `~/.blood/toolchains`). `workspace.blood` names Blood 0.0.25, and a `blood` of another version then starts that one, in this folder only; your default stays.
+- **The compiler: `blood toolchain install 0.0.26`** (about 230 MB, into `~/.blood/toolchains`). `workspace.blood` names Blood 0.0.26, and a `blood` of another version then starts that one, in this folder only; your default stays.
 - **Without that command**, `blood` asks in a terminal whether it may fetch it, and where nobody can answer, as with an agent or in CI, it stops and names the version it lacks. `BLOOD_TOOLCHAIN_AUTO=1` lets it fetch without asking.
-- **One compiler takes one version of Bones.** A checkout of 0.7.0 needs Blood 0.0.23: `BLOOD_TOOLCHAIN=0.0.23 tools/blood check`, if 0.0.25 is your default; so does 0.6.0.
+- **One compiler takes one version of Bones.** A checkout of 0.8.0 needs Blood 0.0.25, one of 0.7.0 needs 0.0.23: `BLOOD_TOOLCHAIN=0.0.23 tools/blood check`, if 0.0.26 is your default; so does 0.6.0.
 - **Games made by `tools/bones new`** stand in `games/` and use the compiler and the lock of the checkout.
-- **A project in a folder of its own** has a lock of its own: run `blood toolchain use 0.0.25` there, then `blood pkg lock`. Where its `package.blood` takes packages of Bones by a git tag, write the new tag there first; nothing else changes it.
+- **A project in a folder of its own** has a lock of its own: run `blood toolchain use 0.0.26` there, then `blood pkg lock`. Where its `package.blood` takes packages of Bones by a git tag, write the new tag there first; nothing else changes it.
 
 ## Use it with your agent
 
