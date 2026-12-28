@@ -182,11 +182,10 @@ pub struct Frame {
     casts: Vec<Cast>
     cascades: Vec<Cascade>
     slots: Vec<Slot>
-    /// By lamp layer: the frame that drew it last, and whether its lamp is new or has moved since.
+    /// By lamp layer: the frame that drew it last, 0 where its lamp is new or has moved since.
     lamp_drawn: Vec<u32>
     /// By shadow view: what its map shows, see `rest_maps`.
     shown: Vec<Shown>
-    lamp_stale: Vec<bool>
     /// Middle of the view from above, and the frame that drew it.
     roof: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     roof_drawn: u32 = 0
@@ -418,7 +417,6 @@ pub fn Frame.bare() -> Frame needs { rhi.Host } {
         slots: Vec.filled((SHADOW_POINTS + SHADOW_SPOTS).to_u64(), Slot {})
         lamp_drawn: Vec.filled(LAMP_LAYERS.to_u64(), 0u32)
         shown: Vec.filled((ROOF_VIEW + 1).to_u64(), Shown {})
-        lamp_stale: Vec.filled(LAMP_LAYERS.to_u64(), true)
         cmp
         linear
         blank
@@ -688,46 +686,41 @@ fn Frame.plan_lamps(mut f: Frame, lights: [Light], n: u64, fwd: math.Vec3, eye: 
     if looks.len() > 1 { for c in f.eyes { eyes.push(View.from(Camera { fov: if c.wide > 0.0 { c.fov } else { std.f32.min(c.fov * 1.3, 2.6) }, wide: c.wide * 1.3, shift: math.Vec2.ZERO, ..c }.lens(1.8).mul(c.view()), c.eye, 0.0, OF_CAMERA)) } }
     pick_slots(mut f.slots, lights, n, looks)
     let now = f.moment + 1
+    // All that light something on screen, in every picture: whoever moves would else stand in the shadow of where they were a picture or two ago, and flicker. `rest_maps`
+    // takes out those in which nothing has moved.
     let left = LAMP_BUDGET
-    // What new and moved lamps light on screen is drawn at once.
     for i in 0..f.slots.len() {
         if !f.slots[i].used { continue }
         for v in 0..slot_views(i) {
-            let k = (slot_layer(i) + v).to_u64()
-            if f.slots[i].drawn == 0 { f.lamp_stale[k] = true }
-            if f.lamp_stale[k] && seen_by(eyes, f.slots[i].light, v) {
+            if seen_by(eyes, f.slots[i].light, v) {
                 f.draw_lamp(i, v, now)
                 left = left.saturating_sub(1)
-            }
+            } else if f.slots[i].drawn == 0 { f.lamp_drawn[(slot_layer(i) + v).to_u64()] = 0 }
         }
         f.slots[i].drawn = now
     }
-    // Then the rest in turn, as something near may have moved: views that matter come round more often.
+    // Of the others the oldest, for light that goes on off screen.
     while left > 0 {
-        let best: f32 = 0.0
+        let oldest = now
         let who: (u64, u32) = (0, 0)
-        for i in 0..f.slots.len() {
-            if !f.slots[i].used { continue }
-            let l = f.slots[i].light
-            let worth = weight(l, looks).sqrt() + 0.01
-            for v in 0..slot_views(i) {
-                let age = now - f.lamp_drawn[(slot_layer(i) + v).to_u64()]
-                if age == 0 { continue }
-                let p = age.to_f32() * worth * if seen_by(eyes, l, v) { 1.0 } else { 0.05 }
-                if p > best {
-                    best = p
-                    who = (i, v)
-                }
+        for i in 0..f.slots.len() { if f.slots[i].used { for v in 0..slot_views(i) {
+            let at = f.lamp_drawn[(slot_layer(i) + v).to_u64()]
+            if at < oldest {
+                oldest = at
+                who = (i, v)
             }
-        }
-        if best <= 0.0 { break }
+        } } }
+        if oldest == now { break }
         f.draw_lamp(who.0, who.1, now)
         left -= 1
     }
     for i in 0..f.slots.len() { if f.slots[i].used { ready.push(i) } }
     ready
 }
-fn seen_by(eyes: [View], l: Light, v: u32) -> bool { eyes.any { e => e.sees(lit_centre(l, v), lit_radius(l)) } }
+fn seen_by(eyes: [View], l: Light, v: u32) -> bool {
+    let ends = lit_corners(l, v)
+    eyes.any { e => e.sees(lit_centre(l, v), lit_radius(l)) && e.planes.all({ p => ends.any({ x => p.x * x.x + p.y * x.y + p.z * x.z + p.w > 0.0 }) }) }
+}
 /// Where the cameras of this moment stand and look. A parallel one is everywhere above its picture, and looks nowhere in particular.
 fn Frame.looks_of(f: Frame, fwd: math.Vec3) -> Vec<(math.Vec3, math.Vec3)> {
     let v: Vec<(math.Vec3, math.Vec3)> = [if f.camera.wide > 0.0 { (f.camera.middle(1.8), math.Vec3.ZERO) } else { (f.camera.eye, fwd) }]
@@ -738,7 +731,6 @@ fn Frame.draw_lamp(mut f: Frame, i: u64, v: u32, now: u32) {
     let l = f.slots[i].light
     let k = slot_layer(i) + v
     f.lamp_drawn[k.to_u64()] = now
-    f.lamp_stale[k.to_u64()] = false
     f.casts[(CASCADES + k).to_u64()] = Cast { vp: lamp_view(l, v), eye: l.pos, least: 0.004 }
     f.due.push(CASCADES + k)
 }
