@@ -1,2 +1,0 @@
-### Faster
-- **Games on several threads keep them in Safari 26.2 on a Mac.** That Safari has a fault with shared memory that grows, so since 0.5 every game ran there on one thread. Now it gets all its memory at the start, 1 GB at most, and four threads. In `start_top` the longest gap between two pictures in three minutes was 35 ms and not 222 (Mac mini M4). iPhones and iPads stay on one thread. A game that stops there, as one does that needs more memory, makes the page start anew, once, with one thread ([docs/WEB_THREADS.md](docs/WEB_THREADS.md)).

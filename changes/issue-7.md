@@ -1,4 +1,0 @@
-### Fixed
-- The profiler for browsers (`BONES_PROFILE=1`, Ctrl+Alt+P, `tools/bones profile GAME --web`) no longer takes a slow game for a slower screen. A game that worked 25 ms for each picture was called smooth on a screen of 120, 144 or 165 Hz, for its beats look like those of 30 or 36 Hz. The rate is now taken from beats that nothing held up. Opened in the middle of a game that is slow all the time, it may still name a rate that is too low, such as 72 for 144, but it does call the game slow.
-- `residents` on Windows: a thinker is no longer told `MSYSTEM`, which the shell of Git gives back to every program that is started without it.
-- [docs/WINDOWS.md](docs/WINDOWS.md): Windows 11 works, as a user reports, and two steps of building there are shorter: its own `tar` opens the archive of LLVM, and xwin has a program for Windows. The three tests that failed for them on a screen of 144 Hz now ask for what the engine promises, at 60, 120, 144 and 165 Hz.

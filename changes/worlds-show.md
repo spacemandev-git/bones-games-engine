@@ -1,3 +1,0 @@
-### Added
-- `bones world many WHAT --seeds 24`: many seeds of any maker of 3D worlds in one sheet (plan, start, goal, best view), and in words what is wrong and what is dull, worst first, with how many seeds, an example and what to change. WHAT is words (`"river village with an inn"`, `"flooded crypt"`, castle, city, `"green hills with a river"`), a scene, a recipe, a set of pieces or a game. `--seed 7 --at x,y,z` shows one in large where a finding points; `--pair` the two seeds most alike.
-- `survey`: the package behind it. A game's own maker takes part with one function, `survey_of`; `games/isle_demo` and `games/show_endless` have theirs. `surveyed` does it for dungeons, towns, castles, land, cities and towns from pieces.

@@ -1,2 +1,0 @@
-### Added
-- Browsers without WebGPU: `?BONES_PROFILE=1` in the address shows what the graphics card took for each pass with WebGL2 too, where the browser has a clock for it (Chrome and Edge have); Ctrl+Alt+P in a game that runs already does not, for the clock is asked for when the card is opened. `bones.perf()` gives `gpu` and `passes` there as with WebGPU. A game itself is told nothing new: `rhi.timing` stays 0 without WebGPU.
