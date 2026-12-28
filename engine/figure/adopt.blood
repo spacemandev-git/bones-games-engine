@@ -22,8 +22,8 @@ pub struct Adopted {
     pub moves: Vec<anim.Anim> = []
 }
 @derive(Copy) struct Share { j: u32, w: f32 }
-/// A mesh being taken over, with the joints each corner follows.
-struct Skin { mesh: geo.Mesh, on: Vec<Vec<Share>> }
+/// A mesh being taken over, with the joints each corner follows. `held`: it is something in a hand, and no part of the body.
+struct Skin { mesh: geo.Mesh, on: Vec<Vec<Share>>, held: bool = false }
 struct Taking {
     bones: Vec<Alien>
     map: Mapping
@@ -80,11 +80,11 @@ fn joints_in(m: geo.Model) -> (Vec<math.Mat4>, Vec<i32>, Vec<Alien>) {
 /// Takes in a rigged model, such as `gltf.read` gives, as a character of ours. Joints are found by the table, then by their
 /// names, then by where they are. Proportions, rest pose, joint axes and units are the file's own business.
 pub fn adopt(m: geo.Model, name: str, o: Adopt) -> Adopted fails { Bad } {
-    if m.skeletons.len() == 0 { fail Bad { why: "\"${name}\" has no skeleton: bind its skin to joints and export it with them" } }
+    if m.skeletons.len() == 0 { fail Bad { why: "\"${name}\" has no skeleton: bind its skin to joints and export it with them${own_way(m)}" } }
     let (world, slot, bones) = joints_in(m)
     let shapes: Vec<str> = []
     for g in m.meshes { for s in anim.mesh_shapes(g) { if !shapes.contains(s) { shapes.push(s.clone()) } } }
-    let map = map_joints(bones, o.map, shapes)?
+    let map = map_joints(bones, o.map, shapes) catch { Bad { why } => { fail Bad { why: "${why}${own_way(m)}" } } }
     let notes = map.notes.clone()
     let holds = held(m, slot, bones.len())
     let t = Taking { bones, map, notes, holds }
@@ -92,10 +92,13 @@ pub fn adopt(m: geo.Model, name: str, o: Adopt) -> Adopted fails { Bad } {
     t.plan()
     t.bake(m, world, slot, turn)?
     t.settle(o.height)?
+    t.find_held()
     t.place()
     for i in 0..t.skins.len() { t.share(i) }
     t.finish(m, name, o, slot)?
 }
+/// What else can be done with a figure that is not built like a person.
+fn own_way(m: geo.Model) -> str { if m.clips.len() == 0 { "" } else { ". Or let it keep its own skeleton and its ${m.clips.len()} clips, whatever it is built like: anim.Own, `bones character adopt FILE --own`" } }
 /// Which joints hold any skin.
 fn held(m: geo.Model, slot: [i32], n: u64) -> Vec<bool> {
     let out: Vec<bool> = Vec.filled(n, false)
@@ -253,6 +256,11 @@ fn Taking.plan(mut t: Taking) {
             t.goal.push(if t.bones[i].parent >= 0 && below < 0 && !small { t.goal[t.bones[i].parent.to_u64()] } else { (t.named(over), if trunk { t.named(t.map.of[below.to_u64()]) } else { -1 }) })
             continue
         }
+        // Two joints where the head begins: a face and its helmet.
+        if over == "neck" && t.old("head") is .Some(p) { if t.bones[i].at.distance(p) < 0.06 * p.distance(t.old("hips") ?? p) {
+            t.goal.push((t.named("head"), -1))
+            continue
+        } }
         // Hair, tails, capes, things carried.
         let name = t.bones[i].name.clone()
         if name.is_empty() || t.named(name) >= 0 || has_one(own.core, ["spine", "chest", "torso", "abdomen"]) { name = "part_${i}" }
@@ -388,6 +396,28 @@ fn Taking.settle(mut t: Taking, height: f32) fails { Bad } {
     t.size = t.tall / 1.857
 }
 
+/// Finds what the hands carry: a mesh that follows one hand alone, or joints of its own that hang on it, and reaches further from the wrist than any
+/// hand does.
+fn Taking.find_held(mut t: Taking) {
+    for s in LR {
+        // Parents come first, so one pass is enough.
+        let on: Vec<bool> = [q == "hand_${s}" for q in t.names]
+        for q in t.extra { on[q.0] = on[t.named(t.parent[q.0]).to_u64()] }
+        for i in 0..t.skins.len() {
+            let (wrist, far, all) = (t.sure("hand_${s}"), 0.0f32, t.skins[i].on.len() > 0)
+            for v in 0..t.skins[i].on.len() {
+                let w: f32 = 0.0
+                for q in t.skins[i].on[v] { if on[q.j.to_u64()] { w += q.w } }
+                if w < 0.98 {
+                    all = false
+                    break
+                }
+                far = std.f32.max(far, t.skins[i].mesh.at(v).distance(wrist))
+            }
+            if all && far > 0.30 * t.size { t.skins[i].held = true }
+        }
+    }
+}
 /// Puts every joint where the file has it, and those it lacks where a body of these proportions has them.
 fn Taking.place(mut t: Taking) {
     let k = t.size
@@ -417,15 +447,15 @@ fn Taking.place(mut t: Taking) {
         t.put("shin_${n}", t.sure("shin_${n}"))
         t.put("foot_${n}", foot)
         let (tip, reach) = (foot.z, 0.0f32)
-        for q in t.skins { for v in 0..q.on.len() {
+        for q in t.skins { if !q.held { for v in 0..q.on.len() {
             if t.follows(q.on[v], ["foot_${n}", "toe_${n}"]) > 0.5 { tip = std.f32.min(tip, q.mesh.pos[v * 3 + 2]) }
             if t.follows(q.on[v], ["hand_${n}"]) > 0.5 { reach = std.f32.max(reach, q.mesh.at(v).sub(hand).dot(arm_dir(s))) }
-        } }
+        } } }
         t.put("toe_${n}", t.old("toe_${n}") ?? v3(foot.x, 0.026 * k, anim.lerp(foot.z, tip, 0.66)))
         if t.map.find("clavicle_${n}") < 0 { lost.push("clavicle_${n}") }
         if t.map.find("toe_${n}") < 0 { lost.push("toe_${n}") }
         t.reach[s] = reach
-        t.hand[s] = if t.old("fingers_${n}") is .Some(p) { p.distance(hand) / 0.092 } else if reach > 0.0 { reach / 0.185 } else { k }
+        t.hand[s] = if t.old("fingers_${n}") is .Some(p) { p.distance(hand) / 0.092 } else if t.old("index_${n}") is .Some(p) { p.distance(hand) / 0.092 } else if reach > 0.0 { std.f32.min(reach / 0.185, 1.9 * k) } else { k }
         let b = Body { hands: t.hand[s] }
         for f in 0..5u64 {
             let names = digit_names(f, n)
@@ -491,7 +521,7 @@ fn Taking.share(mut t: Taking, g: u64) {
                 w[l[9]] += w[l[8]] * x
                 w[l[8]] *= 1.0 - x
             }
-            if no_digits[s] && w[l[4]] > 0.0 {
+            if no_digits[s] && w[l[4]] > 0.0 && !t.skins[g].held {
                 let (near, where) = (std.f32.INFINITY, (0u64, 0u64, 0.0f32))
                 for f in 0..5u64 {
                     let d = digit[s * 5 + f]
