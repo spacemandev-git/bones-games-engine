@@ -101,6 +101,64 @@ A dash: that engine has no build with threads for browsers, or none that we coul
 - **The same bits** come out on 1, 4 and 8 threads in all 19 scenes.
 - **How far to trust it:** other people used about a fifth of that Mac. Runs with much noise before them are left out by a rule set beforehand (51 of 1,056). The other engines were driven by us, with the settings their makers recommend as far as we know them.
 
+#### The same on Linux, in Chrome and Firefox
+**On one thread Bones is ahead of every released engine in 19 of 20 scenes, in both browsers, by the median tick.** The scene it loses, cars on wheels that are balls, takes 0.12 ms a tick. **It is not yet the best everywhere:** with 8 threads its slowest ticks are often behind, and the unreleased Box3D is faster with 4 and 8 threads, and in about half of the scenes with one.
+
+Intel Core Ultra 9 285K, Linux, 28 December 2026, Bones 43c768b8a, in a worker, on a machine that did nothing else. Chrome 148.0.7778.96 and Firefox 162.0.2, both without a window. Bones's time divided by the other's, the geometric mean over the scenes that both play; under 1 Bones is faster. In brackets: in how many of these scenes Bones is ahead. **Bold**: Bones is behind.
+
+The median tick:
+
+| Beside | Chrome, 1 thread | Chrome, 4 | Chrome, 8 | Firefox, 1 thread | Firefox, 8 |
+| --- | --- | --- | --- | --- | --- |
+| Box3D 0.1.0 | 0.53 (16 of 16) | 0.59 (16 of 16) | 0.65 (16 of 16) | 0.57 (16 of 16) | 0.82 (14 of 16) |
+| Havok 1.3.14 | 0.62 (16 of 16) | – | – | 0.69 (16 of 16) | – |
+| PhysX 5.12 | 0.54 (16 of 16) | – | – | 0.54 (16 of 16) | – |
+| Rapier 0.21.0, with SIMD | 0.43 (18 of 18) | – | – | 0.43 (18 of 18) | – |
+| Jolt 5.7.0, with SIMD | 0.41 (18 of 18) | 0.44 (18 of 18) | 0.50 (18 of 18) | 0.46 (18 of 18) | 0.54 (18 of 18) |
+| Box3D as it stood on 15 December, not released | 0.93 (10 of 16) | **1.08** (5 of 16) | **1.14** (3 of 16) | 0.97 (8 of 16) | **1.21** (2 of 16) |
+
+The slowest ticks, the 99th of 100:
+
+| Beside | Chrome, 1 thread | Chrome, 4 | Chrome, 8 | Firefox, 1 thread | Firefox, 8 |
+| --- | --- | --- | --- | --- | --- |
+| Box3D 0.1.0 | 0.56 (15 of 16) | 0.59 (15 of 16) | 0.85 (9 of 16) | 0.59 (16 of 16) | 0.78 (13 of 16) |
+| Havok 1.3.14 | 0.68 (16 of 16) | – | – | 0.79 (15 of 16) | – |
+| PhysX 5.12 | 0.59 (15 of 16) | – | – | 0.59 (16 of 16) | – |
+| Rapier 0.21.0, with SIMD | 0.38 (18 of 18) | – | – | 0.37 (18 of 18) | – |
+| Jolt 5.7.0, with SIMD | 0.48 (18 of 18) | 0.51 (18 of 18) | 0.68 (16 of 18) | 0.53 (18 of 18) | 0.75 (13 of 18) |
+| Box3D as it stood on 15 December, not released | **1.03** (7 of 16) | **1.09** (6 of 16) | **1.10** (8 of 16) | 0.99 (6 of 16) | 0.96 (12 of 16) |
+
+A dash: that engine has no build with threads for browsers, or none that we could use. The two scenes with cars are in none of these means, because a tick there takes 0.1 to 0.3 ms and one step of the browser's clock is a good part of it. Bones wins one of them (`carsgentle`) and loses the other (`ballsgentle`).
+
+Median ms a tick in Chrome, 1 / 4 / 8 threads:
+
+| Scene | Bones | Box3D 0.1.0 | Havok | PhysX | Rapier | Jolt | Box3D, not released |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Heap of 1,000 | 1.44 / 0.840 / 0.751 | 3.31 / 1.57 / 1.25 | 2.03 | 2.65 | 3.62 | 3.54 / 1.73 / 1.22 | 1.92 / 0.843 / 0.693 |
+| Heap of 10,000 | 15.8 / 6.58 / 4.47 | 38.3 / 13.4 / 8.46 | 21.1 | 37.4 | 43.1 | 48.0 / 17.6 / 12.4 | 22.5 / 8.14 / 5.28 |
+| 160 ragdolls | 1.89 / 1.07 / 1.03 | 3.17 / 1.59 / 1.28 | 2.54 | 2.86 | 3.93 | 3.87 / 1.95 / 1.35 | 2.19 / 1.02 / 0.785 |
+| 2,000 hulls | 3.38 / 1.51 / 1.28 | 12.3 / 4.66 / 3.30 | 5.94 | 6.10 | 8.46 | 9.99 / 4.05 / 2.81 | 4.54 / 1.78 / 1.32 |
+| 4,000 bodies on hills | 8.34 / 3.10 / 2.19 | 13.6 / 5.19 / 3.44 | 18.6 | 18.1 | 31.1 | 18.0 / 6.62 / 4.26 | 7.07 / 2.58 / 1.82 |
+| Turning drum | 10.9 / 5.01 / 3.92 | 18.5 / 6.91 / 4.96 | 14.1 | 31.4 | 21.1 | 38.2 / 14.1 / 9.81 | 9.73 / 3.66 / 2.86 |
+| Rain of bodies | 2.14 / 1.08 / 0.950 | 5.55 / 2.30 / 1.77 | 2.27 | 3.70 | 5.03 | 4.49 / 1.95 / 1.35 | 2.84 / 1.19 / 0.866 |
+| Rays | 3.09 / 1.38 / 1.33 | 4.06 / 1.86 / 1.67 | 4.88 | 6.02 | 7.64 | 4.86 / 1.93 / 1.68 | 2.36 / 1.20 / 1.18 |
+
+What is not reached. Our own mark for "the best of its class" is: in every scene no more than 5 % behind the best other, for the median and for the slowest ticks. Even beside released engines Bones misses it here:
+
+- **Cars on ball wheels** (`ballsgentle`), the median: 1.33 times PhysX in Chrome and 1.20 times PhysX and Jolt in Firefox on one thread; 1.58 and 1.50 times Jolt with 8, 1.27 times in Chrome with 4.
+- **Slowest ticks on one thread.** Chrome: bullets 1.82 times Box3D, and both scenes with cars, by far (3.0 ms against 0.14, and 1.3 against 0.26). In such small scenes one pause of the browser makes this number. Firefox: only `ballsgentle`, 1.17 times Jolt.
+- **Slowest ticks with 4 threads,** Chrome: 100 ragdolls 1.13 times Box3D, and `ballsgentle` by far.
+- **Slowest ticks with 8 threads.** Chrome: 160 ragdolls 1.60 times Jolt; pyramids, the drum, 100 ragdolls and bullets 1.18 to 1.27 times, a wall 1.12 times the best other; both scenes with cars again by far. Firefox: bullets 3.4 times Box3D, rain 1.42, ragdolls 1.24 and 1.30 times Jolt, rays 1.08, 24 pyramids 1.06 times Box3D, `ballsgentle` 3.0 (0.3 ms against 0.1).
+- **Median with 8 threads in Firefox:** bullets 7 % and 100 ragdolls 2 % behind Box3D; 160 ragdolls level.
+- **Beside the Box3D that is not released,** one thread: behind at rays (1.31 times in Chrome, 1.32 in Firefox), bodies on hills (1.18 and 1.21), on a mesh (1.14 and 1.17), the drum (1.12 and 1.19) and a wall (1.12 and 1.13). Ahead in rain, hulls and all heaps (0.68 to 0.81). With 4 and 8 threads it is ahead in most scenes, the drum the worst with 8 (1.37 and 1.61).
+- **Rain of bodies in Firefox is level with Havok** (1.00), not ahead.
+
+How far to trust it: every scene was played once or twice, rain and hulls four times, Box3D before and after the others in each block. A block during which others used more than 10 % of the machine, or whose two runs of Box3D lay more than 3 % apart, was played again. The rivals' medians agree with a round of the same morning within 2 % on average. The slowest ticks scatter far more: a row rests on one to four runs, and its one or two slowest ticks. Bones ends every scene with the same bits in both browsers on every number of threads, and natively wherever it played the same number of ticks there.
+
+The other engines were driven by us, with the settings their makers recommend as far as we know them. Havok is `@babylonjs/havok` 1.3.14 and PhysX is `physx-js-webidl` 2.9.1, both as published. Jolt 5.7.0 (cf16769b) with SIMD, Box3D 0.1.0 (8441b4a0) and the unreleased Box3D (804557eb) are our own builds with Emscripten 7.0.5: Jolt's published package has no SIMD, and Box3D has none of its own for browsers. Rapier is `@dimforge/rapier3d-simd` 0.21.0, as published. It and Chrome's 4 threads were played three quarters of an hour after the rest, on the same quiet machine.
+
+Outside a browser, on the same machine, Bones is ahead of Box3D 0.1.0, Rapier 0.36.1 and Jolt 5.7.0 in every scene but `ballsgentle` by the median, on 1, 4 and 8 threads: 0.55, 0.67 and 0.78 of Box3D's time in the mean. Beside the unreleased Box3D it is **1.09**, **1.25** and **1.30**.
+
 ### Bytes of 0.9
 **Eight of the twelve starters are smaller over the line than with 0.8.0, four are larger.** `game.wasm`, MB, one thread, Linux arm64, 0.8.0 → 0.9 (9d2cd1544):
 
