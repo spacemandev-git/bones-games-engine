@@ -1,0 +1,81 @@
+namespace studio
+
+fn word(a: [str], i: u64) -> str { if a.len() > i { a[i].clone() } else { "" } }
+/// `sculpt make FILE OUT.glb MAP MOST`: the thing in a sculpt text as a .glb, and what is wrong with it.
+/// `sculpt make FILE OUT.glb MAP MOST PIECE`: only what the line `wear PIECE …` names, with the joints it uses.
+/// `exact` after that: the maps as PNG, not as JPEG.
+/// `sculpt look FILE OUT.png MAP MOST CLIP PART`: a sheet of pictures, and what one sees that is wrong. `sculpt words WORD`: the language.
+fn sculpts(a: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    if word(a, 1) == "words" {
+        say(sculpt.words_told(word(a, 2)))
+        return 0
+    }
+    if a.len() < 4 || (a[1] != "make" && a[1] != "look") {
+        say("sculpt make FILE OUT.glb MAP MOST, sculpt look FILE OUT.png MAP MOST CLIP PART, or sculpt words WORD")
+        return 1
+    }
+    try {
+        let map = number(word(a, 4), 2048.0).clamp(16.0, 4096.0).to_u32()
+        let (r, o) = sculpted(a[2], sculpt.How { map, most: number(word(a, 5), 20000.0).clamp(100.0, 200000.0).to_u64(), quick: a[1] == "look" && map < 2048 }, if a[1] == "make" { word(a, 6) } else { "" })?
+        say("${o.triangles} triangles, a texel is ${(o.texel * r.size() * 100000.0).round() / 100.0} mm, ${(o.used * 100.0).round().to_i32()} % of the map is used")
+        if a[1] == "make" {
+            for s in o.said { say(s) }
+            let exact = word(a, 7) == "exact"
+            if word(a, 6).is_empty() { save(a[3], glb(o.levels(), exact)?) } else {
+                let all = o.levels()
+                for l in mut all { sculpt.bare_bones(mut l) }
+                let note = (r.piece(word(a, 6))?).1
+                save(a[3], gltf.noted(glb(all, exact)?, "gear", "\"$note\""))
+                say("worn: $note")
+            }
+        } else {
+            let seen = r.look(o, sculpt.Show { clip: word(a, 6), at: word(a, 7) })?
+            for s in seen.lines { say(s) }
+            save(a[3], model.png(seen.sheet))
+        }
+        0
+    } catch { sculpt.Bad { why } => {
+        say(why)
+        1
+    } }
+}
+/// The recipe in the file `path` and the finished thing, with the body and the things it names.
+fn sculpted(path: str, how: sculpt.How, piece: str = "") -> (sculpt.Recipe, sculpt.Made) needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { sculpt.Bad } {
+    let text = read(path)
+    if text.is_empty() { fail sculpt.Bad { why: "cannot read $path" } }
+    let q = sculpt.asked(text)
+    let body: Option<geo.Model> = .None
+    if q.body.ends_with(".glb") { body = .Some(model_in(q.body)?) } else if !q.body.is_empty() { body = .Some(body_of(q.body)?) }
+    let things = [(t.clone(), model_in(t)?) for t in q.things]
+    let r = sculpt.read(text, move body, move things)?
+    if piece.is_empty() {
+        let o = r.make(how)
+        return (move r, move o)
+    }
+    let one = r.piece(piece)?
+    let o = one.0.make(how)
+    (move r, move o)
+}
+/// The body that a line `body age=45 build=strong` asks for, in the words of `bones character`: bare, with its skeleton.
+fn body_of(said: str) -> geo.Model fails { sculpt.Bad } {
+    try { cast.build("body", "look real\nbody $said", cast.Options { seed: 1 })?.export([])? } catch { cast.Bad { why } => fail sculpt.Bad { why: "body: $why" } }
+}
+/// A file that a text names; its path counts from the project.
+fn model_in(path: str) -> geo.Model needs { std.sys.Env, std.sys.Fs } fails { sculpt.Bad } { from_file(path, std.sys.Fs.read(std.path.join(home(), path)) catch { std.sys.IoError { .. } => fail sculpt.Bad { why: "cannot read $path" } })? }
+/// Files face +Z and recipes -Z. A body tells by its right hand which way it was written: some of ours still face -Z.
+fn from_file(path: str, bytes: [u8]) -> geo.Model fails { sculpt.Bad } {
+    let m = (gltf.read_any(path, bytes, gltf.Options {}) catch { gltf.Error { message } => fail sculpt.Bad { why: "$path: $message" } }).model
+    let right: f32 = -1.0
+    let world = model.pose(m, "", 0.0)
+    for i in 0..m.nodes.len() { if m.nodes[i].name == "hand_r" { right = world[i].transform_point3(math.Vec3.ZERO).x } }
+    if right < 0.0 { gltf.turn(mut m) }
+    m
+}
+/// Quality of the maps as JPEG: at 42 decibels nobody tells them from the PNG, which is two and a half times as large.
+const PHOTO: u32 = 92
+/// The file for other programs and for games, all levels in one: it faces +Z. `exact`: maps as PNG, for who paints on.
+fn glb(all: [geo.Model], exact: bool = false) -> Vec<u8> fails { sculpt.Bad } {
+    let o = all.to_vec()
+    for l in mut o { gltf.turn(mut l) }
+    gltf.write_lods(o, false, true, if exact { 0 } else { PHOTO }) catch { gltf.Error { message } => fail sculpt.Bad { why: message.clone() } }
+}

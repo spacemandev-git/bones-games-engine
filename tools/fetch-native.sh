@@ -3,7 +3,8 @@
 #   A checkout from before 0.5 has SDL3 under engine/rhi: then this only moves it, unless something is missing for the system asked for.
 #   Needs curl, unzip and cmake, and says at once what is missing. Linux also needs a C compiler, ar, xz and the development packages listed in `packages` below; SDL
 #   finds the libraries themselves when a game starts, so a player needs none of them, and one with only X11 or only ALSA is fine.
-#   Linux also gets third_party/sysroot: the C library of Debian 11 (glibc 2.31), which tools/pack.sh links releases against.
+#   Linux also gets third_party/player, a small free player for the videos of games, built by tools/build-player.sh, and
+#   third_party/sysroot: the C library of Debian 11 (glibc 2.31), which tools/pack.sh links releases against.
 # tools/fetch-native.sh windows: the libraries for 64-bit Windows, all prebuilt, from any system; on Windows itself also without the word. See docs/WINDOWS.md.
 # tools/fetch-native.sh ios: on a Mac with Xcode, the libraries for iPhone and iPad and for their simulator, beside those of the Mac. See docs/PHONES.md.
 # tools/fetch-native.sh android: the libraries for 64-bit Android phones, all prebuilt, from any system. Google's own tools are not among them. See docs/PHONES_ANDROID.md.
@@ -18,9 +19,9 @@ if [ -d sdl3 ] && [ ! -d "$sdl" ]; then mv sdl3 "$sdl"; echo "SDL3 moved to engi
   if [ -d "$sdl/$d" ] && [ -d "wgpu/$d" ]; then echo "Everything is ready; run this again to fetch it all anew."; exit; fi; fi
 packages() { echo "$1" >&2; cat >&2 <<'TEXT'
 Install these development packages and run this again:
-  Debian, Ubuntu  sudo apt install clang cmake unzip xz-utils pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libudev-dev libdbus-1-dev
-  Fedora          sudo dnf install clang cmake unzip xz pkgconf libX11-devel libXext-devel libXrandr-devel libXcursor-devel libXfixes-devel libXi-devel libXScrnSaver-devel libXtst-devel libxkbcommon-devel wayland-devel wayland-protocols-devel libdecor-devel mesa-libEGL-devel pipewire-devel pulseaudio-libs-devel alsa-lib-devel systemd-devel dbus-devel
-  Arch            sudo pacman -S --needed clang cmake unzip xz pkgconf libx11 libxext libxrandr libxcursor libxfixes libxi libxss libxtst libxkbcommon wayland wayland-protocols libdecor mesa pipewire libpulse alsa-lib systemd-libs dbus
+  Debian, Ubuntu  sudo apt install clang cmake make unzip xz-utils pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libudev-dev libdbus-1-dev
+  Fedora          sudo dnf install clang cmake make unzip xz pkgconf libX11-devel libXext-devel libXrandr-devel libXcursor-devel libXfixes-devel libXi-devel libXScrnSaver-devel libXtst-devel libxkbcommon-devel wayland-devel wayland-protocols-devel libdecor-devel mesa-libEGL-devel pipewire-devel pulseaudio-libs-devel alsa-lib-devel systemd-devel dbus-devel
+  Arch            sudo pacman -S --needed clang cmake make unzip xz pkgconf libx11 libxext libxrandr libxcursor libxfixes libxi libxss libxtst libxkbcommon wayland wayland-protocols libdecor mesa pipewire libpulse alsa-lib systemd-libs dbus
 TEXT
 }
 ver=v29.0.1.1
@@ -57,7 +58,7 @@ miss=; need() { for p in "$@"; do command -v "$p" >/dev/null || miss="$miss, $p"
 header() { for p in $(echo "${CMAKE_PREFIX_PATH:-}" | tr ':;' '  '); do set -- "$1" "$2" "${3:-} -I$p/include"; done; echo "#include <$1>" | $cc ${3:-} -E - >/dev/null 2>&1 || pkg-config --exists "$2" 2>/dev/null; }
 need curl unzip; case "$d" in windows|android-arm64) ;; *) need cmake ;; esac
 if [ "$d" = linux ]; then
-  need ar xz; cc=${CC:-$(command -v cc || command -v gcc || command -v clang || true)}
+  need ar xz nm; [ "$(uname -m)" != x86_64 ] || need make; cc=${CC:-$(command -v cc || command -v gcc || command -v clang || true)}
   if [ -z "$cc" ]; then miss="$miss, a C compiler"; else
     header X11/Xlib.h x11 || header wayland-client.h wayland-client || miss="$miss, the headers of X11 or Wayland (windows)"
     header alsa/asoundlib.h alsa || header pulse/pulseaudio.h libpulse || header pipewire/pipewire.h libpipewire-0.3 || miss="$miss, the headers of ALSA, PulseAudio or PipeWire (sound)"
@@ -125,3 +126,5 @@ if [ "$d" = linux ]; then
 fi
 cmake --build "$tmp/b" -j "$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >/dev/null && cmake --install "$tmp/b" >/dev/null
 echo "SDL $v ready in engine/plat/third_party/sdl3/$d"
+# What Linux games play their videos with. Systems have no such thing of their own there that is sure to be on every machine.
+[ "$d" != linux ] || CC=$cc sh ../../../tools/build-player.sh || { echo "Everything else is ready. Without the player, games on Linux show no videos." >&2; exit 1; }

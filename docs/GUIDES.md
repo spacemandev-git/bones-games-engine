@@ -291,6 +291,18 @@ packages: town
 about: houses, villages, cities
 `bones town look "timber river village with a chapel and a market"`. Single houses in a scene: `building kind=inn style=timber`; people can walk in. With `breaks=yes` it can be shot to pieces, blown up and burnt down.
 
+## detailed figures
+packages: sculpt
+about: an armoured figure, a ship, a gate, a rock: painted maps and a skeleton from a text of parts and plates
+For what is looked at closely. Everyday things are quicker with `bones model`, people in plain clothes with `bones character`.
+```
+bones sculpt guide                                      the one page to begin with
+bones sculpt look build/knight.txt                      eight pictures, and what is wrong with its line and the cure
+bones sculpt export build/knight.txt --save build/knight.glb
+bones sculpt export build/knight.txt --piece helmet --save build/helmet.glb      a line `wear helmet …` in the text says which parts
+bones sculpt export build/knight.txt --exact --save build/knight.glb      maps as PNG to paint on, nearly twice the bytes
+```
+
 ## building from pieces
 packages: pieces
 about: a town, castle or station from pieces that fit, that players can build on
@@ -305,7 +317,7 @@ bones pieces guide                                      every word, and how a ga
 
 ## films
 packages: seq
-about: shots, moves and words in a scene, with a critic
+about: shots, moves and words in a scene, with a critic; a film from a file is `videos`
 A `.film` file next to a `.scene` file: shots in camera language, moves, words, fades. Named things of the scene are its actors.
 ```
 sequence arrival 8
@@ -386,6 +398,27 @@ mark foes over="foe_{nr}" up=2                          // over each of a list
 A skill tree: `tree skills on=learned` with the values `name x y after` (or `x=col y=line after=needs`): lines from each to what comes after it, and `open` is true where all it needs is learned; ready: `ui add my_game skills`.
 A bag with places: `Vec<Option<Item>>` keeps them empty, and `ui.put_down` moves, swaps and stacks what `moved` tells.
 `bones ui look my_game/play` draws all of it without the game; `bones ui check my_game/play` tries it.
+
+## videos
+packages: video
+about: a film from a file in the game: an opening, a cutscene, a television, a clip in a page
+Not to be mixed up with `films`: those the engine draws itself, camera and actors. This one plays what you filmed or rendered elsewhere.
+```
+bones video add film.mov my_game --name intro     any film becomes intro.mp4 and intro.webm in the game's assets
+bones video check my_game                         which film does not play somewhere, and the command that mends it
+```
+In the code only `intro.mp4` is named, everywhere:
+```
+k.roll("intro.mp4")                                                                  // in `init`: the opening film. Any key, tap or button skips it
+let tv = k.screen("news.mp4", kit.Screen { at: math.Vec3.new(0.0, 1.2, -3.0) })      // once: a television. In a scene: `video file=news.mp4 wide=1.6`
+```
+**Why two files.** Browsers, Macs, phones and Windows play the `.mp4` (H.264, AAC). Linux has no player that is on every machine, so a packed game brings a small one, and that reads the `.webm` (AV1, Opus). Browsers without H.264 take it as well.
+**`video add` needs ffmpeg** on your machine, not on the player's; without it the command says how to get it. Of a finished film `intro.mp4` in the assets it makes only what is missing: `bones video add games/my_game/assets/intro.mp4`.
+**Without the `.webm`** nothing breaks: on Linux the film plays where the player has GStreamer, else it is left out, the game goes on and the log says why. `bones check`, `bones preflight` and `tools/pack.sh` tell you before.
+**What it weighs.** The player adds 0.34 MB to a packed Linux game that names a video, and nothing to any other game or system. A minute of 1920x1080 is at most about 40 MB as `.webm` and 80 MB as `.mp4`, a quiet film a small part of that. A release for one system
+holds only the file it plays; the web page holds both, and each player loads one. Larger films are made 1920 pixels wide; `--whole` keeps them, for fast machines only.
+**Licences.** `tools/pack.sh` puts those of dav1d and Opus into `licences/third-party.txt` of every release, so there is nothing to do. Whoever hands out a program from a plain `blood build` adds [THIRD_PARTY.md](../THIRD_PARTY.md) to it. The rights to the film and its music are yours to see to; what is said of
+patents on AV1 stands with the package.
 
 ## interface
 packages: ui

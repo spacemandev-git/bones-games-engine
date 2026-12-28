@@ -1,0 +1,11 @@
+### Added
+- `bones sculpt export` writes three levels of detail that share one set of maps, and the maps as JPEG at 42 decibels: a figure with maps of 2048 takes 5.7 MB instead of 10.1. `--exact` keeps PNG, for who paints on or packs for the card.
+- `gltf.write(…, jpeg: 92)` and `gltf.write_lods(…, jpeg: 92)`; `gltf.read_lods` reads every level of a file; `gltf.notes_of` carries over what a file says of itself.
+- `blocks.cook(…, thrift: 8.0)`: blocks of BC7 and ASTC that pack a quarter to a third smaller for the download.
+
+- `gfx`: maps of 1024 and more are kept in blocks by themselves, in builds that can read models and on cards that have BC7 or ASTC: four of 2048 take 22 MB there instead of 87. A game that wants the same for its small maps calls `pack_textures` as before.
+
+### Fixed
+- `sculpt`: parts of a mesh lay folded flat onto themselves and showed as dark shards. A step that would turn a triangle over is refused now, and `sculpt look` tells when more than a thousandth of the surface is folded.
+- `assets texture MODEL OUT etc2`: bumps too small to see from afar become roughness on older phones too, whose normal maps cannot say it.
+- `assets texture MODEL.glb` kept only the finest level of detail and lost the notes of a file (where a piece of armour is worn, its art style). It keeps both.

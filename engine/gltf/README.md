@@ -22,13 +22,14 @@ let hills = gltf.read_heights(png, 2.0, 0.0, 300.0)?           // cell size, hei
 **A whole stage** in one file: `gltf.Stage` takes things by `node(name, parent, local)`, models by `show(id, model, name, parent, local, tint)` and lamps by `light(...)`, and `write()` gives the .glb. A model that stands ten times is in the file once, in another tint its corners are, and equal materials and pictures are one.
 `kit.Level.hand_over` fills it from a scene, which is `bones scene export`. `gltf.write_lit(m, lights)` writes the lights of any model as KHR_lights_punctual, and `read` gives those of a file in `Import.lights`: points, spots and suns.
 
-**Levels of detail** share one file the way the extension MSFT_lod has them: `gltf.write_lods([fine, coarse, far])` puts the finest into the scene and names the others from it (top nodes `NAME_LOD0`, `NAME_LOD1`, …), so other programs show the finest.
+**Levels of detail** share one file the way the extension MSFT_lod has them: `gltf.write_lods([fine, coarse, far])` puts the finest into the scene and names the others from it (top nodes `NAME_LOD0`, `NAME_LOD1`, …), so other programs show the finest. `gltf.read_lods(bytes, gltf.Options {})` gives them all back, and `gltf.notes_of(bytes, file)` what the old file said of itself, for a tool that writes it again.
 `gltf.levels(bytes)` counts them, `gltf.Options { level: 2 }` reads one alone, with only its own meshes, materials and textures. `gltf.turn(mut m)` turns a model half round, between recipes (-Z) and files (+Z).
 `tools/bones model export NAME --save x.glb --lods "1,0.4,0.15" --atlas` does all of it for a recipe, reads the file back and compares.
 
 **Small files**: `gltf.write(m, true)`, or `--light` on the command line, which also bakes the model as a level would. Places stay exact; normals take 4 bytes instead of 12, colours 4 or 8 instead of 12, texture
 coordinates 4 instead of 8 where they stay inside of the picture. Other programs must know KHR_mesh_quantization for it. The same picture, and the same corners of two meshes, lie in any file once.
 `gltf.write(m, false, true)` is what `bones model export` uses: normals stay whole, colours and coordinates take 16 bits, and every program reads it without an extension.
+`jpeg: 92` in either, and in `write_lods`, stores pictures without holes as JPEG: painted maps of 2048 take 40 % of their PNG at 42 decibels, their relief is off by 1 degree on average.
 
 `write_obj`, `write_stl` and `write_ply` export too; `walker()` (skinned, morphing, two clips) and `swatches()` (every material feature) are models to test with.
 `tools/test.sh viewers` opens exported files in three.js and in the validator of Khronos (first `npm ci --prefix tools/test/viewers`).

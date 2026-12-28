@@ -23,6 +23,8 @@ struct Writer {
     small: bool = false
     /// Colours and texture coordinates in 16 bits each, indices in 8, where they fit.
     lean: bool = false
+    /// Quality of opaque pictures as JPEG, 0 for PNG.
+    jpeg: u32 = 0
 }
 /// The view for data of this kind and stride. All meshes share it, so that a model of many parts is hardly larger than one of few.
 fn Writer.view(mut w: Writer, kind: Kind, stride: u32 = 0) -> u64 {
@@ -158,8 +160,9 @@ priv fn section(mut out: std.bytes.Bytes, key: str, l: List) {
 /// Programs that read the file must know KHR_mesh_quantization, as this package and most others do.
 /// `lean`: vertex colours, and texture coordinates inside of the picture, in 16 bits instead of 32, right to a hundred-thousandth, and indices in 8 bits for meshes of up to 255 vertices. That asks for no
 /// extension, so every program reads it.
+/// `jpeg`: 1 to 100 stores pictures without holes as JPEG of that quality, which every program reads as well. Painted maps of 2048 take two fifths of their PNG at 93.
 /// Meshes of one node, as `read` hands them out, become one mesh with a material for each part of it.
-pub fn write(m: geo.Model, small: bool = false, lean: bool = false) -> Vec<u8> fails { Error } { emit(m, [], small, lean, [])? }
+pub fn write(m: geo.Model, small: bool = false, lean: bool = false, jpeg: u32 = 0) -> Vec<u8> fails { Error } { emit(m, [], small, lean, [], jpeg)? }
 /// Where nodes and meshes go in the file. A child that only shows one more mesh of its node, as `read` makes them, is no node there.
 priv struct Folded { node: Vec<u64> = [], gone: Vec<bool> = [], more: Vec<u64> = [], mesh: Vec<u64> = [] }
 priv fn folded(m: geo.Model) -> Folded {
@@ -203,8 +206,8 @@ priv fn folded(m: geo.Model) -> Folded {
     o
 }
 /// `far` are the top nodes of coarser versions of node 0: outside the scene, named by its MSFT_lod.
-fn emit(m: geo.Model, far: Vec<u64>, small: bool, lean: bool, lights: [Light]) -> Vec<u8> fails { Error } {
-    let w = Writer { accessors: list(), small, lean }
+fn emit(m: geo.Model, far: Vec<u64>, small: bool, lean: bool, lights: [Light], jpeg: u32 = 0) -> Vec<u8> fails { Error } {
+    let w = Writer { accessors: list(), small, lean, jpeg }
     let fold = folded(m)
     for g in m.meshes {
         let why = g.problem()
@@ -236,9 +239,13 @@ fn emit(m: geo.Model, far: Vec<u64>, small: bool, lean: bool, lights: [Light]) -
             pictures.push(same)
             continue
         }
-        let png = image.png_encode(image.Image { w: t.w, h: t.h, pixels: t.pixels.clone() }) catch { _ => fail Error { message: "texture ${images.n} is too large to write" } }
-        let v = w.picture(png)
-        let i = images.add("{\"bufferView\":$v,\"mimeType\":\"image/png\"}")
+        let plain = image.Image { w: t.w, h: t.h, pixels: t.pixels.clone() }
+        let holes = false
+        if jpeg > 0 { for i in 0..t.pixels.len() / 4 { if t.pixels[i * 4 + 3] != 255 { holes = true } } }
+        let photo = jpeg > 0 && !holes
+        let file = try { if photo { image.jpeg_encode(plain, std.num.min(jpeg, 100))? } else { image.png_encode(plain)? } } catch { _ => fail Error { message: "texture ${images.n} is too large to write" } }
+        let v = w.picture(file)
+        let i = images.add("{\"bufferView\":$v,\"mimeType\":\"image/${if photo { "jpeg" } else { "png" }}\"}")
         textures.add("{\"sampler\":0,\"source\":$i$ready}")
         pictures.push(.Some(i))
     }
