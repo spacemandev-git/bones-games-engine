@@ -30,3 +30,4 @@
 - `gltf`: a clip that is damaged is left out and named in the warnings; it no longer refuses the whole file. Draco and meshopt are named, with what to switch off in the export.
 - `cast.adopt`: clips move every mesh of a file whose meshes have a skeleton each, and a joint called `headbase` is the head.
 - `cast.adopt`: a weapon in the hand makes neither hand nor forearm thicker, and a plate on one shoulder no longer pushes that arm out.
+- `bones model export --light`: a model whose relief is baked was called changed on the way ("triangles or texture coordinates") though its file was right.
