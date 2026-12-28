@@ -1,0 +1,70 @@
+/// Direct lines to players in browsers, beside their WebSockets: the server's end. What is lost there holds up nothing. A visitor tells the card of a line in a message of the
+/// session, and gets ours back the same way, so both certificates are known before the first packet. Then their session moves over, and home again when
+/// the line dies (`Guest.hear`, `Guest.go_home`).
+namespace realm
+
+struct Lines {
+    host: rtc.Host
+    /// Our own addresses are for everybody, or only for those who are in the same network.
+    named: bool
+    port: u16
+    /// Whom to ask how the internet sees us, when no address of ours is public.
+    asks: bool
+    out: Vec<rtc.Packet> = []
+}
+fn Lines.open(d: RealmDesc, port: u16) -> Lines needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { std.sys.IoError, std.os.Errno } {
+    let host = rtc.Host.new(key_of(std.sys.Random.bytes(32)?))
+    host.most = d.players + 256
+    let r = if d.udp { found(d.address, d, port)? } else { ws.Reach {} }
+    if d.udp && d.lan && d.address.is_empty() && !d.stun.is_empty() && !r.ips.any({ a => rtc.is_public(a) }) { r = found(d.stun, d, port)? }
+    for a in r.ips { host.places.push(rtc.Address { ip: a, port: r.port.to_u32() }) }
+    if r.ask != 0 { host.ask(rtc.Address { ip: (r.ask >> 16).to_u32(), port: (r.ask & 0xffff).to_u32() }) }
+    Lines { host, named: r.named, port, asks: r.ask != 0 }
+}
+fn found(said: str, d: RealmDesc, port: u16) -> ws.Reach needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { std.sys.IoError } {
+    match ws.Reach.of(said, port, d.lan) {
+        .Ok(r) => r
+        .Err(why) => fail std.sys.IoError { kind: .Invalid, path: "--address: $why" }
+    }
+}
+/// For the owner, at the start.
+fn Lines.words(l: Lines) -> str {
+    if l.host.places.is_empty() { return "browsers come by WebSocket only" }
+    if l.asks { return "browsers get a direct line by UDP as soon as the internet has said where it sees us" }
+    let there = [a.text() for a in l.host.places if l.named || rtc.is_public(a.ip)]
+    if there.is_empty() { "this machine has no public address of its own: browsers outside this network come by WebSocket only, until --address says where they reach UDP port ${l.port}" } else { "browsers get a direct line by UDP at ${std.text.join(there, ", ")}" }
+}
+/// Whether a visitor counted for `share` (see `ws.address`) is told this address: one of a home network helps only those who are in it.
+fn tells(named: bool, share: u64, a: rtc.Address) -> bool { named || rtc.is_public(a.ip) || share >> 32 == 0xffff && !rtc.is_public((share & 0xffffffff).to_u32()) }
+
+/// Gives everybody who asked for a line its card.
+fn Realm.answer_cards(mut r: Realm, now: u64) {
+    if r.lines.host.seen is .Some(a) {
+        // With the port that a router forwards by the same number, and with the one it shows.
+        for p in [rtc.Address { ip: a.ip, port: r.lines.port.to_u32() }, a] { if !r.lines.host.places.contains(p) {
+            r.lines.host.places.retain({ q => !rtc.is_public(q.ip) || q.ip == a.ip })
+            r.lines.host.places.push(p)
+        } }
+    }
+    for i in 0..r.gate.guests.len() {
+        if r.gate.guests[i].card.is_empty() || r.gate.guests[i].parting != 0 { continue }
+        let card = std.mem.take(mut r.gate.guests[i].card)
+        let share = r.gate.guests[i].share
+        let named = r.lines.named
+        let ours: Option<Vec<u8>> = if r.lines.host.places.is_empty() { .Some([]) } else { r.lines.host.meet(now, r.gate.guests[i].session.id.to_u64(), card, { a => tells(named, share, a) }) }
+        if ours is .Some(c) { let _ = r.gate.guests[i].session.tell(CALL_CARD, c, true) }
+    }
+}
+fn Realm.line_heard(mut r: Realm, now: u64, from: u64, data: [u8]) {
+    if !r.lines.host.take(now, (from >> 16).to_u32(), (from & 0xffff).to_u32(), data) { return }
+    for m in move std.mem.take(mut r.lines.host.mail) { r.gate.heard(now, LINE | m.0, m.1) }
+}
+/// Sends what the lines have to say, and ends those of visitors who are gone.
+fn Realm.lines_out(mut r: Realm) needs { std.sys.Clock } {
+    for id in std.mem.take(mut r.gate.gone) { r.lines.host.drop(id) }
+    r.lines.host.flush(std.sys.Clock.now() / 1000000, mut r.lines.out)
+    for p in std.mem.take(mut r.lines.out) {
+        r.traffic.sent += p.data.len()
+        let _ = r.sockets.udp_send(ws.place(p.ip, p.port.to_u16()), p.data)
+    }
+}
