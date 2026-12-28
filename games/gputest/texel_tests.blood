@@ -1,0 +1,88 @@
+namespace gputest
+
+// Painted maps must arrive as they were painted: every texel in its place and its colour, and lines one texel wide, as seams between plates are, neither gone nor smeared,
+// also where the map comes as blocks.
+
+const PLATE: u32 = 128
+/// Plates in five colours with a grain of their own, and between them seams one texel wide: dark, bright, slanted and right beside each other.
+fn plates() -> Vec<u8> {
+    let tones: [[i32; 3]; 5] = [[64, 72, 58], [148, 134, 104], [38, 40, 46], [186, 60, 40], [96, 110, 128]]
+    let out: Vec<u8> = []
+    for y in 0..PLATE { for x in 0..PLATE {
+        let c = tones[((x / 23 + y / 19 * 2) % 5).to_u64()]
+        let grain = ((x * 7 + y * 13) % 5).to_i32() - 2
+        let line = if x % 23 == 0 || y % 19 == 0 { [12i32, 12, 14] } else if x % 23 == 1 && y % 38 > 19 { [220i32, 214, 196] } else if (x + y) % 61 == 0 { [240i32, 190, 40] } else { [c[0] + grain, c[1] + grain, c[2] + grain] }
+        for v in line { out.push(v.to_u8()) }
+        out.push(255)
+    } }
+    out
+}
+/// The upper left of a map, unlit, with `span` texels to a pixel.
+fn plate_shot(image: geo.Image, span: f32) -> Vec<u8> needs { rhi.Host } {
+    // Nothing that sharpens or smooths the finished picture.
+    let f = plain()
+    f.post = BARE
+    let b = gfx.Batch.new(f)
+    let m = geo.Mesh {}
+    // One triangle past the picture: along a line between two, a pixel looks at the part of it that each covers, up to half a pixel aside.
+    let end = SIDE.to_f32() * span / PLATE.to_f32()
+    for (x, y, u, v) in [(-0.5f32, 0.5f32, 0.0f32, 0.0f32), (-0.5, -1.5, 0.0, end * 2.0), (1.5, 0.5, end * 2.0, 0.0)] { let _ = m.add(math.Vec3.new(x, y, 0.0), math.Vec3.Z, u, v) }
+    m.idx = [0, 1, 2]
+    let id = b.add(geo.Model { meshes: [m], materials: [geo.Material { albedo: math.Vec3.ONE, albedo_tex: 0, paint: .Written }], textures: [image.clone()] })
+    b.push(id, math.Mat4.IDENTITY)
+    let px = shoot_from(mut f, mut b, gfx.parallel(math.Vec3.ZERO, math.Vec3.Z, 1.0), gfx.Environment {}, [])
+    b.free()
+    px
+}
+/// The light behind a number of a picture.
+fn lit_by(v: u8) -> f32 { if v <= 10 { v.to_f32() / 255.0 / 12.92 } else { ((v.to_f32() / 255.0 + 0.055) / 1.055).pow(2.4) } }
+/// How far a picture is from another: on average, and at most.
+fn strayed(a: [u8], b: [u8]) -> (f32, i32) {
+    let (sum, most): (i32, i32) = (0, 0)
+    for i in 0..a.len() { if i % 4 != 3 {
+        let d = (a[i].to_i32() - b[i].to_i32()).abs()
+        sum += d
+        most = std.num.max(most, d)
+    } }
+    (sum.to_f32() / (a.len() / 4 * 3).to_f32(), most)
+}
+/// How many texels of a thousand are off by what an eye sees beside the original.
+fn seen_off(a: [u8], b: [u8]) -> f32 {
+    let n: u32 = 0
+    for i in 0..a.len() / 4 { for c in 0..3u64 { if (a[i * 4 + c].to_i32() - b[i * 4 + c].to_i32()).abs() > 24 {
+        n += 1
+        break
+    } } }
+    n.to_f32() * 4000.0 / a.len().to_f32()
+}
+test "a painted map arrives texel for texel, and seams of one texel stay, plain and in blocks" {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let map = plates()
+        let (near, half): (Vec<u8>, Vec<u8>) = ([], [])
+        for y in 0..SIDE { for x in 0..SIDE { for c in 0..4u32 {
+            near.push(map[((y * PLATE + x) * 4 + c).to_u64()])
+            // From twice as far four texels share a pixel, in the light that they give together.
+            let sum: f32 = 0.0
+            for (i, j) in [(0u32, 0u32), (1, 0), (0, 1), (1, 1)] { sum += lit_by(map[(((y * 2 + j) % PLATE * PLATE + (x * 2 + i) % PLATE) * 4 + c).to_u64()]) * 0.25 }
+            half.push(((if sum <= 0.0031308 { sum * 12.92 } else { 1.055 * sum.pow(1.0 / 2.4) - 0.055 }) * 255.0).round().to_u8())
+        } } }
+        let plain = geo.Image { w: PLATE, h: PLATE, srgb: true, pixels: map.clone() }
+        let (a, b) = (strayed(plate_shot(plain, 1.0), near), strayed(plate_shot(plain, 2.0), half))
+        dbg("plain: ${a.0} on average and ${a.1} of 255 at most; from twice as far ${b.0} and ${b.1}")
+        assert a.1 == 0 && b.1 <= 4
+        let caps = rhi.caps()
+        for (family, there) in [(blocks.Family.Bc, caps.bc), (.Astc, caps.astc)] {
+            if !there { continue }
+            // As `tools/assets.sh texture` packs a model.
+            let file = try { blocks.cook(map, PLATE.to_u64(), PLATE.to_u64(), family.format(.Color), .Color, .Quick)?.texture.write()? } catch { blocks.Bad { .. } => [] }
+            let packed = geo.Image { ktx: file, ..plain.clone() }
+            let (c, d) = (strayed(plate_shot(packed, 1.0), near), strayed(plate_shot(packed, 2.0), half))
+            dbg("${family.name()}: ${c.0} on average and ${c.1} of 255 at most; from twice as far ${d.0} and ${d.1}")
+            // Where several lines cross in one block of 16 texels it has too few colours for them; nowhere else.
+            let off = seen_off(plate_shot(packed, 1.0), near)
+            dbg("${off} of 1000 texels are more than 24 of 255 off")
+            assert c.0 < 0.8 && c.1 < 96 && d.0 < 1.2 && d.1 < 72 && off < 4.0
+        }
+    }
+}

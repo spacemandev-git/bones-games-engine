@@ -5,6 +5,9 @@ namespace gfx
 
 /// Triangles that all copies of a mesh have together before it gets levels: about what ten more draw calls cost. Less is not worth the work.
 const LEVELS_WORTH: u64 = 30000
+/// Many different figures from files are as much work as many copies of one. Once those that bend, of so many triangles or more, have this many together, each gets levels.
+const LEVELS_FINE: u64 = 2000
+const LEVELS_CROWD: u64 = 100000
 /// Meshes with fewer have little to give. More than `LEVELS_MOST` are grounds and whole levels, which stand around the eye and are drawn in heaps; and thinning them out
 /// takes much memory for a while.
 const LEVELS_LEAST: u64 = 128
@@ -25,7 +28,7 @@ const LEVELS_SHINES: u64 = 16
 /// Who gets the levels of a mesh: a part, with its stamp, which tells whether it is still the same, and which of the surfaces it has.
 struct Heir { part: u32, stamp: u32, shine: u64 }
 /// A mesh on its way to its levels, for all parts that have it: models that differ in their material alone. `base`: what its indices count from as they were read.
-struct Thinning { alike: u64, heirs: Vec<Heir> = [], shines: Vec<f32> = [], base: u32, count: u32, radius: f32, pictured: bool, corners: Vec<u8> = [], order: Vec<u8> = [], skin: Vec<u8> = [], read: (u32, u32, u32), waited: u32 = 0, chain: Vec<fewer.Chain> = [], made: Vec<fewer.Level> = [], laid: Vec<Coarse> = [] }
+struct Thinning { alike: u64, heirs: Vec<Heir> = [], shines: Vec<f32> = [], base: u32, count: u32, radius: f32, pictured: bool, leant: bool, corners: Vec<u8> = [], order: Vec<u8> = [], skin: Vec<u8> = [], read: (u32, u32, u32), waited: u32 = 0, chain: Vec<fewer.Chain> = [], made: Vec<fewer.Level> = [], laid: Vec<Coarse> = [] }
 /// A level as the card keeps it: corners, what they hang on, triangles, and those once more for shadows.
 struct Coarse { corners: Vec<u32>, skin: Vec<u32>, tri: Vec<u32>, seen: Vec<u32>, pos: Vec<f32> = [], first: Vec<u32> = [] }
 
@@ -59,7 +62,7 @@ fn Batch.make_levels(mut b: Batch) needs { rhi.Host } {
     if b.thinning.len() < 2 && (busy || b.turns % LEVELS_LOOK == 0) && b.neediest() is .Some(p) {
         let q = b.parts[p.to_u64()]
         let size = if q.short { (q.count + 1) / 2 * 4 } else { q.count * 4 }
-        b.thinning.push(Thinning { alike: q.alike, base: q.base, count: q.count, radius: q.radius, pictured: q.shelf != 0, read: (rhi.read_start(q.vb, q.base.to_u64() * 32, q.words * 4), rhi.read_start(q.ib, q.from.to_u64() * 2, size.to_u64()), if q.skin.id != 0 { rhi.read_start(q.skin, 0, q.held()) } else { 0 }), corners: Vec.filled(q.words * 4, 0u8), skin: Vec.filled(q.held(), 0u8), order: Vec.filled(size.to_u64(), 0u8) })
+        b.thinning.push(Thinning { alike: q.alike, base: q.base, count: q.count, radius: q.radius, pictured: q.shelf != 0, leant: q.leant, read: (rhi.read_start(q.vb, q.base.to_u64() * 32, q.words * 4), rhi.read_start(q.ib, q.from.to_u64() * 2, size.to_u64()), if q.skin.id != 0 { rhi.read_start(q.skin, 0, q.held()) } else { 0 }), corners: Vec.filled(q.words * 4, 0u8), skin: Vec.filled(q.held(), 0u8), order: Vec.filled(size.to_u64(), 0u8) })
         let last = b.thinning.len() - 1
         b.find_heirs(last)
     }
@@ -83,18 +86,23 @@ fn Batch.has_heirs(b: Batch, t: Thinning) -> bool { t.heirs.any({ h => b.parts[h
 fn Batch.neediest(b: Batch) -> Option<u32> {
     let load: Vec<u64> = Vec.filled(b.parts.len(), 0u64)
     for l in b.lots { if l.live { for r in l.runs { load[r.part.to_u64()] += r.count.to_u64() } } }
-    let (best, most): (Option<u32>, u64) = (.None, LEVELS_WORTH - 1)
+    let crowd: u64 = 0
+    if held.models() { for p in 0..b.parts.len() { if b.parts[p].figure() { crowd += load[p] * b.parts[p].count.to_u64() / 3 } } }
+    let (best, most): (Option<u32>, u64) = (.None, 0)
     for p in 0..b.parts.len() {
         let q = b.parts[p]
         let all = load[p] * q.count.to_u64() / 3
         // With `BONES_DRAW=0` there is no buffer to read a mesh back from.
-        if all > most && !q.asked && !q.hidden && q.stamp != 0 && q.vb.id != 0 {
+        let least = if crowd >= LEVELS_CROWD && q.figure() { LEVELS_FINE } else { LEVELS_WORTH }
+        if all > most && all >= least && !q.asked && !q.hidden && q.stamp != 0 && q.vb.id != 0 {
             best = .Some(p.to_u32())
             most = all
         }
     }
     best
 }
+/// One of the fine figures that count as a crowd.
+fn Part.figure(p: Part) -> bool { p.kind == SKINNED && !p.hidden && p.count.to_u64() / 3 >= LEVELS_FINE }
 /// One step for a mesh; without `work` it only waits for the card. False when it has all its levels, or will never have any.
 fn Batch.further(mut b: Batch, mut t: Thinning, work: bool) -> bool needs { rhi.Host } {
     if t.chain.len() == 0 {
@@ -108,8 +116,8 @@ fn Batch.further(mut b: Batch, mut t: Thinning, work: bool) -> bool needs { rhi.
         if !b.has_heirs(t) { return false }
         if !work { return true }
         t.chain.push(fewer.Chain.of_all(soup_of(t.corners, t.skin, t.order, t.base, t.count, t.pictured), t.radius, t.shines))
-        // What lies in a page has to leave it for its levels.
-        if !t.heirs.any({ h => b.parts[h.part.to_u64()].page != NONE }) {
+        // What lies in a page has to leave it for its levels, and what has tangents hands them on.
+        if !t.leant && !t.heirs.any({ h => b.parts[h.part.to_u64()].page != NONE }) {
             t.corners = []
             t.order = []
         }
@@ -118,7 +126,7 @@ fn Batch.further(mut b: Batch, mut t: Thinning, work: bool) -> bool needs { rhi.
     }
     if !b.has_heirs(t) { return false }
     if t.chain[0].over {
-        if t.laid.len() == 0 { t.laid = [laid_out(l.soup) for l in t.made] }
+        if t.laid.len() == 0 { t.laid = [laid_out(l.soup, t.corners, t.leant) for l in t.made] }
         // One in each picture. The last comes first, and the order is always the same.
         while t.heirs.len() > 0 {
             let h = t.heirs.pop() ?? { break }
@@ -136,7 +144,21 @@ fn Batch.further(mut b: Batch, mut t: Thinning, work: bool) -> bool needs { rhi.
     }
     !t.chain[0].over || t.made.len() > 0
 }
-fn laid_out(s: fewer.Soup) -> Coarse { Coarse { corners: packed_soup(s), skin: s.skin.clone(), tri: s.tri.clone(), seen: by_place(s) } }
+/// `was`: the corners of the mesh itself; `leant`: they hold tangents.
+fn laid_out(s: fewer.Soup, was: [u8], leant: bool) -> Coarse {
+    let corners = packed_soup(s)
+    if held.models() && leant { lean(mut corners, handed_on(was, s.src)) }
+    Coarse { corners: move corners, skin: s.skin.clone(), tri: s.tri.clone(), seen: by_place(s) }
+}
+/// The tangents of the corners that those of a coarser mesh came from: the mean of two texture coordinates has none in its last bits.
+fn handed_on(was: [u8], from: [u32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(from.len() * 4)
+    for i in from {
+        let d = leaned([word(was, i.to_u64() * 8 + k) for k in 0..8u64], 0)
+        for x in [d.x, d.y, d.z, 1.0] { out.push(x) }
+    }
+    out
+}
 /// Lays the levels of a mesh behind it, into the same buffers: its corners behind those it has, its triangles behind its own, once as they are and once for shadows.
 fn Batch.join_levels(mut b: Batch, mut t: Thinning, h: Heir) needs { rhi.Host } {
     let p = h.part.to_u64()
