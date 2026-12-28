@@ -33,6 +33,7 @@ Run from the engine folder. `tools/bones help COMMAND` prints every option; an M
 | A running game in an art style | `tools/bones style list --what looks`; `tools/bones screenshot NAME --env BONES_STYLE=cel`; to keep it `style art=cel` in the scene |
 | Levels of a 2D game from a text and a seed | `tools/bones level show FILE --seed 3`, `level check`, `level many`; `tools/bones guide levels` |
 | Whether a village, dungeon, land or scene is good with other seeds too | `tools/bones world many "river village" --seeds 24`: a sheet, and what is wrong or dull in words; also a scene, a recipe, a game with a `survey_of` |
+| A finely detailed figure, ship or building with painted maps | `tools/bones sculpt guide`; `sculpt look FILE`, `sculpt export FILE --save build/x.glb` |
 | Towns and castles from pieces that fit | `tools/bones pieces print harbour --save build/mine.pieces`, `pieces check`, `pieces look`; `tools/bones pieces guide` |
 | Another look for drawings and models | `tools/bones style list`; `tools/bones style sheet --out build/styles.png`; then `--style NAME` on `sprite draw` and `model`, or `games/NAME/assets/styles.txt` for the whole game |
 | Texts a language of the game lacks | `tools/bones words NAME --lang ar` |

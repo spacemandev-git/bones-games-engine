@@ -1,0 +1,6 @@
+### Added
+- `tools/bones sculpt guide`, `look`, `export`: finely detailed figures, ships, buildings, rocks and bones from a text of parts and plates, as a light mesh with one set of painted maps (colour, relief, roughness, metal, glow) and, for figures, a skeleton with stances. `look` draws eight pictures, for our examples in 6 to 8 s, and says what a player would see that is wrong, from where, on which line, and what to do. Six examples lie in `library/sculpts`.
+- Package `sculpt`: the same as functions. Plain data without a graphics card, the same bytes on every machine. A game takes the finished `.glb` and does not name the package.
+
+### Known limits
+- Faces and bare hands are not made by `sculpt`: it dresses the body that `character` makes.
