@@ -307,7 +307,7 @@ tail kind=brush
 let wolf = cast.creature_from("greyback", recipe, cast.Options {})?     // then a `Being`, as below
 ```
 
-Forms: canine feline bear horse deer cattle boar hare lizard dragon bird wader raptor elephant. Lines: `beast body neck head ears horns legs tail wings spikes coat mane colours`;
+Forms: canine fox feline cat bear horse deer cattle boar hare lizard dragon bird eagle wader raptor elephant. `drawn as=0.8` keeps the thinner legs, smaller heads and loose tufts of before 0.9. Lines: `beast body neck head ears horns legs tail wings spikes coat mane colours`;
 the choices of each stand at the top of `wild.blood`, and a slip names them. Ready ones: wolf fox hound cat tiger lion bear horse stag bull boar hare elephant caiman dragon songbird heron raptor.
 They walk, trot and gallop by their speed. All know notice, hit, die, eat, rest, shake and attack; by their build also roar, sit, rear, pounce, fly and more (`creature.moves`).
 

@@ -355,6 +355,9 @@ tools/bones character export build/cow.txt --save build/cow.glb        # with th
 
 Views of an animal are `three side front back other behind top portrait face profile nape feet`. A name that is a person too, as `fox`, gives the person: `"a fox"` is the animal.
 
+Since 0.9 legs and heads are larger, a fox, a cat and an eagle have bodies of their own, and ruffs, manes and tails are masses of hair with a torn hem. Animals of older games get this by themselves;
+`drawn as=0.8` in the recipe keeps what was. If `check` says that a leg is under two pixels when the animal is small, `legs thick=1.2` is the cure.
+
 Bodies with another skeleton have recipes of their own kind, and their own walk: `thornback` (four to twelve legs, armoured), `gustling` (a feathered young beast), `grumm` (a brute on its knuckles).
 Change one by its lines, or begin with its text: `cast.creature_recipe("thornback")`.
 
