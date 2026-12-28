@@ -326,6 +326,7 @@ Each name links to a README with the API by example, and with measured costs and
 
 ### 3D modelling from text
 - **[model](engine/model/README.md)**: a recipe of a few lines becomes a finished model with parts, materials, wear, bones and clips.
+- **[sculpt](engine/sculpt/README.md)**: a figure, creature, vehicle or building from a text of shapes, plates and marks, painted where light, water and hands would leave their traces, with bones and maps.
   The tool draws it from all sides, cut open or at any moment of a clip, names faults such as floating parts or holes, measures what the recipe promises (`must leg on ground`), and says in words how it differs from a reference picture.
 
 ```sh
@@ -465,7 +466,7 @@ The package READMEs name further limits.
 
 ## Packages
 
-85 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+86 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
@@ -475,7 +476,7 @@ The package READMEs name further limits.
 | Motion | `phys` `vehicle` `cloth` `ruin` `fluid` `anim` `cast` `figure` |
 | Play | `kit` `logic` `nav` `net` `lobby` `rtc` `p256` `ws` `realm` `organ` `graft` `nerve` `wasm` `residents` |
 | Senses | `mixer` `video` `ui` `sprite` `art` `draw` `style` `puppet` `standee` `letters` `lines` `seq` `theatre` |
-| Making | `model` `live` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` `pilot` `tester` |
+| Making | `model` `live` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` `pilot` `tester` `sculpt` |
 
 How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 44 other suites), `tools/blood lint`.
 Use `tools/blood` instead of `blood`: it limits how many compilers run at once.

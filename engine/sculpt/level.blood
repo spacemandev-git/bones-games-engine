@@ -1,0 +1,53 @@
+namespace sculpt
+
+/// Two parts whose faces lie in one plane: where, how much of it, square metres, and which they are. On the screen the two flicker through each other.
+struct Level { at: math.Vec3, area: f32, a: u64, b: u64 }
+/// Looks from the light mesh of every part whether another part has its surface at the same place, and looks the same way there.
+fn Recipe.levelled(r: Recipe, m: geo.Model) -> Vec<Level> needs { std.tasks.Tasks } {
+    // The shape has the size of its text, the model `scale=` times that; what is returned is of the model.
+    let (size, back) = (r.wide(), 1.0 / r.scale)
+    // So near that from some steps away a screen no longer tells which is in front.
+    let (close, grain) = ((size * 0.0001).clamp(0.0001, 0.001), size * 0.006)
+    let all: Vec<Vec<Level>> = [[] for _p in r.parts]
+    par.chunks(mut all, 1) { i, mut out => {
+        for g in m.meshes { if g.name == r.parts[i].name && g.material == 0 {
+            for f in 0..g.idx.len() / 3 {
+                let (a, b, c) = (g.at(g.idx[f * 3].to_u64()).scale(back), g.at(g.idx[f * 3 + 1].to_u64()).scale(back), g.at(g.idx[f * 3 + 2].to_u64()).scale(back))
+                let up = b.sub(a).cross(c.sub(a))
+                let area = up.length() * 0.5
+                let n = up.normalize_or_zero()
+                let k = std.num.min((area.sqrt() / grain).ceil().to_u64(), 24)
+                for x in 0..k { for y in 0..k {
+                    let (u, v) = ((x.to_f32() + 0.5) / k.to_f32(), (y.to_f32() + 0.5) / k.to_f32())
+                    if u + v > 1.0 { u = 1.0 - u; v = 1.0 - v }
+                    let p = a.add(b.sub(a).scale(u)).add(c.sub(a).scale(v))
+                    // The light mesh lies a little off: the place on the shape itself counts.
+                    p = p.sub(n.scale(r.distance(i, p, 0.007)))
+                    for j in 0..r.parts.len() {
+                        if j == i || r.parts[j].flush || box_away(p, r.parts[j].lo, r.parts[j].hi) > 0.0 { continue }
+                        if r.distance(j, p, 0.007).abs() > close || r.lean(j, p, 0.007, close).dot(n) < 0.98 { continue }
+                        // Under a third part nobody sees it.
+                        let free = r.distance_all(p.add(n.scale(close * 8.0)), r.parts.len(), 0.007) > 0.0
+                        if !free { continue }
+                        let known = false
+                        for q in mut out[0] { if q.b == j { q.area += area / (k * k).to_f32(); known = true } }
+                        if !known { out[0].push(Level { at: p, area: area / (k * k).to_f32(), a: i, b: j }) }
+                    }
+                } }
+            }
+        } }
+    } }
+    // Both of a pair have looked, the smaller one more closely: the larger answer counts.
+    let o: Vec<Level> = []
+    for l in all { for q in l {
+        if q.area < size * size * 0.00004 { continue }
+        let known = false
+        for e in mut o { if e.a == q.b && e.b == q.a { known = true; if q.area > e.area { e.area = q.area; e.at = q.at } } }
+        if !known { o.push(q.clone()) }
+    } }
+    for q in mut o { q.at = q.at.scale(r.scale); q.area *= r.scale * r.scale }
+    o.sort_by({ x, y => if x.area > y.area { .Less } else if x.area < y.area { .Greater } else { .Equal } })
+    o
+}
+/// From one corner of its box to the other.
+fn Recipe.wide(r: Recipe) -> f32 { let (lo, hi) = r.box_of(); hi.sub(lo).length() }

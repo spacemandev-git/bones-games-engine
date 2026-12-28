@@ -1,0 +1,326 @@
+namespace sculpt
+
+// Boxes round lumps and parts, so that far places are not asked, and the sides of a tight body round some points.
+// And lists, made once for a part, of what can count at a place at all. They leave out only what could not change a single bit of the answer.
+
+/// Which of many pieces can count at a place: a coarse grid, and for each cell a list. Outside of it, or without one, all count.
+struct Few { lo: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, cell: f32 = 1.0, nx: u64 = 0, ny: u64 = 0, nz: u64 = 0, from: Vec<u32> = [], which: Vec<u16> = [] }
+/// The list for a place as a piece of `which`; -1: all count.
+fn Few.at(f: Few, p: math.Vec3) -> i64 {
+    if f.nx == 0 { return -1 }
+    let q = p.sub(f.lo).scale(1.0 / f.cell)
+    if !(q.x >= 0.0 && q.y >= 0.0 && q.z >= 0.0 && q.x < f.nx.to_f32() && q.y < f.ny.to_f32() && q.z < f.nz.to_f32()) { return -1 }
+    ((q.z.to_u64() * f.ny + q.y.to_u64()) * f.nx + q.x.to_u64()).to_i64()
+}
+/// An empty grid over a box, about `n` cells along its longest side.
+fn Few.over(lo: math.Vec3, hi: math.Vec3, n: f32) -> Few {
+    let e = hi.sub(lo)
+    let cell = (e.x.max(e.y).max(e.z) / n).max(0.0005)
+    Few { lo, cell, nx: (e.x / cell).to_u64() + 1, ny: (e.y / cell).to_u64() + 1, nz: (e.z / cell).to_u64() + 1 }
+}
+/// The middle of cell `i`, and how far the cell reaches from there.
+fn Few.mid(f: Few, i: u64) -> math.Vec3 { f.lo.add(v3((i % f.nx).to_f32() + 0.5, (i / f.nx % f.ny).to_f32() + 0.5, (i / (f.nx * f.ny)).to_f32() + 0.5).scale(f.cell)) }
+fn Few.wide(f: Few) -> f32 { f.cell * 0.8661 + 0.00001 }
+/// What of a bent pipe or a many-sided body counts where.
+fn Lump.listed(mut l: Lump) {
+    let n = l.line.len()
+    if l.form == .Loft {
+        if n < 6 { return }
+        let f = Few.over(l.lo.sub(math.Vec3.splat(0.03)), l.hi.add(math.Vec3.splat(0.03)), 28.0)
+        let d: Vec<f32> = Vec.filled(n, 0.0f32)
+        for c in 0..f.nx * f.ny * f.nz {
+            f.from.push(f.which.len().to_u32())
+            let (p, w, least) = (f.mid(c), f.wide(), 1.0e9f32)
+            for i in 1..n { d[i] = piece(l.line, i, p).0.sqrt(); least = least.min(d[i]) }
+            for i in 1..n { if d[i] - w <= least + w { f.which.push((i - 1).to_u16()) } }
+        }
+        f.from.push(f.which.len().to_u32())
+        l.few = move f
+        return
+    }
+    if l.form == .Hull {
+        if l.crisp {
+            l.pairs = []
+            for i in 0..n { for j in 0..n {
+                let c = l.line[i].dot(l.line[j]).clamp(-1.0, 1.0)
+                // As much of a blunt edge is cut as of a sharp one; one like a blade loses no more than the width.
+                l.pairs.push(if i == j || c < -0.995 { v2(-1.0e9, 0.0) } else { v2((((1.0 - c) / (1.0 + c)).sqrt() * 0.7071).min(1.0) * l.round, 1.0 / (2.0 + 2.0 * c).sqrt()) })
+            } }
+        }
+        if n < 7 { return }
+        let f = Few.over(l.lo.sub(math.Vec3.splat(0.03)), l.hi.add(math.Vec3.splat(0.03)), 12.0)
+        let k = l.round.max(0.0005)
+        for c in 0..f.nx * f.ny * f.nz {
+            f.from.push(f.which.len().to_u32())
+            let (p, w) = (f.mid(c), f.wide())
+            // A side that lies deeper than those before it by more than the rounding leaves the answer as it is.
+            let run: f32 = -1.0e9
+            if l.crisp {
+                // The highest side of all, and those that can still make an edge with it.
+                for i in 0..n { run = run.max(p.dot(l.line[i]) - l.thick[i]) }
+                for i in 0..n { if p.dot(l.line[i]) - l.thick[i] + w >= (run - w).min(-run - w) - l.round * 2.0 { f.which.push(i.to_u16()) } }
+                continue
+            }
+            for i in 0..n {
+                let e = p.dot(l.line[i]) - l.thick[i]
+                if e + w > run - k { f.which.push(i.to_u16()) }
+                run = run.max(e - w)
+            }
+        }
+        f.from.push(f.which.len().to_u32())
+        l.few = move f
+        return
+    }
+    if (l.form != .Limb && l.form != .Pipe) || n < 2 { return }
+    l.runs = []
+    let run: f32 = 0.0
+    for i in 0..n - 1 { l.runs.push(run); run += l.line[i + 1].sub(l.line[i]).length_sq().max(1.0e-12).sqrt() }
+    if n < 6 { return }
+    let f = Few.over(l.lo.sub(math.Vec3.splat(0.03)), l.hi.add(math.Vec3.splat(0.03)), 28.0)
+    let thick: f32 = 0.0
+    for t in l.thick { thick = thick.max(t) }
+    let ring = l.rings.y.abs() * thick * (1.0 + l.uneven)
+    let d: Vec<f32> = Vec.filled(n - 1, 0.0f32)
+    for c in 0..f.nx * f.ny * f.nz {
+        f.from.push(f.which.len().to_u32())
+        // Over a cell the distance to a slanting piece changes by at most 1.42 times the way.
+        let (p, w, least) = (f.mid(c), f.wide() * 1.42, 1.0e9f32)
+        for i in 0..n - 1 { d[i] = l.leg(p, i, false); least = least.min(d[i]) }
+        for i in 0..n - 1 { if d[i] - w <= least + w + ring { f.which.push(i.to_u16()) } }
+    }
+    f.from.push(f.which.len().to_u32())
+    l.few = move f
+}
+/// Of each guide of folds the pieces that can be the nearest; none at all where every guide is out of reach.
+fn Stamp.listed(mut s: Stamp, lo: math.Vec3, hi: math.Vec3) {
+    if s.mark != .Folds { return }
+    s.runs = []
+    for g in s.guides {
+        let (o, run): (Vec<f32>, f32) = ([], 0.0)
+        for k in 1..g.len() { o.push(run); run += g[k].sub(g[k - 1]).length().max(1.0e-6) }
+        s.runs.push(move o)
+    }
+    let f = Few.over(lo, hi, 20.0)
+    s.few = [f.clone() for _g in s.guides]
+    let d: Vec<f32> = []
+    for c in 0..f.nx * f.ny * f.nz {
+        let (p, w) = (f.mid(c), f.wide())
+        d = []
+        let all: f32 = 1.0e9
+        for g in s.guides { for k in 1..g.len() { let e = piece(g, k, p).0.sqrt(); d.push(e); all = all.min(e) } }
+        let first: u64 = 0
+        for i in 0..s.guides.len() {
+            let n = s.guides[i].len() - 1
+            s.few[i].from.push(s.few[i].which.len().to_u32())
+            if all - w < s.reach {
+                let least: f32 = 1.0e9
+                for k in 0..n { least = least.min(d[first + k]) }
+                for k in 0..n { if d[first + k] - w <= least + w { s.few[i].which.push((k + 1).to_u16()) } }
+            }
+            first += n
+        }
+    }
+    for i in 0..s.guides.len() { s.few[i].from.push(s.few[i].which.len().to_u32()) }
+}
+/// The square of the way from `p` to piece `k` of a line, how far along the piece the nearest place is, and how long the piece is.
+@inline fn piece(g: [math.Vec3], k: u64, p: math.Vec3) -> (f32, f32, f32) {
+    let e = g[k].sub(g[k - 1])
+    let l = e.length().max(1.0e-6)
+    let t = unit(p.sub(g[k - 1]).dot(e) / (l * l))
+    (p.distance_sq(g[k - 1].add(e.scale(t))), t, l)
+}
+fn Lump.bounded(l: Lump) -> Lump {
+    let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+    if l.form == .Hull || l.form == .Loft { return l.clone() }
+    match l.form {
+        .Limb | .Pipe => { for i in 0..l.line.len() {
+            lo = lo.min(l.line[i].sub(math.Vec3.splat(l.thick[i])))
+            hi = hi.max(l.line[i].add(math.Vec3.splat(l.thick[i])))
+        } }
+        .Body => { lo = v3(-1.0, -0.1, -0.4); hi = v3(1.0, 2.2, 0.4) }
+        .Slab => { for q in l.path.p { for z in [-l.size.z, l.size.z] {
+            let p = l.board.o.add(l.board.u.scale(q.x)).add(l.board.v.scale(q.y)).add(l.board.w.scale(z))
+            lo = lo.min(p)
+            hi = hi.max(p)
+        } } }
+        .Drawn => { for q in l.rows { for e in [0.0f32, 1.0] {
+            let y = if e == 0.0 { q.lo } else { q.hi }
+            let p = if l.long { v3(q.half, y, q.at) } else { v3(q.half, q.at, y) }
+            lo = lo.min(v3(l.at.x - p.x, p.y, p.z))
+            hi = hi.max(v3(l.at.x + p.x, p.y, p.z))
+        } } }
+        _ => {
+            let s = if l.form == .Ring { v3(l.size.x + l.round, l.round, l.size.z + l.round) } else { l.size }
+            let (x, y, z) = (l.turn.mul_vec3(math.Vec3.X).abs().scale(s.x), l.turn.mul_vec3(math.Vec3.Y).abs().scale(s.y), l.turn.mul_vec3(math.Vec3.Z).abs().scale(s.z))
+            let e = x.add(y).add(z)
+            lo = l.at.sub(e)
+            hi = l.at.add(e)
+        }
+    }
+    let o = l.clone()
+    o.lo = lo
+    o.hi = hi
+    o
+}
+/// How far a plate stands off at most, its thickness included.
+fn Part.high(s: Part) -> f32 {
+    let most: f32 = 0.0
+    for v in s.bulge { for x in v { most = most.max(x) } }
+    s.gap + s.thick + s.swell.max(0.0) + s.flare.x.max(s.flare.y).max(0.0) + most * 2.0
+}
+/// How far the plates below plate `i` stand off, all of them together.
+fn Recipe.under(r: Recipe, i: u64) -> f32 {
+    let (d, o) = (0.0f32, r.parts[i].over)
+    while o >= 0 { let q = o.to_u64(); if r.parts[q].over >= 0 { d += r.parts[q].high() }; o = r.parts[q].over }
+    d
+}
+/// The box round a part.
+fn Recipe.bound(mut r: Recipe, i: u64) {
+    if r.parts[i].over >= 0 {
+        // What stands far off a limb is still of that limb, and so are its marks.
+        let high = r.parts[i].high() + r.under(i)
+        r.parts[i].board.high = high
+        for t in mut r.parts[i].stamps { t.board.high = high }
+    }
+    let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+    for l in r.parts[i].lumps { if !l.carve {
+        lo = lo.min(l.lo)
+        hi = hi.max(l.hi)
+    } }
+    if r.parts[i].over >= 0 {
+        let b = r.parts[r.parts[i].over.to_u64()].clone()
+        let (a, z) = (b.lo, b.hi)
+        // What the outline leaves of the box below it.
+        let g = r.parts[i].board
+        let s = r.parts[i].path.clone()
+        if g.r == 0.0 && g.u.abs().x.max(g.u.abs().y).max(g.u.abs().z) < 0.999 {
+            // A slanting board: a deep box under the outline.
+            let (l1, h1) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+            for x in [s.lo.x, s.hi.x] { for y in [s.lo.y, s.hi.y] { for d in [-0.16f32, 0.16] {
+                let c = g.o.add(g.u.scale(x)).add(g.v.scale(y)).add(g.w.scale(d))
+                l1 = l1.min(c)
+                h1 = h1.max(c)
+            } } }
+            a = a.max(l1)
+            z = z.min(h1)
+        } else if g.r == 0.0 { for k in 0..3u32 {
+            let (u, v) = (part_of(g.u, k), part_of(g.v, k))
+            if u.abs() + v.abs() > 0.999 && (u.abs() > 0.999 || v.abs() > 0.999) {
+                let (p, q) = if u.abs() > 0.5 { (part_of(g.o, k) + s.lo.x * u, part_of(g.o, k) + s.hi.x * u) } else { (part_of(g.o, k) + s.lo.y * v, part_of(g.o, k) + s.hi.y * v) }
+                a = with_part(a, k, part_of(a, k).max(p.min(q)))
+                z = with_part(z, k, part_of(z, k).min(p.max(q)))
+            }
+        } }
+        else if s.p.len() > 0 {
+            let (l1, h1) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+            let below = r.under(i)
+            for y in [s.lo.y, s.hi.y] {
+                if g.ball { l1 = l1.min(g.o.sub(math.Vec3.splat(g.r * 1.45))); h1 = h1.max(g.o.add(math.Vec3.splat(g.r * 1.45))); continue }
+                let c = g.o.add(g.v.scale(y))
+                let e = v3((1.0 - g.v.x * g.v.x).max(0.0).sqrt(), (1.0 - g.v.y * g.v.y).max(0.0).sqrt(), (1.0 - g.v.z * g.v.z).max(0.0).sqrt()).scale(g.r * 1.9 + 0.02 + below)
+                l1 = l1.min(c.sub(e))
+                h1 = h1.max(c.add(e))
+            }
+            a = a.max(l1)
+            z = z.min(h1)
+        }
+        let e = r.parts[i].gap + r.parts[i].thick + r.parts[i].swell.max(0.0) + r.parts[i].flare.x.max(r.parts[i].flare.y).max(0.0) + if r.parts[i].bulge.any({ v => v.len() > 0 }) { 0.05 } else { 0.0 }
+        lo = lo.min(a.sub(math.Vec3.splat(e)))
+        hi = hi.max(z.add(math.Vec3.splat(e)))
+    }
+    // What its marks may rise is of the part too, or the net would end there with a hole.
+    let rise: f32 = 0.0
+    for t in r.parts[i].stamps { rise += match t.mark {
+        .Facets | .Raise => t.deep
+        .Craters => t.deep * 0.6
+        .Crest | .Folds => if t.step < 0.0 && t.mark == .Crest { 0.0 } else { t.deep }
+        _ => 0.0
+    } }
+    lo = lo.sub(math.Vec3.splat(rise))
+    hi = hi.add(math.Vec3.splat(rise))
+    if r.parts[i].mirror {
+        let x = lo.x.abs().max(hi.x.abs())
+        lo.x = -x
+        hi.x = x
+    }
+    r.parts[i].lo = lo
+    r.parts[i].hi = hi
+    for l in mut r.parts[i].lumps { l.listed() }
+    // A mirrored part is asked on its right side only.
+    let (a, z) = (lo.sub(math.Vec3.splat(0.02)), hi.add(math.Vec3.splat(0.02)))
+    if r.parts[i].mirror { a.x = -0.02 }
+    for t in mut r.parts[i].stamps { t.listed(a, z) }
+}
+/// Which marks the light mesh shows: those that change the outline of the whole thing, however small it is, and that its net is fine enough to hold.
+fn Recipe.weighed(mut r: Recipe) {
+    if r.parts.len() == 0 { return }
+    let (lo, hi) = r.box_of()
+    let small = (hi.sub(lo).length() / 2.0).clamp(0.2, 1.0)
+    for i in 0..r.parts.len() {
+        let cell = r.cell(i)
+        for t in mut r.parts[i].stamps {
+            let share: f32 = match t.mark {
+                .Crest => 3.4
+                // A line or a slit that is narrower than a few cells comes out ragged.
+                .Groove | .Crease | .Bolt | .Crack => if t.wide >= cell * 2.0 { 1.0 } else { 0.0 }
+                .Slats | .Bricks => 0.0
+                _ => 1.0
+            }
+            t.bulk = t.deep * share / small
+        }
+        for l in mut r.parts[i].lumps { if l.rings.x > 0.0 {
+            let thick: f32 = 0.0
+            for q in l.thick { thick = thick.max(q) }
+            l.ringed = l.rings.x >= cell * 5.0 && thick * l.rings.y / small >= 0.007
+        } }
+    }
+}
+/// Whether somebody outside can see the place `p` of a surface that looks along `n`: looks out from it several ways, over a grid of all parts, until
+/// one reaches the open. `turn` turns the ways, so that neighbours do not all look through the same gaps.
+fn Grid.seen(g: Grid, p: math.Vec3, n: math.Vec3, turn: f32) -> bool { g.looks(p, n, turn, { _q => -1.0 }) }
+/// The same where a slot may be narrower than the cells of the grid: what the grid takes for solid is asked once more from the parts themselves.
+fn Recipe.sees(r: Recipe, g: Grid, p: math.Vec3, n: math.Vec3, turn: f32) -> bool { g.looks(p, n, turn, { q => r.distance_all(q, r.parts.len(), 0.007) }) }
+/// `sure` says how far a place is from everything, where the grid says that it lies inside of something.
+fn Grid.looks(g: Grid, p: math.Vec3, n: math.Vec3, turn: f32, sure: math.Vec3 -> f32) -> bool {
+    let side = n.cross(if n.y.abs() < 0.8 { math.Vec3.Y } else { math.Vec3.X }).normalize_or_zero()
+    let up = n.cross(side)
+    let end = g.o.add(v3((g.nx - 2).to_f32(), (g.ny - 2).to_f32(), (g.nz - 2).to_f32()).scale(g.cell))
+    let first = p.add(n.scale(g.cell * 0.4))
+    // Straight out, then in rings that lie flatter and flatter: into a gap one looks along the surface.
+    for r in [(1.0f32, 1u32), (0.72, 5), (0.42, 8), (0.2, 10), (0.08, 12)] { for i in 0..r.1 {
+        let (sn, cs) = (turn * 2.3999632 + r.0 * 5.0 + i.to_f32() * 6.2831853 / r.1.to_f32()).sin_cos()
+        let flat = (1.0 - r.0 * r.0).max(0.0).sqrt()
+        let way = n.scale(r.0).add(side.scale(cs * flat)).add(up.scale(sn * flat))
+        let q = first
+        for k in 0..80u32 {
+            if q.x < g.o.x || q.y < g.o.y || q.z < g.o.z || q.x > end.x || q.y > end.y || q.z > end.z { return true }
+            let d = g.at(q)
+            // Leaving its own surface it is always near something.
+            if d < 0.0 && k > 0 {
+                // Deeper than a cell there is no slot.
+                if d < -g.cell || sure(q) < 0.0 { break }
+            }
+            q = q.add(way.scale((d * 0.6).max(g.cell * 0.4)))
+        }
+    } }
+    false
+}
+/// The sides of the tightest body round some points.
+fn sides_of(p: [math.Vec3]) -> (Vec<math.Vec3>, Vec<f32>) {
+    let (o, h): (Vec<math.Vec3>, Vec<f32>) = ([], [])
+    let n = p.len()
+    for i in 0..n { for j in i + 1..n { for k in j + 1..n {
+        let m = p[j].sub(p[i]).cross(p[k].sub(p[i]))
+        if m.length() < 1.0e-8 { continue }
+        for w in [m.normalize_or_zero(), m.normalize_or_zero().scale(-1.0)] {
+            let d = w.dot(p[i])
+            let out = false
+            for q in p { if w.dot(q) > d + 0.00002 { out = true; break } }
+            if out { continue }
+            let known = false
+            for a in 0..o.len() { if o[a].dot(w) > 0.9999 && (h[a] - d).abs() < 0.0002 { known = true } }
+            if !known { o.push(w); h.push(d) }
+        }
+    } } }
+    (move o, move h)
+}

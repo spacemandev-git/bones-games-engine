@@ -1,0 +1,125 @@
+namespace sculpt
+
+// Thinning a large net by many hands: it is cut into zones, each is thinned by itself with its border held, and what is left is joined again and thinned as
+// a whole, so that no border shows. How many zones there are depends on the net alone, never on how many threads there are.
+
+/// A piece of a net on its way to fewer triangles, and which points, triangles and points of the shape of the whole its own are.
+struct Zone { t: Thin = Thin {}, part: u64 = 0, points: Vec<u32> = [], tris: Vec<u32> = [], spots: Vec<u32> = [] }
+/// So many triangles are a zone's fair share; a net of less than two shares stays whole.
+const SHARE: u64 = 7000
+/// The triangles of each zone: the net is halved across its longest side until the shares are small enough.
+fn Thin.zones(t: Thin) -> Vec<Vec<u32>> {
+    let done: Vec<Vec<u32>> = []
+    // Those that are cut lie behind one another in here, and are looked at in turn.
+    let todo: Vec<Vec<u32>> = [[f.to_u32() for f in 0..t.tri.len() / 3]]
+    let mid = [t.p[t.tri[f * 3].to_u64()].add(t.p[t.tri[f * 3 + 1].to_u64()]).add(t.p[t.tri[f * 3 + 2].to_u64()]) for f in 0..t.tri.len() / 3]
+    let n: u64 = 0
+    while n < todo.len() {
+        let q = todo[n].clone()
+        n += 1
+        if q.len() < SHARE * 2 { done.push(q); continue }
+        let (lo, hi) = (mid[q[0].to_u64()], mid[q[0].to_u64()])
+        for f in q { lo = lo.min(mid[f.to_u64()]); hi = hi.max(mid[f.to_u64()]) }
+        let s = hi.sub(lo)
+        let ax: u32 = if s.x >= s.y && s.x >= s.z { 0 } else if s.y >= s.z { 1 } else { 2 }
+        let at = [part_of(mid[f.to_u64()], ax) for f in q]
+        at.sort_by({ (a: f32, b: f32) -> Ordering => if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal } })
+        let half = at[at.len() / 2]
+        let (a, b): (Vec<u32>, Vec<u32>) = ([], [])
+        for f in q { if part_of(mid[f.to_u64()], ax) < half { a.push(f) } else { b.push(f) } }
+        // All in one plane across it: no place to cut.
+        if a.is_empty() || b.is_empty() { done.push(q); continue }
+        todo.push(move a)
+        todo.push(move b)
+    }
+    done
+}
+/// Whether each point has triangles of more than one zone round it.
+fn Thin.borders(t: Thin, zones: [Vec<u32>]) -> Vec<bool> {
+    let (of, o): (Vec<u32>, Vec<bool>) = (Vec.filled(t.p.len(), NONE), Vec.filled(t.p.len(), false))
+    for z in 0..zones.len() { for f in zones[z] { for k in 0..3u64 {
+        let v = t.tri[f.to_u64() * 3 + k].to_u64()
+        if of[v] == NONE { of[v] = z.to_u32() } else if of[v] != z.to_u32() { o[v] = true }
+    } } }
+    o
+}
+/// One zone by itself.
+fn Thin.cut(t: Thin, part: u64, tris: [u32], border: [bool]) -> Zone {
+    let z = Zone { part, tris: tris.to_vec() }
+    let id: Vec<u32> = Vec.filled(t.p.len(), NONE)
+    let o = Thin {}
+    for f in tris {
+        for k in 0..3u64 {
+            let c = f.to_u64() * 3 + k
+            let v = t.tri[c].to_u64()
+            if id[v] == NONE {
+                id[v] = z.points.len().to_u32()
+                z.points.push(v.to_u32())
+                o.p.push(t.p[v])
+                o.held.push(border[v])
+                for i in 0..PL { o.q.push(t.q[v * PL + i]) }
+            }
+            o.tri.push(id[v])
+        }
+        if t.zone.len() > 0 { o.zone.push(t.zone[f.to_u64()]) }
+        let chain = NONE
+        let s = t.head[f.to_u64()]
+        while s != NONE {
+            let i = o.spot.len().to_u32()
+            z.spots.push(s)
+            o.spot.push(t.spot[s.to_u64()])
+            o.lax.push(t.lax[s.to_u64()])
+            o.look.push(t.look[s.to_u64()])
+            o.next.push(chain)
+            chain = i
+            s = t.next[s.to_u64()]
+        }
+        o.head.push(chain)
+    }
+    o.left = tris.len()
+    o.age = Vec.filled(o.p.len(), 0u32)
+    o.mark = Vec.filled(o.p.len(), 0u32)
+    o.chained()
+    z.t = move o
+    z
+}
+/// Hangs every corner on its point again.
+fn Thin.chained(mut t: Thin) {
+    t.first = Vec.filled(t.p.len(), NONE)
+    t.link = Vec.filled(t.tri.len(), NONE)
+    for i in 0..t.tri.len() {
+        let c = t.tri.len() - 1 - i
+        if t.tri[c] == NONE { continue }
+        t.link[c] = t.first[t.tri[c].to_u64()]
+        t.first[t.tri[c].to_u64()] = c.to_u32()
+    }
+}
+/// Puts what is left of its zones in the place of the net. Those of other parts are passed over.
+fn Thin.joined(mut t: Thin, part: u64, zones: [Zone]) {
+    let was = t.q.clone()
+    let left: u64 = 0
+    for z in zones {
+        if z.part != part { continue }
+        left += z.t.left
+        for i in 0..z.points.len() {
+            let v = z.points[i].to_u64()
+            t.p[v] = z.t.p[i]
+            // What fell onto a point of the border is known to one zone only.
+            for k in 0..PL { t.q[v * PL + k] = if z.t.held[i] { t.q[v * PL + k] + (z.t.q[i * PL + k] - was[v * PL + k]) } else { z.t.q[i * PL + k] } }
+        }
+        for f in 0..z.tris.len() {
+            let to = z.tris[f].to_u64()
+            for k in 0..3u64 { let v = z.t.tri[f * 3 + k]; t.tri[to * 3 + k] = if v == NONE { NONE } else { z.points[v.to_u64()] } }
+            let (s, chain) = (z.t.head[f], NONE)
+            while s != NONE {
+                let e = z.spots[s.to_u64()]
+                t.next[e.to_u64()] = chain
+                chain = e
+                s = z.t.next[s.to_u64()]
+            }
+            t.head[to] = chain
+        }
+    }
+    t.left = left
+    t.chained()
+}

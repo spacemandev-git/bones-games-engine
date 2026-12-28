@@ -25,7 +25,7 @@ after(() => { p.stdin.end(); rmSync(dir, { recursive: true, force: true }) })
 
 test('every creation loop is a tool with an action', async () => {
   const { tools } = (await ask('tools/list')).result
-  for (const n of ['model', 'mat', 'sound', 'vfx', 'terrain', 'town', 'pieces', 'level', 'scene', 'seq', 'sprite']) { const t = tools.find(t => t.name === n); assert.ok(t, n); assert.ok(t.inputSchema.properties.do.enum.length, n); assert.deepEqual(t.inputSchema.required, ['do']) }
+  for (const n of ['model', 'mat', 'sound', 'vfx', 'terrain', 'town', 'pieces', 'level', 'scene', 'seq', 'sprite', 'sculpt']) { const t = tools.find(t => t.name === n); assert.ok(t, n); assert.ok(t.inputSchema.properties.do.enum.length, n); assert.deepEqual(t.inputSchema.required, ['do']) }
   for (const n of ['guide', 'preflight']) assert.ok(tools.some(t => t.name === n), n)
 })
 test('one page teaches models, another drawings; the tools name it first and give it in one call, and the library uses few words that it lacks', async () => {
@@ -39,6 +39,22 @@ test('one page teaches models, another drawings; the tools name it first and giv
     for (const w of new Set(lines.flatMap(l => l.match(/(?<![#\w.])[A-Za-z_]\w*/g) ?? []))) if (!own.has(w)) (by[w] ??= []).push(f)
   }
   assert.ok(all.length > 80); for (const [w, l] of Object.entries(by)) assert.ok(l.length <= all.length / 10 || has.has(w), `${l.length} recipes write ${w}, such as ${l[0]}, and the page lacks it`)
+})
+test('a sculpt text is shown and written, and a slip is told with its line and the nearest word', async () => {
+  const f = 'build/make-test/cup.txt', t = 'sculpt cup\nmat clay #8a5a40 wear=(0.5,#c9a58a)\npart cup clay\n  limb (0,0,0) (0,0.1,0) r=0.03,0.04\n  limb (0,0.02,0) (0,0.12,0) r=0.025,0.034 cut\n  groove from=front deep=0.002 wide=0.003 (-0.05,0.08) (0.05,0.08)\n'; writeFileSync(join(ROOT, f), t)
+  assert.equal((await tool('sculpt', { do: 'guide' })).text, page('sculpt')); assert.ok(page('sculpt').length < 4600); assert.match((await tool('sculpt', { do: 'guide', what: 'groove' })).text, /deep= a number/)
+  const l = await tool('sculpt', { do: 'look', what: f, at: 'cup' }); assert.ok(!l.bad, l.text); assert.equal(l.pictures, 1); assert.match(l.text, /Not looked at: /)
+  const e = await tool('sculpt', { do: 'export', what: f, map: 256, most: 1500, save: 'build/make-test/cup.glb' }); assert.ok(!e.bad, e.text); assert.equal(readFileSync(join(ROOT, 'build/make-test/cup.glb')).toString('latin1', 0, 4), 'glTF')
+  writeFileSync(join(ROOT, f), t.replace('groove', 'grove')); const b = await tool('sculpt', { do: 'look', what: f }); assert.ok(b.bad); assert.match(b.text, /line 6: there is no word `grove`; did you mean `groove`\?/)
+})
+test('a piece of armour is a file of its own, which says where it is worn and what it hides', async () => {
+  const f = 'build/make-test/guard.txt', out = 'build/make-test/cuirass.glb', keep = { do: 'export', what: f, map: 256, most: 3000 }
+  writeFileSync(join(ROOT, f), 'sculpt guard\nbody age=30 sex=male build=strong height=1.8\npart suit iron mirror\n  flesh grow=0.004\nplate front over suit from=front gap=0.010 thick=0.007 steel mirror bone=chest\n  outline (0,1.48) (0.12,1.48) (0.15,1.20) (0,1.16)\nwear cuirass front slot=chest hides=chest,belly\n')
+  const e = await tool('sculpt', { ...keep, piece: 'cuirass', save: out }); assert.ok(!e.bad, e.text); assert.match(e.text, /worn: slot=chest layer=armour hides=chest,belly/)
+  const b = readFileSync(join(ROOT, out)), g = JSON.parse(b.toString('utf8', 20, 20 + b.readUInt32LE(12)))
+  assert.equal(g.asset.extras.gear, 'slot=chest layer=armour hides=chest,belly'); assert.ok(!g.animations?.length); for (const s of g.skins) assert.deepEqual(s.joints.map(j => g.nodes[j].name), ['chest'])
+  const no = await tool('sculpt', { ...keep, piece: 'curass', save: out }); assert.ok(no.bad); assert.match(no.text, /no piece `curass`; did you mean `cuirass`\?/)
+  const look = await tool('sculpt', { do: 'look', what: f, piece: 'cuirass' }); assert.ok(look.bad); assert.match(look.text, /takes no --piece/)
 })
 test('a set of pieces is printed, and the check names a missing piece with the line to add', async () => {
   const f = 'build/make-test/mine.pieces', r = await tool('pieces', { do: 'print', what: 'station', save: f }); assert.ok(!r.bad, r.text)

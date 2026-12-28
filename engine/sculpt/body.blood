@@ -1,0 +1,322 @@
+namespace sculpt
+
+// Figures: the flesh of a body as a shape, its skeleton, stances, what the hands hold, and which bones carry which corner.
+// A body comes in as a `geo.Model` with a skeleton, such as `cast.Cast.export` gives; this package makes none itself.
+
+/// A body made elsewhere in Bones, as a field, with the joints and weights it came with.
+struct Body {
+    /// Things to be held, by file.
+    things: Vec<(str, geo.Model)> = []
+    g: Grid, m: geo.Model, at: Vec<math.Vec3> = [], joints: Vec<u32> = [], weights: Vec<f32> = [], names: Vec<str> = [], where_: Vec<math.Vec3> = [], heads: Map<u64, u32> = Map.new(), next: Vec<u32> = [] }
+const REACH: f32 = 0.11
+fn to_tri(p: math.Vec3, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> f32 {
+    let (ab, ac, ap) = (b.sub(a), c.sub(a), p.sub(a))
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap))
+    if d1 <= 0.0 && d2 <= 0.0 { return ap.length_sq() }
+    let bp = p.sub(b)
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp))
+    if d3 >= 0.0 && d4 <= d3 { return bp.length_sq() }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 { return ap.sub(ab.scale(d1 / (d1 - d3))).length_sq() }
+    let cp = p.sub(c)
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp))
+    if d6 >= 0.0 && d5 <= d6 { return cp.length_sq() }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 { return ap.sub(ac.scale(d2 / (d2 - d6))).length_sq() }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 { return bp.sub(c.sub(b).scale((d4 - d3) / ((d4 - d3) + (d5 - d6)))).length_sq() }
+    let k = 1.0 / (va + vb + vc)
+    ap.sub(ab.scale(vb * k)).sub(ac.scale(vc * k)).length_sq()
+}
+fn cell_key(p: math.Vec3) -> u64 { let q = p.scale(50.0); ((q.x.floor() + 512.0).to_u64() << 40) | ((q.y.floor() + 512.0).to_u64() << 20) | (q.z.floor() + 512.0).to_u64() }
+fn Body.of(move m: geo.Model, cell: f32) -> Body needs { std.tasks.Tasks } {
+    let (p, joints, weights): (Vec<math.Vec3>, Vec<u32>, Vec<f32>) = ([], [], [])
+    let tri: Vec<u32> = []
+    for g in m.meshes {
+        let first = p.len().to_u32()
+        for i in 0..g.vertex_count() {
+            p.push(g.at(i))
+            for k in 0..4u64 { joints.push(g.joints[i * 4 + k]); weights.push(g.weights[i * 4 + k]) }
+        }
+        for i in g.idx { tri.push(first + i) }
+    }
+    let (lo, hi) = (p[0], p[0])
+    for q in p { lo = lo.min(q); hi = hi.max(q) }
+    let g = Grid.of(lo.sub(math.Vec3.splat(REACH)), hi.add(math.Vec3.splat(REACH)), cell)
+    let (nx, ny, o) = (g.nx, g.ny, g.o)
+    par.chunks(mut g.d, nx * ny * 4) { b, mut out => {
+        for d in mut out { d = REACH * REACH }
+        let (z0, deep) = (b * 4, out.len() / (nx * ny))
+        let (za, zb) = (o.z + (z0.to_f32()) * cell - REACH, o.z + (z0 + deep).to_f32() * cell + REACH)
+        for f in 0..tri.len() / 3 {
+            let (a, c, e) = (p[tri[f * 3].to_u64()], p[tri[f * 3 + 1].to_u64()], p[tri[f * 3 + 2].to_u64()])
+            let (l, h) = (a.min(c).min(e), a.max(c).max(e))
+            if h.z < za || l.z > zb { continue }
+            // Near by all places are asked, farther off only what is left: a ball round the triangle is enough of a test.
+            let (x0, x1) = (((l.x - 0.045 - o.x) / cell).max(0.0).to_u64(), std.num.min(((h.x + 0.045 - o.x) / cell).to_u64() + 1, nx))
+            let (y0, y1) = (((l.y - 0.045 - o.y) / cell).max(0.0).to_u64(), std.num.min(((h.y + 0.045 - o.y) / cell).to_u64() + 1, ny))
+            let mid = a.add(c).add(e).scale(1.0 / 3.0)
+            let r = a.distance(mid).max(c.distance(mid)).max(e.distance(mid))
+            for z in 0..deep { for y in y0..y1 { for x in x0..x1 {
+                let q = o.add(v3(x.to_f32(), y.to_f32(), (z0 + z).to_f32()).scale(cell))
+                let i = (z * ny + y) * nx + x
+                let far = q.distance(mid) - r
+                if far > 0.0 && far * far >= out[i] { continue }
+                let d = to_tri(q, a, c, e)
+                if d < out[i] { out[i] = d }
+            } } }
+        }
+        for d in mut out { d = d.sqrt() }
+    } }
+    // What a flood from outside does not reach is inside.
+    let n = g.d.len()
+    let wet: Vec<bool> = Vec.filled(n, false)
+    let todo: Vec<u64> = [0u64]
+    wet[0] = true
+    while todo.len() > 0 {
+        let i = todo.pop() ?? 0
+        let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny))
+        for (ok, j) in [(x > 0, i - std.num.min(i, 1)), (x + 1 < nx, i + 1), (y > 0, i - std.num.min(i, nx)), (y + 1 < ny, i + nx), (z > 0, i - std.num.min(i, nx * ny)), (z + 1 < g.nz, i + nx * ny)] {
+            if ok && !wet[j] && g.d[j] > cell * 0.62 { wet[j] = true; todo.push(j) }
+        }
+    }
+    // The skin itself is neither: there the sign comes from the side most neighbours are on.
+    let d2 = g.d.clone()
+    for i in 0..n { if !wet[i] {
+        let near = false
+        if d2[i] <= cell * 0.62 {
+            for j in [i + 1, i - std.num.min(i, 1), i + nx, i - std.num.min(i, nx), i + nx * ny, i - std.num.min(i, nx * ny)] { if j < n && wet[j] { near = true } }
+        }
+        g.d[i] = if near { d2[i] * 0.0 } else { -d2[i] }
+    } }
+    let s = Body { g: move g, at: move p, joints: move joints, weights: move weights, m: geo.Model {} }
+    s.next = Vec.filled(s.at.len(), 0xffffffffu32)
+    for i in 0..s.at.len() {
+        let k = cell_key(s.at[i])
+        if s.heads.lookup(k) is .Some(j) { s.next[i] = j }
+        s.heads.insert(k, i.to_u32())
+    }
+    let world: Vec<math.Mat4> = []
+    for q in m.nodes { world.push(if q.parent >= 0 { world[q.parent.to_u64()].mul(q.local.to_mat4()) } else { q.local.to_mat4() }) }
+    for j in m.skeletons[0].joints {
+        s.names.push(m.nodes[j.to_u64()].name.clone())
+        let w = world[j.to_u64()].w_axis
+        s.where_.push(v3(w.x, w.y, w.z))
+    }
+    s.m = move m
+    s
+}
+/// The field between the places of the grid, as a cubic spline: round where the grid is not.
+fn Body.away(s: Body, p: math.Vec3) -> f32 {
+    let g = s.g
+    let far = box_away(p, g.o, g.place(g.nx - 1, g.ny - 1, g.nz - 1))
+    if far > 0.0 { return far + REACH }
+    let q = p.sub(g.o).scale(1.0 / g.cell)
+    let (bx, by, bz) = (q.x.floor(), q.y.floor(), q.z.floor())
+    let (fx, fy, fz) = (q.x - bx, q.y - by, q.z - bz)
+    let side = [weights_of(fx), weights_of(fy), weights_of(fz)]
+    let sum: f32 = 0.0
+    for c in 0..8u32 {
+        let (x, y, z) = (side[0][(c & 1).to_u64()], side[1][(c >> 1 & 1).to_u64()], side[2][(c >> 2 & 1).to_u64()])
+        sum += x.1 * y.1 * z.1 * g.at(g.o.add(v3(bx + x.0, by + y.0, bz + z.0).scale(g.cell)))
+    }
+    sum
+}
+fn weights_of(f: f32) -> [(f32, f32); 2] {
+    let (a, b) = ((1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0, f * f * f / 6.0)
+    let (w1, w2) = ((4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0, 0.0f32)
+    w2 = 1.0 - a - b - w1
+    [(w1 / (a + w1) - 1.0, a + w1), (b / (w2 + b) + 1.0, w2 + b)]
+}
+/// The joints and weights of the nearest corner of the body.
+fn Body.held(s: Body, p: math.Vec3) -> ([u32; 4], [f32; 4]) {
+    let (best, at) = (1.0e9f32, 0u64)
+    for reach in [1i32, 3, 6] {
+        for x in -reach..reach + 1 { for y in -reach..reach + 1 { for z in -reach..reach + 1 {
+            if s.heads.lookup(cell_key(p.add(v3(x.to_f32(), y.to_f32(), z.to_f32()).scale(0.02)))) is .Some(h) {
+                let i = h
+                while i != 0xffffffff {
+                    let d = s.at[i.to_u64()].distance_sq(p)
+                    if d < best { best = d; at = i.to_u64() }
+                    i = s.next[i.to_u64()]
+                }
+            }
+        } } }
+        if best < 1.0e8 { break }
+    }
+    ([s.joints[at * 4], s.joints[at * 4 + 1], s.joints[at * 4 + 2], s.joints[at * 4 + 3]], [s.weights[at * 4], s.weights[at * 4 + 1], s.weights[at * 4 + 2], s.weights[at * 4 + 3]])
+}
+fn Body.joint(s: Body, name: str, end: str) -> i32 {
+    for i in 0..s.names.len() { if s.names[i] == name || s.names[i] == "$name$end" { return i.to_i32() } }
+    -1
+}
+fn Body.node(s: Body, name: str, end: str) -> i32 {
+    for i in 0..s.m.nodes.len() { let n = s.m.nodes[i].name; if n == name || n == "$name$end" { return i.to_i32() } }
+    -1
+}
+fn Body.held_things_at(s: Body, file: str) -> i32 { for i in 0..s.things.len() { if s.things[i].0 == file { return i.to_i32() } }; -1 }
+/// Where every joint stands in a pose and how it is turned from rest, in the axes of the world.
+fn Body.posed(s: Body, q: Pose, at: [math.Vec3]) -> (Vec<math.Vec3>, Vec<math.Quat>) {
+    let (to, by): (Vec<math.Vec3>, Vec<math.Quat>) = ([], [])
+    for i in 0..s.m.nodes.len() {
+        let n = s.m.nodes[i]
+        let up = n.parent.to_i64()
+        let base = if up >= 0 { by[up.to_u64()] } else { math.Quat.IDENTITY }
+        let here = if up >= 0 { to[up.to_u64()].add(base.mul_vec3(at[i].sub(at[up.to_u64()]))) } else { at[i] }
+        let end = if n.name.ends_with("_l") { "_l" } else { "_r" }
+        let own = base
+        for t in q.turns {
+            let left = n.name == "${t.0}_l"
+            if n.name == t.0 || left || n.name == "${t.0}_r" { own = own.mul(if left { turn_of([t.1.x, -t.1.y, -t.1.z]) } else { turn_of([t.1.x, t.1.y, t.1.z]) }) }
+        }
+        for g in q.reaches {
+            if !g.joint.ends_with(end) { continue }
+            let leg = g.joint.starts_with("foot")
+            let (a, b, c) = (s.node(if leg { "thigh" } else { "arm" }, end), s.node(if leg { "shin" } else { "fore" }, end), s.node(g.joint, ""))
+            if a < 0 || b < 0 || c < 0 { continue }
+            let (pa, pb, pc) = (at[a.to_u64()], at[b.to_u64()], at[c.to_u64()])
+            if i.to_i32() == a {
+                let (l1, l2) = (pb.distance(pa), pc.distance(pb))
+                let way = g.a.sub(here)
+                let d = way.length().clamp((l1 - l2).abs() + 0.001, (l1 + l2) * 0.999)
+                let u = way.normalize_or_zero()
+                let v = g.b.sub(here)
+                v = v.sub(u.scale(v.dot(u))).normalize_or_zero()
+                let cs = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)).clamp(-1.0, 1.0)
+                own = math.Quat.from_rotation_arc(own.mul_vec3(pb.sub(pa)).normalize_or_zero(), u.scale(cs).add(v.scale((1.0 - cs * cs).max(0.0).sqrt()))).mul(own)
+            }
+            if i.to_i32() == b { own = math.Quat.from_rotation_arc(own.mul_vec3(pc.sub(pb)).normalize_or_zero(), g.a.sub(here).normalize_or_zero()).mul(own) }
+        }
+        let (h, f, x, p) = (s.node("hand", end), s.node("fingers", end), s.node("index", end), s.node("pinky", end))
+        if h >= 0 && f >= 0 && x >= 0 && p >= 0 {
+            let along = at[f.to_u64()].sub(at[h.to_u64()]).normalize_or_zero()
+            let palm = along.cross(at[p.to_u64()].sub(at[x.to_u64()])).normalize_or_zero().scale(if end == "_r" { 1.0 } else { -1.0 })
+            for g in q.points { if g.joint == n.name && n.name == "hand$end" { own = framed(along, palm, g.a, g.b) } }
+            for g in q.grips { if g.0 == "hand$end" { for w in ["index", "fingers", "curl", "ring", "pinky", "thumb"] { if n.name.starts_with(w) && n.name.ends_with(end) {
+                let k = if w == "thumb" { 0.45f32 } else { 1.0 }
+                own = own.mul(math.Quat.from_axis_angle(along.cross(palm).normalize_or_zero(), g.1 * 0.017453292 * k))
+            } } } }
+        }
+        to.push(here)
+        by.push(own)
+    }
+    (move to, move by)
+}
+/// How far a place is from a bone, in thicknesses of it.
+fn Bone.away(b: Bone, p: math.Vec3) -> f32 {
+    let (ab, ap) = (b.tip.sub(b.at), p.sub(b.at))
+    let t = unit(ap.dot(ab) / ab.length_sq().max(1.0e-9))
+    ap.sub(ab.scale(t)).length() / b.wide
+}
+/// Joints, weights and poses. A part with a bone of its own rides on it stiffly; all others bend softly.
+fn Recipe.dress(r: Recipe, mut m: geo.Model, own: [u64]) {
+    let first = m.nodes.len()
+    if r.body is .Some(body) {
+        r.dress_as(body, mut m, own)
+        return
+    }
+    for b in r.bones {
+        let base = if b.parent >= 0 { r.bones[b.parent.to_u64()].at } else { math.Vec3.ZERO }
+        m.nodes.push(geo.Node { name: b.name.clone(), parent: if b.parent >= 0 { first.to_i32() + b.parent } else { -1 }, local: math.Transform.from_rotation_translation(math.Quat.IDENTITY, b.at.sub(base)) })
+    }
+    m.skeletons = [geo.Skeleton { joints: [(first + i).to_u32() for i in 0..r.bones.len()], inverse_bind: [math.Mat4.from_rotation_translation(math.Quat.IDENTITY, b.at.scale(-1.0)) for b in r.bones] }]
+    for i in 0..m.meshes.len() {
+        let s = r.parts[own[i]]
+        m.nodes[i].skin = 0
+        for v in 0..m.meshes[i].vertex_count() {
+            let p = m.meshes[i].at(v)
+            let end = if p.x >= 0.0 { "_r" } else { "_l" }
+            let (j, w): ([u32; 4], [f32; 4]) = ([0u32; 4], [0.0; 4])
+            if !s.bone.is_empty() {
+                w[0] = 1.0
+                for k in 0..r.bones.len() { if r.bones[k].name == s.bone || r.bones[k].name == "${s.bone}$end" { j[0] = k.to_u32() } }
+            } else {
+                for k in 0..r.bones.len() {
+                    let n = r.bones[k].name
+                    // The other side has no say away from the middle.
+                    if p.x.abs() > 0.02 && ((n.ends_with("_r") && p.x < 0.0) || (n.ends_with("_l") && p.x > 0.0)) { continue }
+                    let q = 1.0 / r.bones[k].away(p).max(0.05).pow(5.0)
+                    let at: u64 = 4
+                    while at > 0 && q > w[at - 1] { at -= 1 }
+                    if at == 4 { continue }
+                    let z: u64 = 3
+                    while z > at { w[z] = w[z - 1]; j[z] = j[z - 1]; z -= 1 }
+                    w[at] = q
+                    j[at] = k.to_u32()
+                }
+                let sum = w[0] + w[1] + w[2] + w[3]
+                for z in 0..4u64 { w[z] = w[z] / sum }
+            }
+            for z in 0..4u64 { m.meshes[i].joints.push(j[z]); m.meshes[i].weights.push(w[z]) }
+        }
+    }
+    for q in r.poses {
+        let c = geo.Clip { name: q.name.clone(), duration: 1.0, tracks: [] }
+        for t in q.turns { for k in 0..r.bones.len() {
+            let n = r.bones[k].name
+            let left = n == "${t.0}_l"
+            if n != t.0 && !left && n != "${t.0}_r" { continue }
+            let a = if left { turn_of([t.1.x, -t.1.y, -t.1.z]) } else { turn_of([t.1.x, t.1.y, t.1.z]) }
+            c.tracks.push(geo.Track { node: (first + k).to_u32(), path: .Rotation, times: [0.0, 1.0], values: [a.x, a.y, a.z, a.w, a.x, a.y, a.z, a.w] })
+        } }
+        m.clips.push(move c)
+    }
+}
+/// The skeleton of the body, its weights for what is soft, one joint for what is stiff.
+fn Recipe.dress_as(r: Recipe, body: Body, mut m: geo.Model, own: [u64]) {
+    let first = m.nodes.len().to_i32()
+    for n in body.m.nodes { m.nodes.push(geo.Node { name: n.name.clone(), parent: if n.parent >= 0 { first + n.parent } else { -1 }, local: n.local }) }
+    let k = body.m.skeletons[0]
+    m.skeletons = [geo.Skeleton { joints: [j + first.to_u32() for j in k.joints], inverse_bind: k.inverse_bind.clone() }]
+    for i in 0..m.meshes.len() {
+        let s = r.parts[own[i]]
+        m.nodes[i].skin = 0
+        for v in 0..m.meshes[i].vertex_count() {
+            let p = m.meshes[i].at(v)
+            let (j, w) = if s.bone.is_empty() { body.held(p) } else { ([std.num.max(body.joint(s.bone, if p.x >= 0.0 { "_r" } else { "_l" }), 0).to_u32(), 0, 0, 0], [1.0f32, 0.0, 0.0, 0.0]) }
+            for z in 0..4u64 { m.meshes[i].joints.push(j[z]); m.meshes[i].weights.push(w[z]) }
+        }
+    }
+    // The moves of the body come along.
+    for c in body.m.clips { m.clips.push(geo.Clip { name: c.name.clone(), duration: c.duration, tracks: [geo.Track { node: t.node + first.to_u32(), ..t.clone() } for t in c.tracks] }) }
+    let rest = model.pose(body.m, "", 0.0)
+    let at = [w.transform_point3(math.Vec3.ZERO) for w in rest]
+    let round: Vec<math.Quat> = []
+    for n in body.m.nodes {
+        let q = turn_in(n.local)
+        round.push(if n.parent >= 0 { round[n.parent.to_u64()].mul(q) } else { q })
+    }
+    for q in r.poses {
+        let (to, by) = body.posed(q, at)
+        let c = geo.Clip { name: q.name.clone(), duration: 1.0, tracks: [] }
+        for i in 0..body.m.nodes.len() {
+            let p = body.m.nodes[i].parent
+            let up = if p >= 0 { by[p.to_u64()].mul(round[p.to_u64()]) } else { math.Quat.IDENTITY }
+            let z = up.conjugate().mul(by[i].mul(round[i]))
+            c.tracks.push(geo.Track { node: first.to_u32() + i.to_u32(), path: .Rotation, times: [0.0, 1.0], values: [z.x, z.y, z.z, z.w, z.x, z.y, z.z, z.w] })
+        }
+        m.clips.push(move c)
+        for h in q.holds {
+            // What is held hangs on the hand so that it stands at its place in this pose.
+            let j = body.node(h.joint, "")
+            if j < 0 { continue }
+            let (back, k) = (by[j.to_u64()].mul(round[j.to_u64()]).conjugate(), body.held_things_at(h.file))
+            if k < 0 { continue }
+            let g = body.things[k.to_u64()].1
+            let (mats, maps, meshes, nodes) = (m.materials.len().to_i32(), m.textures.len().to_i32(), m.meshes.len().to_i32(), m.nodes.len().to_i32())
+            m.nodes.push(geo.Node { name: "held", parent: first + j, local: math.Transform.from_rotation_translation(back.mul(framed(v3(0.0, 0.0, -1.0), math.Vec3.Y, h.aim, h.up)), back.mul_vec3(h.at.sub(to[j.to_u64()]))) })
+            for x in g.nodes { m.nodes.push(geo.Node { name: x.name.clone(), parent: if x.parent >= 0 { nodes + 1 + x.parent } else { nodes }, local: x.local, mesh: if x.mesh >= 0 { x.mesh + meshes } else { -1 } }) }
+            for x in g.meshes { let y = x.clone(); y.material += mats.to_u32(); m.meshes.push(move y) }
+            for x in g.textures { m.textures.push(x.clone()) }
+            for x in g.materials {
+                let y = x
+                if y.albedo_tex >= 0 { y.albedo_tex += maps }
+                if y.normal_tex >= 0 { y.normal_tex += maps }
+                if y.orm_tex >= 0 { y.orm_tex += maps }
+                if y.emissive_tex >= 0 { y.emissive_tex += maps }
+                m.materials.push(y)
+                m.material_names.push("held")
+            }
+        }
+    }
+}

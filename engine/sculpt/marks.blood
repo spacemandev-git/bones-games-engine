@@ -1,0 +1,212 @@
+namespace sculpt
+
+/// Height of a stamp over the surface, metres, and how much of the place it covers.
+fn Stamp.at(s: Stamp, p: math.Vec3, dot: f32) -> (f32, f32) {
+    if s.mark == .Grain {
+        let q = v3(p.dot(s.board.u), p.dot(s.board.v) / s.stretch, p.dot(s.board.w)).scale(1.0 / s.wide)
+        let n = model.noise3(q, 3)
+        let m = model.noise3(q.scale(2.1), 4)
+        // Soft lumps, or with `ridge` sinews with sharp furrows between them.
+        return ((if s.step < 0.0 { 1.0 - (n * 0.7 + m * 0.3).abs() * 2.0 } else { n * 0.75 + m * 0.25 }) * s.deep, 0.0)
+    }
+    if s.mark == .Folds { return s.folds(p) }
+    if s.mark == .Cover { return (0.0, 0.0) }
+    if s.mark == .Layers { return (s.beds(p) * s.deep, 0.0) }
+    if s.mark == .Facets { return (broken_stone(p.scale(0.6 / s.wide)) * s.deep, 0.0) }
+    if s.mark == .Craters { let (h, m) = s.craters(p); return (h * s.deep, m * 0.4) }
+    let (q, z) = s.board.on(p)
+    if z <= 0.0 { return (0.0, 0.0) }
+    // A line is never thinner than the map can draw.
+    let wide = if s.mark == .Groove { s.wide.max(dot * if s.deep < 0.0022 { 1.3 } else { 1.9 }) } else if s.mark == .Paint && !s.path.shut { s.wide.max(dot * 2.0) } else { s.wide }
+    let half = wide * 0.5
+    if s.mark == .Crease {
+        // A fold of hide, bone or cloth: a sharp furrow with a round lip on its left, thin at both ends, never quite straight.
+        if s.path.away(q) > wide * 2.0 + s.step * (s.stretch - 1.0) { return (0.0, 0.0) }
+        let e = q.add(v2(model.noise3(v3(q.x, q.y, 0.3).scale(0.16 / wide), 81), model.noise3(v3(q.x, q.y, 0.3).scale(0.16 / wide), 82)).scale(wide * 0.7))
+        let (d, at) = s.path.near_side(e)
+        let i = (d / s.step).round().clamp(0.0, s.stretch - 1.0)
+        let x = (d - i * s.step) / wide
+        let long = s.path.long()
+        let t = unit(at / long)
+        let m = (smooth(0.0, 0.3, t) * smooth(0.0, 0.4, 1.0 - t)).sqrt() / (1.0 + i * 0.45)
+        let h = if x < 0.0 { -(-x * x * 9.0).exp() } else { -(-x * x * 60.0).exp() + 0.75 * smooth(0.02, 0.32, x) * (1.0 - smooth(0.40, 1.6, x)) }
+        return (h * s.deep * m, unit(-h) * m)
+    }
+    if s.mark == .Crack {
+        if s.path.away(q) > wide * 2.0 { return (0.0, 0.0) }
+        // Stone breaks in straight pieces.
+        let e = q.add(v2(planar(v3(q.x, q.y, 0.3).scale(0.22 / wide), 81), planar(v3(q.x, q.y, 0.3).scale(0.22 / wide), 82)).scale(wide * 1.1))
+        let (d, at) = s.path.near(e)
+        let m = cracked(d, at, s.path.long(), wide)
+        return (-s.deep * m, m)
+    }
+    if s.path.away(q) > wide + 0.004 { return (0.0, 0.0) }
+    match s.mark {
+        .Groove => {
+            let d = s.path.near(q).0.abs()
+            // Cut with a tool: steep walls and a flat ground.
+            let m = 1.0 - ramp(half * 0.6, half, d)
+            (-s.deep * m, m)
+        }
+        .Ribs => {
+            let (d, at) = s.path.near(q)
+            let m = 1.0 - smooth(half * 0.8, half, d.abs())
+            (s.deep * m * (at * 3.14159265 / s.step).sin().abs().sqrt(), m)
+        }
+        .Inset | .Raise | .Paint => {
+            // An open line of paint is as wide as it says: letters are made of these.
+            let d = s.path.near(q).0 + if s.mark == .Paint && !s.path.shut { -half } else { s.inner }
+            let m = 1.0 - ramp(-s.wide.max(0.0008), 0.0, d)
+            (if s.mark == .Raise { s.deep * m } else if s.mark == .Inset { -s.deep * m } else { 0.0 }, if d < 0.0 { 1.0 } else { 0.0 })
+        }
+        .Crest => {
+            // A bend in the metal: straight up to a sharp ridge, or down to one with `dent`.
+            let m = unit(1.0 - s.path.near(q).0.abs() / s.wide)
+            (s.deep * m * if s.step < 0.0 { -1.0 } else { 1.0 }, 0.0)
+        }
+        .Slats => {
+            let d = s.path.near(q).0
+            let m = 1.0 - ramp(-0.0015, 0.0, d)
+            let t = q.dot(s.way) / s.step
+            let f = t - t.floor()
+            (-s.deep * m * (if f < 0.7 { 0.25 + 0.5 * f / 0.7 } else { 1.0 }), if d < 0.0 { 1.0 } else { 0.0 })
+        }
+        .Bolt => {
+            let d: f32 = 1.0e9
+            for c in s.path.p { d = d.min(c.distance(q)) }
+            let head = 1.0 - ramp(half * 0.78, half, d)
+            let moat = (1.0 - smooth(half * 0.15, half * 0.4, (d - half * 1.2).abs())) * 0.6
+            (s.deep * (head - moat), if d < half { 1.0 } else { 0.0 })
+        }
+        .Bricks => {
+            // Every brick has a width, a place, a slant and a chipped corner of its own; a few have sunk in.
+            let d = s.path.near(q).0
+            if d > 0.0 { return (0.0, 0.0) }
+            let (near0, own, tilt) = s.brick(q)
+            let near = if s.board.r > 0.0 && !s.board.ball { near0.min(-d) } else { near0 }
+            // One brick is cut sharp, the next has a worn edge three times as wide.
+            let edge = (own * 37.0 + 50.0).fract()
+            let m = 1.0 - ramp(half * (0.45 + 0.35 * edge), half * (1.05 + 1.5 * edge * edge), near)
+            (-s.deep * m + (own * 0.5 + tilt * 0.6 - smooth(0.42, 0.48, -own) * 0.6) * s.deep * (1.0 - m), m)
+        }
+        _ => (0.0, 0.0)
+    }
+}
+fn broken(i: f32, a: f32) -> f32 { smooth(-0.22, 0.30, model.noise3(v3(i * 0.71 + 0.3, a * 0.16, 0.5), 87)) }
+/// Folds that flow along the guides: sharp broken furrows with round backs between them, narrow where the guides meet.
+fn Stamp.folds(s: Stamp, p: math.Vec3) -> (f32, f32) {
+    let (sum, all, along, d0, d1): (f32, f32, f32, f32, f32) = (0.0, 0.0, 0.0, 1.0e9, 1.0e9)
+    for i in 0..s.guides.len() {
+        let g = s.guides[i]
+        let (best, at) = (1.0e18f32, 0.0f32)
+        let c = if s.few.len() > 0 { s.few[i].at(p) } else { -1 }
+        if c < 0 { for k in 1..g.len() { let (d, t, l) = piece(g, k, p); if d < best { best = d; at = s.runs[i][k - 1] + l * t } } } else {
+            let f = s.few[i]
+            let (from, to) = (f.from[c.to_u64()].to_u64(), f.from[c.to_u64() + 1].to_u64())
+            // Every guide is out of reach here.
+            if from == to { return (0.0, 0.0) }
+            for j in f.which[from..to] { let k = j.to_u64(); let (d, t, l) = piece(g, k, p); if d < best { best = d; at = s.runs[i][k - 1] + l * t } }
+        }
+        let d = best.sqrt().max(1.0e-5)
+        if d < d0 { d1 = d0; d0 = d } else if d < d1 { d1 = d }
+        let w = 1.0 / (d * d.sqrt())
+        sum += w * i.to_f32()
+        all += w
+        along += w * at
+    }
+    let fade = 1.0 - smooth(s.reach * 0.6, s.reach, d0)
+    if fade <= 0.0 { return (0.0, 0.0) }
+    let gap = ((d0 + d1) / s.stretch).max(s.wide)
+    if s.step < 0.0 {
+        let long: f32 = 0.0
+        for i in 0..s.guides.len() { let m = s.runs[i].len(); long += (s.runs[i][m - 1] + s.guides[i][m].distance(s.guides[i][m - 1])) / s.guides.len().to_f32() }
+        return s.draped(p, sum / all, along / all, if s.guides[0][0].distance(s.guides[0][s.guides[0].len() - 1]) < s.wide * 0.3 { 1.0e9 } else { long }, gap, fade)
+    }
+    // Chance is asked at one scale for the whole stamp, or it would tremble where the guides draw together.
+    let own = s.wide * 5.0
+    let a = along / all / own
+    let y = sum / all * s.stretch + model.noise3(p.scale(0.30 / own), 85) * 0.75 + model.noise3(p.scale(0.9 / own), 86) * 0.16
+    let c = y.floor()
+    let f = y - c
+    // Every furrow is broken, deep here and gone there, and of changing width.
+    let (u, v) = (broken(c, a), broken(c + 1.0, a))
+    let w = 0.10 + 0.08 * model.noise3(v3(c * 0.71, a * 0.3, 3.5), 88)
+    let valley = (u * (-(f / w) * (f / w)).exp()).max(v * (-((1.0 - f) / w * 1.9) * ((1.0 - f) / w * 1.9)).exp())
+    let back = f.sqrt() * (1.0 - f) * 2.6 * mixf(u, v, f)
+    let soft = (u * (1.0 - smooth(0.0, 0.42, f))).max(v * (1.0 - smooth(0.0, 0.2, 1.0 - f)))
+    let size = unit(gap / (s.wide * 3.0)) * fade
+    ((back * 0.7 - valley) * s.deep * size, unit(valley * 0.85 + soft * 0.30) * fade)
+}
+/// Bricks in rows `step` high, about `stretch` long: how far the next joint is, how this one differs from others, and how it leans here.
+fn Stamp.brick(s: Stamp, q: math.Vec2) -> (f32, f32, f32) {
+    let y = q.y / s.step
+    y += model.noise3(v3(0.5, y * 0.8, 9.5), 74) * 0.26
+    let row = y.floor()
+    let x = q.x / s.stretch + if row - (row * 0.5).floor() * 2.0 > 0.5 { 0.5 } else { 0.0 } + model.noise3(v3(row * 0.77 + 0.3, 0.5, 2.5), 76) * 0.25
+    let i = x.floor()
+    let (lo, hi) = (i + joint(i, row), i + 1.0 + joint(i + 1.0, row))
+    if x < lo { hi = lo; i -= 1.0; lo = i + joint(i, row) } else if x > hi { lo = hi; i += 1.0; hi = i + 1.0 + joint(i + 1.0, row) }
+    let (fx, fy) = ((x - lo).min(hi - x) * s.stretch, (y - row).min(1.0 - y + row) * s.step)
+    let own = model.noise3(v3(i * 0.77 + 0.4, row * 0.77 + 0.4, 0.5), 77)
+    let corner = v3(i * 0.77 + if x - lo < hi - x { 0.2 } else { 0.6 }, row * 0.77 + if y - row < 0.5 { 0.2 } else { 0.6 }, 7.5)
+    // Straight sides; corners are knocked off flat, some far in, most a little, and small bites are gone from the edges.
+    let near = fx.min(fy).min((fx + fy) * 0.70710678 - s.step * (0.02 + 0.24 * smooth(0.15, 0.7, model.noise3(corner, 78))))
+    let bite = planar(v3(q.x, q.y, 0.5).scale(5.0 / s.step), 79)
+    near -= (bite - 0.35).max(0.0) * s.wide * 1.6 + 0.12 * s.wide * planar(v3(q.x, q.y, 0.5).scale(2.0 / s.step), 80)
+    (near, own, (x - (lo + hi) * 0.5) * model.noise3(corner.floor().scale(0.77).add(v3(own, 0.3, 0.2)), 81) + (y - row - 0.5) * own)
+}
+fn joint(i: f32, row: f32) -> f32 { model.noise3(v3(i * 0.77 + 0.4, row * 0.77 + 0.4, 5.5), 73) * 0.42 }
+/// What part `k` is made of at a place: the last stamp with a material of its own counts. A painted field that wears has lost `rubbed` metres from its border.
+fn Recipe.mat_at(r: Recipe, k: u64, p: math.Vec3, rubbed: f32) -> u32 {
+    let s = r.parts[k]
+    let q = s.fold(p)
+    let m = s.mat
+    if s.worn { for o in r.parts { if o.flush && o.over == k.to_i32() {
+        let f = o.fold(p)
+        let (b, z) = o.board.on(f)
+        if z > 0.0 && o.path.away(b) <= 0.0 && o.path.near(b).0 < 0.0 {
+            m = o.mat
+            for t in o.stamps { if t.mat >= 0 && t.at(f, r.dot).1 > 0.5 { m = t.mat.to_u32() } }
+        }
+    } } }
+    for t in s.stamps { if t.only * p.x < 0.0 { continue }; 
+        if t.mat < 0 || t.at(q, r.dot).1 <= 0.5 { continue }
+        if rubbed > 0.0 && t.mark == .Paint && t.path.shut {
+            let far = r.mats[t.mat.to_u64()].wear * rubbed
+            if far > 0.0 && t.path.near(t.board.on(q).0).0 + t.inner > -far { continue }
+        }
+        m = t.mat.to_u32()
+    }
+    m
+}
+/// How far the next rim of the plate, groove or inset is: painters let a soft shade run from there.
+fn Recipe.line_near(r: Recipe, k: u64, p: math.Vec3) -> f32 {
+    let s = r.parts[k]
+    let q = s.fold(p)
+    let d: f32 = 0.05
+    if s.over >= 0 { d = d.min(s.path.near(s.board.on(q).0).0.abs()) }
+    for t in s.stamps {
+        if (t.mark != .Groove && t.mark != .Inset && t.mark != .Raise) || t.only * p.x < 0.0 { continue }
+        let (b, z) = t.board.on(q)
+        if z > 0.0 && t.path.away(b) < d { d = d.min(t.path.near(b).0.abs()) }
+    }
+    d
+}
+/// How dark the seams are at a place: a deep one is nearly black, a shallow one a grey hair; open ends run out.
+fn Recipe.seam(r: Recipe, k: u64, p: math.Vec3) -> f32 {
+    let s = r.parts[k]
+    let q = s.fold(p)
+    let d: f32 = 0.0
+    for t in s.stamps {
+        if (t.mark != .Groove && t.mark != .Bricks && t.mark != .Crease && t.mark != .Folds && t.mark != .Crack) || t.mat >= 0 || t.only * p.x < 0.0 { continue }
+        let e = t.at(q, r.dot)
+        if t.mark == .Bricks { d = d.max(smooth(0.35, 0.9, e.1) * 0.8); continue }
+        if t.mark == .Crease || t.mark == .Folds || t.mark == .Crack { d = d.max(e.1 * 0.92 * smooth(0.0002, 0.003, t.deep)); continue }
+        let m = e.1
+        if m <= 0.0 { continue }
+        let at = t.path.near(t.board.on(q).0).1
+        let end = if t.path.shut { 1.0f32 } else { mixf(0.45, 1.0, smooth(0.0, 0.03, at.min(t.path.long() - at))) }
+        d = d.max(m * end * mixf(0.34, 1.0, smooth(0.0008, 0.0055, t.deep)) * (0.85 + 0.3 * model.noise3(p.scale(26.0), 51)))
+    }
+    unit(d)
+}

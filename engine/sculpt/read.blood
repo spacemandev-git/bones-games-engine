@@ -1,0 +1,684 @@
+namespace sculpt
+
+/// Why a text cannot be made: the line and what to write instead.
+pub struct Bad { pub why: str }
+/// What a text needs from outside: the words behind `body`, and the names behind `hold`.
+pub struct Asked { pub body: str, pub things: Vec<str> }
+/// Read this first, fetch what it names, then call `read`.
+pub fn asked(text: str) -> Asked {
+    let a = Asked { body: "", things: [] }
+    for l in text.split("\n") {
+        let w = words(l.trim())
+        if w.len() < 2 { continue }
+        if w[0] == "body" { a.body = std.text.join([q.clone() for q in w[1..w.len()]], " ") }
+        if w[0] == "hold" && !a.things.any({ t => t == w[1] }) { a.things.push(w[1].clone()) }
+    }
+    a
+}
+/// The recipe in a text. `body`: the figure it asked for, with its skeleton, facing -Z. `things`: what the hands hold, by the names it asked for.
+pub fn read(text: str, move body: Option<geo.Model>, move things: Vec<(str, geo.Model)>) -> Recipe needs { std.tasks.Tasks } fails { Bad } {
+    let b: Option<Body> = .None
+    if body is .Some(m) {
+        if m.skeletons.len() == 0 || m.meshes.len() == 0 { fail Bad { why: "the body has no skeleton" } }
+        let o = Body.of(m.clone(), 0.006)
+        o.things = move things
+        b = .Some(move o)
+    }
+    Recipe.read(text, move b)?
+}
+/// The words of a line; brackets hold together.
+fn words(l: str) -> Vec<str> {
+    let (o, from, deep): (Vec<str>, u64, i32) = ([], 0, 0)
+    for i in 0..=l.len() {
+        let c = if i < l.len() { l.byte(i) } else { ' ' }
+        if c == '(' || c == '[' { deep += 1 }
+        if c == ')' || c == ']' { deep -= 1 }
+        if (c == ' ' && deep == 0) || i == l.len() {
+            if i > from { o.push(l[from..i].clone()) }
+            from = i + 1
+        }
+    }
+    o
+}
+fn number(t: str) -> f32 fails { Bad } {
+    let x = (std.num.parse_f64(t.trim()) catch { _ => fail Bad { why: "\"$t\" is not a number" } }).to_f32()
+    if !(x.abs() <= 10000.0) { fail Bad { why: "\"$t\" is larger than anything here" } }
+    x
+}
+fn numbers(t: str) -> Vec<f32> fails { Bad } { [number(w)? for w in t.replace("(", "").replace(")", "").split(",") if !w.trim().is_empty()] }
+fn word_of(a: [str], name: str, or: str) -> str { for w in a { if w.starts_with("$name=") { return w[name.len() + 1..w.len()].clone() } }; or.clone() }
+/// `#c04020`, or a colour word that `model` knows.
+fn color(t: str) -> math.Vec3 fails { Bad } {
+    let .Some(known) = model.colour(t) else { fail Bad { why: "\"$t\" is not a colour such as #c04020" } }
+    if t.len() != 7 { return known }
+    let c: [f32; 3] = [0.0; 3]
+    for k in 0..3u64 { c[k] = (std.num.parse_u64_radix(t[k * 2 + 1..k * 2 + 3], 16) ?? 0).to_f32() }
+    linear(v3(c[0] / 255.0, c[1] / 255.0, c[2] / 255.0))
+}
+/// A material under a name that `model` knows, such as steel, with what age does to it, or one of a plain colour.
+fn stock(name: str, from: str) -> Mat fails { Bad } {
+    let .Some(f) = model.finish_of(from, 3) else {
+        let c = color(from) catch { _ => fail Bad { why: "\"$from\" is neither a colour such as #c04020 nor a material${meant(from, model.finish_names())}" } }
+        return Mat { name: name.clone(), color: c }
+    }
+    let c = f.mat.albedo
+    let bare = if f.bare.length() > 0.0 { f.bare } else { c.scale(1.8).min(math.Vec3.splat(0.9)) }
+    Mat { name: name.clone(), color: c, rough: f.mat.rough, metal: f.mat.metal, wear: unit(f.wear * 1.6), worn: bare, dirt: 0.7, dirty: f.grime.scale(0.5), mottle: unit(f.uneven * 3.0), second: c.scale(0.6) }
+}
+/// Longer texts and more parts are a slip, and would take minutes.
+const MOST_LINES: u64 = 4000
+const MOST_PARTS: u64 = 400
+/// The largest thing that is told in its own size, metres; whatever is larger is told in small and says `scale=`.
+const LARGEST: f32 = 6.0
+/// Materials of the engine need no line of their own: `part blade steel`.
+fn Recipe.known_mats(mut r: Recipe, l: Line) {
+    let k = l.w[0]
+    for w in l.w[1..l.w.len()] {
+        let n = if w.starts_with("mat=") { w[4..w.len()].clone() } else if k == "part" || k == "plate" { w.clone() } else { continue }
+        if r.mat_named(n) >= 0 || !model.finish_names().contains(n) { continue }
+        r.mats.push(stock(n, n) catch { Bad { .. } => continue })
+    }
+}
+/// What only the end of a text shows: parts without a shape, bones that are not there, things too large to be laid out.
+fn Recipe.whole_enough(r: Recipe) fails { Bad } {
+    if r.parts.len() == 0 { fail Bad { why: "there is no part yet: `part NAME MATERIAL`, then its lumps in the lines below" } }
+    if r.parts.len() > MOST_PARTS { fail Bad { why: "${r.parts.len()} parts are more than $MOST_PARTS; make two things of it" } }
+    let bones = if r.body is .Some(b) { b.names.clone() } else { [b.name.clone() for b in r.bones] }
+    for s in r.parts {
+        let at = "line ${s.line}: `${s.name}`"
+        if s.over < 0 && !s.lumps.any({ l => !l.carve }) { fail Bad { why: "$at has no shape: lines such as `ball (0,1,0) r=0.1` are missing below it${if s.lumps.len() > 0 { ", for all it has is `cut`" } else { "" }}" } }
+        if s.over >= 0 && s.path.p.len() < 3 { fail Bad { why: "$at has no `outline (0,1.2) (0.1,1.2) (0.1,1.0)` below it" } }
+        for l in s.lumps {
+            if l.form == .Drawn && l.rows.len() < 2 { fail Bad { why: "$at: `drawn` needs two lines `row HEIGHT HALF FRONT BACK` below it, or more" } }
+            if l.form == .Body && r.body.is_none() { fail Bad { why: "$at: `flesh` needs a line `body` at the beginning" } }
+        }
+        if !s.bone.is_empty() && !bones.any({ b => b == s.bone || b == "${s.bone}_r" }) { fail Bad { why: "$at: there is no bone `${s.bone}`${meant(s.bone, bones)}" } }
+        let d = s.hi.sub(s.lo)
+        let wide = d.x.max(d.y).max(d.z)
+        if !(wide <= LARGEST) { fail Bad { why: "$at is ${wide.round()} m large: tell it in small, $LARGEST m at most, and write scale= into the first line" } }
+    }
+}
+struct Line { w: Vec<str>, no: u64 }
+fn Line.has(l: Line, name: str) -> bool { for w in l.w { if w == name { return true } }; false }
+fn Line.text(l: Line, name: str) -> str { word_of(l.w, name, "") }
+fn Line.nums(l: Line, name: str) -> Vec<f32> fails { Bad } { numbers(l.text(name))? }
+fn Line.num(l: Line, name: str, or: f32) -> f32 fails { Bad } { let n = l.nums(name)?; if n.len() > 0 { n[0] } else { or } }
+/// All words that are only numbers in brackets: points.
+fn Line.points(l: Line) -> Vec<Vec<f32>> fails { Bad } { [numbers(w)? for w in l.w if w.starts_with("(")] }
+fn at3(n: [f32]) -> math.Vec3 fails { Bad } { if n.len() < 3 { fail Bad { why: "a place in space has three numbers" } }; v3(n[0], n[1], n[2]) }
+/// `from=front`, `back`, `side` (+x), `top`, `bottom`; `from=(yaw,pitch) at=(x,y,z)`, right and up as one sees them who looks at it; `round=(a),(b) r=0.1`.
+/// `wrap=0.1`: bent round the place `at` with that radius, so that lengths count along the surface.
+fn board_of(l: Line, or: Board, body: Option<Body>) -> Board fails { Bad } {
+    let b = board_flat(l, or, body)?
+    let w = l.num("wrap", 0.0)?
+    if w > 0.0 { b.r = w; b.ball = true }
+    b
+}
+fn board_flat(l: Line, or: Board, body: Option<Body>) -> Board fails { Bad } {
+    let f = l.text("from")
+    let a = l.text("around")
+    if !a.is_empty() && !a.starts_with("(") {
+        // Round a bone by its name: degrees from the front over the outside, and shares of its length.
+        let .Some(b) = body else { fail Bad { why: "around=$a needs a `body`" } }
+        let next = match a { "arm" => "fore", "fore" => "hand", "thigh" => "shin", "shin" => "foot", "hand" => "fingers", "foot" => "toe", "hips" => "spine", "spine" => "chest", "chest" => "neck", "neck" => "head", "index" => "index_mid", "index_mid" => "index_tip", "fingers" => "curl", "curl" => "fingers_tip", "ring" => "ring_mid", "ring_mid" => "ring_tip", "pinky" => "pinky_mid", "thumb" => "thumb_tip", "toe" => "", _ => fail Bad { why: "around= knows arm, fore, hand, thigh, shin, foot, hips, spine, chest and neck, not `$a`" } }
+        let (i, j) = (b.joint(a, "_r"), b.joint(next, "_r"))
+        if i < 0 || j < 0 { fail Bad { why: "the body has no joint $a" } }
+        let (p, q) = (b.where_[i.to_u64()], b.where_[j.to_u64()])
+        let v = q.sub(p).normalize_or_zero()
+        let w = v3(0.0, 0.0, -1.0).sub(v.scale(-v.z)).normalize_or_zero()
+        let u = w.cross(v)
+        if u.x < 0.0 { u = u.scale(-1.0) }
+        // How thick it is there, from its middle outwards.
+        let (sum, mid) = (0.0f32, p.mix(q, 0.5))
+        for k in 0..8u32 {
+            let (sn, cs) = (k.to_f32() * 0.7853982).sin_cos()
+            let t: f32 = 0.006
+            while t < 0.25 && b.away(mid.add(u.scale(sn * t)).add(w.scale(cs * t))) < 0.0 { t += 0.004 }
+            sum += t / 8.0
+        }
+        return Board { o: p, u, v, w, r: sum, long: p.distance(q) }
+    }
+    if !a.is_empty() {
+        let n = numbers(a)?
+        if n.len() < 7 || n[6] <= 0.0 { fail Bad { why: "around= takes two places and how thick it is there: around=(x,y,z),(x,y,z),0.05" } }
+        let (p, q) = (v3(n[0], n[1], n[2]), v3(n[3], n[4], n[5]))
+        let v = q.sub(p).normalize_or_zero()
+        // Nought degrees is the front, and they grow towards +x.
+        let w = v3(0.0, 0.0, -1.0).sub(v.scale(-v.z)).normalize_or_zero()
+        if w.length_sq() < 0.5 { w = v3(0.0, 1.0, 0.0).sub(v.scale(v.y)).normalize_or_zero() }
+        let u = w.cross(v)
+        if u.x < 0.0 { u = u.scale(-1.0) }
+        return Board { o: p, u, v, w, r: n[6] }
+    }
+    let at = l.nums("at")?
+    let o = if at.len() == 3 { at3(at)? } else { math.Vec3.ZERO }
+    match f {
+        "" => or, "front" => Board { o, u: math.Vec3.X, v: math.Vec3.Y, w: v3(0.0, 0.0, -1.0) }, "back" => Board { o, u: math.Vec3.X, v: math.Vec3.Y, w: math.Vec3.Z }
+        "side" => Board { o, u: math.Vec3.Z, v: math.Vec3.Y, w: math.Vec3.X }, "top" => Board { o, u: math.Vec3.X, v: math.Vec3.Z, w: math.Vec3.Y }, "bottom" => Board { o, u: math.Vec3.X, v: math.Vec3.Z, w: v3(0.0, -1.0, 0.0) }
+        _ => {
+            let n = numbers(f)?
+            if n.len() < 2 { fail Bad { why: "from= takes front, back, side, top, bottom or (yaw,pitch)" } }
+            let e = axes(n[0], n[1])
+            // What one sees to the right of whoever looks at it.
+            let k: f32 = 0.017453292
+            let (s, c) = ((if n.len() > 2 { n[2] } else { 0.0 }) * k).sin_cos()
+            Board { o, u: e.right.scale(c).add(e.up.scale(s)), v: e.up.scale(c).sub(e.right.scale(s)), w: e.back }
+        }
+    }
+}
+/// Who draws from the front means the front of the part. A part that lies wholly behind the board would get no mark at all: then the board goes to its middle.
+fn Recipe.reaching(r: Recipe, b: Board, k0: u64) -> Board {
+    let k = k0
+    while r.parts[k].over >= 0 { k = r.parts[k].over.to_u64() }
+    let (near, far) = (-1.0e9f32, 1.0e9f32)
+    for l in r.parts[k].lumps { if !l.carve { for c in 0..8u32 {
+        let p = v3(if c & 1 == 0 { l.lo.x } else { l.hi.x }, if c & 2 == 0 { l.lo.y } else { l.hi.y }, if c & 4 == 0 { l.lo.z } else { l.hi.z })
+        let d = p.sub(b.o).dot(b.w)
+        near = near.max(d)
+        far = far.min(d)
+    } } }
+    if b.r > 0.0 || near > 0.0 || near < -1.0e8 { return b }
+    Board { o: b.o.add(b.w.scale((near + far) * 0.5)), ..b }
+}
+/// Points on a board; on a round one the first number is in degrees. `soft=2` cuts the corners twice, `curve` goes smoothly through them.
+fn path_of(l: Line, b: Board, shut: bool) -> Path fails { Bad } {
+    let given = l.points()?
+    if given.any({ n => n.len() < 2 }) { fail Bad { why: "a point on a board has two numbers" } }
+    let p = [v2(if b.r > 0.0 && !b.ball { n[0] * 0.017453292 * b.r } else { n[0] }, n[1] * b.long) for n in given]
+    if p.len() == 0 { fail Bad { why: "line ${l.no}: points such as (0,1.2) are missing" } }
+    for _k in 0..l.num("soft", if l.w[0] == "crease" { 2.0 } else { 0.0 })?.to_u32() {
+        let o: Vec<math.Vec2> = []
+        let n = p.len()
+        for i in 0..n {
+            let (a, c) = (p[i], p[(i + 1) % n])
+            if !shut && i + 1 == n { break }
+            if !shut && i == 0 { o.push(a) } else { o.push(a.mix(c, 0.25)) }
+            if !shut && i + 2 == n { o.push(c) } else { o.push(a.mix(c, 0.75)) }
+        }
+        p = move o
+    }
+    Path.of(move p, shut)
+}
+/// A field on a part with `mirror` that ends at the middle goes on beyond it, or its rim would run down the middle of the whole.
+/// One that lies on the other side alone would never be seen, so it is refused.
+fn Path.over_middle(s: Path, b: Board) -> Path fails { Bad } {
+    if b.o.x.abs() > 0.0001 || b.u.x.abs() < 0.9 || s.p.len() == 0 { return s.clone() }
+    let side = if b.u.x > 0.0 || b.r > 0.0 { 1.0f32 } else { -1.0 }
+    let most = -1.0e9f32
+    for q in s.p { most = most.max(q.x * side) }
+    if b.r <= 0.0 && most < -0.0001 { fail Bad { why: "this part has `mirror` and is drawn on the side with x > 0: turn the sign of the first number, and add `left` or `right` for one side alone" } }
+    if !s.shut { return s.clone() }
+    let n = s.p.len()
+    let mid = [q.x.abs() < 0.0001 for q in s.p]
+    Path.of([if mid[i] && (mid[(i + 1) % n] || mid[(i + n - 1) % n]) { v2(-0.02 * side, s.p[i].y) } else { s.p[i] } for i in 0..n], true)
+}
+fn Recipe.read(text: str, move body: Option<Body>) -> Recipe fails { Bad } {
+    let r = Recipe { body: move body }
+    let table = word_table()
+    let joints = if r.body is .Some(b) { b.names.clone() } else { [] }
+    let no: u64 = 0
+    if text.split("\n").len() > MOST_LINES { fail Bad { why: "a text has $MOST_LINES lines at most; make two things of it" } }
+    let row: Option<Lump> = .None
+    let board = Board { u: math.Vec3.X, v: math.Vec3.Y, w: v3(0.0, 0.0, -1.0) }
+    for raw in "$text\nend".split("\n") {
+        no += 1
+        let cut = raw.find("# ") ?? raw.len()
+        let l = Line { w: words(r.placed_words(raw[0..cut].trim()) catch { e => fail Bad { why: "line $no: ${e.why}" } }), no }
+        if l.w.len() == 0 || l.w[0].starts_with("#") { continue }
+        for w in mut l.w { if w == "mirror=x" { w = "mirror" } }
+        let k = l.w[0].clone()
+        if row is .Some(_) && k != "row" {
+            let q = std.mem.take(mut row)
+            if q is .Some(m) {
+                let n = r.parts.len() - 1
+                r.parts[n].lumps.push(m.bounded())
+            }
+        }
+        // A plate in layers is finished when the next part begins.
+        if (k == "end" || k == "part" || k == "plate" || k == "form") && r.parts.len() > 0 { r.layer() }
+        if k == "end" { break }
+        if k == "body" { continue }
+        try {
+            r.known_mats(l)
+            for b in r.bones { if k == "pose" && !joints.contains(b.name) { joints.push(b.name.clone()) } }
+            l.checked(table, [m.name.clone() for m in r.mats], joints)?
+            r.line(l, mut row, mut board)?
+        } catch { e => fail Bad { why: if e.why.starts_with("line ") { e.why.clone() } else { "line $no: ${e.why}" } } }
+    }
+    for i in 0..r.parts.len() {
+        r.bound(i)
+        if r.parts[i].over >= 0 && r.parts[i].flush {
+            let o = r.parts[i].over.to_u64()
+            r.parts[i].flush = true
+            r.parts[o].worn = true
+        }
+    }
+    r.whole_enough()?
+    r.pieces_whole()?
+    r.weighed()
+    r
+}
+/// `n=4 step=(0,-0.1) rise=0.006`: the last plate again and again, each copy a step farther and lying under the one before.
+fn Recipe.layer(mut r: Recipe) {
+    let p = r.parts[r.parts.len() - 1].clone()
+    if p.copies < 2 { return }
+    let n = p.copies
+    r.parts[r.parts.len() - 1].copies = 1
+    r.parts[r.parts.len() - 1].gap += p.rise * (n - 1).to_f32()
+    for i in 1..n {
+        let q = p.clone()
+        q.copies = 1
+        q.name = "${p.name}_${i + 1}"
+        q.gap += p.rise * (n - 1 - i).to_f32()
+        let by = p.step.scale(i.to_f32())
+        q.path = Path.of([a.add(by) for a in p.path.p], p.path.shut)
+        for t in mut q.stamps { if t.path.p.len() > 0 { t.path = Path.of([a.add(by) for a in t.path.p], t.path.shut) } }
+        r.parts.push(move q)
+    }
+}
+fn Recipe.mat_named(r: Recipe, n: str) -> i32 { for i in 0..r.mats.len() { if r.mats[i].name == n { return i.to_i32() } }; -1 }
+fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) fails { Bad } {
+    let k = l.w[0].clone()
+    if k == "sculpt" {
+        r.name = l.w[1].clone()
+        if r.parts.len() > 0 { fail Bad { why: "`sculpt NAME` stands in the first line, once" } }
+        r.scale = l.num("scale", 1.0)?
+        // Which way dirt runs: down, or along the wind for what flies.
+        let w = l.nums("flow")?
+        if w.len() == 3 { r.flow = at3(w)?.normalize_or_zero() }
+        return
+    }
+    if k == "mat" {
+        let s = stock(l.w[1], l.w[2])?
+        if l.w.len() > 3 && l.w[3].starts_with("#") { s.color = color(l.w[3])? }
+        s.rough = l.num("rough", s.rough)?
+        s.metal = l.num("metal", s.metal)?
+        s.size = l.num("size", s.size)?
+        s.weave = l.num("weave", 0.0)?
+        s.glow = l.num("glow", 0.0)?
+        s.edge = l.num("edge", s.edge)?
+        s.line = l.num("line", s.line)?
+        for (name, i) in [("wear", 0u32), ("dirt", 1), ("mottle", 2), ("spots", 3), ("blotch", 4), ("wash", 5), ("lines", 6)] {
+            let t = l.text(name)
+            if t.is_empty() { continue }
+            let at = t.find(",") ?? t.len()
+            let (a, b) = (t[0..at].clone(), if at < t.len() { t[at + 1..t.len()].clone() } else { "#999999" })
+            let n = number(a.replace("(", ""))?
+            let bare = b.replace(")", "")
+            let c = color(bare)?
+            if i == 0 { s.wear = n; s.worn = c } else if i == 1 { s.dirt = n; s.dirty = c } else if i == 2 { s.mottle = n; s.second = c } else if i == 3 { s.spots = n; s.third = c } else if i == 4 { s.blotch = n; s.fourth = c } else if i == 5 { s.wash = n; s.fifth = c } else { s.lines = n; s.sixth = c }
+        }
+        r.mats.push(move s)
+        return
+    }
+    if k == "wear" { r.wears.push(Wear.of(l)?); return }
+    if k == "bone" {
+        // bone NAME (joint) (end) of=PARENT pair
+        let p = l.points()?
+        let of = l.text("of")
+        for side in if l.has("pair") { [1.0f32, -1.0] } else { [0.0f32, 9.0] } {
+            if side == 9.0 { continue }
+            let end = if side == 0.0 { "" } else if side > 0.0 { "_r" } else { "_l" }
+            let m = if side < 0.0 { v3(-1.0, 1.0, 1.0) } else { math.Vec3.ONE }
+            let parent: i32 = -1
+            for i in 0..r.bones.len() { if !of.is_empty() && (r.bones[i].name == of || r.bones[i].name == "$of$end") { parent = i.to_i32() } }
+            if parent < 0 && !of.is_empty() { fail Bad { why: "there is no bone `$of` before this one" } }
+            r.bones.push(Bone { name: "${l.w[1]}$end", at: at3(p[0])?.mul(m), tip: at3(p[1])?.mul(m), parent, wide: l.num("wide", 0.08)? })
+        }
+        return
+    }
+    if k == "pose" {
+        let p = Pose { name: l.w[1].clone() }
+        for w in l.w[2..l.w.len()] { let i = w.find("=") ?? w.len(); if i < w.len() { p.turns.push((w[0..i].clone(), at3(numbers(w[i + 1..w.len()])?)?)) } }
+        r.poses.push(move p)
+        return
+    }
+    if k == "reach" || k == "point" || k == "grip" || k == "hold" {
+        // Lines under a pose: reach hand_r (place) (where the elbow leans); point hand_r (fingers) (palm); grip hand_r 70; hold FILE in=hand_r at=(…) aim=(…) up=(…)
+        if r.poses.len() == 0 { fail Bad { why: "`$k` stands before the first pose" } }
+        let p = l.points()?
+        let n = r.poses.len() - 1
+        if k == "hold" { r.poses[n].holds.push(Held { file: l.w[1].clone(), joint: l.text("in"), at: at3(l.nums("at")?)?, aim: at3(l.nums("aim")?)?, up: at3(l.nums("up")?)? }) }
+        else if k == "grip" { r.poses[n].grips.push((l.w[1].clone(), number(l.w[2])?)) }
+        else {
+            if p.len() != 2 { fail Bad { why: "`$k ${l.w[1]}` needs two places in brackets" } }
+            let q = Reach { joint: l.w[1].clone(), a: at3(p[0])?, b: at3(p[1])? }
+            if k == "reach" { r.poses[n].reaches.push(move q) } else { r.poses[n].points.push(move q) }
+        }
+        return
+    }
+    if k == "age" {
+        // age dirt|wear|heat|wet strong=0.6 and where: near=(x,y,z) r=0.1, along=(a),(b) r=0.1, below=0.4, or everywhere.
+        let kind = match l.w[1] { "dirt" => 0u32, "wear" => 1, "heat" => 2, "wet" => 3, _ => fail Bad { why: "age knows dirt, wear, heat and wet, not `${l.w[1]}`" } }
+        let (a, b) = (l.nums("near")?, l.nums("along")?)
+        let s = Age { kind, strong: l.num("strong", 0.6)?, r: l.num("r", 0.12)?, below: l.num("below", -1.0e9)?, mirror: l.has("mirror") }
+        if a.len() == 3 { s.a = at3(a)?; s.b = s.a; s.near = true }
+        if b.len() == 6 { s.a = v3(b[0], b[1], b[2]); s.b = v3(b[3], b[4], b[5]); s.near = true }
+        r.ages.push(s)
+        return
+    }
+    if k == "part" || k == "plate" || k == "form" {
+        let p = Part { line: l.no, name: l.w[1].clone(), mirror: l.has("mirror"), gap: l.num("gap", 0.004)?, thick: l.num("thick", 0.007)?, soft: l.has("soft"), edge: l.num("edge", 0.0)?, copies: l.num("n", 1.0)?.to_u32(), rise: l.num("rise", 0.006)?, swell: l.num("swell", 0.0)?, fine: l.num("fine", 1.0)?, flush: l.has("flush") || k == "form", bone: l.text("bone") }
+        let found = false
+        for w in l.w { let i = r.mat_named(w); if i >= 0 { p.mat = i.to_u32(); found = true } }
+        if !found { fail Bad { why: "part `${l.w[1]}` names none of the materials" } }
+        board = board_of(l, Board { u: math.Vec3.X, v: math.Vec3.Y, w: v3(0.0, 0.0, -1.0) }, r.body)?
+        p.board = board
+        if k == "plate" {
+            for i in 0..r.parts.len() { if r.parts[i].name == l.w[3] { p.over = i.to_i32() } }
+            if p.over >= 0 {
+                board = r.reaching(board, p.over.to_u64())
+                p.board = board
+            }
+            if p.over < 0 { fail Bad { why: "there is no part `${l.w[3]}` to lie over${meant(l.w[3], [q.name.clone() for q in r.parts])}" } }
+        }
+        if p.edge == 0.0 { p.edge = r.mats[p.mat.to_u64()].edge }
+        p.edge = p.edge.min(p.thick * 0.45)
+        p.bulge = [l.nums("bulge")?, l.nums("front")?, l.nums("side")?, l.nums("behind")?]
+        let e = l.nums("flare")?
+        if e.len() == 2 { p.flare = v2(e[0], e[1]) }
+        let s = l.nums("step")?
+        if s.len() == 2 { p.step = v2(if board.r > 0.0 && !board.ball { s[0] * 0.017453292 * board.r } else { s[0] }, s[1] * board.long) }
+        r.parts.push(move p)
+        return
+    }
+    if r.parts.len() == 0 { fail Bad { why: "`$k` stands before the first part" } }
+    let n = r.parts.len() - 1
+    if k == "outline" {
+        let q = path_of(l, r.parts[n].board, true)?
+        // The two halves of a mirrored plate that meet in the middle are one.
+        let b = r.parts[n].board
+        if r.parts[n].mirror && b.r == 0.0 && b.o.x == 0.0 && b.u.x.abs() > 0.999 { q = Path.of([if u.x.abs() < 0.0005 { v2(-0.056 * b.u.x, u.y) } else { u } for u in q.p], true) }
+        let e = l.num("corner", 0.0)?
+        r.parts[n].path = if e > 0.0 { q.cornered(e) } else { move q }
+        return
+    }
+    if k == "row" {
+        let v = [number(w)? for w in l.w if w != "row"]
+        if row.is_none() { fail Bad { why: "`row` stands under a line `drawn`" } }
+        if row is .Some(m) {
+            let q = m.clone()
+            q.rows.push(Row { at: v[0], half: v[1], lo: v[2], hi: v[3], square: if v.len() > 4 { v[4] } else { 2.0 } })
+            row = .Some(move q)
+        }
+        return
+    }
+    let (blend, round, carve) = (l.num("blend", if l.has("cut") { 0.004 } else { 0.02 })?, l.num("round", 0.01)?, l.has("cut"))
+    // Corners are cut by a narrow bevel; only who asks for `round=` gets them round.
+    let crisp = l.text("round").is_empty()
+    if crisp { round = l.num("bevel", 0.002)? }
+    let p = l.points()?
+    let turn = turn_of(l.nums("rot")?)
+    let sized = match k { "ball" | "hoop" | "limb" | "pipe" | "tendons" => "r", "box" => "size", _ => "" }
+    if !sized.is_empty() && l.nums(sized)?.len() == 0 { fail Bad { why: "`$k` needs $sized=, metres" } }
+    if k == "flesh" { r.parts[n].lumps.push(Lump { form: .Body, blend, round: l.num("grow", 0.004)? }.bounded()) } else if k == "ball" || k == "box" || k == "hoop" {
+        let s = l.nums(if k == "box" { "size" } else { "r" })?
+        let half: f32 = if k == "box" { 0.5 } else { 1.0 }
+        if s.len() == 0 { fail Bad { why: "`$k` needs ${if k == "box" { "size" } else { "r" }}=" } }
+        let size = if s.len() == 1 { math.Vec3.splat(s[0] * half) } else { at3(s)?.scale(half) }
+        let form = if k == "ball" { Form.Ball } else if k == "box" { Form.Box } else { Form.Ring }
+        for q in p { r.parts[n].lumps.push(Lump { form, carve, blend, round: if form == .Ring && crisp { 0.01 } else { round }, crisp, at: at3(q)?, size, turn }.bounded()) }
+    } else if k == "limb" || k == "pipe" {
+        let s = l.nums("r")?
+        let line = [at3(q)? for q in p]
+        if line.len() < 2 || s.len() == 0 { fail Bad { why: "`$k` needs two places at least, and r=" } }
+        let thick = [if s.len() == line.len() { s[i] } else { mixf(s[0], s[s.len() - 1], i.to_f32() / (line.len() - 1).to_f32()) } for i in 0..line.len()]
+        if k == "pipe" && line.len() > 2 { let q = spline(line, thick, 6); line = q.0.clone(); thick = q.1.clone() }
+        let g = l.nums("rings")?
+        // `ends=1.5`: a socket at both ends, so much thicker than the pipe.
+        let e = l.num("ends", 0.0)?
+        if e > 0.0 && line.len() > 1 { let z = line.len() - 1; for (a, b, t) in [(line[0], line[1], thick[0]), (line[z], line[z - 1], thick[z])] {
+            let u = b.sub(a).normalize_or_zero()
+            r.parts[n].lumps.push(Lump { form: .Pipe, long: true, blend: 0.001, line: [a.sub(u.scale(t * 0.6)), a.add(u.scale(t * 1.3))], thick: [t * e, t * e] }.bounded())
+            r.parts[n].lumps.push(Lump { form: .Pipe, long: true, blend: 0.001, line: [a.add(u.scale(t * 1.2)), a.add(u.scale(t * 2.2))], thick: [t * (0.6 + e * 0.5), t * (0.6 + e * 0.5)] }.bounded())
+        } }
+        r.parts[n].lumps.push(Lump { form: .Pipe, carve, blend, long: l.has("flat"), round: if crisp { round } else { 0.002 }, uneven: if g.len() > 2 { g[2] } else { 0.0 }, line: move line, thick: move thick, rings: if g.len() > 1 { v2(g[0], g[1]) } else { math.Vec2.ZERO } }.bounded())
+    } else if k == "loft" || k == "claw" {
+        // loft (x,y,z) … wide= deep= back= square= squares= up=: half widths from the line, each one number or some, spread evenly over it.
+        let at = [at3(q)? for q in p]
+        if at.len() < 2 { fail Bad { why: "`$k` needs two places at least" } }
+        let up = l.nums("up")?
+        let m = if k == "claw" { claw(at, l.num("r", 0.01)?) } else {
+            let (w, d) = (l.nums("wide")?, l.nums("deep")?)
+            if w.len() == 0 { fail Bad { why: "`loft` needs wide=, half its width, one number or some along the line" } }
+            if d.len() == 0 { d = w.clone() }
+            let (b, s) = (l.nums("back")?, l.nums("square")?)
+            if b.len() == 0 { b = d.clone() }
+            if s.len() == 0 { s = [2.0] }
+            let t = l.nums("squares")?
+            if t.len() == 0 { t = s.clone() }
+            lofted(at, if up.len() == 3 { at3(up)? } else { v3(0.0, 0.0, -1.0) }, w, d, b, s, t)
+        }
+        m.carve = carve
+        m.blend = l.num("blend", if k == "claw" { 0.002 } else { 0.02 })?
+        if k == "loft" { m.round = round }
+        r.parts[n].lumps.push(move m)
+    } else if k == "tier" {
+        // tier in=0.012 up=0.003: a second layer on the plate, its own outline drawn inwards; `down=` leaves a raised rim.
+        let q = r.parts[n].path.clone()
+        if q.p.len() == 0 { fail Bad { why: "`tier` stands after the `outline` of a plate" } }
+        let (up, down) = (l.num("up", 0.003)?, l.num("down", 0.0)?)
+        r.parts[n].stamps.push(Stamp { mark: if down > 0.0 { .Inset } else { .Raise }, board: r.parts[n].board, path: move q, deep: if down > 0.0 { down } else { up }, wide: l.num("wide", 0.0015)?, inner: l.num("in", 0.012)? })
+    } else if k == "shells" || k == "spikes" {
+        // n of them along a line, each from the first size to the last, laid like tiles: `lift` degrees off the line, standing towards `out`.
+        let at = [at3(q)? for q in p]
+        if at.len() < 2 { fail Bad { why: "`$k` needs two places at least" } }
+        let line = spline(at, Vec.filled(at.len(), 0.0f32), 16).0
+        let (count, long, wide, thick) = (l.num("n", 6.0)?.to_u64(), l.nums("long")?, l.nums("wide")?, l.nums("thick")?)
+        if long.len() == 0 || wide.len() == 0 { fail Bad { why: "`$k` needs long= and wide=, one size or the first and the last" } }
+        let out = if l.nums("out")?.len() == 3 { at3(l.nums("out")?)?.normalize_or_zero() } else { math.Vec3.Y }
+        let lift = l.num("lift", if k == "shells" { 18.0 } else { 60.0 })? * 0.017453292
+        for i in 0..count {
+            let t = if count > 1 { i.to_f32() / (count - 1).to_f32() } else { 0.0 }
+            let j = std.num.min((t * (line.len() - 1).to_f32()).to_u64(), line.len() - 2)
+            let c = line[j].mix(line[j + 1], t * (line.len() - 1).to_f32() - j.to_f32())
+            let v = line[j + 1].sub(line[j]).normalize_or_zero()
+            let w = out.sub(v.scale(out.dot(v))).normalize_or_zero()
+            let (sn, cs) = (lift * (1.0 + 0.16 * (if l.has("even") { 0.0f32 } else { 1.0 }) * by_chance(r.parts[n].lumps.len(), 303))).sin_cos()
+            let (y, z) = (v.scale(cs).add(w.scale(sn)), w.scale(cs).sub(v.scale(sn)))
+            // No two are alike: a row that is even looks made by a machine, and `even` asks for that.
+            let odd = if l.has("even") { 0.0f32 } else { 1.0 }
+            let own = r.parts[n].lumps.len()
+            let (a, b) = (mixf(long[0], long[long.len() - 1], t) * (1.0 + 0.22 * odd * by_chance(own, 301)), mixf(wide[0], wide[wide.len() - 1], t) * (1.0 + 0.16 * odd * by_chance(own, 302)))
+            if k == "spikes" {
+                r.parts[n].lumps.push(Lump { form: .Pipe, carve, blend, line: [c, c.add(y.scale(a))], thick: [b * 0.5, 0.0008] }.bounded())
+            } else {
+                let h = if thick.len() > 0 { mixf(thick[0], thick[thick.len() - 1], t) } else { b * 0.25 }
+                // First the long way, then the roll about it.
+                let first = math.Quat.from_rotation_arc(math.Vec3.Y, y)
+                let f = first.mul_vec3(math.Vec3.Z)
+                let roll = std.f32.atan2(y.dot(f.cross(z)), f.dot(z))
+                r.parts[n].lumps.push(Lump { form: .Ball, carve, blend: l.num("blend", 0.002)?, at: c.add(y.scale(a * 0.3)), size: v3(b * 0.5, a * 0.5, h * 0.5), turn: math.Quat.from_axis_angle(y, roll).mul(first) }.bounded())
+            }
+        }
+    } else if k == "tendons" {
+        // A bundle from one place to another, `spread` apart at the first and the last end, bent over the points between.
+        let at = [at3(q)? for q in p]
+        if at.len() < 2 { fail Bad { why: "`tendons` needs two places at least" } }
+        let (count, s, th) = (l.num("n", 5.0)?.to_u64(), l.nums("spread")?, l.nums("r")?)
+        if s.len() == 0 || th.len() == 0 { fail Bad { why: "`tendons` needs r= and spread=, one number or the first and the last" } }
+        let out = if l.nums("out")?.len() == 3 { at3(l.nums("out")?)?.normalize_or_zero() } else { v3(0.0, 0.0, -1.0) }
+        let side = at[at.len() - 1].sub(at[0]).normalize_or_zero().cross(out).normalize_or_zero()
+        for i in 0..count {
+            let e = if count > 1 { i.to_f32() / (count - 1).to_f32() - 0.5 } else { 0.0 }
+            let own = [at[j].add(side.scale(e * mixf(s[0], s[s.len() - 1], j.to_f32() / (at.len() - 1).to_f32()))) for j in 0..at.len()]
+            let q = spline(own, [mixf(th[0], th[th.len() - 1], j.to_f32() / (at.len() - 1).to_f32()) for j in 0..at.len()], 5)
+            r.parts[n].lumps.push(Lump { form: .Pipe, carve, blend: l.num("blend", 0.003)?, line: q.0.clone(), thick: q.1.clone() }.bounded())
+        }
+    } else if k == "hull" {
+        let q: Vec<math.Vec3> = []
+        let mid = false
+        for a in p { let b = at3(a)?; q.push(b); if b.x.abs() < 0.0001 { mid = true } }
+        if r.parts[n].mirror && mid { for i in 0..q.len() { if q[i].x > 0.0001 { q.push(v3(-q[i].x, q[i].y, q[i].z)) } } }
+        if q.len() < 4 { fail Bad { why: "`hull` needs at least four points" } }
+        let s = sides_of(q)
+        let m = Lump { form: .Hull, carve, blend, round, crisp, line: s.0.clone(), thick: s.1.clone(), lo: q[0], hi: q[0] }
+        for a in q { m.lo = m.lo.min(a); m.hi = m.hi.max(a) }
+        m.lo = m.lo.sub(math.Vec3.splat(round))
+        m.hi = m.hi.add(math.Vec3.splat(round))
+        r.parts[n].lumps.push(move m)
+    } else if k == "slab" {
+        let b = board_of(l, r.parts[n].board, r.body)?
+        r.parts[n].lumps.push(Lump { form: .Slab, carve, blend, round, crisp, board: b, path: path_of(l, b, true)?, size: v3(0.0, 0.0, l.num("thick", 0.02)? * 0.5) }.bounded())
+    } else if k == "hatch" || k == "vent" || k == "label" {
+        // Small shapes with a purpose, each made of the marks below, so that a writer need not draw them.
+        for t in l.small_shapes(board_of(l, r.parts[n].board, r.body)?, r.parts[n].mirror)? { r.line(Line { w: words(t), no: l.no }, mut row, mut board)? }
+    } else if k == "text" {
+        // text M-07 (u,v) size=0.03 wide= mat=: the lower left corner of the first letter; `_` is a gap.
+        let b = r.reaching(board_of(l, r.parts[n].board, r.body)?, n)
+        let mat = r.mat_named(l.text("mat"))
+        let (size, side) = (l.num("size", 0.03)?, if l.has("left") { -1.0f32 } else if l.has("right") { 1.0f32 } else { 0.0f32 })
+        if mat < 0 || p.len() != 1 { fail Bad { why: "`text WORD (u,v) size= mat=` needs a place and a material" } }
+        let o = v2(p[0][0], p[0][1])
+        if r.parts[n].mirror { Path.of([o], false).over_middle(b)? }
+        // A part with `mirror` is drawn once and seen twice: each side has letters of its own, or one of them would be mirror writing.
+        for only in b.sides(r.parts[n].mirror, side) {
+            let (x, way) = (0.0f32, b.reading(r.parts[n].mirror && only < 0.0))
+            for i in 0..l.w[1].len() {
+                for s in strokes(l.w[1].byte(i)) {
+                    let q = [v2(o.x + (x + g.0) * size * way, o.y + g.1 * size) for g in s]
+                    r.parts[n].stamps.push(Stamp { mark: .Paint, board: b, path: Path.of(q, false), wide: l.num("wide", size * 0.17)?, mat, only })
+                }
+                x += 0.72
+            }
+            if r.parts[n].mirror && b.o.x.abs() < 0.0001 && o.x > 0.0 && o.x + x * size * way < 0.0 { fail Bad { why: "`${l.w[1]}` runs over the middle of a part with `mirror`: begin farther out, or write it on a plate without `mirror`" } }
+        }
+    } else if k == "drawn" {
+        row = .Some(Lump { form: .Drawn, carve, blend, round, crisp, long: l.has("long"), at: v3(l.num("x", 0.0)?, 0.0, 0.0) })
+    } else {
+        let mark = match k { "groove" => Mark.Groove, "inset" => Mark.Inset, "raise" => Mark.Raise, "bolt" => Mark.Bolt, "slats" => Mark.Slats, "paint" => Mark.Paint, "ribs" => Mark.Ribs, "grain" => Mark.Grain, "bricks" => Mark.Bricks, "facets" => Mark.Facets, "crease" => Mark.Crease, "folds" => Mark.Folds, "drape" => Mark.Folds, "layers" => Mark.Layers, "cover" => Mark.Cover, "crest" => Mark.Crest, "dent" => Mark.Crest, "crack" => Mark.Crack, "craters" => Mark.Craters, _ => fail Bad { why: "there is no word `$k`" } }
+        let b = r.reaching(board_of(l, r.parts[n].board, r.body)?, n)
+        let m = l.text("mat")
+        let mat = if m.is_empty() { -1i32 } else { r.mat_named(m) }
+        if !m.is_empty() && mat < 0 { fail Bad { why: "there is no material `$m`" } }
+        let (deep, wide): (f32, f32) = match mark { .Groove => (0.003, 0.004), .Bolt => (0.002, 0.012), .Paint => (0.0, 0.001), .Slats => (0.006, 0.001), .Grain => (0.002, 0.02), .Ribs => (0.003, 0.02), .Crease => (0.003, 0.012), .Folds => (0.003, 0.002), .Layers => (0.02, 0.01), .Cover => (0.0, 0.06), .Crest => (0.006, 0.03), .Crack => (0.012, 0.012), .Craters => (0.03, 0.12), .Inset => (0.003, 0.001), .Raise => (0.003, 0.0015), _ => (0.003, 0.003) }
+        let s = Stamp { mark, board: b, deep: l.num("deep", deep)?, wide: l.num("wide", wide)?, step: l.num("step", 0.012)?, stretch: l.num("stretch", 1.0)?, mat }
+        if mark == .Crease { s.stretch = l.num("n", 1.0)?.max(1.0); s.step = l.num("step", s.wide * 1.6)? }
+        if l.has("ridge") || k == "dent" { s.step = -1.0 }
+        if mark == .Crest { s.deep = l.num("high", s.deep)? }
+        s.only = if l.has("left") { -1.0 } else if l.has("right") { 1.0 } else { 0.0 }
+        if mark == .Bricks { let e = l.nums("size")?; if e.len() == 2 { s.stretch = e[0]; s.step = e[1] } }
+        if mark == .Folds {
+            // Guides stand one after the other, parted by a stroke.
+            s.stretch = l.num("n", 4.0)?.max(1.0)
+            s.reach = l.num("r", 1.0e9)?
+            // `drape`: the same lines for cloth; `wide` is what a fold takes where it has room.
+            if k == "drape" { s.step = -1.0; s.wide = l.num("wide", 0.03)?.max(0.002); s.deep = l.num("deep", 0.010)? }
+            let g: Vec<math.Vec3> = []
+            for i in 1..=l.w.len() {
+                if i == l.w.len() || l.w[i] == "|" {
+                    if g.len() < 2 { fail Bad { why: "line ${l.no}: folds need guides of two places or more, parted by |" } }
+                    let (line, _r) = spline(g, [0.0f32 for _q in g], 4)
+                    s.guides.push(move line)
+                    g = []
+                } else if l.w[i].starts_with("(") { g.push(at3(numbers(l.w[i])?)?) }
+            }
+            if s.guides.len() < 2 { fail Bad { why: "line ${l.no}: folds need two guides at least" } }
+        } else if mark == .Cover {
+            if mat < 0 { fail Bad { why: "line ${l.no}: cover needs mat=" } }
+            s.stretch = l.num("much", 0.5)?
+            s.board = Board { u: math.Vec3.X, v: math.Vec3.Y, w: math.Vec3.Z }
+        } else if mark == .Grain || mark == .Facets || mark == .Layers || mark == .Craters {
+            if mark == .Layers { s.board = Board { u: math.Vec3.X, v: math.Vec3.Y, w: math.Vec3.Z } }
+            let a = l.nums("along")?
+            if a.len() == 3 { let v = at3(a)?.normalize_or_zero(); let u = v.cross(if v.x.abs() < 0.8 { math.Vec3.X } else { math.Vec3.Z }).normalize_or_zero(); s.board = Board { u, v, w: u.cross(v) } }
+        } else { s.path = path_of(l, b, mark == .Bricks || mark == .Inset || mark == .Raise || mark == .Slats || (mark == .Paint && !l.has("line")) || l.has("loop"))?
+            if r.parts[n].mirror && mark != .Bricks { s.path = s.path.over_middle(b)? }
+        }
+        let a = l.num("angle", 90.0)? * 0.017453292
+        s.way = v2(a.cos(), a.sin())
+        r.parts[n].stamps.push(move s)
+    }
+}
+/// Whether letters run towards greater or smaller numbers so that they can be read from outside; `other`: on the side that is only mirrored.
+fn Board.reading(b: Board, other: bool) -> f32 { if (b.v.cross(b.w).dot(b.u) < 0.0) != other { -1.0 } else { 1.0 } }
+/// The sides of the whole that letters are written on, one by one.
+fn Board.sides(b: Board, mirror: bool, asked: f32) -> Vec<f32> { if mirror && asked == 0.0 { [1.0, -1.0] } else { [asked] } }
+/// The lines of marks that a `hatch`, `vent` or `label` stands for. `size=` is in metres on every board, also round ones.
+fn Line.small_shapes(l: Line, b: Board, mirror: bool) -> Vec<str> fails { Bad } {
+    let k = l.w[0]
+    let s = l.nums("size")?
+    let (w, h) = if s.len() > 1 { (s[0], s[1]) } else if s.len() == 1 { (s[0], s[0]) } else if k == "label" { (0.0f32, 0.018f32) } else { (0.08f32, 0.05f32) }
+    // Metres in the numbers of this board: degrees round something, shares along a bone.
+    let (kx, ky) = (if b.r > 0.0 && !b.ball { 57.29578 / b.r } else { 1.0 }, 1.0 / b.long)
+    let (rest, mat) = ("", l.text("mat"))
+    for t in l.w { if t.starts_with("from=") || t.starts_with("around=") || t.starts_with("at=") || t.starts_with("wrap=") || (k != "label" && (t == "left" || t == "right")) { rest = "$rest $t" } }
+    let own = if mat.is_empty() { "" } else { " mat=$mat" }
+    let o: Vec<str> = []
+    for c in l.points()? {
+        if c.len() < 2 { fail Bad { why: "a point on a board has two numbers" } }
+        let less = w.min(h)
+        if k == "hatch" {
+            // A lid in its joint, screwed at the corners, with a grip at its lower side.
+            let (bolt, gap) = ((less * 0.10).clamp(0.004, 0.012), (less * 0.06).clamp(0.0025, 0.006))
+            o.push("raise deep=${gap * 0.5} wide=0.001 ${field(c, kx, ky, w * 0.5 - gap, h * 0.5 - gap, less * 0.13)}$rest")
+            o.push("groove loop deep=$gap wide=$gap ${field(c, kx, ky, w * 0.5, h * 0.5, less * 0.16)}$rest")
+            let (x, y) = (w * 0.5 - gap - bolt * 1.3, h * 0.5 - gap - bolt * 1.3)
+            o.push("bolt deep=${bolt * 0.25} wide=$bolt (${c[0] - (x - less * 0.06) * kx},${c[1] + y * ky}) (${c[0] + (x - less * 0.06) * kx},${c[1] + y * ky}) (${c[0] - (x - less * 0.06) * kx},${c[1] - y * ky}) (${c[0] + (x - less * 0.06) * kx},${c[1] - y * ky})$rest")
+            let (gx, gy, low) = (w * 0.16, h * 0.07, h * 0.20)
+            o.push("inset deep=${gap * 1.2} wide=0.001 (${c[0] - gx * kx},${c[1] - (low - gy) * ky}) (${c[0] + gx * kx},${c[1] - (low - gy) * ky}) (${c[0] + gx * 0.8 * kx},${c[1] - (low + gy) * ky}) (${c[0] - gx * 0.8 * kx},${c[1] - (low + gy) * ky})$own$rest")
+        } else if k == "vent" {
+            // A raised frame, and slits that lie deep.
+            let frame = (less * 0.12).clamp(0.003, 0.012)
+            o.push("raise deep=${frame * 0.5} wide=0.001 ${field(c, kx, ky, w * 0.5, h * 0.5, less * 0.16)}$rest")
+            let n = (h / 0.014).round().clamp(3.0, 9.0)
+            o.push("slats deep=${l.num("deep", frame * 1.4)?} step=${(h - frame * 2.0) / n} angle=90 ${field(c, kx, ky, w * 0.5 - frame, h * 0.5 - frame, less * 0.08)}$own$rest")
+        } else {
+            if mat.is_empty() { fail Bad { why: "`label WORD (u,v) size= mat=` needs a material" } }
+            // A word over a line with a square at its beginning.
+            let long = (l.w[1].len().to_f32() * 0.72 - 0.22) * h
+            for side in b.sides(mirror, if l.has("left") { -1.0 } else if l.has("right") { 1.0 } else { 0.0 }) {
+                let way = b.reading(mirror && side < 0.0)
+                let own = "$own${if side < 0.0 { " left" } else if side > 0.0 { " right" } else { "" }}"
+                o.push("text ${l.w[1]} (${c[0]},${c[1]}) size=$h$rest$own")
+                o.push("paint line wide=${(h * 0.10).max(0.0012)} (${c[0]},${c[1] - h * 0.32 * ky}) (${c[0] + long * way * kx},${c[1] - h * 0.32 * ky})$rest$own")
+                o.push("paint (${c[0] - h * 0.55 * way * kx},${c[1] + h * ky}) (${c[0] - h * 0.25 * way * kx},${c[1] + h * ky}) (${c[0] - h * 0.25 * way * kx},${c[1] - h * 0.37 * ky}) (${c[0] - h * 0.55 * way * kx},${c[1] - h * 0.37 * ky})$rest$own")
+            }
+        }
+    }
+    o
+}
+/// An outline round `c` with cut corners, half as wide as `x` and half as high as `y`, as points of a text.
+fn field(c: [f32], kx: f32, ky: f32, x: f32, y: f32, cut: f32) -> str {
+    let q = [(-x + cut, y), (x - cut, y), (x, y - cut), (x, -y + cut), (x - cut, -y), (-x + cut, -y), (-x, -y + cut), (-x, y - cut)]
+    std.text.join(["(${c[0] + p.0 * kx},${c[1] + p.1 * ky})" for p in q], " ")
+}
+/// The strokes of a letter or figure, drawn in a field 0.5 wide and 1 high with cut corners.
+fn strokes(c: u8) -> Vec<Vec<(f32, f32)>> {
+    let all = "0:0,1 0,7 1,8 4,8 5,7 5,1 4,0 1,0 0,1|1:0,6 2,8 2,0|2:0,7 1,8 4,8 5,7 5,5 0,1 0,0 5,0|3:0,8 5,8 2,5 4,5 5,4 5,1 4,0 1,0 0,1|4:4,0 4,8 0,3 0,2 5,2|5:5,8 0,8 0,5 4,5 5,4 5,1 4,0 0,0|6:5,8 1,8 0,7 0,1 1,0 4,0 5,1 5,4 4,5 0,5|7:0,8 5,8 5,7 2,0|8:1,4 0,5 0,7 1,8 4,8 5,7 5,5 4,4 1,4 0,3 0,1 1,0 4,0 5,1 5,3 4,4|9:5,3 1,3 0,4 0,7 1,8 4,8 5,7 5,1 4,0 0,0|A:0,0 0,6 2,8 3,8 5,6 5,0;0,3 5,3|B:0,0 0,8 4,8 5,7 5,5 4,4 0,4;4,4 5,3 5,1 4,0 0,0|C:5,8 1,8 0,7 0,1 1,0 5,0|D:0,0 0,8 3,8 5,6 5,2 3,0 0,0|E:5,8 0,8 0,0 5,0;0,4 4,4|F:5,8 0,8 0,0;0,4 4,4|G:5,8 1,8 0,7 0,1 1,0 5,0 5,4 3,4|H:0,0 0,8;5,0 5,8;0,4 5,4|I:2,0 2,8|K:0,0 0,8;5,8 0,4 5,0|L:0,8 0,0 5,0|M:0,0 0,8 2,5 3,5 5,8 5,0|N:0,0 0,8 5,0 5,8|O:1,0 0,1 0,7 1,8 4,8 5,7 5,1 4,0 1,0|P:0,0 0,8 4,8 5,7 5,4 4,3 0,3|R:0,0 0,8 4,8 5,7 5,5 4,4 0,4;3,4 5,0|S:5,8 1,8 0,7 0,5 1,4 4,4 5,3 5,1 4,0 0,0|T:0,8 5,8;2,8 2,0|U:0,8 0,1 1,0 4,0 5,1 5,8|V:0,8 0,5 2,0 3,0 5,5 5,8|W:0,8 0,0 2,3 3,3 5,0 5,8|X:0,0 5,8;0,8 5,0|Y:0,8 2,4 5,8;2,4 2,0|Z:0,8 5,8 0,0 5,0|-:1,4 4,4|/:0,0 5,8|.:2,0 3,0"
+    let o: Vec<Vec<(f32, f32)>> = []
+    for g in all.split("|") {
+        if g.byte(0) != c { continue }
+        let body = g[2..g.len()].clone()
+        for s in body.split(";") {
+            let q: Vec<(f32, f32)> = []
+            for w in s.split(" ") { q.push(((w.byte(0) - 48).to_f32() * 0.1, (w.byte(2) - 48).to_f32() * 0.125)) }
+            o.push(move q)
+        }
+    }
+    o
+}
+/// `@arm` is the place of that joint of the body, `@arm+(0.02,0,0)` one beside it, on the right side.
+fn Recipe.placed_words(r: Recipe, t: str) -> str fails { Bad } {
+    if !t.contains("@") { return t.clone() }
+    let .Some(b) = r.body else { fail Bad { why: "@ stands for a joint and needs a `body`" } }
+    let (o, i): (str, u64) = ("", 0)
+    while i < t.len() {
+        if t.byte(i) != '@' { o = "$o${t[i..i + 1]}"; i += 1; continue }
+        let e = i + 1
+        while e < t.len() && t.byte(e) != '+' && t.byte(e) != ' ' && t.byte(e) != ')' { e += 1 }
+        let j = b.joint(t[i + 1..e], "_r")
+        if j < 0 { fail Bad { why: "the body has no joint `${t[i + 1..e]}`" } }
+        let p = b.where_[j.to_u64()]
+        if e + 1 < t.len() && t.byte(e) == '+' && t.byte(e + 1) == '(' {
+            let z = e
+            while z < t.len() && t.byte(z) != ')' { z += 1 }
+            if z == t.len() { fail Bad { why: "a bracket after @ is not closed" } }
+            p = p.add(at3(numbers(t[e + 1..z + 1])?)?)
+            e = z + 1
+        }
+        o = "$o(${p.x},${p.y},${p.z})"
+        i = e
+    }
+    o
+}

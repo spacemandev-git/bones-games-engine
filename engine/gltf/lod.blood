@@ -57,8 +57,8 @@ pub fn prune(mut m: geo.Model) {
 }
 
 /// Writes versions of one model, finest first, into one binary glTF file. Materials and textures they share are stored
-/// once. Their top nodes are called NAME_LOD0, NAME_LOD1 and so on. `small` and `lean` as for `write`.
-pub fn write_lods(levels: [geo.Model], small: bool = false, lean: bool = false) -> Vec<u8> fails { Error } {
+/// once. Their top nodes are called NAME_LOD0, NAME_LOD1 and so on. `small`, `lean` and `jpeg` as for `write`.
+pub fn write_lods(levels: [geo.Model], small: bool = false, lean: bool = false, jpeg: u32 = 0) -> Vec<u8> fails { Error } {
     if levels.len() == 0 { fail Error { message: "there is no level to write" } }
     let o = geo.Model { name: levels[0].name.clone() }
     let tops: Vec<u64> = []
@@ -102,12 +102,12 @@ pub fn write_lods(levels: [geo.Model], small: bool = false, lean: bool = false) 
             }
         }
     }
-    emit(o, tops[1..tops.len()].to_vec(), small, lean, [])?
+    emit(o, tops[1..tops.len()].to_vec(), small, lean, [], jpeg)?
 }
 
 /// The place of a picture among others, put there unless it is there already.
 fn shelve(mut all: Vec<geo.Image>, t: geo.Image) -> i32 {
-    for i in 0..all.len() { if all[i].w == t.w && all[i].h == t.h && all[i].srgb == t.srgb && all[i].pixels.view_of() == t.pixels.view_of() { return i.to_i32() } }
+    for i in 0..all.len() { if all[i].w == t.w && all[i].h == t.h && all[i].srgb == t.srgb && all[i].ktx.view_of() == t.ktx.view_of() && all[i].pixels.view_of() == t.pixels.view_of() { return i.to_i32() } }
     all.push(t.clone())
     all.len().to_i32() - 1
 }
@@ -122,7 +122,7 @@ fn shared_material(mut m: geo.Model, k: geo.Material, name: str, tex: [i32]) -> 
 fn at_or_none(tex: [i32], t: i32) -> i32 { if t >= 0 && t.to_u64() < tex.len() { tex[t.to_u64()] } else { -1 } }
 fn same_look(a: geo.Material, b: geo.Material) -> bool {
     a.albedo == b.albedo && a.opacity == b.opacity && a.alpha == b.alpha && a.cutoff == b.cutoff && a.rough == b.rough && a.metal == b.metal && a.emissive == b.emissive && a.clearcoat == b.clearcoat && a.sheen == b.sheen
-        && a.translucency == b.translucency && a.transmission == b.transmission && a.ior == b.ior && a.double_sided == b.double_sided && a.sides == b.sides && a.albedo_tex == b.albedo_tex && a.normal_tex == b.normal_tex && a.orm_tex == b.orm_tex && a.emissive_tex == b.emissive_tex
+        && a.translucency == b.translucency && a.transmission == b.transmission && a.ior == b.ior && a.double_sided == b.double_sided && a.sides == b.sides && a.albedo_tex == b.albedo_tex && a.normal_tex == b.normal_tex && a.baked == b.baked && a.orm_tex == b.orm_tex && a.emissive_tex == b.emissive_tex
 }
 
 /// How many levels of detail a file holds, at least 1. Read one with `Options.level`.
@@ -132,6 +132,27 @@ pub fn levels(bytes: [u8]) -> u32 fails { Error } {
     let most: u64 = 1
     for i in 0..count(root, "nodes") { if item(root, "nodes", i) is .Some(j) { if extension(j, "MSFT_lod") is .Some(x) { most = std.num.max(most, count(x, "ids") + 1) } } }
     most.to_u32()
+}
+/// Every level of a .glb or .gltf file, finest first, as `write_lods` took them: a file that is read and written again keeps them.
+pub fn read_lods(bytes: [u8], o: Options) -> Vec<geo.Model> fails { Error } {
+    let out: Vec<geo.Model> = []
+    for l in 0..levels(bytes)? {
+        let m = read(bytes, Options { level: l, files: [f.clone() for f in o.files], ..o })?.model
+        let mark = "_LOD$l"
+        let ours = m.nodes.len() > 1 && m.nodes[0].name.ends_with(mark) && m.nodes[0].mesh < 0 && m.nodes[0].local == math.Transform.IDENTITY
+        for i in 1..m.nodes.len() { if m.nodes[i].parent < 0 { ours = false } }
+        for c in m.clips { for t in c.tracks { if t.node == 0 { ours = false } } }
+        // The node that `write_lods` puts over each level goes: it is put there again.
+        if ours {
+            m.name = m.nodes[0].name[0..m.nodes[0].name.len() - mark.len()].clone()
+            m.nodes = m.nodes[1..m.nodes.len()].to_vec()
+            for n in mut m.nodes { n.parent -= 1 }
+            for s in mut m.skeletons { for j in mut s.joints { j -= 1 } }
+            for c in mut m.clips { for t in mut c.tracks { t.node -= 1 } }
+        }
+        out.push(move m)
+    }
+    out
 }
 /// The nodes that stand in for node `i` further away.
 fn Reader.farther(r: Reader, i: u64, map: [u32]) -> Vec<u64> {

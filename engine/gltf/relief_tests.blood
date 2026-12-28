@@ -1,0 +1,81 @@
+namespace gltf
+
+fn hill_high(x: f32, y: f32) -> f32 { (x * 0.35 + (y * 0.11).sin()).sin() + (x * 0.23 + y * 0.29).cos() }
+/// Two squares side by side that show the same half of a relief, mirrored at the edge between them, with vertices for both in common.
+fn mirrored(up: bool) -> geo.Model {
+    let p = geo.Image { w: 64, h: 64, srgb: false, pixels: [] }
+    for y in 0..64u32 { for x in 0..64u32 {
+        let (fx, fy) = (x.to_f32(), y.to_f32())
+        let (dx, dy) = ((hill_high(fx + 1.0, fy) - hill_high(fx - 1.0, fy)) * 0.5, (hill_high(fx, fy + 1.0) - hill_high(fx, fy - 1.0)) * 0.5)
+        let n = math.Vec3.new(-dx, if up { dy } else { -dy }, 1.0).normalize_or_zero()
+        for f in [n.x, n.y, n.z] { p.pixels.push(byte(f * 0.5 + 0.5)) }
+        p.pixels.push(255)
+    } }
+    let g = geo.Mesh { name: "halves" }
+    for (x, y, u) in [(-1.0f32, 0.0f32, 1.0f32), (0.0f32, 0.0f32, 0.0f32), (1.0f32, 0.0f32, 1.0f32), (-1.0f32, 1.0f32, 1.0f32), (0.0f32, 1.0f32, 0.0f32), (1.0f32, 1.0f32, 1.0f32)] { let _ = g.add(math.Vec3.new(x, 1.0 - y, 0.0), math.Vec3.Z, u, y) }
+    for k in [0u32, 1u32] {
+        g.tri(k, k + 3, k + 4)
+        g.tri(k, k + 4, k + 1)
+    }
+    geo.Model { name: "relief", meshes: [g], materials: [geo.Material { normal_tex: 0 }], textures: [p] }
+}
+test "a relief from a file is a baked one: green is turned up, and a mirrored seam gets vertices for both sides" {
+    let good = read(write(mirrored(true)), Options {})?
+    let bad = read(write(mirrored(false)), Options {})?
+    assert good.warnings.len() == 0 && bad.warnings.len() == 1 && bad.warnings[0].contains("green says down")
+    for i in [good.clone(), bad.clone()] {
+        assert i.model.materials[0].baked && i.model.meshes[0].vertex_count() == 8
+        assert i.model.textures[0].green_down() == .Some(false)
+    }
+    // Turned round it is the very same picture, to a step of 255.
+    for k in 0..64 * 64u64 { assert (good.model.textures[0].pixels[k * 4 + 1].to_i32() - bad.model.textures[0].pixels[k * 4 + 1].to_i32()).abs() <= 1 }
+    // Without a relief nothing is split.
+    let bare = mirrored(true)
+    bare.materials[0].normal_tex = -1
+    let q = read(write(bare), Options {})?
+    assert !q.model.materials[0].baked && q.model.meshes[0].vertex_count() == 6
+}
+/// A ball whose normals look inwards if `into`, and which is seen from within if `hollow`.
+priv fn ball(into: bool, hollow: bool) -> geo.Mesh {
+    let g = geo.sphere(1.0, 12)
+    if hollow { for t in 0..g.triangle_count() {
+        let k = g.idx[t * 3 + 1]
+        g.idx[t * 3 + 1] = g.idx[t * 3 + 2]
+        g.idx[t * 3 + 2] = k
+    } }
+    if into { for f in mut g.nrm { f = 0.0 - f } }
+    g
+}
+/// How far the normals look away from the middle: 1 or -1 when all do the same.
+priv fn outwards(g: geo.Mesh) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..g.vertex_count() { sum += g.normal_at(i).dot(g.at(i).normalize_or_zero()) }
+    sum / g.vertex_count().to_f32()
+}
+test "normals that look into their part are turned round and named, and the triangles stay" {
+    // Into, hollow, and how they must look in the end: always to the side that is seen.
+    for (into, hollow, want) in [(false, false, 1.0f32), (true, false, 1.0), (true, true, -1.0), (false, true, -1.0)] {
+        let g = ball(into, hollow)
+        g.name = "arm"
+        let r = read(write(geo.Model { meshes: [g.clone()], materials: [geo.Material {}], nodes: [geo.Node { name: "arm", local: math.Transform.IDENTITY, mesh: 0 }] })?, Options {})?
+        let k = r.model.meshes[0]
+        assert (outwards(k) - want).abs() < 0.02 && k.idx.view_of() == g.idx.view_of() && k.pos.view_of() == g.pos.view_of()
+        let turned = into != hollow
+        assert r.warnings.len() == (if turned { 1u64 } else { 0 }) && (!turned || r.warnings[0].contains("\"arm\""))
+    }
+}
+test "a skin whose joints mirror it keeps its normals, and so does a mesh of which only half looks away" {
+    // The joint mirrors the skin: what disagrees in the file agrees on the screen.
+    let g = ball(true, false)
+    g.joints = Vec.filled(g.vertex_count() * 4, 0u32)
+    g.weights = [if i % 4 == 0 { 1.0f32 } else { 0.0 } for i in 0..g.vertex_count() * 4]
+    let mirror = math.Transform.IDENTITY
+    mirror.x_axis = math.Vec3.new(-1.0, 0.0, 0.0)
+    let m = geo.Model { meshes: [g], materials: [geo.Material {}], nodes: [geo.Node { name: "joint", local: mirror }, geo.Node { name: "skin", local: math.Transform.IDENTITY, mesh: 0, skin: 0 }], skeletons: [geo.Skeleton { joints: [0], inverse_bind: [math.Mat4.IDENTITY] }] }
+    let r = read(write(m)?, Options {})?
+    assert outwards(r.model.meshes[0]) < -0.98 && r.warnings.len() == 0
+    let half = geo.sphere(1.0, 12)
+    for i in 0..half.vertex_count() { if half.at(i).x > 0.0 { for c in 0..3u64 { half.nrm[i * 3 + c] = 0.0 - half.nrm[i * 3 + c] } } }
+    let was = half.nrm.clone()
+    assert !half.mend_normals() && half.nrm == was
+}

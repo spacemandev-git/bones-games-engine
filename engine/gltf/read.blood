@@ -20,7 +20,11 @@ pub struct Coded { pub image: u64, pub bytes: Vec<u8> }
 /// The same picture decoded; `sound` is false for one that cannot be read, or is not decoded yet.
 pub struct Decoded { pub image: u64, pub picture: image.Image = image.Image { w: 0, h: 0, pixels: [] }, pub sound: bool = false }
 /// Decodes it, by `held.picture` and nothing else: who does it, and when, changes no byte. `read_with` takes the result.
-pub fn Coded.decode(c: Coded) -> Decoded { if (try held.picture(c.bytes, image.Caps {})).ok() is .Some(p) { Decoded { image: c.image, picture: move p, sound: true } } else { Decoded { image: c.image } } }
+pub fn Coded.decode(c: Coded) -> Decoded {
+    // The pixels of a KTX2 file are the file itself, unpacked.
+    if is_ktx(c.bytes) { return if unsqueezed(c.bytes) is .Some(k) { Decoded { image: c.image, picture: image.Image { w: 0, h: 0, pixels: move k }, sound: true } } else { Decoded { image: c.image } } }
+    if (try held.picture(c.bytes, image.Caps {})).ok() is .Some(p) { Decoded { image: c.image, picture: move p, sound: true } } else { Decoded { image: c.image } }
+}
 /// A model, plus what was left out or changed on the way in.
 pub struct Import {
     pub model: geo.Model
@@ -48,26 +52,29 @@ const KNOWN: [str; 16] = [
 pub fn read(bytes: [u8], o: Options) -> Import fails { Error } { read_with(bytes, o, [])? }
 /// `read` with pictures that somebody decoded beforehand, as `coded` names them: on other threads, or one in a frame. The model is the same
 /// to the byte, with every warning; a picture that is not among them, or not the size its file says, is decoded here.
-pub fn read_with(bytes: [u8], o: Options, move ready: Vec<Decoded>) -> Import fails { Error } {
+pub fn read_with(bytes: [u8], o: Options, move ready: Vec<Decoded>) -> Import fails { Error } { read_own(bytes.to_vec(), o, move ready)? }
+/// `read_with` for a file that nobody needs any more: its megabytes are read where they lie.
+fn read_own(move bytes: Vec<u8>, o: Options, move ready: Vec<Decoded>) -> Import fails { Error } {
     let p = split(bytes)?
     let root = parse(bytes[p.json.0..p.json.1])?
     let version = if root.get_view("asset") is .Some(a) { text(a, "version") } else { "" }
     if !version.starts_with("2.") { fail Error { message: "this is glTF version \"$version\"; export it again as glTF 2.0" } }
     for i in 0..count(root, "extensionsRequired") {
         let name = if item(root, "extensionsRequired", i) is .Some(e) { e.as_str() ?? "" } else { "" }
-        if name.contains("draco") || name.contains("meshopt") { fail Error { message: "the file is compressed with $name; export it again with mesh compression off" } }
+        if name.contains("draco") || name.contains("meshopt") { fail Error { message: "${if name.contains("draco") { "Draco" } else { "meshopt" }} is not read: export the file without it, with mesh compression off" } }
         if !listed(KNOWN, name) { fail Error { message: "the file requires the extension $name, which Bones cannot read; export it again without it" } }
     }
     let r = Reader { root: move root, budget: o.max_bytes }
-    r.load_buffers(o.files, bytes[p.bin.0..p.bin.1])?
+    r.load_buffers(o.files, mut bytes, p.bin)?
     let m = geo.Model { name: scene_name(r.root) }
-    let art = Art { files: o.files.clone(), rate: std.f32.clamp(o.sample_rate, 1.0, 240.0), textures: o.textures, ready }
+    let art = Art { files: o.files.clone(), rate: std.f32.clamp(o.sample_rate, 1.0, 240.0), textures: o.textures, ready, uses: r.uses()? }
     r.materials(mut m, mut art)?
     let prims = r.meshes(mut m)?
     let map = r.nodes(mut m, prims)?
     r.skins(mut m, map)?
     r.clips(mut m, map, prims, art.rate)?
     r.one_level(mut m, map, o.level)
+    r.reliefs(mut m)
     for g in m.meshes {
         let why = g.problem()
         if !why.is_empty() { fail Error { message: "mesh \"${g.name}\": $why" } }
@@ -75,19 +82,80 @@ pub fn read_with(bytes: [u8], o: Options, move ready: Vec<Decoded>) -> Import fa
     let lights = r.lights(m, map)?
     Import { model: move m, warnings: move r.warnings, lights }
 }
+/// Whether a matrix with these axes mirrors.
+priv fn turns_over(x: math.Vec3, y: math.Vec3, z: math.Vec3) -> bool { x.cross(y).dot(z) < 0.0 }
+/// Normals that look into their part are turned round, before anything is worked out from them.
+fn Reader.normals(mut r: Reader, mut m: geo.Model) {
+    // Joints that mirror their skin turn the triangles over, and not the normals: there the two have to disagree in the file.
+    let over: Vec<bool> = []
+    for n in m.nodes {
+        let up = if n.parent >= 0 { over[n.parent.to_u64()] } else { false }
+        over.push(up != turns_over(n.local.x_axis, n.local.y_axis, n.local.z_axis))
+    }
+    let mirrors: Vec<bool> = []
+    for k in m.skeletons {
+        let any = false
+        for i in 0..std.num.min(k.joints.len(), k.inverse_bind.len()) {
+            let b = k.inverse_bind[i]
+            if turns_over(math.Vec3.new(b.x_axis.x, b.x_axis.y, b.x_axis.z), math.Vec3.new(b.y_axis.x, b.y_axis.y, b.y_axis.z), math.Vec3.new(b.z_axis.x, b.z_axis.y, b.z_axis.z)) != over[k.joints[i].to_u64()] { any = true }
+        }
+        mirrors.push(any)
+    }
+    let leave: Vec<bool> = Vec.filled(m.meshes.len(), false)
+    for n in m.nodes { if n.mesh >= 0 && m.meshes[n.mesh.to_u64()].joints.len() > 0 {
+        let k = std.num.max(n.skin, 0).to_u64()
+        if k < mirrors.len() && mirrors[k] { leave[n.mesh.to_u64()] = true }
+    } }
+    let done: Vec<str> = []
+    for i in 0..m.meshes.len() { if !leave[i] && m.meshes[i].mend_normals() { done.push(m.meshes[i].name.clone()) } }
+    if done.len() == 0 { return }
+    let more = done.len() - 1
+    r.warn("the normals of \"${done[0]}\"${if more > 0 { " and $more more" } else { "" }} looked into the part, which lights it from the wrong side; they were turned round. In Blender, Recalculate Outside before the export mends the file")
+}
+/// Makes meshes and pictures ready for a baked relief, see `geo.Material.baked`: vertices for both sides of a mirrored seam, and green that says up. Every reader ends with it.
+fn Reader.reliefs(mut r: Reader, mut m: geo.Model) {
+    r.normals(mut m)
+    if !m.materials.any({ k => k.baked }) { return }
+    for g in mut m.meshes { if g.material.to_u64() < m.materials.len() && m.materials[g.material.to_u64()].baked { let _ = g.split_mirrored() } }
+    let done: Vec<i32> = []
+    for k in m.materials {
+        if !k.baked || done.any({ t => t == k.normal_tex }) { continue }
+        done.push(k.normal_tex)
+        let t = k.normal_tex.to_u64()
+        if m.textures[t].ktx.len() > 0 || m.textures[t].green_down() != .Some(true) { continue }
+        for i in 0..m.textures[t].pixels.len() / 4 { m.textures[t].pixels[i * 4 + 1] = 255 - m.textures[t].pixels[i * 4 + 1] }
+        r.warn("green says down in normal map $t, as DirectX programs write it; it was turned round. Export normal maps for OpenGL to be sure")
+    }
+}
 /// The pictures a `read` of this file would decode itself, for whoever wants to do that beforehand and hand them to `read_with`. Never more than
 /// `max_bytes` of pixels together; what is left out, `read_with` decodes. A file that `read` refuses has none.
 pub fn coded(bytes: [u8], o: Options) -> Vec<Coded> {
+    let all = bytes.to_vec()
+    coded_in(mut all, o)
+}
+/// `coded` without a copy of the file. `bytes` is as before when it returns.
+pub fn coded_in(mut bytes: Vec<u8>, o: Options) -> Vec<Coded> {
     if !o.textures { return [] }
     let .Some(p) = (try split(bytes)).ok() else { return [] }
     let .Some(root) = (try parse(bytes[p.json.0..p.json.1])).ok() else { return [] }
     let r = Reader { root: move root, budget: o.max_bytes }
-    if (try r.load_buffers(o.files, bytes[p.bin.0..p.bin.1])) is .Err(_) { return [] }
+    let sound = (try r.load_buffers(o.files, mut bytes, p.bin)).is_ok()
+    let out = if sound { r.coded(o) } else { [] }
+    if r.bin is .Some(_) { bytes = std.mem.take(mut r.buffers[0]) }
+    out
+}
+fn Reader.coded(mut r: Reader, o: Options) -> Vec<Coded> {
     let (out, room): (Vec<Coded>, u64) = ([], o.max_bytes)
     for i in 0..count(r.root, "images") {
         let .Some(got) = (try r.picture_file(o.files, i)).ok() else { continue }
         let .Some(data) = got else { continue }
-        if is_ktx(data) { continue }
+        if is_ktx(data) {
+            let size = squeezed_ktx(data)
+            if size == 0 || size > room { continue }
+            room -= size
+            out.push(Coded { image: i, bytes: move data })
+            continue
+        }
         let .Some(head) = (try image.inspect(data, image.Caps {})).ok() else { continue }
         let size = head.w.to_u64() * head.h.to_u64() * 4
         if size > room { continue }
@@ -101,15 +169,20 @@ priv fn scene_name(root: std.json.Value) -> str {
     if item(root, "scenes", i) is .Some(s) { text(s, "name") } else { "" }
 }
 
-fn Reader.load_buffers(mut r: Reader, files: [File], bin: [u8]) fails { Error } {
+/// `bin` is where the data of a GLB lies in `whole`, which is taken when the file uses it.
+fn Reader.load_buffers(mut r: Reader, files: [File], mut whole: Vec<u8>, bin: (u64, u64)) fails { Error } {
     let n = count(r.root, "buffers")
     for i in 0..n {
         let (uri, want) = if item(r.root, "buffers", i) is .Some(b) { (text(b, "uri"), uint(b, "byteLength", 0)?) } else { ("", 0u64) }
         let data: Vec<u8> = []
         if uri.is_empty() {
             if i != 0 { fail Error { message: "buffer $i has no uri; only buffer 0 may use the GLB's own data" } }
-            r.charge(bin.len())?
-            data = bin.to_vec()
+            let has = bin.1 - bin.0
+            r.charge(has)?
+            if has < want { fail Error { message: "buffer $i should hold $want bytes but has $has" } }
+            r.buffers.push(std.mem.take(mut whole))
+            r.bin = .Some(bin)
+            continue
         } else if data_uri(uri)? is .Some(d) {
             data = d
         } else {
@@ -123,13 +196,11 @@ fn Reader.load_buffers(mut r: Reader, files: [File], bin: [u8]) fails { Error } 
     }
 }
 
-fn is_ktx(b: [u8]) -> bool { b.len() >= 80 && ktx_word(b, 0) == 0x58544bab && ktx_word(b, 4) == 0xbb303220 }
-fn ktx_word(b: [u8], at: u64) -> u32 { std.bytes.load_u32_le(b, at) }
 /// Why a KTX2 file cannot go to a graphics card as it is, or "". The blocks themselves are looked at when they get there.
 fn ktx_trouble(b: [u8]) -> str {
     let how = ktx_word(b, 44)
     if how != 0 || ktx_word(b, 12) == 0 {
-        let name = match how { 0 => "Basis Universal (UASTC)", 1 => "Basis Universal (ETC1S)", 2 => "Zstandard", _ => "a scheme of its own" }
+        let name = match how { 0 | 2 => "Basis Universal (UASTC)", 1 => "Basis Universal (ETC1S)", _ => "a scheme of its own" }
         return "is a KTX2 file packed with $name, which is not unpacked here; make it again with plain BC7, ASTC or ETC2 blocks (`tools/assets.sh texture IN OUT bc`) or as PNG"
     }
     let (w, h) = (ktx_word(b, 20), ktx_word(b, 24))
@@ -148,22 +219,100 @@ priv struct Art {
     made: Map<str, i32> = Map.new()
     /// Pictures that were decoded before the read began.
     ready: Vec<Decoded> = []
+    /// For each picture which image it is, and for each image how many textures are still to be made of it: the last one gets the picture itself, no copy.
+    from: Vec<u64> = []
+    uses: Vec<u32> = []
+}
+fn Art.keep(mut art: Art, i: u64, move pic: image.Image, move file: Vec<u8>) -> u64 {
+    art.pictures.push(pic)
+    art.files_of.push(file)
+    art.from.push(i)
+    let k = art.pictures.len() - 1
+    art.picture_of.insert(i, k.to_i64())
+    k
+}
+/// Picture `p` and its KTX2 file, for a texture that is about to be made.
+fn Art.take(mut art: Art, p: u64) -> (image.Image, Vec<u8>) {
+    let i = art.from[p]
+    if i < art.uses.len() && art.uses[i] > 1 {
+        art.uses[i] -= 1
+        return (art.pictures[p].clone(), art.files_of[p].clone())
+    }
+    (image.Image { w: art.pictures[p].w, h: art.pictures[p].h, pixels: std.mem.take(mut art.pictures[p].pixels) }, std.mem.take(mut art.files_of[p]))
+}
+/// How many different textures the materials make of each image. The keys are those of `color_texture`, `normal_texture` and `orm_texture`.
+fn Reader.uses(r: Reader) -> Vec<u32> fails { Error } {
+    let (out, seen): (Vec<u32>, Map<str, bool>) = (Vec.filled(count(r.root, "images"), 0u32), Map.new())
+    for i in 0..count(r.root, "materials") {
+        let .Some(j) = item(r.root, "materials", i) else { continue }
+        let (base, rough): (Option<u64>, Option<u64>) = (.None, .None)
+        if j.get_view("pbrMetallicRoughness") is .Some(p) {
+            base = info(p, "baseColorTexture")?
+            rough = info(p, "metallicRoughnessTexture")?
+        }
+        let (glow, bump, shade) = (info(j, "emissiveTexture")?, info(j, "normalTexture")?, info(j, "occlusionTexture")?)
+        let scale: f32 = if j.get_view("normalTexture") is .Some(t) { number(t, "scale", 1.0) } else { 1.0 }
+        let strength: f32 = if j.get_view("occlusionTexture") is .Some(t) { number(t, "strength", 1.0) } else { 1.0 }
+        for q in [("colour", base, Option<u64>.None, 0.0f32), ("colour", glow, .None, 0.0), ("normal", bump, .None, scale), ("orm", rough, shade, strength)] {
+            let key = "${q.0} ${q.1 ?? 999999} ${q.2 ?? 999999} ${q.3}"
+            if seen.lookup(key) is .Some(_) { continue }
+            seen.insert(key, true)
+            let of: Vec<u64> = []
+            for t in [q.1, q.2] {
+                let .Some(k) = t else { continue }
+                let .Some(tex) = item(r.root, "textures", k) else { continue }
+                if index(tex, "source")? is .Some(s) && !of.contains(s) { of.push(s) }
+                for e in ["KHR_texture_basisu", "EXT_texture_webp"] { if extension(tex, e) is .Some(x) && index(x, "source")? is .Some(s) && !of.contains(s) { of.push(s) } }
+            }
+            for s in of { if s < out.len() { out[s] += 1 } }
+        }
+    }
+    out
+}
+/// What image `i` says of itself where it lies in the file, without a copy of it: the bytes it takes there and decoded, and its size, 0 for a KTX2 file.
+fn Reader.glance(r: Reader, i: u64) -> Option<(u64, u64, u32, u32)> fails { Error } {
+    let .Some(im) = item(r.root, "images", i) else { return .None }
+    let .Some(v) = index(im, "bufferView")? else { return .None }
+    let len = if item(r.root, "bufferViews", v) is .Some(b) { uint(b, "byteLength", 0)? } else { 0 }
+    let s = r.span(v, 0, len, 1)?
+    let data = r.buffers[s.0].view_of()[s.1..s.1 + len]
+    if is_ktx(data) { return .Some((len, squeezed_ktx(data), 0, 0)) }
+    let .Some(head) = (try image.inspect(data, image.Caps {})).ok() else { return .None }
+    .Some((len, head.w.to_u64() * head.h.to_u64() * 4, head.w, head.h))
+}
+/// A KTX2 file as a picture without pixels, or `.None`, with a warning, when no card takes it.
+fn Reader.blocks(mut r: Reader, mut art: Art, i: u64, move data: Vec<u8>) -> Option<u64> {
+    let why = ktx_trouble(data)
+    if !why.is_empty() {
+        r.warn("image $i $why")
+        return .None
+    }
+    let pic = image.Image { w: ktx_word(data, 20), h: ktx_word(data, 24), pixels: [] }
+    .Some(art.keep(i, move pic, move data))
 }
 /// Decodes image `i`, once. `.None`, with a warning, when it cannot be read.
 fn Reader.picture(mut r: Reader, mut art: Art, i: u64) -> Option<u64> fails { Error } {
     if art.picture_of.lookup(i) is .Some(k) { return if k < 0 { .None } else { .Some(k.to_u64()) } }
     art.picture_of.insert(i, -1)
+    if art.ready.any({ d => d.image == i && d.sound }) && r.glance(i)? is .Some(g) {
+        r.charge(g.0)?
+        r.charge(g.1)?
+        if g.2 == 0 {
+            if art.unpacked(i, g.1) is .Some(.Some(k)) { return r.blocks(mut art, i, move k) }
+        } else if art.take_ready(i, g.2, g.3) is .Some(.Some(p)) { return .Some(art.keep(i, move p, [])) }
+    }
     let .Some(data) = r.picture_file(art.files, i)? else { return .None }
     if is_ktx(data) {
-        let why = ktx_trouble(data)
-        if !why.is_empty() {
-            r.warn("image $i $why")
-            return .None
+        let size = squeezed_ktx(data)
+        if size > 0 {
+            r.charge(size)?
+            let .Some(k) = art.unpacked(i, size) ?? unsqueezed(data) else {
+                r.warn("image $i is a damaged KTX2 file and was left out")
+                return .None
+            }
+            data = k
         }
-        art.pictures.push(image.Image { w: ktx_word(data, 20), h: ktx_word(data, 24), pixels: [] })
-        art.files_of.push(data)
-        art.picture_of.insert(i, art.pictures.len().to_i64() - 1)
-        return .Some(art.pictures.len() - 1)
+        return r.blocks(mut art, i, move data)
     }
     let .Some(head) = (try image.inspect(data, image.Caps {})).ok() else {
         r.warn("image $i is not a PNG, JPEG, WebP or KTX2 that can be read")
@@ -174,11 +323,7 @@ fn Reader.picture(mut r: Reader, mut art: Art, i: u64) -> Option<u64> fails { Er
         r.warn("image $i is damaged and was left out")
         return .None
     }
-    art.pictures.push(pic)
-    art.files_of.push([])
-    let k = art.pictures.len() - 1
-    art.picture_of.insert(i, k.to_i64())
-    .Some(k)
+    .Some(art.keep(i, move pic, []))
 }
 /// The file of image `i`, as it lies in the glTF, a data address or a file beside it. `.None`, with a warning, when it was not supplied.
 fn Reader.picture_file(mut r: Reader, files: [File], i: u64) -> Option<Vec<u8>> fails { Error } {
@@ -210,6 +355,18 @@ fn Art.take_ready(mut art: Art, i: u64, w: u32, h: u32) -> Option<Option<image.I
     }
     .None
 }
+/// The same for a KTX2 file under Zstandard.
+fn Art.unpacked(mut art: Art, i: u64, size: u64) -> Option<Option<Vec<u8>>> {
+    for k in 0..art.ready.len() {
+        if art.ready[k].image != i { continue }
+        if !art.ready[k].sound { return .Some(.None) }
+        let b = std.mem.take(mut art.ready[k].picture.pixels)
+        let sum: u64 = 0
+        if is_ktx(b) && ktx_word(b, 44) == 0 { for m in ktx_mips(b) { sum += m.size } }
+        return if sum == size { .Some(.Some(b)) } else { .None }
+    }
+    .None
+}
 /// The picture behind a `textureInfo`, or `.None`.
 fn Reader.texture(mut r: Reader, mut art: Art, info: Option<u64>) -> Option<u64> fails { Error } {
     let .Some(t) = info else { return .None }
@@ -222,7 +379,10 @@ fn Reader.texture(mut r: Reader, mut art: Art, info: Option<u64>) -> Option<u64>
         let .Some(p) = plain else { return got }
         if got is .Some(g) {
             let .Some(q) = r.picture(mut art, p)? else { return got }
-            if art.pictures[g].pixels.is_empty() && q != g { art.files_of[q] = art.files_of[g].clone() }
+            if art.pictures[g].pixels.is_empty() && q != g && art.files_of[q].is_empty() {
+                let (_, file) = art.take(g)
+                art.files_of[q] = move file
+            }
             return .Some(q)
         }
     }
@@ -245,7 +405,8 @@ fn Reader.color_texture(mut r: Reader, mut m: geo.Model, mut art: Art, info: Opt
     let key = "colour $p"
     if art.made.lookup(key) is .Some(t) { return t }
     r.charge(art.pictures[p].pixels.len() + art.files_of[p].len())?
-    r.make(mut m, mut art, key, art.pictures[p].clone(), true, art.files_of[p].clone())
+    let (pic, ktx) = art.take(p)
+    r.make(mut m, mut art, key, move pic, true, move ktx)
 }
 /// Whether the pixels are only a small copy of the KTX2 file, or not there at all.
 fn stands_in(pic: image.Image, ktx: [u8]) -> bool { ktx.len() > 0 && (pic.pixels.is_empty() || pic.w < ktx_word(ktx, 20)) }
@@ -255,8 +416,7 @@ fn Reader.normal_texture(mut r: Reader, mut m: geo.Model, mut art: Art, info: Op
     let key = "normal $p $scale"
     if art.made.lookup(key) is .Some(t) { return t }
     r.charge(art.pictures[p].pixels.len() + art.files_of[p].len())?
-    let pic = art.pictures[p].clone()
-    let ktx = art.files_of[p].clone()
+    let (pic, ktx) = art.take(p)
     if scale != 1.0 && stands_in(pic, ktx) { r.warn("a normal map in KTX2 keeps its own strength; $scale was left out") }
     if scale != 1.0 && !stands_in(pic, ktx) {
         ktx = []
@@ -279,16 +439,16 @@ fn Reader.orm_texture(mut r: Reader, mut m: geo.Model, mut art: Art, occlusion: 
     let key = "orm ${a ?? 999999} $strength ${b ?? 999999}"
     if art.made.lookup(key) is .Some(t) { return t }
     r.charge(art.pictures[main].pixels.len() + art.files_of[main].len())?
-    let pic = art.pictures[main].clone()
+    let (pic, file) = art.take(main)
     if pic.pixels.is_empty() {
         if a is .Some(k) && k != main { r.warn("occlusion beside roughness in KTX2 was left out; put both into one picture, occlusion in red") }
-        return r.make(mut m, mut art, key, move pic, false, art.files_of[main].clone())
+        return r.make(mut m, mut art, key, move pic, false, move file)
     }
     // The blocks stay true only where nothing below changes a number.
     let same = strength == 1.0 && a is .Some(x) && b is .Some(y) && x == y
-    let ktx = if same || stands_in(pic, art.files_of[main]) { art.files_of[main].clone() } else { [] }
+    let ktx = if same || stands_in(pic, file) { move file } else { [] }
     if !same && ktx.len() > 0 { r.warn("a KTX2 file of roughness and metal is taken with occlusion in red, at full strength") }
-    let shade: Option<u64> = if a is .Some(k) && !art.pictures[k].pixels.is_empty() { a } else { .None }
+    let shade: Option<u64> = if a is .Some(k) && (k == main || !art.pictures[k].pixels.is_empty()) { a } else { .None }
     let (w, h) = (pic.w.to_u64(), pic.h.to_u64())
     for y in 0..h {
         for x in 0..w {
@@ -296,7 +456,7 @@ fn Reader.orm_texture(mut r: Reader, mut m: geo.Model, mut art: Art, occlusion: 
             let ao: u8 = 255
             if shade is .Some(k) {
                 let (aw, ah) = (art.pictures[k].w.to_u64(), art.pictures[k].h.to_u64())
-                let v = art.pictures[k].pixels[(y * ah / h * aw + x * aw / w) * 4]
+                let v = if k == main { pic.pixels[o] } else { art.pictures[k].pixels[(y * ah / h * aw + x * aw / w) * 4] }
                 ao = byte(1.0 + strength * (v.to_f32() / 255.0 - 1.0))
             }
             pic.pixels[o] = ao
@@ -360,6 +520,7 @@ fn Reader.materials(mut r: Reader, mut m: geo.Model, mut art: Art) fails { Error
             k.albedo_tex = r.color_texture(mut m, mut art, base)?
             k.emissive_tex = r.color_texture(mut m, mut art, glow)?
             k.normal_tex = r.normal_texture(mut m, mut art, normal, bump)?
+            k.baked = k.normal_tex >= 0
             k.orm_tex = r.orm_texture(mut m, mut art, occlusion, strength, rough)?
         }
         if unlit {
@@ -368,6 +529,8 @@ fn Reader.materials(mut r: Reader, mut m: geo.Model, mut art: Art) fails { Error
             k.albedo = math.Vec3.ZERO
             k.metal = 0.0
             k.rough = 1.0
+            // Nothing shines on it.
+            k.ior = 1.0
         }
         m.materials.push(k)
         m.material_names.push(if item(r.root, "materials", i) is .Some(j) { text(j, "name") } else { "" })

@@ -291,6 +291,18 @@ packages: town
 about: houses, villages, cities
 `bones town look "timber river village with a chapel and a market"`. Single houses in a scene: `building kind=inn style=timber`; people can walk in. With `breaks=yes` it can be shot to pieces, blown up and burnt down.
 
+## detailed figures
+packages: sculpt
+about: an armoured figure, a ship, a gate, a rock: painted maps and a skeleton from a text of parts and plates
+For what is looked at closely. Everyday things are quicker with `bones model`, people in plain clothes with `bones character`.
+```
+bones sculpt guide                                      the one page to begin with
+bones sculpt look build/knight.txt                      eight pictures, and what is wrong with its line and the cure
+bones sculpt export build/knight.txt --save build/knight.glb
+bones sculpt export build/knight.txt --piece helmet --save build/helmet.glb      a line `wear helmet …` in the text says which parts
+bones sculpt export build/knight.txt --exact --save build/knight.glb      maps as PNG to paint on, nearly twice the bytes
+```
+
 ## building from pieces
 packages: pieces
 about: a town, castle or station from pieces that fit, that players can build on
