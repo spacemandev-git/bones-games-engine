@@ -14,6 +14,8 @@ const DIED: u32 = 2
 const REST: u32 = 4
 const TURN: f32 = 6.2831853
 const NONE: u32 = 0xffffffff
+/// The numbers of a definition that stand before its curves.
+const HEAD: u64 = 64
 
 /// `P` of the shaders.
 @derive(Copy) pub struct Mote { pub at: math.Vec3, pub age: f32, pub v: math.Vec3, pub life: f32, pub seed: u32, pub angle: f32, pub run: u32, pub flags: u32 }
@@ -63,14 +65,12 @@ pub struct Motes {
     pub sprites: Vec<u32> = []
     pub count: u64 = 0
     keys: Vec<u32> = []
-    order: Vec<u32> = []
-    spare: Vec<u32> = []
     loose: Vec<u32> = []
     /// `bounds` of the shaders: the room of each grid in 1/64 m.
     pub bounds: Vec<i32> = []
-    /// Sun, sky and density of every cell of every grid, and what each effect gives off, as one lamp: where, how bright.
+    /// Sun, sky and density of every cell of every grid, and what each effect gives off, as one lamp: how bright, and where times how much, eight numbers.
     pub shade: Vec<f32> = []
-    glow: Vec<(math.Vec3, math.Vec3)> = []
+    glow: Vec<f32> = []
     grid: Vec<f32> = []
     sums: Vec<f32> = []
     state: u32 = 0
@@ -83,12 +83,12 @@ pub struct Motes {
 }
 @overflow(wrap) fn mixed(a: u32, b: u32) -> u32 { hash(hash(a) ^ (b * 2654435769)) }
 fn unit(h: u32) -> f32 { (h >> 8).to_f32() / 16777216.0 }
-fn hash01(a: u32, b: u32) -> f32 { unit(mixed(a, b)) }
+@inline(never) fn hash01(a: u32, b: u32) -> f32 { unit(mixed(a, b)) }
 fn lerp(a: f32, b: f32, k: f32) -> f32 { a * (1.0 - k) + b * k }
 fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
 fn bits(x: f32) -> u32 { x.to_bits() }
 /// A number as a half, as `pack2x16float` writes it.
-fn half(x: f32) -> u32 {
+@inline(never) fn half(x: f32) -> u32 {
     let b = x.to_bits()
     let sign = (b >> 16) & 0x8000
     let e = (b >> 23) & 255
@@ -97,26 +97,33 @@ fn half(x: f32) -> u32 {
     sign | (((b & 0x7fffffff) - 0x38000000 + 0x1000) >> 13)
 }
 
-fn read(w: [f32], slot: u64) -> Run {
-    let o = slot * RUN
+@inline(never) fn read(words: [f32], slot: u64) -> Run {
+    let w = words[slot * RUN..slot * RUN + RUN]
     Run {
-        def: bits(w[o]).to_u64() * DEF, base: bits(w[o + 1]).to_u64(), cap: bits(w[o + 2]).to_u64(), from: bits(w[o + 3])
-        end: bits(w[o + 4]), up: bits(w[o + 5]), fresh: bits(w[o + 6]) == 1, trail: bits(w[o + 7])
-        scale: w[o + 8], grid: w[o + 9], seed: bits(w[o + 10]), shown: w[o + 11]
-        x: v3(w[o + 12], w[o + 13], w[o + 14]), y: v3(w[o + 16], w[o + 17], w[o + 18]), z: v3(w[o + 20], w[o + 21], w[o + 22]), at: v3(w[o + 15], w[o + 19], w[o + 23])
-        was: v3(w[o + 24], w[o + 25], w[o + 26]), tint: v3(w[o + 28], w[o + 29], w[o + 30]), alpha: w[o + 31]
+        def: bits(w[0]).to_u64() * DEF, base: bits(w[1]).to_u64(), cap: bits(w[2]).to_u64(), from: bits(w[3])
+        end: bits(w[4]), up: bits(w[5]), fresh: bits(w[6]) == 1, trail: bits(w[7])
+        scale: w[8], grid: w[9], seed: bits(w[10]), shown: w[11]
+        x: v3(w[12], w[13], w[14]), y: v3(w[16], w[17], w[18]), z: v3(w[20], w[21], w[22]), at: v3(w[15], w[19], w[23])
+        was: v3(w[24], w[25], w[26]), tint: v3(w[28], w[29], w[30]), alpha: w[31]
     }
 }
-fn Run.turn(r: Run, v: math.Vec3) -> math.Vec3 { r.x.scale(v.x).add(r.y.scale(v.y)).add(r.z.scale(v.z)) }
+@inline(never) fn Run.turn(r: Run, v: math.Vec3) -> math.Vec3 { r.x.scale(v.x).add(r.y.scale(v.y)).add(r.z.scale(v.z)) }
 
-pub fn Motes.define(mut m: Motes, words: [f32]) { m.defs = [w for w in words] }
+pub fn Motes.define(mut m: Motes, words: [f32]) { m.defs = words.to_vec() }
 /// The ground and the surfaces, as `Vfx.send_land` writes them.
-pub fn Motes.stand(mut m: Motes, words: [f32]) { m.land = [w for w in words] }
+pub fn Motes.stand(mut m: Motes, words: [f32]) { m.land = words.to_vec() }
 pub fn Motes.wipe(mut m: Motes) { m.pool.clear() }
 
-fn size_of(d: [f32], seed: u32) -> f32 { lerp(d[2], d[3], hash01(seed, 91)) }
+@inline(never) fn head(defs: [f32], at: u64) -> [f32; 64] {
+    let o = [0.0f32; 64]
+    for i in 0..HEAD { o[i] = defs[at + i] }
+    o
+}
+@inline(never) fn size_of(d: [f32], seed: u32) -> f32 { lerp(d[2], d[3], hash01(seed, 91)) }
+/// How large a particle is now.
+@inline(never) fn wide(d: [f32], p: Mote, scale: f32) -> f32 { size_of(d, p.seed) * lut(d, 1, 3, p.age / p.life) * scale }
 /// One value of a row of a definition, at `t` of a life.
-fn lut(d: [f32], row: u64, part: u64, t: f32) -> f32 {
+@inline(never) fn lut(d: [f32], row: u64, part: u64, t: f32) -> f32 {
     let x = t.clamp(0.0, 1.0) * 31.0
     let i = x.to_u64()
     let b = 64 + row * 128 + part
@@ -125,18 +132,18 @@ fn lut(d: [f32], row: u64, part: u64, t: f32) -> f32 {
 }
 
 //# Births
-fn Motes.roll(mut m: Motes) -> f32 {
+@inline(never) fn Motes.roll(mut m: Motes) -> f32 {
     m.state = hash(m.state)
     unit(m.state)
 }
 fn Motes.pick(mut m: Motes, lo: f32, hi: f32) -> f32 { lerp(lo, hi, m.roll()) }
-fn Motes.ball(mut m: Motes) -> math.Vec3 {
+@inline(never) fn Motes.ball(mut m: Motes) -> math.Vec3 {
     let z = m.roll() * 2.0 - 1.0
     let a = m.roll() * TURN
     let r = std.f32.max(1.0 - z * z, 0.0).sqrt()
     v3(r * a.cos(), z, r * a.sin())
 }
-fn Motes.around(mut m: Motes, d: math.Vec3, angle: f32) -> math.Vec3 {
+@inline(never) fn Motes.around(mut m: Motes, d: math.Vec3, angle: f32) -> math.Vec3 {
     if angle >= 3.1415 { return m.ball() }
     let c = lerp(1.0, angle.cos(), m.roll())
     let s = std.f32.max(1.0 - c * c, 0.0).sqrt()
@@ -144,8 +151,8 @@ fn Motes.around(mut m: Motes, d: math.Vec3, angle: f32) -> math.Vec3 {
     let u = d.cross(if d.y.abs() > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }).normalize_or_zero()
     d.scale(c).add(u.scale(a.cos()).add(d.cross(u).scale(a.sin())).scale(s))
 }
-fn Motes.birth(mut m: Motes, r: Run, seed: u32, part: f32, parent: Option<(math.Vec3, math.Vec3)>) -> Mote {
-    let d = m.defs[r.def..r.def + 64].to_vec()
+@inline(never) fn Motes.birth(mut m: Motes, r: Run, seed: u32, part: f32, parent: Option<(math.Vec3, math.Vec3)>) -> Mote {
+    let d = head(m.defs, r.def)
     m.state = seed
     let ext = v3(d[13], d[14], d[15])
     let shell = d[19]
@@ -215,7 +222,7 @@ fn Motes.cell(m: Motes, x: i32, z: i32) -> f32 {
     let n = m.land[0].to_i32()
     m.land[(8 + std.num.clamp(z, 0, n - 1) * n + std.num.clamp(x, 0, n - 1)).to_u64()]
 }
-fn Motes.height(m: Motes, x: f32, z: f32) -> f32 {
+@inline(never) fn Motes.height(m: Motes, x: f32, z: f32) -> f32 {
     if m.land.len() < 8 { return 0.0 }
     if m.land[0] < 2.0 { return m.land[4] }
     let gx = ((x - m.land[2]) / m.land[1]).clamp(0.0, m.land[0] - 1.0)
@@ -236,7 +243,7 @@ fn Motes.height(m: Motes, x: f32, z: f32) -> f32 {
 fn ease(f: f32) -> f32 { f * f * f * (f * (f * 6.0 - 15.0) + 10.0) }
 /// The noise on 32 points along axis `a` and the one after the last, which is the first again: `t` and `u` say where the line lies on the two axes that follow. Along a line the
 /// four planes of slopes it crosses stay the same, so what they give is put together once.
-fn line(slopes: [math.Vec3], a: u64, t: u64, u: u64, mut out: [f32]) {
+@inline(never) fn line(slopes: [math.Vec3], a: u64, t: u64, u: u64, mut out: [f32]) {
     let (ft, fu) = (((t & 7).to_f32() + 0.5) / 8.0, ((u & 7).to_f32() + 0.5) / 8.0)
     let (kt, ku) = (ease(ft), ease(fu))
     let step: [u64; 3] = [1, 4, 16]
@@ -258,21 +265,17 @@ fn line(slopes: [math.Vec3], a: u64, t: u64, u: u64, mut out: [f32]) {
     }
     out[32] = out[0]
 }
-fn curls() -> Vec<f32> {
+@inline(never) fn climbs(mut out: [f32], at: u64, step: u64, line: [f32], k: f32) { for i in 0..32u64 { out[at + i * step] += (line[i + 1] - line[i]) * k } }
+@inline(never) fn curls() -> Vec<f32> {
     let slopes: Vec<Vec<math.Vec3>> = [[slope(i & 3, i >> 2 & 3, i >> 4, 31 + s) for i in 0i32..64i32] for s in 0..3u32]
     let out: Vec<f32> = Vec.filled(32 * 32 * 32 * 3, 0.0f32)
-    let (now, then) = (Vec.filled(33u64, 0.0f32), Vec.filled(33u64, 0.0f32))
+    let now = Vec.filled(33u64, 0.0f32)
     let step: [u64; 3] = [3, 96, 3072]
     // Of axis a: what it adds to the axis before it is the slope of the one after it, and to that one the slope of the first taken off.
-    for a in 0..3u64 { for u in 0..32u64 { for t in 0..32u64 {
-        line(slopes[(a + 1) % 3], a, t, u, mut now)
-        line(slopes[(a + 2) % 3], a, t, u, mut then)
-        let at = t * step[(a + 1) % 3] + u * step[(a + 2) % 3]
-        for i in 0..32u64 {
-            out[at + i * step[a] + (a + 2) % 3] += (now[i + 1] - now[i]) * 8.0
-            out[at + i * step[a] + (a + 1) % 3] -= (then[i + 1] - then[i]) * 8.0
-        }
-    } } }
+    for a in 0..3u64 { for u in 0..32u64 { for t in 0..32u64 { for k in 1..3u64 {
+        line(slopes[(a + k) % 3], a, t, u, mut now)
+        climbs(mut out, t * step[(a + 1) % 3] + u * step[(a + 2) % 3] + (a + 3 - k) % 3, step[a], now, if k == 1 { 8.0 } else { -8.0 })
+    } } } }
     out
 }
 /// The table made as `BAKE` says it, point by point, beside the quick one.
@@ -302,21 +305,29 @@ fn noise(p: math.Vec3, slopes: [math.Vec3]) -> f32 {
     }
     sum
 }
-fn swirl(t: [f32], p: math.Vec3) -> math.Vec3 {
-    let (x, y, z) = (p.x * 32.0 - 0.5, p.y * 32.0 - 0.5, p.z * 32.0 - 0.5)
-    let (ix, iy, iz) = (x.floor(), y.floor(), z.floor())
-    let (fx, fy, fz) = (x - ix, y - iy, z - iz)
-    let (x0, y0, z0) = ((ix.to_i32() & 31).to_u64(), (iy.to_i32() & 31).to_u64(), (iz.to_i32() & 31).to_u64())
-    let (x1, y1, z1) = ((x0 + 1) & 31, (y0 + 1) & 31, (z0 + 1) & 31)
+/// Three numbers between eight places of a table: `at` says how far on the two next to each other lie along x, y and z, and `f` how much of the second counts.
+@inline(never) @overflow(wrap) fn blend(t: [f32], at: [u64; 6], f: [f32; 3]) -> math.Vec3 {
     let o = [0.0f32, 0.0, 0.0]
-    let w = [(1.0 - fy) * (1.0 - fz), fy * (1.0 - fz), (1.0 - fy) * fz, fy * fz]
-    let rows = [(z0 * 32 + y0) * 32, (z0 * 32 + y1) * 32, (z1 * 32 + y0) * 32, (z1 * 32 + y1) * 32]
-    for i in 0..4u64 {
-        let (a, b) = ((rows[i] + x0) * 3, (rows[i] + x1) * 3)
-        let (ka, kb) = (w[i] * (1.0 - fx), w[i] * fx)
-        for k in 0..3u64 { o[k] += t[a + k] * ka + t[b + k] * kb }
+    for c in 0..8u64 {
+        let (a, b, g) = (c & 1, c >> 1 & 1, c >> 2)
+        let w = (if a == 1 { f[0] } else { 1.0 - f[0] }) * (if b == 1 { f[1] } else { 1.0 - f[1] }) * (if g == 1 { f[2] } else { 1.0 - f[2] })
+        let to = at[a] + at[2 + b] + at[4 + g]
+        let q = t[to..to + 3]
+        for k in 0..3u64 { o[k] += q[k] * w }
     }
     v3(o[0], o[1], o[2])
+}
+@inline(never) @overflow(wrap) fn swirl(t: [f32], p: math.Vec3) -> math.Vec3 {
+    let (v, at, f, wide) = ([p.x, p.y, p.z], [0u64; 6], [0.0f32; 3], 3u64)
+    for k in 0..3u64 {
+        let x = v[k] * 32.0 - 0.5
+        let i = x.floor()
+        f[k] = x - i
+        at[k * 2] = (i.to_i32() & 31).to_u64() * wide
+        at[k * 2 + 1] = (i.to_i32() + 1 & 31).to_u64() * wide
+        wide *= 32
+    }
+    blend(t, at, f)
 }
 
 /// Makes the table of the air's swirls, once. The first tick that needs it does it too.
@@ -329,7 +340,7 @@ pub fn Motes.stir(mut m: Motes) -> bool {
 //# A tick
 /// One step of 1/60 s. `runs` are the records of this tick, `list` the blocks to go through, a run's own in a row, and `level` where each level of parents begins in it.
 pub fn Motes.tick(mut m: Motes, runs: [f32], list: [u32], level: [u32], time: f32, wind: Wind) {
-    m.runs = [w for w in runs]
+    m.runs = runs.to_vec()
     for k in 0..LEVELS { for i in level[k].to_u64()..level[k + 1].to_u64() {
         // The first block of a run stands for all of them.
         if list[i] >> 12 == 0 { m.run((list[i] & 0xfff), time, wind) }
@@ -339,7 +350,7 @@ pub fn Motes.tick(mut m: Motes, runs: [f32], list: [u32], level: [u32], time: f3
 @derive(Copy) struct Air { drag: f32, turn: (f32, f32), up: math.Vec3, moved: math.Vec3, to: math.Vec3, gust: f32 }
 fn Motes.run(mut m: Motes, slot: u32, time: f32, wind: Wind) {
     let r = read(m.runs, slot.to_u64())
-    let d = m.defs[r.def..r.def + 64].to_vec()
+    let d = head(m.defs, r.def)
     if m.pool.len() < r.base + r.cap { m.pool.append_move(Vec.filled(r.base + r.cap - m.pool.len(), NOBODY)) }
     if r.fresh { for i in r.base..r.base + r.cap { m.pool[i] = NOBODY } }
     if r.trail != NONE && m.hist.len() < (r.trail.to_u64() + r.cap * POINTS) * 4 { m.hist.append_move(Vec.filled((r.trail.to_u64() + r.cap * POINTS) * 4 - m.hist.len(), 0.0f32)) }
@@ -394,7 +405,7 @@ fn Motes.note(mut m: Motes, r: Run, s: u64, p: Mote, born: bool, d: [f32]) {
         m.hist[b + i * 4 + 3] = if born { 0.0 } else { 1.0 }
     }
 }
-@overflow(wrap) fn Motes.step(m: Motes, mut p: Mote, r: Run, d: [f32], w: Air, wind: Wind) {
+@inline(never) @overflow(wrap) fn Motes.step(m: Motes, mut p: Mote, r: Run, d: [f32], w: Air, wind: Wind) {
     p.age += DT
     p.flags += 256
     if p.age >= p.life {
@@ -487,15 +498,15 @@ pub fn Motes.dense_words(m: Motes, slots: u64) -> Vec<u32> {
 }
 
 //# What is drawn
+@inline(never) fn copy(mut to: [u32], from: [u32]) { for k in 0..std.num.min(to.len(), from.len()) { to[k] = from[k] } }
+@inline(never) fn seen(v: math.Mat4, x: math.Vec3) -> math.Vec4 { v.x_axis.scale(x.x).add(v.y_axis.scale(x.y)).add(v.z_axis.scale(x.z)).add(v.w_axis) }
 /// Chooses what is in sight, works out its colours, and puts it in order from far to near. `room` is how many there is room for.
 @overflow(wrap) pub fn Motes.look(mut m: Motes, list: [u32], lamps: [Lamp], s: Sight, room: u64) {
     m.count = 0
     m.keys.clear()
-    m.loose.clear()
     let out: Vec<u32> = std.mem.take(mut m.loose)
     let keys: Vec<u32> = std.mem.take(mut m.keys)
     let v = s.vp
-    let a = [v.x_axis.x, v.x_axis.y, v.x_axis.z, v.x_axis.w, v.y_axis.x, v.y_axis.y, v.y_axis.z, v.y_axis.w, v.z_axis.x, v.z_axis.y, v.z_axis.z, v.z_axis.w, v.w_axis.x, v.w_axis.y, v.w_axis.z, v.w_axis.w]
     for b in list { if b >> 12 == 0 {
         let slot = b & 0xfff
         let r = read(m.runs, slot.to_u64())
@@ -507,20 +518,17 @@ pub fn Motes.dense_words(m: Motes, slots: u64) -> Vec<u32> {
         let up = r.y.normalize_or_zero()
         let own = (if r.grid >= 0.0 { r.grid } else { r.shown.abs() - 2.0 }).to_i32()
         let lit = d[45] > 0.0
-        let near: Vec<Lamp> = if lit { m.reach(lamps, r) } else { [] }
+        let near: Vec<Lamp> = if lit { m.reach(lamps, r, own, s.grids) } else { [] }
         for i in r.base..std.num.min(r.base + r.cap, m.pool.len()) {
             let p = m.pool[i]
             if p.life <= 0.0 || p.age >= p.life || p.run != slot { continue }
             let t = p.age / p.life
-            let size = size_of(d, p.seed) * lut(d, 1, 3, t) * r.scale
+            let size = wide(d, p, r.scale)
             let fast = p.v.length()
             let e = size * std.f32.max(d[42], 1.0) * 1.5 + fast * stretch
             if e <= 0.0 { continue }
-            let cw = a[3] * p.at.x + a[7] * p.at.y + a[11] * p.at.z + a[15]
-            if cw <= -e { continue }
-            let cx = a[0] * p.at.x + a[4] * p.at.y + a[8] * p.at.z + a[12]
-            let cy = a[1] * p.at.x + a[5] * p.at.y + a[9] * p.at.z + a[13]
-            if cx.abs() >= cw + s.wide * e + e || cy.abs() >= cw + s.high * e + e { continue }
+            let c = seen(v, p.at)
+            if c.w <= -e || c.x.abs() >= c.w + s.wide * e + e || c.y.abs() >= c.w + s.high * e + e { continue }
             if m.count >= room { break }
             let x = p.at
             if s.ago > 0.0 {
@@ -528,33 +536,30 @@ pub fn Motes.dense_words(m: Motes, slots: u64) -> Vec<u32> {
                 x = x.sub(p.v.add(r.at.sub(r.was).scale(rides)).scale(std.f32.min(s.ago, p.age)))
             }
             let dist = s.eye.distance(x)
-            if s.flat > 0.0 { dist = (1.0 - (a[2] * x.x + a[6] * x.y + a[10] * x.z + a[14]) / cw) * s.flat / s.deep }
+            if s.flat > 0.0 { dist = (1.0 - seen(v, x).z / c.w) * s.flat / s.deep }
             let axis = math.Vec3.ZERO
             let turn = p.angle
             if facing == 1 {
                 axis = p.v.scale(1.0 / std.f32.max(fast, 0.0001) * (fast * stretch * 0.5 + 0.001))
                 turn = 0.0
             } else if facing == 2 { axis = up }
-            let tint = r.tint
-            if vary > 0.0 {
-                let h = v3(hash01(p.seed, 41) * 2.0 - 1.0, hash01(p.seed, 42) * 2.0 - 1.0, hash01(p.seed, 43) * 2.0 - 1.0)
-                let k = (h.x + h.y) * 0.35
-                tint = tint.mul(v3(std.f32.max(0.05, 1.0 + vary * (h.x * 0.35 + k)), std.f32.max(0.05, 1.0 + vary * (h.y * 0.35 + k)), std.f32.max(0.05, 1.0 + vary * (h.z * 0.35 + k))))
-            }
+            let tint = if vary > 0.0 { varied(r.tint, p.seed, vary) } else { r.tint }
             let alpha = if flicker > 0.0 { r.alpha * (1.0 - flicker * hash01(p.seed, (p.age * 24.0).to_u32() + 100)) } else { r.alpha }
-            let (rgb, way, sun) = if lit { m.light(x, near, r.grid.to_i32(), own, s) } else { (0u32, 0x7f00u32, 0xffffu32) }
-            for w in [bits(x.x), bits(x.y), bits(x.z), bits(size), bits(axis.x), bits(axis.y), bits(axis.z), bits(turn), half(tint.x) | (half(tint.y) << 16), half(tint.z) | (half(alpha) << 16), p.seed, (r.def / DEF).to_u32(), rgb, way, sun, bits(t)] { out.push(w) }
+            let (rgb, way, sun) = if lit { m.light(x, near, r.grid.to_i32(), s) } else { (0u32, 0x7f00u32, 0xffffu32) }
+            if out.len() < (m.count + 1) * 16 { out.append_move(Vec.filled(16384, 0u32)) }
+            copy(mut out[m.count * 16..m.count * 16 + 16], [bits(x.x), bits(x.y), bits(x.z), bits(size), bits(axis.x), bits(axis.y), bits(axis.z), bits(turn), half(tint.x) | (half(tint.y) << 16), half(tint.z) | (half(alpha) << 16), p.seed, (r.def / DEF).to_u32(), rgb, way, sun, bits(t)])
             keys.push(if look == 17 || look == 18 { 0 } else { (65535.0 * (1.0 - ((1.0 + std.f32.max(dist - d[56] * r.scale, 0.0)).log2() / 11.0).clamp(0.0, 1.0))).to_u32() })
             m.count += 1
         }
     } }
     if s.layered && m.count > 1 {
-        m.sort(keys)
+        // From the farthest on, equal ones as they came: two rounds of eight bits.
+        let order = [i.to_u32() for i in 0..keys.len()]
+        let spare: Vec<u32> = Vec.filled(keys.len(), 0u32)
+        deal(keys, order, mut spare, 0)
+        deal(keys, spare, mut order, 8)
         if m.sprites.len() < out.len() { m.sprites = Vec.filled(out.len() + out.len() / 2, 0u32) }
-        for i in 0..m.count {
-            let from = m.order[i].to_u64() * 16
-            for k in 0..16u64 { m.sprites[i * 16 + k] = out[from + k] }
-        }
+        for i in 0..m.count { copy(mut m.sprites[i * 16..i * 16 + 16], out[order[i].to_u64() * 16..order[i].to_u64() * 16 + 16]) }
         m.loose = out
     } else {
         m.loose = std.mem.take(mut m.sprites)
@@ -562,20 +567,23 @@ pub fn Motes.dense_words(m: Motes, slots: u64) -> Vec<u32> {
     }
     m.keys = keys
 }
-/// The lamps that reach a run: each of its particles asks these few.
-fn Motes.reach(m: Motes, lamps: [Lamp], r: Run) -> Vec<Lamp> {
-    if lamps.len() == 0 { return [] }
-    let (lo, hi) = (math.Vec3.splat(1000000000.0), math.Vec3.splat(-1000000000.0))
-    for i in r.base..std.num.min(r.base + r.cap, m.pool.len()) {
-        let p = m.pool[i]
-        if p.life > p.age {
-            lo = lo.min(p.at)
-            hi = hi.max(p.at)
-        }
-    }
-    [l for l in lamps if l.pos.distance_sq(l.pos.clamp(lo, hi)) <= l.range * l.range]
+@inline(never) fn varied(tint: math.Vec3, seed: u32, vary: f32) -> math.Vec3 {
+    let (x, y, z) = (hash01(seed, 41) * 2.0 - 1.0, hash01(seed, 42) * 2.0 - 1.0, hash01(seed, 43) * 2.0 - 1.0)
+    v3(x, y, z).add(math.Vec3.splat(x + y)).scale(0.35 * vary).add(math.Vec3.ONE).max(math.Vec3.splat(0.05)).mul(tint)
 }
-fn dimmed(l: Lamp, d: math.Vec3) -> f32 {
+/// The lamps that reach a run, and those that other effects are: each of its particles asks these few.
+@inline(never) fn Motes.reach(m: Motes, lamps: [Lamp], r: Run, own: i32, grids: u32) -> Vec<Lamp> {
+    let room = Vec.filled(6u64, 1000000000.0f32)
+    for i in r.base..std.num.min(r.base + r.cap, m.pool.len()) { if m.pool[i].life > m.pool[i].age { widen(mut room, 0, m.pool[i].at, 0.0) } }
+    let (lo, hi) = (v3(room[0], room[1], room[2]), v3(-room[3], -room[4], -room[5]))
+    let near = [l for l in lamps if l.pos.distance_sq(l.pos.clamp(lo, hi)) <= l.range * l.range]
+    for i in 0..std.num.min(grids.to_u64(), m.glow.len() / 8) {
+        let g = m.glow[i * 8..i * 8 + 8]
+        if i.to_i32() != own && g[7] > 0.0 { near.push(Lamp { pos: v3(g[4], g[5], g[6]).scale(1.0 / g[7]), range: 1000000000.0, color: v3(g[0], g[1], g[2]), kind: 0.0, dir: math.Vec3.ZERO, cone: 0.0 }) }
+    }
+    near
+}
+@inline(never) fn dimmed(l: Lamp, d: math.Vec3) -> f32 {
     if l.kind <= 0.5 { return 1.0 }
     let to = lerp(l.cone, 1.0, if l.kind > 1.0 { (l.kind - 1.0) * 2.0 } else { 0.3 })
     let k = ((l.dir.dot(d) - l.cone) / (to - l.cone)).clamp(0.0, 1.0)
@@ -583,7 +591,7 @@ fn dimmed(l: Lamp, d: math.Vec3) -> f32 {
 }
 /// What falls on a sprite, as `S.d` keeps it: the light of the lamps, the way it comes, and what the smoke itself lets through of sun and sky. The shadow of all else asks the graphics
 /// card for, from where the sunlight enters the grid; how far that is stands behind the two as a half.
-fn Motes.light(m: Motes, x: math.Vec3, lamps: [Lamp], slot: i32, own: i32, s: Sight) -> (u32, u32, u32) {
+@inline(never) fn Motes.light(m: Motes, x: math.Vec3, lamps: [Lamp], slot: i32, s: Sight) -> (u32, u32, u32) {
     let sum = math.Vec3.ZERO
     let way = math.Vec3.ZERO
     for l in lamps {
@@ -596,15 +604,6 @@ fn Motes.light(m: Motes, x: math.Vec3, lamps: [Lamp], slot: i32, own: i32, s: Si
         let k = w * w / std.f32.max(r2, 0.25) * dimmed(l, e.scale(-1.0))
         sum = sum.add(l.color.scale(k))
         way = way.add(e.scale(k * (l.color.x + l.color.y + l.color.z) * 0.33))
-    }
-    for i in 0..std.num.min(s.grids.to_u64(), m.glow.len()) {
-        let (at, c) = m.glow[i]
-        if i.to_i32() == own || c.x + c.y + c.z <= 0.0 { continue }
-        let v = at.sub(x)
-        let r2 = v.dot(v)
-        let k = 1.0 / std.f32.max(r2, 0.25)
-        sum = sum.add(c.scale(k))
-        way = way.add(v.scale(k * (c.x + c.y + c.z) * 0.33 / std.f32.max(r2.sqrt(), 0.001)))
     }
     let dir = if way.length_sq() > 0.000000001 { way.normalize_or_zero() } else { v3(0.0, 1.0, 0.0) }
     let (sun, sky, far) = if slot >= 0 && slot < s.grids.to_i32() { m.inside(x, slot.to_u64(), s.sun) } else { (1.0f32, 1.0f32, 0.0f32) }
@@ -626,150 +625,132 @@ fn Motes.box_of(m: Motes, slot: u64) -> (math.Vec3, math.Vec3) {
     let b = slot * 8
     (v3(m.bounds[b].to_f32(), m.bounds[b + 1].to_f32(), m.bounds[b + 2].to_f32()).scale(1.0 / 64.0), v3(m.bounds[b + 4].to_f32(), m.bounds[b + 5].to_f32(), m.bounds[b + 6].to_f32()).scale(1.0 / 64.0))
 }
-fn away(x: f32, lo: f32, hi: f32, d: f32) -> f32 { ((if d > 0.0 { hi } else { lo }) - x).abs() / std.f32.max(d.abs(), 0.0001) }
-fn Motes.inside(m: Motes, x: math.Vec3, slot: u64, sun: math.Vec3) -> (f32, f32, f32) {
+/// Sun and sky at a place in a grid, and how far it is from there to where the sunlight comes in.
+@inline(never) @overflow(wrap) fn Motes.inside(m: Motes, x: math.Vec3, slot: u64, sun: math.Vec3) -> (f32, f32, f32) {
     let (lo, hi) = m.box_of(slot)
-    let far = std.f32.min(away(x.x, lo.x, hi.x, sun.x), std.f32.min(away(x.y, lo.y, hi.y, sun.y), away(x.z, lo.z, hi.z, sun.z))) + 0.05
-    let q = (cell_at(x.x, lo.x, hi.x), cell_at(x.y, lo.y, hi.y), cell_at(x.z, lo.z, hi.z))
-    let (i, j, k) = (q.0.to_u64(), q.1.to_u64(), q.2.to_u64())
-    let (fx, fy, fz) = (q.0 - i.to_f32(), q.1 - j.to_f32(), q.2 - k.to_f32())
-    let base = slot * CELLS + (k * 16 + j) * 16 + i
-    let out = (0.0f32, 0.0f32)
-    for c in 0..8u64 {
-        let (a, b, g) = (c & 1, c >> 1 & 1, c >> 2)
-        let w = (if a == 1 { fx } else { 1.0 - fx }) * (if b == 1 { fy } else { 1.0 - fy }) * (if g == 1 { fz } else { 1.0 - fz })
-        if w == 0.0 { continue }
-        let o = (base + a + b * 16 + g * 256) * 4
-        out = (out.0 + m.shade[o] * w, out.1 + m.shade[o + 1] * w)
+    let (v, l, h, s) = ([x.x, x.y, x.z], [lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z], [sun.x, sun.y, sun.z])
+    let (at, f, wide, far) = ([0u64; 6], [0.0f32; 3], 4u64, 1000000000.0f32)
+    for k in 0..3u64 {
+        far = std.f32.min(far, ((if s[k] > 0.0 { h[k] } else { l[k] }) - v[k]).abs() / std.f32.max(s[k].abs(), 0.0001))
+        let q = ((v[k] - l[k]) / std.f32.max(h[k] - l[k], 0.01)).clamp(0.03125, 0.96875) * 16.0 - 0.5
+        let i = q.to_u64()
+        f[k] = q - i.to_f32()
+        at[k * 2] = i * wide
+        at[k * 2 + 1] = std.num.min(i + 1, 15) * wide
+        wide *= 16
     }
-    (out.0, out.1, far)
+    let c = blend(m.shade[slot * CELLS * 4..(slot + 1) * CELLS * 4], at, f)
+    (c.x, c.y, far + 0.05)
 }
-fn cell_at(x: f32, lo: f32, hi: f32) -> f32 { ((x - lo) / std.f32.max(hi - lo, 0.01)).clamp(0.03125, 0.96875) * 16.0 - 0.5 }
 /// Fills the grids of what smokes and adds up the light of what glows; `slots` of them are in use, and `sun` is the way to it.
-pub fn Motes.smoke(mut m: Motes, list: [u32], slots: u64, sun: math.Vec3, eye: math.Vec3) {
+@inline(never) @overflow(wrap) pub fn Motes.smoke(mut m: Motes, list: [u32], slots: u64, sun: math.Vec3, eye: math.Vec3) {
     if slots == 0 { return }
-    if m.grid.len() < slots * CELLS {
-        m.grid = Vec.filled(slots * CELLS, 0.0f32)
-        m.shade = Vec.filled(slots * CELLS * 4, 0.0f32)
-        m.sums = Vec.filled(CELLS, 0.0f32)
-    }
-    for i in 0..slots * CELLS { m.grid[i] = 0.0 }
-    m.glow = Vec.filled(slots, (math.Vec3.ZERO, math.Vec3.ZERO))
-    let room: Vec<(math.Vec3, math.Vec3)> = Vec.filled(slots, (math.Vec3.splat(1000000000.0), math.Vec3.splat(-1000000000.0)))
-    let power: Vec<f32> = Vec.filled(slots, 0.0f32)
-    for b in list { if b >> 12 == 0 {
-        let r = read(m.runs, (b & 0xfff).to_u64())
-        let d = m.defs[r.def..r.def + DEF]
-        let to = r.shown.abs() - 2.0
-        let shines = to >= 0.0 && to.to_u64() < slots
-        let smokes = r.grid >= 0.0 && r.grid.to_u64() < slots
-        if !shines && !smokes { continue }
-        for i in r.base..std.num.min(r.base + r.cap, m.pool.len()) {
-            let p = m.pool[i]
-            if p.life <= 0.0 || p.age >= p.life { continue }
-            let t = p.age / p.life
-            let s = size_of(d, p.seed) * lut(d, 1, 3, t) * r.scale
-            if smokes && s > 0.0 {
-                let q = room[r.grid.to_u64()]
-                room[r.grid.to_u64()] = (q.0.min(p.at.sub(math.Vec3.splat(s))), q.1.max(p.at.add(math.Vec3.splat(s))))
-            }
-            if shines && p.at.distance_sq(eye) <= 3600.0 {
-                let k = lut(d, 0, 3, t) * r.alpha * s * s
-                let c = v3(std.f32.min(lut(d, 1, 0, t) * r.tint.x * k, 16.0), std.f32.min(lut(d, 1, 1, t) * r.tint.y * k, 16.0), std.f32.min(lut(d, 1, 2, t) * r.tint.z * k, 16.0))
-                let g = m.glow[to.to_u64()]
-                m.glow[to.to_u64()] = (g.0.add(p.at.scale(c.x + c.y + c.z)), g.1.add(c))
-                power[to.to_u64()] += c.x + c.y + c.z
-            }
-        }
-    } }
+    m.shade = Vec.filled(slots * CELLS * 4, 0.0f32)
+    m.grid = Vec.filled(slots * CELLS, 0.0f32)
+    m.glow = Vec.filled(slots * 8, 0.0f32)
     m.bounds = Vec.filled(1024, 0i32)
-    for i in 0..slots {
-        if power[i] > 0.0 { m.glow[i] = (m.glow[i].0.scale(1.0 / power[i]), m.glow[i].1) }
-        let (lo, hi) = room[i]
-        let empty = lo.x > hi.x
-        for (k, v) in [(0u64, lo.x), (1, lo.y), (2, lo.z)] { m.bounds[i * 8 + k] = if empty { 1000000000 } else { (v * 64.0).floor().to_i32() } }
-        for (k, v) in [(4u64, hi.x), (5, hi.y), (6, hi.z)] { m.bounds[i * 8 + k] = if empty { -1000000000 } else { (v * 64.0).ceil().to_i32() } }
-    }
-    for b in list { if b >> 12 == 0 {
-        let r = read(m.runs, (b & 0xfff).to_u64())
-        if r.grid < 0.0 || r.grid.to_u64() >= slots { continue }
-        let d = m.defs[r.def..r.def + DEF]
-        let slot = r.grid.to_u64()
-        let (lo, hi) = m.box_of(slot)
-        let cell = hi.sub(lo).max(math.Vec3.splat(0.01)).scale(1.0 / 16.0)
-        // Dust holds the light back in its first half metre, so that seen against the sun its rim is the bright part.
-        let dense = (if d[40] == 28.0 { 6.0f32 } else { 2.2 }) / (cell.x * cell.y * cell.z) / 8.0
-        for i in r.base..std.num.min(r.base + r.cap, m.pool.len()) {
-            let p = m.pool[i]
-            if p.life <= 0.0 || p.age >= p.life { continue }
-            let t = p.age / p.life
-            let s = size_of(d, p.seed) * lut(d, 1, 3, t) * r.scale
-            let k = lut(d, 0, 3, t) * r.alpha * lut(d, 2, 1, t) * (1.0 - 0.7 * lut(d, 2, 0, t))
-            if k <= 0.0 { continue }
-            let w = std.f32.min(dense * k * s * s, 1000.0)
-            let e = s * 0.45
-            let (x0, x1) = (spot(p.at.x - e - lo.x, cell.x), spot(p.at.x + e - lo.x, cell.x))
-            let (y0, y1) = (spot(p.at.y - e - lo.y, cell.y) * 16, spot(p.at.y + e - lo.y, cell.y) * 16)
-            let (z0, z1) = (spot(p.at.z - e - lo.z, cell.z) * 256, spot(p.at.z + e - lo.z, cell.z) * 256)
-            let at = slot * CELLS
-            for y in [y0 + z0, y1 + z0, y0 + z1, y1 + z1] {
-                m.grid[at + y + x0] += w
-                m.grid[at + y + x1] += w
+    // The least of x, y and z, and of what they are with their sign turned.
+    let room: Vec<f32> = Vec.filled(slots * 6, 15000000.0f32)
+    for round in 0..2u32 {
+        for b in list { if b >> 12 == 0 {
+            let r = read(m.runs, (b & 0xfff).to_u64())
+            let d = m.defs[r.def..r.def + DEF]
+            let slot = std.f32.max(r.grid, 0.0).to_u64()
+            let own = std.f32.max(r.shown.abs() - 2.0, 0.0).to_u64()
+            let smokes = r.grid >= 0.0 && slot < slots
+            let shines = round == 0 && r.shown.abs() >= 2.0 && own < slots
+            if !shines && !smokes { continue }
+            for i in r.base..std.num.min(r.base + r.cap, m.pool.len()) {
+                let p = m.pool[i]
+                if p.life <= 0.0 || p.age >= p.life { continue }
+                let s = wide(d, p, r.scale)
+                if smokes { if round == 0 { if s > 0.0 { widen(mut room, slot * 6, p.at, s) } } else {
+                    let (lo, hi) = m.box_of(slot)
+                    thicken(mut m.grid[slot * CELLS..(slot + 1) * CELLS], d, p, r.alpha, s, lo, hi)
+                } }
+                if shines && p.at.distance_sq(eye) <= 3600.0 { shine(mut m.glow[own * 8..own * 8 + 8], d, p, r, s) }
             }
-        }
-    } }
+        } }
+        if round == 0 { for i in 0..slots { for k in 0..6u64 {
+            let v = (room[i * 6 + k] * 64.0).floor().to_i32()
+            m.bounds[i * 8 + k + k / 3] = if k < 3 { v } else { 0 - v }
+        } } }
+    }
     for slot in 0..slots { if m.bounds[slot * 8] <= m.bounds[slot * 8 + 4] {
-        let (lo, hi) = m.box_of(slot)
-        let cell = hi.sub(lo).max(math.Vec3.splat(0.01)).scale(1.0 / 16.0)
-        let at = slot * CELLS
-        for i in 0..CELLS {
-            m.shade[(at + i) * 4 + 1] = 0.0
-            m.shade[(at + i) * 4 + 2] = std.f32.min(m.grid[at + i], 1000.0)
-        }
-        m.through(slot, sun, cell, 0, 1.0)
-        m.through(slot, v3(0.0, 1.0, 0.0), cell, 1, 0.4)
-        m.through(slot, v3(1.0, 0.7, 0.3).normalize_or_zero(), cell, 1, 0.3)
-        m.through(slot, v3(-0.8, 0.7, -0.6).normalize_or_zero(), cell, 1, 0.3)
+        for (part, dir, weight) in [(0u64, sun, 1.0f32), (1, v3(0.0, 1.0, 0.0), 0.4), (1, v3(0.795557, 0.55689, 0.238667), 0.3), (1, v3(-0.655385, 0.573462, -0.491539), 0.3)] { m.through(slot, dir, part, weight) }
     } }
 }
-fn spot(x: f32, cell: f32) -> u64 { (x / cell).clamp(0.0, 15.0).to_u64() }
+@inline(never) fn widen(mut room: [f32], at: u64, x: math.Vec3, s: f32) {
+    let v = [x.x, x.y, x.z, -x.x, -x.y, -x.z]
+    for k in 0..6u64 { room[at + k] = std.f32.min(room[at + k], v[k] - s) }
+}
+/// What a particle gives off: the colour, and the place weighed by it.
+@inline(never) fn shine(mut o: [f32], d: [f32], p: Mote, r: Run, s: f32) {
+    let t = p.age / p.life
+    let k = lut(d, 0, 3, t) * r.alpha * s * s
+    let (tint, at) = ([r.tint.x, r.tint.y, r.tint.z], [p.at.x, p.at.y, p.at.z, 1.0])
+    let sum: f32 = 0.0
+    for i in 0..3u64 {
+        let c = std.f32.min(lut(d, 1, i, t) * tint[i] * k, 16.0)
+        o[i] += c
+        sum += c
+    }
+    for i in 0..4u64 { o[4 + i] += at[i] * sum }
+}
+/// The side of a cell.
+@inline(never) fn cell_of(lo: math.Vec3, hi: math.Vec3) -> math.Vec3 { hi.sub(lo).max(math.Vec3.splat(0.01)).scale(1.0 / 16.0) }
+@inline(never) @overflow(wrap) fn thicken(mut o: [f32], d: [f32], p: Mote, alpha: f32, s: f32, lo: math.Vec3, hi: math.Vec3) {
+    let t = p.age / p.life
+    let k = lut(d, 0, 3, t) * alpha * lut(d, 2, 1, t) * (1.0 - 0.7 * lut(d, 2, 0, t))
+    if k <= 0.0 { return }
+    let c = cell_of(lo, hi)
+    // Dust holds the light back in its first half metre, so that seen against the sun its rim is the bright part.
+    let w = std.f32.min((if d[40] == 28.0 { 6.0f32 } else { 2.2 }) / (c.x * c.y * c.z) / 8.0 * k * s * s, 1000.0)
+    let (at, cell) = ([p.at.x - lo.x, p.at.y - lo.y, p.at.z - lo.z], [c.x, c.y, c.z])
+    for q in 0..8u64 {
+        let to = 0u64
+        for k in 0..3u64 { to += spot(at[k] + (if q >> k & 1 == 1 { s * 0.45 } else { s * -0.45 }), cell[k]) << (4 * k) }
+        o[to] += w
+    }
+}
+@inline(never) fn spot(x: f32, cell: f32) -> u64 { (x / cell).clamp(0.0, 15.0).to_u64() }
 /// How much light comes to every cell from `dir`: eleven looks along the way. Each look goes the same number of cells on from all of them.
-fn Motes.through(mut m: Motes, slot: u64, dir: math.Vec3, cell: math.Vec3, part: u64, weight: f32) {
+@inline(never) @overflow(wrap) fn Motes.through(mut m: Motes, slot: u64, dir: math.Vec3, part: u64, weight: f32) {
+    let (lo, hi) = m.box_of(slot)
+    let cell = cell_of(lo, hi)
     let len = std.f32.max(std.f32.min(cell.x, std.f32.min(cell.y, cell.z)), cell.length() * 0.4)
-    for i in 0..CELLS { m.sums[i] = 0.0 }
-    let at = slot * CELLS
+    m.sums = Vec.filled(CELLS, 0.0f32)
     for i in 1..12u32 {
         let k = len * i.to_f32()
-        let (dx, dy, dz) = ((0.5 + dir.x * k / cell.x).floor().to_i64(), (0.5 + dir.y * k / cell.y).floor().to_i64(), (0.5 + dir.z * k / cell.z).floor().to_i64())
-        if dx.abs() > 15 || dy.abs() > 15 || dz.abs() > 15 { break }
-        let (x0, x1) = (std.num.max(0i64, -dx), std.num.min(16i64, 16 - dx))
-        for z in std.num.max(0i64, -dz)..std.num.min(16i64, 16 - dz) { for y in std.num.max(0i64, -dy)..std.num.min(16i64, 16 - dy) {
-            let to = ((z * 16 + y) * 16 + x0).to_u64()
-            let from = at + (((z + dz) * 16 + y + dy) * 16 + x0 + dx).to_u64()
-            for x in 0..(x1 - x0).to_u64() { m.sums[to + x] += m.grid[from + x] }
-        } }
+        let (dx, dy, dz) = (hop(dir.x * k / cell.x), hop(dir.y * k / cell.y), hop(dir.z * k / cell.z))
+        let many = 16 - dx.abs()
+        if many <= 0 { break }
+        for q in 0..256i32 {
+            let (y, z) = ((q & 15) + dy, (q >> 4) + dz)
+            if (y | z) & ~15 != 0 { continue }
+            let to = (q * 16 + std.num.max(0, -dx)).to_u64()
+            let from = slot * CELLS + ((z * 16 + y) * 16 + std.num.max(0, dx)).to_u64()
+            add(mut m.sums[to..to + many.to_u64()], m.grid[from..from + many.to_u64()])
+        }
     }
     for i in 0..CELLS {
-        let tau = m.sums[i] * len
-        let t = if tau == 0.0 { 1.0f32 } else { 0.6 * (-tau * 0.7).exp() + 0.4 * (-tau * 0.12).exp() }
-        let o = (at + i) * 4 + part
-        m.shade[o] = if part == 0 { t } else { m.shade[o] + t * weight }
+        let o = (slot * CELLS + i) * 4
+        m.shade[o + part] += left(m.sums[i] * len) * weight
+        m.shade[o + 2] = std.f32.min(m.grid[slot * CELLS + i], 1000.0)
     }
 }
-/// The places of the keys from the smallest to the largest, equal ones as they came: two rounds of eight bits.
-fn Motes.sort(mut m: Motes, keys: [u32]) {
-    let n = keys.len()
-    m.order = [i.to_u32() for i in 0..n]
-    if m.spare.len() < n { m.spare = Vec.filled(n + n / 2, 0u32) }
-    for shift in [0u32, 8] {
-        let at: Vec<u32> = Vec.filled(257, 0u32)
-        for k in keys { at[((k >> shift) & 255).to_u64() + 1] += 1 }
-        for i in 1..257u64 { at[i] += at[i - 1] }
-        for o in m.order {
-            let k = ((keys[o.to_u64()] >> shift) & 255).to_u64()
-            m.spare[at[k].to_u64()] = o
-            at[k] += 1
-        }
-        for i in 0..n { m.order[i] = m.spare[i] }
+@inline(never) fn hop(x: f32) -> i32 { (0.5 + x).floor().to_i32() }
+@inline(never) fn add(mut to: [f32], from: [f32]) { for i in 0..std.num.min(to.len(), from.len()) { to[i] += from[i] } }
+/// What is left of light that went through so much.
+@inline(never) fn left(tau: f32) -> f32 { if tau == 0.0 { 1.0 } else { 0.6 * (-tau * 0.7).exp() + 0.4 * (-tau * 0.12).exp() } }
+/// Puts the places `from` into `to` by eight bits of their keys, equal ones as they came.
+@inline(never) fn deal(keys: [u32], from: [u32], mut to: [u32], shift: u32) {
+    let at: Vec<u32> = Vec.filled(257, 0u32)
+    for k in keys { at[((k >> shift) & 255).to_u64() + 1] += 1 }
+    for i in 1..257u64 { at[i] += at[i - 1] }
+    for o in from {
+        let k = ((keys[o.to_u64()] >> shift) & 255).to_u64()
+        to[at[k].to_u64()] = o
+        at[k] += 1
     }
 }
