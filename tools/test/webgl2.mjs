@@ -8,7 +8,7 @@ process.chdir(join(import.meta.dirname, '../..')); const loud = process.argv.inc
 const REFUSED = {
   'engine/fluid/coat_wgsl.blood:fs': 'reads four texels at once: `Coat.can` leaves it out', 'engine/fluid/coat_wgsl.blood:fs_solid': 'as `fs`',
   'engine/fluid/gas_wgsl.blood': 'smoke and fire are left out', 'engine/fluid/liquid_wgsl.blood': 'liquids are left out', 'engine/fluid/liquid_look.blood': 'liquids are left out', 'engine/fluid/solids.blood': 'nothing flows around them', 'engine/fluid/strands_wgsl.blood': 'hair is left out',
-  'engine/gfx/sky.blood:harmonics': '`HarmonicsTwin` does it there', 'engine/mat/kernel.blood': 'baked by the processor (`by_hand`)', 'engine/vfx/sim_wgsl.blood': 'particles are left out', 'engine/vgeo/shaders.blood': 'chosen by the processor (`by_hand`)',
+  'engine/gfx/sky.blood:harmonics': '`HarmonicsTwin` does it there', 'engine/mat/kernel.blood': 'baked by the processor (`by_hand`)', 'engine/vgeo/shaders.blood': 'chosen by the processor (`by_hand`)',
   'engine/water/lens_wgsl.blood:survey': 'drawn only where the sea has no twin, so with WebGPU',
 }
 const LABELS = 'pictures that name what they show (`Frame.labels`), which need WebGPU', WORDS = 'made here, but with other words put into its text'

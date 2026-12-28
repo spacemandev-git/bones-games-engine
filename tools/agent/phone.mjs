@@ -1,0 +1,60 @@
+// `bones phone DO GAME --system ios|android`: a game as an app. What it says about itself stands in games/NAME/phone.txt, for both systems; each system has a file of its own
+// (ios.mjs, android.mjs) that exports `does`: one function (ctx, about, args) for each word of DO, answering { text, images?, ok? } like any operation.
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { ROOT, Refusal, game, rel } from './core.mjs'
+import { HELP } from './script.mjs'
+
+export const DO = ['check', 'build', 'install', 'start', 'stop', 'picture', 'play', 'log', 'store'], SYSTEMS = ['ios', 'android'], TURNS = ['landscape', 'portrait', 'any']
+const WORDS = {
+  name: [/^[^\x00-\x1f<>&"\\]{1,30}$/, 'at most 30 signs, without < > & " and \\'],
+  id: [/^[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)+$/, 'words of letters and digits with dots between, such as com.example.lantern: both stores take only these'],
+  version: [/^\d{1,4}(\.\d{1,4}){0,2}$/, 'up to three numbers with dots between, such as 1.0'],
+  build: [/^[1-9]\d{0,8}$/, 'a whole number, one more for every file that goes to a store'],
+  orientation: [/^(landscape|portrait|any)$/, TURNS.join(', ')],
+  icon: [/^[\w./ -]+\.png$/, 'a PNG file in the folder of the game'],
+  start: [/^#[0-9a-fA-F]{6}$/, 'a colour, such as #0b0b10'],
+  start_picture: [/^[\w./ -]+\.png$/, 'a PNG file in the folder of the game'],
+  encryption: [/^(none|standard)$/, 'none, or standard for a game with rooms or servers (package net): docs/PHONES.md says what a store asks then']
+}
+/// The packages a game builds on, near and far.
+export function builtOn(g) {
+  const seen = new Set(), at = n => ['games', 'engine', 'organs', 'grafts'].map(d => join(ROOT, d, n, 'package.blood')).find(f => existsSync(f))
+  const go = n => { const f = !seen.has(n) && at(n); if (!f) return; seen.add(n); for (const [, d] of readFileSync(f, 'utf8').replace(/^\s*\/\/.*$/gm, '').matchAll(/Dep\s*\{\s*name:\s*"(\w+)"/g)) go(d) }
+  go(g); seen.delete(g); return seen
+}
+/// The lines of a phone.txt as { word: value }. A wrong one is refused with its number.
+export function read(text, file = 'phone.txt') {
+  const out = {}; for (const [i, l] of text.split(/\r?\n/).entries()) {
+    const line = l.replace(/^#.*|\s#\s.*$/, '').trim(); if (!line) continue; const [, k, v] = /^(\S+)\s*(.*)$/.exec(line), rule = Object.hasOwn(WORDS, k) && WORDS[k]
+    if (!rule) throw new Refusal(`${file}, line ${i + 1}: there is no word "${k}"`, `the words are ${Object.keys(WORDS).join(', ')}`)
+    if (out[k] !== undefined) throw new Refusal(`${file}, line ${i + 1}: "${k}" stands there twice`, 'keep one of them')
+    if (!rule[0].test(v) || k === 'icon' && v.includes('..') || k === 'start_picture' && v.includes('..')) throw new Refusal(`${file}, line ${i + 1}: ${k} cannot be "${v}"`, rule[1]); out[k] = v
+  }
+  return out
+}
+/// What an app needs to know of a game. `given` holds the words that stand in the file; all others are guesses that a store may refuse. `icon` and `start_picture` are full paths or null.
+export function about(g) {
+  game(g); const dir = join(ROOT, 'games', g), file = join(dir, 'phone.txt'), t = existsSync(file) ? read(readFileSync(file, 'utf8'), rel(file)) : {}
+  const picture = k => { if (!t[k]) return null; const f = join(dir, t[k]); if (!existsSync(f)) throw new Refusal(`${rel(file)}: there is no ${rel(f)}`, `put the picture there, or take the line "${k}" away`); return f }
+  return { game: g, dir, file, given: new Set(Object.keys(t)), name: t.name ?? g.split('_').filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ').slice(0, 30).trim(), id: t.id ?? `bones.${g.replaceAll('_', '')}`, version: t.version ?? '1.0', build: +(t.build ?? 1),
+    orientation: t.orientation ?? 'landscape', icon: picture('icon') ?? (existsSync(join(dir, 'icon.png')) ? join(dir, 'icon.png') : null), start: (t.start ?? '#0b0b10').toLowerCase(), start_picture: picture('start_picture'), encryption: t.encryption, online: builtOn(g).has('net') }
+}
+/// The systems whose file is there.
+const known = () => SYSTEMS.filter(s => readdirSync(join(ROOT, 'tools/agent')).includes(`${s}.mjs`))
+export const PHONE = {
+  phone: {
+    about: 'A game as an app for iPhone and iPad or for Android: checks what is missing, builds it, starts it in a simulator or emulator, films it, plays input and makes the file for the store. Name, icon, version and the like stand in games/NAME/phone.txt. docs/PHONES.md.',
+    args: {
+      do: { type: 'string', pos: 0, required: true, choices: DO, about: 'check: what is missing, here and for a store. build, install, start, stop: each does what comes before it. picture: what the screen shows. play: input to the running game, then a picture. log: what it printed. store: the file for the store; nothing is uploaded' },
+      game: { type: 'string', pos: 1, required: true, about: 'game name, a folder in games/' }, system: { type: 'string', choices: SYSTEMS, about: 'ios or android; may be left out where only one can be built' },
+      device: { type: 'string', about: 'name or number of the simulator, emulator or phone; default the one that runs, else a usual one. For build on ios: phone, for a real one, not signed' }, play: { type: 'string', about: `for play. ${HELP}` }, out: { type: 'string', about: 'PNG file under build/ to write' }, lines: { type: 'number', about: 'for log: how many from the end, default 40' }, env: { type: 'object', about: 'for start and play on android: settings the game reads with app.env' }
+    },
+    run: async (ctx, a) => {
+      const can = known(), s = a.system ?? (can.length === 1 ? can[0] : process.platform !== 'darwin' && can.includes('android') ? 'android' : null)
+      if (!s) throw new Refusal('for which system?', `add --system ${SYSTEMS.join(' or --system ')}`); if (!can.includes(s)) throw new Refusal(`this copy cannot make apps for ${s}`, `there is no tools/agent/${s}.mjs`)
+      if (a.do === 'play' && a.play === undefined) throw new Refusal('play what?', 'add --play "tap 320 180, wait 1s"')
+      const { does } = await import(`./${s}.mjs`), f = does[a.do]; if (!f) throw new Refusal(`"${a.do}" does not work for ${s} yet`, `it has ${Object.keys(does).join(', ')}`); return f(ctx, about(a.game), a)
+    }
+  }
+}
