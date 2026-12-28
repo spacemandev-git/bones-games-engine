@@ -1,0 +1,63 @@
+namespace gputest
+
+// No shadow may come from another moment than the thing that throws it: whoever moves would stand in the shadow of where they were, and flicker.
+
+/// A figure of three boxes walks away from its light over a floor. Three times it stops: the last picture of the walk beside the same one after a while, the pixels that differ clearly, at most.
+fn lags(rest: u32, sun: math.Vec3, lights: [gfx.Light], eye: math.Vec3) -> u32 needs { rhi.Host } {
+    let f = gfx.Frame.new()
+    f.post = gfx.Post { shadow_rest: rest, ..BARE }
+    let b = gfx.Batch.new(f)
+    let floor = b.add_mesh(geo.box(math.Vec3.new(80.0, 0.2, 80.0)), geo.Material { rough: 0.9, albedo: math.Vec3.splat(0.6) })
+    let limb = b.add_mesh(geo.box(math.Vec3.new(0.5, 0.9, 0.3)), geo.Material { rough: 0.8, albedo: math.Vec3.new(0.8, 0.4, 0.2) })
+    let _ = b.place(floor, [math.Mat4.from_translation(math.Vec3.new(0.0, -0.1, 0.0))], [])
+    let most: u32 = 0
+    for i in 0..14u64 {
+        let seen: Vec<Vec<u8>> = []
+        // The moment itself, then as often again as the slowest map takes to come round.
+        for k in 0..if i == 6 || i == 9 || i == 13 { 34u64 } else { 1 } {
+            for y in 0..3u64 { b.push(limb, math.Mat4.from_translation(math.Vec3.new(-1.0 + i.to_f32() * 0.09, 0.45 + y.to_f32() * 0.6, 0.0))) }
+            b.upload()
+            f.begin(SIDE, SIDE, i.to_f64() / 60.0, gfx.Camera { eye, target: math.Vec3.new(0.0, 0.6, 0.0), fov: 0.6 }, gfx.Environment { sun_dir: sun, sun_color: math.Vec3.splat(5.0), shadow_distance: 120.0 }, lights)
+            let c = rhi.Cmd.new()
+            for v in f.shadows() {
+                f.begin_shadow(mut c, v)
+                b.cast(mut c)
+                c.end()
+            }
+            f.begin_opaque(mut c)
+            b.draw(mut c)
+            c.end()
+            f.skip_late(mut c)
+            f.finish(mut c)
+            assert c.submit()
+            b.clear()
+            if k == 0 || k == 33 { seen.push(rhi.read_pixels(rhi.SCREEN, SIDE, SIDE, true)) }
+        }
+        if seen.len() < 2 { continue }
+        let other: u32 = 0
+        for k in 0..seen[0].len() { if far_from(seen[0][k], seen[1][k]) > 12 { other += 1 } }
+        most = std.num.max(most, other)
+    }
+    assert rhi.take_error() == ""
+    most
+}
+test "what moves by a lamp never stands in its old shadow, nor does the shadow that it throws come later" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let night = math.Vec3.new(0.2, -1.0, 0.1)
+        let lamp = gfx.Light { pos: math.Vec3.new(-3.0, 2.2, 0.6), range: 14.0, color: math.Vec3.splat(30.0) }
+        let across = gfx.Light { pos: math.Vec3.new(2.0, 3.0, 3.0), range: 14.0, color: math.Vec3.splat(20.0) }
+        let spot = gfx.Light { spot: true, dir: math.Vec3.new(2.0, -1.5, -0.4), angle: 0.8, ..lamp }
+        let eye = math.Vec3.new(0.5, 2.5, 6.0)
+        assert lags(1, night, [lamp], eye) <= 6
+        assert lags(1, night, [lamp, across], eye) <= 6
+        assert lags(1, night, [spot, across], eye) <= 6
+    }
+}
+test "in the sun a shadow keeps up with whoever throws it, on Low too, where the farther maps rest every other picture" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        // Ten metres away: the second map of the sun.
+        for rest in [1u32, 2] { assert lags(rest, math.Vec3.new(0.5, 0.6, 0.3).normalize_or_zero(), [], math.Vec3.new(0.5, 3.0, 11.0)) <= 6 }
+    }
+}

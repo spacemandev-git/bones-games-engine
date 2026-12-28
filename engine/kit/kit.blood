@@ -263,9 +263,12 @@ pub struct Kit {
     caught: bool = false
     sounds: Vec<Known> = []
     bursts: Vec<Burst> = []
+    awaited: Vec<Awaited> = []
     /// For chance in the rules: `logic.Rng.new(k.seed, "loot")`. Another number at every start, and always 1 for tools, tests and pictures: two playtests of one game are the same game.
     /// `SEED=4` before the command, or `?SEED=4` in a browser, asks for one.
     pub seed: u64 = 1
+    /// What blows still do to the picture, see `Kit.hit`.
+    felt: Felt = Felt {}
     /// Names asked for in vain, told once each.
     missed: Vec<str> = []
     inks: Inks = Inks {}
@@ -298,6 +301,9 @@ pub struct Kit {
     left_now: Vec<u64> = []
     right_keys: Vec<(str, u32)> = []
     cameras: Vec<Extra> = []
+    /// Videos, see `Kit.roll`, `screen` and `clip`; the numbers these give stand for places here.
+    pub videos: Vec<Showing> = []
+    films: Films = Films {}
     hidden: Vec<(u64, u32)> = []
     /// What this frame draws, how much of it has begun, and what is being drawn.
     due: Vec<Shown> = []
@@ -529,6 +535,7 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
     k.began = std.perf.now_ns()
     if held.drawn() { if k.put_on() && k.dress.worn.is_empty() { k.loading() } }
     if held.takes() && k.wanted.len() > 0 { k.fetch_takes() }
+    if held.effects() && held.senses() && k.awaited.len() > 0 { k.fetch_effects() }
     k.ui.wear(k.desc.letters)
     if k.reel.is_some() { k.quality.fix(2) }
     k.settings.steer(mut k.quality)
@@ -559,6 +566,7 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
     // Screens hear a key only where they are drawn: a tool that skips pictures must not skip that one, nor any while a window is open.
     if !k.drawn && k.has_screens != .Some(false) && !k.agent.recording() && !k.agent.senses() { k.drawn = k.has_screens.is_some() && k.aside || k.pad.hit.any({ h => h }) || k.app.input.events.any { e => e.kind == app.EV_KEY_DOWN || e.kind == app.EV_BUTTON_DOWN || e.kind == app.EV_TOUCH_DOWN } }
     if unseen { for h in mut k.pad.hit { h = false } }
+    if held.videos() { k.play_videos() }
     if !k.seats.is_empty() { k.gather() }
     let playing = k.menu == .Play
     if playing && k.desc.stick_points && !k.aside {
@@ -618,6 +626,10 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
     if unseen {
         k.left = std.num.min(k.left, EARLY - k.early)
         k.early += k.left
+    }
+    if held.videos() && k.rolling() {
+        k.left = 0
+        k.stage_time = 0.0
     }
     // Recorded pictures show the tick that was just played, not the one before.
     k.clock.alpha = k.agent.alpha(k.clock.alpha)
@@ -753,6 +765,7 @@ pub fn Kit.step(mut k: Kit) {
     k.actions.step()
     for p in 0..k.seats.len() { if p != k.me { k.seats[p].actions.step() } }
     let _ = k.fx.tick()
+    if held.hits() { k.felt.step(k.ticks) }
 }
 /// How far the picture lies between the last two ticks, 0..1. Draw what moves, and film it, at `was.mix(now, k.alpha())`: on a
 /// screen of 60 pictures a second it is 1, on others motion stays even.
@@ -916,11 +929,12 @@ pub fn Kit.shake_of(mut k: Kit, pad: u64, name: str, power: f32) {
     if !k.shaker.play(name, pad, power) { k.agent.note("shake", "no shake is called $name; there are ${std.text.join([x.clone() for x in app.SHAKES], ", ")}") }
 }
 
-/// Teaches the kit an effect: the name of a preset, or words such as `small puff of dust`.
+/// Teaches the kit an effect: the name of a preset or of a file of library/effects (`hit_impact`), or words: `small puff of dust`, `the boss lands`. `bones vfx describe` shows what they become.
 pub fn Kit.effect(mut k: Kit, name: str, words: str) {
     let e = vfx.preset(words) ?? {
         let said = vfx.Effect.describe(words)
-        if !said.unknown.is_empty() { k.app.log("effect $name: not understood: ${std.text.join(said.unknown, ", ")}; see it with `bones vfx describe \"$words\"`") }
+        if !said.unknown.is_empty() { k.app.log("effect $name: not understood: ${std.text.join(said.unknown, ", ")}; see it with `bones vfx describe \"$words\"`${if held.senses() { "" } else { "; this build knows plain words only, for no file of the game said more when it was built" }}") }
+        if held.senses() && !said.shelf.is_empty() { k.awaited.push(Awaited { name: name.clone(), words: words.clone(), files: [] }) }
         said.effect
     }
     k.add_effect(name, e)
@@ -972,7 +986,7 @@ fn Kit.lens(mut k: Kit) -> gfx.Camera {
     // A flat game: nobody has aimed this camera, and it shows nobody.
     let idle = v == (seq.View {})
     if std.os.target() is .Wasm {} else { if idle { k.agent.films(.None, { _, _ => false }) } }
-    v.eye = v.eye.add(k.fx.shake(v.eye))
+    v = k.shaken(v)
     if v.wide > 0.0 { v.wide *= k.agent.vary("fov", v.fov) / v.fov } else { v.fov = k.agent.vary("fov", v.fov) }
     v.eye.y += k.agent.vary("eye", 0.0)
     k.agent.view(gfx.Camera { snap: k.desc.snap, ..v.camera() })
@@ -983,6 +997,7 @@ pub fn Kit.speak(mut k: Kit) needs { rhi.Host, plat.Plat } {
     if held.signs() { k.put_signs() }
     if k.reel.is_none() && !k.app.veiled { k.menus() }
     k.ui.finish()
+    if held.videos() && k.rolling() { k.show_roll() }
     k.ui.canvas.speak()
     k.spoke = true
 }
@@ -1019,6 +1034,8 @@ pub fn Kit.keep(mut k: Kit, move now: Kit) {
     k.cameras = now.cameras
     k.rooms = now.rooms
     k.wall = now.wall
+    k.videos = now.videos
+    k.films = now.films
     k.dull = now.dull
     k.frame.renew()
     if k.air.len() > 0 { k.air[0].renew() }
@@ -1207,6 +1224,7 @@ pub fn Kit.show_flat(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, plat.Plat } {
         // The title fades in over the finished world.
         if !k.app.veiled { k.menus() }
         k.ui.finish()
+        if held.videos() && k.rolling() { k.show_roll() }
     }
     k.spoke = false
     k.cursor.draw(mut k.ui.canvas, k.ui.scale, k.ui.theme.accent)
@@ -1233,7 +1251,7 @@ pub fn Kit.show_flat(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, plat.Plat } {
     k.app.end()
 }
 /// Sound follows the camera. Music starts with the first round.
-fn Kit.listen(mut k: Kit) needs { plat.Plat } {
+fn Kit.listen(mut k: Kit) needs { rhi.Host, plat.Plat } {
     k.turn_to(k.first())
     k.mix.listener = ear_at(k.view)
     k.mix.others.clear()
@@ -1245,6 +1263,7 @@ fn Kit.listen(mut k: Kit) needs { plat.Plat } {
     k.mix.set_bus(mixer.EFFECTS, s.effects)
     k.mix.set_bus(mixer.AMBIENCE, s.effects)
     k.mix.set_bus(mixer.SPEECH, s.voices)
+    if held.videos() && !k.videos.is_empty() { k.hear_videos() }
     if !k.agent.on { return k.mix.pump(k.app.dt) }
     let v: Vec<f32> = Vec.filled((k.app.dt * mixer.SR).round().to_u64() * 2, 0.0f32)
     k.mix.render(mut v)

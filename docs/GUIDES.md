@@ -10,13 +10,14 @@ input, sound, menus) and a `kit.Level` read from `assets/NAME.scene`.
 1. Change the world in the scene file (`bones guide scenes`); a running game follows it.
 2. Change the rules in `NAME.blood`: `step` runs 60 times a second, `hud` draws the interface.
 3. `bones check`, `bones screenshot NAME`, `bones playtest NAME`, at the end `bones preflight NAME`.
-`bones docs WORDS` finds signatures, `bones docs gfx.Batch` explains one type.
+`bones api --find "shake the camera"` finds a call by what it does, `bones api gfx.Batch` explains one type.
 
 ## gameplay
 packages: logic, sprite
 about: turn game ideas into mechanics, engine calls and tests
 Start with `bones guide --idea "a forgiving platformer with heavy hits but no shake"`. Pick the techniques that serve the request.
-Inspect signatures with `bones docs sprite.Feel`, implement the smallest playable rule, then `bones test NAME` and `bones playtest NAME`.
+Inspect signatures with `bones api sprite.Feel`, implement the smallest playable rule, then `bones test NAME` and `bones playtest NAME`.
+Blows, landings and pick-ups that are felt: `bones guide hits`.
 The complete list follows. Use `bones guide gameplay --short` for names only.
 
 ## lighting
@@ -59,14 +60,14 @@ Cards, badges, icons and tiles from a text recipe: `bones guide drawings`.
 ## levels
 packages: gen
 about: levels made anew from a text and a seed: roguelike, dungeon, platformer, cave, farm, island
-Two small complete games to copy, or with `--empty` the same with nothing of theirs in it. `rogue`: seen from above, five floors, keys and gates, foes, chests. `platform`: seen from the side, four stages made for the jump of its own hero, checkpoints.
+Two small complete games to copy, or with `--empty` the same with nothing of theirs in it. `rogue`: from above, five floors, keys and gates, foes, chests. `platform`: from the side, four stages made for the jump of its own hero, checkpoints.
 ```
 bones new my_crypt --kind rogue                       its levels: assets/crypt.level
 bones new my_ridge --kind platform                    its levels: assets/ridge.level
-bones level check games/my_crypt/assets/crypt.level   faults with line and closest word, then the first levels
+bones level check games/my_crypt/assets/crypt.level   faults with line and closest word, and what is dull
 bones level show FILE --seed 3                        one level: letters, what stands where, the way that wins it, a picture
-bones level many FILE                                 hundreds of seeds: which failed, how long, how different
-bones level new cave --game my_game                   a text to begin from, for a game that you have: crypt, cave, farm, isle, ridge, drawn
+bones level many FILE                                 hundreds of seeds: which failed, how different, how dull
+bones level new cave --game my_game                   a text to begin from: crypt, cave, farm, isle, ridge, drawn
 bones level guide                                     what a line can say
 ```
 How a game reads it:
@@ -79,10 +80,11 @@ r.choose("depth", "deep")                                       // before make: 
 let map = sprite.Tiles.solids_of(level, 24.0, 24.0)             // where one can stand, for `sprite.Walker`; draw by `level.at(x, y)`
 for s in level.spots { … }                                      // foes, chests, coins: what they are is up to your rules
 ```
-- **Save** the seed, the number of the level and the `id`s of the spots that are gone: `Kept` in both games.
-- **No hitch**: make the next level while this one is played, `r.builder(s)` and some `b.step()` a frame: `Game.dig` in both.
-- **A bot for tests**: from above walk `level.way_back(level.steps([level.goal]), x, y)`; from the side press `level.proof.presses`, a byte a tick, once the hero stands. So `bones playtest` wins the levels of any seed.
-- Something else than one of these: levels you build by hand in 3D are scenes (`bones guide scenes`); under a roof in 3D: `bones guide dungeon`; only a random number: `logic.Rng`, or `seed` for one that many places share.
+- **Worth playing**: a `pick` of two or three plans, `via=hall` for the room one remembers, `place loot chest each in=treasure`, foes where one must pass; from the side ten pieces or more and a line `height`. Mend each `dull:`.
+- **Save** the seed, the level's number and the `id`s of spots that are gone: `Kept` in both games.
+- **No hitch**: make the next level while this one is played, some `b.step()` of `r.builder(s)` a frame: `Game.dig` in both.
+- **A bot for tests**: from above walk `level.tour()`; from the side press `level.proof.presses`, a byte a tick, once the hero stands. So `bones playtest` wins any seed.
+- Else: by hand in 3D `bones guide scenes`; under a roof in 3D `bones guide dungeon`; only a random number: `logic.Rng`, or `seed` for one that many places share.
 
 ## drawings
 packages: draw
@@ -229,15 +231,45 @@ From the first figure to a hero, step by step: `docs/CHARACTERS.md`; every word 
 
 ## effects
 packages: vfx
-about: particles from words, compared with reference pictures
+about: particles from words, and their faults
 ```
-bones vfx describe --say "blue magic explosion with sparks" --save games/NAME/assets/spell.vfx
-bones vfx refine games/NAME/assets/spell.vfx --say "smaller, longer sparks"
-bones vfx review explosion                      frames, brightness and size over time, complaints
-bones vfx compare NAME --ref sheet.png --grid 4,2
+bones vfx describe --say "the boss lands"   sheet, faults, line for the game
+bones vfx refine NAME --say "longer sparks" --save FILE.vfx
+bones vfx review hit_impact    --game, --style cel, --film x.png
 ```
-In code: `k.effect("hit", "small burst of golden sparks")`, then `k.burst("hit", pos)`. In a scene: `effect name=fire`.
+Once `k.effect("hit", "the sword hits metal")`, then `k.burst("hit", pos)`. In a scene: `effect name=fire`.
+Good: half a metre, brightest in 3 frames, over in 0.4 s, white only in the core. Bad: "huge white explosion": it hides who was hit.
+A blow, a shot, a blast, a landing or a pick-up needs more than an effect: `bones guide hits`.
 
+## hits
+packages: kit
+about: blows, shots, blasts, landings and pick-ups that are felt, with one call
+`k.hit(word, kit.Hit { pos, … })` plays all of it in one tick: an effect turned along the blow and scaled by its power, bits of what was hit, a lamp, a push of the camera, a sound at that place, the gamepad, a mark; weaker from afar.
+```blood
+k.hits("")                                         // once, before k.ready(): the first blow is not late, and the settings get their page
+// A sword meets a wooden dummy.
+let still = k.hit("heavy", kit.Hit { pos: at, dir: swing, of: "wood", who: d.who })
+g.hero.still = still                               // both stand still for these ticks, and nobody else does
+d.c.still = still
+// A shot ends where its ray does: place, side and stuff come from the ray.
+if g.level.world.ray(eye, ahead, 80.0, filter) is .Some(h) { let _ = k.hit("shot", kit.Hit.on(h, ahead)) }
+```
+| Word | For | Word | For |
+| --- | --- | --- | --- |
+| `light` `heavy` `critical` | blows by hand | `block` `parry` | a blow that was stopped |
+| `shot` | a bullet, an arrow | `break` | a thing that comes apart |
+| `blast` | near and far alike: it reaches 40 m | `pickup` `heal` | something good |
+| `land` `slam` | feet and heavy things: `hero.landing()` is the `Hit` | your own | a line in `k.hits` |
+
+- `dir` is the way of the blow. Without it nobody sees where it came from. `power` is 1; 0.5 is half of it, 4 the most.
+- `of`: `stone wood metal glass ice earth grass sand snow water flesh cloth magic`, or `air` when nothing breaks off. Nothing bleeds.
+- `who` is a number of yours above 0. Draw that one with `k.batch.push_tinted(m, at, k.flash(who, tint))` and add `k.flinch(who)` to its place; a `kit.Hero` does both by itself when `hero.who` is set.
+- `still` goes to `Hero.still`, `Chaser.still`, or a number that you count down where you move a thing. Never stop the whole game: others play on.
+- Let the blow land when the blade arrives and not with the key, or the stop feels like a late answer.
+- Another table, a line each: `k.hits("heavy stop=3 push=0.8\nstomp stop=6 cloud=hit_slam\nof slime bits=slime_burst sound=squish")`. `kit.HITS` and `kit.STUFFS` are the tables with every word explained; an effect or a sound of yours by a name in them is played in place of the built-in one.
+- Ten at once push the camera hardly further than one, and flashes after the first are dimmed. Players turn both down in the settings; "reduced motion" stops the shaking.
+- In a game over the net call it where the event is seen, on each machine. Only `still` belongs to the rules, and it is the same everywhere.
+- Look at it in slow steps: `bones sheet NAME --times "2,2.03,2.07,2.1,2.2,2.4" --play "wait 2s, click"`. Does one see where, how hard, from where and what was hit?
 ## sounds
 packages: mixer
 about: sounds from words, and what is wrong with a sound file
@@ -438,6 +470,7 @@ entity pond at=20,0,-10
 Save the scene while the game runs, and it follows. `bones scene blocks` has every field.
 - **Night**: things keep enough light to play in. `sky black=1` takes that away, for horror, and for lamps that shall be all there is. A `mesh` with `glow` lights the ground round it at night.
 - **From code**: `KitDesc.look: "moonlit"`; while it runs `k.wear(sky.Look.named("storm") ?? sky.Look {})`. Mist, two colours of fog: `sky fog_near=#e8c8a0 fog_far=#7a90b0`.
+- **Is it any good with other seeds?** `bones world many "alpine valley with a lake"` shows 24 beside each other and says what is wrong and what is dull.
 - **A land that never ends**, places by wish, roads and villages on one map: `bones guide worlds`. The land itself from a sentence: `bones guide terrain`.
 
 ## worlds
@@ -449,6 +482,13 @@ bones run show_endless --window                 walk through one; bones screensh
 - **Without an end**: `worlds.Endless.new(seed.Seed.new(7), worlds.Rules { height, things, plants, places, regions })`, then `follow` once a frame. `games/show_endless` is a whole game of it to copy from, `engine/worlds/ENDLESS.md` the guide: digging and felling that are saved as a short text, ground for `phys` and `nav`, several players, a server without a card.
 - **One finite land**: `worlds.Chart.of(map, 4.0)` knows heights, water and claims. `find` gives a place by wish, `road` the cheapest way with bridges, `town` a village on the land as it is. A refusal is a sentence that names what to loosen. `games/isle_demo` makes an island so, with beach, village, road and crypt.
 - **One seed for all of it**: `seed.Seed.new(7).of("floor", 3)`; a new part of the game changes no other.
+- **Look at many seeds before you keep a recipe**, of any maker, in a sheet and in words:
+```
+bones world many "river village with an inn" --seeds 24   unreachable rooms, steep stairs, rivers uphill; one way only, seeds that look alike
+bones world many games/my_game/assets/isle.scene          the same for a scene, a recipe, a .pieces file
+bones world many my_game                                  your own maker, once it has `pub fn survey_of(n: u64) -> survey.World`: engine/survey/README.md
+bones world many "river village" --seed 7 --at 12,0,-3    one in large, looking at the spot a finding names
+```
 
 ## dungeon
 packages: dungeon
@@ -466,6 +506,7 @@ room vault for=treasury A=altar o=pillar
   ####++###
 ```
 `d.map(0)` prints a storey in letters, `d.notes` says which wish found no room. `r.builder()` makes the next level in steps of a millisecond while this one is played.
+Twenty-four of them in one picture, with what is dull about each: `bones world many "flooded crypt"`.
 Seen from above in 2D it is `bones guide levels`; its place in a land comes from `bones guide worlds`.
 
 ## physics

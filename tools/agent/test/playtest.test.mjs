@@ -1,12 +1,14 @@
 // node --test --test-force-exit tools/agent/test/playtest.test.mjs (one alone: --test-name-pattern="dead|fall"): every bug games/agent_demo can switch on is found, and the healthy game passes.
 import { test, before, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Session, asks } from '../core.mjs'
 import { build } from '../build.mjs'
 import { start, Link, forget } from '../link.mjs'
 import { fromFile } from '../script.mjs'
-import { playtest, judged, signature, keepsAhead, bendSpeed, Pilot, helping, hop } from '../playtest.mjs'
+import { playtest, judged, signature, keepsAhead, bendSpeed, Pilot, helping, placing, hop, between } from '../playtest.mjs'
 
 let exe; before(async () => { exe = await build({ session: new Session('test-play') }, 'agent_demo', false) })
 /// A folder of its own for every bug, so that they can be looked for side by side.
@@ -111,6 +113,9 @@ test('the healthy game passes and is won', async () => { const r = await run('')
 // The driver keeps what it once compiled: without its memory every run is somebody's first.
 test('a pipeline first drawn with in the middle of play is no slow frame: players have it from the start', async () => { const r = await playtest(own('late'), 'agent_demo', { exe, env: { LATE: '1', __GL_SHADER_DISK_CACHE: '0', MESA_SHADER_CACHE_DISABLE: 'true' }, crowded: '', load: '' }); assert.ok(r.ok, r.text) })
 test('without copies of the game the same is found', async () => { const r = await playtest(ctx, 'agent_demo', { exe, copies: false, env: { BUG: 'unreachable' } }); assert.deepEqual(r.findings.map(f => f.kind), ['goal not reached'], r.text); assert.equal(r.done.length, 1) })
+// "All coins" beside the coins: a goal that has no place waits until those that have one are played, and is then found done.
+test('a goal that is the sum of the others and is told first is reached after them', async () => { const r = await playtest(own('sum'), 'agent_demo', { exe, draw: false, env: { SUM: '1' } }); assert.ok(r.ok, r.text); assert.deepEqual(r.done.map(d => d[0]), ['lever', 'finish', 'all of it'], r.text) })
+test('a goal without a place is told how to give it one', () => { assert.match(placing('all coins') + helping('g', 'all coins', false, false), /^say where it is, every tick: agent\.marker\("all coins", PLACE\), for things to gather the nearest one that is left .*; or open the way/) })
 test('paths are written for every run', async () => { const r = await playtest(own('paths'), 'agent_demo', { exe, draw: false, paths: true }), t = readFileSync(own('paths').session.path('playtest', 'agent_demo-paths.txt'), 'utf8'); assert.match(r.text, /\npaths: /); assert.ok(t.split('\n').filter(l => /^run /.test(l)).length > 10); assert.equal(t.split('\n').filter(l => /^reached /.test(l)).length, 2) })
 test('without drawing goals and controls are still judged', async () => { const r = await playtest(ctx, 'agent_demo', { exe, draw: false, env: { BUG: 'dead' } }); assert.deepEqual(r.findings.map(f => f.kind), ['dead control'], r.text); assert.deepEqual(r.images, []); assert.match(r.text, /nothing was drawn/) })
 test('the browser build does the same, and is caught when it does not', async () => {
@@ -133,5 +138,39 @@ test('a small hop of the camera is slight; a real one comes with what else chang
   const wall = hop(at(5.7), at(2.2)); assert.equal(wall.slight, false); assert.match(wall.text, /^0 degrees round them; in that frame nothing else changed, so it looks like a wall that came between them or a zoom$/)
   const cut = hop(at(5), at(0, 5, { notes: { room: 'cellar' } })); assert.equal(cut.slight, false); assert.match(cut.text, /^90 degrees round them; in that frame room became "cellar"$/)
   assert.match(hop(at(5), at(0, 5)).text, /another camera$/); assert.equal(hop(at(5), {}), null)
+})
+test('go is check, tests, playtest and one picture in one short answer', async () => {
+  const { OPS } = await import('../ops.mjs'), r = await OPS.go.run(ctx, { game: 'agent_demo' }), lines = r.text.split('\n')
+  assert.match(lines[0], /^(PASS agent_demo: check, tests, playtest, picture|FAIL agent_demo: playtest)$/); assert.match(lines[1], /^check: agent_demo type checks/); assert.match(lines[2], /^tests: (\d+ tests pass|none yet)/)
+  assert.ok(lines.some(l => /^playtest: /.test(l)), r.text); assert.ok(lines.some(l => /^picture: \S+\.png: agent_demo at frame \d+, a moment before the end of the best run$/.test(l)), r.text); assert.ok(r.images.length >= 1)
+  // All well, it is short: one line a step, the last lines that the game logged, a moment that the best run does not pass, and how a person plays it.
+  if (r.ok) { assert.ok(lines.length <= 16, r.text); assert.ok(lines.some(l => /^a moment that this run does not pass: bones screenshot agent_demo --until "gate changes" \(or "NAME < 3", "goal NAME", "time >= 30"; --play "hold W 2s" leads there first\)$/.test(l)), r.text); assert.ok(lines.some(l => /^to play it yourself: tools\/bones run agent_demo --window; in a browser: tools\/build-web\.sh agent_demo, then python3 -m http\.server -d build\/web\/agent_demo 8000 and open http:\/\/localhost:8000$/.test(l)), r.text) }
+  // A game that is not there is refused as everywhere.
+  await assert.rejects(() => OPS.go.run(ctx, { game: 'agent_demi' }), e => e.refusal && /agent_demo/.test(e.message))
+})
+test('a picture waits for a moment that no time names, and says what was the case when it does not come', async () => {
+  const { OPS } = await import('../ops.mjs'), shot = a => OPS.screenshot.run(ctx, { game: 'agent_demo', ...a }), no = (a, want) => assert.rejects(() => shot(a), e => e.refusal && want.test(e.message), JSON.stringify(a))
+  // A time, and a value that input changes: filmed in the tick in which it was seen, with the state of that tick.
+  const r = await shot({ until: 'time >= 2' }); assert.ok(r.ok, r.text); assert.match(r.text, /^\S+\.png: agent_demo at frame 120 \(2\.0 s\), time is 2\ntick 120 /)
+  const v = await shot({ until: 'speed > 1', play: 'hold W 2s' }); assert.match(v.text, /^\S+\.png: agent_demo at frame (\d+) \(\d\.\d s\), speed is [\d.]+\ntick \1 /); assert.ok(+/frame (\d+)/.exec(v.text)[1] < 120, v.text)
+  // A slip in a name is told at once; what never comes, with what was the case; a game without rounds, with what to wait for.
+  await no({ until: 'goal levr' }, /^agent_demo tells no goal "levr"; near it: lever\nDo: write: bones screenshot agent_demo --until "goal lever"$/)
+  await no({ until: 'goal lever', frame: 600 }, /^goal "lever" is done: that did not happen in 10 s of play without any input\nDo: at the end: values: gate 0.*; goals: lever open, finish open\nlead it there: --play "hold W 3s" is played first, then no key; more time: --frame 1800$/)
+  await no({ until: 'lost', frame: 300 }, /^a round is lost: that did not happen in 5 s of play without any input\nDo: no round ended\. A game on engine\/kit ends one with k\.ended or k\.over; another game tells a value to wait for/)
+  await no({ until: 'lost', menus: true }, /until and menus cannot be combined/); await no({ until: 'soon' }, /"soon" is not a moment to wait for\nDo: write: lost, won or over/)
+})
+test('a jump for a thing of the scene names it, its line and the one line to write', t => {
+  const root = mkdtempSync(join(tmpdir(), 'bones-between-')); t.after(() => rmSync(root, { recursive: true, force: true })); mkdirSync(join(root, 'games/yard/assets'), { recursive: true })
+  writeFileSync(join(root, 'games/yard/yard.blood'), 'fn init() {\n    let d = kit.KitDesc {\n        camera: "orbit distance 5.2 height 1.5 pitch -14 recenter 2.5"\n    }\n}\n')
+  writeFileSync(join(root, 'games/yard/assets/world.scene'), 'entity start at=0,0.1,10\n  spawn who=player\n\nentity wall_a at=6.75,0,12   // the yard\n  mesh box size=10.5,2.2,0.3\n\nentity tower at=3,0,3 yaw=20\n  mesh box size=2,6,2\n')
+  // What is low the camera looks over, with the game's own line made steeper.
+  assert.deepEqual(between('wall_a', 'yard', root), { text: '"wall_a" (games/yard/assets/world.scene:4) came between the camera and the player', hint: 'it is 2.2 m high: let the camera look over it, games/yard/yard.blood:3: camera: "orbit distance 5.2 height 1.5 pitch -30 recenter 2.5"' })
+  // What is high it must not begin behind.
+  assert.equal(between('tower', 'yard', root).hint, 'if the camera begins behind it, turn the start, games/yard/assets/world.scene:1: entity start at=0,0.1,10 yaw=180, or keep 6 m between it and where the player starts')
+  assert.match(between('a rock of the land', 'yard', root).text, /^"a rock of the land" came between/)
+  const at = (z, more = {}) => ({ player: [0, 0, 0], camera: { at: [0, 0.9, z], ...more }, notes: {}, goals: {} }), h = hop(at(5.7), at(2.2, { met: 'wall_a' }))
+  assert.equal(h.met, 'wall_a'); assert.match(h.text, /in that frame nothing else changed$/)
+  // Going out again it is not the thing that came between.
+  assert.equal(hop(at(2.2, { met: 'wall_a' }), at(5.7)).met, undefined)
 })
 test('a control that the game asks for by its name is told from one that nothing reads', () => { assert.equal(asks('agent_demo', 'dash'), false); assert.equal(asks('start_first', 'use'), true) })

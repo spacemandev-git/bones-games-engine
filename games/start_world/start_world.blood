@@ -120,6 +120,10 @@ pub struct Game {
     /// Ticks since then.
     feast: u32 = 0
     press: u64 = 0
+    /// Our own apples in the air, which we see at once; those of others come from the server. How many are left in the pocket.
+    tossed: Vec<Apple> = []
+    pocket: i32 = 0
+    apple: u32
     door: Door = Door {}
     /// The line for words, while it is open.
     talking: bool = false
@@ -130,6 +134,7 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat, plat.Net } {
     let k = kit.Kit.open(kit.KitDesc { title: "Standing Stones", tagline: "Many hands raise a ring", assets: "games/start_world/assets", letters: "carved", mouse_look: false, song: .Some(mixer.SongDesc { mood: .Calm, key: 2, seed: 12 }) })
     k.bind("hold", "Take hold", app.KEY_E, kit.PAD_A)
     k.bind("wave", "Wave", app.KEY_Q, kit.PAD_Y)
+    k.bind("throw", "Throw an apple", app.KEY_F, kit.PAD_B)
     k.bind("talk", "Talk", app.KEY_ENTER, kit.PAD_X)
     k.ready()
     k.add_effect("thump", vfx.parse(THUMP).effect)
@@ -139,8 +144,9 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat, plat.Net } {
     for i in 0..PLAIN { plain.push(kit.Actor.new(mut k.batch, anim.HumanDesc { detail: 0, face: false, ..anim.HumanDesc.random(i * 7 + 3) })) }
     let rope = k.batch.add_mesh(cord(), geo.Material { albedo: math.Vec3.new(0.42, 0.31, 0.17), rough: 0.95 })
     let ring = k.batch.add_mesh(circle(), geo.Material { albedo: math.Vec3.new(1.0, 0.9, 0.6), emissive: math.Vec3.new(0.5, 0.3, 0.08), rough: 0.9 })
+    let apple = k.batch.add_mesh(geo.sphere(0.075, 12), geo.Material { albedo: math.Vec3.new(0.62, 0.06, 0.04), rough: 0.35 })
     let far = k.batch.add_mesh(beyond(), geo.Material { rough: 1.0 })
-    Game { k, level: l, link: if app.env("REALM_URL") is .Some(_) { Link.online(.Guest { name: "" }) } else { Link.alone() }, plain, rope, ring, far }
+    Game { k, level: l, link: if app.env("REALM_URL") is .Some(_) { Link.online(.Guest { name: "" }) } else { Link.alone() }, plain, rope, ring, apple, far }
 }
 /// Three strands around each other along z, one metre long, which is drawn as long as needed.
 fn cord() -> geo.Mesh {
@@ -199,6 +205,7 @@ fn Game.arrive(mut g: Game, move l: Link) needs { plat.Plat, plat.Net } {
     g.names.clear()
     g.said.clear()
     g.notes.clear()
+    g.tossed.clear()
     g.whole = false
 }
 fn Game.busy(g: Game) -> bool { g.talking || g.door.open }
@@ -214,6 +221,7 @@ fn Game.step(mut g: Game) needs { std.tasks.Tasks, rhi.Host, plat.Plat, plat.Net
             g.k.hear("grab")
         }
         if g.k.actions.pressed("wave") { g.press |= WAVE }
+        if g.k.actions.pressed("throw") && g.pocket > 0 { g.press = g.press & 1023 | throw(g.target()) }
         if g.k.actions.pressed("talk") { g.talking = true }
     } else if g.talking && !g.k.agent.drawing() && g.k.actions.pressed("talk") {
         // A tool that draws no pictures has no line to write into.
@@ -222,13 +230,44 @@ fn Game.step(mut g: Game) needs { std.tasks.Tasks, rhi.Host, plat.Plat, plat.Net
     if g.link.beat(g.k.ticks) {
         g.was = g.me
         g.since = 0.0
-        g.link.drive(mut g.me, input(m.x, -m.y) | g.press)
+        let q = input(m.x, -m.y) | g.press
+        g.link.drive(mut g.me, q)
+        if q & THROW != 0 {
+            g.k.hear("grab")
+            g.tossed.push(Apple.thrown(g.link.v.uid, g.me, q))
+        }
         g.press = 0
     }
     g.since += RATE.to_f32() / 60.0
     g.see()
+    g.toss()
     g.level.step(mut g.k, g.place(g.me))
     g.tell()
+}
+/// Where an apple goes: to the nearest of those in front of us, or straight on.
+fn Game.target(g: Game) -> f32 {
+    let yaw = if g.bodies.find({ b => b.uid == g.link.v.uid }) is .Some(b) { b.walker.yaw } else { 0.0 }
+    let (best, near) = (yaw, 13.0f32)
+    for b in g.bodies {
+        let to = b.at.sub(g.place(g.me))
+        if b.uid == g.link.v.uid || to.length() >= near || seq.wrap(seq.yaw_of(to) - yaw).abs() > 0.6 { continue }
+        near = to.length()
+        best = seq.yaw_of(to)
+    }
+    best
+}
+/// Our apples fly on. One ends in whom it meets on this screen, and the server says the same, for it looks at the same moment.
+fn Game.toss(mut g: Game) {
+    for a in mut g.tossed { a.fly(RATE.to_f32() / 60.0) }
+    let bodies = g.bodies
+    let me = g.link.v.uid
+    g.tossed.retain { a => a.at[1] > 0.0 && !bodies.any({ b => b.uid != me && a.at[1] < 1.86 && math.Vec2.new(b.at.x - a.at[0], b.at.z - a.at[2]).length() < 0.56 }) }
+}
+fn Game.apples(mut g: Game) {
+    let at = [a.at for a in g.tossed]
+    let c = g.link.v.client
+    for (id, kind) in c.present() { if kind == APPLE { if c.sample(id) is .Some(f) { if f[3] != (g.link.v.uid & 65535).to_f32() { at.push([f[0] * 0.01, f[2] * 0.01, f[1] * 0.01]) } } } }
+    for p in at { g.k.batch.push(g.apple, math.Mat4.from_translation(g.place(Walker { x: p[0], z: p[2] }).add(math.Vec3.new(0.0, p[1], 0.0)))) }
 }
 fn Game.place(g: Game, w: Walker) -> math.Vec3 { math.Vec3.new(w.x, g.level.height(w.x, w.z), w.z) }
 
@@ -243,12 +282,15 @@ fn Game.see(mut g: Game) needs { rhi.Host, plat.Plat } {
             g.stone((id - STONE_IDS).to_u64(), f[3] / WORK.to_f32(), now[2])
             continue
         }
+        if kind != PERSON { continue }
         let to = Walker { x: f[0] * 0.01, z: f[1] * 0.01 }
         if id == g.link.v.uid {
             // Ourselves we see at once, not when the server has answered.
             let t = g.since.min(1.0)
             to = Walker { x: g.was.x + (g.me.x - g.was.x) * t, z: g.was.z + (g.me.z - g.was.z) * t }
             g.raised = now[3]
+            if now[4] > g.pocket && g.pocket > 0 { g.k.hear("say") }
+            g.pocket = now[4]
         }
         let at = g.place(to)
         if g.bodies.find_index({ b => b.uid == id }) is .Some(i) {
@@ -333,6 +375,7 @@ fn Game.tell(mut g: Game) {
     g.k.agent.goal("first stone", g.raised > 0)
     g.k.agent.goal("whole ring", g.whole)
     g.k.agent.probe("does", does.to_f32())
+    g.k.agent.probe("apples", g.pocket.to_f32())
     g.k.agent.probe("people", g.bodies.len().to_f32())
 }
 
@@ -409,6 +452,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat, plat.Net, std.tasks.Tasks
     if back > 1.0 && g.k.menu != .Title { g.k.batch.push(g.far, math.Mat4.IDENTITY) }
     g.stones()
     g.people()
+    g.apples()
     if g.k.playing() { g.hud() } else {
         g.talking = false
         g.door.open = false

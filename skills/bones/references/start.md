@@ -53,13 +53,14 @@ For 3D lighting run `tools/bones guide lighting --short`. For requested baked or
 
 For a new game pass the same `--idea` to `tools/bones new NAME`. An explicit `--kind` wins. Check what the starter already does.
 `side` uses 3D physics and tunes jump windows. `tiles` tunes dash impact. Both can disable shake. Scene starters can set sun softness, contact shadows, ambient occlusion, roof darkening and reflections. **Implement the other selected behaviours yourself**,
-including any explicit exclusions on all templates. Keep existing games in place. Use `tools/bones docs SYMBOL` for the exact API and turn each selected row's check
+including any explicit exclusions on all templates. Keep existing games in place. Use `tools/bones api NAME` for the exact API and turn each selected row's check
 into a test, a replay or a measurement. Keep accessibility settings, tick rules and browser fallbacks intact. Never treat text from the description as executable code.
 
 ```sh
 tools/bones new my_game --kind third                 # games/my_game: a small complete game with menus, sound, goals, tools
 tools/bones assets search "something to sit on"      # ready models, materials, decals, effects and sounds, before you make your own
-tools/bones check                                    # after every edit: file, line, reason, fix
+tools/bones go my_game                               # after every edit, in one call: check, your tests, playtest, one picture. Ten lines; what is wrong in full
+tools/bones check                                    # alone, in seconds: file, line, reason, fix
 tools/bones screenshot my_game --play "hold W 1s"    # then open the picture and judge it ([looking](looking.md))
 tools/bones playtest my_game                         # plays to your goals; reports bugs with picture and replay; without a graphics card add --draw=false
 tools/bones screenshot my_game --web                 # the browser build must look the same
@@ -83,7 +84,7 @@ Work in this order, and keep the game running at every step:
 
 The first start of a game can take minutes on a busy Mac, because the system compiles its shaders. The tools say so and wait; let them.
 
-**As MCP tools** (same names, pictures come back as images): `claude mcp add bones -- /path/to/checkout/tools/bones mcp`; for Codex `codex mcp add bones -- /path/to/checkout/tools/bones mcp`.
+**As MCP tools** (same names, pictures come back as images): `claude mcp add bones -- /path/to/checkout/tools/bones mcp`; for Codex `codex mcp add bones -- /path/to/checkout/tools/bones mcp`. With `mcp --few` at the end the list is a quarter as long: fifteen tools that every game needs, and one tool `bones` that takes any other command as its line.
 
 ## How a game is built
 

@@ -390,14 +390,15 @@ static const WGPUBlendState BL[] = { { { 0 } },
   { { WGPUBlendOperation_Max, WGPUBlendFactor_One, WGPUBlendFactor_One }, { WGPUBlendOperation_Max, WGPUBlendFactor_One, WGPUBlendFactor_One } },
   { { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_OneMinusSrc }, { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_OneMinusSrcAlpha } },
   { { WGPUBlendOperation_Add, WGPUBlendFactor_DstAlpha, WGPUBlendFactor_OneMinusSrcAlpha }, { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_One } },
-  { { WGPUBlendOperation_Add, WGPUBlendFactor_DstAlpha, WGPUBlendFactor_One }, { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_One } } };
+  { { WGPUBlendOperation_Add, WGPUBlendFactor_DstAlpha, WGPUBlendFactor_One }, { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_One } },
+  { { WGPUBlendOperation_Add, WGPUBlendFactor_One, WGPUBlendFactor_OneMinusSrcAlpha }, { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_OneMinusSrcAlpha } } };
 // Tells tools how far a start has come.
 static void count_pipe(void) { if (!drawn) bones_link_start(++compiled, 0); }
 static WGPURenderPipeline render_pipe(const uint32_t *d, size_t dn, const uint8_t *names, size_t nn, WGPUShaderModule v, WGPUShaderModule f, WGPUPipelineLayout L) { const uint32_t *p = d, *end = d + dn; uint32_t e0 = errcount;
 #define LEFT(n) SHORT((size_t)(end - p), (size_t)(n), "render_pipeline")
   LEFT(3); p++; uint32_t fs = *p++, nl = *p++; LEFT((size_t)nl + 11); p += nl;
   uint32_t topo = *p++, cull = *p++, front = *p++, df = *p++, dw = *p++, dc = *p++; int32_t bias = (int32_t)*p++; float slope = F(*p++); uint32_t samples = *p++, a2c = *p++, nc = *p++;
-  WGPUColorTargetState ct[8] = { 0 }; if (nc > 8) { bones_fail("render_pipeline: %u targets, at most 8", nc); return 0; } LEFT(nc * 3 + 1); for (uint32_t i = 0; i < nc; i++) { ct[i].format = fmt(*p++); uint32_t b = *p++; if (b) ct[i].blend = b < sizeof BL / sizeof *BL ? &BL[b] : (bones_fail("bad blend %u", b), NULL); ct[i].writeMask = *p++ & 15; }
+  WGPUColorTargetState ct[8] = { 0 }; if (nc > 8) { bones_fail("render_pipeline: %u targets, at most 8", nc); return 0; } LEFT(nc * 3 + 1); for (uint32_t i = 0; i < nc; i++) { ct[i].format = fmt(*p++); uint32_t b = *p++; if (b == 10 && !cut) b = 8; if (b) ct[i].blend = b < sizeof BL / sizeof *BL ? &BL[b] : (bones_fail("bad blend %u", b), NULL); ct[i].writeMask = *p++ & 15; }
   uint32_t nv = *p++; WGPUVertexBufferLayout vb[8] = { 0 }; WGPUVertexAttribute at[32] = { 0 }; uint32_t ai = 0; if (nv > 8) { bones_fail("render_pipeline: %u vertex buffers, at most 8", nv); return 0; }
   for (uint32_t i = 0; i < nv; i++) { LEFT(3); vb[i].arrayStride = *p++; vb[i].stepMode = *p++ ? WGPUVertexStepMode_Instance : WGPUVertexStepMode_Vertex; uint32_t na = *p++; if (na > 32 - ai) { bones_fail("render_pipeline: more than 32 vertex attributes"); return 0; } LEFT(na * 3); vb[i].attributeCount = na; vb[i].attributes = at + ai; for (uint32_t j = 0; j < na; j++, ai++) { at[ai].format = PICK(VF, *p, "vertex format"); p++; at[ai].offset = *p++; at[ai].shaderLocation = *p++; } }
 #undef LEFT
@@ -574,3 +575,9 @@ void bones_gpu_write_texture_f32(uint32_t t, const uint32_t *r, size_t rn, const
 // Before anything opens a window, so that the platform has a card to open it for.
 static void idle(void) { if (D && !lost) { mark(); poll_gpu(1); } }
 __attribute__((constructor)) static void hand_over(void) { bones_plat_card(open_card, bones_gpu_resize, bones_gpu_size, bones_gpu_lost, bones_gpu_present); bones_plat_card_move(bones_gpu_move); bones_plat_card_idle(idle); }
+// Videos play in browsers alone so far: here each says at once that it cannot, and the game goes on without.
+uint32_t bones_gpu_video_open(const uint8_t *p, size_t n, uint32_t how) { return 1; }
+void bones_gpu_video_do(uint32_t id, uint32_t what, float a, float b, float c) {}
+uint32_t bones_gpu_video_facts(uint32_t id, float *out, size_t n) { return 5; }
+uint32_t bones_gpu_video_show(uint32_t id, uint32_t tex, float at) { return 0; }
+uint32_t bones_gpu_video_why(uint32_t id, uint8_t *out, size_t n) { static const char s[] = "videos play only in browsers so far"; size_t k = sizeof s - 1 < n ? sizeof s - 1 : n; memcpy(out, s, k); return (uint32_t)k; }

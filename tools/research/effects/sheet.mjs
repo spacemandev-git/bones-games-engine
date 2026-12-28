@@ -3,6 +3,7 @@
 //   node tools/research/effects/sheet.mjs fire explosion library/effects/frost_burst.vfx
 //   node tools/research/effects/sheet.mjs --all            every preset and everything in library/effects
 //   node tools/research/effects/sheet.mjs --out build/fx-sheet --jobs 4 --raw
+//   --demo build/vfx_demo_old   another build of the demo, to lay an older state beside this one
 // Needs build/vfx_demo (tools/blood build vfx_demo.main -o build/vfx_demo). Changes nothing: it prints the effect,
 // rewrites only its `stage`, `view` and `show` lines in a scratch copy and asks the demo for frames.
 // One PNG per effect, 1216 wide:
@@ -20,9 +21,10 @@ import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { decode, encode } from '../../agent/png.mjs'
 
-const here = dirname(fileURLToPath(import.meta.url)), root = resolve(here, '../../..'), demo = join(root, 'build/vfx_demo')
+const here = dirname(fileURLToPath(import.meta.url)), root = resolve(here, '../../..')
 const argv = process.argv.slice(2), flag = k => argv.includes('--' + k)
 const arg = (k, d) => { const i = argv.indexOf('--' + k); return i < 0 ? d : argv[i + 1] }
+const demo = resolve(root, arg('demo', 'build/vfx_demo'))
 const out = resolve(root, arg('out', 'build/fx-sheet')), jobs = +arg('jobs', 4)
 if (!/^build[\\/][^.]/.test(relative(root, out))) { console.error('--out must be a folder inside build/'); process.exit(2) }
 if (!existsSync(demo)) { console.error('build it first: tools/blood build vfx_demo.main -o build/vfx_demo'); process.exit(2) }
@@ -34,7 +36,7 @@ const run = (env, cwd) => new Promise(done => {
 })
 const presets = async () => (await run({ VFX_DO: 'list' }, root)).split('\n').find((l, i, a) => a[i - 1]?.trim() === 'presets')?.trim().split(/\s+/) ?? []
 
-let names = argv.filter((a, i) => !a.startsWith('--') && !['--out', '--jobs'].includes(argv[i - 1]))
+let names = argv.filter((a, i) => !a.startsWith('--') && !['--out', '--jobs', '--demo'].includes(argv[i - 1]))
 if (flag('all')) names = [...await presets(), ...readdirSync(join(root, 'library/effects')).filter(f => f.endsWith('.vfx')).sort().map(f => 'library/effects/' + f)]
 if (!names.length) { console.error('name effects, or --all'); process.exit(2) }
 
@@ -83,16 +85,18 @@ async function one(name, n) {
   const loop = /^loop\s+yes/m.test(src), stage = src.match(/^stage\s+(\S+)/m)?.[1] ?? 'dusk'
   const whole = await frames(id, src, {}, '480x270', dir + 'a')
   const view = `${whole.far} ${whole.high}`
-  const early = await frames(id, src, { view, show: loop ? 0.4 : 0.35 }, '480x270', dir + 'b')
-  const all = [...early.times.map((t, i) => ({ t, im: early.shots[i] })), ...whole.times.map((t, i) => ({ t, im: whole.shots[i] }))].sort((a, b) => a.t - b.t).filter((c, i, a) => !i || Math.round(c.t * 60) !== Math.round(a[i - 1].t * 60))
   // The outline: the same effect without the layers that only light the set or move the camera, so that the particles alone are left.
   const bare = src.split(/^(?=layer\b)/m).filter(b => !/^layer\s+\S+\s+(light|flash|shake)\b/.test(b)).join('')
-  const lw = await frames(id, bare, { view }, '480x270', dir + 'e'), le = await frames(id, bare, { view, show: loop ? 0.4 : 0.35 }, '480x270', dir + 'f')
-  const mats = [...le.times.map((t, i) => ({ t, im: le.shots[i] })), ...lw.times.map((t, i) => ({ t, im: lw.shots[i] }))].sort((a, b) => a.t - b.t).filter((c, i, a) => !i || Math.round(c.t * 60) !== Math.round(a[i - 1].t * 60))
   const far = Math.min(Math.max(whole.far * 2.5, 12), 34), show = whole.times[whole.times.length - 1]
+  // The other five do not need each other.
+  const [early, lw, le, day, night] = await Promise.all([
+    frames(id, src, { view, show: loop ? 0.4 : 0.35 }, '480x270', dir + 'b'),
+    frames(id, bare, { view }, '480x270', dir + 'e'), frames(id, bare, { view, show: loop ? 0.4 : 0.35 }, '480x270', dir + 'f'),
+    frames(id, src, { stage: 'day', view: `${far} ${whole.high}`, show }, '960x540', dir + 'c'),
+    frames(id, src, { stage: 'night', view: `${far} ${whole.high}`, show }, '960x540', dir + 'd')])
+  const all = [...early.times.map((t, i) => ({ t, im: early.shots[i] })), ...whole.times.map((t, i) => ({ t, im: whole.shots[i] }))].sort((a, b) => a.t - b.t).filter((c, i, a) => !i || Math.round(c.t * 60) !== Math.round(a[i - 1].t * 60))
+  const mats = [...le.times.map((t, i) => ({ t, im: le.shots[i] })), ...lw.times.map((t, i) => ({ t, im: lw.shots[i] }))].sort((a, b) => a.t - b.t).filter((c, i, a) => !i || Math.round(c.t * 60) !== Math.round(a[i - 1].t * 60))
   const pick = loop ? [1, 5, 10] : [0, 2, 5]
-  const day = await frames(id, src, { stage: 'day', view: `${far} ${whole.high}`, show }, '960x540', dir + 'c')
-  const night = await frames(id, src, { stage: 'night', view: `${far} ${whole.high}`, show }, '960x540', dir + 'd')
   const rows = Math.ceil(all.length / 6), H = GAP + rows * (CH + GAP) + (CH + GAP) + 2 * (2 * CH + GAP + GAP)
   const sheet = blank(W, H)
   all.forEach((c, i) => { const x = GAP + (i % 6) * (CW + GAP), y = GAP + Math.floor(i / 6) * (CH + GAP); paste(sheet, scale(c.im, CW, CH), x, y); text(sheet, c.t.toFixed(2) + 's', x + 3, y + 3) })

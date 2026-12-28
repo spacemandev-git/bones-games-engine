@@ -15,7 +15,8 @@ Read this screen before your first line; each row is a mistake that agents made,
 | `let f = foes[0]`, then `f.hp -= 1` | **changes a copy, and nobody says so.** `foes[0].hp -= 1`, or `for f in mut foes { f.hp -= 1 }` |
 | `a - b` with `u64`, below zero | the program stops, as with every overflow: ask `if a > b` first, or take `i64` |
 | `let mut n`, a global `let` | `let n`: every `let` may change. Outside functions only `const` |
-| `x as f32`, `x * 2` with an `f32`, `(i % 2).to_u64()` | `n.to_f32()`, `x * 2.0`; what has the type already needs nothing. An index is a `u64` |
+| `x as f32`, `u64(x)`, `x * 2` with an `f32`, `(i % 2).to_u64()` | `n.to_f32()`, `x.to_u64()`, `x * 2.0`; what has the type already needs nothing. An index is a `u64` |
+| `Math.max(a, b)`, `clamp(x, 0, 1)`, `x.powf(2.0)` | on an `f32`: `a.max(b)` `.min` `.clamp(0.0, 1.0)` `.abs()` `.sqrt()` `.pow(2.0)` `.floor()` `.ceil()` `.round()` `.sin()` `.cos()` `.atan2(x)` `.lerp(b, t)`, and `std.f32.PI`. Whole numbers: `std.num.max(a, b)`, `std.num.min`, `std.num.clamp(i, 0, 3)` |
 | `"a" + b`, `` `${n}` ``, `{:.2}` | `"a$b ${n + 1}"`; `s.push(t)` appends. A bare number inside needs its type: `"${if on { 1u64 } else { 0 }}"` |
 | `t.slice(0, 2)`, `&xs[1..]` | `t[0..2]` (bytes), `xs[1..xs.len()]`; there is no `&` |
 | `hit \|= x`, `i++`, `c ? a : b`, `switch` | `hit = hit \|\| x`, `i += 1`, `if c { a } else { b }`, `match` |
@@ -31,6 +32,7 @@ Read this screen before your first line; each row is a mistake that agents made,
 | `import`, `use` | full names, `math.Vec3`; packages stand in `package.blood` |
 | a field's default from `app.env` or a tuple, `at: (f32, f32) = (0.0, 1.0)` | refused, and the message (`field_default`) points at every place that uses the struct. Set it where you make the struct |
 | `console.log`, `getenv` anywhere | `app.log` and `app.env` want `needs { plat.Plat }` on the function **and all its callers**. Without: `g.k.app.log("hit $n")` where the game is `mut`; read settings in `init` and keep them in a field |
+| a helper of your own that calls what `step` calls | it needs what it calls: `fn Game.spawn_wave(mut g: Game) needs { plat.Plat, std.tasks.Tasks } { … }`, as `Game.step` has it. The compiler names what is missing: `write needs { plat.Plat }` |
 | `eprintln(x)`, `println`, `print` anywhere | not a free function (`unbound_name`), and a browser shows it to nobody: in a game `app.log`. In a program for the command line `fn main() { provide { std.sys.Host } { std.sys.Stdio.eprintln("hit $n") } }` |
 
 A build looks only at what `main` reaches, `tools/bones check my_game` at everything. The result of a function is its last line, without `return`.

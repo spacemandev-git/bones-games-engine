@@ -5,16 +5,20 @@ namespace start_top
 /// Small jellies and kings of each wave.
 const WAVES: [(u32, u32); 3] = [(3, 0), (4, 1), (5, 2)]
 const HEARTS: u32 = 5
+/// The knight's number for blows; jellies count from 1.
+const ME: u32 = 1000000
 /// Seconds of a sword stroke and of a roll, and metres the sword reaches.
 const STROKE: f32 = 0.36
+/// Seconds until the blade is where it cuts.
+const CUT: f32 = 0.07
 const ROLL: f32 = 0.32
 const REACH: f32 = 2.3
 /// Seconds after a jelly crouches at which it leaps, lands, and hops on.
 const LEAP: f32 = 0.5
 const LAND: f32 = 0.86
 const HOP: f32 = 1.66
-/// `beat` is the seconds since it crouched to leap, or below 0 while it hops closer; `hurt` those a blow still shows.
-struct Jelly { who: u32, kind: str, look: garden.Look, c: kit.Chaser, hp: u32, age: f32 = 0.0, beat: f32 = -1.0, hurt: f32 = 0.0 }
+/// `beat` is the seconds since it crouched to leap, or below 0 while it hops closer.
+struct Jelly { who: u32, kind: str, look: garden.Look, c: kit.Chaser, hp: u32, age: f32 = 0.0, beat: f32 = -1.0 }
 pub struct Game {
     pub k: kit.Kit
     level: kit.Level
@@ -51,6 +55,8 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat } {
     })
     k.bind("strike", "Strike", app.KEY_SPACE, kit.PAD_X)
     k.bind("roll", "Roll", app.KEY_LSHIFT, kit.PAD_A)
+    // Jellies are of slime: what breaks off, and how it sounds, comes with the garden.
+    k.hits("of slime bits=slime_burst sound=squish\nof pop bits=slime_burst sound=pop")
     k.ready()
     let shelf = graft.Shelf.new<garden.World.Ask>("start_top", k.path(""))
     let (level, hero) = stage(mut k)
@@ -61,6 +67,7 @@ fn stage(mut k: kit.Kit) -> (kit.Level, kit.Hero) needs { rhi.Host, plat.Plat } 
     let l = kit.Level.open(k, "garden")
     let h = kit.Hero.cast(mut k, mut l.world, "knight", cast.Options { height: 1.75, without: ["sword"] }, math.Vec3.ZERO, 0.0)
     h.look.hold(-1.0, 1.0)
+    h.who = ME
     h.learn("slash", kit.SLASH)
     (l, h)
 }
@@ -101,8 +108,10 @@ fn Game.step(mut g: Game) needs { plat.Plat, std.tasks.Tasks } {
     }
     let (rolling, striking) = (g.rolled < ROLL, g.hero.acting() < STROKE)
     g.hero.run = if rolling { 11.0 } else if striking { 2.0 } else { 5.2 }
+    let swung = g.hero.acting()
     g.hero.step(mut g.level.world, if rolling { seq.heading(g.hero.yaw, 0.0) } else { go }, true, false, !striking)
     if g.k.actions.buffered("strike") && !striking { g.strike() }
+    if swung < CUT && g.hero.acting() >= CUT { g.cut() }
     for i in 0..g.jellies.len() { g.think(i) }
     g.bury()
     g.level.step(mut g.k, g.hero.body.pos)
@@ -151,33 +160,37 @@ fn Game.nearest(g: Game) -> math.Vec3 {
     for j in g.jellies { if best == me || j.c.body.pos.distance(me) < best.distance(me) { best = j.c.body.pos } }
     best
 }
-/// Turns to a jelly within reach and hits all in front.
+/// Turns to a jelly within reach and swings.
 fn Game.strike(mut g: Game) {
     g.k.actions.consume("strike")
     g.hero.act("slash")
     g.k.hear("swing")
     let to = g.nearest().sub(g.hero.body.pos)
     if to.length() > 0.0 && to.length() < REACH + 1.0 { g.hero.yaw = seq.yaw_of(to) }
+}
+/// Hits all in front.
+fn Game.cut(mut g: Game) {
     for i in 0..g.jellies.len() {
         let j = g.jellies[i].clone()
         let to = j.c.body.pos.sub(g.hero.body.pos)
         if to.length() > REACH + j.c.body.d.radius || to.normalize_or_zero().dot(seq.heading(g.hero.yaw, 0.0)) < -0.2 { continue }
         g.jellies[i].beat = HOP - 0.35
         g.jellies[i].c.shove(to.normalize_or_zero().scale(if j.look.size > 1.3 { 3.0 } else { 7.0 }), 0.22)
-        g.k.rig.shake.trauma = 0.25
-        g.wound(i, 1)
+        g.wound(i, 1, to)
     }
     g.bury()
 }
 /// Takes hearts from a creature. `bury` takes those away that have none left.
-fn Game.wound(mut g: Game, i: u64, hearts: u32) {
+fn Game.wound(mut g: Game, i: u64, hearts: u32, dir: math.Vec3) {
     let j = g.jellies[i].clone()
     if j.hp == 0 { return }
     j.hp -= std.num.min(j.hp, hearts)
-    j.hurt = 0.22
     let pos = j.c.body.pos
-    let _ = g.k.burst_as("slime_burst", vfx.Place { pos, tint: if j.kind == "king" { math.Vec3.new(4.0, 0.4, 1.2) } else { j.look.tint } })
-    g.k.hear_at(if j.hp > 0 { "squish" } else { "pop" }, pos)
+    let (word, of) = if j.hp > 0 { ("light", "slime") } else { ("heavy", "pop") }
+    let blow = kit.Hit { pos: pos.add(math.Vec3.new(0.0, j.look.size * 0.4, 0.0)), dir, of, who: j.who, tint: if j.kind == "king" { math.Vec3.new(4.0, 0.4, 1.2) } else { j.look.tint } }
+    // The blade and the jelly stand still for a moment.
+    j.c.still = g.k.hit(word, blow)
+    g.hero.still = j.c.still
     if j.hp == 0 {
         j.c.leave(mut g.level)
         g.tell(.Killed { who: j.who, kind: j.kind.clone(), at: pos })
@@ -189,8 +202,12 @@ fn Game.bury(mut g: Game) { g.jellies = [j.clone() for j in g.jellies if j.hp > 
 fn Game.think(mut g: Game, i: u64) {
     let j = g.jellies[i].clone()
     let to = g.hero.body.pos.sub(j.c.body.pos)
+    if j.c.still > 0 {
+        j.c.step(mut g.level, g.hero.body.pos, 0.0)
+        g.jellies[i] = j
+        return
+    }
     j.age += kit.TICK
-    j.hurt -= kit.TICK
     if j.beat >= 0.0 {
         if j.beat < LEAP && j.beat + kit.TICK >= LEAP { j.c.shove(to.normalize_or_zero().scale(8.0), LAND - LEAP) }
         j.beat = if j.beat < HOP { j.beat + kit.TICK } else { -1.0 }
@@ -200,7 +217,7 @@ fn Game.think(mut g: Game, i: u64) {
         if !g.calm { g.hearts -= 1 }
         g.safe = 1.2
         g.k.hear("hurt")
-        g.k.rig.shake.trauma = 0.6
+        g.hero.still = g.k.hit("heavy", kit.Hit { pos: g.hero.body.pos.add(math.Vec3.Y), dir: to, of: "cloth", who: ME })
         g.tell(.Hurt { hearts: g.hearts })
     }
     if j.look.seconds > 0.0 && j.age > j.look.seconds {
@@ -217,8 +234,8 @@ fn Game.cast(mut g: Game) {
         let hop = (age * 9.0).sin().abs()
         let (tall, up): (f32, f32) = if j.beat < 0.0 { (0.86 + hop * 0.26, hop * 0.22) } else if beat < LEAP { (0.62, 0.0) } else if beat < LAND { (1.18, ((beat - LEAP) / (LAND - LEAP) * std.f32.PI).sin() * 0.8) } else { (0.85 + (beat * 18.0).sin() * 0.12, 0.0) }
         let size = j.c.body.d.radius * 3.0 * (j.age * 3.0).min(1.0)
-        let at = kit.squash(j.c.at(alpha).add(math.Vec3.new(0.0, up, 0.0)), j.c.yaw, size, tall)
-        g.k.batch.push_tinted(m, at, if j.hurt > 0.0 { math.Vec4.new(3.0, 3.0, 3.0, 1.0) } else { math.Vec4.new(j.look.tint.x, j.look.tint.y, j.look.tint.z, 1.0) })
+        let at = kit.squash(j.c.at(alpha).add(g.k.flinch(j.who)).add(math.Vec3.new(0.0, up, 0.0)), j.c.yaw, size, tall)
+        g.k.batch.push_tinted(m, at, g.k.flash(j.who, j.look.tint))
     } }
     for t in g.things { if g.level.model(t.t.model) is .Some(m) {
         let time = g.k.ticks.to_f32() / 60.0 - g.k.back() + t.who.to_f32()

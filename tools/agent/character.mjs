@@ -24,6 +24,8 @@ function ofGame(g) {
   if (l.length === 1) return l[0]; throw new Refusal(`games/${g} has ${l.length ? `${l.length} files with a recipe` : 'no recipe'}`, l.length ? `name one of ${l.map(rel).join(', ')}` : 'write one: bones character new NAME')
 }
 /// The first word of the recipe of an animal or another creature: they have skeletons, views and moves of their own.
+/// What a person does by itself while a game runs, and so has no clip of.
+const STEPS = ['walk', 'run', 'stand', 'idle', 'jog', 'sprint', 'strafe', 'turn']
 const WILD = /^[ \t]*(beast|crawler|fledgling|spirit|brute|plant)\b/m
 export const wild = c => WILD.test(c.text ?? '')
 /// What somebody means by a character: recipe text, a file, a game, one of the ready names, or plain words ("red fox"). Several, with commas.
@@ -36,6 +38,8 @@ async function who(ctx, what, a = {}) {
 }
 function named(ctx, what) {
   if (!what?.trim()) throw new Refusal('say which character', 'a game (bones character new NAME makes one), a recipe file, a ready name such as ranger, or the recipe itself')
+  // Lines of a recipe on one line, with ";" between: `hair bob color=red; boots color=black`. Plain words have no key=value, a person by chance has (person:12:woman age=60).
+  if (!/^\s*person:|[\\/]/.test(what) && /(^|[\s;])[a-z_]+=\S/.test(what)) what = what.split(';').map(l => l.trim()).filter(Boolean).join('\n') + '\n'
   if (/\n|^\s*look\s/.test(what) || WILD.test(what) && what.includes('=')) return { list: recipes(what, 'it'), from: 'the text' }
   if (/\.(glb|gltf|fbx)$/i.test(what.trim())) return foreign(what.trim())
   const list = [], from = []
@@ -66,7 +70,7 @@ async function studio(ctx, chars, env, draw = true) {
   const r = await program(ctx, STUDIO, [], set, 600000); if (f) rmSync(f, { force: true })
   const wrong = [...r.text.matchAll(/^wrong\t(.*)$/gm)].map(m => m[1])
   // The recipe a complaint begins with the name of says which look it is.
-  if (wrong.length) { const c = chars?.find(c => c.text && wrong[0].startsWith(c.name + ':')), better = advised(wrong[0], c && lookOf(c.text)); if (better !== wrong[0]) throw new Refusal(better, 'every word: bones character words'); throw new Refusal(brief(wrong[0]), /called "|has no "|there are|did you mean/.test(wrong[0]) ? 'mend that line; every word: bones character words, every name: bones character list' : 'mend that line') }
+  if (wrong.length) { const c = chars?.find(c => c.text && wrong[0].startsWith(c.name + ':')), better = advised(wrong[0], c && lookOf(c.text)); if (better !== wrong[0]) throw new Refusal(better, 'every word: bones character words'); throw new Refusal(brief(wrong[0]), /built-in move/.test(wrong[0]) ? 'every clip there is: bones character list moves' : /called "|has no "|there are|did you mean/.test(wrong[0]) ? 'mend that line; every word: bones character words, every name: bones character list' : 'mend that line') }
   if (r.sig || r.code || /\[bones gpu\]|^blood (trap|failure)/m.test(r.text)) throw new Refusal(`the studio failed${r.sig ? ` (${r.sig})` : ''}`, `it said:\n${r.text.slice(-1500)}`)
   return r
 }
@@ -268,10 +272,10 @@ export const FIRST = { facet: 'look facet\nbody age=32 sex=female build=athletic
 
 export const CHARACTER = {
   character: {
-    about: 'People, animals and other figures from a few lines of text: new (a game with one character to change), sheet (one picture with front, side, back, portrait, hands, levels of detail and moves), film (frames of a move), check (budget, what comes through clothes, flicker, weights, levels), list (haircuts, wardrobe, gear, faces, moods, moves … with pictures), random (believable people), describe (somebody or an animal from plain words: "old blacksmith with a grey beard and a limp"), words (the whole language), text (the recipe of a ready one), adopt (a rigged .glb or .fbx from elsewhere on our skeleton, so that it walks, looks and holds things: which joint was taken for which, what is missing, and a picture in moves), export (a character as .glb with skeleton and moves). WHAT is a game, a recipe file, the recipe itself, a ready name such as ranger or wolf, or plain words such as "red fox". An animal has the same sheet, film, check, text and export. A recipe is read when it is drawn: no build after an edit.',
+    about: 'People, animals and other figures from a few lines of text: new (a game with one character to change), sheet (one picture with front, side, back, portrait, hands, levels of detail and moves), film (frames of a move), check (budget, what comes through clothes, flicker, weights, levels), list (haircuts, wardrobe, moves … with pictures), random (believable people), describe (somebody or an animal from plain words: "old blacksmith with a grey beard and a limp"), words (the whole language), text (the recipe of a ready one), adopt (a rigged .glb or .fbx from elsewhere on our skeleton, so that it walks, looks and holds things: which joint became which, what is missing, a picture in moves), export (a character as .glb with skeleton and moves). An animal has the same sheet, film, check, text and export. A recipe is read when it is drawn: no build after an edit.',
     args: {
       do: { type: 'string', pos: 0, required: true, choices: ['new', 'sheet', 'film', 'check', 'list', 'random', 'describe', 'words', 'text', 'adopt', 'export'], about: 'what to do' },
-      what: { type: 'string', pos: 1, about: 'new: a name; sheet, film, check: a game, a recipe file, a ready name, plain words or the recipe itself, several with commas; list: haircuts, beards, wardrobe, gear, poses, moods, faces, moves, sockets, characters, animals; random: how many; describe: plain words, several with | between them; words: one word, or all for the whole document; adopt: a rigged .glb or .fbx, which sheet and film take as well' },
+      what: { type: 'string', pos: 1, about: 'new: a name; sheet, film, check: a game, a recipe file, a ready name (ranger, wolf), plain words ("red fox") or the recipe itself, several with commas; list: haircuts, beards, wardrobe, gear, poses, moods, faces, moves, sockets, characters, animals; random: how many; describe: plain words, several with | between them; words: one word, or all for the whole document; adopt: a rigged .glb or .fbx, which sheet and film take as well' },
       look: { type: 'string', choices: LOOKS, about: 'facet (flat planes), painted (smooth and brushed) or real, for new, list, random and describe' },
       say: { type: 'string', about: 'for new: the recipe to begin with, lines separated by ; or line ends' },
       view: { type: 'string', about: `for sheet: only these, with commas, larger: ${VIEWS.join(', ')}, each also with level, move and seconds as in three:0:run:1.2; for film: one` },
@@ -280,7 +284,7 @@ export const CHARACTER = {
       seconds: { type: 'number', about: 'for film: how long, default 1.6' }, frames: { type: 'number', about: 'for film: how many pictures, default 12' },
       seed: { type: 'number', about: 'for random and describe, and for words in place of a recipe: the first number' }, style: { type: 'string', choices: ['folk', 'city', 'sport', 'work', 'fantasy'], about: 'for random: how they dress' },
       height: { type: 'number', about: 'for adopt: metres from the soles to the crown, when the file has another size' },
-      save: { type: 'string', about: 'for random, describe and text: a .txt file under games/NAME/assets/ or build/ for the recipes; for adopt: a .map file to write the table of joints to (beside the model it is found by itself); for export: the .glb to write' }, out: { type: 'string', about: 'PNG file under build/ to write' }
+      save: { type: 'string', about: 'for random, describe and text: a .txt file under games/NAME/assets/ or build/ for the recipes; for adopt: a .map file to write the table of joints to (beside the model it is found by itself); for export: the .glb to write' }, out: { type: 'string', about: 'PNG under build/ to write' }
     },
     run: async (ctx, a) => {
       switch (a.do) {
@@ -344,7 +348,11 @@ export const CHARACTER = {
           return { text: [`${rel(l[0].file)}: ${(+tall).toFixed(2)} m, ${joints} joints, ${tris} triangles`, ...of('note').map(n => `note: ${n}`), clips.length ? `its own clips: ${clips.map(([n, s]) => `${n} ${(+s).toFixed(1)} s`).join(', ')}` : '', to ? `saved ${rel(to)}` : `which joint is which (wrong? correct the line in a file ${rel(l[0].file).replace(/\.\w+$/, '.map')}):\n${map}`, rel(out)].filter(Boolean).join('\n'), images: [out] }
         }
         case 'export': {
-          const { list: l } = await who(ctx, a.what, a), to = saving(a.save ?? `build/${l[0].name.replace(/\W/g, '_')}.glb`, '.glb'), r = await studio(ctx, l.slice(0, 1), { EXPORT: to, MOVES: a.move ?? '' }, false), w = /^wrote\t(\d+)\t(\d+)\t(\d+)\t(\d+)$/m.exec(r.text)
+          const { list: l } = await who(ctx, a.what, a), to = saving(a.save ?? `build/${l[0].name.replace(/\W/g, '_')}.glb`, '.glb'), asked = (a.move ?? '').split(',').map(m => m.trim()).filter(Boolean), steps = asked.filter(m => STEPS.includes(m)), rest = asked.filter(m => !STEPS.includes(m))
+          // The engine makes a person's steps while the game runs, from speed, build and ground: there is no clip of them to write.
+          if (steps.length && !wild(l[0])) throw new Refusal(`an export of a person carries no ${steps.map(m => `"${m}"`).join(' or ')}: Bones makes standing, walking and running while the game runs, from speed, build and ground, so there is no clip of them`,
+            `leave ${steps.length > 1 ? 'them' : 'it'} out${rest.length ? `: --move ${rest.join(',')}` : ''} and let the other program walk the skeleton; the clips there are: bones character list moves. To see the walk: bones character film ${/\s/.test(a.what) ? 'NAME' : a.what} --move ${steps[0]}. The export of an animal does carry stand, walk and run`)
+          const r = await studio(ctx, l.slice(0, 1), { EXPORT: to, MOVES: a.move ?? '' }, false), w = /^wrote\t(\d+)\t(\d+)\t(\d+)\t(\d+)$/m.exec(r.text)
           if (!w) throw new Refusal('the studio wrote nothing', r.text.slice(-800)); return { text: `saved ${rel(to)}: ${w[1]} triangles, ${w[2]} joints, ${w[3]} clips, ${(w[4] / 1e6).toFixed(1)} MB` }
         }
         default: {

@@ -2,23 +2,24 @@
 import { test } from 'node:test'
 import { PassThrough } from 'node:stream'
 import { messages } from '../mcp.mjs'
-import { start, Runs, Link, remedy } from '../link.mjs'
+import { start, Runs, Link, remedy, Heard, logged, loggedOnPage } from '../link.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
-import { cpSync, symlinkSync, mkdirSync,mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, realpathSync, existsSync } from 'node:fs'
+import { cpSync, symlinkSync, mkdirSync,mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, realpathSync, existsSync, statSync, renameSync, appendFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { ROOT, inside, output, settings, game, lock, Session, sleep, exec } from '../core.mjs'
 import { unheard } from '../web-start.mjs'
 import { compile, toFile, fromFile, isFile, chunks, EV, PADS, PAD_NUMBERS, padName, KEYS, keyName, shown } from '../script.mjs'
 import { encode, decode, compare, sheet, suspicious, shrink } from '../png.mjs'
 import { items, search, signature } from '../docs.mjs'
 import { plan, techniques } from '../gameplay.mjs'
-import { shorten, refusals, create, kinds, lost, turn, test as tested } from '../build.mjs'
+import { shorten, refusals, create, kinds, lost, turn, test as tested, lacking, native, strangers, linked, ALONE } from '../build.mjs'
 import { digest, report, regressions, saveBaseline, trace } from '../profile.mjs'
-import { checked, OPS, TROUBLE, unmet } from '../ops.mjs'
-import { difference, address } from '../browser.mjs'
+import { checked, OPS, TROUBLE, unmet, moment } from '../ops.mjs'
+import { placing, helping, declaring, wording } from '../playtest.mjs'
+import { difference, address, stepsOf } from '../browser.mjs'
 import { tables, lacks } from '../words.mjs'
 import { calm, checkpoints, lostText } from '../playtest.mjs'
 
@@ -150,6 +151,29 @@ test('the texts a language lacks are found', () => {
   assert.deepEqual(lacks(t, ready, 'ar'), { all: 4, missing: [['ui.play', 'Sail']], lost: [['hi', '{who}']] })
   assert.deepEqual(lacks(t, ready, 'en').missing, []); assert.equal(lacks(t, ready, 'ja').missing.length, 4); assert.equal(lacks({}, ready, 'ja').missing.length, 2)
 })
+test('play, screenshot and the page playtest take the same words: a key alone is pressed, and a shot has a name', () => {
+  const both = 'Enter, hold W 2s, Space, move 320 180, click, wait 500ms, shot finish', c = compile(both), kinds = c.events.map(e => e.kind)
+  assert.deepEqual(kinds, [EV.down, EV.up, EV.down, EV.up, EV.down, EV.up, EV.move, EV.press, EV.release]); assert.deepEqual(c.shots, [{ t: c.frames, name: 'finish' }])
+  assert.deepEqual(compile('Enter').events, compile('press Enter').events); assert.deepEqual(compile('W+Shift 0.5s').events, compile('press W+Shift 0.5s').events)
+  // `up` and `down` alone are the arrow keys; with a key after them they are the steps of that name.
+  assert.deepEqual(compile('Up').events.map(e => e.code), [KEYS.up, KEYS.up]); assert.deepEqual(compile('down W, up W').events.map(e => [e.kind, e.code]), [[EV.down, KEYS.w], [EV.up, KEYS.w]])
+  no(() => compile('shot a, shot A'), /give every shot a different name/); no(() => compile('shot'), /is not a shot/); no(() => compile('Enter 2'), /is not a step/)
+  // The page is played with a real keyboard and mouse: the same steps, and those it cannot do are named as such.
+  const page = stepsOf(both); assert.equal(page.length, 7); assert.deepEqual(page.at(-1), { shot: 'finish' }); assert.equal(stepsOf('press Enter, hold W 1s, down W, up W, wheel -1').length, 5)
+  no(() => stepsOf('look left 90'), /"look left 90" is a step for bones play and playtest --play: the page is played with a real keyboard and a real mouse/); no(() => stepsOf('dance'), /unknown step "dance"/)
+})
+test('what a game logged is told with its time, and the engine\'s own lines of every start are left out', () => {
+  const f = join(tmpdir(), `bones-heard-${process.pid}.log`), r = { log: f, game: 'my_game' }; writeFileSync(f, '[bones] no graphics card\nlevel: 45 things, 45 built\ntheme Meadow: picked for this game\nearly line\n')
+  try {
+    const h = new Heard(r); assert.deepEqual(h.lines, [], 'what stood there before the play is not of the play')
+    writeFileSync(f, readFileSync(f, 'utf8') + 'door open\n[bones] a note of the engine\nhalf a li'); h.take(120); writeFileSync(f, readFileSync(f, 'utf8') + 'ne\nmistake: sound "x" is not there\n'); h.take(300)
+    assert.deepEqual(h.lines, [[120, 'door open'], [300, 'half a line'], [300, 'mistake: sound "x" is not there']])
+    assert.equal(logged(h.lines, r, null), '\nlogged by the game, with the time of the game:\n  2.0 s  door open\n  5.0 s  half a line\n  5.0 s  mistake: sound "x" is not there\nall of it: bones log my_game')
+    const many = Array.from({ length: 9 }, (_, i) => [i * 60, `line ${i}`]), keep = f + '.kept', t = logged(many, r, keep); assert.match(t, /the last 6 of 9 lines/); assert.ok(!t.includes('line 2\n') && t.includes('line 3\n')); assert.ok(t.endsWith('the whole log: ' + relative(ROOT, keep))); assert.equal(readFileSync(keep, 'utf8'), readFileSync(f, 'utf8')); rmSync(keep)
+    assert.equal(logged([], r, keep), '')
+    assert.equal(loggedOnPage('+12ms info first picture\n+812ms log door open\n+900ms log [bones] x\n+1500ms warning w\n+2100ms log won', 'c.txt'), 'logged by the game (by the time since the page was opened):\n  0.8 s  door open\n  2.1 s  won')
+  } finally { rmSync(f, { force: true }) }
+})
 test('bad input says what is wrong', () => {
   no(() => compile('hold Q9 1s'), /"Q9" is not a key/); no(() => compile('dance'), /"dance" is not a step[\s\S]*hold W 2s/); no(() => compile('hold W soon'), /"soon" is not a time/)
   no(() => compile('look north 3'), /look left 90/); no(() => compile('3x(press E'), /not closed/); no(() => compile('type "x'), /quote/); no(() => compile('99999x(press E)'), /repeats/); no(() => compile('wait 9999999s'), /30 minutes/); no(() => compile('100x(100x(100x(press E)))'), /100000 events|30 minutes/)
@@ -176,6 +200,29 @@ test('buttons are laid out for the input that a person wrote, and the text of a 
   const said = []; await Link.prototype.play.call({ ask: async l => { said.push(l.split(' ')); return {} } }, a.events, a.frames)
   assert.equal(said.reduce((n, s) => n + +s[1], 0), a.frames); const at = said.map((s, i) => [said.slice(0, i).reduce((n, x) => n + +x[1], 0), s[2]]); assert.equal(at.find(([t]) => t === 60)[1], 'all'); assert.equal(at[0][1], 'none'); assert.equal(at.at(-1)[1], 'all')
 })
+test('a hint about goals is written in the words of the game at hand', () => {
+  // Who speaks and where: a game on the kit, one with a link of its own, and one that is not there.
+  assert.equal(wording('start_third').voice, 'g.k.agent'); assert.equal(wording('agent_demo').voice, 'g.agent'); assert.equal(wording('no_such_game').voice, 'agent'); assert.match(wording('agent_demo').where.file, /^games\/agent_demo\/agent_demo\.blood$/)
+  // A place: a thing of the scene whose name is near, a place the game names already, and what a flat game writes.
+  assert.match(placing('reach the mill', 'start_third'), /^say where it is, every tick, in games\/start_third\/start_third\.blood:\d+: g\.k\.agent\.marker\("reach the mill", g\.level\.find\("mill"\) \?\? math\.Vec3\.ZERO\) \("mill" stands in your scene\)/)
+  assert.match(placing('lever pulled', 'agent_demo'), /: g\.agent\.marker\("lever pulled", lever_pos\(\)\) \(as the line for "lever" has it\).*g\.agent\.probe\("lever pulled distance", WHAT_IS_LEFT\); or $/)
+  assert.match(placing('survive', 'start_tiles'), /\.k\.agent\.marker\("survive", PLACE\) \(PLACE as the game has it for .*: math\.Vec3\.new\(.*, 0\.0, .*\)\)/)
+  // No goal at all: both lines, where they go, and how two steps follow each other. No place is guessed from the word "won".
+  assert.match(declaring('start_third'), /^no goals declared, so nothing was played towards\. Every tick, in games\/start_third\/start_third\.blood:\d+: g\.k\.agent\.goal\("won", DONE\) .* g\.k\.agent\.marker\("won", g\.level\.find\("NAME"\) \?\? math\.Vec3\.ZERO\) \(NAME: an entity of your scene, such as \w+.*First this, then that/)
+  assert.match(helping('start_third', 'lever', true), /^say in `frame` what completes it: g\.k\.agent\.note\("lever by", "hold use 3s"\)/)
+})
+test('a picture can wait for a moment: the end of a round, a value, a note, a goal, a time', () => {
+  const was = { tick: 10, values: { lives: 3, Score: 0 }, notes: { phase: 'day' }, goals: { door: false } }, now = { tick: 12, values: { lives: 2, Score: 0 }, notes: { phase: 'Night', 'last round': '1: Lost in the dark, 0 stars' }, goals: { door: true } }
+  const met = t => moment(t).met(now, was)
+  assert.equal(met('lost'), 'the round ended: "Lost in the dark, 0 stars"'); assert.equal(met('over'), met('lost')); assert.equal(met('won'), null); assert.equal(moment('lost').met(now, now), null, 'the same round is not a new end')
+  assert.equal(moment('won').met({ notes: { 'last round': '2: Home, 2 stars' } }, now), 'the round ended: "Home, 2 stars"'); assert.equal(moment('won').met({ notes: { 'last round': '2: Home by dawn, won' } }, now), 'the round ended: "Home by dawn, won"')
+  assert.equal(met('lives < 3'), 'lives is 2'); assert.equal(met('lives<3'), 'lives is 2'); assert.equal(met('lives >= 3'), null); assert.equal(met('lives changes'), 'lives went from 3 to 2'); assert.equal(met('score changes'), null)
+  assert.equal(met('goal Door'), 'goal "door" is done'); assert.equal(met('phase = night'), 'phase is "Night"'); assert.equal(met('"phase" != "night"'), null); assert.equal(met('time >= 0.2'), 'time is 0.2'); assert.equal(met('time > 5'), null)
+  assert.equal(moment('lives < 3').known(was), true); assert.equal(moment('livs < 3').known(was), false); assert.equal(moment('goal gate').known(was), false)
+  for (const bad of ['nonsense', 'lives < three', '']) assert.throws(() => moment(bad), e => e.refusal && /write: lost, won or over/.test(e.message), bad)
+  // `Enter` and `press Enter` are one step, for the title as for anything else.
+  assert.deepEqual(compile('Enter, wait 1s'), compile('press Enter, wait 1s'))
+})
 test('a press on the closing screen, which tools leave out, is told with the way that has it', () => {
   const over = { t: 100, text: 'Rung, 3 stars' }, at = s => compile(s).events
   assert.match(unmet('moor', at('wait 2s, press Enter'), over, { jump: 44 }), /^the round ended by frame 100 \("Rung, 3 stars"\).*: the Enter of frame 120 met no button\. .*bones screenshot moor --menus --play "press Enter, …"$/); assert.match(unmet('moor', at('wait 2s, click 3 4'), over), /the click of frame 120/)
@@ -188,6 +235,20 @@ test('a known trap says what to change in the game', () => {
 })
 test('settings go into the address of the page that --keys visits', () => {
   assert.equal(address({ game: 'agent_demo', env: { BUG: 'dead' } }), 'BUG=dead'); assert.equal(address({ game: 'agent_demo' }), ''); assert.equal(address({ folder: true, game: '/x', env: { START: 'a b' } }), 'START=a+b'); no(() => address({ game: 'agent_demo', env: { BUGG: '1' } }), /reads no setting named BUGG/)
+})
+test('a checkout without the fetched libraries is told so before anything is compiled', () => {
+  const d = mkdtempSync(join(tmpdir(), 'bones-bare-')); try {
+    assert.equal(lacking(d).length, 2); assert.match(lacking(d)[0], /^engine\/rhi\/third_party\/wgpu\/\w/); assert.match(lacking(d)[1], /^engine\/plat\/third_party\/sdl3\/\w/)
+    assert.throws(() => native(d), e => e.refusal && /are not in this checkout yet: engine\/rhi\/third_party\/wgpu\/[\w-]+ and engine\/plat\/third_party\/sdl3\/[\w-]+ are missing\nDo: sh tools\/fetch-native\.sh/.test(e.message))
+    mkdirSync(join(d, lacking(d)[0]), { recursive: true }); assert.equal(lacking(d).length, 1); assert.throws(() => native(d), /sdl3\/[\w-]+ is missing/)
+    mkdirSync(join(d, lacking(d)[0]), { recursive: true }); assert.deepEqual(lacking(d), []); native(d)
+  } finally { rmSync(d, { recursive: true, force: true }) }
+  // `check GAME` and every tool that draws ask this first: here the libraries are in place, and nothing is said.
+  assert.deepEqual(lacking(), []); const src = readFileSync(join(ROOT, 'tools/agent/ops.mjs'), 'utf8'); assert.match(src, /if \(a\.game\) \{ game\(a\.game\); blood\.native\(\) \}\n\s+const text = await blood\.check/)
+})
+test('the page playtest refuses a game that is not there with the nearest one', () => {
+  const r = spawnSync(join(ROOT, 'tools/bones'), ['playtest', 'agent_dem', '--quick', '--keys', 'Enter'], { encoding: 'utf8' })
+  assert.equal(r.status, 1); assert.match(r.stderr, /^there is no game "agent_dem"; near it: agent_demo/); assert.match(r.stderr, /Do: write agent_demo/); assert.doesNotMatch(r.stderr, /at \w+ \(/)
 })
 test('a browser and a native state are compared by meaning', () => {
   const s = { player: [0, 1, 2, 0], values: { coins: 1 }, notes: {}, markers: { gate: [1, 2, 3, ''] }, cues: { gate: [1, 60, 0.2] } }; assert.equal(difference({ ...s, cues: { gate: [1, 60, 0.4] }, notes: { extra: 'x' } }, s), null); assert.equal(difference({ ...s, values: { coins: 2 } }, s), 'the value "coins" is 2 in the browser and 1 natively')
@@ -384,6 +445,17 @@ test('compiler errors shrink to place, reason and fix', () => {
   assert.match(s, /^games\/hello\/hello\.blood:38:25 type_mismatch: expected `str`, found `u64`\n {4}let sh = rhi\.shader\(3\)\n {4}fix: .*\n {4}takes: fn shader\(wgsl: str\) -> Shader/)
   no(() => create('Bad-Name'), /small letters/); no(() => create('starter'), /taken/); no(() => create('math'), /taken/)
 })
+test('a name that is not there comes with the nearest that are, in each of the compiler\'s ways of saying so', () => {
+  const said = (why, src) => shorten(`[check] rejected ${why} at games/g/g.blood:83:14 (expr 7)\n  --> games/g/g.blood:83:14\n   |\n83 |     ${src}\nerror: 1 definition(s) refused`)
+  // Another form of the word, on the type and on a value of it. The signature of another type's `translate` is not shown.
+  for (const why of ['trait_impl: no trait impl providing `translate` for `math.Mat4`', 'trait_impl: no trait impl providing `translation` for `math.Mat4`', 'dot_call: no method `.translate` on `math.Mat4`']) { const s = said(why, 'let m = math.Mat4.translate(v)'); assert.match(s, /\n {4}near it: math\.Mat4\.from_translation\(translation: Vec3\) -> Mat4\n/, s); assert.doesNotMatch(s, /takes:|Solid/) }
+  // A slip, a shorter word, a field; and where the compiler names no type.
+  assert.match(said('dot_call: no method `.lenght` on `math.Vec3`', 'v.lenght()'), /near it: math\.Vec3\.length\(\) -> f32/); assert.match(said('dot_call: no method `.dist` on `math.Vec3`', 'a.dist(b)'), /near it: math\.Vec3\.distance\(b: Vec3\) -> f32/)
+  assert.match(said('unknown_field: no `jump_hight` field on phys.CharacterDesc: it has `a`, `b`, ... (25 fields)', 'd.jump_hight = 2.0'), /near it: phys\.CharacterDesc\.jump_height: f32 = /)
+  assert.match(said('dot_call: captoin', 'g.k.captoin("x")'), /dot_call: nothing here has a `captoin`\n.*\n {4}near it: kit\.Kit\.caption\(text: str\)/); assert.match(said('dot_call: dist', 'p.dist(q)'), /near it: math\.Vec\d\.distance\(/)
+  // Nothing near: the type's own page, and for a type of the game or a word that is like nothing, no guess.
+  assert.match(said('dot_call: no method `.fly` on `kit.Hero`', 'g.hero.fly()'), /\n {4}what it has: bones api kit\.Hero$/); assert.doesNotMatch(said('dot_call: no method `.frobnicate` on `Game`', 'g.frobnicate()'), /near it|what it has/); assert.doesNotMatch(said('dot_call: zzqq', 'g.zzqq()'), /near it|what it has/)
+})
 test('a game without tests is told from one that does not compile, and from a title that no test has', async t => {
   const tmp = mkdtempSync(join(tmpdir(), 'bones-no-tests-')), cwd = join(tmp, 'work')
   t.after(() => rmSync(tmp, { recursive: true, force: true }))
@@ -469,4 +541,68 @@ test('every key has one name in the code, one in scripts, and both stand in one 
   for (const k of runs) assert.equal(code.get(k), KEYS[k.toLowerCase()], k)
   for (const [k, n] of code) { const word = keyName(n).toLowerCase(); assert.equal(KEYS[word], n, `scripts have no word for KEY_${k}`); if (!runs.includes(k)) { assert.ok(paper.includes(`KEY_${k}\``), `KEY_${k} is not in the table`); assert.ok(paper.toLowerCase().includes(`\`${word}\``), `${word} is not in the table`) } }
   assert.equal(new Set(code.values()).size, code.size); for (const n of new Set(Object.values(KEYS))) assert.ok([...code.values()].includes(n), `no constant for ${keyName(n)}`)
+})
+
+// The compiler reads every game that can be started before it looks at one. A game that does not parse so stopped the check of all the others, and
+// the answer named only that one: a maker was told of seven games that were not theirs and of nothing in their own.
+test('a fault that stops the compiler in another game is told apart from one of the game at hand', () => {
+  const d = (code, file, line) => `[load] rejected ${code}: x (${file}) at ${file}:${line}:3\n --> ${file}:${line}:3\n  |\n${line} | x`
+  const other = { stage: 'load', ok: false, diagnostics: [d('unbound_name', 'games/zz_bad/start.blood', 6), d('syntax_error', 'games/zz_bad/zz_bad.blood', 88), d('syntax_error', 'grafts/old/old.blood', 3)] }
+  // The cause first: what does not parse, not the names that are missing because of it. One line for each folder.
+  assert.deepEqual(strangers(other, 'games/mine'), [{ folder: 'games/zz_bad', file: 'games/zz_bad/zz_bad.blood', line: '88', why: 'syntax_error' }, { folder: 'grafts/old', file: 'grafts/old/old.blood', line: '3', why: 'syntax_error' }])
+  // A fault of one's own or of the engine among them, a later stage, the whole workspace, a package of the engine, a fault without a place: the ordinary answer.
+  const mine = d('syntax_error', 'games/mine/mine.blood', 2)
+  for (const [j, dir] of [[{ ...other, diagnostics: [...other.diagnostics, mine] }, 'games/mine'], [{ ...other, diagnostics: [d('syntax_error', 'engine/kit/kit.blood', 2)] }, 'games/mine'], [{ ...other, stage: 'check' }, 'games/mine'], [other, undefined], [other, 'engine/kit'], [{ stage: 'load', diagnostics: ['[load] rejected store_error: cannot read this file'] }, 'games/mine'], [null, 'games/mine']]) assert.deepEqual(strangers(j, dir), [], `${dir}: ${j?.diagnostics?.at(-1)}`)
+  // `games/mine_too` is not `games/mine`.
+  assert.equal(strangers({ stage: 'load', diagnostics: [d('syntax_error', 'games/mine_too/a.blood', 1)] }, 'games/mine').length, 1)
+})
+test('the copy in which a game is checked alone is made anew each time, of links to the files as they are now', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bones-alone-')), put = (f, t) => { mkdirSync(dirname(join(root, f)), { recursive: true }); writeFileSync(join(root, f), t) }, at = f => join(root, ALONE, f), ino = f => statSync(f).ino
+  try {
+    put('workspace.blood', 'Workspace { toolchain: "0.0.25", members: ["engine/*", "games/*", "organs/*", "grafts/*", "tools/bench"] }\n'); put('package.lock', 'lock\n')
+    put('engine/kit/kit.blood', 'kit'); put('engine/rhi/third_party/wgpu/lib.a', 'large'); put('organs/moss/moss.blood', 'moss'); put('grafts/old/old.blood', 'x'); put('games/zz_bad/package.blood', 'Package {}\n')
+    put('games/mine/package.blood', 'Package {\n    deps: [Dep { name: "kit" }, Dep { name: "parts" }]\n}\n'); put('games/mine/mine.blood', 'one'); put('games/mine/assets/world.scene', 'sky')
+    put('games/parts/package.blood', 'Package {\n    deps: [Dep { name: "deep" }]\n}\n'); put('games/deep/package.blood', 'Package {}\n')
+    // The engine, the organs, the game and the games it is made of; no other game, no graft, no fetched library.
+    assert.equal(linked('games/mine', root), 7)
+    for (const f of ['engine/kit/kit.blood', 'organs/moss/moss.blood', 'games/mine/mine.blood', 'games/mine/assets/world.scene', 'games/parts/package.blood', 'games/deep/package.blood']) assert.equal(ino(at(f)), ino(join(root, f)), `${f} is a link, not a copy`)
+    for (const f of ['games/zz_bad', 'grafts', 'engine/rhi/third_party', 'tools']) assert.ok(!existsSync(at(f)), f)
+    assert.equal(readFileSync(at('workspace.blood'), 'utf8'), 'Workspace { toolchain: "0.0.25", members: ["engine/*", "games/*", "organs/*"] }\n')
+    // What the compiler may write is a file of the copy's own.
+    assert.notEqual(ino(at('package.lock')), ino(join(root, 'package.lock'))); assert.equal(readFileSync(at('package.lock'), 'utf8'), 'lock\n')
+    // An editor replaces a file by a new one, a file is deleted, one is added, and something old lies in the copy: the next copy is the checkout of that moment.
+    writeFileSync(join(root, 'games/mine/mine.tmp'), 'two'); renameSync(join(root, 'games/mine/mine.tmp'), join(root, 'games/mine/mine.blood')); rmSync(join(root, 'games/mine/assets/world.scene')); put('games/mine/more.blood', 'more'); writeFileSync(at('games/mine/stale.blood'), 'old')
+    assert.equal(readFileSync(at('games/mine/mine.blood'), 'utf8'), 'one', 'the old copy still holds the replaced file: it must not be checked again')
+    assert.equal(linked('games/mine', root), 7); assert.equal(readFileSync(at('games/mine/mine.blood'), 'utf8'), 'two'); assert.ok(existsSync(at('games/mine/more.blood')))
+    for (const f of ['games/mine/assets/world.scene', 'games/mine/stale.blood']) assert.ok(!existsSync(at(f)), f)
+    // Taking the copy away takes nothing of the checkout.
+    rmSync(join(root, ALONE), { recursive: true }); for (const [f, t] of [['engine/kit/kit.blood', 'kit'], ['games/mine/mine.blood', 'two'], ['games/parts/package.blood', 'Package {\n    deps: [Dep { name: "deep" }]\n}\n']]) assert.equal(readFileSync(join(root, f), 'utf8'), t)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+// In a small workspace of its own, with its own store: a broken game in this checkout would stop every other test that builds.
+test('beside a game that does not load, a game is checked alone: its own fault is told, a clean one passes, and the broken one tells its own', { timeout: 1500000 }, async () => {
+  const to = join(ROOT, 'build/test/alone-ws'), store = mkdtempSync(join(tmpdir(), 'bones-store-')), bones = (...a) => exec(join(to, 'tools/bones'), a, { env: { BLOOD_DB: join(store, 'db') }, timeout: 900000 })
+  try {
+    const made = await exec('tools/small-ws.sh', [to, 'games/agent_demo']); assert.equal(made.code, 0, made.all); cpSync(join(ROOT, 'package.json'), join(to, 'package.json'))
+    const bad = join(to, 'games/zz_bad'), good = join(to, 'games/agent_demo/agent_demo.blood'); rmSync(bad, { recursive: true, force: true }); rmSync(join(to, ALONE), { recursive: true, force: true })
+    // The other game is one that can be started, and what it starts with needs a file that does not parse: so it is with a game from `new` whose
+    // own file is half written. (A file that nothing started needs is not read at all, and stops nobody.)
+    mkdirSync(bad); for (const f of readdirSync(dirname(good))) writeFileSync(join(bad, f.replace('agent_demo', 'zz_bad')), readFileSync(join(dirname(good), f), 'utf8').replaceAll('agent_demo', 'zz_bad'))
+    const line = readFileSync(join(bad, 'course.blood'), 'utf8').split('\n').length + 1; appendFileSync(join(bad, 'course.blood'), '\nfn broken( {\n')
+    const where = `games/zz_bad/course\\.blood:${line}`
+    // A clean game: said at once on the other channel what is left out and how long it takes, then that it passes, and by which way.
+    const clean = await bones('check', 'agent_demo'); assert.equal(clean.code, 0, clean.all)
+    assert.match(clean.err, new RegExp(`^another game does not load, and the compiler stops there before it looks at agent_demo: ${where} \\(syntax_error\\)\\. It is left out: agent_demo is checked alone, in a copy under build/agent/alone\\. The first such check of a checkout takes about a minute`))
+    assert.match(clean.out, new RegExp(`^ok: agent_demo type checks \\([\\d.]+ s\\), alone: games/zz_bad does not load \\(${where}\\) and was left out`))
+    assert.ok(!existsSync(join(to, ALONE, 'games/zz_bad')) && existsSync(join(to, ALONE, 'games/agent_demo/agent_demo.blood')))
+    // A fault of its own: that one, and nothing of the other game below it.
+    appendFileSync(good, '\nfn wrong() -> u32 { "text" }\n'); const own = await bones('check', 'agent_demo'); assert.equal(own.code, 1, own.all)
+    assert.match(own.err, new RegExp(`\\nchecked alone: games/zz_bad does not load \\(${where}\\) and was left out; these are its own:\\n1 error\\ngames/agent_demo/agent_demo\\.blood:\\d+:\\d+ type_mismatch: expected \`u32\`, found \`str\``)); assert.doesNotMatch(own.err.split('these are its own:')[1], /zz_bad/)
+    // The broken one, asked for by its name, tells its own fault as ever.
+    const self = await bones('check', 'zz_bad'); assert.equal(self.code, 1); assert.match(self.err, new RegExp(`^1 error\\n${where}:\\d+ syntax_error: `)); assert.doesNotMatch(self.all, /alone|left out/)
+    // The steps that build say whose fault it is and what to do; they do not call the game at hand broken.
+    const tests = await bones('test', 'agent_demo'); assert.equal(tests.code, 1); assert.match(tests.err, new RegExp(`because games/zz_bad does not load: the compiler reads every game before it builds one\\n${where}:\\d+ syntax_error[^]*\\nDo: mend that, or move its folder out of games/ for the time\\. bones check agent_demo looks at agent_demo alone meanwhile`)); assert.doesNotMatch(tests.err, /agent_demo does not compile/)
+    // Mended: the ordinary check again, and no word of a copy.
+    rmSync(bad, { recursive: true }); const again = await bones('check', 'agent_demo'); assert.equal(again.code, 1); assert.match(again.err, /^1 error\ngames\/agent_demo\/agent_demo\.blood/); assert.doesNotMatch(again.all, /alone|left out/)
+  } finally { rmSync(store, { recursive: true, force: true }); rmSync(join(to, 'games/zz_bad'), { recursive: true, force: true }) }
 })

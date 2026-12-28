@@ -30,7 +30,7 @@ fn look_water(q: InkWater) -> vec3f {
   let lit = hand_lit(q); let flat_ = pow(1.0 - saturate(q.v.y), 2.5); var c = mix(mix(sqrt(max(q.color, vec3f(0.002))) * vec3f(0.55, 0.75, 1.0) * lit, q.under, exp(-q.deep * 1.2) * 0.8), sky, 0.10 + 0.55 * flat_ * (0.5 + fract(s.x * 91.0))); c *= 0.80 + 0.40 * fract(s.x * 57.0); c = mix(c, vec3f(0.92) * lit, step(0.12 + 0.2 * s.w, q.foam)); return c * (1.0 + ((s.w - 0.5) * 0.25 - s.y * abs(s.y) * 0.15) * LOOK_THICK);
 }
 //@page
-fn hand_all(uv: vec2f) -> vec4f { return textureSampleLevel(src, lin, uv, 0.0); }
+fn hand_all(uv: vec2f) -> vec4f { return vec4f(page_c(uv), page_lined(uv)); }
 fn look_page(q: Page) -> vec3f {
   let k = look.size.y / 720.0; let px = k * look.size.zw; let p = q.px / k; let m0 = page_near(q.uv); var o = q.c;
   if (q.far < 9e4) {
