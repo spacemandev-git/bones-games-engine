@@ -17,6 +17,8 @@ const SLOW = /on one thread: no helper started in time/, say = (ok, name, more =
 { const p = await b.newPage(); await p.goto(home + 'x/empty.html'); await p.evaluate(async () => { for (let i = 0; i < 20 && !await navigator.gpu?.requestAdapter(); i++) await new Promise(r => setTimeout(r, 200)) }); await p.close() } // the card may be found only when asked again
 const WORKS = new Set(['one thread asked for', 'no shared memory in a worker', 'no file for threads']) // one thread, and yet a worker of its own
 const page = n => s => s.threads === n && !s.worker, worker = n => s => s.threads === n && s.worker
+// Without WebGPU Chrome draws with WebGL2 in the worker all the same; the address `how` then fetched the file for it.
+const webgl2 = how => async s => worker(4)(s) && asked.some(u => u.startsWith(`/${how}/webgl.js`)) || JSON.stringify([s, 'webgl.js was ' + (asked.some(u => u.startsWith(`/${how}/webgl.js`)) ? '' : 'not ') + 'fetched'])
 const visit = async (how, at, broken, run, query = 'BONES_THREADS=4') => { const c = await b.newContext({ viewport: { width: 640, height: 360 } }), p = await c.newPage(), wrong = []; p.heard = []; p.wrong = wrong; p.on('console', m => p.heard.push(m.text())); p.on('pageerror', e => wrong.push(e.message)); if (broken) await p.addInitScript(broken)
   const go = async () => { await p.goto(`${home}${at}?${query}`); await p.waitForFunction(() => window.bones?.frames > 5, null, { timeout: 300000 }); return p.evaluate(() => ({ threads: bones.threads(), worker: !!bones.worker, errors: bones.errors(), isolated: crossOriginIsolated })) }
   try { const s = await go(); const r = run ? await run(s, p, go) : s.threads === 1 && s.worker === WORKS.has(how); return [r === true && !s.errors && !wrong.length, r === true ? wrong.join() : JSON.stringify([r, s, wrong]), !s.errors && !wrong.length && p.heard.some(t => SLOW.test(t))] } catch (e) { return [false, String(e.message).split('\n')[0] + wrong] } finally { await c.close() } }
@@ -42,9 +44,9 @@ const cases = {
   'on the page as asked, and four threads': ['a/', null, page(4), 'BONES_THREADS=4&BONES_WORKER=0'],
   'a canvas that cannot be given away': ['a/', () => { delete HTMLCanvasElement.prototype.transferControlToOffscreen }, page(4)],
   'a browser without workers that are modules': ['a/', () => { const W = window.Worker; window.Worker = function (u, o) { if (o?.type === 'module') throw TypeError('no modules'); return new W(u) } }, page(4)],
-  'a worker without WebGPU': ['nogpu/', null, page(4)],
-  'a worker without a graphics card': ['nocard/', null, page(4)],
-  'a graphics card that never answers: without WebGPU after a while': ['deaf/', null, async (s, p) => !s.worker && await p.evaluate(() => !!bones.device.webgl) || JSON.stringify(s)],
+  'a worker without WebGPU: WebGL2 there': ['nogpu/', null, webgl2('nogpu')],
+  'a worker without a graphics card: WebGL2 there': ['nocard/', null, webgl2('nocard')],
+  'a graphics card that never answers: WebGL2 in the worker after a while': ['deaf/', null, webgl2('deaf')],
   'a worker that starts and never gets ready': ['a/', () => { const S = setTimeout; window.setTimeout = (f, ms, ...a) => S(f, ms === 50000 ? 300 : ms, ...a); window.Worker = class { constructor() { S(() => { for (const n of ['here', 'crewed']) this.onmessage(new MessageEvent('message', { data: [n] })) }) } postMessage() {} terminate() {} } }],
   'a worker that hangs while it makes a helper, as Firefox does now and then: after five seconds on the page': ['stuck/', null, async (s, p) => page(4)(s) && p.heard.some(t => /the worker stopped while it made its helpers/.test(t)) || [s.worker, s.threads, ...p.heard].join()],
   'a graphics card that takes six seconds keeps its worker': ['slowcard/', null, worker(4)],
