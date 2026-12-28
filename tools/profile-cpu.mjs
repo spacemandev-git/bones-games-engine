@@ -42,7 +42,7 @@ await page.addInitScript(() => {
     e.bones_frame = (...a) => { const t = performance.now(), n = asked(); try { return x.exports.bones_frame(...a) } finally { cpu.frames.push([performance.now() - t, asked() - n]) } }
     return { exports: e } } })
 await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 100 }); if (+set.SLOW > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: +set.SLOW })
-const short = s => s.replace(/^wasm-function\[(\d+)\]$/, 'f$1').replace(/^blood\$[a-z0-9_]+?_(?=[a-z0-9]+\.)/, '').replace(/\$[0-9a-f]*$/, '')
+const short = t => t.split(' = ').map(s => s.replace(/^wasm-function\[(\d+)\]$/, 'f$1').replace(/^blood\$[a-z0-9_]+?_(?=[a-z0-9]+\.)/, '').replace(/\$[0-9a-f]*$/, '')).join(' = ') // functions that were the same are one (tools/wasm/fold.mjs)
 /** Own time by function in ms, from a profile of the page's thread. */
 function own(profile) {
   const node = new Map(profile.nodes.map(n => [n.id, n])), up = new Map(); for (const n of profile.nodes) for (const c of n.children ?? []) up.set(c, n)

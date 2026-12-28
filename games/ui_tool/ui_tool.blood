@@ -1,0 +1,189 @@
+/// `ui_tool look OUT.png FILE… [theme=A,B] [size=1280x720,phone] [text=1.5] [rtl] [empty] [focus=N] [names=FILE]`
+/// draws screens with their sample values. More than one picture come as a sheet. `names` holds what the game's code gives its screens, one line each (`ui.Names`).
+/// `ui_tool check FILE… [names=FILE]` draws nothing: it goes through every theme in six sizes, with letters of 150 %, from right to left and with empty lists, and tells each fault once with where it is seen.
+/// It ends with 1 when a line of a screen cannot be read or `Ui.check` finds something.
+namespace ui_tool
+
+/// The sizes that have a name.
+fn size_of(t: str) -> Option<(u32, u32)> {
+    match t {
+        "wide" | "desktop" => .Some((1280, 720))
+        "large" => .Some((1920, 1080))
+        "phone" => .Some((430, 932))
+        "across" => .Some((932, 430))
+        "tablet" => .Some((820, 1180))
+        "ultrawide" => .Some((1720, 720))
+        _ => {
+            let k = t.find("x") catch { _ => return .None }
+            let (a, b) = (std.num.parse_u64(t[0..k]) ?? 0, std.num.parse_u64(t[k + 1..t.len()]) ?? 0)
+            if a >= 64 && b >= 64 && a <= 4096 && b <= 4096 { .Some((a.to_u32(), b.to_u32())) } else { .None }
+        }
+    }
+}
+struct Shot { page: u64, theme: ui.Theme, w: u32, h: u32 }
+/// A screen file: its name, its folder and its text.
+struct Page { name: str, folder: str, text: str }
+struct Wish { themes: Vec<str> = ["Midnight"], sizes: Vec<str> = ["wide"], text: f32 = 1.0, rtl: bool = false, empty: bool = false, focus: u64 = 0, names: str = "" }
+/// Draws one screen and says what is wrong with it.
+pub fn shoot(mut u: ui.Ui, w: Wish, page: Page, s: Shot, frames: u64) needs { rhi.Host, std.sys.Fs, std.sys.Stdio } {
+    let name = page.name.clone()
+    u.set_look(s.theme.clone(), ui.Access { text_scale: w.text, reduced_motion: frames < 20 })
+    u.touch = s.w < s.h || s.h < 500
+    if w.rtl { u.mirror = .Some(true) }
+    let q = ui.Screens {}
+    q.put(name, page.text)
+    let land = isle()
+    if u.canvas.add_image(land.w, land.h, land.pixels) is .Some(i) { q.picture("map", i) }
+    q.open(name)
+    let quiet = app.Input.new()
+    for k in 0..frames {
+        let i = quiet.clone()
+        if w.focus > 0 && k > 4 && k <= 4 + w.focus { i.events.push(app.Event { kind: app.EV_KEY_DOWN, code: app.KEY_TAB }) }
+        u.wear("")
+        u.safe = ui.phone_insets(s.w.to_f32(), s.h.to_f32())
+        u.begin(i, ui.Pad.new(), s.w * 2, s.h * 2, 0.033)
+        evening(mut u.canvas, s.w.to_f32() * 2.0, s.h.to_f32() * 2.0)
+        if w.empty { q.show_empty(mut u, name) } else { q.show_sample(mut u, name) }
+        u.finish()
+        for n in q.wanted() {
+            let m = image.png_decode(std.sys.Fs.read("${page.folder}$n.png") ?? [], image.Caps {}, .Libpng) catch { _ => {
+                std.sys.Stdio.eprintln("$name: there is no icon and no picture $n.png beside it")
+                continue
+            } }
+            if u.canvas.add_image(m.w, m.h, m.pixels) is .Some(i) { q.picture(n, ui.Image { sharp: m.w <= 48 && m.h <= 48, ..i }) }
+        }
+    }
+    u.canvas.plain()
+}
+/// Every theme, six sizes, large letters, right to left, empty lists: each fault once, with how often and where it was first seen.
+fn everywhere(w: Wish, pages: Vec<Page>, mut wrong: Vec<str>) needs { rhi.Host, std.sys.Fs, std.sys.Stdio } {
+    let seen: Vec<(str, str, u32)> = []
+    for page in pages {
+        for theme in ui.themes() { for z in ["wide", "large", "phone", "across", "tablet", "360x640"] { for way in 0..4u32 {
+            if way == 3 && z != "wide" && z != "phone" { continue }
+            let .Some(size) = size_of(z) else { continue }
+            let how = Wish { text: if way == 1 { 1.5 } else { 1.0 }, rtl: way == 2, empty: way == 3, focus: w.focus }
+            let u = ui.Ui.new()
+            shoot(mut u, how, page, Shot { page: 0, theme: theme.clone(), w: size.0, h: size.1 }, 8)
+            for x in u.check() {
+                let at = "$z ${theme.name}${if way == 1 { ", letters 150 %" } else if way == 2 { ", right to left" } else if way == 3 { ", empty lists" } else { "" }}"
+                // The numbers differ from size to size; the fault is the same.
+                let what = "${page.name}: ${x.kind}: ${x.text[0..x.text.find(" at ") ?? x.text.find("\": #") ?? x.text.len()]}"
+                let old = false
+                for s in mut seen { if s.0 == what {
+                    s.2 += 1
+                    old = true
+                } }
+                if !old { seen.push((what, "$at: ${x.text}", 1)) }
+            }
+        } } }
+    }
+    for s in seen { wrong.push("${s.0}${if s.2 > 1 { ", ${s.2} times" } else { "" }}; first in ${s.1}") }
+}
+/// A map to show where the game has none yet: an island with a path.
+fn isle() -> image.Image {
+    let px: Vec<u8> = Vec.filled(128 * 128 * 4, 255u8)
+    for y in 0..128u64 { for x in 0..128u64 {
+        let (dx, dy) = (x.to_f32() - 64.0, y.to_f32() - 64.0)
+        let r = (dx * dx + dy * dy).sqrt() + 7.0 * (dx * 0.09).sin() + 6.0 * (dy * 0.11 + 1.0).cos()
+        let path = (dy - 14.0 * (dx * 0.06).sin()).abs() < 2.0
+        let c: (u8, u8, u8) = if r > 54.0 { (38, 78, 112) } else if r > 49.0 { (206, 188, 138) } else if path { (190, 164, 118) } else if r < 20.0 { (92, 110, 78) } else { (74, 122, 72) }
+        let at = (y * 128 + x) * 4
+        px[at] = c.0
+        px[at + 1] = c.1
+        px[at + 2] = c.2
+    } }
+    image.Image { w: 128, h: 128, pixels: px }
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, plat.Plat, std.sys.Host } {
+        let a = std.os.args()
+        if a.len() < 2 { return 2 }
+        let pages: Vec<Page> = []
+        let w = Wish {}
+        for x in a[1..a.len()] {
+            if !x.ends_with(".ui") { continue }
+            let text = std.sys.Fs.read_text(x) catch { _ => {
+                std.sys.Stdio.eprintln("$x cannot be read")
+                return 2
+            } }
+            let slash = 0u64
+            let b: [u8] = x
+            for i in 0..b.len() { if b[i] == '/' || b[i] == '\\' { slash = i + 1 } }
+            pages.push(Page { name: x[slash..x.len() - 3].clone(), folder: x[0..slash].clone(), text })
+        }
+        for x in a[1..a.len()] {
+            let k = x.find("=") ?? x.len()
+            let v: str = if k < x.len() { x[k + 1..x.len()].clone() } else { "" }
+            match x[0..k] {
+                "theme" => { w.themes = v.split(",") }
+                "size" => { w.sizes = v.split(",") }
+                "text" => { w.text = (std.num.parse_f64(v) ?? 1.0).to_f32() }
+                "focus" => { w.focus = std.num.parse_u64(v) ?? 1 }
+                "names" => { w.names = std.sys.Fs.read_text(v) ?? "" }
+                "rtl" => { w.rtl = true }
+                "empty" => { w.empty = true }
+                _ => {}
+            }
+        }
+        let shots: Vec<Shot> = []
+        for n in 0..pages.len() { for t in w.themes { for z in w.sizes {
+            let .Some(theme) = ui.Theme.named(t) else {
+                std.sys.Stdio.eprintln("there is no theme $t: ${std.text.join([q.name.clone() for q in ui.themes()], ", ")}")
+                return 2
+            }
+            let .Some(size) = size_of(z) else {
+                std.sys.Stdio.eprintln("there is no size $z: wide, large, phone, across, tablet, ultrawide, or 1280x720")
+                return 2
+            }
+            shots.push(Shot { page: n, theme, w: size.0, h: size.1 })
+        } } }
+        if a[0] == "check" {
+            let wrong: Vec<str> = []
+            for q in pages { for l in ui.form_faults(q.name, q.text, ui.Names.parse(w.names)) { wrong.push("${q.name}.ui $l") } }
+            everywhere(w, pages, mut wrong)
+            for l in wrong { std.sys.Stdio.eprintln(l) }
+            return if wrong.is_empty() { 0 } else { 1 }
+        }
+        let g = app.App.open("ui", 64, 64)
+        if g.quit { return 69 }
+        let p = ui.Painter.new()
+        let wrong: Vec<str> = []
+        for q in pages { for l in ui.form_faults(q.name, q.text, ui.Names.parse(w.names)) { wrong.push("${q.name}.ui $l") } }
+        // A sheet: as many a row as sizes, each picture at half of what it was drawn at; one alone at its full size.
+        let one = shots.len() == 1
+        let cols = if w.sizes.len() == 1 && !one { 2 } else { w.sizes.len() }
+        let rows = (shots.len() + cols - 1) / cols
+        let gap: u64 = if one { 0 } else { 12 }
+        let wide: Vec<u64> = [shots[c % w.sizes.len()].w.to_u64() * (if one { 2 } else { 1 }) for c in 0..cols]
+        let tall: u64 = 0
+        for c in 0..cols { tall = std.num.max(tall, shots[c % w.sizes.len()].h.to_u64() * (if one { 2 } else { 1 })) }
+        let across: u64 = gap
+        for x in wide { across += x + gap }
+        let high = gap + (tall + gap) * rows
+        let sheet: Vec<u8> = Vec.filled(across * high * 4, 24u8)
+        for i in 0..across * high { sheet[i * 4 + 3] = 255 }
+        for n in 0..shots.len() {
+            let s = shots[n]
+            let u = ui.Ui.new()
+            shoot(mut u, w, pages[s.page], s, 40)
+            for x in u.check() { wrong.push("${s.theme.name} ${s.w}x${s.h}: ${x.kind}: ${x.text}") }
+            let px = p.picture(mut u.canvas)
+            let x0: u64 = gap
+            for c in 0..n % cols { x0 += wide[c] + gap }
+            let y0 = gap + (tall + gap) * (n / cols)
+            let (sw, sh) = (shots[n].w.to_u64() * 2, shots[n].h.to_u64() * 2)
+            if one { for i in 0..px.len() { sheet[i] = px[i] } } else {
+                for y in 0..sh / 2 { for x in 0..sw / 2 { for q in 0..4u64 {
+                    let at = (y * 2 * sw + x * 2) * 4 + q
+                    let sum = px[at].to_u32() + px[at + 4].to_u32() + px[at + sw * 4].to_u32() + px[at + sw * 4 + 4].to_u32()
+                    sheet[((y0 + y) * across + x0 + x) * 4 + q] = (sum / 4).to_u8()
+                } } }
+            }
+        }
+        let png = image.png_encode(image.Image { w: across.to_u32(), h: high.to_u32(), pixels: move sheet }) catch { _ => return 1 }
+        let _ = try std.sys.Fs.write(a[1], png)
+        for l in wrong { std.sys.Stdio.eprintln(l) }
+        if wrong.is_empty() { 0 } else { 1 }
+    }
+}

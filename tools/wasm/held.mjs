@@ -5,7 +5,7 @@
 //   node tools/wasm/held.mjs --make      makes held/PART.o anew: after a new Blood, when tools/test/size.mjs says so (clang 23)
 //   node tools/wasm/held.mjs --names ARGS...  for --make: called in the place of the linker
 // held/PART.o says `false` under the very name of `held.PART`. The linker meets it first, takes it for all calls, and drops what lies behind them.
-import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdirSync } from 'node:fs'; import { join, dirname } from 'node:path'; import { spawnSync } from 'node:child_process'; import { fileURLToPath } from 'node:url'
+import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdirSync, rmSync } from 'node:fs'; import { join, dirname } from 'node:path'; import { spawnSync } from 'node:child_process'; import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url)), root = join(here, '../..')
 const read = f => readFileSync(join(root, f), 'utf8'), table = (text, name) => { const at = text.indexOf(`const ${name}:`), end = text[text.indexOf('= ', at) + 2] === '[' ? /\]\n/g : /"\n/g; end.lastIndex = at; return text.slice(at, end.exec(text).index + 1) }
@@ -36,7 +36,7 @@ export const PARTS = {
   houses: /\bbuildings?\b/, castles: /\b(castles?|palaces?|kinds_of_house)\b/i, ruined: /\bruined\b/, wrecks: /\bbreaks\b|\bwrecks?\b/i, wheels: /\bvehicles?\b/, people: /\bnpc\b/, painted: /\b(painted|courier|falconer|ferryman)\b|\bcast\.(names|described)\b/,
   // Low-poly people: the look, the ready ones, and villagers like `smith-3` by their trade, which code may put together from two texts. `older` is their head of 0.7 and 0.8.
   facets: /\b(facet|fighter|archer|mender|veteran|wayfarer|wanderer|rambler)\b(?!:)|\b(folk|baker|smith|farmer|fisher|trader|guard|child|herder|carpenter|weaver|innkeeper|porter|elder|scribe|florist|woodcutter|townsman|townswoman)(?=["-])|\bcast\.(names|described|TRADES|towns\w+|folk|folk_of)\b/, older: /\bdrawn\b/, beings: /\b(animal_head|golems?)\b|\bcast\.described\b/,
-  stuffs: /\b(materials?|decals?|worn)\b|\.mat\b/, models: /\.(glb|gltf|fbx|obj|stl|ply)\b/i, takes: /\.bvh\b|\.(learn_file|recorded)\s*\(/i, images: /\.(png|jpe?g|webp|bmp|gif)\b/i, png: /\.png\b/i, jpeg: /\.jpe?g\b/i, webp: /\.(webp|gif|bmp|qoi|ppm)\b/i, fbx: /\.fbx\b/i, obj: /\.obj\b/i, ply: /\.ply\b/i, packs: /\.pack\b|\bpack:|\bStoreDesc\.pack\b/i, sounds: /\.(wav|qoa|ogg)\b/i, greens: /\bcover\b|\.grows\s*\(/, woods: /\bplants(?=\s+[\w-]+\s*=|\s+["$])|\bword:\s*"plants"/, pictures: /\bstandees?\b|\.doll\s*\(/i,
+  stuffs: /\b(materials?|decals?|worn)\b|\.mat\b/, models: /\.(glb|gltf|fbx|obj|stl|ply)\b/i, takes: /\.bvh\b|\.(learn_file|recorded)\s*\(/i, images: /\.(png|jpe?g|webp|bmp|gif)\b/i, png: /\.png\b/i, jpeg: /\.jpe?g\b/i, webp: /\.(webp|gif|bmp|qoi|ppm)\b/i, fbx: /\.fbx\b/i, obj: /\.obj\b/i, ply: /\.ply\b/i, packs: /\.pack\b|\bpack:|\bStoreDesc\.pack\b/i, sounds: /\.(wav|qoa|ogg)\b/i, streams: /\badd_stream\b/, greens: /\bcover\b|\.grows\s*\(/, woods: /\bplants(?=\s+[\w-]+\s*=|\s+["$])|\bword:\s*"plants"/, pictures: /\bstandees?\b|\.doll\s*\(/i,
   // A name put together in code has its ending somewhere; `k.videos` is where a game reaches one that it has.
   videos: /\.(mp4|m4v|mov|webm)\b/i,
   // A game that is missed here still has its models and people, but all at once. `Track.build(` is a game's own; `s.build(` is the stage's only in a game that has one.
@@ -54,13 +54,17 @@ export const PARTS = {
   serif: /\b(SERIF|Parchment)\b|(?<![.\w])draw\.(pictures|paint|paint_in)\s*\(|\bthemes\s*\(|\b(body|strong|display|font)\b\s*[:=]?\s*3\b|\bfont:(?!\s*(\d|(ui\.)?(SANS|BOLD|HEAVY)\b))/, heavy: /\b(HEAVY|Redline)\b|(?<![.\w])draw\.(pictures|paint|paint_in)\s*\(|\bthemes\s*\(|\b(body|strong|display|font)\b\s*[:=]?\s*2\b|\bfont:(?!\s*(\d|(ui\.)?(SANS|BOLD|SERIF)\b))/,
   // A game that uses the raw link itself, or a build whose caller asks for it below. Grafts cannot open it.
   link: /\blink_(recv|send)\s*\(/,
+  // Only the code of a game calls the marks, by `kit` or by `ui`.
+  signs: /\.((prompt|number|marker|says)_at|bar_over|(prompt|bar|number|marker|says)_on)\s*\(/,
+  // A screen of `ui.Screens` that is written in, from `assets/NAME.ui` or a text of the code.
+  ui_fields: /^\s*field\b/m,
   // `Kit.hit` is not asked for by its name, for there are others: nobody calls it without a `kit.Hit`.
   hits: /\bkit\.Hit\b|\.(hits|landing)\s*\(/,
-  scenes: /\.air\b|\.show\s*\(|\bopen_(scene|view)\b|\bgfx\b|(?<!\bapp)\.frame\b/ }
+  scenes: /\.air\b|(?<!\bscreens)\.show\s*\(|\bopen_(scene|view)\b|\bgfx\b|(?<!\bapp)\.frame\b/ }
 /** These come as files when they are drawn all the same, so what is added later brings none of them. */
 const LETTERS = ['serif', 'heavy']
 /** What only the code of the game itself can ask for: no scene and no other file that players bring leads there. */
-const OWN = ['takes', 'link', 'hits']
+const OWN = ['takes', 'link', 'hits', 'streams', 'signs']
 /** What a mod does without unless the game itself has it: 70 kB for sentences that plain words (`big puff of dust`) or a file of the mod can replace. */
 const DEAR = ['senses']
 /** What picture readers an asset needs by what is in it, for names lie: a `.png` may be a JPEG, and most models hold no picture at all. */
@@ -96,7 +100,7 @@ export function named(game, base = root) {
   const lies = end => all.some(f => /\/assets\//.test(f) && f.toLowerCase().endsWith(end))
   const staged = all.some(f => /package\.blood$/.test(f) && /"stage"/.test(readFileSync(f, 'utf8')))
   for (const f of all) {
-    const text = /\.(blood|scene|add)$/.test(f) && !/[/_]tests?\.blood$/.test(f) ? spoken(readFileSync(f, 'utf8').replace(/(^|\s)\/\/.*$/gm, '')) : '', name = f.slice(base.length + 1)
+    const text = /\.(blood|scene|add|ui)$/.test(f) && !/[/_]tests?\.blood$/.test(f) ? spoken(readFileSync(f, 'utf8').replace(/(^|\s)\/\/.*$/gm, '')) : '', name = f.slice(base.length + 1)
     // What players add later may name anything that a file can name.
     const open = /\/assets\/grafts\//.test(f) || /\bgraft\.|\brealm\./.test(text)
     const all_of = parts => { for (const p of parts) why[p] ??= name }
@@ -128,8 +132,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
   } else if (what === '--make') {
     // A game made with the kit asks for nearly all, and one that loads through `asset` for the rest.
-    const from = Date.now()
-    for (const g of ['start_third', 'gltf_demo']) { const r = spawnSync('tools/build-web.sh', [g, 'build/web/held'], { cwd: root, stdio: 'inherit', env: { ...process.env, BONES_THREADS: '0', BONES_NAMES: '1', BONES_WITHOUT: '' } }); if (r.status !== 0) process.exit(r.status ?? 1) }
+    const from = Date.now(), shows = 'test_held_1', dir = join(root, 'games', shows)
+    // No game of ours shows a screen from a file, so one is made for as long as this takes. Its name is one that Git leaves out.
+    mkdirSync(dir, { recursive: true }); process.on('exit', () => rmSync(dir, { recursive: true, force: true }))
+    writeFileSync(join(dir, 'package.blood'), `Package {\n    name: "${shows}"\n    entry: "${shows}.main"\n    deps: [Dep { name: "ui" }]\n    ffi: Ffi { symbols: ["bones_start", "bones_frame"] }\n}\n`)
+    writeFileSync(join(dir, `${shows}.blood`), `namespace ${shows}\npub struct Game { u: ui.Ui, s: ui.Screens = ui.Screens {} }\n@derive(ui.Shown) pub struct Facts { name: str = "" }\npub fn main() -> u8 { 0 }
+@export("bones_start") pub fn web_start() -> u64 { std.hot.box_new(Game { u: ui.Ui.new() }) }
+@export("bones_frame") pub fn web_frame(h: u64) {\n    let g: Game = std.hot.box_take(h)\n    g.s.show(mut g.u, "ask", Facts {})\n    std.hot.box_put(h, move g)\n}\n`)
+    for (const g of ['start_third', 'gltf_demo', shows]) { const r = spawnSync('tools/build-web.sh', [g, 'build/web/held'], { cwd: root, stdio: 'inherit', env: { ...process.env, BONES_THREADS: '0', BONES_NAMES: '1', BONES_WITHOUT: '' } }); if (r.status !== 0) process.exit(r.status ?? 1) }
     const old = Object.keys(PARTS).filter(p => { const f = join(here, 'held', p + '.o'); return !existsSync(f) || statSync(f).mtimeMs < from - 2000 })
     if (old.length) { console.error(`held: nothing calls ${old.map(p => 'held.' + p).join(', ')}, or the build was kept from before (then delete build/web/ld)`); process.exit(1) }
   } else if (what === '--why') { const why = named(rest[0]); for (const p in PARTS) console.log(`${p.padEnd(8)} ${why[p] ?? '-'}`) }

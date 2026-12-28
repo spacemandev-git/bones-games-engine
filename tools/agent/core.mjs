@@ -13,6 +13,14 @@ export const sleep = ms => new Promise(r => setTimeout(r, ms))
 /// An answer that is "no": what is wrong and what to do about it. Never a stack trace.
 export class Refusal extends Error { constructor(why, todo) { super(todo ? `${why}\nDo: ${todo}` : why); this.refusal = true } }
 
+/// The names nearest to a word: a slip of the finger, a shared part, or the same beginning. At most three.
+export function nearest(word, list) {
+  const w = String(word).toLowerCase(), ends = s => s.replace(/^.*\//, '').replace(/\.\w+$/, ''), bits = s => ends(s.toLowerCase()).split(/[^a-z0-9]+/).filter(x => x.length > 2), mine = bits(w)
+  const far = (a, b) => { let o = [], p = Array.from({ length: b.length + 1 }, (_, i) => i); for (let i = 1; i <= a.length; i++) { const q = [i]; for (let j = 1; j <= b.length; j++) { q[j] = Math.min(p[j] + 1, q[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) q[j] = Math.min(q[j], o[j - 2] + 1) } o = p; p = q } return p[b.length] }
+  const score = n => { const a = ends(w), z = ends(n.toLowerCase()), d = far(a, z), slip = d <= Math.max(1, Math.floor(Math.max(a.length, z.length) / 3)) ? 3 - d / 4 : 0; return Math.max(slip, bits(n).filter(x => mine.some(y => x === y || far(x, y) <= 1 && x.length > 4 || x.length > 3 && y.startsWith(x) || y.length > 3 && x.startsWith(y))).length * 1.5) }
+  return [...new Set(list)].map(n => [n, score(n)]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1] || a[0].length - b[0].length).slice(0, 3).map(x => x[0])
+}
+
 const SESSION = /^[A-Za-z0-9_-]{1,40}$/
 /// Files of one assistant. `BONES_SESSION` names it; every name gets its own builds, runs, scripts and pictures.
 export class Session {
@@ -58,7 +66,7 @@ export function summary(p) {
   return (first('package.blood') || first(p.split('/')[1] + '.blood') || '').replace(/^`[^`]*`: /, '')
 }
 export function game(name) {
-  if (typeof name !== 'string' || !/^[a-z][a-z0-9_]{0,40}$/.test(name) || !games().includes(name)) throw new Refusal(`there is no game "${name}"`, `pick one of: ${games().join(', ')}; or make it with: bones new NAME`)
+  if (typeof name !== 'string' || !/^[a-z][a-z0-9_]{0,40}$/.test(name) || !games().includes(name)) { const near = nearest(String(name), games()); throw new Refusal(`there is no game "${name}"${near.length ? '; near it: ' + near.join(', ') : ''}`, near.length ? `write ${near[0]}; all games: bones list` : `all ${games().length} games: bones list; a new one: bones new ${typeof name === 'string' && /^[a-z][a-z0-9_]{0,40}$/.test(name) ? name : 'NAME'} --kind third --empty`) }
   return name
 }
 export function pkg(name) {

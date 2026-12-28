@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT } from './core.mjs'
 import { empty as blank } from './empty.mjs'
+import { wanted } from './parts.mjs'
 import { STARTERS, EMPTY, FACE, NEEDS, MOODS, BEASTS, WILD, UNBUILT, SMALL, DULL, READY, TOLD, DRESSED, DEEDS, DOINGS, THINGS, MEET, KNOWN } from './needs.mjs'
 
 /// The longest answer, in characters.
@@ -164,7 +165,7 @@ export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {
   if (u.unbuilt.length) lacks.push(`${list(u.unbuilt)} to drive: take the nearest of \`vehicle\`, with a model of your own`)
   const useful = u.needs.filter(n => textOf(n, kind) && !(n.id === 'animals' && u.who?.beast && face !== 'flat' && !hand && !wheels && n.heard.length < 2) && !(wheels && n.id === 'vehicle' && u.unbuilt.length === 0 && n.heard.length < 2))
   const line = n => { const at = n.in?.[kind]; return `${n.name}: ${textOf(n, kind)}${at ? ` (${empty ? 'see games/start_' + kind : 'in the starter'}: ${at})` : ''}` }
-  const short = n => `${n.name} (${moreOf(n, kind) ? command(moreOf(n, kind)) : `bones docs ${/`(?:[a-z]+\.)?([A-Z]\w+)/.exec(textOf(n, kind))?.[1] ?? 'kit'}`})`
+  const short = n => `${n.name} (${moreOf(n, kind) ? command(moreOf(n, kind)) : `bones api ${/`((?:[a-z]+\.)?[A-Z]\w+)/.exec(textOf(n, kind))?.[1] ?? 'kit'}`})`
   const dir = join(ROOT, 'games/start_' + kind, 'assets'), scene = existsSync(dir) ? (readdirSync(dir).find(f => f.endsWith('.scene')) ?? 'NAME.scene').slice(0, -6) : 'my_game'
   const order = first => ['Order of work', `1. bones new my_game --kind ${kind}${empty ? ' --empty' : ''}, bones screenshot my_game: it runs before you change it${empty ? '; without --empty you get the whole small game to learn from' : ''}`, `2. The place: ${(empty ? s.place.replace('SCENE', 'world') : s.place).replaceAll('NAME', 'my_game').replace('SCENE', scene)}`,
     `3. The rule played most, alone${first ? `: ${first}` : ''}. In \`step\`, 60 times a second; then bones check, bones playtest my_game`, `4. ${u.needs.length > 2 ? 'The others, one at a time' : 'What makes it hard'}; then winning, losing, the counter in \`hud\`, sounds`, '5. bones screenshot my_game --web, bones preflight my_game']
@@ -179,7 +180,7 @@ export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {
     o.push(...order((u.needs.find(n => DEEDS.split(' ').includes(n.id)) ?? (wheels ? { name: 'driving' } : null))?.name)); if (deps.length) o.push(`New in package.blood: ${deps.join(', ')}`)
     const reads = [...new Set(shown.map(n => moreOf(n, kind)).filter(Boolean))].slice(0, 3)
     if ((empty ? ['cells'] : ['open', 'cells']).includes(face) && /in the scene|`l\./.test(shown.map(line).join())) o.push('This starter has no scene: what says `l` or "in the scene" needs `kit.Level.open(k, "place")` on assets/place.scene')
-    o.push(`k is the \`kit.Kit\`${face ? '' : ', l the `kit.Level`, h the `kit.Hero`'}, u \`k.ui\`. ${['third', 'first', 'side'].includes(kind) ? `Next: bones guide ${kind}, one page with a whole running game of this kind: read it, then write.${reads.length ? ' Only when you come to it: ' + reads.map(command).join(', ') : ''}` : ['top', 'race', 'tiles', 'blocks', 'board'].includes(kind) ? `Next: bones guide ${kind}, one page that begins with a whole running game of this kind: read it, then write. Only when you come to it: ${[...reads.map(command), 'bones api kit'].join(', ')}` : `Read on: ${[...reads.map(command), 'bones api kit'].join(', ')}`}`)
+    o.push(`k is the \`kit.Kit\`${face ? '' : ', l the `kit.Level`, h the `kit.Hero`'}, u \`k.ui\`. ${['third', 'first', 'side'].includes(kind) ? `Next${empty ? `, in one call: bones new my_game --empty --idea "the same words" makes the game and answers with all you read before you write: its page and the parts these words name${wanted(idea).length ? ` (${wanted(idea).slice(0, 3).map(p => p.name).join(', ')})` : ''}. Without making it: bones guide ${kind}.` : `: bones guide ${kind}, one page with a running game of this kind and its parts by name: read it, then write.`}${reads.length ? ' Only when you come to it: ' + reads.map(command).join(', ') : ''}` : ['top', 'race', 'tiles', 'blocks', 'board'].includes(kind) ? `Next: bones guide ${kind}, one page that begins with a whole running game of this kind: read it, then write. Only when you come to it: ${[...reads.map(command), 'bones api kit'].join(', ')}` : `Read on: ${[...reads.map(command), 'bones api kit'].join(', ')}`}`)
     return o.join('\n')
   }
   // As much as fits: first fewer needs in full, down to three, then fewer techniques, then the rest.
@@ -191,7 +192,7 @@ export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {
 }
 /// The starter an idea asks for clearly enough to begin with it unasked.
 export const clearly = idea => starters(read(idea)).find(s => s.score >= 5)?.kind
-const ASKS = /^(how (do|can|to|does|would|should)|what is|what are|where (is|do|are)|can i|can bones|is there|does bones)\b/i
+const ASKS = /^(how (do|can|to|does|would|should)|what is|what are|where (is|do|are)|can i|can bones|can it|could it|does it|is there|does bones)\b/i
 /// A question, or a bare word that is no kind of game, wants the calls for one need and no plan: that answer, or null.
 export function brief(idea) {
   const u = understand(idea); if (!u.needs.length || !ASKS.test(idea.trim()) && (u.kinds.length || u.said.all.flat().length > 1)) return null

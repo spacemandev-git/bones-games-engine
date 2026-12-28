@@ -5,10 +5,11 @@ This one game has what nearly every small 3D game needs, each once and under its
 
 ```sh
 node skills/bones/game.mjs third lamp_green      # writes games/lamp_green from this page; any other name works
-tools/bones check lamp_green                      # after every edit: file, line, reason, fix
-tools/bones test lamp_green                       # the rules, without a window
+tools/bones go lamp_green                         # after every edit, in one call: check, tests, playtest, one picture. Ten lines; what is wrong in full
+tools/bones check lamp_green                      # alone, in seconds: file, line, reason, fix
+tools/bones test lamp_green                       # alone: the rules, without a window
 tools/bones screenshot lamp_green --play "hold W 1s"
-tools/bones playtest lamp_green                   # plays it to its goals
+tools/bones playtest lamp_green                   # alone: plays it to its goals
 ```
 
 `lamp_green.blood`
@@ -147,7 +148,9 @@ fn Game.step(mut g: Game) needs { plat.Plat, std.tasks.Tasks } {
     if was.door == 0.0 && g.round.door > 0.0 { for b in mut g.pet { try { b.play("roar")? } catch { cast.Bad { .. } => {} } } }
     if was.pour == 0.0 && g.round.pour > 0.0 { g.k.hear("pour") }
     g.level.step(mut g.k, feet)
-    // For `bones playtest`: places to walk to and what must be reached, in the order of play.
+    // For `bones playtest`: places to walk to and what must be reached, in the order of play. A goal is walked to by the marker of its
+    // name; each `pickup` of the scene is a goal by itself, and a goal that only sums others up ("all keys") needs no marker.
+    // `g.k.app.log("door open")` writes a line: `screenshot`, `play` and `playtest` end their answer with the last ones.
     g.k.agent.marker("door", g.level.find("door") ?? feet)
     g.k.agent.marker("lamp", g.level.find("lamp") ?? feet)
     g.k.agent.goal("door", g.round.door == 1.0)
@@ -314,6 +317,8 @@ fn Game.also(mut g: Game, feet: math.Vec3) {
     let ground = g.level.height(feet.x, feet.z)
     let way = g.level.way(feet, g.level.find("lamp") ?? feet)
     let hidden = g.level.hides("", feet, g.level.find("lamp") ?? feet)
+    // A mesh of your own at a place, pushed in `frame`. There is no `translate`.
+    g.k.batch.push(g.can, math.Mat4.from_translation(math.Vec3.new(2.0, 0.5, 0.0)))
     // A shake of the camera, 0..1. Where the player looks from and to, for a shot or a ray.
     g.k.rig.shake.trauma = 0.35
     let (eye, ahead) = (g.k.view.eye, g.k.view.forward())
@@ -355,6 +360,7 @@ fn Game.dress(mut g: Game) needs { rhi.Host, plat.Plat } {
 | smoke, dust, fire | `tools/bones assets use chimney_smoke GAME`, in the scene below an `entity`: `effect name=chimney_smoke file=chimney_smoke.vfx`. One that the game sets off: `assets use landing_dust GAME`, `effect name=landing_dust file=landing_dust.vfx play=no`, then `k.burst("landing_dust", pos)`. By words, as the sparks above: `k.effect(name, WORDS)` |
 | a thing one walks through | `tags=ghost` on its entity: seen, not solid. A `pickup` is so by itself |
 | a picture on a wall or the floor | `tools/bones assets use poster GAME`, then in the scene `decal file=poster.mat lies=front size=0.8` (`lies=floor` flat). Your own .png the same way |
+| an inventory, a shop, a skill tree | `tools/bones ui add GAME bag` (`shop`, `skills`, `hud`) puts a ready one in, as a text to change; all else: `tools/bones guide screens` |
 | a key or a button | `k.bind(name, label, app.KEY_E, kit.PAD_X)` before `k.ready()`; `app.KEY_A` … `KEY_Z`, `KEY_0` … `KEY_9`, `KEY_SPACE KEY_ENTER KEY_TAB KEY_LSHIFT KEY_LCTRL KEY_UP KEY_DOWN KEY_LEFT KEY_RIGHT`; pads `kit.PAD_A PAD_B PAD_X PAD_Y PAD_L1 PAD_R1`. The mouse: `k.clicked()`, `k.pointer()` gives the ray under it |
 | chance | `logic.Rng.new(k.seed, "loot")` in a field of `Game`; `rng.range(0.0, 1.0)`. Never the clock |
 | the order of a picture | As in `frame` above: `begin`, ticks, camera, `drawing`, then the world (`level.draw`, people, `batch.push`, `k.light`), then words (`hud`), then `show`. What is pushed is drawn by depth, not by order; words always lie on top |
