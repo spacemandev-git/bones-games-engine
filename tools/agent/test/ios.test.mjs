@@ -1,7 +1,7 @@
 // What tools/agent/ios.mjs writes and decides, on any machine: Xcode itself is tried by hand on a Mac (docs/PHONES.md).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { info, plist, project, choose, unsaid, threaded, square, upright, lacks, PRIVACY, faults } from '../ios.mjs'
+import { info, plist, project, choose, unsaid, threaded, square, upright, lacks, nextStep, PRIVACY, faults } from '../ios.mjs'
 import { about } from '../phone.mjs'
 
 const lantern = more => ({ game: 'lantern', name: 'Lantern Walk', id: 'com.example.lantern', version: '1.2', build: 7, orientation: 'landscape', start: '#102030', start_picture: null, icon: null, online: false, given: new Set(['name', 'id', 'version']), ...more })
@@ -37,4 +37,9 @@ test('the project joins every C file of the engine and holds together', () => {
   const ids = new Set([...pbx.matchAll(/^    ([0-9A-F]{24}) = /gm)].map(m => m[1])); for (const [r] of pbx.matchAll(/\b[0-9A-F]{24}\b/g)) assert.ok(ids.has(r), r)
 })
 test('a game that says nothing of itself is not sent to a store', () => { const l = lacks(about('start_third'), { sdk: '26.5', team: null }).map(([w]) => w).join('\n'); for (const w of [/no id/, /no icon/, /no version/, /nobody signs/]) assert.match(l, w); assert.ok(!/SDK/.test(l)); assert.ok(lacks(lantern(), { sdk: '18.5' }).some(([w]) => /SDK here is iOS 18.5/.test(w))) })
+test('what Xcode says when it cannot sign becomes the next step of the guide', () => {
+  const real = "error: No profiles for 'com.example.windmill' were found: Xcode couldn't find any iOS App Development provisioning profiles matching 'com.example.windmill'. Automatic signing is disabled and unable to generate a profile." // Xcode 26.6, with a team and no account
+  assert.match(nextStep(real), /step 4: open the project/); assert.match(nextStep(real, true), /"For the App Store"/)
+  assert.match(nextStep('error: No Accounts: Add a new account in Accounts settings.'), /step 1/); assert.match(nextStep('error: No signing certificate "iOS Distribution" found', true), /step 2: make the certificate "Apple Distribution"/); assert.match(nextStep('Signing for "x" requires a development team.'), /step 3/); assert.match(nextStep('what is this'), /go through its steps/)
+})
 test('of what Xcode prints the faults stay', () => assert.equal(faults('note: x\n/a/b.c:3:1: error: no such thing\nCompileC …\n/a/b.c:3:1: error: no such thing'), '/a/b.c:3:1: error: no such thing'))

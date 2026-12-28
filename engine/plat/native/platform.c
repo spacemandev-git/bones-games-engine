@@ -191,7 +191,12 @@ void bones_plat_typing_at(float x, float y, float w, float h) { SDL_Rect r = { (
 #else
 static void typing_waits(void) {}
 // With a real keyboard at the phone SDL leaves the deletions to its keys, and a word that iOS corrects would come behind the wrong one: nothing is corrected then.
-static void typing_on(void) { SDL_PropertiesID p = SDL_CreateProperties(); SDL_SetBooleanProperty(p, SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, !SDL_HasKeyboard()); SDL_StartTextInputWithProperties(win, p); SDL_DestroyProperties(p); }
+// Return ends a line of the one kind of field there is, and the keyboard goes, as in browsers; a finger on the field brings it back.
+static void typing_on(void) {
+#if defined(SDL_PLATFORM_IOS)
+  SDL_SetHint(SDL_HINT_RETURN_KEY_HIDES_IME, SDL_HasKeyboard() ? "0" : "1");
+#endif
+  SDL_PropertiesID p = SDL_CreateProperties(); SDL_SetBooleanProperty(p, SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, !SDL_HasKeyboard()); SDL_StartTextInputWithProperties(win, p); SDL_DestroyProperties(p); }
 void bones_plat_keyboard(uint32_t on) { if (win && !(PHONE && on && SDL_TextInputActive(win) && SDL_ScreenKeyboardShown(win))) { if (on && PHONE) typing_on(); else if (on) SDL_StartTextInput(win); else SDL_StopTextInput(win); } }
 #endif
 #if defined(BONES_HOST_TEST)

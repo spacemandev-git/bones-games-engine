@@ -38,7 +38,7 @@ export function nextStep(t, ipa = false) {
   if (/requires a development team|No Team Found|is not a member of|does not have access to/i.test(t)) return step(3, `the ten signs of your own team in ${SHOWN}`)
   if (/No signing certificate|No certificate for team|signing certificate .* not found|revoked/i.test(t)) return step(2, `make the certificate "Apple ${ipa || /distribution/i.test(t) ? 'Distribution' : 'Development'}" (Manage Certificates)`)
   if (ipa) return 'docs/PHONES.md, "For the App Store": the first time let Xcode make the profile for the store (Window, Organizer, your archive, Distribute App, App Store Connect, Export)'
-  if (/No profiles? for|provisioning profile|register(ed)? .*(bundle|app) id|devices? .*(registered|provision)/i.test(t)) return step(4, 'open the project once and let "Signing & Capabilities" show no fault: Xcode then registers the id of the game')
+  if (/No profiles? for|provisioning profile|register(ed)? .*(bundle|app) id|devices? .*(registered|provision)/i.test(t)) return step(4, 'open the project once and look at "Signing & Capabilities". No fault there: Xcode has registered the id of the game. A red line names the step before: no account is step 1, no certificate step 2, a team that is not yours step 3')
   return `docs/PHONES.md, "On your own iPhone, and signing": go through its steps once`
 }
 /// What Xcode complains of, without the thousand lines round it.
