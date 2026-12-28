@@ -1,13 +1,14 @@
 // node --test --test-force-exit tools/agent/test/world.test.mjs: a shared world, made with `bones new`, gets a server and a crowd from `bones run`. No graphics card.
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, rmSync } from 'node:fs'
 import { Session, alive, sleep } from '../core.mjs'
 import { OPS } from '../ops.mjs'
 import { Runs } from '../link.mjs'
 import { isWorld } from '../world.mjs'
 
 const G = 'start_world', ctx = { session: new Session('test-world') }, log = r => readFileSync(r.log, 'utf8')
+rmSync(ctx.session.path('world', '.'), { recursive: true, force: true }) // what an earlier run left, perhaps of an older version, is no world of this one
 after(() => OPS.stop.run(ctx, {}))
 
 test('only a game that serves its world is one', () => { assert.ok(isWorld(G)); for (const g of ['start_coop', 'starter', 'agent_demo', 'realm_demo']) assert.ok(!isWorld(g), g) })

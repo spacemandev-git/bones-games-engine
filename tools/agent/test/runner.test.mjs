@@ -12,7 +12,7 @@ const at = mkdtempSync(join(tmpdir(), 'bones-runner-')), put = (f, text, mode = 
 const BLOOD = `#!/usr/bin/env node
 const fs = require('fs'), a = process.argv.slice(2), all = fs.readdirSync('.', { recursive: true }).filter(f => /\\.blood$/.test(f) && !/package|node_modules/.test(f)).flatMap(f => { const s = fs.readFileSync(f, 'utf8'); return [...s.matchAll(/^test "(.*?)"/gm)].map(m => /namespace (\\w+)/.exec(s)[1] + '.' + m[1]) })
 if (a[0] === '--version') { console.log(process.env.FAKE_VERSION || 'blood 9.9.9 (#1, store)'); process.exit() }
-if (a.includes('--list')) { for (const n of all) console.log(n + ' (depth 0, Direct) native'); process.exit() }
+if (a.includes('--list')) { for (const n of all) console.log(n + ' (depth 0, Direct)'); process.exit() }
 const want = a.flatMap((x, i) => x === '-k' ? [a[i + 1]] : []), how = n => { try { return fs.readFileSync('say/' + n, 'utf8').trim() } catch { return '' } }; let failed = 0
 fs.appendFileSync('ran', want.join('\\n') + '\\n')
 for (const n of want) { const h = how(n); if (h === 'edit') fs.appendFileSync('engine/low/low.blood', '// a word more\\n'); if (h === 'slow') fs.rmSync('say/' + n)

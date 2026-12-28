@@ -159,7 +159,7 @@ function judged(j) {
 }
 /// The compiler's own list, against tests that were overlooked in rules.mjs. Names begin with their namespace, which two packages may share. It is kept only when none is missing anywhere.
 function listed(j, s) {
-  const want = [...s.matchAll(/^(.+) \(depth \d+, \w+\) \w+$/gm)].map(m => m[1]), mine = new Set(asked.flatMap(p => [p.name, ...p.tests.map(t => t.split('.')[0])])), seen = new Set([...pkgs.values()].flatMap(p => p.tests)), lost = want.filter(n => !seen.has(n) && !(flags['no-gpu'] && drawing.has(n))), here = lost.filter(n => whole || mine.has(n.split('.')[0]))
+  const want = [...s.matchAll(/^(.+) \(depth \d+, \w+\)( \w+)?$/gm)].map(m => m[1]), mine = new Set(asked.flatMap(p => [p.name, ...p.tests.map(t => t.split('.')[0])])), seen = new Set([...pkgs.values()].flatMap(p => p.tests)), lost = want.filter(n => !seen.has(n) && !(flags['no-gpu'] && drawing.has(n))), here = lost.filter(n => whole || mine.has(n.split('.')[0]))
   if (lost.length) j.dep = null
   return here.length ? `these tests did not run: ${here.join('; ')}` : j.code || !want.length ? tail(s, 12) || silent(j) : ''
 }

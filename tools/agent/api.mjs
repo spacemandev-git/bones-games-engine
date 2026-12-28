@@ -512,8 +512,8 @@ const likely = name => ranked(name).slice(0, 3).map(([x, , label]) => label ?? t
 /// the word. `owner` is the type the compiler names; null when that is a type of the game's own or of the standard library.
 export function near(name, owner) {
   const o = owner?.replace(/[<\[ ].*$/, ''); if (o && (!o.includes('.') || !meant(o).some(x => x.kind !== 'fn' && x.kind !== 'const'))) return null
-  // Without a type, what most games write comes first: the kit and the vectors.
-  const home = x => ['kit', 'math'].includes(x.pkg) ? 1 : 0, l = ranked(o ? `${o}.${name}` : name, !o).filter(r => r[3] && (o || name.length > 3 && r[1] < 2))
+  // Without a type, what most games write comes first: the kit and the vectors, and of those the ones in f32.
+  const home = x => !['kit', 'math'].includes(x.pkg) ? 0 : /^(math\.)?D(Vec|Mat|Quat|Affine)/.test(x.name) ? 1 : 2, l = ranked(o ? `${o}.${name}` : name, !o).filter(r => r[3] && (o || name.length > 3 && r[1] < 2))
   return (o ? l : l.sort((a, b) => a[1] - b[1] || home(b[0]) - home(a[0]))).slice(0, 2).map(([x, , label]) => label ?? told(x))
 }
 const packs = () => Object.values(all().by).filter(p => !p.lib).sort((a, b) => b.items.reduce((s, x) => s + (x.games > 0), 0) - a.items.reduce((s, x) => s + (x.games > 0), 0))
