@@ -351,18 +351,41 @@ sample                                                  // for `ui look` only
 @derive(ui.Shown) pub struct Bag { coins: u32 = 0, items: Vec<BagItem> = [] }   // BagItem too; enums are words
 g.screens.show(mut g.k, "bag", g.bag)            // every frame, after the world is drawn
 if g.screens.did("use") is .Some(i) { .. }       // the row, told once
-if g.screens.moved("move") is .Some(m) { .. }    // dragged from m.0 to m.1; with keys and pad Enter or A takes up the chosen one and puts it down
+if g.screens.moved("move") is .Some(m) { .. }    // dragged from m.0 to m.1, by keys and pad with Enter or A
 g.screens.open(mut g.k, "shop")                  // from your rules; also shut, is_open, num, text
 ```
 **Where**: `top-left top top-right left center right bottom-left bottom bottom-right`, or a `window`: it stops the round and frees the mouse.
 **Holders** (what is indented below): `row column grid list tree panel card tip`. With a list's name one for each row: `where="price<=coins"`, `empty="..."`, `most=5`, `at=chosen`. A box takes `w= h= gap= pad= align=`; `w=fill`, `w=40%`. On a phone rows of boxes fold.
-A skill tree: `tree skills x=col y=line after=needs on=learned`, with lines from each `name` to what comes after it; ready: `ui add my_game skills`.
+**While playing**: abilities with cool-downs, a wheel, marks in the world, and lists of the file's own, trees: `bones guide abilities`.
 **Parts**: `text small heading title number "words"` · `icon coin` · `picture map` · `bar health of=max icon=heart tone=danger` · `gauge` · `button "Buy" icon=coin does=buy off=price>coins` · `slot icon={icon} count=n badge=new|better|worse|worn locked=!open faint=used lacks=price>coins wait=left of=10 lasts=share key=1 moves=name drops=name` · `option "Row" picks=chosen` · `toggle slider choice field tabs` with `sets=name` · `table players on=me` with `col "Score" "{score}" right` · `map` · `prompt` · `spring rule space` · `draw name`: a room you fill in Blood, `if g.screens.room(mut g.k, "name") { .. g.k.ui.close() }`.
 **Values**: `{coins}`, `{time:clock}`, `{time:lap}`, `{speed:1}`, `{share:%}`, `{boss.name}`, `{nr}` the row. `if=quest` shows a line only then: `if="coins>=5 and !sold"`. `tip="words"` on any part.
 **Colours** `tone=`: `accent good warn danger quiet`, `common uncommon rare epic legendary`, `#ffcc00`.
 **Pictures**: every `icon=` takes an icon of the engine or a file: `icon=bread` is assets/bread.png. Small ones keep their pixels sharp.
 **Your own part**, used like any other: `part price` on the left edge, its lines below, then `price of=12`, where it says `{of}`.
 **The look** is the theme's: `KitDesc.theme`, see bones guide interface. Texts `"@key"` come from the game's words.
+
+## abilities
+packages: 
+about: on a screen from text while one plays: abilities with cool-downs, a wheel to choose from, marks over things, skill trees
+These are words of a screen's text file, beside those of `bones guide screens`: `g.screens.show(mut g.k, "play", g.play)` each frame. The kit gives them their keys, buttons and places.
+```text
+given                                                   // lists of the file's own, that never change; `-` is an empty place
+  skills icon of act: sword 0.6 strike, flame 4 fire    // or a row on each line below. The game's `skills: Vec<f32>` adds what changes: `it`
+  tools name icon: Sword sword, "Old key" key
+abilities skills action={act} icon={icon} wait=it of=of does=cast     // key, click, thumb button; `did("cast")` only when it is ready
+wheel tools "{name}" action=tools icon={icon} sets=tool               // open while the key is held; also says= count= locked=; `did("tool")`
+mark over=chest up=1.4                                  // an entity of the scene, or over={at}, a `math.Vec3` of your struct
+  prompt use "Open" reach=2.5                           // the nearest answers: `did("use")`; hold=0.8
+  marker flag                                           // at the edge when out of sight; small
+mark foes over="foe_{nr}" up=2                          // over each of a list
+  bar health of=max text="{name}"                       // hidden while full and behind walls
+  says "Halt!" who="{name}" if=angry
+```
+`action=` names an action of `k.bind`. Places come from the `kit.Level` that the game draws.
+`slot {kind.icon} tip="{kind.name}" says="{kind.about}"`: the row of the list `kind` under `given` that begins with the word in the thing's `kind`.
+A skill tree: `tree skills on=learned` with the values `name x y after` (or `x=col y=line after=needs`): lines from each to what comes after it, and `open` is true where all it needs is learned; ready: `ui add my_game skills`.
+A bag with places: `Vec<Option<Item>>` keeps them empty, and `ui.put_down` moves, swaps and stacks what `moved` tells.
+`bones ui look my_game/play` draws all of it without the game; `bones ui check my_game/play` tries it.
 
 ## interface
 packages: ui

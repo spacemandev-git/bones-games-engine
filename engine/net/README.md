@@ -102,6 +102,7 @@ Find nondeterminism first: `RollbackDesc { sync_test: 7 }` rolls back every tick
 | an invitation | none, or one that answers a question of 20 bytes | most pairs of networks | the same |
 
 Direct lines are WebRTC data channels, between browsers, native games, or one of each. They save the way over the relay, a lost packet holds up no later one, and a match goes on when the relay is gone. Each line is tried for 15 s, and again after 4 s, 8 s, up to a minute; until it stands, and when it falls silent for 0.6 s, packets take the relay. `Wire.lines_open` says how many stand.
+**What finds no such line, or does not look for one, gets a line to the relay:** when a game sends more than a few packets a second over the relay, its machine opens a data channel to the relay itself beside the WebSocket. The relay learns nothing new, the others neither. After 0.6 s of silence packets take both ways, after a second the WebSocket alone, and a new line is tried later. `Wire.beside_relay` says whether it stands. It needs a relay of 0.9 that can be reached by UDP; every other goes on as before.
 
 ### One link for everybody
 ```sh
@@ -242,6 +243,7 @@ Pretended players, without sockets: `tools/blood build session_cost.main -o buil
    Caddy: `relay.example.com { reverse_proxy 127.0.0.1:47790 }`. nginx: `proxy_pass http://127.0.0.1:47790; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection upgrade; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`
    and `worker_connections` of twice the clients. Games then use `BONES_RELAY=wss://relay.example.com`. Native games speak `ws://` only: for them, also forward plain port 80.
    For direct lines it has to answer UDP itself, which no such proxy passes on: start it with `--lan` and let only UDP through the firewall to that port. Without that it says nothing about addresses, and players need another STUN server (`RoomDesc.stun`).
+   The same port then takes direct lines of players to the relay. It knows its own public address; behind a router or in a container say it with `--address`, exactly as for a [realm](../realm/README.md#direct-lines-for-browsers). `--address none` turns them off.
 3. `--proxy` names the header with the caller's address. The relay takes the last address in it, and only from connections that come from `--proxy-from` (this machine). Without `--proxy` such headers are ignored, and everyone behind a proxy counts as one address.
 4. Reckon with viewers x show: 1,024 viewers of 30 KB/s need 31 MB/s, a 250 Mbit/s line.
 
@@ -251,6 +253,7 @@ Pretended players, without sockets: `tools/blood build session_cost.main -o buil
 | players, viewers in one room | 16, 1,024 | `--viewers` |
 | connections from one address (IPv6: one /64 network) | 32 | `--per-address`; raise it for a school or an event |
 | a player sends, a viewer, all viewers of a room | 1 MB/s, 4 KB/s, 64 KB/s, each message counted 100 bytes larger | |
+| direct lines to the relay | one for each player, another after 2 s at the earliest | |
 | to get into a room, to be silent | 5 s, 30 s (viewers are pinged) | |
 
 Memory: an idle connection under 1 KB. A player who does not read: up to 256 KB of packets in the relay and 256 KB in the system; packets over that are dropped and `net` repairs them.
@@ -266,7 +269,7 @@ Whoever is turned away is told why: the log of the game, the WebSocket's close r
 - **Cheating.** In rollback every machine knows the whole state, a player can wait up to `max_prediction` ticks to see what others do before answering, and one who tells each of the others different inputs splits the match; `Desync` then names somebody who may be honest.
 - **Floods.** Memory has limits (8 newcomers at a time, 32 MB of unread mail, 6 inputs per packet; the relay's are above), so somebody without the code cannot fill it. For each member at most 20 MB of reliable `tell` wait (40 MB with the room's own messages); beyond that `tell` returns false. The host drops who confirms nothing for a minute. Reliable mail that a game does not read waits with its sender after 4,096 messages or 32 MB from one member, so none is lost while no more than 128 MB lie unread in all (`room.mail_lost`). Many addresses together can still take all places of a relay, and one address with the code all 16 of its room.
 - **Large shows.** One packet of the show holds 1080 bytes and is not repeated when lost; larger states must be split by the game. The relay does not send what a viewer missed.
-- What goes through the relay goes by TCP, where a loss shows up as delay for all that follows. Native clients speak `ws://` only, so `wss://` works only from browsers. On Windows two players on one PC were tried, by UDP and through the relay, but not two computers.
+- What goes through a relay that cannot be reached by UDP goes by TCP, where a loss shows up as delay for all that follows. Viewers always come that way. Native clients speak `ws://` only, so `wss://` works only from browsers. On Windows two players on one PC were tried, by UDP and through the relay, but not two computers.
 - Not tried: two physical machines on a LAN, and `net-two.sh` with windows (the test machine had no display; headless is what ran).
 - Several games started at once may sit still for 30 to 40 s before the match begins: macOS holds one of them up while it compiles shaders, and the others wait in the lobby.
 - A player who is connected and sends no inputs, or never agrees that somebody else is gone, holds a match up for `RoomDesc.patience` (20 s), then it goes on without them. Back in, they get 10 s, then 5 s, and after that they only watch until the next match. Counted is also a match that runs below a quarter of its speed; above that a slow player slows everybody, for as long as they like. A host who stops the match is not dropped by the others, and somebody with a new token starts afresh.

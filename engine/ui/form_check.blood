@@ -6,8 +6,9 @@ namespace ui
 struct Known { name: str, kind: FactKind, of: str = "", words: Vec<str> = [] }
 struct KnownType { name: str, fields: Vec<Known> }
 /// The names a screen may use, read from the structs of a game with `@derive(ui.Shown)`: a line for each,
-/// `Item name:text count:num rarity:word(Common|Rare) best:group(Item) items:list(Item)`, and `screen bag Bag` for the struct that a screen is shown with.
-pub struct Names { types: Vec<KnownType> = [], screens: Vec<(str, str)> = [], actions: Vec<str> = [], pictures: Vec<str> = [] }
+/// `Item name:text count:num rarity:word(Common|Rare) best:group(Item) items:list(Item)`, `screen bag Bag` for the struct that a screen is shown with,
+/// and what else a screen may name: `actions use drop` for what the game asks `did`, `bound jump use` for its keys, `places door block_1` for the entities of its scenes, `pictures bread`.
+pub struct Names { types: Vec<KnownType> = [], screens: Vec<(str, str)> = [], actions: Vec<str> = [], pictures: Vec<str> = [], bound: Vec<str> = [], places: Vec<str> = [] }
 pub fn Names.parse(t: str) -> Names {
     let n = Names {}
     for l in t.lines() {
@@ -17,8 +18,8 @@ pub fn Names.parse(t: str) -> Names {
             n.screens.push((w[1].clone(), w[2].clone()))
             continue
         }
-        if w[0] == "actions" || w[0] == "pictures" {
-            for x in w[1..w.len()] { if w[0] == "actions" { n.actions.push(x.clone()) } else { n.pictures.push(x.clone()) } }
+        if w[0] is "actions" | "pictures" | "bound" | "places" {
+            for x in w[1..w.len()] { match w[0] { "actions" => n.actions.push(x.clone()), "pictures" => n.pictures.push(x.clone()), "bound" => n.bound.push(x.clone()), _ => n.places.push(x.clone()) } }
             continue
         }
         let k = KnownType { name: w[0].clone(), fields: [] }
@@ -93,6 +94,11 @@ fn keys_of(w: Word) -> Vec<str> {
         .Bar => "of icon tone text"
         .Gauge => "of icon tone text size"
         .Button => "does icon tone off"
+        .Mark => "over up"
+        .Prompt => "does reach hold"
+        .Says => "who"
+        .Abilities => "action icon tone count key on locked faint lacks wait of lasts does where"
+        .Wheel => "action icon tone count on locked faint sets does says where"
         .Slot => "icon count tone size picks moves drops does on badge locked faint lacks wait of lasts key"
         .Option => "right icon picks does"
         .Toggle => "sets"
@@ -134,16 +140,29 @@ fn Checker.field(c: Checker, name: str) -> Option<Known> {
         let .Some(t) = c.names.of(c.levels[k].of) else { continue }
         for f in t.fields { if f.name == head {
             let .Some(d) = dot else { return .Some(f.clone()) }
-            let .Some(g) = c.names.of(f.of) else { return .None }
+            let .Some(g) = c.names.of(if f.kind is .Group { f.of } else { c.own_list(head) }) else { return .None }
             for q in g.fields { if q.name == name[d + 1..name.len()] { return .Some(q.clone()) } }
             return .None
         } }
     }
     .None
 }
+/// The type of the rows of the file's own list of that name, under `given`, or nothing.
+fn Checker.own_list(c: Checker, name: str) -> str {
+    if c.names.of("(given)") is .Some(t) { for f in t.fields { if f.name == name && f.kind is .List { return f.of.clone() } } }
+    ""
+}
+/// Goes into the rows of a list: what the game and what the file says of them can be named now.
+fn Checker.enter(mut c: Checker, line: u32, name: str) {
+    let .Some(k) = c.field(name) else { return }
+    if !(k.kind is .List) { return c.say(line, "`$name` is no list, so there are no rows to show") }
+    let own = c.own_list(name)
+    if !own.is_empty() && own != k.of { c.levels.push(Level { of: own }) }
+    c.levels.push(Level { of: k.of.clone() })
+}
 /// Looks a name up; true when it is a value.
 fn Checker.look(mut c: Checker, line: u32, name: str, what: str) -> bool {
-    if c.blind || name.is_empty() || c.kept.contains(name) || c.given.contains(name) || (name is "nr" | "phone" | "touch" | "gamepad" | "it") || c.field(name).is_some() { return true }
+    if c.blind || name.is_empty() || c.kept.contains(name) || c.given.contains(name) || (name is "nr" | "open" | "phone" | "touch" | "gamepad" | "it") || c.field(name).is_some() { return true }
     c.say(line, "$what `$name` is no value of the game${meant(name, c.known())}")
     false
 }
@@ -204,11 +223,21 @@ fn Checker.item(mut c: Checker, f: Form, at: u32, up: Option<u32>) {
         if at_word(over.word) >= HOLDERS && !(over.word is .Own) && !(i.word is .Tip) && !(over.word is .Table) { c.say(line, "`${FORM_WORDS[at_word(over.word)]}` holds nothing but a `tip`: put this line beside it, or both in a `row`, `column` or `card`") }
         if i.word is .Col && !(over.word is .Table) { c.say(line, "a `col` stands below a `table`") }
     } else if i.word is .Col { c.say(line, "a `col` stands below a `table`") } else if i.word is .Tip { c.say(line, "a `tip` stands below the part it belongs to, further in") }
+    let marked = if up is .Some(u) { f.items[u.to_u64()].word is .Mark } else { false }
+    if marked && !(i.word is .Bar | .Prompt | .Marker | .Says) { c.say(line, "a `mark` holds `bar`, `prompt`, `marker` and `says`") }
+    if !marked && (i.word is .Marker | .Says) { c.say(line, "`${FORM_WORDS[at_word(i.word)]}` stands below a `mark over=PLACE`") }
+    // The rows of its list: what the keys say may be of a row.
+    let deep = c.levels.len()
+    if holder && !(i.word is .Window) || (i.word is .Table | .Abilities | .Wheel) {
+        let t = i.list()
+        if !t.is_empty() { if c.look(line, t, "the list") && !c.blind { c.enter(line, t) } }
+    }
+    c.when(line, i.only)
     // What each key may say.
     let own = keys_of(i.word)
     for a in i.args {
         if a.key.is_empty() { continue }
-        let ok = (a.key is "w" | "h" | "tip") || among(own, a.key) || holder && (a.key == "dy" || among(BOX_KEYS, a.key) || among(ROW_KEYS, a.key))
+        let ok = (a.key is "w" | "h" | "tip") && !(i.word is .Abilities | .Wheel) || a.key == "says" && !holder && i.arg("tip").is_some() || among(own, a.key) || holder && (a.key == "dy" || among(BOX_KEYS, a.key) || among(ROW_KEYS, a.key))
         if !ok {
             let all = [k.clone() for k in own]
             all.push("if")
@@ -226,9 +255,9 @@ fn Checker.item(mut c: Checker, f: Form, at: u32, up: Option<u32>) {
     c.one_of(line, i, "align", ["start", "center", "end", "stretch"])
     c.one_of(line, i, "spread", ["start", "center", "end", "between"])
     c.one_of(line, i, "badge", ["none", "new", "better", "worse", "worn"])
-    for k in ["of", "count", "wait", "lasts", "size", "heading", "from", "to", "most", "cells", "columns"] { if i.arg(k) is .Some(a) { c.amount(line, a) } }
-    for k in ["text", "right"] { if i.arg(k) is .Some(a) { if a.said { c.words(line, a) } else { let _ = c.look(line, a.raw(), "`$k=`:") } } }
-    for k in ["off", "on", "locked", "faint", "lacks"] { if i.arg(k) is .Some(a) && !(i.word is .Table | .Tree) { c.when(line, terms(a.raw())) } }
+    for k in ["up", "reach", "hold", "of", "count", "wait", "lasts", "size", "heading", "from", "to", "most", "cells", "columns"] { if i.arg(k) is .Some(a) { c.amount(line, a) } }
+    for k in ["text", "right", "says", "who"] { if i.arg(k) is .Some(a) { if a.said { c.words(line, a) } else { let _ = c.look(line, a.raw(), "`$k=`:") } } }
+    for k in ["off", "on", "locked", "faint", "lacks"] { if i.arg(k) is .Some(a) { c.when(line, terms(a.raw())) } }
     if (i.word is .Toggle | .Slider | .Field | .Choice | .Tabs) && i.arg("sets").is_none() { c.say(line, "`${FORM_WORDS[at_word(i.word)]}` needs `sets=NAME`, the value it changes") }
     if i.word is .Button && i.arg("does").is_none() { c.say(line, "this button does nothing: give it `does=NAME`, `does=close` or `does=open:SCREEN`") }
     for k in ["does", "moves", "drops"] { if i.arg(k) is .Some(a) {
@@ -236,50 +265,76 @@ fn Checker.item(mut c: Checker, f: Form, at: u32, up: Option<u32>) {
         if !(t == "close" || t.starts_with("open:") || c.names.actions.is_empty() || c.names.actions.contains(t)) { c.say(line, "nobody asks for `$k=$t`: add `if s.${if k == "moves" { "moved" } else { "did" }}(\"$t\") is .Some(..)` to the game${meant(t, c.names.actions)}") }
     } }
     if i.arg("at") is .Some(a) { c.amount(line, a) }
+    if i.word is .Abilities | .Wheel {
+        if i.list().is_empty() { c.say(line, "`${FORM_WORDS[at_word(i.word)]}` needs the list it shows") }
+        if i.arg("action") is .Some(a) { c.action(line, f, i.list(), a) } else { c.say(line, "`${FORM_WORDS[at_word(i.word)]}` needs `action=NAME`, one of `k.bind`") }
+    }
+    if i.word is .Mark { if i.arg("over") is .Some(a) { c.place(line, a) } else { c.say(line, "`mark` needs `over=NAME`, an entity of the scene, or `over={at}`, a `math.Vec3` of the game") } }
     // What stands alone.
     let first = true
-    let row: Option<str> = .None
     for a in i.args {
         if !a.key.is_empty() { continue }
         if a.said {
             c.words(line, a)
-            if holder && !(i.word is .Window) { c.say(line, "`${FORM_WORDS[at_word(i.word)]}` shows no words of its own: put a `heading \"…\"` in it") }
+            if (holder && !(i.word is .Window) || i.word is .Abilities) { c.say(line, "`${FORM_WORDS[at_word(i.word)]}` shows no words of its own: put a `heading \"…\"` in it") }
         } else if i.word is .Col { if !(a.raw() is "right") && a.say[0].name.is_empty() { c.say(line, "`${a.raw()}`: a column is `col \"Head\" \"{value}\"`, with `right` for numbers") } else { c.words(line, a) }
-        } else if holder || i.word is .Table {
+        } else if holder || (i.word is .Table | .Abilities | .Wheel) {
             let t = a.raw()
             if t is "row" | "appears" | "keep" { continue }
-            if !first { c.say(line, "`$t` is one word too many: words that are shown stand in quotes") } else if c.look(line, t, "the list") { if !c.blind {
-                if c.field(t) is .Some(k) { if k.kind is .List { row = .Some(k.of.clone()) } else { c.say(line, "`$t` is no list, so there are no rows to show") } }
-            } }
+            if !first { c.say(line, "`$t` is one word too many: words that are shown stand in quotes") }
             first = false
             continue
         } else if i.word is .Tabs | .Choice {
-        } else if i.word is .Icon | .Picture | .Slot {
+        } else if i.word is .Marker && a.raw() == "small" {
+        } else if i.word is .Icon | .Picture | .Slot | .Marker {
             let t = a.raw()
             if a.say[0].name.is_empty() && !icons.contains(t) && !c.blind && c.field(t).is_none() { c.say(line, "there is no icon `$t`${meant(t, icons)}") } else { c.words(line, a) }
-        } else if i.word is .Map { if first && !(a.raw() is "square") && !c.names.pictures.is_empty() && !c.names.pictures.contains(a.raw()) { c.say(line, "there is no picture `${a.raw()}`${meant(a.raw(), c.names.pictures)}") } } else if i.word is .Prompt | .Draw | .Space {
+        } else if i.word is .Map { if first && !(a.raw() is "square") && !c.names.pictures.is_empty() && !c.names.pictures.contains(a.raw()) { c.say(line, "there is no picture `${a.raw()}`${meant(a.raw(), c.names.pictures)}") } } else if i.word is .Prompt {
+            if first { c.action(line, f, "", a) }
+        } else if i.word is .Draw | .Space {
         } else if !first { c.say(line, "`${a.raw()}` is one word too many: words that are shown stand in quotes") } else if a_number(a.raw()).is_none() {
             if !a.say[0].name.is_empty() { c.words(line, a) } else if !c.look(line, a.raw(), "") { c.say(line, "(for words as they stand write \"${a.raw()}\" in quotes)") }
         }
         first = false
     }
     if (i.word is .Bar | .Gauge) && first { c.say(line, "`${FORM_WORDS[at_word(i.word)]}` needs the value it shows, such as `${FORM_WORDS[at_word(i.word)]} health of=100`") }
-    let deep = row.is_some()
-    if row.take() is .Some(t) { c.levels.push(Level { of: t }) }
-    if i.word is .Table { if first { c.say(line, "`table` needs the list whose rows it shows") } else if i.arg("on") is .Some(a) { c.when(line, terms(a.raw())) } }
+    if i.word is .Table && first { c.say(line, "`table` needs the list whose rows it shows") }
     if i.word is .Tree {
-        for k in ["x", "y"] { if i.arg(k) is .Some(a) { c.amount(line, a) } else { c.say(line, "`tree` needs `x=` and `y=`: the column and the line of each thing, from 0") } }
+        for k in ["x", "y"] { if i.arg(k) is .Some(a) { c.amount(line, a) } else if !c.blind && c.field(k).is_none() { c.say(line, "`tree` needs the column and the line of each thing, from 0: values `x` and `y` of its list, or `x=` and `y=`") } }
         if i.arg("after") is .Some(a) { let _ = c.look(line, a.raw(), "`after=`, the name of what comes before it:") }
-        if i.arg("on") is .Some(a) { c.when(line, terms(a.raw())) }
     }
-    c.when(line, i.only)
     if i.arg("empty") is .Some(a) { c.words(line, a) }
     let k = at + 1
     while k < i.end {
         c.item(f, k, .Some(at))
         k = std.num.max(f.items[k.to_u64()].end, k + 1)
     }
-    if deep { let _ = try c.levels.pop() }
+    c.levels.truncate(deep)
+}
+/// An action of the game's keys: its name, or a value of the file's own list whose words are such names.
+fn Checker.action(mut c: Checker, line: u32, f: Form, list: str, a: Arg) {
+    if a.say[0].name.is_empty() {
+        if !c.names.bound.is_empty() && !c.names.bound.contains(a.raw()) { c.say(line, "the game binds no key `${a.raw()}` with `k.bind`${meant(a.raw(), c.names.bound)}") }
+        return
+    }
+    c.words(line, a)
+    if f.given == 0 || c.names.bound.is_empty() { return }
+    let .Some(l) = f.facts.find(0, list) else { return }
+    let k = l + 1
+    while k < f.facts.all[l.to_u64()].next {
+        if f.facts.find(k, a.say[0].name) is .Some(q) {
+            let t = f.facts.all[q.to_u64()].text.clone()
+            if !c.names.bound.contains(t) { c.say(line, "the game binds no key `$t` with `k.bind`${meant(t, c.names.bound)}") }
+        }
+        k = f.facts.after(k)
+    }
+}
+/// The entity or the value of `over=`.
+fn Checker.place(mut c: Checker, line: u32, a: Arg) {
+    let first = a.say[0]
+    if !first.name.is_empty() || a.say.len() > 1 { c.words(line, a) }
+    if !first.name.is_empty() || c.names.places.is_empty() || a.say.len() == 1 && c.field(first.text).is_some() { return }
+    if a.say.len() == 1 { if !c.names.places.contains(first.text) { c.say(line, "the scene has no entity `${first.text}`${meant(first.text, c.names.places)}") } } else if !(c.names.places.any { p => p.starts_with(first.text) }) { c.say(line, "the scene has no entity whose name begins with `${first.text}`") }
 }
 fn at_word(w: Word) -> u64 {
     for k in 0..FORM_WORDS.len() { if word_at(k) == w { return k } }
@@ -295,10 +350,17 @@ pub fn form_faults(name: str, text: str, names: Names) -> Vec<str> {
     if names.of(own).is_none() {
         own = "(sample)"
         c.names.types.push(KnownType { name: own.clone(), fields: [] })
-        c.sample(f.sample, 0, c.names.types.len() - 1)
+        c.sample(f.sample, 0, c.names.types.len() - 1, "")
         c.blind = c.names.types[c.names.types.len() - 1].fields.is_empty() && c.names.types.len() < 2
     }
+    if f.given > 0 {
+        c.names.types.push(KnownType { name: "(given)", fields: [] })
+        c.sample(f.facts, 0, c.names.types.len() - 1, "given ")
+        c.blind = false
+        c.levels.push(Level { of: "(given)" })
+    }
     c.levels.push(Level { of: own.clone() })
+    let base = c.levels.clone()
     let no: u32 = 0
     for l in text.lines() {
         no += 1
@@ -322,7 +384,7 @@ pub fn form_faults(name: str, text: str, names: Names) -> Vec<str> {
         let part = f.parts.any { p => k >= p.from && k < p.to }
         if part { c.levels = [Level { of: t.name.clone() } for t in c.names.types] }
         c.item(f, k, .None)
-        if part { c.levels = [Level { of: own.clone() }] }
+        if part { c.levels = base.clone() }
         k = std.num.max(f.items[k.to_u64()].end, k + 1)
     }
     c.said.sort_by { a, b => a.0.cmp(b.0) }
@@ -336,17 +398,17 @@ pub fn Canvas.plain(mut c: Canvas) {
     }
 }
 /// The names of a sample as types, so that a file can be looked at without a game.
-fn Checker.sample(mut c: Checker, f: Facts, at: u32, into: u64) {
+fn Checker.sample(mut c: Checker, f: Facts, at: u32, into: u64, pre: str) {
     if f.all.is_empty() { return }
     let k = at + 1
     while k < f.all[at.to_u64()].next {
         let q = f.all[k.to_u64()]
         let known = Known { name: q.name.clone(), kind: q.kind }
         if q.kind is .List | .Group {
-            known.of = "(${q.name})"
+            known.of = "($pre${q.name})"
             c.names.types.push(KnownType { name: known.of.clone(), fields: [] })
             let n = c.names.types.len() - 1
-            if q.kind is .Group { c.sample(f, k, n) } else if q.next > k + 1 && f.all[k.to_u64() + 1].kind is .Group { c.sample(f, k + 1, n) }
+            if q.kind is .Group { c.sample(f, k, n, pre) } else if q.next > k + 1 && f.all[k.to_u64() + 1].kind is .Group { c.sample(f, k + 1, n, pre) }
         }
         c.names.types[into].fields.push(known)
         k = f.after(k)

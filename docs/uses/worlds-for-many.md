@@ -150,7 +150,7 @@ my_world 2 on port 24700 of this machine, 20 ticks a second, up to 2000 players,
 `tools/swarm` measures it: real connections, half over UDP and half over WebSocket, that walk, wave and talk, and compare what they are shown with what the others really did.
 ```sh
 tools/test/realm.sh short          # 300 players who come, go and lose their line: 20 seconds
-tools/test/realm.sh foes           # 13 kinds of hostile clients beside honest players: 3 minutes
+tools/test/realm.sh foes           # 16 kinds of hostile clients beside honest players: 4 minutes
 ```
 `foes` needs Linux: its players use addresses that a Mac does not have. `short` runs on both; only on Linux does it also measure the server's time and memory.
 

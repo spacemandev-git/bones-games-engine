@@ -1,0 +1,30 @@
+/// Direct lines to players in browsers, beside their WebSockets: the server's end. What is lost there holds up nothing. A visitor tells the card of a line in a message of the
+/// session, and gets ours back the same way, so both certificates are known before the first packet. Then their session moves over, and home again when
+/// the line dies (`Guest.hear`, `Guest.go_home`).
+namespace realm
+
+fn lines_of(d: RealmDesc, port: u16) -> ws.Lines needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { std.sys.IoError } {
+    match ws.Lines.open(if d.udp { d.address } else { "none" }, d.stun, port, d.lan, d.players + 256) {
+        .Ok(l) => l
+        .Err(why) => fail std.sys.IoError { kind: .Invalid, path: "--address: $why" }
+    }
+}
+/// Gives everybody who asked for a line its card.
+fn Realm.answer_cards(mut r: Realm, now: u64) {
+    for i in 0..r.gate.guests.len() {
+        if r.gate.guests[i].card.is_empty() || r.gate.guests[i].parting != 0 { continue }
+        // The others wait for the next tick: after a restart everybody comes at once.
+        if !r.lines.host.ready() { return }
+        let card = std.mem.take(mut r.gate.guests[i].card)
+        if r.lines.meet(now, r.gate.guests[i].session.id.to_u64(), r.gate.guests[i].share, card) is .Some(c) { let _ = r.gate.guests[i].session.tell(CALL_CARD, c, true) }
+    }
+}
+fn Realm.line_heard(mut r: Realm, now: u64, from: u64, data: [u8]) {
+    if !r.lines.take(now, from, data) { return }
+    for m in move std.mem.take(mut r.lines.host.mail) { r.gate.heard(now, LINE | m.0, m.1) }
+}
+/// Sends what the lines have to say, and ends those of visitors who are gone.
+fn Realm.lines_out(mut r: Realm) needs { std.sys.Clock } {
+    for id in std.mem.take(mut r.gate.gone) { r.lines.host.drop(id) }
+    r.traffic.sent += r.lines.post(std.sys.Clock.now() / 1000000, mut r.sockets, true)
+}

@@ -33,6 +33,7 @@ Lengths are metres on a person of 1.86.
 | | | |
 | --- | --- | --- |
 | `age` | 1 to 110 | years, 2 to 95 |
+| `trial` | 0 to 3 | TRIAL, not to stay |
 | `sex` | female, male, any |  |
 | `build` | slim, average, athletic, strong, stout, heavy, lanky, curvy |  |
 | `proportions` | natural, heroic, stylised, toy, round | `round` is small and round all over, with a large head and the face of a child |

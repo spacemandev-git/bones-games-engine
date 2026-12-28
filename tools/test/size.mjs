@@ -31,9 +31,11 @@ try {
   // A screen from a file is no scene, and brings what is written in only when it has such a place.
   game('screen', { 'assets/bag.ui': 'window "Bag"\n  // field name\n  text "field"\n', 'main.blood': 'g.screens.show(mut g.k, "bag", g.bag)' }); expect('screen', '')
   game('ask', { 'assets/ask.ui': 'window "Who?"\n  field name\n' }); expect('ask', 'ui_fields')
+  game('play', { 'assets/play.ui': 'abilities skills action={act}\nwheel tools "{name}" action=tools\nmark over=door\n  prompt use "Open"\n' }); expect('play', 'signs ui_abilities ui_wheels')
+  game('unplayed', { 'assets/a.ui': 'top\n  text "wheel tools"\n  row wheel\n    text "mark"\n', 'main.blood': 'mark = 2\nwheel.turn()\nmark.add(wheel)' }); expect('unplayed', '')
   expect('elsewhere', Object.keys(PARTS).join(' '))
-  game('mods', { 'assets/grafts/list.txt': '' }); expect('mods', Object.keys(PARTS).filter(p => p !== 'serif' && p !== 'heavy' && p !== 'senses' && p !== 'space' && p !== 'link' && p !== 'takes' && p !== 'hits' && p !== 'streams' && p !== 'signs').join(' '))
-  game('mods2', { 'assets/grafts/list.txt': '', 'main.blood': 'h.learn_file(mut k, "dance", f, kit.Take {})' }); expect('mods2', Object.keys(PARTS).filter(p => p !== 'serif' && p !== 'heavy' && p !== 'senses' && p !== 'space' && p !== 'link' && p !== 'hits' && p !== 'streams' && p !== 'signs').join(' '))
+  game('mods', { 'assets/grafts/list.txt': '' }); expect('mods', Object.keys(PARTS).filter(p => p !== 'serif' && p !== 'heavy' && p !== 'senses' && p !== 'space' && p !== 'link' && p !== 'takes' && !['hits', 'streams', 'signs', 'ui_abilities', 'ui_wheels'].includes(p)).join(' '))
+  game('mods2', { 'assets/grafts/list.txt': '', 'main.blood': 'h.learn_file(mut k, "dance", f, kit.Take {})' }); expect('mods2', Object.keys(PARTS).filter(p => p !== 'serif' && p !== 'heavy' && p !== 'senses' && p !== 'space' && p !== 'link' && !['hits', 'streams', 'signs', 'ui_abilities', 'ui_wheels'].includes(p)).join(' '))
   game('felt', { 'main.blood': 'let _ = k.hit("light", kit.Hit { pos })' }); expect('felt', 'hits'); game('unfelt', { 'main.blood': 'let h = Hit { pos }\nw.hit(h)' }); expect('unfelt', '')
   // Letters come as files when they are drawn after all; these are the ways to have them in the game from the start.
   for (const [i, [code, parts]] of [['font: ui.BOLD, size: 3.0', ''], ['font: 1', ''], ['font: ui.SERIF', 'serif'], ['let d = draw.pictures(text, "")?', 'serif heavy'], ['draw.paint_in(r, s, c)', 'serif heavy'], ['g.draw.paint(1)', ''], ['theme: "Parchment"', 'serif'], ['theme: "Redline"', 'heavy'], ['letters: "Parchment"', ''], ['font: 2', 'heavy'], ['font: pick(k)', 'serif heavy'], ['ui.themes()', 'serif heavy'],

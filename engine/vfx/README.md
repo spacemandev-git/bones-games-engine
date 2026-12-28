@@ -105,7 +105,13 @@ While every sprite layer that plays only adds light (`cover 0`, no look that sho
 
 ## Limits
 
-- Without WebGPU no particle is drawn; the lights of an effect stay, and the log says so once.
+- **Without WebGPU** (a browser that has only WebGL2, or `BONES_GPU=webgl2` natively) the processor moves the particles, [`engine/motes`](../motes/motes.blood), and the same shaders draw them: all presets and the
+  library look the same but for what follows.
+  - There are at most 12288 particles in the air for all effects together, and each effect gets at most half of what is left when it starts. One that asks for more has fewer where it has most: `rain` loses drops and keeps its mist.
+    No layer goes below 24. The log says once that effects have fewer.
+  - `collide scene` meets the ground of the game (`Vfx.set_ground`, `Vfx.set_floor`) and nothing else, for only the graphics card knows what the last picture showed. The log says it once.
+  - What draws effects is made one thing a picture, beginning a second and a half after a game has said that it may play some, so that the first effect holds nothing up.
+  - A shader of `SIM`, `GATHER`, `SORT` or `SHADE` that changes has to change in `motes.blood` too: `games/vfx_test/hand_tests.blood` compares where the particles are and what the pictures show. A new look needs nothing.
 - **Memory of the card**: 128 bytes a particle, for as many as the playing effects have needed at once so far. It begins with 16,384 (2 MB), doubles when an effect needs more, never shrinks, and ends at `VfxDesc.particles`; the default, 262,144, would be 34 MB. What cannot be had there any more is left out.
 - **Looks**: the shaders of sprites hold only the looks that an effect defined so far has. One with a new look, defined while the game runs, shows it in a browser about a tenth of a second later, and natively the picture waits once. Define what a game will need at its start.
 - 1,048,576 particles, 1024 playing layers. Particles are sorted by 16-bit depth: up to 256 in one step, up to 65,536 in two rounds of 8 bits, more in four of 4.
