@@ -28,9 +28,9 @@ test('every creation loop is a tool with an action', async () => {
   for (const n of ['model', 'mat', 'sound', 'vfx', 'terrain', 'town', 'pieces', 'level', 'scene', 'seq', 'sprite']) { const t = tools.find(t => t.name === n); assert.ok(t, n); assert.ok(t.inputSchema.properties.do.enum.length, n); assert.deepEqual(t.inputSchema.required, ['do']) }
   for (const n of ['guide', 'preflight']) assert.ok(tools.some(t => t.name === n), n)
 })
-test('one page teaches models, another drawings; the tools carry its beginning, and the library uses few words that it lacks', async () => {
+test('one page teaches models, another drawings; the tools name it first and give it in one call, and the library uses few words that it lacks', async () => {
   const { tools } = (await ask('tools/list')).result, topics = await tool('model', { do: 'guide', what: 'shapes,changes' }); assert.match(topics.text, /torus r tube[\s\S]*taper=0\.5/)
-  for (const [n, few] of [['model', 4600], ['sprite', 2900]]) { const r = await tool(n, { do: 'guide' }); assert.equal(r.text, page(n)); assert.ok(r.text.length < few, `${n}: ${r.text.length} letters are no longer one short page`); assert.ok(tools.find(t => t.name === n).description.includes(page(n, true))) }
+  for (const [n, few] of [['model', 4600], ['sprite', 2900]]) { const r = await tool(n, { do: 'guide' }); assert.equal(r.text, page(n)); assert.ok(r.text.length < few, `${n}: ${r.text.length} letters are no longer one short page`); const d = tools.find(t => t.name === n).description; assert.match(d, /^Begin with do=guide: one page, all you need for a first recipe\. /); assert.ok(d.length < 800, `${n}: the list carries ${d.length} letters`) }
   // What more than a tenth of the recipes write stands on the page: shapes, settings, functions, materials, colours.
   const has = new Set(page('model').match(/[A-Za-z_]+/g)), d = join(ROOT, 'library/models'), all = readdirSync(d).filter(f => f.endsWith('.txt')), by = {}
   for (const f of all) {

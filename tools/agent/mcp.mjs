@@ -13,14 +13,16 @@ const INSTRUCTIONS = `Bones is a game engine in the Blood language, made to be d
 const READ_ONLY = new Set(['list', 'api', 'docs', 'check', 'lint', 'status', 'state', 'log', 'guide'])
 const LOCAL = new Set([...READ_ONLY, 'compare', 'stop'])
 const MAX_CALLS = 16
-// What the list says about an argument. A long text that several tools share (the steps of an input, the settings of a game) stands whole at one tool,
-// and at the others with its first sentence and the name of that tool: it was 4,000 letters said six times.
-const HOME = { play: 'play', input: 'play', env: 'run' }, first = t => t.split('\n')[0].split(/(?<=\.) /)[0]
-const told = (name, k, s) => HOME[k] && HOME[k] !== name && s.about.length > 150 && OPS[HOME[k]] ? `${first(s.about).replace(/\.$/, '')}, as at the tool ${HOME[k]}${k === 'play' ? ': hold W 2s, press Space, click 320 180' : ''}` : s.about
+// What the list says about an argument. A long text that several tools share (the steps of an input, the settings of a game, an art style) stands whole at one tool,
+// and at the others with its beginning and the name of that tool: it was 4,000 letters said six times.
+const HOME = { play: 'play', input: 'play', env: 'run', style: 'model', idea: 'new' }, first = t => t.split('\n')[0].split(/(?<=\.) |, such as |, for example | \(|; /)[0]
+const told = (name, k, s) => HOME[k] && HOME[k] !== name && OPS[HOME[k]] && (s.about.length > 150 || s.about.length > 100 && OPS[HOME[k]].args[k]?.about === s.about) ? `${first(s.about).replace(/\.$/, '')}, as at the tool ${HOME[k]}${k === 'play' ? ': hold W 2s, press Space, click 320 180' : ''}` : s.about
 const schema = (name, args) => ({ type: 'object', properties: Object.fromEntries(Object.entries(args).map(([k, s]) => [k, { type: s.type, description: told(name, k, s), ...(s.choices ? { enum: s.choices } : {}), ...(s.type === 'object' ? { additionalProperties: { type: 'string' } } : {}) }])), ...(Object.values(args).some(s => s.required) ? { required: Object.keys(args).filter(k => args[k].required) } : {}), additionalProperties: false })
-// A tool with recipes carries the beginning of its page: enough for a first recipe without another call (held by make.test).
-const about = (name, o) => o.begin ? `${o.about}\n${o.begin()}` : o.about
-const tools = Object.entries(OPS).map(([name, o]) => ({ name, description: about(name, o), inputSchema: schema(name, o.args), annotations: { readOnlyHint: READ_ONLY.has(name), openWorldHint: !LOCAL.has(name) } }))
+// A tool with recipes names its page first: one call gives all for a first recipe. The list carried the beginning of both pages, 2,700 letters (held by make.test).
+const about = (name, o) => o.paged ? `Begin with do=guide: one page, all you need for a first recipe. ${o.about}` : o.about
+// A hint is written where it differs from what the protocol takes without it (not read-only, open world): it was 2,400 letters of `false` and `true`.
+const hints = name => ({ ...(READ_ONLY.has(name) ? { readOnlyHint: true } : {}), ...(LOCAL.has(name) ? { openWorldHint: false } : {}) }), some = o => Object.keys(o).length ? { annotations: o } : {}
+const tools = Object.entries(OPS).map(([name, o]) => ({ name, description: about(name, o), inputSchema: schema(name, o.args), ...some(hints(name)) }))
 // `bones mcp --few`: the tools that every game needs, and one for all the others, written as on the command line. A sixth of the letters in a session that never makes a model.
 // Every name is still answered when it is called.
 const FEW = ['guide', 'api', 'new', 'go', 'check', 'test', 'screenshot', 'review', 'playtest', 'run', 'play', 'look', 'state', 'log', 'stop']

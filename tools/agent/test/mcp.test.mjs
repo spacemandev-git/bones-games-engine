@@ -34,8 +34,9 @@ test('the handshake', async () => {
   assert.equal((await c.ask('tools/list')).error.code, -32002); const r = await c.init(); assert.equal(r.protocolVersion, '2025-03-26'); assert.ok(r.capabilities.tools); assert.equal(r.serverInfo.name, 'bones'); assert.deepEqual((await c.ask('ping')).result, {})
   const { tools } = (await c.ask('tools/list')).result; for (const n of ['new', 'check', 'test', 'lint', 'run', 'stop', 'screenshot', 'sheet', 'play', 'profile', 'build', 'list', 'api', 'docs', 'compare', 'playtest', 'assets']) assert.ok(tools.some(t => t.name === n), n)
   const hints = name => tools.find(t => t.name === name).annotations
-  for (const name of ['test', 'preflight', 'compare']) assert.equal(hints(name).readOnlyHint, false)
-  assert.equal(hints('organ').openWorldHint, true)
+  // A hint is written where it differs from what the protocol takes without it: not read-only, open world.
+  for (const name of ['test', 'preflight', 'compare']) assert.ok(!hints(name)?.readOnlyHint)
+  assert.equal(hints('organ'), undefined); assert.deepEqual(hints('check'), { readOnlyHint: true, openWorldHint: false }); assert.deepEqual(hints('compare'), { openWorldHint: false })
   assert.deepEqual(hints('docs'), { readOnlyHint: true, openWorldHint: false })
   for (const t of tools) { assert.equal(t.inputSchema.type, 'object'); assert.equal(t.inputSchema.additionalProperties, false); assert.ok(t.description.length > 15) }
 })
