@@ -300,6 +300,7 @@ bones sculpt guide                                      the one page to begin wi
 bones sculpt look build/knight.txt                      eight pictures, and what is wrong with its line and the cure
 bones sculpt export build/knight.txt --save build/knight.glb
 bones sculpt export build/knight.txt --piece helmet --save build/helmet.glb      a line `wear helmet …` in the text says which parts
+bones sculpt export build/knight.txt --exact --save build/knight.glb      maps as PNG to paint on, nearly twice the bytes
 ```
 
 ## building from pieces

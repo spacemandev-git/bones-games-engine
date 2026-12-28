@@ -1,0 +1,7 @@
+### Added
+- `bones sculpt export` writes three levels of detail that share one set of maps, and the maps as JPEG at 42 decibels: a figure with maps of 2048 takes 5.7 MB instead of 10.1. `--exact` keeps PNG, for who paints on or packs for the card.
+- `gltf.write(…, jpeg: 92)` and `gltf.write_lods(…, jpeg: 92)`; `gltf.read_lods` reads every level of a file; `gltf.notes_of` carries over what a file says of itself.
+- `blocks.cook(…, thrift: 8.0)`: blocks of BC7 and ASTC that pack a quarter to a third smaller for the download.
+
+### Fixed
+- `assets texture MODEL.glb` kept only the finest level of detail and lost the notes of a file (where a piece of armour is worn, its art style). It keeps both.
