@@ -131,6 +131,8 @@ struct Relay {
     /// Direct lines to players beside their WebSockets, each by its client's `link`; and when something last came on it, by `ws.seat`, 0 for who has none.
     lines: ws.Lines
     heard: Vec<u64>
+    /// Cards that came in a rush, one of a client: they are answered with the next step.
+    waiting: Vec<(u64, u8, Vec<u8>)> = []
     lines_at: u64 = 0
 }
 fn Relay.open(o: Order, move pages: Vec<ws.Page>) -> Relay needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
@@ -198,6 +200,10 @@ fn Relay.step(mut r: Relay) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, st
         let _ = r.lines.post(now, mut r.s, now >= r.lines_at + LINES_MS)
         if now >= r.lines_at + LINES_MS { r.lines_at = now }
     }
+    if !r.waiting.is_empty() && r.lines.host.ready() {
+        for w in move std.mem.take(mut r.waiting) { if r.s.is_open(w.0) { r.hub.words.push(w) } }
+        r.answer(now, false)
+    }
     if r.turn == n && r.hub.news && now >= r.round_at + ROUND_MS {
         r.hub.news = false
         r.round_at = now
@@ -234,6 +240,12 @@ fn word(kind: u8, data: [u8]) -> Vec<u8> {
 /// Answers what players say to the relay itself. `line`: it came on their direct line.
 fn Relay.answer(mut r: Relay, now: u64, line: bool) {
     for w in move std.mem.take(mut r.hub.words) {
+        // Whoever comes in a rush waits a moment, or they would ask again only much later.
+        if w.1 == WORD_CARD && !r.lines.host.ready() {
+            r.waiting.retain({ x => x.0 != w.0 })
+            r.waiting.push(move w)
+            continue
+        }
         if w.1 == WORD_PULSE { if line { let _ = r.lines.host.send(w.0, word(WORD_PULSE, [])) } } else if w.1 == WORD_HOME { r.part(w.0) } else if w.1 == WORD_CARD {
             r.heard[ws.seat(w.0)] = 0
             if r.lines.meet(now, w.0, r.s.address_of(w.0), w.2) is .Some(c) { let _ = r.s.send(w.0, word(WORD_CARD, c)) }
