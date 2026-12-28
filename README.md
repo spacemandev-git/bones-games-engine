@@ -312,6 +312,7 @@ Each name links to a README with the API by example, and with measured costs and
 
 ### UI and 2D
 - **[ui](engine/ui/README.md)**: text, bars, menus, settings, dialogue and touch controls; letters that are turned, bent or dance; large text, high contrast and colour-blind palettes; a check that finds layout faults. Texts in several languages from one table, `k.texts(TABLE)`, with a choice in the settings; the menus come in English, and `tools/bones words my_game --lang ar` lists what a language lacks. One call, `speak`, and it writes every language, from Arabic to Thai.
+- **[video](engine/video/README.md)**: films from files, over the whole screen, on things in the world and in the interface; so far in browsers.
 - **[sprite](engine/sprite/README.md)**: 2D games with square, isometric and hex tiles, lights with shadows, platform movement, physics and paths.
 - **[letters](engine/letters/README.md)**: text shaping, from joined Arabic to Devanagari and Thai, with places for the caret; compared with another shaper word by word in 34 scripts, but not yet looked at by people who read them. Glyphs and places only: it draws nothing.
 - **[lines](engine/lines/README.md)**: the rules around it: which way text runs, where a letter ends, where a line may end, in every language. `ui` uses both. `tools/bones font cut` makes a font small: only the letters your texts need.
@@ -462,7 +463,7 @@ The package READMEs name further limits.
 
 ## Packages
 
-82 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+83 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
@@ -471,10 +472,10 @@ The package READMEs name further limits.
 | World | `globe` `stage` `terrain` `voxel` `foliage` `town` `worlds` `pieces` `dungeon` `gen` `plans` `floorplan` `city` `water` `scene` `survey` `surveyed` |
 | Motion | `phys` `vehicle` `cloth` `ruin` `fluid` `anim` `cast` `figure` |
 | Play | `kit` `logic` `nav` `net` `lobby` `rtc` `p256` `ws` `realm` `organ` `graft` `nerve` `wasm` `residents` |
-| Senses | `mixer` `ui` `sprite` `art` `draw` `style` `puppet` `standee` `letters` `lines` `seq` `theatre` |
+| Senses | `mixer` `video` `ui` `sprite` `art` `draw` `style` `puppet` `standee` `letters` `lines` `seq` `theatre` |
 | Making | `model` `live` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` `pilot` `tester` |
 
-How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 41 other suites), `tools/blood lint`.
+How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 42 other suites), `tools/blood lint`.
 Use `tools/blood` instead of `blood`: it limits how many compilers run at once.
 
 ## Contributing

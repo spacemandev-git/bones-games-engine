@@ -269,7 +269,7 @@ if g.level.world.ray(eye, ahead, 80.0, filter) is .Some(h) { let _ = k.hit("shot
 - Another table, a line each: `k.hits("heavy stop=3 push=0.8\nstomp stop=6 cloud=hit_slam\nof slime bits=slime_burst sound=squish")`. `kit.HITS` and `kit.STUFFS` are the tables with every word explained; an effect or a sound of yours by a name in them is played in place of the built-in one.
 - Ten at once push the camera hardly further than one, and flashes after the first are dimmed. Players turn both down in the settings; "reduced motion" stops the shaking.
 - In a game over the net call it where the event is seen, on each machine. Only `still` belongs to the rules, and it is the same everywhere.
-- Look at it: `bones film NAME` in slow steps. Does one see where, how hard, from where and what was hit?
+- Look at it in slow steps: `bones sheet NAME --times "2,2.03,2.07,2.1,2.2,2.4" --play "wait 2s, click"`. Does one see where, how hard, from where and what was hit?
 ## sounds
 packages: mixer
 about: sounds from words, and what is wrong with a sound file
