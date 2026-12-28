@@ -5,6 +5,7 @@ import { ROOT, Refusal, game, hasAgent, rel, busy } from './core.mjs'
 import * as blood from './build.mjs'
 import { program, scenesOf } from './make.mjs'
 import { blocksOf } from './organ.mjs'
+import { judge, told } from '../videos.mjs'
 import { wholeLog } from './link.mjs'
 import { load, save, sheet, suspicious, shrink } from './png.mjs'
 
@@ -48,7 +49,8 @@ export const preflight = ({ session, target, complaints, shotFile }) => ({
         const recipes = want.files.filter(f => f.endsWith('.txt') && !lost.includes(f)).map(f => join(dir, f)), models = walk(dir).filter(f => /\.(glb|gltf|fbx|bvh)$/i.test(f))
         if (recipes.length) { const r = await program(ctx, 'model_demo', ['check', ...recipes, '--in=' + dir]), found = faulty(r.text); const gone = /nor library\/models\/([\w-]+)\.txt/.exec(found)?.[1]; say(r.sig || r.code && !found || /^! cannot be built/m.test(found) ? 'FAIL' : found ? 'WARN' : 'PASS', 'assets', found && gone ? `${found}\nDo: a game takes its files from its assets alone: bones assets use "${gone} ${g}"` : found || (r.sig || r.code ? r.text : `${recipes.length} model recipes are sound`)) }
         if (models.length) { const r = await program(ctx, 'assets_tool', ['check', '--format', ...models]); say(r.code ? 'FAIL' : 'PASS', 'assets', r.code ? r.text : `${models.length} model files are correct`) }
-        if (!lost.length && !recipes.length && !models.length) say('PASS', 'assets', 'nothing to check')
+        const films = told(judge(dir)); for (const f of films) say('WARN', 'assets', f)
+        if (!lost.length && !recipes.length && !models.length && !films.length) say('PASS', 'assets', 'nothing to check')
       })
       await part('sounds', async () => {
         if (want.sounds.length) await blood.build(ctx, 'studio', false)

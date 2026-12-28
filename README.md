@@ -115,10 +115,10 @@ All five are made the same way: you say it in words, the agent writes it, looks 
 ## Quick start
 
 You need macOS on Apple silicon with Xcode's command line tools, Node 20.14 or newer, `cmake`, and LLVM's `lld` for browser builds: `brew install node cmake lld`.
-On Linux: Clang 16 or newer, Node 20.14 or newer, `cmake`, `lld` 23 for browser builds, `zip` for releases, a Vulkan driver, and the development packages of X11 or Wayland and of sound. On Debian and Ubuntu, before you begin:
+On Linux: Clang 16 or newer, Node 20.14 or newer, `cmake`, `make`, `lld` 23 for browser builds, `zip` for releases, a Vulkan driver, and the development packages of X11 or Wayland and of sound. On Debian and Ubuntu, before you begin:
 
 ```sh
-sudo apt install git curl clang lld cmake unzip zip xz-utils binutils pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libudev-dev libdbus-1-dev
+sudo apt install git curl clang lld cmake make unzip zip xz-utils binutils pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libudev-dev libdbus-1-dev
 ```
 
 Node and `lld` are often older there: [Linux](docs/LINUX.md) says where to get them, and what to do without administrator rights. `tools/fetch-native.sh` names the packages of Fedora and Arch if something is missing.
@@ -312,8 +312,8 @@ Each name links to a README with the API by example, and with measured costs and
 - **[mixer](engine/mixer/README.md)**: sounds from words, footsteps and impacts by material, engines, composed music that follows the action, sound with a place in the world, rooms, buses, and analysis in words and pictures for agents that cannot hear.
 
 ### UI and 2D
+- **[video](engine/video/README.md)**: films from files, as an opening, as a cutscene with subtitles, on a television in the world or in a page; `tools/bones video add film.mov my_game` makes what plays in every browser and on every system. A game without one carries nothing of it.
 - **[ui](engine/ui/README.md)**: text, bars, menus, settings, dialogue and touch controls; letters that are turned, bent or dance; large text, high contrast and colour-blind palettes; a check that finds layout faults. Texts in several languages from one table, `k.texts(TABLE)`, with a choice in the settings; the menus come in English, and `tools/bones words my_game --lang ar` lists what a language lacks. One call, `speak`, and it writes every language, from Arabic to Thai.
-- **[video](engine/video/README.md)**: films from files, over the whole screen, on things in the world and in the interface; so far in browsers.
 - **[sprite](engine/sprite/README.md)**: 2D games with square, isometric and hex tiles, lights with shadows, platform movement, physics and paths.
 - **[letters](engine/letters/README.md)**: text shaping, from joined Arabic to Devanagari and Thai, with places for the caret; compared with another shaper word by word in 34 scripts, but not yet looked at by people who read them. Glyphs and places only: it draws nothing.
 - **[lines](engine/lines/README.md)**: the rules around it: which way text runs, where a letter ends, where a line may end, in every language. `ui` uses both. `tools/bones font cut` makes a font small: only the letters your texts need.
@@ -465,7 +465,7 @@ The package READMEs name further limits.
 
 ## Packages
 
-85 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+84 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
@@ -477,7 +477,7 @@ The package READMEs name further limits.
 | Senses | `mixer` `video` `ui` `sprite` `art` `draw` `style` `puppet` `standee` `letters` `lines` `seq` `theatre` |
 | Making | `model` `live` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` `pilot` `tester` `sculpt` |
 
-How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 43 other suites), `tools/blood lint`.
+How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 44 other suites), `tools/blood lint`.
 Use `tools/blood` instead of `blood`: it limits how many compilers run at once.
 
 ## Contributing
