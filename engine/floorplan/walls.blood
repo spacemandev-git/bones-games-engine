@@ -16,6 +16,9 @@ struct Found {
     loose: Vec<math.Vec2> = []
     /// Places where a wall bends a little: many of them are a curve.
     bends: Vec<math.Vec2> = []
+    /// The work done, which the tests keep an eye on: wall ends looked for on the picture, and pairs of walls held against each other.
+    asked: u64 = 0
+    held: u64 = 0
 }
 /// A point of the level drawing on the picture.
 fn Found.on_picture(f: Found, p: math.Vec2) -> math.Vec2 { turned(p, f.turn.0, f.turn.1) }
@@ -62,31 +65,46 @@ fn unite(a: plans.Wall, b: plans.Wall) -> plans.Wall {
     plans.Wall { a: p, b: q, thick: l.thick + (s.thick - l.thick) * k }
 }
 
-fn drop(mut v: Vec<plans.Wall>, i: u64) {
-    v[i] = v[v.len() - 1]
-    v.truncate(v.len() - 1)
+fn drop<T>(mut v: Vec<T>, i: u64) {
+    let n = v.len() - 1
+    v.swap(i, n)
+    v.truncate(n)
 }
-/// Joins walls in one line that continue through ink: a cross wall interrupts one face only.
-fn Found.fuse(f: Found, mut kept: Vec<plans.Wall>) {
+/// Joins the last wall with those in one line that continue through ink: a cross wall interrupts one face only. The others
+/// have been through this. Returns the walls that went (false) and came (true).
+fn Found.fuse(mut f: Found, mut kept: Vec<plans.Wall>) -> Vec<(plans.Wall, bool)> {
+    let changes: Vec<(plans.Wall, bool)> = []
+    // Two walls that did not join before do not join now: one of a pair must be new to its place. In rising order.
+    let fresh: Vec<u64> = [kept.len() - 1]
     let busy = true
     while busy {
         busy = false
         for i in 0..kept.len() {
-            for j in 0..i {
+            let all = fresh.contains(i)
+            for k in 0..(if all { i } else { fresh.len() }) {
+                let j = if all { k } else { fresh[k] }
+                if j >= i { break }
                 let (a, b) = (kept[i], kept[j])
+                f.held += 1
                 if !in_line(a, b) { continue }
                 let (u, v) = (a.local(b.a).x, a.local(b.b).x)
                 let (lo, hi) = (u.min(v), u.max(v))
                 let between = if lo > a.length() { (a.length(), lo) } else if hi < 0.0 { (hi, 0.0f32) } else { (0.0f32, 0.0f32) }
                 if between.1 > between.0 && f.filled(a.point(between.0), a.point(between.1)) < 0.96 { continue }
                 kept[j] = unite(a, b)
+                changes.push((a, false))
+                changes.push((b, false))
+                changes.push((kept[j], true))
                 drop(mut kept, i)
+                let next = [n for n in 0..kept.len() if n == i || n == j || fresh.contains(n)]
+                fresh = next
                 busy = true
                 break
             }
             if busy { break }
         }
     }
+    changes
 }
 /// Pairs opposite borders with ink between them into walls, then joins those in one line.
 fn Found.pair(mut f: Found, least: f32, most: f32) {
@@ -116,15 +134,15 @@ fn Found.pair(mut f: Found, least: f32, most: f32) {
     }
     let used: Vec<bool> = Vec.filled(found.len(), false)
     let kept: Vec<plans.Wall> = []
+    // How many of the kept walls each find is in line with.
+    let follows: Vec<u32> = Vec.filled(found.len(), 0u32)
     loop {
         // The most wall-like first; stubs go with the wall they continue.
         let (best, most_like) = (found.len(), 0.0f32)
         for i in 0..found.len() {
             if used[i] { continue }
             let k = found[i].0
-            let follows = false
-            if k < 3.5 { for w in kept { if in_line(w, found[i].1) { follows = true } } }
-            if follows { k = 3.45 } else if k < 1.2 { continue }
+            if k < 3.5 && follows[i] > 0 { k = 3.45 } else if k < 1.2 { continue }
             if k > most_like {
                 most_like = k
                 best = i
@@ -144,7 +162,15 @@ fn Found.pair(mut f: Found, least: f32, most: f32) {
         }
         if hidden * 2 < n {
             kept.push(w)
-            f.fuse(mut kept)
+            let changes = f.fuse(mut kept)
+            changes.push((w, true))
+            for i in 0..found.len() {
+                if used[i] || found[i].0 >= 3.5 { continue }
+                let (came, went) = (0u32, 0u32)
+                for c in changes { if in_line(c.0, found[i].1) { if c.1 { came += 1 } else { went += 1 } } }
+                f.held += changes.len()
+                follows[i] = follows[i] + came - went
+            }
         }
         continue
     }
@@ -249,61 +275,88 @@ fn Found.tip(f: Found, w: plans.Wall, far: bool) -> (math.Vec2, math.Vec2) {
 fn wall_end(w: plans.Wall, far: bool) -> (math.Vec2, math.Vec2) { if far { (w.b, w.dir()) } else { (w.a, w.dir().neg()) } }
 fn stretch_wall(mut w: plans.Wall, far: bool, p: math.Vec2) { if far { w.b = p } else { w.a = p } }
 
+/// A short bar that may be a piece of wall: where the ink goes on beyond its ends, and how many walls it was held against.
+@derive(Copy) struct Piece { w: plans.Wall, near: Option<math.Vec2>, far: Option<math.Vec2>, tried: u64 = 0 }
+fn Found.beyond(f: Found, w: plans.Wall, far: bool) -> Option<math.Vec2> {
+    let (e, d) = f.tip(w, far)
+    if f.free(e, d, w.thick) { return .None }
+    .Some(e.add(d.scale(2.5)))
+}
+fn Piece.touches(p: Piece, r: plans.Wall) -> bool {
+    if p.near is .Some(e) { if body(r, e, 2.0, r.thick + 3.0) { return true } }
+    if p.far is .Some(e) { if body(r, e, 2.0, r.thick + 3.0) { return true } }
+    in_line(r, p.w)
+}
+/// A wall with the gaps at its two ends. Walls are numbered as they come: `tried` is the last that did not fit those gaps, 0 before the first look.
+struct Run { w: plans.Wall, near: Option<Gap>, far: Option<Gap>, born: u64, tried: u64 = 0 }
+fn Found.run(f: Found, w: plans.Wall, window: f32, born: u64) -> Run { Run { w, near: f.gap_from(w, false, window), far: f.gap_from(w, true, window), born } }
+
 /// Extends every wall to the walls it meets, and bridges gaps. `door` and `window` are the widest gaps allowed, pixels.
 /// Bars shorter than `scrap` that neither touch nor continue a wall are letters or furniture.
 fn Found.join(mut f: Found, door: f32, window: f32, scrap: f32) {
     let real = [w for w in f.walls if w.length() > scrap]
-    let short = [w for w in f.walls if w.length() <= scrap]
+    let short = [Piece { w, near: f.beyond(w, false), far: f.beyond(w, true) } for w in f.walls if w.length() <= scrap]
+    f.asked += short.len() * 2
+    // After each piece kept the search begins again at the first one, but only the walls that are new to a piece can change its case.
     let more = true
     while more {
         more = false
         for i in 0..short.len() {
-            let w = short[i]
-            let keep = false
-            for r in real {
-                if in_line(r, w) { keep = true }
-                for far in [false, true] {
-                    let (e, d) = f.tip(w, far)
-                    if !f.free(e, d, w.thick) && body(r, e.add(d.scale(2.5)), 2.0, r.thick + 3.0) { keep = true }
-                }
-            }
+            let keep = for j in short[i].tried..real.len() {
+                f.held += 1
+                if short[i].touches(real[j]) { break true }
+            } else { false }
+            short[i].tried = real.len()
             if keep {
-                real.push(w)
+                real.push(short[i].w)
                 drop(mut short, i)
                 more = true
                 break
             }
         }
     }
-    f.walls = real
-    // First the gaps between walls in one line, which then become one wall.
+    // First the gaps between walls in one line, which then become one wall. Again only what is new is looked at after each.
+    let runs = [f.run(w, window, 1) for w in real]
+    f.asked += runs.len() * 2
+    let (last, newest) = (1u64, 0u64)
     let busy = true
     while busy {
         busy = false
-        for i in 0..f.walls.len() {
-            for far in [false, true] {
-                let Option.Some(g) = f.gap_from(i, far, window) else { continue }
-                for j in 0..f.walls.len() {
-                    if j == i || !in_line(f.walls[i], f.walls[j]) || !body(f.walls[j], g.q, 2.0, 8.0) { continue }
+        for i in 0..runs.len() {
+            let (w, tried) = (runs[i].w, runs[i].tried)
+            if tried == last { continue }
+            let (from, to) = if tried > 0 && tried + 1 == last { (newest, newest + 1) } else { (0u64, runs.len()) }
+            for o in [runs[i].near, runs[i].far] {
+                let Option.Some(g) = o else { continue }
+                for j in from..to {
+                    if j == i || runs[j].born <= tried { continue }
+                    f.held += 1
+                    if !body(runs[j].w, g.q, 2.0, 8.0) || !in_line(w, runs[j].w) { continue }
                     if g.lines == 0 && g.width() > door { continue }
                     f.gaps.push(g)
-                    f.walls[i] = unite(f.walls[i], f.walls[j])
-                    drop(mut f.walls, j)
+                    last += 1
+                    runs[i] = f.run(unite(w, runs[j].w), window, last)
+                    f.asked += 2
+                    drop(mut runs, j)
+                    // The last one has moved into the free place.
+                    newest = if i == runs.len() { j } else { i }
                     busy = true
                     break
                 }
                 if busy { break }
             }
             if busy { break }
+            runs[i].tried = last
         }
     }
+    f.walls = [r.w for r in runs]
     let was = [w for w in f.walls]
     for i in 0..was.len() {
         for far in [false, true] {
             let w = was[i]
             let (e, d) = f.tip(w, far)
             let start = e
-            let gap = f.gap_from(i, far, window)
+            let gap = f.gap_from(f.walls[i], far, window)
             let free = f.free(e, d, w.thick)
             if free {
                 let Option.Some(g) = gap else {
@@ -369,9 +422,8 @@ fn Found.free(f: Found, e: math.Vec2, d: math.Vec2, thick: f32) -> bool {
     for v in [-0.2f32, 0.0f32, 0.2f32] { if !f.ink(e.add(d.scale(2.5)).add(plans.right(d).scale(v * thick))) { return true } }
     false
 }
-/// The gap that begins where wall `i` ends, up to the next ink along its line.
-fn Found.gap_from(f: Found, i: u64, far: bool, limit: f32) -> Option<Gap> {
-    let w = f.walls[i]
+/// The gap that begins where a wall ends, up to the next ink along its line.
+fn Found.gap_from(f: Found, w: plans.Wall, far: bool, limit: f32) -> Option<Gap> {
     let (e, d) = f.tip(w, far)
     let n = plans.right(d)
     if !f.free(e, d, w.thick) { return .None }
