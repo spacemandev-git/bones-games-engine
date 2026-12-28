@@ -30,8 +30,8 @@ struct Shape { name: str, looks: cast.Options, skins: Vec<Flesh> = [], lines: Ve
 struct Sway { key: str, who: cast.Actor, same: Vec<i32>, was: Vec<math.Mat4> = [] }
 /// A body that shows only what is not covered. Its models, each with its `gfx.Batch.mark`, are made when nothing is being drawn, a mesh at a time; until all are there the old things are worn.
 struct Trim { key: str, body: u64, cover: Unseen, left: Vec<Vec<u32>> = [], models: Vec<(u32, u32)> = [], done: bool = false, used: u64 }
-/// A piece by its words, slot and body; without one while it is on its way, and for good when there is nothing to see or something was wrong.
-struct Made { key: str, piece: Option<Piece> = Option.None, hides: Hidden = Hidden {}, done: bool = false }
+/// A piece by its words, slot and body; without one while it is on its way, and for good when there is nothing to see or something was wrong. `used`: the frame in which somebody last asked for it.
+struct Made { key: str, used: u64 = 0, piece: Option<Piece> = Option.None, hides: Hidden = Hidden {}, done: bool = false }
 /// Who asked for a piece: all of the body that it needs to know.
 struct Order { key: str, what: str, name: str, slot: str, hides: str, over: bool, shape: u32, rig: anim.Rig, sockets: Vec<cast.Socket>, eyes: f32, later: bool }
 /// A piece in the making: woven by `job` or brought by `file`, then `models`, then what it covers, then its models go to the graphics card one at a time.
@@ -233,16 +233,17 @@ fn Actor.put_on_order(mut a: Actor, mut k: Kit, slot: str, t: logic.Thing, armou
     let (hides, over) = (k.gear.fact(t.name, "hides"), armour && ["back", "neck", "waist"].any({ s => s == slot }))
     let key = "${t.what}|$slot|$hides|$over|${a.wears.shape}"
     if !later { a.wears.want.push((slot.clone(), key.clone())) }
-    if k.rack.pieces.any({ m => m.key == key }) {
+    for m in mut k.rack.pieces { if m.key == key {
+        m.used = k.app.frame
         if !later { k.rack.hurry(key) }
         return
-    }
+    } }
     if later && k.rack.ahead.any({ o => o.key == key }) { return }
     for c in a.dressed {
         let o = Order { key: key.clone(), what: t.what.clone(), name: t.name.clone(), slot: slot.clone(), hides: hides.clone(), over, shape: a.wears.shape, rig: c.cast.rig.clone(), sockets: c.cast.sockets.clone(), eyes: c.cast.eyes, later }
         if later { k.rack.ahead.push(move o) } else {
             k.rack.ahead = [q.clone() for q in k.rack.ahead if q.key != key]
-            k.rack.pieces.push(Made { key: key.clone() })
+            k.rack.pieces.push(Made { key: key.clone(), used: k.app.frame })
             k.rack.asked.push(move o)
         }
         return
@@ -281,10 +282,17 @@ fn Actor.follow(mut a: Actor, mut k: Kit) {
         a.tidy(mut k, line)
         a.order(mut k)
     }
-    if a.wears.waits { a.take_on(mut k) } else if !a.wears.under.is_empty() { for t in mut k.rack.trims { if t.key == a.wears.under {
-        t.used = k.app.frame
-        return
-    } } }
+    if a.wears.waits { a.take_on(mut k) } else if !a.wears.under.is_empty() {
+        for t in mut k.rack.trims { if t.key == a.wears.under {
+            t.used = k.app.frame
+            return
+        } }
+        // Nobody saw them for so long that their body was given away, and perhaps what they wear.
+        a.wears.under = ""
+        a.wears.bare.clear()
+        a.wears.on = [q.clone() for q in a.wears.on if k.rack.pieces.any({ m => m.key == q.1 })]
+        a.order(mut k)
+    }
 }
 /// Draws from now on what is ready, all at once with the body as it is under it. In a slot whose new piece is still on its way the old one stays.
 fn Actor.take_on(mut a: Actor, mut k: Kit) {
@@ -441,6 +449,21 @@ fn Kit.sew_on(mut k: Kit) needs { rhi.Host, plat.Plat } {
     k.spare.spend(plat.Plat.now_ms() - from)
     let now = k.app.frame
     if k.rack.trims.len() > 48 { k.drop_trims() { t => t.used + 300 < now } }
+    if k.rack.pieces.len() > KEPT { k.drop_piece(now % k.rack.pieces.len()) }
+}
+/// So many pieces stay whether somebody wears them or not. Of more, those go that nobody has worn or asked for in half a minute.
+const KEPT: u64 = 96
+const IDLE: u64 = 1800
+/// Looks at one piece in a frame.
+fn Kit.drop_piece(mut k: Kit, i: u64) needs { rhi.Host } {
+    let m = k.rack.pieces[i]
+    if !m.done || k.rack.trims.any({ t => t.key.contains(m.key) }) {
+        k.rack.pieces[i].used = k.app.frame
+        return
+    }
+    if m.used + IDLE > k.app.frame { return }
+    if m.piece is .Some(p) { for q in p.models.clone() { k.batch.remove(q) } }
+    let _ = k.rack.pieces.try_remove(i)
 }
 fn Kit.drop_trims(mut k: Kit, old: Trim -> bool) needs { rhi.Host } {
     let left: Vec<Trim> = []
@@ -477,7 +500,7 @@ fn Kit.sew(mut k: Kit, mut s: par.Share) needs { rhi.Host, plat.Plat } {
     for t in std.mem.take(mut k.rack.said) { k.tell(t) }
     // One at a time, and only when all is done that somebody waits for.
     if !s.endless() && s.open() && k.showing && k.rack.asked.is_empty() && k.rack.files.is_empty() && k.rack.sewing.len() == 0 && k.rack.ahead.try_remove(0) is .Some(o) {
-        k.rack.pieces.push(Made { key: o.key.clone() })
+        k.rack.pieces.push(Made { key: o.key.clone(), used: k.app.frame })
         k.rack.asked.push(move o)
     }
     let asked = std.mem.take(mut k.rack.asked)

@@ -395,11 +395,11 @@ let armour = g.k.gear.sum(g.hero.worn(), "armour")  // for your rules; one thing
 g.hero.ready(mut g.k, ["gold helmet"])              // makes it ahead: a chest that opens, a shop. A hero's list (up to 40, six of them files) comes ready by itself
 ```
 Nothing else to do: what is worn moves with the body, throws its shadow, and what lies under it is not drawn. A blow or a walk goes on through a change. Until a new thing is made, a few pictures, the old one stays.
-A thing is made for one body, so ten guards of one recipe share theirs. It takes about 0.08 MB for each shape of body; a sculpted model with pictures of 1,024 about 20 MB on the graphics card, once.
+A thing is made for one body, so ten guards of one recipe share theirs, and people of other heights or builds each have their own: about 0.08 MB a piece. A sculpted model with pictures of 1,024 takes about 20 MB on the graphics card, once. Beyond 96 pieces, those that nobody wore for half a minute are given away and made anew when somebody wants them.
 
 **In a scene:** `npc who=baker-3 wears="head=steel helmet; main hand=iron sword"`.
 
-**Your own model** (`file helmet.glb`): modelled around our figure, with its joints (`bones model guide`), it bends with the body. Without joints it sits on the one joint of its slot: head, hand, back. `bones sculpt` pieces fit as they are. Say `hides=hair` or `hides=nothing` when what lies under it should go or stay. A game that is built for players gets such files ready made and small.
+**Your own model** (`file helmet.glb`): modelled around our figure, with its joints (`bones model guide`), it bends with the body. Without joints it sits on the one joint of its slot: head, hand, back. It grows with the height of who wears it. To slim and stout people it is fitted when its note `gear` says how wide the body it was made round is, half width and half depth in metres: `body=hips:0.172,0.110;chest:0.178,0.113`. Say `hides=hair` or `hides=nothing` when what lies under it should go or stay. A game that is built for players gets such files ready made and small.
 
 **Saving:** `@derive(logic.State) pub struct Kept { bag: Vec<str> = [], worn: str = "" }`, `logic.save("me", kept, 1)`, `logic.load("me", mut kept)`, then `g.hero.wear(mut g.k, kept.worn)`.
 
@@ -576,6 +576,28 @@ bones world many games/my_game/assets/isle.scene          the same for a scene, 
 bones world many my_game                                  your own maker, once it has `pub fn survey_of(n: u64) -> survey.World`: engine/survey/README.md
 bones world many "river village" --seed 7 --at 12,0,-3    one in large, looking at the spot a finding names
 ```
+
+## space
+packages: space
+about: planets, moons, rings, asteroids, nebulae and stars, from a few words
+A few lines in a scene are enough; a game made with `--kind third` needs `sky: false` in its `kit.KitDesc` and no ground:
+```
+entity heavens
+  sun azimuth=118 height=14
+  stars milky_way
+  nebula #a8506a #5a98b8 dense=0.5
+entity home at=0,0,-900
+  planet earthlike seed=4 radius=300 clouds=0.5 air #6fa8ff night_lights
+  asteroids belt n=400
+entity giant at=4000,300,-9000
+  planet gas bands=9 storm radius=2400
+  rings
+```
+1. Put this in, then `bones screenshot NAME`. Save the scene while the game runs and it follows.
+2. Try seeds first: each is another world, and one of five is usually the one. Then the kind (`earthlike ocean desert rock ice lava gas toxic`, or `mars`, `saturn` …), then single numbers.
+3. The sun makes the picture: `azimuth` to the side of the planet gives a line between day and night, behind it a glowing rim.
+4. Something small in front gives the size: a ship, a moon, a belt.
+`games/show_space` is a whole game of it with a ship to copy; the recipes `homeworld`, `ringed`, `rocks` and `nebula` do the same from code and tell what a ship hits.
 
 ## dungeon
 packages: dungeon
