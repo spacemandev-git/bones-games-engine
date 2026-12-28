@@ -28,6 +28,8 @@ The player's side is a `Journey` in place of a `Visit`: `pump`, `steps`, `drive`
 
 **What a game must not do across a border.** Trade: ask `z.both_here(a, b)` first, and save both with `z.save_both`. Keep a trade or a ride open while one of them leaves: `pack` ends it. Expect a deed to arrive for certain: if the other zone dies just then, it is lost.
 
+**Hits and secrets at a border.** A shot meets those of the other zone too, where the shooter saw them; send the wound with `zones.send`. They stand upright there: height, `Place.turn` and `Place.group` do not cross. Of the hidden numbers those for keys hold on both sides; those for the owner reach people about themselves, but not the owner of a thing; those for a group are told to nobody beyond the border. A thing with a `Place.key` is not shown across at all. **`Server.hide` does not cross: the other zone has to say it for its own viewers.**
+
 **When a zone dies** its players stand still until it runs again, and are then where they were up to two seconds before; the others play on, and the border to it is closed. Nobody is lost or doubled, also when it dies in the middle of a crossing.
 **When a server's machine stalls** for a moment, other players freeze and then jump ahead by the distance they walked meanwhile. Your own figure stays where you moved it, unless the stall lasts about a second or more.
 **All zones of a world must run the same build.** What they say to each other has a version (3 at present), and the roads between zones of different versions stay closed. To update, stop all, then start all.

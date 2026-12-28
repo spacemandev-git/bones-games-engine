@@ -53,6 +53,8 @@ const REST: u32 = 10
     /// `Stage.era` of what was sent last, 0 when that was lost; the same for the rare numbers.
     era: u32 = 0, dressed: u32 = 0
     since: u32 = 0
+    /// Which of the hidden numbers they were told when it was sent last.
+    clear: u32 = 0
     /// The `Stage.era` in which they came to have it.
     from: u32 = 0
     kind: u8 = 0, live: bool = false, leaving: bool = false
@@ -108,7 +110,7 @@ pub struct Viewer {
     asked: bool = false
     packets: Vec<Vec<u8>> = []
 }
-@derive(Copy) struct Near { slot: u32, far: f32, back: bool, id: u32 }
+@derive(Copy) struct Near { slot: u32, far: f32, back: bool }
 @derive(Copy) struct Wish { handle: u32, step: u32 }
 /// Room to work in, used again for each viewer.
 struct Desk {
@@ -199,6 +201,7 @@ fn Viewer.hold(mut v: Viewer, w: Stage, slot: u32) -> u64 {
         for _ in 0..w.shape.often.to_u64() { v.have.push(0) }
         for _ in 0..w.shape.hidden() { v.told.push(0) }
     }
+    if w.shape.veil != 0 { v.forget_told(w, h) }
     let t = w.things[slot.to_u64()]
     v.held[h] = Held { id: t.id, slot, born: t.born, since: w.tick, from: w.era, kind: t.kind, live: true }
     v.count += 1
@@ -217,14 +220,14 @@ fn Desk.lay(mut d: Desk, w: Stage, v: Viewer) {
     d.clear.clear()
     let open = if w.shape.veil == 0 { 0 } else { w.shape.opened(v.keys) }
     for h in 0..v.held.len() {
-        d.add(open)
+        d.add(w, open)
         let x = v.held[h]
         // With secrets nothing comes back into its old place: that would tell that it is still the same.
         if x.live && (!x.leaving || !w.guarded && w.things[x.slot.to_u64()].born == x.born) { d.find.set(x.slot, h.to_u32()) }
     }
 }
-fn Desk.add(mut d: Desk, open: u32) {
-    d.clear.push(open)
+fn Desk.add(mut d: Desk, w: Stage, open: u32) {
+    if w.shape.veil != 0 { d.clear.push(open) }
     d.far.push(-1.0)
     d.back.push(false)
     d.news.push(0)
@@ -255,12 +258,12 @@ fn Viewer.survey(mut v: Viewer, w: Stage, mut d: Desk) {
             if h == NONE.to_u64() || v.held[h].born != w.things[t.slot.to_u64()].born {
                 if v.count >= 65000 { break }
                 h = v.hold(w, t.slot)
-                if h == d.far.len() { d.add(open) }
+                if h == d.far.len() { d.add(w, open) }
                 d.find.set(t.slot, h.to_u32())
             }
             d.far[h] = if group && d.far[h] != 0.0 { inner } else { 0.0 }
             d.own[h] = d.own[h] || !group
-            d.clear[h] |= if group { w.shape.shared } else { w.shape.veil }
+            if w.shape.veil != 0 { d.clear[h] |= if group { w.shape.shared } else { w.shape.veil } }
             d.news[h] = w.things[t.slot.to_u64()].changed
             d.acts[h] = w.things[t.slot.to_u64()].acted
         }
@@ -271,6 +274,9 @@ fn Viewer.survey(mut v: Viewer, w: Stage, mut d: Desk) {
     let per = RINGS.to_f32() / inner
     let total: u64 = 0
     let wide = w.desc.radius + w.desc.margin
+    let (height, layer, guarded, blind) = (w.desc.height, at.layer, w.guarded, v.blind_to.count != 0)
+    let (era, most) = (w.era, RINGS - 1)
+    let (ahead_x, ahead_z) = (v.ahead_x, v.ahead_z)
     let (x0, x1, z0, z1) = (g.square(at.x - wide), g.square(at.x + wide), g.square(at.z - wide), g.square(at.z + wide))
     if !g.from.is_empty() { for cz in z0..=z1 { for cx in x0..=x1 {
         let b = g.bucket(cx, cz, at.layer).to_u64()
@@ -280,13 +286,13 @@ fn Viewer.survey(mut v: Viewer, w: Stage, mut d: Desk) {
             let r = w.kinds[(p.kind & 255).to_u64()].reach
             let true_far = dx * dx + dz * dz
             let far = true_far / (r * r)
-            if !(far <= outer) || p.layer != at.layer { continue }
-            if w.desc.height > 0.0 && (p.y - at.y).abs() > w.desc.height { continue }
-            if w.guarded && (p.kind >> 16 != 0 || v.blind_to.count != 0) {
+            if !(far <= outer) || p.layer != layer { continue }
+            if height > 0.0 && (p.y - at.y).abs() > height { continue }
+            if guarded && (p.kind >> 16 != 0 || blind) {
                 let t = w.things[p.slot.to_u64()]
                 if !v.may_see(t.id, t.at.key, t.owner == v.uid || at.group != 0 && t.at.group == at.group) { continue }
             }
-            let back = true_far > 36.0 && dx * v.ahead_x + dz * v.ahead_z < 0.0
+            let back = true_far > 36.0 && dx * ahead_x + dz * ahead_z < 0.0
             let h = d.find.find(p.slot)
             let mine = h != NONE && v.held[h.to_u64()].born == p.born
             if mine {
@@ -294,12 +300,12 @@ fn Viewer.survey(mut v: Viewer, w: Stage, mut d: Desk) {
                 if !d.own[i] { d.far[i] = far }
                 d.back[i] = back
                 d.news[i] = p.changed
-                d.acts[i] = if (p.kind >> 8) & 255 < LONG_AGO { w.era - ((p.kind >> 8) & 255) } else { 0 }
+                d.acts[i] = if (p.kind >> 8) & 255 < LONG_AGO { era - ((p.kind >> 8) & 255) } else { 0 }
             }
             if far <= inner {
                 total += 1
-                d.rings[std.num.min((far * per).to_u64(), RINGS - 1)] += 1
-                if !mine { d.near.push(Near { slot: p.slot, far, back, id: 0 }) }
+                d.rings[std.num.min((far * per).to_u64(), most)] += 1
+                if !mine { d.near.push(Near { slot: p.slot, far, back }) }
             }
         }
     } } }
@@ -342,14 +348,14 @@ fn Viewer.survey(mut v: Viewer, w: Stage, mut d: Desk) {
     if w.guarded {
         // By their numbers: where they lie in memory, and when they came, depends on what this viewer may not know of.
         d.near.retain({ n => n.far <= enter })
-        for n in mut d.near { n.id = w.things[n.slot.to_u64()].id }
-        d.near.sort_by({ a, b => by_id(a.id, b.id) })
+        let things = w.things
+        d.near.sort_by({ a, b => by_id(things[a.slot.to_u64()].id, things[b.slot.to_u64()].id) })
     }
     for n in d.near {
         if n.far > enter || here >= w.desc.most || v.count >= 65000 { continue }
         here += 1
         let h = v.hold(w, n.slot)
-        if h == d.far.len() { d.add(open) }
+        if h == d.far.len() { d.add(w, open) }
         d.far[h] = n.far
         d.back[h] = n.back
         d.news[h] = w.things[n.slot.to_u64()].changed
@@ -361,12 +367,17 @@ fn Viewer.choose(mut v: Viewer, w: Stage, mut d: Desk, packet: u64) {
     let tick = w.tick
     let radius = w.desc.radius
     let slow = (w.desc.far_every - 1).to_f32()
+    let hidden = w.shape.hidden()
     d.wishes.clear()
     if d.steps.len() != STEPS + 1 { d.steps = Vec.filled(STEPS + 1, 0u32) } else { for i in 0..STEPS + 1 { d.steps[i] = 0 } }
     for h in 0..v.held.len() {
         let x = v.held[h]
         if !x.live { continue }
-        if w.guarded && !x.leaving { d.unveil(w, v, h) }
+        if w.guarded && !x.leaving {
+            // Nor what a thing did before they saw it.
+            if d.acts[h] <= x.from { d.acts[h] = 0 }
+            if hidden != 0 && x.sent != 0 && (d.clear[h] | x.clear) != 0 { d.unveil(w, v, h, hidden) }
+        }
         let step: u32 = 0
         if x.leaving {
             if x.era != 0 { continue }
@@ -411,6 +422,7 @@ fn Viewer.choose(mut v: Viewer, w: Stage, mut d: Desk, packet: u64) {
     let (total, limit) = (w.desc.budget * 8, packet * 8)
     let (used, before, new, first) = (frame, 0u64, 0u64, true)
     d.parts = 1
+    let (n, secret, row): (u64, bool, [i32; 32]) = (w.shape.count.to_u64(), w.shape.veil != 0, [0i32; 32])
     for pass in 0..2u64 {
         let skipped = false
         for i in 0..d.order.len() {
@@ -418,10 +430,12 @@ fn Viewer.choose(mut v: Viewer, w: Stage, mut d: Desk, packet: u64) {
             if d.act[h] != 0 { continue }
             let x = v.held[h]
             let act: u8 = if x.leaving { 3 } else if x.base == 0 { 2 } else { 1 }
-            let hide = w.shape.veil & ~d.clear[h]
-            let cost = step_size + (if act == 3 { 2 } else if act == 2 { v.whole_size(w, x, hide) } else {
-                d.marks[h] = v.changes(w, x, h, hide)
-                v.changes_size(w, x, h, d.marks[h], hide)
+            let a = x.slot.to_u64() * n
+            if secret && d.clear[h] != 0 { w.told_all(a, d.clear[h], mut row) }
+            let now = if !secret { w.values[a..a + n] } else if d.clear[h] == 0 { w.bare[a..a + n] } else { row[0..n] }
+            let cost = step_size + (if act == 3 { 2 } else if act == 2 { v.whole_size(w, x, now) } else {
+                d.marks[h] = v.changes(w, x, h, now)
+                v.changes_size(w, x, h, d.marks[h], now)
             })
             // Newcomers take at most half at first, so that those already there keep moving.
             if act == 2 && pass == 0 && new + cost > total / 2 && !d.own[h] {
@@ -445,26 +459,26 @@ fn Viewer.choose(mut v: Viewer, w: Stage, mut d: Desk, packet: u64) {
         if !skipped { return }
     }
 }
-/// Which of the often changing numbers differ from what they have; the bit above says that the rare ones come along.
-@inline fn Viewer.changes(v: Viewer, w: Stage, x: Held, h: u64, hide: u32) -> u64 {
+/// Which of the often changing numbers differ from what they have; the bit above says that the rare ones come along. `now`: all numbers of the
+/// thing, as this viewer is told them.
+@inline fn Viewer.changes(v: Viewer, w: Stage, x: Held, h: u64, now: [i32]) -> u64 {
     let (m, n) = (w.shape.often.to_u64(), w.shape.count.to_u64())
-    let (a, b) = (x.slot.to_u64() * n, h * m)
+    let b = h * m
     let mask: u64 = 0
-    for f in 0..m { if w.told(a, f, hide) != v.have[b + f] { mask |= 1u64 << f } }
-    if m < n && (w.things[x.slot.to_u64()].dressed > x.dressed || w.shape.veil != 0 && v.redressed(w, x, h, hide)) { mask |= 1u64 << m }
+    for f in 0..m { if now[f] != v.have[b + f] { mask |= 1u64 << f } }
+    if m < n && (w.things[x.slot.to_u64()].dressed > x.dressed || w.shape.veil != 0 && v.redressed(w, h, now)) { mask |= 1u64 << m }
     mask
 }
 /// Bits of a number in full.
 @inline fn Shape.whole(s: Shape, f: u64, v: i32) -> u64 { if s.bits[f] != 0 { s.bits[f].to_u64() } else { varint_size(zigzag(v.to_i64())) } }
-fn Viewer.whole_size(v: Viewer, w: Stage, x: Held, hide: u32) -> u64 {
-    let n = w.shape.count.to_u64()
+fn Viewer.whole_size(v: Viewer, w: Stage, x: Held, now: [i32]) -> u64 {
     let sum = 10 + varint_size(x.id.to_u64())
-    for f in 0..n { sum += w.shape.whole(f, w.told(x.slot.to_u64() * n, f, hide)) }
+    for f in 0..now.len() { sum += w.shape.whole(f, now[f]) }
     sum
 }
-fn Viewer.changes_size(v: Viewer, w: Stage, x: Held, h: u64, mask: u64, hide: u32) -> u64 {
+fn Viewer.changes_size(v: Viewer, w: Stage, x: Held, h: u64, mask: u64, now: [i32]) -> u64 {
     let (m, n) = (w.shape.often.to_u64(), w.shape.count.to_u64())
-    let (a, b) = (x.slot.to_u64() * n, h * m)
+    let b = h * m
     let sum = 2 + (if mask == v.usual { 0 } else { m + 1 })
     for f in 0..m {
         if (mask >> f) & 1 == 0 { continue }
@@ -472,56 +486,71 @@ fn Viewer.changes_size(v: Viewer, w: Stage, x: Held, h: u64, mask: u64, hide: u3
             sum += w.shape.bits[f].to_u64()
             continue
         }
-        let z = zigzag(w.told(a, f, hide).to_i64() - v.have[b + f].to_i64())
+        let z = zigzag(now[f].to_i64() - v.have[b + f].to_i64())
         sum += 1 + (if size_of(z) <= v.widths[f].to_u64() { v.widths[f].to_u64() } else { varint_size(z) })
     }
     if (mask >> m) & 1 == 1 {
         sum += n - m
-        for f in m..n { if v.turned(w, x, h, f, hide) { sum += w.shape.whole(f, w.told(a, f, hide)) } }
+        for f in m..n { if v.turned(w, x, h, f, now) { sum += w.shape.whole(f, now[f]) } }
     }
     sum
 }
 /// Whether the rare number `f` is another than what they have or are being sent.
-@inline fn Viewer.turned(v: Viewer, w: Stage, x: Held, h: u64, f: u64, hide: u32) -> bool {
+@inline fn Viewer.turned(v: Viewer, w: Stage, x: Held, h: u64, f: u64, now: [i32]) -> bool {
     // After a loss all of them go again, whatever became of them before this viewer saw the thing.
     if w.guarded {
         if x.dressed == 0 { return true }
-        if (w.shape.veil.to_u64() >> f) & 1 == 1 { return v.untold(w, x, h, f, hide) }
+        if (w.shape.veil.to_u64() >> f) & 1 == 1 { return now[f] != v.told[h * w.shape.hidden() + w.shape.place(f)] }
     }
     w.turned[x.slot.to_u64() * (w.shape.count - w.shape.often).to_u64() + f - w.shape.often.to_u64()] > x.dressed
 }
-/// A number of the thing whose numbers begin at `a`, as a viewer is told it who may not know those in `hide`.
-@inline fn Stage.told(w: Stage, a: u64, f: u64, hide: u32) -> i32 { if (hide.to_u64() >> f) & 1 == 1 { w.shape.fit(f, 0) } else { w.values[a + f] } }
-/// Whether they would now be told something else about the hidden number `f` than last time.
-@inline fn Viewer.untold(v: Viewer, w: Stage, x: Held, h: u64, f: u64, hide: u32) -> bool {
-    w.told(x.slot.to_u64() * w.shape.count.to_u64(), f, hide) != v.told[h * w.shape.hidden() + w.shape.place(f)]
+/// All numbers of the thing whose numbers begin at `a`, as a viewer is told them who may know of the hidden ones only those in `clear`.
+fn Stage.told_all(w: Stage, a: u64, clear: u32, mut row: [i32; 32]) {
+    for f in 0..w.shape.count.to_u64() { row[f] = w.bare[a + f] }
+    let left = clear
+    while left != 0 {
+        let f = left.trailing_zeros().to_u64()
+        left &= left - 1
+        row[f] = w.values[a + f]
+    }
 }
-fn Viewer.note(mut v: Viewer, w: Stage, a: u64, h: u64, hide: u32) {
+/// Keeps what they are told now of the hidden numbers. When they are told none and were told none, that is what stands there already.
+fn Viewer.note(mut v: Viewer, w: Stage, h: u64, clear: u32, now: [i32]) {
+    v.held[h].clear = clear
     let (left, k) = (w.shape.veil, h * w.shape.hidden())
     while left != 0 {
-        v.told[k] = w.told(a, left.trailing_zeros().to_u64(), hide)
+        v.told[k] = now[left.trailing_zeros().to_u64()]
         left &= left - 1
         k += 1
     }
 }
-fn Viewer.redressed(v: Viewer, w: Stage, x: Held, h: u64, hide: u32) -> bool {
-    for f in w.shape.often.to_u64()..w.shape.count.to_u64() { if (w.shape.veil.to_u64() >> f) & 1 == 1 && v.untold(w, x, h, f, hide) { return true } }
+fn Viewer.forget_told(mut v: Viewer, w: Stage, h: u64) {
+    let (left, k) = (w.shape.veil, h * w.shape.hidden())
+    while left != 0 {
+        v.told[k] = w.nothing[left.trailing_zeros().to_u64()]
+        left &= left - 1
+        k += 1
+    }
+}
+/// Whether one of the rare hidden numbers is another for them than it was.
+fn Viewer.redressed(v: Viewer, w: Stage, h: u64, now: [i32]) -> bool {
+    for f in w.shape.often.to_u64()..now.len() { if (w.shape.veil.to_u64() >> f) & 1 == 1 && now[f] != v.told[h * w.shape.hidden() + w.shape.place(f)] { return true } }
     false
 }
 /// What is news for this viewer beyond what is for all. Found by what they were told, not by when something changed: a number may have changed
 /// and changed back while they were not to know, and that would show.
-fn Desk.unveil(mut d: Desk, w: Stage, v: Viewer, h: u64) {
+fn Desk.unveil(mut d: Desk, w: Stage, v: Viewer, h: u64, hidden: u64) {
     let x = v.held[h]
-    // Nor what a thing did before they saw it.
-    if d.acts[h] <= x.from { d.acts[h] = 0 }
-    if x.sent == 0 { return }
-    let (hide, left) = (w.shape.veil & ~d.clear[h], w.shape.veil)
+    let (clear, left, a, k) = (d.clear[h], w.shape.veil, x.slot.to_u64() * w.shape.count.to_u64(), h * hidden)
     while left != 0 {
         let f = left.trailing_zeros().to_u64()
+        let bit = left & ~(left - 1)
         left &= left - 1
-        if !v.untold(w, x, h, f, hide) { continue }
-        d.news[h] = std.u32.MAX
-        if (w.shape.soon.to_u64() >> f) & 1 == 1 { d.acts[h] = std.u32.MAX }
+        if (if clear & bit != 0 { w.values[a + f] } else { w.nothing[f] }) != v.told[k] {
+            d.news[h] = std.u32.MAX
+            if w.shape.soon & bit != 0 { d.acts[h] = std.u32.MAX }
+        }
+        k += 1
     }
 }
 @inline fn Pen.whole(mut p: Pen, s: Shape, f: u64, v: i32) {
@@ -530,6 +559,7 @@ fn Desk.unveil(mut d: Desk, w: Stage, v: Viewer, h: u64) {
 
 fn Viewer.encode(mut v: Viewer, w: Stage, mut d: Desk) {
     let (m, n) = (w.shape.often.to_u64(), w.shape.count.to_u64())
+    let (secret, row): (bool, [i32; 32]) = (w.shape.veil != 0, [0i32; 32])
     let flags = if m < n { m + 1 } else { m }
     if d.sizes.len() != m * SIZES { d.sizes = Vec.filled(m * SIZES, 0u32) } else { for i in 0..m * SIZES { d.sizes[i] = 0 } }
     let (usual, votes): (u64, i64) = (v.usual, 0)
@@ -579,7 +609,6 @@ fn Viewer.encode(mut v: Viewer, w: Stage, mut d: Desk) {
             p.put(0, 1)
             p.put(gap, far)
             let x = v.held[h]
-            let hide = w.shape.veil & ~d.clear[h]
             v.held[h].sent = v.seq
             v.held[h].tick = w.tick
             v.held[h].era = w.era
@@ -595,13 +624,15 @@ fn Viewer.encode(mut v: Viewer, w: Stage, mut d: Desk) {
                 for _ in 0..m { v.said.push(0) }
                 continue
             }
-            for f in 0..m { v.said.push(w.told(a, f, hide)) }
+            if secret && d.clear[h] != 0 { w.told_all(a, d.clear[h], mut row) }
+            let now = if !secret { w.values[a..a + n] } else if d.clear[h] == 0 { w.bare[a..a + n] } else { row[0..n] }
+            for f in 0..m { v.said.push(now[f]) }
             if act == 2 {
                 p.put(1, 2)
                 p.put(x.kind.to_u64(), 8)
                 p.varint(x.id.to_u64())
-                for f in 0..n { p.whole(w.shape, f, w.told(a, f, hide)) }
-                if w.shape.veil != 0 { v.note(w, a, h, hide) }
+                for f in 0..n { p.whole(w.shape, f, now[f]) }
+                if secret && d.clear[h] | x.clear != 0 { v.note(w, h, d.clear[h], now) }
                 continue
             }
             p.put(0, 1)
@@ -612,10 +643,10 @@ fn Viewer.encode(mut v: Viewer, w: Stage, mut d: Desk) {
             let b = h * m
             for f in 0..m {
                 if (mask >> f) & 1 == 0 { continue }
-                let z = zigzag(w.told(a, f, hide).to_i64() - v.have[b + f].to_i64())
+                let z = zigzag(now[f].to_i64() - v.have[b + f].to_i64())
                 d.sizes[f * SIZES + size_of(z)] += 1
                 if w.shape.bits[f] != 0 && w.shape.bits[f] <= v.widths[f] {
-                    p.whole(w.shape, f, w.told(a, f, hide))
+                    p.whole(w.shape, f, now[f])
                 } else if size_of(z) <= v.widths[f].to_u64() {
                     p.put(0, 1)
                     p.put(z, v.widths[f].to_u64())
@@ -626,13 +657,13 @@ fn Viewer.encode(mut v: Viewer, w: Stage, mut d: Desk) {
             }
             if dressed {
                 for f in m..n {
-                    let new = v.turned(w, x, h, f, hide)
+                    let new = v.turned(w, x, h, f, now)
                     p.put(if new { 1 } else { 0 }, 1)
-                    if new { p.whole(w.shape, f, w.told(a, f, hide)) }
+                    if new { p.whole(w.shape, f, now[f]) }
                 }
             }
             // Not before they are written: which of them are written hangs on what was told last.
-            if w.shape.veil != 0 { v.note(w, a, h, hide) }
+            if secret && d.clear[h] | x.clear != 0 { v.note(w, h, d.clear[h], now) }
         }
         v.packets.push(p.finish())
     }
