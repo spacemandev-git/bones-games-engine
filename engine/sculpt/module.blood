@@ -1,0 +1,239 @@
+namespace sculpt
+
+// Several things in one text that share one square of maps: `module wall bricks plinth at=(0,0,0) wide=2` names the parts of one and the place it is counted from.
+// In the file each is a node with that place as its own origin. With `wide=` it is cut there and can be set beside itself. A window with `wide=2 fits=wall` or a corner
+// with `left=(-1,0,0) right=(0,0,1) fits=wall` can be set beside the wall: all ends fit the right end of what they name, the joint. There the mesh meets point for
+// point, bricks run on, and the paint fades to what the joint looks like.
+
+struct Module { name: str, parts: Vec<str> = [], at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, wide: f32 = 0.0, left: Option<math.Vec3> = .None, right: Option<math.Vec3> = .None, fits: str = "", line: u64 = 0 }
+/// An end: a place on it, which way it looks, and how one gets from there to the joint: a turn by `c` and `s` round the upright, then `to`.
+@derive(Copy) struct End { p: math.Vec3, out: math.Vec3, right: bool, c: f32 = 1.0, s: f32 = 0.0, to: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, joint: u32 = 0, first: bool = false }
+/// Over how much of its width a wall fades to the joint, and how far its parts have to go on past an end.
+const FADE: f32 = 0.12
+fn End.there(e: End, p: math.Vec3) -> math.Vec3 { e.way(p.sub(e.p)).add(e.to) }
+fn End.way(e: End, d: math.Vec3) -> math.Vec3 { v3(e.c * d.x + e.s * d.z, d.y, e.c * d.z - e.s * d.x) }
+fn End.back(e: End, p: math.Vec3) -> math.Vec3 { let d = p.sub(e.to); v3(e.c * d.x - e.s * d.z, d.y, e.s * d.x + e.c * d.z).add(e.p) }
+/// How far outside of the end `p` lies.
+fn End.off(e: End, p: math.Vec3) -> f32 { p.sub(e.p).dot(e.out) }
+
+fn Module.of(l: Line) -> Module fails { Bad } {
+    let m = Module { name: l.w[1].clone(), wide: l.num("wide", 0.0)?, fits: l.text("fits"), line: l.no }
+    for w in l.w[2..l.w.len()] { if !w.contains("=") { m.parts.push(w.clone()) } }
+    if !l.text("at").is_empty() { m.at = at3(l.nums("at")?)? }
+    if !l.text("left").is_empty() { m.left = .Some(at3(l.nums("left")?)?) }
+    if !l.text("right").is_empty() { m.right = .Some(at3(l.nums("right")?)?) }
+    if m.wide > 0.0 {
+        if m.left.is_some() || m.right.is_some() { fail Bad { why: "`module ${m.name}`: wide= cuts it on both sides already, left= and right= are for corners" } }
+        m.left = .Some(v3(m.wide * -0.5, 0.0, 0.0))
+        m.right = .Some(v3(m.wide * 0.5, 0.0, 0.0))
+    }
+    m
+}
+/// Whether `part` is one of `names`. Plates that were copied by `n=` are called NAME_2 and so on.
+fn among(names: [str], part: str) -> bool { names.any({ q => q == part || (part.starts_with("${q}_") && (std.num.parse_u64(part[q.len() + 1..part.len()]) ?? 0) > 1) }) }
+/// The module of every part, NONE where it has none.
+fn Recipe.homes(r: Recipe) -> Vec<u32> {
+    [{ let h = NONE; for i in 0..r.modules.len() { if among(r.modules[i].parts, p.name) { h = i.to_u32(); break } }; h } for p in r.parts]
+}
+/// The ends of module `i`, none if it stands alone.
+fn Recipe.ends(r: Recipe, i: u64) -> Vec<End> {
+    let m = r.modules[i]
+    let j = i
+    if !m.fits.is_empty() { for q in 0..r.modules.len() { if r.modules[q].name == m.fits { j = q } } }
+    let o: Vec<End> = []
+    let to = r.modules[j].at.add(v3(r.modules[j].wide * 0.5, 0.0, 0.0))
+    for right in [false, true] {
+        let .Some(q) = (if right { m.right } else { m.left }) else { continue }
+        let out = if q.x.abs() >= q.z.abs() { v3(if q.x < 0.0 { -1.0 } else { 1.0 }, 0.0, 0.0) } else { v3(0.0, 0.0, if q.z < 0.0 { -1.0 } else { 1.0 }) }
+        let x: f32 = if right { 1.0 } else { -1.0 }
+        o.push(End { p: m.at.add(q), out, right, c: x * out.x, s: x * out.z, to, joint: j.to_u32(), first: right && i == j })
+    }
+    o
+}
+/// Every module names parts that are there, every part has one module, and what is cut goes on past the cut. Bricks are counted from the ends.
+fn Recipe.modules_whole(mut r: Recipe) fails { Bad } {
+    if r.modules.is_empty() { return }
+    let at = "line ${r.modules[0].line}: `module ${r.modules[0].name}`"
+    if r.body.is_some() || r.bones.len() > 0 { fail Bad { why: "$at: a text with a body or bones is one figure; modules are for walls, doors, crates" } }
+    let names = [p.name.clone() for p in r.parts]
+    for i in 0..r.modules.len() { for p in r.modules[i].parts {
+        let at = "line ${r.modules[i].line}: `module ${r.modules[i].name}`"
+        if !has(names, p) { fail Bad { why: "$at names `$p`, and there is no such part${meant(p, names)}" } }
+        for j in 0..i { if has(r.modules[j].parts, p) { fail Bad { why: "$at: `$p` belongs to `${r.modules[j].name}` already" } } }
+    } }
+    let home = r.homes()
+    let walls = [m.name.clone() for m in r.modules if m.wide > 0.0 && m.fits.is_empty()]
+    for m in r.modules {
+        let at = "line ${m.line}: `module ${m.name}`"
+        if m.left.is_none() && m.right.is_none() { if m.fits.is_empty() { continue } else { fail Bad { why: "$at fits `${m.fits}`, but where? It needs wide=, or left= and right=" } } }
+        if m.fits.is_empty() && m.wide <= 0.0 { fail Bad { why: "$at has an end: fits= says beside which wall it is set" } }
+        if !m.fits.is_empty() && !has(walls, m.fits) { fail Bad { why: "$at cannot fit `${m.fits}`: that is no module with wide= and without fits=${meant(m.fits, walls)}" } }
+    }
+    for k in 0..r.parts.len() {
+        let s = r.parts[k]
+        if s.flush { continue }
+        if home[k] == NONE { fail Bad { why: "line ${s.line}: `${s.name}` belongs to no module: name it in a line `module`" } }
+        let m = r.modules[home[k].to_u64()]
+        let ends = r.ends(home[k].to_u64())
+        if s.mirror && (ends.len() > 0 || m.at.x != 0.0) { fail Bad { why: "line ${s.line}: `${s.name}` stands on both sides of x=0 (mirror): only in a module at x=0 without wide=" } }
+        for t in mut r.parts[k].stamps { if t.mark == .Bricks && t.board.r == 0.0 {
+            for e in ends { if t.board.u.dot(e.out).abs() > 0.9 {
+                // As many as fit, and the same length in all of them.
+                let w = r.modules[e.joint.to_u64()].wide
+                t.stretch = w / (w / t.stretch).round().max(1.0)
+                t.shift = t.board.o.sub(e.p).dot(t.board.u)
+                t.back = e.way(t.board.u).x < 0.0
+                t.turns = if m.wide > 0.0 { (m.wide / t.stretch).round().max(1.0) } else { 1000000.0 }
+                break
+            } }
+        } }
+    }
+    for i in 0..r.modules.len() { for e in r.ends(i) {
+        let far: f32 = -1.0e9
+        for k in 0..r.parts.len() { if home[k] == i.to_u32() { let s = r.parts[k]; far = far.max(e.off(v3(if e.out.x > 0.0 { s.hi.x } else { s.lo.x }, 0.0, if e.out.z > 0.0 { s.hi.z } else { s.lo.z }))) } }
+        let need = r.modules[e.joint.to_u64()].wide * FADE
+        if far < need - 0.001 { fail Bad { why: "line ${r.modules[i].line}: `module ${r.modules[i].name}` ends ${(far * 1000.0).round()} mm past its ${if e.right { "right" } else { "left" }} cut: let its parts go on ${(need * 1000.0).round()} mm, so that light and paint run on" } }
+    } }
+}
+/// Cuts a net at the ends of its module and leaves what lies inside.
+fn trimmed(mut s: model.Solid, mut lax: Vec<f32>, ends: [End], close: f32) {
+    for e in ends {
+        sliced(mut s, mut lax, Ring { o: e.p, n: e.out, at: 0.0, r: 1.0e9 }, close)
+        for p in mut s.p { let d = e.off(p); if d.abs() < close { p = p.sub(e.out.scale(d)) } }
+        let o = model.Solid {}
+        let (to, had): (Vec<u32>, Vec<f32>) = (Vec.filled(s.p.len(), NONE), [])
+        for f in 0..s.faces() {
+            let c = s.face(f)
+            let (a, b, d) = (e.off(s.p[c[0].to_u64()]), e.off(s.p[c[1].to_u64()]), e.off(s.p[c[2].to_u64()]))
+            if a + b + d > 0.0 || (a.abs() < 0.000001 && b.abs() < 0.000001 && d.abs() < 0.000001) { continue }
+            for i in c { if to[i.to_u64()] == NONE { to[i.to_u64()] = o.point(s.p[i.to_u64()]); had.push(lax[i.to_u64()]) } }
+            o.tri(to[c[0].to_u64()], to[c[1].to_u64()], to[c[2].to_u64()], 0)
+        }
+        s = move o
+        lax = move had
+    }
+}
+/// The edges of a mesh that have no neighbour and lie at an end, as pairs of corners.
+fn open_at(g: geo.Mesh, e: End) -> Vec<(u32, u32)> {
+    // Corners with several normals lie on one place: they count as one.
+    let (one, seen): (Vec<u64>, Map<str, u64>) = ([], Map.new())
+    for i in 0..g.vertex_count() {
+        let p = g.at(i)
+        if e.off(p).abs() > 0.002 { one.push(0); continue }
+        let key = "${p.x.to_bits()} ${p.y.to_bits()} ${p.z.to_bits()}"
+        let n = seen.lookup(key) ?? { let n = seen.len() + 1; seen.insert(key, n); n }
+        one.push(n)
+    }
+    let had: Map<u64, bool> = Map.new()
+    for c in 0..g.idx.len() { let (a, b) = (one[g.idx[c].to_u64()], one[g.idx[near(c, 1)].to_u64()]); if a > 0 && b > 0 { had.insert(a << 32 | b, true) } }
+    let o: Vec<(u32, u32)> = []
+    for c in 0..g.idx.len() {
+        let (i, j) = (g.idx[c], g.idx[near(c, 1)])
+        let (a, b) = (one[i.to_u64()], one[j.to_u64()])
+        if a > 0 && b > 0 && a != b && had.lookup(b << 32 | a).is_none() { o.push((i, j)) }
+    }
+    o
+}
+/// Puts the ends of all modules exactly onto the joint. Answers how far each lay off it, metres, with its name.
+fn Recipe.fitted(r: Recipe, mut m: geo.Model, own: [u64]) -> Vec<(str, f32)> {
+    let home = r.homes()
+    let lines: Vec<Vec<(math.Vec3, math.Vec3)>> = [[] for _m in r.modules]
+    let o: Vec<(str, f32)> = []
+    for first in [true, false] { for i in 0..r.modules.len() { for e in r.ends(i) {
+        if e.first != first { continue }
+        let (most, where_) = (0.0f32, "")
+        for g in 0..m.meshes.len() {
+            if home[own[g]] != i.to_u32() { continue }
+            let rim = open_at(m.meshes[g], e)
+            let to: Map<u32, math.Vec3> = Map.new()
+            for q in rim { for v in [q.0, q.1] {
+                if to.lookup(v).is_some() { continue }
+                let p = m.meshes[g].at(v.to_u64())
+                p = p.sub(e.out.scale(e.off(p)))
+                if !first {
+                    let (at, best, d) = (e.there(p), p, 1.0e9f32)
+                    for w in lines[e.joint.to_u64()] {
+                        let way = w.1.sub(w.0)
+                        let c = w.0.add(way.scale(unit(at.sub(w.0).dot(way) / way.length_sq().max(1.0e-20))))
+                        if c.distance(at) < d { d = c.distance(at); best = c }
+                    }
+                    // Rims that lie inside of another part are seen by nobody.
+                    if d > most && r.distance_all(p, own[g], 0.007) > -0.001 { most = d; where_ = "`${m.meshes[g].name}` at (${(p.x * 1000.0).round() / 1000.0},${(p.y * 1000.0).round() / 1000.0},${(p.z * 1000.0).round() / 1000.0})" }
+                    if d < 0.02 { p = e.back(best) }
+                }
+                to.insert(v, p)
+            } }
+            if first { for q in rim { lines[i].push((to.lookup(q.0) ?? math.Vec3.ZERO, to.lookup(q.1) ?? math.Vec3.ZERO)) } }
+            for v in 0..m.meshes[g].vertex_count() { if to.lookup(v.to_u32()) is .Some(p) { for a in 0..3u32 { m.meshes[g].pos[v * 3 + a.to_u64()] = part_of(p, a) } } }
+        }
+        if !first { o.push(("module `${r.modules[i].name}`: at its ${if e.right { "right" } else { "left" }} end $where_", most)) }
+    } } }
+    o
+}
+/// What a texel near an end has to become there: the part at the joint, the same place on it, and how much of it counts.
+fn Recipe.mate(r: Recipe, e: End, home: [u32], me: Spot, dot: f32, bent: bool) -> Option<(u64, Spot, f32)> {
+    let j = e.joint.to_u64()
+    let t = -e.off(me.e) / (r.modules[j].wide * FADE)
+    if e.first || t >= 1.0 { return .None }
+    let p = e.there(me.e)
+    let (k, d) = (NONE.to_u64(), 0.02f32)
+    for i in 0..r.parts.len() { if home[i] == j.to_u32() && !r.parts[i].flush && box_away(p, r.parts[i].lo, r.parts[i].hi) < d {
+        let q = r.distance(i, p, 0.0).abs()
+        if q < d { d = q; k = i }
+    } }
+    if k == NONE.to_u64() { return .None }
+    let n = e.way(me.fine)
+    p = p.sub(n.scale(r.distance(k, p, 0.0).clamp(-0.02, 0.02)))
+    let q = Spot { e: p, s: e.way(me.s), ta: e.way(me.ta), tb: e.way(me.tb), red: e.way(me.red), green: e.way(me.green), up: e.way(me.up), ..me }
+    q.fine = r.lean(k, p, 0.0, (dot * 0.6).max(0.0004))
+    if q.fine.length_sq() < 0.5 { return .None }
+    q.fine = r.closer(k, q, dot, bent)
+    q.line = r.rim_alone(k, q, dot)
+    .Some((k, q, 1.0 - smooth(0.0, 1.0, t)))
+}
+/// Each module as a node at its place, with its parts below it or, `join`, all of them in one mesh. Meshes are counted from the place of their module.
+fn Recipe.arranged(r: Recipe, mut m: geo.Model, own: [u64], join: bool) {
+    let home = r.homes()
+    let (meshes, nodes): (Vec<geo.Mesh>, Vec<geo.Node>) = ([], [])
+    for i in 0..r.modules.len() {
+        let at = r.modules[i].at
+        let one = geo.Model { name: r.modules[i].name.clone() }
+        for g in 0..own.len() { if home[own[g]] == i.to_u32() {
+            let q = m.meshes[g].clone()
+            for v in 0..q.vertex_count() { q.pos[v * 3] -= at.x; q.pos[v * 3 + 1] -= at.y; q.pos[v * 3 + 2] -= at.z }
+            one.nodes.push(geo.Node { name: q.name.clone(), local: math.Transform.IDENTITY, mesh: one.meshes.len().to_i32() })
+            one.meshes.push(move q)
+        } }
+        if one.meshes.is_empty() { continue }
+        if join { let n = one.meshes.len(); joined(mut one, n) }
+        let top = nodes.len().to_i32()
+        nodes.push(geo.Node { name: one.name.clone(), local: math.Transform.from_translation(at.scale(r.scale)), mesh: if join { meshes.len().to_i32() } else { -1 } })
+        if !join { for n in one.nodes { nodes.push(geo.Node { name: n.name.clone(), parent: top, local: n.local, mesh: n.mesh + meshes.len().to_i32() }) } }
+        for q in one.meshes { meshes.push(q.clone()) }
+    }
+    m.nodes = move nodes
+    m.meshes = move meshes
+}
+/// What is wrong with the modules as they were made: ends that do not fit, modules that cast shade on each other, and loose pieces in each.
+fn Recipe.modules_told(r: Recipe, whole: [u64], few: [model.Solid], off: [(str, f32)]) -> Vec<str> {
+    let o: Vec<str> = []
+    for q in off { if q.1 > 0.004 { o.push("${q.0} lies up to ${(q.1 * 1000.0).round()} mm off the outline of what it fits: give both the same one there") } }
+    let home = r.homes()
+    let boxes: Vec<(math.Vec3, math.Vec3)> = []
+    for i in 0..r.modules.len() {
+        let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+        for k in whole { if home[k] == i.to_u32() { lo = lo.min(r.parts[k].lo); hi = hi.max(r.parts[k].hi) } }
+        for j in 0..boxes.len() {
+            let gap = lo.sub(boxes[j].1).max(boxes[j].0.sub(hi))
+            if gap.x.max(gap.y).max(gap.z) < 0.1 { o.push("modules `${r.modules[j].name}` and `${r.modules[i].name}` stand less than 100 mm apart: they darken each other, move one with all its parts") }
+        }
+        boxes.push((lo, hi))
+        let one = r.clone()
+        for k in 0..one.parts.len() { if home[k] != i.to_u32() { one.parts[k].away = true } }
+        let its = [k for k in 0..whole.len() if home[whole[k]] == i.to_u32()]
+        for s in one.floating([whole[k] for k in its], [few[k].clone() for k in its]) { o.push(s.clone()) }
+    }
+    o
+}
+/// The names of the modules of a text, in its order.
+pub fn Recipe.module_names(r: Recipe) -> Vec<str> { [m.name.clone() for m in r.modules] }

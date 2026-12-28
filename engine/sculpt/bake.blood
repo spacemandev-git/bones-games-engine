@@ -55,12 +55,13 @@ fn Recipe.bake(mut r: Recipe, o: geo.Model, own: [u64], side: u32, shade: f32, f
     // First where every texel lies on the shape. How it looks there, and whether a rim runs there, its neighbours in the map tell without a further question.
     // Only where they look different ways the shape itself is asked, more closely. Last the paint.
     let spots: Vec<Spot> = Vec.filled(jobs.len(), Spot {})
+    let reach = [r.reach(k) for k in own]
     par.chunks(mut spots, 1024) { b, mut out => {
         let (tri, h): (u32, Option<f32>) = (NONE, .None)
         for i in 0..out.len() {
             let j = jobs[b * 1024 + i]
             // Beside the last texel of the same triangle one need not come from far.
-            let q = r.spot(c, own[j.mesh.to_u64()], j, n, dot, if j.tri == tri { h } else { .None })
+            let q = r.spot(c, own[j.mesh.to_u64()], j, n, dot, reach[j.mesh.to_u64()], if j.tri == tri { h } else { .None })
             tri = j.tri
             h = q.1
             out[i] = q.0
@@ -80,6 +81,8 @@ fn Recipe.bake(mut r: Recipe, o: geo.Model, own: [u64], side: u32, shade: f32, f
     } }
     for i in 0..jobs.len() { spots[i].fine = fine[i].0; spots[i].line = fine[i].1 }
     let done: Vec<Texel> = Vec.filled(jobs.len(), Texel {})
+    let home = r.homes()
+    let ends = [if r.modules.len() > 0 { r.ends(home[k].to_u64()) } else { [] } for k in own]
     par.chunks(mut done, 1024) { b, mut out => for i in 0..out.len() {
         let j = jobs[b * 1024 + i]
         let me = spots[b * 1024 + i]
@@ -94,7 +97,9 @@ fn Recipe.bake(mut r: Recipe, o: geo.Model, own: [u64], side: u32, shade: f32, f
             sum += spots[w.to_u64()].line * h
             all += h
         }
-        out[i] = r.texel_at(far, own[j.mesh.to_u64()], me, sum / all, dot, shade, bent[b * 1024 + i])
+        let at = r.texel_at(far, own[j.mesh.to_u64()], me, sum / all, dot, shade, bent[b * 1024 + i])
+        for e in ends[j.mesh.to_u64()] { if r.mate(e, home, me, dot, bent[b * 1024 + i]) is .Some(q) { at = at.mix(r.texel_at(far, q.0, q.1, q.1.line, dot, shade, bent[b * 1024 + i]), q.2) } }
+        out[i] = at
     } }
     let px = side.to_u64() * side.to_u64()
     let (col, tilt, orm, glow): (Vec<math.Vec3>, Vec<math.Vec3>, Vec<math.Vec3>, Vec<math.Vec3>) = (Vec.filled(px, math.Vec3.splat(0.2)), Vec.filled(px, v3(0.0, 0.0, 1.0)), Vec.filled(px, v3(1.0, 0.8, 0.0)), Vec.filled(px, math.Vec3.ZERO))
@@ -168,8 +173,14 @@ fn spread_out(mut v: Vec<math.Vec3>, taken: [u8], n: u64) {
 }
 /// Where a texel lies on the fine surface, how that and the mesh look there, the two ways of the map, and the light or dark of a rim.
 @derive(Copy) struct Spot { e: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, s: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, fine: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, ta: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, tb: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, line: f32 = 0.0, red: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, green: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, up: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 } }
+/// How far the shape of part `k` may lie from its light mesh: marks that only texels show can be deep, and one brick in ten has sunk in.
+fn Recipe.reach(r: Recipe, k: u64) -> f32 {
+    let o: f32 = if r.parts[k].worn { 0.026 } else { 0.012 }
+    for t in r.parts[k].stamps { o = o.max((t.deep * if t.mark == .Bricks { 1.8 } else { 1.1 } + 0.002).min(0.06)) }
+    o
+}
 /// The middle of a texel on its triangle, moved straight onto the fine surface, and how far that was, if there is one. `from`: how far it was beside it.
-fn Recipe.spot(r: Recipe, c: Corners, k: u64, j: Job, n: f32, dot: f32, from: Option<f32>) -> (Spot, Option<f32>) {
+fn Recipe.spot(r: Recipe, c: Corners, k: u64, j: Job, n: f32, dot: f32, reach: f32, from: Option<f32>) -> (Spot, Option<f32>) {
     let f = j.tri.to_u64() * 3
     let uv = [c.uv[f].scale(n), c.uv[f + 1].scale(n), c.uv[f + 2].scale(n)]
     let area = cross2(uv[0], uv[1], uv[2])
@@ -180,7 +191,6 @@ fn Recipe.spot(r: Recipe, c: Corners, k: u64, j: Job, n: f32, dot: f32, from: Op
     let up = c.n[f].scale(u).add(c.n[f + 1].scale(v)).add(c.n[f + 2].scale(w))
     let s = up.normalize_or_zero()
     // From a little outside straight in, to the fine surface: from inside one might find the ground of a fold.
-    let reach: f32 = if r.parts[k].worn { 0.026 } else { 0.012 }
     let h = reach
     if from is .Some(q) { h = (q + (dot * 2.0).max(0.002)).min(reach) }
     let d = r.distance(k, p.add(s.scale(h)), 0.0)
@@ -275,6 +285,17 @@ fn Recipe.rim(r: Recipe, m: Neighbours, jobs: [Job], v: [Spot], k: u64, j: Job, 
     } }
     rim_of(fall[0] * 0.125, fall[1] * 0.125, r.steps(k))
 }
+/// The same where there are no neighbours to be asked.
+fn Recipe.rim_alone(r: Recipe, k: u64, me: Spot, dot: f32) -> f32 {
+    let fall: [f32; 2] = [0.0; 2]
+    for ring in 0..2u64 { for w in [(1.0f32, 0.0f32), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0), (-1.0, 0.0), (-1.0, -1.0), (0.0, -1.0), (1.0, -1.0)] {
+        let way = me.ta.scale(w.0).add(me.tb.scale(w.1))
+        way = way.sub(me.fine.scale(way.dot(me.fine))).normalize_or_zero()
+        let far = dot * if ring == 0 { 1.3 } else { 4.0 }
+        fall[ring] += r.distance(k, me.e.add(way.scale(far)), 0.0) / far
+    } }
+    rim_of(fall[0] * 0.125, fall[1] * 0.125, r.steps(k))
+}
 /// Where the fine surface looks in the whole of a texel.
 fn Recipe.closer(r: Recipe, k: u64, at: Spot, dot: f32, bent: bool) -> math.Vec3 {
     let fine = at.fine
@@ -320,3 +341,5 @@ fn Recipe.texel_at(r: Recipe, far: Grid, k: u64, at: Spot, line: f32, dot: f32, 
     }
     Texel { color: t.color.scale(q.shade(shade)), tilt, ..t }
 }
+/// `w` of another texel in this one.
+fn Texel.mix(a: Texel, b: Texel, w: f32) -> Texel { Texel { color: a.color.mix(b.color, w), tilt: a.tilt.mix(b.tilt, w).normalize_or_zero(), orm: a.orm.mix(b.orm, w), glow: a.glow.mix(b.glow, w) } }
