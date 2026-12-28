@@ -7,9 +7,9 @@ Making a game or asset? Start here. Changing the engine, tools, library, docs or
 ## You want, you use
 | You want | Use |
 | --- | --- |
-| a game | `tools/bones guide third` (or `first`, `side`): one page, a whole running game with what small 3D games need: all you read before you write. Also `top race tiles blocks board`. Plan: `tools/bones guide "your idea"`. Blank: `tools/bones new my_game --kind third --empty` |
+| a game | `tools/bones new my_game --empty --idea "a fox gathers berries before night"` makes it and answers with all you read before you write. Its kind comes from your words or `--kind`: `third` behind the hero · `first` through its eyes · `side` along a line · `top` from above · `race` · `tiles` flat 2D map · `blocks` dig and build · `board` moves · more: `tools/bones help new`. The page alone: `tools/bones guide third` |
 | to change a game that exists | `tools/bones guide --game my_game "the jump: higher"`: where that stands in it and in the engine |
-| a model, also for other programs | `tools/bones assets search "garden chair"` first. Your own: `tools/bones model guide` is one page, all you need; write `build/chair.txt`, then `tools/bones model look build/chair.txt` and `model export build/chair.txt --save build/chair.glb` |
+| a model, also for other programs | `tools/bones assets search "garden chair"` first. Your own: `tools/bones model guide` is one page, all you need; then `tools/bones model look build/chair.txt` and `model export build/chair.txt --save build/chair.glb` |
 | a flat picture, icon, tile | `tools/bones sprite guide` is one page, all you need; then `tools/bones sprite draw build/icon.draw --save build/icon.png` |
 | a sound | `tools/bones sound render "heavy wooden door slams" --save build/door.wav` |
 | a material | `tools/bones mat show "old mossy brick, wet"` |
@@ -20,8 +20,6 @@ Making a game or asset? Start here. Changing the engine, tools, library, docs or
 | to play together, few or many | [rooms and servers](skills/bones/references/shared-worlds.md) |
 | an app for iPhone or Android | `tools/bones phone check my_game`, then `tools/bones help phone` |
 | mods · training data · all other uses | [mods](skills/bones/references/mods.md) · [data](skills/bones/references/world-data.md) · [every use](skills/bones/references/start.md#which-use-is-this) |
-
-More starters in `tools/bones help new`.
 
 ### Try it in the game you will deliver
 In the empty third-person game change these lines.
@@ -35,7 +33,7 @@ In `Game.step`, log to the browser console in the same frame as the key.
 if g.k.actions.pressed("jump") { g.k.app.log("jump") }
 ```
 `tools/bones playtest my_game --quick --keys "Enter, hold W 2s, Space, move 320 180, click, shot finish"` tries real input and records pictures and console times. Omit `--quick` for the release build.
-`tools/bones playtest --folder DIR --keys "shot title, Enter"` tests the delivered folder alone. Page or GPU errors, missing files and outside requests fail it.
+`tools/bones playtest --folder DIR --keys "shot title, Enter"` tests the delivered folder alone: errors, missing files and outside requests fail it.
 `tools/build-web.sh my_game` builds for delivery. Add `--quick` for a trial in `build/try/my_game`. Compare states with `tools/bones playtest my_game --web`.
 
 `tools/bones api kit.Level.take kit.Hero ui.Area` answers several names at once. `api --find "shake the camera"` finds one, `scene blocks` lists every block of a scene. With `check` that is enough: never read `engine/` or `library/` source. Later: [live tuning](skills/bones/references/drive.md) · [light](skills/bones/references/pictures.md) · [browser](skills/bones/references/web.md).
@@ -43,13 +41,12 @@ if g.k.actions.pressed("jump") { g.k.app.log("jump") }
 ## Making a game
 Your files are in `games/my_game`: rules in `tick` or `step` (60 times a second, no clocks, only seeded chance), pictures in `frame`. Keep it running at every step: rules with plain boxes first, then light and ground, then models, then sound.
 ```sh
-tools/bones go my_game                               # after every edit, in one call: check, your tests, playtest, one picture. Ten lines; what is wrong in full
-tools/bones check my_game                            # alone: file, line, reason, fix; reads your recipes too (land, models, sounds, scenes …)
-tools/bones screenshot my_game --play "hold W 1s"    # open the picture and judge it
-tools/bones look at my_game              # open the sheet. Exit 1 for findings. Repeat with --web
-tools/bones playtest my_game                         # alone: plays to your goals; faults come with a picture and a replay
-tools/bones screenshot my_game --web                 # the same in a browser
-tools/bones go my_game --web                         # plays the browser build, too
+tools/bones go my_game  # after every edit, in one call: check, your tests, playtest, one picture. Ten lines; what is wrong in full
+tools/bones check my_game  # alone: file, line, reason, fix; reads your recipes too (land, models, sounds, scenes …)
+tools/bones screenshot my_game --play "hold W 1s"  # open the picture and judge it
+tools/bones look at my_game  # open the sheet. Exit 1 for findings. Repeat with --web
+tools/bones playtest my_game  # alone: plays to your goals; faults come with a picture and a replay
+tools/bones go my_game --web  # plays the browser build, too
 ```
 A checkout just made or updated needs `sh tools/fetch-native.sh`, `npm ci` and `tools/blood pkg fetch` once; models alone need only the last. Always `tools/blood`, never `blood`.
 
@@ -65,6 +62,6 @@ For WebGPU in headless Chromium use `screenshot --web` or `launch` from `tools/b
 A model, picture or sound alone is done when its command finds no fault and you have looked at it from all sides, or said that you cannot hear it.
 **Not yours:** `tools/test.sh`, `tools/release.mjs`, a file in `changes/`, numbers in a README, a commit that nobody asked for.
 
-An engine fault? Work round it, tell your user, and [draft an issue](skills/bones/references/limits.md#an-engine-bug-or-a-gap); no pull requests. What Bones cannot do is on the same page: read it before you promise something.
+An engine fault? Work round it, tell your user, and [draft an issue](skills/bones/references/limits.md#an-engine-bug-or-a-gap); no pull requests. What Bones cannot do: `tools/bones guide "can it run on phones?"` answers one such question, the same page all of them. Ask before you promise.
 
 The skill `bones` (`skills/bones/SKILL.md`; installed as a plugin it is `bones:bones`) says the same as this page: you need only one of the two.
