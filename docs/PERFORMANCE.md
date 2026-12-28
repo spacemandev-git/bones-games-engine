@@ -199,6 +199,14 @@ Outside a browser, on the same machine, Bones is ahead of Box3D 0.1.0, Rapier 0.
 | start_coop | **12.36 → 12.54** | **4.84 → 5.01** | +3 % |
 | start_world | **11.63 → 12.09** | **4.59 → 4.86** | +6 % |
 
+This table saw Blood 0.0.25. 0.9 is released with 0.0.26, which makes the same games smaller again: 0.8 to 5.8 % as they are, 1.1 to 5.4 % with `gzip -9`, over all 17 starters 2.3 and 2.6 % (Linux x86-64, 28 December 2026).
+
+### The compiler of 0.9
+**Blood 0.0.26 instead of 0.0.25 changes neither the pace of a game nor its start.** Four starters built with both, Linux x86-64, RTX 5090, 1280x720, Ultra, rounds by turns, 28 December 2026: the processor needs 2.0 % less to 0.4 % more a picture natively, 0.6 % less to 4.4 % more on the page's thread, and the first picture comes 1.8 % sooner to 0.6 % later. All of it but the native gains lies within the spread of the rounds. Physics natively: the same within 0.4 %, with the same hashes.
+
+- **Physics in wasm took 4.1 % longer** in one test in Node (0.740 → 0.770 ms a tick). Its loop has the same instructions; how V8 places them differs, and with other settings of V8 the gap is gone.
+- **Building:** with nothing kept, `start_tiles` takes about half the time, `start_race` 12 to 19 % less, **`start_third` 26 to 31 % more**, for a reason not found yet.
+
 ## 0.8.0 beside 0.7.0
 Each table names the state of 0.8 that it saw. **Bold** is worse than before.
 
