@@ -35,7 +35,7 @@ coordinates 4 instead of 8 where they stay inside of the picture. Other programs
 Load through `engine/asset` in a game. From a terminal: `tools/assets.sh check|info|time|convert`.
 
 **glTF covers** all component types, normalised, interleaved and sparse accessors; strips and fans; node trees; skins with up to 16 influences (the strongest 4 are kept);
-morph targets; step, linear and cubic clips (cubic ones are resampled at `Options.sample_rate`); PNG, JPEG, WebP and KTX2 with ready blocks; the extensions clearcoat, transmission, sheen, ior, emissive strength, unlit, texture transform, KHR_texture_basisu and mesh quantisation.
+morph targets; step, linear and cubic clips (cubic ones are resampled at `Options.sample_rate`); PNG, JPEG, WebP and KTX2 with ready blocks, plain or under Zstandard (`gltf.squeeze_ktx2` makes such a one); the extensions clearcoat, transmission, sheen, ior, emissive strength, unlit, texture transform, KHR_texture_basisu and mesh quantisation.
 Occlusion, roughness and metalness are merged into one texture, texture transforms are baked into the coordinates.
 A KTX2 file goes to the card as it is (`geo.Image.ktx`), a PNG beside it stays for cards that lack its blocks. Nothing can be merged into blocks: occlusion must be in red of the roughness file, and `normalTexture.scale` is left out.
 
@@ -102,7 +102,7 @@ It draws with `gfx.Batch`: `batch.add(import.model)` is all a file needs.
 
 ## Limits
 - glTF models face +Z and are kept so; the engine's forward is -Z. `gltf.turn` changes that; scenes of `engine/kit` do it for you.
-- Not read: Draco, meshopt and supercompressed KTX2 data (Basis Universal, Zstandard; the warning says how to make a file that works), cameras of a glTF, points, lines. `Import.warnings` says what was left out.
+- Not read: Draco, meshopt and KTX2 data of Basis Universal (the warning says how to make a file that works), cameras of a glTF, points, lines. `Import.warnings` says what was left out.
 - A clip that is damaged is left out, and a warning names it; the rest of the file is read.
 - FBX, not read, with a warning where the file says so: NURBS and patches, point caches, subdivision (the cage is shown), dual quaternion skinning (done linearly), pictures as EXR or PSD, node materials of single renderers, takes that move the look of a material.
   Without a warning: moves that go on past their last key by a rule hold still there, and uneven scale of a parent under "scale of the parent is not inherited" is only near. A skinned mesh follows its bones alone, as in most engines; Maya moves it once more if its own node was moved too. Versions before 6000 are refused with a sentence.

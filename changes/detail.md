@@ -7,6 +7,9 @@
   (glTF, FBX, OBJ) have it by themselves. `geo.Mesh.tangents` gives the tangents (MikkTSpace), `geo.Mesh.split_mirrored` gives both sides of a mirrored seam vertices of their own. Only parts with such a
   relief pay for it, and only builds that can read models hold it.
 - `gltf`: normal maps whose green says down (DirectX) are recognised, turned round and named in the warnings; `geo.Image.green_down` tells of any map.
+- `gltf` reads KTX2 pictures packed with Zstandard, and `gltf.squeeze_ktx2` makes them: half the download or less, and the blocks go to the graphics card as they are.
+- `tools/assets.sh texture MODEL OUT bc` gives all maps of a material one size and packs them for the download too: four maps of 2048 come to 8 to 12 MB, and to 21 MB on the graphics card where they took 85.
+- `gfx`: many different fine figures with joints (2,000 triangles or more each, 100,000 together in view) get coarser meshes by themselves, as many copies of one do. Only in builds that can read models.
 - `anim.Own`: a figure from a file keeps its own skeleton and its own clips, whatever it is built like, and finds idle, walk, attack and die by their names. `tools/bones character adopt FILE --own` shows it.
 - `model.atlas` takes skinned meshes, with their joints and shapes.
 - `tools/bones character adopt` says which pictures of a file were not found, which clips were left out, and in one line each that a body has more than two arms or a head that no skin follows.
@@ -14,6 +17,7 @@
 ### Fixed
 - `model.atlas` and `model.Scene`: a baked relief keeps its slopes when parts are turned, mirrored or packed into one picture.
 - `model`: a file with several skeletons is posed with the right one for each mesh; a picture of such a file could end the program.
+- `gfx`: the coarser meshes that many copies get by themselves keep the tangents of a baked relief.
 - `gfx`: a clear layer that lies exactly on a wall, as lit windows on a hull, is drawn. Where a picture is clear nothing shines or glows, and what a file calls unlit mirrors nothing.
 - `gltf`: a clip that is damaged is left out and named in the warnings; it no longer refuses the whole file. Draco and meshopt are named, with what to switch off in the export.
 - `cast.adopt`: clips move every mesh of a file whose meshes have a skeleton each, and a joint called `headbase` is the head.

@@ -20,7 +20,11 @@ pub struct Coded { pub image: u64, pub bytes: Vec<u8> }
 /// The same picture decoded; `sound` is false for one that cannot be read, or is not decoded yet.
 pub struct Decoded { pub image: u64, pub picture: image.Image = image.Image { w: 0, h: 0, pixels: [] }, pub sound: bool = false }
 /// Decodes it, by `held.picture` and nothing else: who does it, and when, changes no byte. `read_with` takes the result.
-pub fn Coded.decode(c: Coded) -> Decoded { if (try held.picture(c.bytes, image.Caps {})).ok() is .Some(p) { Decoded { image: c.image, picture: move p, sound: true } } else { Decoded { image: c.image } } }
+pub fn Coded.decode(c: Coded) -> Decoded {
+    // The pixels of a KTX2 file are the file itself, unpacked.
+    if is_ktx(c.bytes) { return if unsqueezed(c.bytes) is .Some(k) { Decoded { image: c.image, picture: image.Image { w: 0, h: 0, pixels: move k }, sound: true } } else { Decoded { image: c.image } } }
+    if (try held.picture(c.bytes, image.Caps {})).ok() is .Some(p) { Decoded { image: c.image, picture: move p, sound: true } } else { Decoded { image: c.image } }
+}
 /// A model, plus what was left out or changed on the way in.
 pub struct Import {
     pub model: geo.Model
@@ -102,7 +106,13 @@ pub fn coded(bytes: [u8], o: Options) -> Vec<Coded> {
     for i in 0..count(r.root, "images") {
         let .Some(got) = (try r.picture_file(o.files, i)).ok() else { continue }
         let .Some(data) = got else { continue }
-        if is_ktx(data) { continue }
+        if is_ktx(data) {
+            let size = squeezed_ktx(data)
+            if size == 0 || size > room { continue }
+            room -= size
+            out.push(Coded { image: i, bytes: move data })
+            continue
+        }
         let .Some(head) = (try image.inspect(data, image.Caps {})).ok() else { continue }
         let size = head.w.to_u64() * head.h.to_u64() * 4
         if size > room { continue }
@@ -138,13 +148,11 @@ fn Reader.load_buffers(mut r: Reader, files: [File], bin: [u8]) fails { Error } 
     }
 }
 
-fn is_ktx(b: [u8]) -> bool { b.len() >= 80 && ktx_word(b, 0) == 0x58544bab && ktx_word(b, 4) == 0xbb303220 }
-fn ktx_word(b: [u8], at: u64) -> u32 { std.bytes.load_u32_le(b, at) }
 /// Why a KTX2 file cannot go to a graphics card as it is, or "". The blocks themselves are looked at when they get there.
 fn ktx_trouble(b: [u8]) -> str {
     let how = ktx_word(b, 44)
     if how != 0 || ktx_word(b, 12) == 0 {
-        let name = match how { 0 => "Basis Universal (UASTC)", 1 => "Basis Universal (ETC1S)", 2 => "Zstandard", _ => "a scheme of its own" }
+        let name = match how { 0 | 2 => "Basis Universal (UASTC)", 1 => "Basis Universal (ETC1S)", _ => "a scheme of its own" }
         return "is a KTX2 file packed with $name, which is not unpacked here; make it again with plain BC7, ASTC or ETC2 blocks (`tools/assets.sh texture IN OUT bc`) or as PNG"
     }
     let (w, h) = (ktx_word(b, 20), ktx_word(b, 24))
@@ -170,13 +178,22 @@ fn Reader.picture(mut r: Reader, mut art: Art, i: u64) -> Option<u64> fails { Er
     art.picture_of.insert(i, -1)
     let .Some(data) = r.picture_file(art.files, i)? else { return .None }
     if is_ktx(data) {
+        let size = squeezed_ktx(data)
+        if size > 0 {
+            r.charge(size)?
+            let .Some(k) = art.unpacked(i, size) ?? unsqueezed(data) else {
+                r.warn("image $i is a damaged KTX2 file and was left out")
+                return .None
+            }
+            data = k
+        }
         let why = ktx_trouble(data)
         if !why.is_empty() {
             r.warn("image $i $why")
             return .None
         }
         art.pictures.push(image.Image { w: ktx_word(data, 20), h: ktx_word(data, 24), pixels: [] })
-        art.files_of.push(data)
+        art.files_of.push(move data)
         art.picture_of.insert(i, art.pictures.len().to_i64() - 1)
         return .Some(art.pictures.len() - 1)
     }
@@ -222,6 +239,18 @@ fn Art.take_ready(mut art: Art, i: u64, w: u32, h: u32) -> Option<Option<image.I
         if !art.ready[k].sound { return .Some(.None) }
         if art.ready[k].picture.w != w || art.ready[k].picture.h != h || art.ready[k].picture.pixels.len() != w.to_u64() * h.to_u64() * 4 { return .None }
         return .Some(.Some(image.Image { w, h, pixels: std.mem.take(mut art.ready[k].picture.pixels) }))
+    }
+    .None
+}
+/// The same for a KTX2 file under Zstandard.
+fn Art.unpacked(mut art: Art, i: u64, size: u64) -> Option<Option<Vec<u8>>> {
+    for k in 0..art.ready.len() {
+        if art.ready[k].image != i { continue }
+        if !art.ready[k].sound { return .Some(.None) }
+        let b = std.mem.take(mut art.ready[k].picture.pixels)
+        let sum: u64 = 0
+        if is_ktx(b) && ktx_word(b, 44) == 0 { for m in ktx_mips(b) { sum += m.size } }
+        return if sum == size { .Some(.Some(b)) } else { .None }
     }
     .None
 }

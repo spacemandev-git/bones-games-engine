@@ -1,0 +1,75 @@
+namespace gltf
+
+// KTX2 files whose mips are packed once more with Zstandard, as the standard has it (supercompression 2): half as much to download, and unpacked they are the blocks that go
+// to the graphics card as they are. `toktx --zcmp` and others write them too.
+
+fn is_ktx(b: [u8]) -> bool { b.len() >= 80 && ktx_word(b, 0) == 0x58544bab && ktx_word(b, 4) == 0xbb303220 }
+fn ktx_word(b: [u8], at: u64) -> u32 { std.bytes.load_u32_le(b, at) }
+/// A mip of a KTX2 file: where it lies, its bytes there, and how many they are unpacked.
+@derive(Copy) struct Mip { at: u64, size: u64, whole: u64 }
+/// The mips of a KTX2 file, the largest first, or none if one lies outside of it.
+fn ktx_mips(b: [u8]) -> Vec<Mip> {
+    let n = std.num.max(ktx_word(b, 40), 1).to_u64()
+    let head = 80 + n * 24
+    if n > 17 || head > b.len() { return [] }
+    let out: Vec<Mip> = []
+    for i in 0..n {
+        let o = 80 + i * 24
+        let m = Mip { at: std.bytes.load_u64_le(b, o), size: std.bytes.load_u64_le(b, o + 8), whole: std.bytes.load_u64_le(b, o + 16) }
+        if m.at < head || m.at > b.len() || m.size > b.len() - m.at || m.whole > 0x40000000 { return [] }
+        out.push(m)
+    }
+    out
+}
+/// The bytes that a KTX2 file under Zstandard takes unpacked, or 0 if it is none.
+fn squeezed_ktx(b: [u8]) -> u64 {
+    if !is_ktx(b) || ktx_word(b, 44) != 2 || ktx_word(b, 12) == 0 { return 0 }
+    let sum: u64 = 0
+    for m in ktx_mips(b) { sum += m.whole }
+    sum
+}
+/// The same file with other bytes for its mips. The smallest comes first, as the standard asks, and what is not packed begins at a multiple of a block.
+fn with_mips(b: [u8], mips: [Mip], data: [Vec<u8>], scheme: u32) -> Vec<u8> {
+    let (n, first, all) = (mips.len(), b.len(), 0u64)
+    for i in 0..n {
+        first = std.num.min(first, mips[i].at)
+        all += data[i].len() + 16
+    }
+    let step: u64 = if scheme == 0 { 16 } else { 1 }
+    let starts: Vec<u64> = Vec.filled(n, 0u64)
+    let at = first
+    for back in 0..n {
+        at = (at + step - 1) / step * step
+        starts[n - 1 - back] = at
+        at += data[n - 1 - back].len()
+    }
+    let o = std.bytes.Bytes.with_capacity(first + all)
+    o.push_bytes(b[0..44])
+    o.push_u32_le(scheme)
+    o.push_bytes(b[48..80])
+    for i in 0..n { for v in [starts[i], data[i].len(), if scheme == 0 { data[i].len() } else { mips[i].whole }] { o.push_u64_le(v) } }
+    o.push_bytes(b[80 + n * 24..first])
+    for back in 0..n {
+        while o.len() < starts[n - 1 - back] { o.push_byte(0) }
+        o.push_bytes(data[n - 1 - back])
+    }
+    o.into_vec()
+}
+/// A plain KTX2 file with its mips under Zstandard, half the size or less, for a `geo.Image.ktx` that is about to be written with `write`. Every reader of glTF that knows KTX2
+/// takes it, `read` as well. Anything else comes back as it was.
+pub fn squeeze_ktx2(b: [u8]) -> Vec<u8> {
+    let mips = if is_ktx(b) && ktx_word(b, 44) == 0 { ktx_mips(b) } else { [] }
+    if mips.is_empty() { return b.to_vec() }
+    with_mips(b, mips, [std.compress.zstd.compress(b[m.at..m.at + m.size]) for m in mips], 2)
+}
+/// The plain file again, or nothing if it is damaged.
+fn unsqueezed(b: [u8]) -> Option<Vec<u8>> {
+    let mips = ktx_mips(b)
+    let data: Vec<Vec<u8>> = []
+    for m in mips {
+        let d = std.compress.zstd.decompress(b[m.at..m.at + m.size], m.whole) catch { _ => return .None }
+        if d.len() != m.whole { return .None }
+        data.push(d)
+    }
+    if data.is_empty() { .None } else { .Some(with_mips(b, mips, data, 0)) }
+}
