@@ -16,38 +16,31 @@ const M_Q: u64 = 16
 const M_SIZE: u64 = 80
 /// Room for whole groups, and for what is fixed.
 fn padded(slots: u64) -> u64 { 1 + (slots + 2) / 4 * 4 }
-@inline(always) fn group(g: u64) -> [u32; 4] {
-    let i = g.to_u32() * 4
-    [i + 1, i + 2, i + 3, i + 4]
-}
+/// The motion of group `g`, and which slots of it: one look whether it is there does for all.
+@inline(always) fn group(st: [Atomic<u64>], g: u64) -> [Atomic<u64>] { st[(g * 4 + 1) * STATE..(g * 4 + 5) * STATE] }
+const ALL4: [u32; 4] = [0, 1, 2, 3]
 
 /// Fills lane `l` of a group.
 fn World.set_moving(w: World, b: Slot, l: u64, gravity: math.Vec3, h: f32, mut o: [f32]) {
-    let i = b.body.to_u64()
-    o[M_GYRO * 4 + l] = BIG
-    put3(mut o, M_Q, l, v3(b.q.x, b.q.y, b.q.z))
-    o[(M_Q + 3) * 4 + l] = b.q.w
-    if b.im == 0.0 { return }
-    o[M_FREE * 4 + l] = 1.0
-    put3(mut o, M_DV, l, mad(gravity.scale(w.grav[i]), w.force[i], b.im).scale(h))
-    put3(mut o, M_DW, l, sv(b.ii, w.torque[i]).scale(h))
-    o[M_KV * 4 + l] = 1.0 / (1.0 + h * w.damp[i])
-    o[M_KW * 4 + l] = 1.0 / (1.0 + h * w.spin_damp[i])
-    put_sym(mut o, M_I, l, b.inertia)
+    let (i, free, n) = (b.body.to_u64(), b.im > 0.0, b.inertia)
+    let v = mad(gravity.scale(w.grav[i]), w.force[i], b.im).scale(h)
+    let s = sv(b.ii, w.torque[i]).scale(h)
     // Bodies as heavy about every axis need no gyroscopic step.
-    let (n, t) = (b.inertia, fmax(b.inertia.xx, fmax(b.inertia.yy, b.inertia.zz)))
-    if w.flags[i] & UPRIGHT == 0 && fmin(n.xx, fmin(n.yy, n.zz)) < 0.95 * t { o[M_GYRO * 4 + l] = 0.04 }
+    let tumbles = free && w.flags[i] & UPRIGHT == 0 && fmin(n.xx, fmin(n.yy, n.zz)) < 0.95 * fmax(n.xx, fmax(n.yy, n.zz))
+    let r = [v.x, v.y, v.z, s.x, s.y, s.z, 1.0 / (1.0 + h * w.damp[i]), 1.0 / (1.0 + h * w.spin_damp[i]), if free { 1.0 } else { 0.0 }, if tumbles { 0.04 } else { BIG }, n.xx, n.yy, n.zz, n.xy, n.xz, n.yz, b.q.x, b.q.y, b.q.z, b.q.w]
+    for f in 0..r.len() { o[f * 4 + l] = r[f] }
 }
 /// `drag`: spin lost per second to rolling resistance, one number for each lane.
-fn gain_speed(d: [f32], drag: simd<f32, 4>, ids: [u32; 4], st: [Atomic<u64>], h: f32) {
+fn gain_speed(d: [f32], drag: simd<f32, 4>, st: [Atomic<u64>], g: u64, h: f32) {
+    let (d, st) = (d[g * M_SIZE..(g + 1) * M_SIZE], group(st, g))
     let (may, zero) = (std.simd.boolx4.bitmask(load(d, M_FREE * 4) > splat(0.0)), splat(0.0))
-    let (v, w) = load_speed(st, ids)
+    let (v, w) = load_speed(st, ALL4)
     v = w_scale(w_add(v, load3(d, M_DV)), load(d, M_KV * 4))
     w = w_scale(w_add(w, load3(d, M_DW)), load(d, M_KW * 4))
     let tumbles = w_dot(w, w) > load(d, M_GYRO * 4)
     if std.simd.boolx4.bitmask(tumbles) != 0 {
         // One Newton step of the implicit gyroscopic torque, in the body's own axes.
-        let q = w_qq(w_turn(load_shift(st, ids).1), W4 { v: load3(d, M_Q), w: load(d, (M_Q + 3) * 4) })
+        let q = w_qq(w_turn(load_shift(st, ALL4).1), W4 { v: load3(d, M_Q), w: load(d, (M_Q + 3) * 4) })
         let o = w_qv(W4 { v: q.v, w: zero - q.w }, w)
         let l = w_sym(d, M_I, o)
         let (s, f) = (splat(h), w_scale(w_cross(o, l), splat(h)))
@@ -69,10 +62,11 @@ fn gain_speed(d: [f32], drag: simd<f32, 4>, ids: [u32; 4], st: [Atomic<u64>], h:
         v = w_pick(fast, w_scale(v, splat(500.0) / std.simd.f32x4.sqrt(lv)), v)
         w = w_pick(wild, w_scale(w, splat(80.0) / std.simd.f32x4.sqrt(lw)), w)
     }
-    save_speed(st, ids, may, v, w)
+    save_speed(st, ALL4, may, v, w)
 }
-fn move_on(ids: [u32; 4], st: [Atomic<u64>], h: f32) {
-    let ((v, w), (d, t)) = (load_speed(st, ids), load_shift(st, ids))
+fn move_on(st: [Atomic<u64>], g: u64, h: f32) {
+    let st = group(st, g)
+    let ((v, w), (d, t)) = (load_speed(st, ALL4), load_shift(st, ALL4))
     let (q, r) = (w_turn(t), w_scale(w_scale(w, splat(h)), splat(0.5)))
     let a = w_qq(W4 { v: r, w: splat(0.0) }, q)
     a = W4 { v: w_add(q.v, a.v), w: q.w + a.w }
@@ -82,7 +76,7 @@ fn move_on(ids: [u32; 4], st: [Atomic<u64>], h: f32) {
     let (e, u) = (w_mad(d, v, splat(h)), w_scale(a.v, s))
     let (x, y, z) = (paired(e.x, e.y), paired(e.z, u.x), paired(u.y, u.z))
     for l in 0..4u64 {
-        let o = ids[l].to_u64() * STATE
+        let o = l * STATE
         st[o + 5].store(z[l], .Relaxed)
         st[o + 4].store(y[l], .Relaxed)
         st[o + 3].store(x[l], .Relaxed)
