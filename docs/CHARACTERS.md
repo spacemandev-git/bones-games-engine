@@ -442,7 +442,7 @@ without `kit`, `gltf.read_any` and `learn` as above, then `clip.part(rig, 2.0, 9
 `cast.Actor.new(mut batch, g.cast)` makes it live. It has every [socket](CHARACTER_WORDS.md#names), measured on its own skin. Hair, tails, ears and capes swing if their joints are
 called so. It has one level of detail, its skirt swings but does not feel the legs, and recipes cannot dress it.
 
-The other way, `bones character export ranger --move wave,jump --save build/ranger.glb` writes skin, skeleton and clips for other programs; in code `Cast.export`. Cloaks and hair hang still there,
+The other way, `bones character export ranger --move wave,jump --save build/ranger.glb` writes skin, skeleton and clips for other programs. The file faces +Z, as glTF wants it; `cast.adopt`, `learn` and a level read it as it is. In code `Cast.export` gives the model as the engine has it, facing -Z: for other programs call `gltf.turn(mut m)` before `gltf.write(m)`. Cloaks and hair hang still there,
 and the paint of `painted` and the shine of hair are the engine's own.
 
 ## What it cannot do
