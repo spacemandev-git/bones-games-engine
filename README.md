@@ -173,7 +173,7 @@ tools/blood check
 
 - **Build your game again** afterwards, for browsers too: more speed comes with the build, not with the checkout. If friends play it together, raise `version` in its `net.RoomDesc` before you put the new build out, or old and new builds meet in one room and drift apart.
 - **Publish all of `build/web/GAME`**, the new folder `fonts/` too: some letters lie there now and are fetched when they are first drawn.
-- **From 0.8.0** `tools/bones check` names the lines that `package.blood` lacks, mostly `Dep { name: "input" }`: the new Blood wants every package named whose types you touch. A server's world is brought over once: [how](engine/realm/README.md#the-tool-toolsrealm-data).
+- **From 0.8.0** `tools/bones check` names the lines that `package.blood` lacks, mostly `Dep { name: "input" }`: the new Blood wants every package named whose types you touch. A server's world is brought over once: [how](engine/realm/README.md#the-tool-toolsrealm-data). Record replays again: some functions of the compiler's library give other last bits.
 - **From 0.7.0** also:
   - Record again what you play back, and raise `RoomDesc.version` and `RealmDesc.version`: contacts, joints and some functions of the compiler's library give other bits, so replays, snapshots and rooms of 0.7 do not go on.
   - Look at your game once, for it looks better without being asked. What shall stay as it was, one word each: `theme: "old"` in `KitDesc` (title and menus), `cover none` (bare ground), `sky black=1` (nights as dark as before), `drawn as=0.7` in a character's text, `materials=1` in a model recipe.
