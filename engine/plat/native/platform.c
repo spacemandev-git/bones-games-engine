@@ -192,7 +192,10 @@ void bones_plat_typing_at(float x, float y, float w, float h) { SDL_Rect r = { (
 static void typing_waits(void) {}
 void bones_plat_keyboard(uint32_t on) { if (win && !(PHONE && on && SDL_TextInputActive(win) && SDL_ScreenKeyboardShown(win))) { if (on) SDL_StartTextInput(win); else SDL_StopTextInput(win); } }
 #endif
-uint32_t bones_plat_audio_open(void) { if (headless || au) return 48000; if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return 0; SDL_AudioSpec s = { SDL_AUDIO_F32, 2, 48000 }; au = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &s, NULL, NULL); if (!au) return 0; SDL_ResumeAudioStreamDevice(au); return 48000; }
+uint32_t bones_plat_audio_open(void) { if (headless || au) return 48000; SDL_AudioSpec s = { SDL_AUDIO_F32, 2, 48000 };
+  if (SDL_InitSubSystem(SDL_INIT_AUDIO)) au = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &s, NULL, NULL);
+  if (!au) { if (PHONE) fprintf(stderr, "[bones] no sound: %s\n", SDL_GetError()); return 0; }
+  SDL_ResumeAudioStreamDevice(au); return 48000; }
 uint32_t bones_plat_audio_queued(void) { return au ? (uint32_t)(SDL_GetAudioStreamQueued(au) / 8) : 0; }
 // BONES_SOUND=out.f32 keeps what a game without a window plays: 48000 pairs of floats per second.
 void bones_plat_audio_push(const float *p, size_t n) { static FILE *f; static int asked; if (!asked++ && headless && getenv("BONES_SOUND")) f = fopen(getenv("BONES_SOUND"), "wb"); if (f) fwrite(p, 4, n, f); if (au) SDL_PutAudioStreamData(au, p, (int)(n * 4)); }

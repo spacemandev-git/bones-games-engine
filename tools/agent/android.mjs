@@ -100,8 +100,11 @@ async function program(ctx, k, g) {
   ctx.progress?.(`building ${g} for Android`)
   const r = await exec(join(ROOT, 'tools/blood'), ['build', `${g}.main`, '--target', 'android-arm64', '-o', full], { signal: ctx.signal, timeout: 1800000, env: { ANDROID_NDK_HOME: k.ndk, BONES_ANDROID_OBJECTS: home('shared', 'objects'), BLOOD_CC: join(ROOT, 'tools/android-cc.sh') } })
   if (r.code) throw new Refusal(`${g} does not build for Android\n${blood.refusals(r.all).slice(0, 8).join('\n') || r.all.trim().split('\n').slice(-8).join('\n')}`)
-  const pre = join(k.ndk, 'toolchains/llvm/prebuilt'); await run(ctx, join(pre, readdirSync(pre)[0], 'bin/llvm-strip'), ['--strip-unneeded', '-o', f, full]); return readFileSync(f)
+  await strip(ctx, k, full, f); return readFileSync(f)
 }
+const strip = (ctx, k, from, to) => { const pre = join(k.ndk, 'toolchains/llvm/prebuilt'); return run(ctx, join(pre, readdirSync(pre)[0], 'bin/llvm-strip'), ['--strip-unneeded', '-o', to, from]) }
+// SDL comes with 9 MB of notes for a debugger, which no player needs.
+async function sdl(ctx, k) { const from = join(ROOT, 'engine/plat/third_party/sdl3/android-arm64/lib/libSDL3.so'), f = home('shared', `libSDL3-${createHash('sha256').update(readFileSync(from)).digest('hex').slice(0, 12)}.so`); if (!existsSync(f)) await strip(ctx, k, from, f); return readFileSync(f) }
 /// All files of an app, as they lie in it: { files, table }. For a store the resources have another form.
 async function parts(ctx, k, a, { store }) {
   const code = await program(ctx, k, a.game), out = fresh(a.game, 'pack'); await run(ctx, join(ROOT, 'tools/pack-assets.sh'), [a.game, out]); await run(ctx, join(ROOT, 'tools/bake.sh'), [join('games', a.game, 'assets'), join(out, 'assets')])
@@ -109,7 +112,7 @@ async function parts(ctx, k, a, { store }) {
   for (const [n, f] of [['bones.txt', 'LICENSE'], ['third-party.txt', 'THIRD_PARTY.md'], ['fonts-ofl.txt', 'engine/ui/fonts/OFL.txt']]) files.push({ name: `licences/${n}`, data: readFileSync(join(ROOT, f)) }); files.push(...walk(lic).map(f => ({ ...f, name: 'licences/' + f.name })))
   const res = await resources(ctx, a), man = home(a.game, 'AndroidManifest.xml'), flat = home(a.game, 'res.zip'), linked = home(a.game, 'res.apk'), aapt = join(k.tools, 'aapt2'); writeFileSync(man, manifest(a, { debug: !store }))
   await run(ctx, aapt, ['compile', '--dir', res, '-o', flat], { what: 'the resources' }); await run(ctx, aapt, ['link', '-o', linked, '-I', k.platform, '--manifest', man, ...(store ? ['--proto-format'] : []), flat], { what: 'the manifest' })
-  return { meta: unzip(readFileSync(linked)), dex: await dex(ctx, k), libs: [['libSDL3.so', readFileSync(join(ROOT, 'engine/plat/third_party/sdl3/android-arm64/lib/libSDL3.so'))], ['libmain.so', code]], assets: files }
+  return { meta: unzip(readFileSync(linked)), dex: await dex(ctx, k), libs: [['libSDL3.so', await sdl(ctx, k)], ['libmain.so', code]], assets: files }
 }
 const debugKey = async (ctx, k) => { const f = home('shared', 'debug.keystore'); if (!existsSync(f)) await run(ctx, join(k.java, 'bin/keytool'), ['-genkeypair', '-keystore', f, '-storepass', 'android', '-keypass', 'android', '-alias', 'androiddebugkey', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000', '-dname', 'CN=Android Debug,O=Android,C=US'], { what: 'the key for trying' }); return f }
 const mb = n => `${(n / 1048576).toFixed(1)} MB`
