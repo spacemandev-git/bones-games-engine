@@ -33,6 +33,8 @@ for (const line of readFileSync('site/demos.txt', 'utf8').split('\n')) {
   const key = /^([^:]{1,12}): *([A-Z][A-Za-z0-9]+)$/.exec(touch); if (key) { d.button = `${key[1]}:${key[2]}`; d.touch = '' }
   // Without a 3D scene a demo runs in browsers without WebGPU too: demo/webgl.js and demo/wgsl.wasm, one copy for all.
   d.flat = existsSync('site/demo/wgsl.wasm.gzip') && !/name: "gfx"/.test(readFileSync(join(folder, 'package.blood'), 'utf8'))
+  // In Chrome such a game runs in a worker, where the page's import map does not hold: there this line leads to the one copy.
+  if (d.flat) writeFileSync(join(to, 'webgl.js'), `export * from '../webgl.js${v}'\n`)
   console.log(`${id.padEnd(16)} ${size(n).padStart(8)}${film ? `, film ${size(film)}` : '   no film: tools/film-demo.sh ' + id}${d.still ? '' : '   no still: not in the gallery'}`); demos.push(d)
   if (!d.still) continue
   if (statSync(still).size > 400 * 1024) throw Error(`${still} is over 400 KB`)
