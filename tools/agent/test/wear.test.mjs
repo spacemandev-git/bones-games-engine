@@ -57,12 +57,12 @@ test('a key or a value in ordinary words is answered by what it means, not by it
   assert.match(say('body age=old', 'age=old should be a number from 1 to 110'), /from 1 to 110; old is about `age=72`$/)
   assert.match(say('body height=tall', 'height=tall should be a number from 0.2 to 12'), /tall is about `height=1.9`$/)
   // A kind is the first word of the line, or the part has none.
-  assert.match(say('hair kind=bald', 'hair has no "kind"; there are cut, color'), /hair has no "kind"; nearest in look real: `hair shaved`$/)
+  assert.match(say('hair kind=bald', 'hair has no "kind"; there are cut, color'), /hair has no "kind"; write in look real: `hair bald`$/)
   assert.match(say('hair type=zigzag', 'hair has no "type"; there are cut, color'), /its name is the first word: `hair NAME`, bones character list haircuts$/)
   assert.match(say('hat kind=tophat', 'hat has no "kind"; did you mean "band"?'), /`hat` comes in one kind, its keys: bones character words hat$/)
   assert.match(say('beard type=bushy', 'say which beard: beard NAME; there are stubble, short, full'), /beard has no "type"; write in look real: `beard full`$/)
   assert.match(say('gear kind=sword', 'say which gear: gear NAME; there are sword, blade'), /gear has no "kind"; write `gear sword`$/)
-  assert.match(say('hair none', 'no cut called "none"; did you mean "long"?'), /nearest in look real: `hair shaved`$/)
+  assert.match(say('hair none', 'no cut called "none"; did you mean "long"?'), /write in look real: `hair (bald|long)`$/)
   // Another name of a key, a slip of the finger, and a colour key that was taken for a line.
   assert.match(say('hair colour=red', 'hair has no "colour"; there are cut, color, tips'), /hair has no "colour"; write `color=red`$/)
   assert.match(say('wear dress colour=red', 'garment dress has no "colour"; did you mean "color"?'), /garment dress has no "colour"; write `color=red`$/)

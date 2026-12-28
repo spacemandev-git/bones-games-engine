@@ -1,0 +1,138 @@
+namespace together
+
+/// The body the makers of worlds are tried with: 0.28 m to the shoulder, 1.75 m tall, everything else as `phys` gives it.
+fn visitor(pos: math.Vec3) -> phys.CharacterDesc { phys.CharacterDesc { pos, radius: 0.28, height: 1.75, step: 0.4 } }
+/// What a visit to every room of a town found.
+struct Visit { rooms: u32 = 0, reached: u32 = 0, entered: u32 = 0, lost: Vec<str> = [] }
+fn put_box(mut w: nav.World, mesh: u32, s: town.Solid, area: u8) { let _ = w.place(mesh, math.Mat4.from_rotation_translation(s.rot, s.pos).mul(math.Mat4.from_scale(s.half.scale(2.0))), area, true) }
+/// Goes into every room of a town and onto every walk on a wall, the doors open: `nav` says whether there is a way from `from` to most of its floor, then a body in `phys` walks the last part of it to the
+/// spot nearest the middle, from before the front door of the building. `land` is the ground after `Town.terrace`.
+fn visit_rooms(t: town.Town, land: Option<geo.Heights>, from: math.Vec3, cell: f32) -> Visit needs { std.tasks.Tasks } {
+    let (w, world) = (nav.World.new(), phys.World.new())
+    match land {
+        .Some(g) => {
+            w.ground(g)
+            let _ = world.add(phys.BodyDesc { shape: world.heights(g), kind: .Static })
+        }
+        .None => {
+            w.ground(geo.Heights.from_fn(41, 4.0) { _, _ => -0.02 })
+            let _ = world.add(phys.BodyDesc { shape: world.box(at(160.0, 1.0, 160.0)), kind: .Static, pos: at(0.0, -0.52, 0.0) })
+        }
+    }
+    let one = w.mesh(geo.box(at(1.0, 1.0, 1.0)))
+    for s in t.solids { put_box(mut w, one, s, nav.WALK) }
+    let solids = t.solids.clone()
+    for d in t.doors {
+        put_box(mut w, one, d.solid(1.0), nav.BLOCKED)
+        solids.push(d.solid(1.0))
+    }
+    for s in solids { let _ = world.add(phys.BodyDesc { shape: world.box(s.half.scale(2.0)), kind: .Static, pos: s.pos, rot: s.rot }) }
+    for h in t.hulls { if world.hull(h) is .Some(shape) { let _ = world.add(phys.BodyDesc { shape, kind: .Static }) } }
+    for g in t.meshes { let _ = world.add(phys.BodyDesc { shape: world.mesh(g, [geo.ROCK.to_u8()]), kind: .Static }) }
+    let mesh = nav.Mesh.bake(w, nav.Bake { cell, walker: nav.Walker { radius: 0.32, drop: 0.0, jump_up: 0.0, jump_far: 0.0, ..nav.Walker.of(visitor(math.Vec3.ZERO).stride(), 0.0) } })
+    let (find, f) = (nav.Search.new(), nav.Filter {})
+    let start = mesh.nearest(from, 2.0)
+    //DUMP
+    let out = Visit {}
+    let me = world.character(visitor(from))
+    let goals = [r.clone() for r in t.rooms]
+    // In a village the streets are walks too.
+    if land.is_none() { for q in t.walks { if q.room < 0 && !q.stairs && q.corners[0].y > 2.0 {
+        let c = q.corners[0].add(q.corners[1]).add(q.corners[2]).add(q.corners[3]).scale(0.25)
+        goals.push(town.Room { name: "wall walk", kind: "walk", centre: c, half: at(0.6, 0.0, 0.6) })
+    } } }
+    for r in goals {
+        out.rooms += 1
+        let name = "${r.name} (storey ${r.storey}, building ${r.building} at ${r.centre.x.round()} ${r.centre.z.round()})"
+        let goal: Option<nav.Spot> = .None
+        let turn = math.Quat.from_rotation_y(r.yaw)
+        let (free, open) = (0u32, 0u32)
+        // The free spot nearest the middle.
+        for ring in 0..6i32 { for i in -ring..=ring { for j in -ring..=ring {
+            if std.num.max(i.abs(), j.abs()) != ring { continue }
+            let o = turn.mul_vec3(at(r.half.x * i.to_f32() / 6.0, 0.0, r.half.z * j.to_f32() / 6.0))
+            let p = at(r.centre.x + o.x, r.centre.y - r.half.y + 0.05, r.centre.z + o.z)
+            let q = mesh.nearest(p, 0.4)
+            if !q.found() || (q.pos.y - p.y).abs() > 0.3 || std.f32.hypot(q.pos.x - p.x, q.pos.z - p.z) > 0.12 { continue }
+            free += 1
+            if !mesh.reachable(mut find, start.pos, q.pos, f) { continue }
+            open += 1
+            if goal.is_none() { goal = .Some(q) }
+        } } }
+        let .Some(to) = goal else {
+            out.lost.push("nav: $name")
+            continue
+        }
+        if open * 3 < free * 2 {
+            out.lost.push("nav: $name, $open of $free spots")
+            continue
+        }
+        out.reached += 1
+        // From the street before its house: the farthest turn of the way that is still out of doors.
+        let door = start.pos
+        for d in t.doors { if d.outside < 0 && t.rooms[d.inside.to_u64()].building == r.building {
+            let shut = d.solid(0.0)
+            let q = mesh.nearest(shut.pos.add(math.Quat.from_rotation_y(d.yaw).mul_vec3(at(0.0, -d.height * 0.5, if d.swing < 0.0 { -1.4 } else { 1.4 }))), 1.0)
+            if q.found() && mesh.reachable(mut find, start.pos, q.pos, f) { door = q.pos }
+        } }
+        let way = mesh.path(mut find, door, to.pos, f)
+        me.teleport(mut world, door.add(at(0.0, 0.1, 0.0)))
+        let stuck = false
+        for p in way.turns {
+            let ticks: u32 = 0
+            while !stuck && std.f32.hypot(p.pos.x - me.pos.x, p.pos.z - me.pos.z) > 0.15 {
+                let d = at(p.pos.x - me.pos.x, 0.0, p.pos.z - me.pos.z)
+                me.step(mut world, phys.Walk { go: d.normalize_or_zero().scale((d.length() * 8.0).min(5.4)) })
+                world.step()
+                ticks += 1
+                if ticks > 600 { stuck = true }
+            }
+        }
+        if stuck || (me.pos.y - to.pos.y).abs() > 0.4 { out.lost.push("body: $name stopped at ${(me.pos.x * 100.0).round() / 100.0} ${(me.pos.y * 100.0).round() / 100.0} ${(me.pos.z * 100.0).round() / 100.0}") } else { out.entered += 1 }
+    }
+    out
+}
+/// Before the first front door of a single building on level ground, or on the road to a castle.
+fn before(t: town.Town) -> math.Vec3 {
+    for d in t.doors { if d.outside < 0 && t.rooms[d.inside.to_u64()].storey == 0 {
+        let q = d.solid(0.0).pos.add(math.Quat.from_rotation_y(d.yaw).mul_vec3(at(0.0, 0.0, if d.swing < 0.0 { -2.5 } else { 2.5 })))
+        return at(q.x, 0.05, q.z)
+    } }
+    at(0.0, 0.05, 14.0)
+}
+/// True when a body gets into every room of such buildings; what it does not is told.
+fn walks_in(kinds: [str], style: str, seed: u32) -> bool needs { std.tasks.Tasks } {
+    let ok = true
+    for kind in kinds {
+        let t = town.House { kind: kind.clone(), style: style.clone(), seed }.build()
+        let v = visit_rooms(t, .None, before(t), 0.1)
+        for l in v.lost { dbg("$kind $style: $l") }
+        ok = ok && v.rooms > 0 && v.entered == v.rooms
+    }
+    ok
+}
+test "a body walks into every room of a house, a cottage and a shop" { provide { std.tasks.PoolTasks } { assert walks_in(["house", "cottage", "shop"], "timber", 4101) && walks_in(["house", "shop"], "stone", 4102) } }
+test "a body walks into every room of an inn, a hall and a smithy" { provide { std.tasks.PoolTasks } { assert walks_in(["inn", "hall", "smithy"], "alpine", 4103) } }
+test "a body climbs a chapel, a pagoda and a tower to the top" { provide { std.tasks.PoolTasks } { assert walks_in(["chapel", "pagoda", "tower", "temple", "barn"], "adobe", 4104) } }
+test "a body climbs the great tower of a palace" { provide { std.tasks.PoolTasks } { assert walks_in(["palace"], "sky", 4105) } }
+/// A castle of a plan: all its rooms, the walks on its walls and the top of its keep.
+fn storms(plan: str, style: str, seed: u32) -> bool needs { std.tasks.Tasks } {
+    let t = town.House { kind: "castle", plan: plan.clone(), style: style.clone(), seed }.build()
+    let v = visit_rooms(t, .None, at(0.0, 0.05, 24.0), 0.15)
+    for l in v.lost { dbg("$plan $style: $l") }
+    v.entered == v.rooms && v.rooms > 15 && t.rooms.any({ r => r.name == "keep top" })
+}
+test "a body gets everywhere in a castle with a square yard and in a round one" { provide { std.tasks.PoolTasks } { assert storms("court", "adobe", 4301) && storms("ring", "adobe", 4302) } }
+test "a body gets everywhere in a castle whose keep stands in the wall or is its gate" { provide { std.tasks.PoolTasks } { assert storms("wall", "adobe", 4303) && storms("gate", "adobe", 4304) } }
+test "a body gets everywhere in a castle of two walls and in one that comes to a point" { provide { std.tasks.PoolTasks } { assert storms("double", "adobe", 4305) && storms("spur", "adobe", 4306) } }
+test "a body walks into every room of a village" {
+    provide { std.tasks.PoolTasks } {
+        let r = town.Recipe { seed: 4201, ..town.Town.describe("alpine hamlet with an inn, a chapel and a smithy") }
+        let g = geo.Heights.from_fn(301, 1.0) { x, z => 4.0 * town.noise(at(x * 0.012, 0.0, z * 0.012), 3) + 1.2 * town.noise(at(x * 0.04, 0.0, z * 0.04), 4) + x * 0.018 }
+        let t = r.build(g)
+        t.terrace(mut g)
+        let v = visit_rooms(t, .Some(g), t.roads[0].points[0], 0.1)
+        for l in v.lost { dbg("$l") }
+        assert v.rooms > 15 && v.entered == v.rooms
+    }
+}

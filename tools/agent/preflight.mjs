@@ -30,7 +30,7 @@ export const faulty = text => text.split('\n').filter(l => !/^(size |- |sound: |
 export const preflight = ({ session, target, complaints, shotFile }) => ({
   preflight: {
     about: 'Checks a whole game before others play it: code, scene layout, missing and broken assets, silent sounds, shaders natively and in the browser, every screen of the interface at five sizes, and download weight. One report with PASS, WARN and FAIL, and pictures.',
-    args: { game: { type: 'string', pos: 0, required: true, about: 'game name, a folder in games/' }, only: { type: 'string', about: `parts, separated by commas: ${PARTS.join(', ')}` } },
+    args: { game: { type: 'string', pos: 0, required: true, about: 'a game in games/' }, only: { type: 'string', about: `parts, separated by commas: ${PARTS.join(', ')}` } },
     run: async (ctx, a) => {
       const g = game(a.game), only = a.only?.split(',').map(s => s.trim()) ?? PARTS, bad = only.find(p => !PARTS.includes(p)); if (bad !== undefined) throw new Refusal(`there is no part "${bad}"`, `pick from: ${PARTS.join(', ')}`)
       const lines = [], images = [], say = (level, part, text) => lines.push({ level, part, text }), dir = join(ROOT, 'games', g, 'assets'), want = named(g)

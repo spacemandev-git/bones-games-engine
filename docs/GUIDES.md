@@ -269,7 +269,7 @@ if g.level.world.ray(eye, ahead, 80.0, filter) is .Some(h) { let _ = k.hit("shot
 - Another table, a line each: `k.hits("heavy stop=3 push=0.8\nstomp stop=6 cloud=hit_slam\nof slime bits=slime_burst sound=squish")`. `kit.HITS` and `kit.STUFFS` are the tables with every word explained; an effect or a sound of yours by a name in them is played in place of the built-in one.
 - Ten at once push the camera hardly further than one, and flashes after the first are dimmed. Players turn both down in the settings; "reduced motion" stops the shaking.
 - In a game over the net call it where the event is seen, on each machine. Only `still` belongs to the rules, and it is the same everywhere.
-- Look at it: `bones film NAME` in slow steps. Does one see where, how hard, from where and what was hit?
+- Look at it in slow steps: `bones sheet NAME --times "2,2.03,2.07,2.1,2.2,2.4" --play "wait 2s, click"`. Does one see where, how hard, from where and what was hit?
 ## sounds
 packages: mixer
 about: sounds from words, and what is wrong with a sound file
@@ -321,12 +321,66 @@ bones seq sheet games/NAME/assets/intro.film --times 0,2,4,6
 ```
 In a game: `kit.Film.open(k, "intro")`, `follow` once a frame, `show` instead of `Hero.film`.
 
+## screens
+packages: 
+about: display, inventory, shop: text files
+A screen of a game is a text file in its assets. It is taken anew while the game runs, as soon as you save it.
+```
+bones ui list                      the ready ones, with a picture
+bones ui add my_game bag           puts one into the game, with the Blood it needs, working at once
+bones ui look my_game/bag --all    five themes, desktop and phone, on one sheet in a second; no game needed
+bones ui check my_game/bag         every theme, six sizes, letters of 150 %, right to left, empty lists
+bones check my_game                a wrong word or value in a screen: its line and what exists
+bones screenshot my_game --play "wait 1s, press I, wait 1s, drag 272 231 to 488 231, wait 0.5s"
+```
+```text
+screen bag key=i pad=y                                  // a window opens with key and pad button
+  window "Inventory"
+    row
+      grid items columns=8 cells=40                     // one for each of `items`, with empty places up to 40 (fewer on a phone)
+        slot icon={icon} count={count} tone={rarity} picks=chosen moves=move drops=drop
+      card w=220
+        column items at=chosen empty="Choose a thing"
+          heading "{name}"
+          button "Use" does=use off=count<1
+sample                                                  // for `ui look` only
+  items name icon count rarity
+    "Red potion" potion 12 uncommon
+```
+```blood
+@derive(ui.Shown) pub struct Bag { coins: u32 = 0, items: Vec<BagItem> = [] }   // BagItem too; enums are words
+g.screens.show(mut g.k, "bag", g.bag)            // every frame, after the world is drawn
+if g.screens.did("use") is .Some(i) { .. }       // the row, told once
+if g.screens.moved("move") is .Some(m) { .. }    // dragged from m.0 to m.1; with keys and pad Enter or A takes up the chosen one and puts it down
+g.screens.open(mut g.k, "shop")                  // from your rules; also shut, is_open, num, text
+```
+**Where**: `top-left top top-right left center right bottom-left bottom bottom-right`, or a `window`: it stops the round and frees the mouse.
+**Holders** (what is indented below): `row column grid list tree panel card tip`. With a list's name one for each row: `where="price<=coins"`, `empty="..."`, `most=5`, `at=chosen`. A box takes `w= h= gap= pad= align=`; `w=fill`, `w=40%`. On a phone rows of boxes fold.
+A skill tree: `tree skills x=col y=line after=needs on=learned`, with lines from each `name` to what comes after it; ready: `ui add my_game skills`.
+**Parts**: `text small heading title number "words"` · `icon coin` · `picture map` · `bar health of=max icon=heart tone=danger` · `gauge` · `button "Buy" icon=coin does=buy off=price>coins` · `slot icon={icon} count=n badge=new|better|worse|worn locked=!open faint=used lacks=price>coins wait=left of=10 lasts=share key=1 moves=name drops=name` · `option "Row" picks=chosen` · `toggle slider choice field tabs` with `sets=name` · `table players on=me` with `col "Score" "{score}" right` · `map` · `prompt` · `spring rule space` · `draw name`: a room you fill in Blood, `if g.screens.room(mut g.k, "name") { .. g.k.ui.close() }`.
+**Values**: `{coins}`, `{time:clock}`, `{time:lap}`, `{speed:1}`, `{share:%}`, `{boss.name}`, `{nr}` the row. `if=quest` shows a line only then: `if="coins>=5 and !sold"`. `tip="words"` on any part.
+**Colours** `tone=`: `accent good warn danger quiet`, `common uncommon rare epic legendary`, `#ffcc00`.
+**Pictures**: every `icon=` takes an icon of the engine or a file: `icon=bread` is assets/bread.png. Small ones keep their pixels sharp.
+**Your own part**, used like any other: `part price` on the left edge, its lines below, then `price of=12`, where it says `{of}`.
+**The look** is the theme's: `KitDesc.theme`, see bones guide interface. Texts `"@key"` come from the game's words.
+
 ## interface
 packages: ui
 about: widgets that fit every screen
 `k.ui` draws widgets by name, sized in units that fit every screen. `bones state` shows a note `interface` with clipped, overlapping, off-screen, too small or
 low-contrast widgets of the present frame; `bones preflight GAME --only interface` looks at every screen at five sizes.
 **One look for title, menus, counters and end**: `KitDesc.theme: "Timber"`, or Midnight, Parchment, Redline, Meadow, Relay, Lagoon, Brass, Neon, Chalk, Blocks, Comic, Arcade, Plain; each brings its letters, frames, buttons, movements and sounds. Without a name the game gets one that suits it, and a line of the console says which. `"old"` is the look of Bones 0.7. Your own is a few lines of text in the same field. Letters set free, turned, bent or dancing: `Canvas.free`, `Canvas.letters`.
+**Marks in the world**, one line each, in `step`. Each player of a split screen sees them in their part:
+```blood
+if g.k.prompt_at(feet, chest, "use", "Open") { .. }   // the key and "Open" over the nearest; hold: 0.8 for a long press; every tick
+g.k.bar_over(head, hp / most, "Wolf")                  // hidden while full
+g.k.number_at(head, 27.0, .Warn, 1.4)                  // once, when it happens
+g.k.marker_at(goal, .Flag)                             // with metres, and an arrow at the edge when out of sight
+g.k.says_at(head, "Halt!")
+```
+Walls do not hide them by themselves: `if g.level.sees(g.k, head) { .. }`.
+**Abilities**: `g.k.abilities([("fire", ui.Cell { icon: .Flame, wait: left, of: 4.0 })])` in the display: keys, clicks, and buttons at the thumb on phones. A wheel while a key is held: `if g.k.wheel("tools", [ui.Slice { name: "Rope", cell: ui.Cell { icon: .Key } }, ..]) is .Some(n) { .. }`.
+**Cells by hand**: `ui.cell("a3", ui.Cell { icon: .Potion, count: 5 })`, then `ui.tip(ui.Tip { name: "Red potion", says: "Heals 40." })`, `ui.carries("thing", 3)`, `ui.lands("thing", true)`. A whole bag is shorter as a text file: bones guide screens.
 **Several languages**, in a kit game: put a table into a file `words.blood` of the game:
 ```blood
 const MY_WORDS: str = """
