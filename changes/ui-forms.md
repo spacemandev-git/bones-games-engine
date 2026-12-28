@@ -7,6 +7,7 @@
 - `tools/bones check GAME` reads screens and the text of a theme: every wrong word at once, each with its line and the words that exist; also a value that the game has not, a button nobody asks for, and a screen that is not there.
 - `ui`: `Ui.table`, `Ui.window`, `Ui.cell`, `Ui.meter` and `Ui.tip_box`, the parts of these screens as calls. An icon may be a picture of the game's own (`icon=bread` is `assets/bread.png`). `Image.sharp` keeps the pixels of a small picture hard-edged, `Area.narrow` gives a row another direction on a phone, `ui.theme_faults` tells all faults of a theme's text.
 - Steps for `--play`: `drag 272 231 to 488 231 0.5s` with the mouse, `swipe` with a finger.
+- `tools/bones check` puts a constant list right: `const NAMES: [str; 2] = …` for `[str]`, which the compiler refuses without a word of help.
 - `Ui.check` tells of a word that is wider than its room and breaks in the middle, and of a button that lies outside the box it is in.
 
 ### Faster
