@@ -15,6 +15,8 @@
   let w = look_mark_wave(q); let k = 0.25 + 0.5 * (1.0 - smoothstep(0.3, 0.75, w)) + 0.2 * (1.0 - q.shadow); let a = look_mark_strokes(q.w.z + 0.1 * sin(q.w.x), q.w.x, q.foot, LOOK_STROKES, LOOK_STROKES * k, 0.8); return vec3f(1.0 - a * 0.55 - 0.12) + step(0.12, q.foam) * 0.4;
 }
 fn look_other(c: vec3f) -> vec3f { return vec3f(ink_srgb(vec3f(ink_grey(c))).r); }
+// The paper is what shines: fire is left white, its rim is shaded.
+fn look_effect(q: InkEffect) -> vec4f { let c = ink_effect(q); return vec4f(look_other(max(c.rgb, vec3f(smoothstep(0.1, 0.5, ink_grey(c.rgb))))), c.a * (1.0 - q.halo * step(c.a, 0.5) * ink_day())); }
 fn look_air(c: vec3f, w: vec3f, haze: vec4f) -> vec3f { let far = distance(w, bones.eye.xyz); return mix(c, vec3f(1), saturate(0.45 * smoothstep(25.0, 400.0, far) + haze.a * LOOK_AIR * 0.4)); }
 //@page
 fn look_page(q: Page) -> vec3f {
