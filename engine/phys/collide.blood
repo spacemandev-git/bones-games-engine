@@ -33,7 +33,14 @@ fn pack_way(n: math.Vec3) -> u32 {
 fn unpack_way(x: u32) -> math.Vec3 { v3((x & 1023).to_f32() - 512.0, ((x >> 10) & 1023).to_f32() - 512.0, (x >> 20).to_f32() - 512.0) }
 
 /// Contacts between two convex pieces; `b` sits at `t`, turned by `m`, in the space of `a`. Nothing comes out only if they are more than `margin` apart; `way` is then a direction along which they are.
-fn collide_convex(p: Pool, a: Convex, b: Convex, m: math.Mat3, t: math.Vec3, margin: f32, mut out: Vec<Cand>, mut way: math.Vec3) {
+/// `was`: the normal of their last contact in the space of `a`, or zero. It only says where to look first.
+fn collide_convex(p: Pool, a: Convex, b: Convex, m: math.Mat3, t: math.Vec3, was: math.Vec3, margin: f32, mut out: Vec<Cand>, mut way: math.Vec3) {
+    if was.dot(was) > 0.0 && !(a.core is .Box | .Ball && b.core is .Box | .Ball) {
+        let g = again(p, a, b, m, t, was, margin)
+        way = g.n
+        if g.dist <= margin { near_contact(p, a, b, m, t, g, margin, mut out) }
+        if g.dist < BIG { return }
+    }
     match (a.core, b.core) {
         (.Ball, .Ball) => {
             let d = t.length()
@@ -56,6 +63,51 @@ fn collide_convex(p: Pool, a: Convex, b: Convex, m: math.Mat3, t: math.Vec3, mar
         }
         _ => by_near(p, a, b, m, t, margin, mut out, mut way)
     }
+}
+
+/// Most that touched a tick ago still do, and in the same way. If the answer is the same face, or the round side of a cylinder, that is known without the long search. A gap of `BIG` says that it is not.
+fn again(p: Pool, a: Convex, b: Convex, m: math.Mat3, t: math.Vec3, was: math.Vec3, margin: f32) -> Near {
+    let g = over_face(p, a, b, m, t, was)
+    if g.dist < BIG { return g }
+    let back = tmv(m, was).neg()
+    g = over_face(p, b, a, tmm(m, math.Mat3.IDENTITY), tmv(m, t).neg(), back)
+    if g.dist < BIG { return Near { over: g.over, dist: g.dist, n: mv(m, g.n).neg(), pa: mv(m, g.pb).add(t), pb: mv(m, g.pa).add(t) } }
+    // A cylinder lies in the capsule round its axis. If that touches with a point that the cylinder has too, they touch alike, and to search with a line is much quicker than with a rim.
+    let (c, e) = (tube(a, was), tube(b, back))
+    if c.r == a.r && e.r == b.r { return g }
+    g = near(p, c, e, m, t, margin, false)
+    let deep = fmax(-g.dist, 0.0)
+    if g.dist <= -c.r - e.r || (c.r != a.r && g.pa.y.abs() + deep > a.h.y) || (e.r != b.r && tmv(m, g.pb.sub(t)).y.abs() + deep > b.h.y) { g.dist = BIG }
+    g
+}
+fn tube(c: Convex, was: math.Vec3) -> Convex {
+    let d = c
+    if c.core is .Cylinder && was.y.abs() < 0.1 {
+        d.core = .Capsule
+        d.r += c.h.x
+    }
+    d
+}
+/// Looks at the face of `a` that faces `was`, and at the point of `b` that is farthest down on it. That one tells all if it lies over the face: so far apart they are.
+/// It does too if it is no deeper below this face than below any other: a ball as large as that fits into `a` about it, so there is no shorter way out.
+fn over_face(p: Pool, a: Convex, b: Convex, m: math.Mat3, t: math.Vec3, was: math.Vec3) -> Near {
+    let out = Near { over: false, dist: BIG, n: V0, pa: V0, pb: V0 }
+    let (n, off, f) = (v3(0.0, if was.y < 0.0 { -1.0 } else { 1.0 }, 0.0), a.h.y, 0u64)
+    let flat = a.core is .Box | .Hull
+    if flat {
+        let g = p.hulls[a.hull.to_u64()]
+        f = facing(g, was)
+        n = g.normals[f]
+        off = g.offs[f]
+    } else if !(a.core is .Cylinder && was.y.abs() > 0.9) { return out }
+    let q = mv(m, corner(p, b, tmv(m, n).neg())).add(t)
+    let s = n.dot(q) - off
+    let (at, room) = if s > 0.0 { (mad(q, n, -s), 0.0f32) } else { (q, s) }
+    if flat {
+        let g = p.hulls[a.hull.to_u64()]
+        for k in 0..g.normals.len() { if k != f && g.normals[k].dot(at) - g.offs[k] > room { return out } }
+    } else if a.h.x + room < 0.0 || at.x * at.x + at.z * at.z > (a.h.x + room) * (a.h.x + room) || at.y * n.y < -off - room { return out }
+    Near { over: s < 0.0, dist: s - a.r - b.r, n, pa: mad(q, n, a.r - s), pb: mad(q, n, -b.r) }
 }
 
 /// `ball_first`: the ball is `a` at the origin and the box `b` sits at `t`. Otherwise `t` is the box seen from the ball, unturned.
@@ -132,7 +184,7 @@ fn feature(p: Pool, c: Convex, d: math.Vec3) -> Feat {
         .Ball => f.n = 1
         .Capsule => {
             if d.y.abs() > 0.3 * d.length() {
-                f.v[0] = support(p, c, d)
+                f.v[0] = corner(p, c, d)
                 f.n = 1
             } else {
                 f.v[0] = v3(0.0, -c.h.y, 0.0)
@@ -374,6 +426,15 @@ fn near_contact(p: Pool, a: Convex, b: Convex, m: math.Mat3, t: math.Vec3, g: Ne
     out.push(one_point(g.n, g.pa.add(g.pb).scale(0.5), g.dist))
 }
 
+/// How low the lowest of `v` lies along `d`, plus `more`. It stops looking once that is below `enough`.
+fn lowest(v: [math.Vec3], d: math.Vec3, more: f32, enough: f32) -> f32 {
+    let low = BIG
+    for p in v {
+        low = fmin(low, d.dot(p))
+        if low + more < enough { break }
+    }
+    low + more
+}
 /// Two polyhedra by the separating axis test: faces of both, then pairs of edges whose arcs cross on the Gauss map.
 fn by_sat(a: Hull, b: Hull, m: math.Mat3, t: math.Vec3, margin: f32, mut out: Vec<Cand>) {
     let (sa, fa) = (-BIG, 0u64)
@@ -381,9 +442,7 @@ fn by_sat(a: Hull, b: Hull, m: math.Mat3, t: math.Vec3, margin: f32, mut out: Ve
     for f in 0..a.normals.len() {
         let n = a.normals[f]
         let d = tmv(m, n)
-        let low = BIG
-        for v in b.verts { low = fmin(low, d.dot(v)) }
-        let s = low + n.dot(t) - a.offs[f]
+        let s = lowest(b.verts, d, n.dot(t) - a.offs[f], sa)
         if s > margin { return }
         if s > sa {
             sa = s
@@ -394,9 +453,7 @@ fn by_sat(a: Hull, b: Hull, m: math.Mat3, t: math.Vec3, margin: f32, mut out: Ve
     for f in 0..b.normals.len() {
         let n = b.normals[f]
         let d = mv(m, n)
-        let low = BIG
-        for v in a.verts { low = fmin(low, d.dot(v)) }
-        let s = low + n.dot(back) - b.offs[f]
+        let s = lowest(a.verts, d, n.dot(back) - b.offs[f], fmax(sa, sb))
         if s > margin { return }
         if s > sb {
             sb = s
@@ -640,10 +697,10 @@ fn collide_tri(p: Pool, a: Convex, t: [math.Vec3; 3], sharp: u8, solid: bool, ma
         .Hull => tri_hull(p.hulls[a.hull.to_u64()], t, n, sharp, solid, margin, mut out)
         _ => {
             // Capsule and cylinder: the end or rim faces first, then what the nearest points say.
-            let foot = support(p, a, n.neg())
+            let foot = corner(p, a, n.neg())
             let low = foot.dot(n) - plane - a.r
             if low > margin { return }
-            let high = support(p, a, n).dot(n) - plane + a.r
+            let high = corner(p, a, n).dot(n) - plane + a.r
             if low + high < 0.0 && !solid { return }
             // Nothing to search for where no edge may answer, or where the lowest point stands over the triangle and is hardly in it.
             if sharp == 0 || (low > -0.01 && over(foot, t, n)) {
