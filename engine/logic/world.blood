@@ -52,9 +52,8 @@ impl State for Ids {
         o.key("kin", name_id("kin"))
         if o.mode != .Text { o.word(x.gen.len(), 4) { => "" } }
         for k in 0..x.gen.len() {
-            let s = k.to_u32()
             o.item(k, size)
-            State.put(Kin { parent: x.link(s, PARENT), first: x.link(s, FIRST), last: x.link(s, LAST), next: x.link(s, NEXT), prev: x.link(s, PREV) }, mut o)
+            State.put(x.kin_of(k), mut o)
             o.end_item(size)
         }
         o.end()
@@ -70,14 +69,14 @@ impl State for Ids {
         x.kin = []
         if x.sound(kin) {
             for k in 0..kin.len() {
-                let (q, s) = (kin[k], k.to_u32())
+                let q = kin[k]
                 if q == (Kin {}) { continue }
                 if x.kin.len() == 0 { widen(mut x.kin, kin.len() * 5, 0) }
-                x.tie(s, PARENT, q.parent)
-                x.tie(s, FIRST, q.first)
-                x.tie(s, LAST, q.last)
-                x.tie(s, NEXT, q.next)
-                x.tie(s, PREV, q.prev)
+                x.tie(k, PARENT, q.parent.pack())
+                x.tie(k, FIRST, q.first.pack())
+                x.tie(k, LAST, q.last.pack())
+                x.tie(k, NEXT, q.next.pack())
+                x.tie(k, PREV, q.prev.pack())
             }
         } else {
             i.odd += 1
@@ -98,14 +97,17 @@ fn In.field<T: State>(mut i: In, name: str, mut x: T) {
         i.end()
     }
 }
-@inline @overflow(wrap) fn Ids.link(w: Ids, slot: u32, side: u64) -> Entity {
-    let i = slot.to_u64() * 5 + side
-    let x = if i < w.kin.len() { w.kin[i] } else { 0 }
-    Entity { slot: (x & 0xffff_ffff).to_u32(), gen: (x >> 32).to_u32() }
+/// One link as it lies in `kin`; 0 for nobody.
+@inline @overflow(wrap) fn Ids.link(w: Ids, slot: u64, side: u64) -> u64 {
+    let i = slot * 5 + side
+    if i < w.kin.len() { w.kin[i] } else { 0 }
 }
-@inline @overflow(wrap) fn Ids.tie(mut w: Ids, slot: u32, side: u64, to: Entity) {
-    w.kin[slot.to_u64() * 5 + side] = to.slot.to_u64() | to.gen.to_u64() << 32
-}
+@inline @overflow(wrap) fn Ids.tie(mut w: Ids, slot: u64, side: u64, to: u64) { w.kin[slot * 5 + side] = to }
+/// Nobody is 0, also where a damaged save gives nobody a slot.
+@inline fn Entity.pack(e: Entity) -> u64 { if e.gen == 0 { 0 } else { e.slot.to_u64() | e.gen.to_u64() << 32 } }
+@inline fn slot_of(x: u64) -> u64 { x & 0xffff_ffff }
+@inline fn entity_of(x: u64) -> Entity { Entity { slot: slot_of(x).to_u32(), gen: (x >> 32).to_u32() } }
+fn Ids.kin_of(w: Ids, k: u64) -> Kin { Kin { parent: entity_of(w.link(k, PARENT)), first: entity_of(w.link(k, FIRST)), last: entity_of(w.link(k, LAST)), next: entity_of(w.link(k, NEXT)), prev: entity_of(w.link(k, PREV)) } }
 /// Whether free slots are free, and every living entity hangs in exactly one place below a living root, going by `kin`.
 fn Ids.sound(w: Ids, kin: [Kin]) -> bool {
     let n = w.gen.len()
@@ -203,36 +205,37 @@ pub fn Ids.attach(mut w: Ids, child: Entity, parent: Entity) -> bool {
         up = w.parent(up)
     }
     w.detach(child)
-    if std.num.max(child.slot, parent.slot).to_u64() * 5 + 5 > w.kin.len() { widen(mut w.kin, w.gen.len() * 5, 0) }
-    let last = w.link(parent.slot, LAST)
-    w.tie(child.slot, PARENT, parent)
-    w.tie(child.slot, PREV, last)
-    if last.is_none() { w.tie(parent.slot, FIRST, child) } else { w.tie(last.slot, NEXT, child) }
-    w.tie(parent.slot, LAST, child)
+    let (c, p) = (child.slot.to_u64(), parent.slot.to_u64())
+    if std.num.max(c, p) * 5 + 5 > w.kin.len() { widen(mut w.kin, w.gen.len() * 5, 0) }
+    let last = w.link(p, LAST)
+    w.tie(c, PARENT, parent.pack())
+    w.tie(c, PREV, last)
+    if last == 0 { w.tie(p, FIRST, child.pack()) } else { w.tie(slot_of(last), NEXT, child.pack()) }
+    w.tie(p, LAST, child.pack())
     true
 }
 pub fn Ids.detach(mut w: Ids, child: Entity) {
     if !w.alive(child) { return }
-    let up = w.link(child.slot, PARENT)
-    if up.is_none() { return }
-    let (next, prev) = (w.link(child.slot, NEXT), w.link(child.slot, PREV))
-    if prev.is_none() { w.tie(up.slot, FIRST, next) } else { w.tie(prev.slot, NEXT, next) }
-    if next.is_none() { w.tie(up.slot, LAST, prev) } else { w.tie(next.slot, PREV, prev) }
-    let c = child.slot.to_u64() * 5
-    let q = w.kin.items.slice_mut(c, c + 5)
+    let c = child.slot.to_u64()
+    let up = w.link(c, PARENT)
+    if up == 0 { return }
+    let (p, next, prev) = (slot_of(up), w.link(c, NEXT), w.link(c, PREV))
+    if prev == 0 { w.tie(p, FIRST, next) } else { w.tie(slot_of(prev), NEXT, next) }
+    if next == 0 { w.tie(p, LAST, prev) } else { w.tie(slot_of(next), PREV, prev) }
+    let q = w.kin.items.slice_mut(c * 5, c * 5 + 5)
     q[PARENT] = 0
     q[NEXT] = 0
     q[PREV] = 0
 }
-pub fn Ids.parent(w: Ids, e: Entity) -> Entity { if w.alive(e) { w.link(e.slot, PARENT) } else { Entity {} } }
+pub fn Ids.parent(w: Ids, e: Entity) -> Entity { if w.alive(e) { entity_of(w.link(e.slot.to_u64(), PARENT)) } else { Entity {} } }
 /// Children in the order they were attached.
 pub fn Ids.children(w: Ids, e: Entity) -> Vec<Entity> {
     let out: Vec<Entity> = []
     if !w.alive(e) { return out }
-    let k = w.link(e.slot, FIRST)
-    while !k.is_none() {
-        out.push(k)
-        k = w.link(k.slot, NEXT)
+    let k = w.link(e.slot.to_u64(), FIRST)
+    while k != 0 {
+        out.push(entity_of(k))
+        k = w.link(slot_of(k), NEXT)
     }
     out
 }
@@ -245,7 +248,7 @@ pub struct Column<T: State> {
     pub gen: Vec<u32>
     /// A bit for each slot whose `gen` is not 0, so that queries take or skip 64 at once.
     held: Vec<u64>
-    /// The mark under which each value was written last; where it is 0, or the list ends, `since`. Empty until the first write after a mark.
+    /// The mark under which each value was written last; where it is 0, or the list ends, `since`. Empty until the first mark, then as long as `data`.
     rev: Vec<u32>
     since: u32
     now: u32
@@ -259,7 +262,7 @@ pub fn Column.set<T: State>(mut c: Column<T>, e: Entity, move value: T) {
     c.data[k] = move value
     if c.gen[k] == 0 { c.held[k >> 6] |= 1 << (k & 63) }
     c.gen[k] = e.gen
-    c.note(k, k + 1)
+    if k < c.rev.len() { c.rev[k] = c.now }
 }
 /// Makes room up to slot `k`. Apart from `set`, which is quicker without it.
 @inline(never) fn Column.reach<T: State>(mut c: Column<T>, k: u64) {
@@ -268,11 +271,13 @@ pub fn Column.set<T: State>(mut c: Column<T>, e: Entity, move value: T) {
         c.data.push(State.blank())
         c.gen.push(0)
     }
+    if c.now != c.since { c.follow() }
 }
-/// Notes for `changed` that these slots are written now. Before the first mark there is nothing to tell apart.
+/// Makes the marks as long as the values. Not where a value is written: a loop that may call this reads all fields again each time round.
+fn Column.follow<T: State>(mut c: Column<T>) { if c.rev.len() < c.data.len() { widen(mut c.rev, c.data.len(), 0) } }
+/// Notes for `changed` that these slots are written now, once somebody has asked for a mark.
 @inline fn Column.note<T: State>(mut c: Column<T>, from: u64, to: u64) {
-    if c.now == c.since { return }
-    if to > c.rev.len() { widen(mut c.rev, c.data.len(), 0) }
+    if c.rev.len() == 0 { return }
     let (now, r) = (c.now, c.rev.items.slice_mut(from, to))
     for k in 0..r.len() { r[k] = now }
 }
@@ -285,7 +290,7 @@ pub fn Column.set<T: State>(mut c: Column<T>, e: Entity, move value: T) {
 pub fn Column.edit<T: State>(mut c: Column<T>, e: Entity, f: |mut T| -> ()) {
     let k = e.slot.to_u64()
     if k < c.gen.len() && c.gen[k] == e.gen {
-        c.note(k, k + 1)
+        if k < c.rev.len() { c.rev[k] = c.now }
         f(mut c.data[k])
     }
 }
@@ -298,12 +303,13 @@ pub fn Column.drop<T: State>(mut c: Column<T>, e: Entity) {
 /// A mark for `changed`: remember it, and later ask what was set or edited since.
 pub fn Column.mark<T: State>(mut c: Column<T>) -> u32 {
     c.now += 1
+    c.follow()
     c.now
 }
 /// Entities whose component was set or edited after `mark` was taken.
 pub fn Column.changed<T: State>(c: Column<T>, ids: Ids, mark: u32) -> Vec<Entity> {
     if mark <= c.since { return ids.with(c) }
-    [e for e in ids.with(c) if e.slot.to_u64() < c.rev.len() && c.rev[e.slot.to_u64()] >= mark]
+    [e for e in ids.with(c) if c.rev[e.slot.to_u64()] >= mark]
 }
 /// The entities of `list` that have this component.
 pub fn Column.only<T: State>(c: Column<T>, list: [Entity]) -> Vec<Entity> { [e for e in list if c.has(e)] }
