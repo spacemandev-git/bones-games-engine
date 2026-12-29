@@ -87,11 +87,11 @@ const which = g => { const n = g ?? theOne(); if (!n) throw new Refusal('of whic
 export const TEAM = {
   team: {
     about: 'Checkouts of one game for several agents or people who work at the same time: `team 5` makes five, each on a branch of its own with builds of its own, and says where; it starts nobody. `join` brings their work together, `team --remove` takes away those whose work is joined.',
-    args: { many: { type: 'number', pos: 0, about: 'how many there shall be' }, game: { type: 'string', pos: 1, about: 'the game; the one in whose folder you stand' }, remove: { type: 'boolean', about: 'take the checkouts away again; what is not joined stays' } },
+    args: { many: { type: 'string', pos: 0, about: 'how many there shall be; with --remove the game' }, game: { type: 'string', pos: 1, about: 'the game; the one in whose folder you stand' }, remove: { type: 'boolean', about: 'take the checkouts away again; what is not joined stays' } },
     run: async (ctx, a) => {
-      const h = await home(which(a.game)); if (a.remove) return { text: (await part(h)).join('\n') || `${h.g} has no team` }
-      if (!Number.isInteger(a.many) || a.many < 1 || a.many > 20) throw new Refusal('how many checkouts?', 'bones team 3')
-      const { all, made } = await make(h, a.many)
+      const h = await home(which(a.game ?? (a.remove ? a.many : undefined))); if (a.remove) return { text: (await part(h)).join('\n') || `${h.g} has no team` }
+      const n = +a.many; if (!Number.isInteger(n) || n < 1 || n > 20) throw new Refusal('how many checkouts?', 'bones team 3')
+      const { all, made } = await make(h, n)
       return { text: `${all.map(w => `${join(w.at, h.sub)}   ${w.name}${made.includes(w.name) ? '' : '   (was there)'}`).join('\n')}\nEach agent works in one of them: bones feature add NAME, all of the feature in its own files, then commit on the branch that is there.\nWhen they have committed, here: bones join` }
     }
   },
