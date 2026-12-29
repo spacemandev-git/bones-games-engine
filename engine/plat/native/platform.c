@@ -88,7 +88,11 @@ static void *surface(uint32_t *kind, void **display) {
 }
 // A call, the home button, another app. SDL tells it here at once; an event would be read too late, for the system may stop the game right after.
 // `away`: the screen belongs to somebody else and nothing may be drawn. `told`: the game has heard of it (event 10) and had a frame to save in.
-static int away, told, moved; static void *drawn_in; // the window the card draws into
+static int away, told, moved; static uint32_t drawn_in; // the number of the window the card draws into
+#if !defined(SDL_PLATFORM_ANDROID)
+uint32_t bones_window_hold(void) { return 1; } // elsewhere a window stays as long as the game
+void bones_window_let(void) {}
+#endif
 static bool SDLCALL on_life(void *u, SDL_Event *e) { (void)u;
   if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND) { if (GET(au)) SDL_PauseAudioStreamDevice(au); }
   else if (e->type == SDL_EVENT_DID_ENTER_BACKGROUND) { PUT(away, 1); }
@@ -111,8 +115,9 @@ static void follow_window(void) {
 #endif
   if (!win || !comes_new || !card_move) return; uint32_t kind; void *display, *w;
   if (GET(away)) { if (!moved) { moved = 1; card_move(0, NULL, NULL); } return; }
-  if (!(w = surface(&kind, &display)) || (!moved && w == drawn_in)) return;
-  if (!moved) card_move(0, NULL, NULL); moved = 1; if (!card_move(kind, display, w)) { moved = 0; drawn_in = w; } }
+  const uint32_t now = bones_window_hold();
+  if (now && (moved || now != drawn_in) && (w = surface(&kind, &display))) { if (!moved) card_move(0, NULL, NULL); moved = 1; if (!card_move(kind, display, w)) { moved = 0; drawn_in = now; } }
+  bones_window_let(); }
 
 // The key or gesture "back" of Android is the way out of a menu, which every game has on Escape.
 static uint32_t key_of(const SDL_Event *e) { return e->key.scancode == SDL_SCANCODE_AC_BACK && PHONE ? SDL_SCANCODE_ESCAPE : (uint32_t)e->key.scancode; }
@@ -147,8 +152,10 @@ static int32_t open_all(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uin
   int pw = 0, ph = 0; if (SDL_GetWindowSizeInPixels(win, &pw, &ph) && pw > 0 && ph > 0) { W = (uint32_t)pw; H = (uint32_t)ph; }
   if (!PHONE) SDL_StartTextInput(win); // where it would raise the keyboard over the game, it waits until a field asks (bones_plat_keyboard)
   if (PHONE) { covered = 1; bones_cover(1); }
-  uint32_t kind = 0; void *display = NULL, *window = surface(&kind, &display); if (!window) { fprintf(stderr, "[bones] window: the system gave none to draw into (%s)\n", SDL_GetError()); return -12; } // wgpu would end the program
-  drawn_in = window; int32_t r = card_open(kind, display, window, W, H); if (r) no_gpu(r); else bones_quit = 0; return r; }
+  // Whoever leaves a phone's game while it opens takes the window along: then it opens when they are back.
+  while (!(drawn_in = bones_window_hold()) && !SDL_HasEvent(SDL_EVENT_QUIT) && !SDL_HasEvent(SDL_EVENT_TERMINATING)) { bones_window_let(); SDL_PumpEvents(); SDL_DelayNS(20000000); }
+  uint32_t kind = 0; void *display = NULL, *window = drawn_in ? surface(&kind, &display) : NULL; if (!window) { bones_window_let(); fprintf(stderr, "[bones] window: the system gave none to draw into (%s)\n", SDL_GetError()); return -12; } // wgpu would end the program
+  int32_t r = card_open(kind, display, window, W, H); bones_window_let(); if (r) no_gpu(r); else bones_quit = 0; return r; }
 // A game that found no screen or graphics card ends by itself. Its status says so, for scripts and tools: 69 is "unavailable" of sysexits.h.
 static void unopened(void) { fflush(NULL); _Exit(69); }
 int32_t bones_plat_open(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uint32_t flags) { int32_t r = open_all(t, tn, w, h, flags); if (r) atexit(unopened); return r; }

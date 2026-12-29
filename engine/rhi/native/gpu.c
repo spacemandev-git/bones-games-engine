@@ -14,7 +14,7 @@
 // From the platform's side, see bones_plat.h there. The two know each other only by these.
 void bones_plat_card(int32_t (*open)(uint32_t, void *, void *, uint32_t, uint32_t), void (*resize)(uint32_t, uint32_t), void (*size)(uint32_t *, uint32_t *), int (*lost)(void), void (*present)(uint32_t beats));
 void bones_plat_card_move(int32_t (*move)(uint32_t kind, void *display, void *window)), bones_plat_card_idle(void (*idle)(void)), bones_plat_card_wait(int (*wait)(float share, float density, const uint8_t *own, int w, int h));
-void bones_plat_rest(uint32_t us), bones_plat_making(void), bones_link_start(uint32_t pipelines, int drawn); double bones_plat_now_ms(void);
+void bones_plat_rest(uint32_t us), bones_plat_making(void), bones_link_start(uint32_t pipelines, int drawn); double bones_plat_now_ms(void); uint32_t bones_window_hold(void); void bones_window_let(void);
 void bones_fail(const char *fmt, ...);
 
 // An id is a slot, and above it (bit 20 to 30) how often the slot was used before, so that a freed id does not reach what came after it.
@@ -73,7 +73,8 @@ static void *get(int k, uint32_t i) { if (!D) return NULL; if (!alive(k, i)) { b
 #define PICK(table, i, what) ((i) < sizeof table / sizeof *table ? table[i] : (bones_fail("bad " what " %u", (uint32_t)(i)), 0))
 // Reads `n` more words, or gives up.
 #define SHORT(have, need, what) if ((have) < (size_t)(need)) { bones_fail(what ": %zu words, too few", (size_t)(have)); return 0; }
-void bones_fail(const char *fmt, ...) { char b[3000]; va_list a; va_start(a, fmt); int n = vsnprintf(b, sizeof b, fmt, a); va_end(a); if (n > (int)sizeof b - 1) n = sizeof b - 1;
+static _Thread_local char **aside; // where a thread of `maker` puts what is wrong, for only the game's own thread may tell it
+void bones_fail(const char *fmt, ...) { char b[3000]; va_list a; va_start(a, fmt); int n = vsnprintf(b, sizeof b, fmt, a); va_end(a); if (n > (int)sizeof b - 1) n = sizeof b - 1; if (aside) { if (!*aside) *aside = strdup(b); return; }
   errcount++; fprintf(stderr, "[bones gpu] %s\n", b); if (errn + n + 1 < sizeof err) { memcpy(err + errn, b, n); errn += n; err[errn++] = '\n'; } }
 static WGPUStringView sv(const char *s, size_t n) { return (WGPUStringView){ s, n }; }
 static float F(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
@@ -101,7 +102,7 @@ void bones_gpu_lose(void) { wgpuDeviceDestroy(D); wgpuDevicePoll(D, 0, NULL); }
 #endif
 // Calls between the loss and the word of it fail one by one; they say it first.
 static int tells_loss(WGPUStringView m) { static const char w[] = "device is lost"; for (size_t i = 0; i + sizeof w - 1 <= m.length; i++) if (!memcmp(m.data + i, w, sizeof w - 1)) return 1; return 0; }
-static _Thread_local char **aside; // where a thread of `maker` puts what is wrong, for only the game's own thread may tell it
+static uint32_t faults(void) { return aside ? *aside != NULL : errcount; } // of this thread
 static void on_err(WGPUDevice const *d, WGPUErrorType t, WGPUStringView m, void *u, void *v) { if (aside) { if (!*aside && (*aside = calloc(1, m.length + 1))) memcpy(*aside, m.data, m.length); return; } if (!lost && tells_loss(m)) on_lost(d, 0, sv("device lost", 11), u, v); if (lost) { errcount++; return; } if (in_try) { if (!trying) { if ((trying = calloc(1, m.length + 1))) memcpy(trying, m.data, m.length); } return; } bones_fail("%.*s", (int)m.length, m.data); }
 
 // On Linux only Vulkan will do: OpenGL cannot draw what the engine asks for, and offered in its place it would only hide what is missing.
@@ -142,7 +143,11 @@ static void make_target(void) { TexRec *r = T[TEX].n > 1 ? T[TEX].p[1] : calloc(
   r->t = wgpuDeviceCreateTexture(D, &d); r->v = wgpuTextureCreateView(r->t, NULL); if (T[TEX].n <= 1) put(TEX, r); }
 // Windows of phones take RGBA, and the engine's pictures are BGRA: there the last step paints the picture into the window, where elsewhere it is copied.
 static int painted;
-// Android takes a window away at any moment, and wgpu ends the program when it shall set up one that is gone. Such a surface shows nothing until `bones_gpu_move` brings another.
+// Android takes a window away at any moment, and wgpu ends the program when it shall set up one that is gone. So `S` is touched only between `hold` and `let`: while it is held Android waits (bones_plat.h).
+// A surface whose window has gone shows nothing until `bones_gpu_move` brings another.
+static uint32_t of_window; static int set_up; // the number of the window that S was made for, and whether S may be asked for pictures
+static int hold(void) { const uint32_t now = bones_window_hold(); if (S && now && now == of_window) return 1; bones_window_let(); return 0; }
+static void let(void) { bones_window_let(); }
 #if defined(__ANDROID__)
 void bones_pipes_keep(void); static void pipes_keep(void) { bones_pipes_keep(); } // pipes_android.c
 static int gone(void) { WGPUSurfaceCapabilities k = { 0 }; int none = wgpuSurfaceGetCapabilities(S, A, &k) != WGPUStatus_Success || !k.formatCount; wgpuSurfaceCapabilitiesFreeMembers(k); return none; }
@@ -150,7 +155,7 @@ static int gone(void) { WGPUSurfaceCapabilities k = { 0 }; int none = wgpuSurfac
 static void pipes_keep(void) {}
 static int gone(void) { return 0; }
 #endif
-static void config_surface(void) { if (!S || gone()) return; WGPUSurfaceConfiguration c = { .device = D, .format = SF, .usage = WGPUTextureUsage_RenderAttachment | (painted ? 0 : WGPUTextureUsage_CopyDst), .width = W, .height = H, .alphaMode = WGPUCompositeAlphaMode_Auto, .presentMode = WGPUPresentMode_Fifo }; wgpuSurfaceConfigure(S, &c); }
+static void config_surface(void) { if (!S || gone()) return; WGPUSurfaceConfiguration c = { .device = D, .format = SF, .usage = WGPUTextureUsage_RenderAttachment | (painted ? 0 : WGPUTextureUsage_CopyDst), .width = W, .height = H, .alphaMode = WGPUCompositeAlphaMode_Auto, .presentMode = WGPUPresentMode_Fifo }; wgpuSurfaceConfigure(S, &c); set_up = 1; }
 static uint32_t fit(uint32_t v) { return v < 1 ? 1 : v > lim.maxTextureDimension2D ? lim.maxTextureDimension2D : v; }
 #ifdef __GLIBC__
 // At exit the NVIDIA driver frees what its own compiler thread may still read, and now and then a game that had ended well died of it.
@@ -198,7 +203,7 @@ static int32_t start(WGPUSurface surf, uint32_t w, uint32_t h) {
     WGPUBufferDescriptor b = { .usage = WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc, .size = slots * 256 }; qres = wgpuDeviceCreateBuffer(D, &b); b.usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst; qmap = wgpuDeviceCreateBuffer(D, &b); }
   return 0; }
 // What the card draws into: 1 a Metal layer, 2 Windows (instance and window), 3 Wayland (display and surface), 4 X11 (display and the window's number), 5 Android (window).
-static WGPUSurface surface_of(uint32_t kind, void *display, void *window) {
+static WGPUSurface surface_of(uint32_t kind, void *display, void *window) { of_window = bones_window_hold(); bones_window_let(); set_up = 0;
   WGPUSurfaceSourceMetalLayer me = { .chain = { .sType = WGPUSType_SurfaceSourceMetalLayer }, .layer = window };
   WGPUSurfaceSourceWindowsHWND hw = { .chain = { .sType = WGPUSType_SurfaceSourceWindowsHWND }, .hinstance = display, .hwnd = window };
   WGPUSurfaceSourceWaylandSurface wl = { .chain = { .sType = WGPUSType_SurfaceSourceWaylandSurface }, .display = display, .surface = window };
@@ -224,7 +229,7 @@ static int32_t open_card(uint32_t kind, void *display, void *window, uint32_t w,
 int32_t bones_gpu_move(uint32_t kind, void *display, void *window) { if (S) { if (D) wgpuSurfaceUnconfigure(S); wgpuSurfaceRelease(S); S = NULL; } if (!window) { pipes_keep(); return 0; }
   if (!D || lost || !(S = surface_of(kind, display, window))) return -12; if (gone()) { wgpuSurfaceRelease(S); S = NULL; return -12; } config_surface(); return 0; }
 // A size of nothing (a window rolled up) keeps the last one.
-void bones_gpu_resize(uint32_t w, uint32_t h) { if (!D || !w || !h || (fit(w) == W && fit(h) == H)) return; W = fit(w); H = fit(h); config_surface(); make_target(); }
+void bones_gpu_resize(uint32_t w, uint32_t h) { if (!D || !w || !h || (fit(w) == W && fit(h) == H)) return; W = fit(w); H = fit(h); if (hold()) { config_surface(); let(); } make_target(); }
 void bones_gpu_size(uint32_t *w, uint32_t *h) { *w = W ? W : 1; *h = H ? H : 1; }
 // A driver that has stopped would hold the game for ever inside wgpuDevicePoll, so waiting is done here, with an end.
 // Each frame and each read leaves a mark behind its work; when none is reached for WAIT_MS the program ends.
@@ -258,13 +263,14 @@ static void paint(WGPUCommandEncoder e, WGPUTexture to) {
   WGPUTextureView v = wgpuTextureCreateView(to, NULL); WGPURenderPassColorAttachment c = { .view = v, .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED, .loadOp = WGPULoadOp_Clear, .storeOp = WGPUStoreOp_Store }; WGPURenderPassDescriptor d = { .colorAttachmentCount = 1, .colorAttachments = &c };
   WGPURenderPassEncoder r = wgpuCommandEncoderBeginRenderPass(e, &d); wgpuRenderPassEncoderSetPipeline(r, p); wgpuRenderPassEncoderSetBindGroup(r, 0, g, 0, NULL); wgpuRenderPassEncoderDraw(r, 3, 1, 0, 0); wgpuRenderPassEncoderEnd(r); wgpuRenderPassEncoderRelease(r); wgpuTextureViewRelease(v); }
 // Puts the finished picture into the window's row, which moves on by one with every beat of the screen. 0 when there is no place for it now.
-static int show(void) { WGPUSurfaceTexture st = { 0 }; wgpuSurfaceGetCurrentTexture(S, &st);
+static int show_held(void) { if (!set_up) { config_surface(); if (!set_up) return 0; } WGPUSurfaceTexture st = { 0 }; wgpuSurfaceGetCurrentTexture(S, &st);
     if (st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal || st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
       WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(D, NULL); WGPUTexelCopyTextureInfo a = { .texture = ((TexRec *)T[TEX].p[1])->t }, b = { .texture = st.texture }; WGPUExtent3D x = { W, H, 1 };
       if (painted) paint(e, st.texture); else wgpuCommandEncoderCopyTextureToTexture(e, &a, &b, &x); WGPUCommandBuffer c = wgpuCommandEncoderFinish(e, NULL); wgpuQueueSubmit(Q, 1, &c); wgpuCommandBufferRelease(c); wgpuCommandEncoderRelease(e); wgpuSurfacePresent(S); wgpuTextureRelease(st.texture); return 1; }
     if (st.texture) wgpuTextureRelease(st.texture);
     if (st.status != WGPUSurfaceGetCurrentTextureStatus_Timeout) config_surface();
     return 0; }
+static int show(void) { if (!hold()) return 0; const int shown = show_held(); let(); return shown; }
 // One plain dark picture as soon as the card is open. Under Wayland a window is there only once something is shown in it, and `init` of a game takes seconds before its first picture. It is no
 // picture of the game: nothing counts it. Until the game shows one, `stir` in engine/plat/native/platform.c answers the desktop.
 #if !defined(__ANDROID__) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
@@ -423,7 +429,7 @@ static const WGPUBlendState BL[] = { { { 0 } },
   { { WGPUBlendOperation_Add, WGPUBlendFactor_One, WGPUBlendFactor_OneMinusSrcAlpha }, { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_OneMinusSrcAlpha } } };
 // Tells tools how far a start has come.
 static void count_pipe(void) { if (!drawn) bones_link_start(++compiled, 0); }
-static WGPURenderPipeline render_pipe(const uint32_t *d, size_t dn, const uint8_t *names, size_t nn, WGPUShaderModule v, WGPUShaderModule f, WGPUPipelineLayout L) { const uint32_t *p = d, *end = d + dn; uint32_t e0 = errcount;
+static WGPURenderPipeline render_pipe(const uint32_t *d, size_t dn, const uint8_t *names, size_t nn, WGPUShaderModule v, WGPUShaderModule f, WGPUPipelineLayout L, uint32_t cut) { const uint32_t *p = d, *end = d + dn; uint32_t e0 = faults();
 #define LEFT(n) SHORT((size_t)(end - p), (size_t)(n), "render_pipeline")
   LEFT(3); p++; uint32_t fs = *p++, nl = *p++; LEFT((size_t)nl + 11); p += nl;
   uint32_t topo = *p++, cull = *p++, front = *p++, df = *p++, dw = *p++, dc = *p++; int32_t bias = (int32_t)*p++; float slope = F(*p++); uint32_t samples = *p++, a2c = *p++, nc = *p++;
@@ -438,28 +444,41 @@ static WGPURenderPipeline render_pipe(const uint32_t *d, size_t dn, const uint8_
   WGPUDepthStencilState ds = { .format = fmt(df), .depthWriteEnabled = dw ? WGPUOptionalBool_True : WGPUOptionalBool_False, .depthCompare = dc ? dc : WGPUCompareFunction_Always, .stencilFront = sf, .stencilBack = sf, .depthBias = bias, .depthBiasSlopeScale = slope };
   static const WGPUPrimitiveTopology TP[] = { WGPUPrimitiveTopology_TriangleList, WGPUPrimitiveTopology_TriangleStrip, WGPUPrimitiveTopology_LineList, WGPUPrimitiveTopology_LineStrip, WGPUPrimitiveTopology_PointList };
   WGPURenderPipelineDescriptor r = { .layout = L, .vertex = { .module = v, .entryPoint = sv((const char *)names, vn), .bufferCount = nv, .buffers = vb }, .primitive = { .topology = PICK(TP, topo, "topology"), .cullMode = cull == 1 ? WGPUCullMode_Back : cull == 2 ? WGPUCullMode_Front : WGPUCullMode_None, .frontFace = front ? WGPUFrontFace_CW : WGPUFrontFace_CCW }, .depthStencil = df ? &ds : NULL, .multisample = { .count = samples, .mask = ~0u, .alphaToCoverageEnabled = a2c & 1 }, .fragment = fs ? &fr : NULL };
-  if (errcount != e0) return NULL; WGPURenderPipeline x = wgpuDeviceCreateRenderPipeline(D, &r); if (x && errcount != e0) { wgpuRenderPipelineRelease(x); x = NULL; } if (x) count_pipe(); return x; }
+  if (faults() != e0) return NULL; WGPURenderPipeline x = wgpuDeviceCreateRenderPipeline(D, &r); if (x && faults() != e0) { wgpuRenderPipelineRelease(x); x = NULL; } if (x && !aside) count_pipe(); return x; }
 static WGPUComputePipeline compute_pipe(WGPUShaderModule m, WGPUPipelineLayout L, const uint8_t *e, size_t n) {
-  WGPUComputePipelineDescriptor d = { .layout = L, .compute = { .module = m, .entryPoint = sv((const char *)e, n) } }; uint32_t e0 = errcount; WGPUComputePipeline x = wgpuDeviceCreateComputePipeline(D, &d); if (x && errcount != e0) { wgpuComputePipelineRelease(x); x = NULL; } if (x) count_pipe(); return x; }
-// Where the processor draws, compute pipelines are made by a few threads while the game loads: two of the sky alone take four seconds, one after the other. Whoever needs one waits for it.
+  WGPUComputePipelineDescriptor d = { .layout = L, .compute = { .module = m, .entryPoint = sv((const char *)e, n) } }; uint32_t e0 = faults(); WGPUComputePipeline x = wgpuDeviceCreateComputePipeline(D, &d); if (x && faults() != e0) { wgpuComputePipelineRelease(x); x = NULL; } if (x && !aside) count_pipe(); return x; }
+// A few threads make pipelines while the game loads, and whoever needs one waits for it. On Android all of them: a phone's driver takes four seconds for those of a game, one after the other, and one and a half for four at a
+// time. Elsewhere only compute pipelines, where the processor draws: two of the sky alone take four seconds there. What is wrong with one is told by the game's own thread: when it is used, or with the next picture (`take_done`).
 #ifdef __linux__
 #include <pthread.h>
-typedef struct Job { WGPUShaderModule m; WGPUPipelineLayout l; char *name; size_t n; WGPUComputePipeline got; int done; char *said; struct Job *next; } Job;
-static pthread_mutex_t shop = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t asked_for = PTHREAD_COND_INITIALIZER, finished = PTHREAD_COND_INITIALIZER; static Job *first_job, **last_job = &first_job;
+typedef struct Job { WGPUShaderModule m, f; WGPUPipelineLayout l; uint32_t *d; size_t dn; uint32_t cut; uint8_t *name; size_t n; WGPURenderPipeline drawn; WGPUComputePipeline got; int done; char *said; struct Job *next; } Job;
+static pthread_mutex_t shop = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t asked_for = PTHREAD_COND_INITIALIZER, finished = PTHREAD_COND_INITIALIZER; static Job *first_job, **last_job = &first_job; static uint32_t jobs; // handed out and not taken in
 static void *maker(void *u) { (void)u; for (;;) { pthread_mutex_lock(&shop); while (!first_job) pthread_cond_wait(&asked_for, &shop); Job *j = first_job; if (!(first_job = j->next)) last_job = &first_job; pthread_mutex_unlock(&shop);
-    aside = &j->said; WGPUComputePipelineDescriptor d = { .layout = j->l, .compute = { .module = j->m, .entryPoint = sv(j->name, j->n) } }; WGPUComputePipeline c = wgpuDeviceCreateComputePipeline(D, &d); aside = NULL;
-    pthread_mutex_lock(&shop); j->got = c; j->done = 1; pthread_cond_broadcast(&finished); pthread_mutex_unlock(&shop); } return NULL; }
-// How many threads make them: none where only what is used may be made, or where there is no processor to spare.
+    aside = &j->said; WGPURenderPipeline r = j->d ? render_pipe(j->d, j->dn, j->name, j->n, j->m, j->f, j->l, j->cut) : NULL; WGPUComputePipeline c = j->d ? NULL : compute_pipe(j->m, j->l, j->name, j->n); aside = NULL;
+    pthread_mutex_lock(&shop); j->drawn = r; j->got = c; j->done = 1; pthread_cond_broadcast(&finished); pthread_mutex_unlock(&shop); } return NULL; }
+// How many threads make them: none where only what is used may be made, or where there is no processor to spare. A phone gives half of its cores, for the other half is slow, and four at most: more was not measured.
+#ifdef BONES_HOST_TEST
+int bones_gpu_makers; // what a test says instead
+#endif
 static int makers(void) { static int n = -1; if (n >= 0) return n; const char *e = getenv("BONES_LAZY"); long cores = sysconf(_SC_NPROCESSORS_ONLN); int want = !by_hand || (e && *e == '1') || cores < 2 ? 0 : cores > 8 ? 8 : (int)cores - 1; n = 0;
+#if defined(__ANDROID__)
+  if (!by_hand && !(e && *e == '1')) want = cores > 8 ? 4 : (int)cores / 2;
+#elif defined(BONES_HOST_TEST)
+  if (bones_gpu_makers) want = bones_gpu_makers;
+#endif
   for (int i = 0; i < want; i++) { pthread_t t; if (pthread_create(&t, NULL, maker, NULL)) break; pthread_detach(t); n++; } return n; }
-static int hand_out(PipeRec *r) { if (r->d || !makers()) return 0; WGPUShaderModule m = built(r->mv, r->v, 0); if (!m) return 0; Job *j = calloc(1, sizeof *j); *j = (Job){ .m = m, .l = r->l, .name = copy(r->names, r->nn), .n = r->nn }; wgpuShaderModuleAddRef(m); if (j->l) wgpuPipelineLayoutAddRef(j->l);
-  r->with = parts_of(r) & asks(); r->cut = may_dress(r) ? cut : 0; r->job = j; pthread_mutex_lock(&shop); *last_job = j; last_job = &j->next; pthread_cond_signal(&asked_for); pthread_mutex_unlock(&shop); return 1; }
-static void forget_pipe(PipeRec *r);
-static void take_in(PipeRec *r) { Job *j = r->job; if (!j) return; bones_plat_making(); pthread_mutex_lock(&shop); while (!j->done) pthread_cond_wait(&finished, &shop); pthread_mutex_unlock(&shop); r->job = NULL; r->c = j->got; if (j->said) { bones_fail("%s", j->said); if (r->c) wgpuComputePipelineRelease(r->c); r->c = NULL; } else if (r->c) count_pipe();
-  if ((parts_of(r) & ~asked || may_dress(r)) && r->c) r->kept = 1; else forget_pipe(r); wgpuShaderModuleRelease(j->m); if (j->l) wgpuPipelineLayoutRelease(j->l); free(j->said); free(j->name); free(j); }
+static int hand_out(PipeRec *r) { if (!makers() || (r->d && by_hand)) return 0; WGPUShaderModule m = built(r->mv, r->v, r->also), f = r->f ? built(r->mf, r->f, r->also) : NULL; if (!m || (r->f && !f)) return 0; Job *j = calloc(1, sizeof *j); *j = (Job){ .m = m, .f = f, .l = r->l, .d = r->d ? copy(r->d, r->dn * 4) : NULL, .dn = r->dn, .cut = cut, .name = copy(r->names, r->nn), .n = r->nn }; wgpuShaderModuleAddRef(m); if (f) wgpuShaderModuleAddRef(f); if (j->l) wgpuPipelineLayoutAddRef(j->l);
+  r->with = parts_of(r) & asks(); r->cut = may_dress(r) ? cut : 0; r->job = j; jobs++; pthread_mutex_lock(&shop); *last_job = j; last_job = &j->next; pthread_cond_signal(&asked_for); pthread_mutex_unlock(&shop); return 1; }
+static void forget_pipe(PipeRec *r); static uint32_t *many_of(const PipeRec *r);
+static void take(PipeRec *r) { Job *j = r->job; r->job = NULL; jobs--; r->r = j->drawn; r->c = j->got; if (j->said) { bones_fail("%s", j->said); if (r->r) wgpuRenderPipelineRelease(r->r); if (r->c) wgpuComputePipelineRelease(r->c); r->r = NULL; r->c = NULL; } else if (r->r || r->c) count_pipe();
+  if ((parts_of(r) & ~asked || may_dress(r) || many_of(r)) && (r->r || r->c)) r->kept = 1; else forget_pipe(r); wgpuShaderModuleRelease(j->m); if (j->f) wgpuShaderModuleRelease(j->f); if (j->l) wgpuPipelineLayoutRelease(j->l); free(j->said); free(j->d); free(j->name); free(j); }
+static void take_in(PipeRec *r) { Job *j = r->job; if (!j) return; bones_plat_making(); pthread_mutex_lock(&shop); while (!j->done) pthread_cond_wait(&finished, &shop); pthread_mutex_unlock(&shop); take(r); }
+// Takes in what is ready, with every picture until none is left: a pipeline that nothing draws with yet tells its faults, too.
+static void take_done(void) { for (uint32_t i = 1; jobs && i < T[PIPE].n; i++) { PipeRec *r = T[PIPE].p[i]; for (int k = 0; r && k < 2; k++, r = r->one) if (r->job) { pthread_mutex_lock(&shop); const int done = r->job->done; pthread_mutex_unlock(&shop); if (done) take(r); } } }
 #else
 static int hand_out(PipeRec *r) { (void)r; return 0; }
 static void take_in(PipeRec *r) { (void)r; }
+static void take_done(void) {}
 #endif
 static int lazy(void) { static int on = -1; if (on < 0) { const char *e = getenv("BONES_LAZY"); on = e && *e == '1'; } return on || by_hand; }
 // Gives up what a waiting pipeline holds.
@@ -467,14 +486,14 @@ static void forget_pipe(PipeRec *r) { if (!r->names) return; drop_whole(r->mv); 
 // Where the number of samples stands in a description, with the cover and whether it draws into the scene of a frame behind it. Only for pictures of several.
 static uint32_t *many_of(const PipeRec *r) { return r->d && r->dn > 13 + (size_t)r->d[2] && r->d[11 + r->d[2]] > 1 ? r->d + 11 + r->d[2] : NULL; }
 static void make_pipe(PipeRec *r) { bones_plat_making(); if (r->r) wgpuRenderPipelineRelease(r->r); if (r->c) wgpuComputePipelineRelease(r->c); r->r = NULL; r->c = NULL; WGPUShaderModule v = built(r->mv, r->v, r->also), f = built(r->mf, r->f, r->also);
-  if (r->d) r->r = render_pipe(r->d, r->dn, r->names, r->nn, v, f, r->l); else r->c = compute_pipe(v, r->l, r->names, r->nn); r->with = parts_of(r) & asks(); r->cut = may_dress(r) ? cut : 0; if ((parts_of(r) & ~asked || may_dress(r) || many_of(r)) && (r->r || r->c)) r->kept = 1; else forget_pipe(r); }
+  if (r->d) r->r = render_pipe(r->d, r->dn, r->names, r->nn, v, f, r->l, cut); else r->c = compute_pipe(v, r->l, r->names, r->nn); r->with = parts_of(r) & asks(); r->cut = may_dress(r) ? cut : 0; if ((parts_of(r) & ~asked || may_dress(r) || many_of(r)) && (r->r || r->c)) r->kept = 1; else forget_pipe(r); }
 static uint32_t ones; 
-static PipeRec *single_of(PipeRec *r) { if (r->one) return r->one; static const char part[] = "single"; PipeRec *q = malloc(sizeof *q); *q = *r; q->r = NULL; q->c = NULL; q->kept = 0; q->with = 0; q->until = 0; q->also = part_bit(part, part + 6); q->d = copy(r->d, r->dn * 4); q->names = copy(r->names, r->nn); uint32_t *m = many_of(q); m[0] = 1; m[1] = 0;
+static PipeRec *single_of(PipeRec *r) { if (r->one) return r->one; static const char part[] = "single"; PipeRec *q = malloc(sizeof *q); *q = *r; q->r = NULL; q->c = NULL; q->job = NULL; q->kept = 0; q->with = 0; q->until = 0; q->also = part_bit(part, part + 6); q->d = copy(r->d, r->dn * 4); q->names = copy(r->names, r->nn); uint32_t *m = many_of(q); m[0] = 1; m[1] = 0;
   wgpuShaderModuleAddRef(q->v); if (q->f) wgpuShaderModuleAddRef(q->f); if (q->l) wgpuPipelineLayoutAddRef(q->l); if (q->mv) q->mv->refs++; if (q->mf) q->mf->refs++; return r->one = q; }
 // Keeps what a pipeline is made of, and makes it unless that can wait. While pictures have one sample those that draw into the scene are made for these, and the usual ones when somebody wants them.
-static uint32_t hold_pipe(PipeRec q, Whole *mv, Whole *mf) { wgpuShaderModuleAddRef(q.v); if (q.f) wgpuShaderModuleAddRef(q.f); if (mv) mv->refs++; if (mf) mf->refs++; q.mv = mv; q.mf = mf; PipeRec *r = malloc(sizeof *r); *r = q; if (!hand_out(r) && !lazy()) { const uint32_t *m = ones ? many_of(r) : NULL; PipeRec *q = m && m[1] & 2 ? single_of(r) : r; make_pipe(q); if (!q->r && !q->c) { if (q != r) { free(q); forget_pipe(r); } free(r); return 0; } } return put(PIPE, r); }
+static uint32_t hold_pipe(PipeRec q, Whole *mv, Whole *mf) { wgpuShaderModuleAddRef(q.v); if (q.f) wgpuShaderModuleAddRef(q.f); if (mv) mv->refs++; if (mf) mf->refs++; q.mv = mv; q.mf = mf; PipeRec *r = malloc(sizeof *r); *r = q; const uint32_t *m = ones && !lazy() ? many_of(r) : NULL; PipeRec *first = m && m[1] & 2 ? single_of(r) : r; if (!hand_out(first) && !lazy()) { make_pipe(first); if (!first->r && !first->c) { if (first != r) { free(first); forget_pipe(r); } free(r); return 0; } } return put(PIPE, r); }
 // A processor takes a tenth of a second to two for a pipeline. The first picture waits only for those it draws with; the others come after it, one with each picture, so that no effect stops the game when it first plays.
-static void make_rest(void) { static uint32_t at = 1; const char *e = getenv("BONES_LAZY"); if (!by_hand || presents < 2 || (e && *e == '1')) return; for (; at < T[PIPE].n; at++) { PipeRec *r = T[PIPE].p[at]; if (r && r->names && !r->r && !r->c && !r->job) { make_pipe(r); return; } } }
+static void make_rest(void) { take_done(); static uint32_t at = 1; const char *e = getenv("BONES_LAZY"); if (!by_hand || presents < 2 || (e && *e == '1')) return; for (; at < T[PIPE].n; at++) { PipeRec *r = T[PIPE].p[at]; if (r && r->names && !r->r && !r->c && !r->job) { make_pipe(r); return; } } }
 static void refresh(PipeRec *r) { if (r->names && (!r->kept || (parts_of(r) & asks()) != r->with || (may_dress(r) && r->cut != cut))) make_pipe(r); }
 static PipeRec *pipe_of(uint32_t p) { PipeRec *r = get(PIPE, p); if (!r) return NULL; take_in(r);
   refresh(r);
@@ -482,7 +501,7 @@ static PipeRec *pipe_of(uint32_t p) { PipeRec *r = get(PIPE, p); if (!r) return 
 // What to draw with now: where the processor draws, what stands in for a pipeline does so until `make_rest` comes to it.
 static PipeRec *pipe_now(uint32_t p) { PipeRec *r = by_hand ? get(PIPE, p) : NULL; return r && r->names && !r->r && !r->c && r->until && alive(PIPE, r->until) ? pipe_now(r->until) : pipe_of(p); }
 // The same in a picture of one sample.
-static PipeRec *pipe_single(uint32_t p) { PipeRec *r = get(PIPE, p); if (!r || !many_of(r)) return pipe_now(p); r = single_of(r); refresh(r); if (!r->r) { bones_fail("pipeline %u could not be compiled for one sample a pixel", p); return NULL; } return r; }
+static PipeRec *pipe_single(uint32_t p) { PipeRec *r = get(PIPE, p); if (!r || !many_of(r)) return pipe_now(p); r = single_of(r); take_in(r); refresh(r); if (!r->r) { bones_fail("pipeline %u could not be compiled for one sample a pixel", p); return NULL; } return r; }
 // Pictures of one sample come from now on, or no more. Whether all that was drawn with is there for them: natively it is made when it is first used.
 uint32_t bones_gpu_single(uint32_t on) { ones = on; return 1; }
 uint32_t bones_gpu_aside(const uint32_t *w, size_t n) { (void)w; (void)n; return 0; } // only browsers have a second program
@@ -501,7 +520,7 @@ uint32_t bones_gpu_compute_pipeline(uint32_t sh, const uint32_t *l, size_t nl, c
 void bones_gpu_destroy(uint32_t k, uint32_t id) { if (!D || k < 1 || k > 10 || (k == TEX && id == 1)) return; void *p = get(k, id); if (!p) return; switch (k) {
     case BUF: free(told[id & (SLOTS - 1)].w); told[id & (SLOTS - 1)].w = NULL; wgpuBufferDestroy(p); wgpuBufferRelease(p); break; case TEX: { TexRec *r = p; if (r->v) wgpuTextureViewRelease(r->v); wgpuTextureDestroy(r->t); wgpuTextureRelease(r->t); free(r); break; }
     case VIEW: wgpuTextureViewRelease(((ViewRec *)p)->v); free(p); break; case SAMP: wgpuSamplerRelease(p); break; case SHAD: set_whole(id, NULL); wgpuShaderModuleRelease(p); break; case LAY: wgpuBindGroupLayoutRelease(p); break; case GRP: wgpuBindGroupRelease(((GrpRec *)p)->g); free(p); break;
-    case PIPE: { PipeRec *r = p; take_in(r); if (r->one) { forget_pipe(r->one); if (r->one->r) wgpuRenderPipelineRelease(r->one->r); free(r->one); } forget_pipe(r); if (r->r) wgpuRenderPipelineRelease(r->r); if (r->c) wgpuComputePipelineRelease(r->c); free(r); break; }
+    case PIPE: { PipeRec *r = p; take_in(r); if (r->one) { take_in(r->one); forget_pipe(r->one); if (r->one->r) wgpuRenderPipelineRelease(r->one->r); free(r->one); } forget_pipe(r); if (r->r) wgpuRenderPipelineRelease(r->r); if (r->c) wgpuComputePipelineRelease(r->c); free(r); break; }
 #ifdef RAYS
     case BLAS: wgpuBlasRelease(p); break; case TLAS: wgpuTlasRelease(p); break;
 #endif

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zip, unzip } from '../zip.mjs'
 import { about } from '../phone.mjs'
-import { MIN, TARGET, alignment, manifest, steps, gadgets, judge, beside, Device, debugKey, front } from '../android.mjs'
+import { MIN, TARGET, alignment, manifest, steps, gadgets, judge, beside, intact, Device, debugKey, front } from '../android.mjs'
 
 test('an archive gives back what went in, and libraries begin at a page', () => {
   const in_ = [{ name: 'a.txt', data: Buffer.from('a'.repeat(999)) }, { name: 'b.bin', data: Buffer.from([1, 2, 3]) }, { name: 'lib/arm64-v8a/libmain.so', data: Buffer.alloc(5000, 7), stored: true }, { name: 'ä.txt', data: Buffer.alloc(0) }]
@@ -54,6 +54,10 @@ test('a new program and changed files are laid beside the app, by its own user, 
     const go = (less, now, was = { base }) => beside({}, phone, a, p, less, was, now)
     assert.ok(await go({ program: true, files: ['a.scene'] }, { program: '2', files: { 'a.scene': 'A2', 'b.txt': 'B' } })); assert.equal(readFileSync(cache('libmain.so'), 'utf8'), 'two'); assert.equal(statSync(cache('libmain.so')).mode & 0o222, 0); assert.equal(readFileSync(cache('fresh/a.scene'), 'utf8'), 'new'); assert.ok(!existsSync(cache('fresh/b.txt'))); assert.deepEqual(readdirSync(join(d, 'tmp')), [])
     assert.ok(await go({ program: true, files: ['a.scene'] }, base)); assert.ok(!existsSync(cache('libmain.so'))); assert.ok(!existsSync(cache('fresh')))
+    // Our note holds as long as the app is the same install and has all that was laid beside it.
+    run(join(bin, 'pm'), `cat ${join(d, 'path')}`); writeFileSync(join(d, 'path'), 'package:/data/app/one/base.apk\n'); const was = { base, there: 'package:/data/app/one/base.apk', ...base }, both = { ...was, program: '2', files: { ...base.files, 'a.scene': 'A2' } }
+    assert.ok(await intact(phone, a, was)); assert.equal(await intact(phone, a, both), false); await go({ program: true, files: ['a.scene'] }, both, was); assert.ok(await intact(phone, a, both)); assert.equal(await intact(phone, a, was), false)
+    rmSync(join(own, 'code_cache'), { recursive: true }); assert.equal(await intact(phone, a, both), false, 'the data were cleared'); assert.ok(await intact(phone, a, was)); writeFileSync(join(d, 'path'), 'package:/data/app/two/base.apk\n'); assert.equal(await intact(phone, a, was), false)
     writeFileSync(join(d, 'refuses'), ''); assert.equal(await go({ program: true, files: [] }, { ...base, program: '3' }), false)
   } finally { rmSync(d, { recursive: true, force: true }); rmSync(join(import.meta.dirname, '../../../build/phone/android/test_beside_1'), { recursive: true, force: true }) }
 })
@@ -68,4 +72,11 @@ test('one key signs what is tried from every checkout, and the first brings the 
 })
 test('only an app to be tried looks beside itself for a program', () => {
   const j = readFileSync(join(import.meta.dirname, '../../../engine/plat/native/GameActivity.java'), 'utf8'), at = j.slice(j.indexOf('attachBaseContext')); assert.ok(at.indexOf('FLAG_DEBUGGABLE') > 0 && at.indexOf('FLAG_DEBUGGABLE') < at.indexOf('getCodeCacheDir')); assert.equal(j.split('getCodeCacheDir').length, 3)
+})
+test('Android waits with taking the window until the game has let go of it', () => {
+  const of = f => readFileSync(join(import.meta.dirname, '../../..', f), 'utf8'), j = of('engine/plat/native/GameActivity.java'), c = of('engine/plat/native/android.c'), g = of('engine/rhi/native/gpu.c')
+  assert.match(j, /surfaceDestroyed\(SurfaceHolder h\) \{ windowHere\(false\); super\.surfaceDestroyed\(h\); \}/); assert.match(j, /surfaceCreated\(SurfaceHolder h\) \{ super\.surfaceCreated\(h\); windowHere\(true\); \}/)
+  assert.match(c, /Java_bones_GameActivity_windowHere/); assert.match(of('tools/android-cc.sh'), /global: SDL_main; Java_bones_\*;/) // the linker hides every other name
+  // wgpu ends the program at a window that is gone: it is set up in one place, and asked for pictures in one, both held.
+  assert.equal(g.split('wgpuSurfaceConfigure(').length, 2); assert.equal(g.split('wgpuSurfaceGetCurrentTexture(').length, 2); assert.match(g, /static int show\(void\) \{ if \(!hold\(\)\) return 0; const int shown = show_held\(\); let\(\);/); assert.match(g, /if \(hold\(\)\) \{ config_surface\(\); let\(\); \}/)
 })

@@ -2,6 +2,7 @@
 // SDL's own activity opens the window and starts `SDL_main` on a thread; the only Java of ours is GameActivity.java and SDLInputConnection.java beside this file. docs/PHONES_ANDROID.md tells the whole way.
 #if defined(__ANDROID__)
 #include "bones_plat.h"
+#include "window_android.h"
 #include <SDL3/SDL.h>
 #include <android/log.h>
 #include <jni.h>
@@ -41,6 +42,11 @@ static void settings_in(void) {
 void bones_cover(int on) {
   JNIEnv *e = SDL_GetAndroidJNIEnv(); jclass c = on || !e ? NULL : (*e)->FindClass(e, "bones/GameActivity"); if (c) { (*e)->CallStaticVoidMethod(e, c, (*e)->GetStaticMethodID(e, c, "uncover", "()V")); (*e)->DeleteLocalRef(e, c); }
   if (e && (*e)->ExceptionCheck(e)) (*e)->ExceptionClear(e); }
+
+// GameActivity.java says when a window is there, and before one goes, on the system's thread.
+uint32_t bones_window_hold(void) { return window_hold(); }
+void bones_window_let(void) { window_let(); }
+JNIEXPORT void JNICALL Java_bones_GameActivity_windowHere(JNIEnv *e, jclass c, jboolean here) { (void)e; (void)c; if (here) window_comes(); else if (!window_goes(3)) fprintf(stderr, "[bones] the window goes while the card still draws into it\n"); }
 
 int main(int argc, char **argv); // the game's own
 __attribute__((visibility("default"))) int SDL_main(int argc, char **argv) { log_on(); settings_in(); int r = main(argc, argv); fflush(NULL); return r; }
