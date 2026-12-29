@@ -81,7 +81,7 @@ In PowerShell, in a clone made with `git clone --depth 1 -c core.autocrlf=false`
     Remove-Item Env:BLOOD_CC, Env:BONES_WASM_LD                                           # programs for Windows are built with LLVM's own Clang
     sh tools/test.sh                                                                      # the tests, see below
 
-| On the PC with the RTX 5080, with 10 of its 16 threads and Blood 0.0.22 (0.10: TODO(TO MEASURE: these four with Blood 0.0.26)) | |
+| On the PC with the RTX 5080, with 10 of its 16 threads and Blood 0.0.22 (0.10: TODO(TO MEASURE: these four with the Blood of today)) | |
 | --- | --- |
 | `blood pkg fetch` | 25 s |
 | `blood check starter.main`, the first time | 45 s |
