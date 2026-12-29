@@ -1,0 +1,137 @@
+namespace logic
+
+// Rules that people tune, as a table of text: one thing a line, its name first, then what is told about it.
+//
+//     iron ore     price=3   weight=2
+//     steel sword  price=40  weight=5  slot=main hand   // a value goes on until the next `key=`
+//
+// Lines that begin with `#` and all that follows `//` are remarks.
+
+@derive(Eq) pub struct Row {
+    pub name: str = ""
+    /// The line of the text that it stands in, from 1.
+    pub line: u32 = 0
+    keys: Vec<(str, str)> = []
+}
+/// A table that was read, and all that is wrong with it. The first reading and each number and word taken out add to `faults`, with the line
+/// and what was probably meant: hold them against `[]` in a test.
+///
+///     let t = logic.Table.read(THINGS, ["price", "weight", "slot"])
+///     for k in 0..t.rows.len() {
+///         things.push(Thing { name: t.rows[k].name.clone(), price: t.whole(k, "price", 1, 100000), weight: t.whole(k, "weight", 0, 100, .Some(1)) })
+///     }
+///     assert t.faults == []
+pub struct Table { pub rows: Vec<Row> = [], pub faults: Vec<str> = [] }
+/// The name in front, and every `key=value` behind it. A value goes on until the next word with a `=`, so `takes=main hand, off hand` needs no quotes.
+fn name_and_keys(text: str) -> (str, Vec<(str, str)>) {
+    let (name, keys): (Vec<str>, Vec<(str, str)>) = ([], [])
+    for w in text.replace("\t", " ").trim().split(" ") {
+        if w.is_empty() { continue }
+        let i = w.find("=") ?? w.len()
+        if i < w.len() {
+            let left: str = w[0..i].clone()
+            keys.push((small(left), w[i + 1..w.len()].clone()))
+        } else if keys.is_empty() { name.push(w.clone()) } else {
+            let k = keys.len() - 1
+            keys[k].1 = "${keys[k].1} $w".trim().clone()
+        }
+    }
+    (std.text.join(name, " "), keys)
+}
+/// Reads a table whose lines may tell these keys. A line without a name, a name or a key that is there twice and an unknown key are faults.
+pub fn Table.read(text: str, keys: [str]) -> Table {
+    let t = Table {}
+    let line: u32 = 0
+    let seen: Set<str> = Set.new()
+    for raw in text.lines() {
+        line += 1
+        let s = raw[0..raw.find("//") ?? raw.len()].trim()
+        if s.is_empty() || s.starts_with("#") { continue }
+        let (name, told) = name_and_keys(s)
+        if name.is_empty() {
+            t.faults.push("line $line: it has no name in front")
+            continue
+        }
+        if !seen.insert(name.clone()) {
+            t.faults.push("line $line: there is a \"$name\" already")
+            continue
+        }
+        for k in 0..told.len() {
+            let key = told[k].0
+            if !keys.any({ q => q == key }) { t.faults.push("line $line: \"$name\" has an unknown \"$key=\"${near_it(key, keys)}") }
+            for j in 0..k { if told[j].0 == key { t.faults.push("line $line: \"$name\" has \"$key=\" twice") } }
+        }
+        t.rows.push(Row { name, line, keys: told })
+    }
+    t
+}
+fn Table.fault(mut t: Table, row: u64, what: str) { t.faults.push("line ${t.rows[row].line}: \"${t.rows[row].name}\" $what") }
+/// What the line tells under this key; "" when it tells nothing.
+pub fn Row.text(r: Row, key: str) -> str {
+    for k in r.keys { if k.0 == key { return k.1.clone() } }
+    ""
+}
+/// A whole number from `lo` to `hi`. Where the line tells none it is `or`, and without `or` that is a fault; a fault gives `lo`.
+pub fn Table.whole(mut t: Table, row: u64, key: str, lo: i64, hi: i64, or: Option<i64> = .None) -> i64 {
+    let s = t.rows[row].text(key)
+    if s.is_empty() && or is .Some(v) { return v }
+    let read: Option<i64> = try std.num.parse_i64(s)
+    if read is .Some(v) && v >= lo && v <= hi { return v }
+    t.fault(row, if s.is_empty() { "needs \"$key=\", a whole number from $lo to $hi" } else { "has \"$key=$s\", which is not a whole number from $lo to $hi" })
+    lo
+}
+/// The same for a number with a fraction. Never one that is no number.
+pub fn Table.number(mut t: Table, row: u64, key: str, lo: f64, hi: f64, or: Option<f64> = .None) -> f64 {
+    let s = t.rows[row].text(key)
+    if s.is_empty() && or is .Some(v) { return v }
+    let read: Option<f64> = try std.num.parse_f64(s)
+    if read is .Some(v) && v >= lo && v <= hi { return v }
+    t.fault(row, if s.is_empty() { "needs \"$key=\", a number from $lo to $hi" } else { "has \"$key=$s\", which is not a number from $lo to $hi" })
+    lo
+}
+/// One of these words, as its place in `words`; the names of another table are such a list, too. Without `or` it has to be told; a fault gives 0.
+pub fn Table.choice(mut t: Table, row: u64, key: str, words: [str], or: Option<u64> = .None) -> u64 {
+    let s = t.rows[row].text(key)
+    if s.is_empty() && or is .Some(v) { return v }
+    for k in 0..words.len() { if words[k] == s { return k } }
+    t.fault(row, if s.is_empty() { "needs \"$key=\"${near_it("", words)}" } else { "has \"$key=$s\", which is unknown${near_it(s, words)}" })
+    0
+}
+pub fn Table.names(t: Table) -> Vec<str> { [r.name.clone() for r in t.rows] }
+
+/// How many letters must change to make one word of the other.
+fn letters_off(a: str, b: str) -> u64 {
+    let row = [i for i in 0..b.len() + 1]
+    for i in 0..a.len() {
+        let left = row[0]
+        row[0] = i + 1
+        for k in 0..b.len() {
+            let up = row[k + 1]
+            row[k + 1] = std.num.min(std.num.min(up, row[k]) + 1, left + (if a.byte(i) == b.byte(k) { 0 } else { 1 }))
+            left = up
+        }
+    }
+    row[b.len()]
+}
+/// Up to three of `all` that somebody may have meant who wrote `name`, the nearest first.
+fn near(name: str, all: [str]) -> Vec<str> {
+    let low = small(name)
+    let far: Vec<(u64, u64)> = []
+    for i in 0..all.len() {
+        let one = small(all[i])
+        let shared = [w.clone() for w in low.split(" ") if w.len() > 2 && one.contains(w)].len()
+        let off = letters_off(low, one)
+        if shared > 0 || off <= std.num.max(low.len() / 3, 2) { far.push((if shared > 0 && off > 2 { off + 3 } else { off }, i)) }
+    }
+    let best: Vec<str> = []
+    for d in 0..std.num.max(low.len(), 64) + 4 { for q in far { if q.0 == d && best.len() < 3 { best.push(all[q.1].clone()) } } }
+    best
+}
+/// The one of `all` that somebody most likely meant who wrote `name`: "did you mean". "" when none is near.
+pub fn nearest(name: str, all: [str]) -> str { near(name, all).get_cloned(0) ?? "" }
+/// "; near it: steel helmet, steel gloves", or all there are when none is near.
+fn near_it(name: str, all: [str]) -> str {
+    let best = near(name, all)
+    if !best.is_empty() { return "; near it: ${std.text.join(best, ", ")}" }
+    if all.is_empty() { "" } else { "; there are: ${std.text.join([all[i].clone() for i in 0..std.num.min(all.len(), 12)], ", ")}${if all.len() > 12 { " and ${all.len() - 12} more" } else { "" }}" }
+}
