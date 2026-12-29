@@ -163,6 +163,12 @@ pub struct Water {
     below: rhi.Pipeline
     line: rhi.Pipeline
     drop_draw: rhi.Pipeline
+    /// The shaders for wakes and for spray are there. In a browser no picture waits for them: the sea lies there without either for a moment.
+    rolls: bool = false
+    flies: bool = false
+    /// Spray had to wait, and what it left in `drops` has to go.
+    held: bool = false
+    fresh: bool = false
     /// Rivers and lakes, for `surface` and `flow`. Set with `set_inland`.
     pub inland: Inland = Inland {}
     inland_draw: Vec<rhi.Pipeline>
@@ -192,6 +198,12 @@ pub struct Water {
 
 /// Bytes for what only compute shaders write.
 fn room(whole: bool, n: u64) -> u64 { if whole { n } else { 32 } }
+/// Whether all are there. Every one is asked for, or each would wait for the one before.
+fn all_ready(all: [rhi.Pipeline]) -> bool needs { rhi.Host } {
+    let there = true
+    for p in all { if !rhi.ready(p) { there = false } }
+    there
+}
 /// A step of `compute`, or nothing where it would never run.
 fn step(whole: bool, s: rhi.Shader, entry: str, layouts: [rhi.Layout]) -> rhi.Pipeline needs { rhi.Host } { if whole { rhi.compute(s, entry, layouts) } else { rhi.Pipeline {} } }
 fn wgsl(parts: [str]) -> str {
@@ -257,17 +269,18 @@ pub fn Water.new(f: gfx.Frame, d: WaterDesc) -> Water needs { rhi.Host } {
         let wake = rhi.shader(wgsl([common("0"), FFT.replace("LANES", "1u").replace("DIR", "way"), WAKE.replace("WAKE_SIZE", size)]))
         for e in ["rows_in", "columns_in", "rows_out", "columns_out"] { wake_steps.push(step(whole, wake, e, [wake_layout])) }
     }
-    let screen = rhi.shader(wgsl([gfx.PRELUDE, common("1"), kind(true, true), "//#later below line\n", fine(close), FIELD, LOOK, SCREEN]))
+    let screen = rhi.shader(wgsl([gfx.PRELUDE, common("1"), kind(true, true), "//#later below line wet\n", fine(close), FIELD, LOOK, SCREEN]))
     let hdr = rhi.Target { format: gfx.HDR }
-    let sea_draw: Vec<rhi.Pipeline> = []
-    for k in [(false, false), (false, true), (true, true)] {
+    let sea_draw: Vec<rhi.Pipeline> = Vec.filled(3, rhi.Pipeline {})
+    // That of coasts draws the open sea just so, only slower: one shader is there sooner than two. It also stands in where a wave touches the lens, or the sea would be gone until the third is made.
+    for k in [(false, true), (false, false), (true, true)] {
         let s = rhi.shader(wgsl([gfx.PRELUDE, common("1"), kind(k.0, k.1), if k.0 || !d.ocean { "//#later\n" } else { "" }, fine(close), FIELD, LOOK, RAIN, SEA]))
-        sea_draw.push(rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, draw_layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr] }))
+        sea_draw[if k.0 { 2u64 } else if k.1 { 1u64 } else { 0u64 }] = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, draw_layout], cull: .None, until: sea_draw[1], depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr] })
     }
     let inland_draw: Vec<rhi.Pipeline> = []
     for lens in [false, true] {
         let s = rhi.shader(wgsl([gfx.PRELUDE, common("1"), kind(lens, true), if lens { "//#later\n" } else { "" }, fine(false), FIELD, LOOK, RAIN, INLAND]))
-        inland_draw.push(rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, draw_layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr], buffers: inland_vertices() }))
+        inland_draw.push(rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, draw_layout], cull: .None, until: if lens { inland_draw[0] } else { rhi.Pipeline {} }, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr], buffers: inland_vertices() }))
     }
     paint_pattern(pattern)
     let omega = rhi.buffer_f32(periods(d.weather.depth), rhi.BUF_STORAGE)
@@ -588,6 +601,13 @@ fn Water.send(mut w: Water, cam: gfx.Camera, width: u32, height: u32) needs { rh
     if w.twin is .Some(_) { return }
     w.spraying = if w.ocean && throws(w.sea, w.hulls, here.0, here.1) { DROPS_FALL } else { w.spraying - dt }
     w.misting = if w.feet.len() > 0 { DROPS_FALL } else { w.misting - dt }
+    if w.stirred > 0.0 && !w.rolls { w.rolls = all_ready(w.wake_steps) }
+    if (w.spraying > 0.0 || w.misting > 0.0) && !w.flies {
+        w.flies = all_ready([w.drop_step, w.drop_draw])
+        // What was thrown up meanwhile would all fly at once.
+        if w.flies && w.held { w.fresh = true }
+        w.held = !w.flies
+    }
 }
 fn push4(mut u: Vec<f32>, a: f32, b: f32, c: f32, d: f32) {
     u.push(a)
@@ -666,6 +686,8 @@ pub fn Water.compute(mut w: Water, mut c: rhi.Cmd) {
         c.end()
         return w.keep_glass(mut c)
     }
+    if w.fresh { c.clear_buffer(w.drops) }
+    w.fresh = false
     c.compute(w.timer)
     if w.twin is .Some(t) {
         w.paint(mut c, t)
@@ -688,14 +710,14 @@ pub fn Water.compute(mut w: Water, mut c: rhi.Cmd) {
         c.dispatch(256, 4, 1)
         w.smaller(mut c)
     }
-    if w.stirred > 0.0 && (whole || w.odd) {
+    if w.stirred > 0.0 && w.rolls && (whole || w.odd) {
         for k in 0..8u64 {
             c.pipeline(w.wake_steps[k])
             c.group(0, w.wake_groups[k / 4])
             c.dispatch(256, 1, 1)
         }
     }
-    if w.spraying > 0.0 || w.misting > 0.0 {
+    if (w.spraying > 0.0 || w.misting > 0.0) && w.flies {
         c.pipeline(w.drop_step)
         c.group(0, w.drop_group)
         c.dispatch(DROPS_MAX / 64, 1, 1)
@@ -820,7 +842,7 @@ pub fn Water.draw_late(w: Water, mut c: rhi.Cmd) {
         c.indices(w.inland_ib)
         c.draw_indexed(w.inland_count, 1, 0, 0, 0)
     }
-    if w.spraying > 0.0 || w.misting > 0.0 {
+    if (w.spraying > 0.0 || w.misting > 0.0) && w.flies {
         c.pipeline(w.drop_draw)
         c.group(1, w.drops_group)
         let from = if w.spraying > 0.0 { 0 } else { DROPS_MAX - DROPS_MIST }

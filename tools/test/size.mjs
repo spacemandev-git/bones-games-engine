@@ -6,7 +6,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'; import { gunzipSyn
 /** Thousands of bytes of game.wasm in 0.6.0, as it was released; the three flat games after the 0.8 cut to shaders. */
 const WAS = { start_race: 3691, start_third: 7622, start_first: 6802, start_side: 6777, start_top: 10765, start_party: 8417, starter: 5331, show_players: 7106, start_tiles: 1537, start_boat: 3614, start_rogue: 2112, start_platform: 2015 }
 /** How many shaders a phone's first picture waits for (`game.first`, tools/web-first.mjs): an iPhone makes them one after the other. */
-const FIRST = { starter: 33 }
+const FIRST = { starter: 33, start_boat: 45, start_race: 37, start_side: 33 }
 const bad = [], fail = s => { bad.push(s); console.error(`size: ${s}`) }
 
 const args = process.argv.slice(2), of = args.find(a => a.startsWith('--of='))?.slice(5).split(','), only = g => !of || of.includes(g), what = args.filter(a => !a.startsWith('--')), asked = what.filter(w => w !== 'kits' && w !== 'parts'), does = w => !asked.length && (!what.length || what.includes(w)), odd = asked.filter(g => !WAS[g]); if (odd.length) { console.error(`size: no number for ${odd.join(', ')}; there are ${Object.keys(WAS).join(', ')}`); process.exit(2) }

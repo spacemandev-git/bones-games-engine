@@ -161,6 +161,9 @@ pub struct View {
     bake_groups: Vec<rhi.Group>
     halves: Vec<Half> = []
     baked: bool = false
+    /// Pages that nothing of the ground shows yet. In a browser no picture waits for their shaders: they are painted when these are there, or at once when the ground changes.
+    rest: Vec<u64> = []
+    hasty: bool = false
     /// Samples whose slopes are stale, and whether the far shadows are.
     stale: Option<Rect> = Option.None
     dark: bool = true
@@ -254,7 +257,18 @@ fn View.build(f: gfx.Frame, m: Map, d: ViewDesc, fine: bool) -> View needs { rhi
         rocks: Rocks.new(f, layout, cast_layout, d.fine > 0.0)
     }
     v.send(m, Rect { x0: 0, z0: 0, x1: n, z1: n })
+    if whole && !fine && v.press is .None && std.os.target() is .Wasm { v.rest = [k for k in 1..(PAGES - 1).to_u64() if !shows(m, k)] }
     v
+}
+/// Whether a kind of ground is anywhere so strong that `cover` draws it: a share under 0.04 is left out, and noise makes one up to 2.5 times as large.
+fn shows(m: Map, kind: u64) -> bool {
+    let a: [u8] = if kind < 4 { m.splat_a } else { m.splat_b }
+    let i = kind % 4
+    while i < a.len() {
+        if a[i] >= 4 { return true }
+        i += 4
+    }
+    false
 }
 fn look_of(fine: bool) -> str { if fine { FINE_WGSL } else { PLAIN_WGSL } }
 fn land_pipe(f: gfx.Frame, layout: rhi.Layout, fine: bool) -> rhi.Pipeline needs { rhi.Host } {
@@ -319,6 +333,7 @@ fn View.send(mut v: View, m: Map, r: Rect) needs { rhi.Host } {
         rhi.write_texture(v.splat_a, at, w * 4, m.splat_a)
         rhi.write_texture(v.splat_b, at, w * 4, m.splat_b)
     } else {
+        v.hasty = true
         let y: Vec<f32> = Vec.with_capacity(c * h.to_u64())
         let a: Vec<u8> = Vec.with_capacity(c * h.to_u64() * 4)
         let b: Vec<u8> = Vec.with_capacity(c * h.to_u64() * 4)
@@ -486,11 +501,14 @@ fn band_of(n: u32, k: u32) -> (u32, u32) {
 /// Records what must be worked out before drawing: materials once, slopes after edits, far shadows when the sun moves.
 /// `timer` is a GPU timer slot, 0 for none.
 pub fn View.compute(mut v: View, mut c: rhi.Cmd, timer: u32) needs { rhi.Host } {
-    if v.baked && v.stale is .None && !v.dark && !v.near.stale && v.band >= BANDS { return }
+    let late = v.baked && !v.rest.is_empty()
+    if late { for k in v.rest { if !rhi.ready(v.bake_pipes[k]) { late = v.hasty } } }
+    if v.baked && v.stale is .None && !v.dark && !v.near.stale && v.band >= BANDS && !late { return }
+    let all = [k for k in 0..PAGES.to_u64() if !v.rest.contains(k)]
     if !v.baked && v.press is .Some(p) {
         let own = rhi.Cmd.new()
         own.compute(0)
-        v.bake(mut own)
+        v.bake(mut own, all)
         own.end()
         let _ = own.submit()
         v.paint = p.swap(press.Load { from: v.paint, srgb: false, w: v.pages, h: v.pages, mips: mips(v.pages), layers: PAGES * 2 }, .Data)
@@ -500,7 +518,11 @@ pub fn View.compute(mut v: View, mut c: rhi.Cmd, timer: u32) needs { rhi.Host } 
         v.group = rhi.group(v.layout, binds)
     }
     c.compute(timer)
-    if !v.baked && v.press is .None { v.bake(mut c) }
+    if !v.baked && v.press is .None { v.bake(mut c, all) }
+    if late {
+        let rest = std.mem.take(mut v.rest)
+        v.bake(mut c, rest)
+    }
     let n = v.n.to_i32()
     let jobs: Vec<u32> = Vec.filled(192, 0u32)
     let edited = v.stale is .Some(_)
@@ -549,8 +571,8 @@ pub fn View.compute(mut v: View, mut c: rhi.Cmd, timer: u32) needs { rhi.Host } 
     v.near.stale = false
 }
 /// Paints the pages of all materials and their mips.
-fn View.bake(v: View, mut c: rhi.Cmd) {
-    for k in 0..v.bake_pipes.len() {
+fn View.bake(v: View, mut c: rhi.Cmd, pages: [u64]) {
+    for k in pages {
         c.pipeline(v.bake_pipes[k])
         c.group(0, v.bake_groups[k])
         c.dispatch(v.pages / 8, v.pages / 8, 1)
