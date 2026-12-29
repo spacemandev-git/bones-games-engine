@@ -23,7 +23,7 @@ fn used(name: str) -> bool {
 
 /// What players look for and a camera like `d` does not show from where they can stand: people, doors, benches, chests, whatever is picked up or is a goal, and what has the tag `use`. Each is
 /// looked at from places up to 6 m round it to which one can walk from `start`, with the camera above, behind or beside whoever stands there; it is named if fewer than a quarter of them see it. The
-/// thing itself and the parts of its entity hide nothing, the house round a door does. For cameras that players turn themselves the answer is empty: they look round the corner.
+/// thing itself and the parts of its entity hide nothing, the house round a door does, but not where `Kit.reveal` opens it. For cameras that players turn themselves the answer is empty: they look round the corner.
 /// `aspect` is the width of the picture by its height. In a level: `for u in l.unseen(k.rig.desc, 1.78, start) { std.io.println(u.text()) }`.
 pub fn Level.unseen(mut l: Level, d: seq.RigDesc, aspect: f32, start: math.Vec3) -> Vec<Lost> {
     let out: Vec<Lost> = []
@@ -39,6 +39,7 @@ pub fn Level.unseen(mut l: Level, d: seq.RigDesc, aspect: f32, start: math.Vec3)
         solid.push(t.loose)
         for n in t.folk { folk.push(n.body) }
     }
+    l.roofed = l.roofs()
     for s in l.sought() {
         let own = folk.clone()
         for i in s.parts { for f in l.things[i].fixed { own.push(f.0) }; own.push(l.things[i].loose) }
@@ -51,6 +52,7 @@ pub fn Level.unseen(mut l: Level, d: seq.RigDesc, aspect: f32, start: math.Vec3)
             if !walked { if l.mesh is .Some(m) { if !m.reachable(mut l.search, start, p, nav.Filter {}) { continue } } }
             walked = true
             let v = seq.View { eye: view.eye.add(p), ..view }
+            let wide = l.indoors(p)
             let (shown, seen, first) = (false, false, NONE)
             for up in s.heights {
                 let q = s.at.add(math.Vec3.new(0.0, up, 0.0))
@@ -61,9 +63,20 @@ pub fn Level.unseen(mut l: Level, d: seq.RigDesc, aspect: f32, start: math.Vec3)
                 let eye = if v.wide > 0.0 { q.sub(v.forward().scale(c.z.max(30.0))) } else { v.eye }
                 let way = q.sub(eye)
                 let long = way.length()
+                let open: Vec<u32> = []
                 let met = l.world.ray_if(eye, way.scale(1.0 / long), long - 0.3, phys.Filter {}) { id => !own.contains(id) && (l.world.kind_of(id) == .Static || solid.contains(id)) }
-                if met is .Some(h) {
-                    if first == NONE { first = h.id }
+                // Where `Kit.reveal` opens it, one looks on.
+                while l.opens > 0.0 && open.len() < 8 {
+                    let .Some(h) = met else { break }
+                    if h.id == l.ground_body || gfx.open_at(p, l.opens, wide, view.eye.sub(math.Vec3.Y).normalize_or_zero(), h.pos) < 0.5 { break }
+                    open.push(h.id)
+                    met = l.world.ray_if(eye, way.scale(1.0 / long), long - 0.3, phys.Filter {}) { id => !own.contains(id) && !open.contains(id) && (l.world.kind_of(id) == .Static || solid.contains(id)) }
+                }
+                let hid = met.map({ move h => h.id })
+                // No body stands for a roof: people never touch it.
+                if hid is .None { for r in l.roofed { if r.over(q, eye) is .Some(top) { if l.opens <= 0.0 || gfx.open_at(p, l.opens, wide, view.eye.sub(math.Vec3.Y).normalize_or_zero(), top) < 0.5 { hid = .Some(r.body) } } } }
+                if hid is .Some(id) {
+                    if first == NONE { first = id }
                 } else {
                     seen = true
                     break
@@ -81,6 +94,42 @@ pub fn Level.unseen(mut l: Level, d: seq.RigDesc, aspect: f32, start: math.Vec3)
         let most = by[0]
         for b in by { if b.1 > most.1 { most = b } }
         out.push(Lost { name: s.name.clone(), at: s.at, by: l.name_of(most.0), places: hidden, of })
+    }
+    out
+}
+/// The roof of a house: what leads into its own space, its walls, how high its rooms are, and a body of the house.
+struct Roof { place: math.Mat4, back: math.Mat4, box: math.Aabb, body: u32 }
+/// Where a line of sight from `q`, a place in the house, to the eye goes through the roof.
+fn Roof.over(r: Roof, q: math.Vec3, eye: math.Vec3) -> Option<math.Vec3> {
+    let (a, b) = (r.back.transform_point3(q), r.back.transform_point3(eye))
+    let (lo, hi) = (r.box.min, r.box.max)
+    if a.x < lo.x || a.x > hi.x || a.z < lo.z || a.z > hi.z || a.y < -0.1 || a.y >= hi.y || b.y <= hi.y { return .None }
+    let c = a.add(b.sub(a).scale((hi.y - a.y) / (b.y - a.y)))
+    if c.x < lo.x || c.x > hi.x || c.z < lo.z || c.z > hi.z { return .None }
+    .Some(r.place.transform_point3(c))
+}
+/// How far somebody at a place is in a house, 0 to 1: under the lintel a half, a step before the door nothing.
+fn Level.indoors(l: Level, at: math.Vec3) -> f32 {
+    let best: f32 = 0.0
+    for r in l.roofed {
+        let a = r.back.transform_point3(at)
+        if a.y < -0.5 || a.y > r.box.max.y { continue }
+        let out = math.Vec3.new((r.box.min.x - a.x).max(a.x - r.box.max.x).max(0.0), 0.0, (r.box.min.z - a.z).max(a.z - r.box.max.z).max(0.0)).length()
+        best = best.max(1.0 - std.f32.smoothstep(0.0, 1.0, out))
+    }
+    best
+}
+fn Level.roofs(l: Level) -> Vec<Roof> {
+    let out: Vec<Roof> = []
+    let .Some(b) = l.built else { return out }
+    for n in 0..std.num.min(l.things.len(), b.flat.items.len()) {
+        let .Some(g) = b.flat.items[n].block("building") else { continue }
+        // Its box holds steps and chimneys as well: only its rooms have a roof.
+        let (text, world) = (g.text(), b.flat.items[n].world)
+        for h in l.homes { if h.text == text && !h.breaks && !l.things[n].fixed.is_empty() { for q in h.footing.rooms {
+            let box = math.Aabb { min: math.Vec3.new(q.0, 0.0, q.1), max: math.Vec3.new(q.2, h.footing.box.max.y, q.3) }
+            out.push(Roof { place: world, back: world.try_inverse() ?? math.Mat4.IDENTITY, box, body: l.things[n].fixed[0].0 })
+        } } }
     }
     out
 }
@@ -106,11 +155,14 @@ fn Level.sought(l: Level) -> Vec<Sought> {
     }
     out
 }
-/// Where somebody can stand at a place or right beside it.
+/// Where somebody can stand at a place or right beside it; what lies on a table is reached from the floor.
 fn Level.footing(l: Level, p: math.Vec3) -> Option<math.Vec3> {
     if l.mesh is .Some(m) {
-        let s = m.nearest(p, 0.5)
-        return if s.found() && (s.pos.y - p.y).abs() < 1.5 { .Some(s.pos) } else { .None }
+        for down in [0.0f32, 0.8] {
+            let s = m.nearest(p.sub(math.Vec3.new(0.0, down, 0.0)), 0.5)
+            if s.found() && (s.pos.y - p.y).abs() < 1.5 { return .Some(s.pos) }
+        }
+        return .None
     }
     let q = math.Vec3.new(p.x, l.height(p.x, p.z), p.z)
     let free = (q.y - p.y).abs() < 1.5 && l.world.overlap(phys.Convex.ball(0.3), q.add(math.Vec3.new(0.0, 0.9, 0.0)), math.Quat.IDENTITY, phys.Filter { skip: l.ground_body }).is_empty()
@@ -127,9 +179,10 @@ fn Level.name_of(l: Level, id: u32) -> str {
 }
 /// Tells `bones look` and `bones playtest` once for each kind of camera and each building of the scene.
 fn Level.tell_unseen(mut l: Level, mut k: Kit, who: math.Vec3) {
-    let now = (l.builds, k.rig.desc.kind)
+    let now = (l.builds, k.rig.desc.kind, l.opens > 0.0)
     if l.searched == .Some(now) { return }
+    let again = l.searched.is_some()
     l.searched = .Some(now)
     let lost = l.unseen(k.rig.desc, k.app.w.to_f32() / k.app.h.to_f32().max(1.0), who)
-    if !lost.is_empty() { k.agent.note("unseen", std.text.join([u.text() for u in lost], "; ")) }
+    if again || !lost.is_empty() { k.agent.note("unseen", std.text.join([u.text() for u in lost], "; ")) }
 }

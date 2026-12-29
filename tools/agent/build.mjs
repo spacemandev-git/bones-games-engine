@@ -158,7 +158,7 @@ function stamp(g, whole, web) {
   if (!web && inNode(g)) for (const d of ['tools/node', 'tools/wasm']) walk(join(ROOT, d))
   if (web) {
     for (const d of ['tools/wasm', 'library/models', 'library/styles', 'games/wgsl_lab']) walk(join(ROOT, d))
-    for (const f of ['tools/bake.sh', 'tools/wgsl-wasm.sh', 'tools/web-fonts.mjs', 'tools/web-styles.mjs', 'tools/library-files.mjs', 'tools/web-version.mjs', 'tools/web-kept.mjs', 'tools/web-first.mjs', 'tools/web-app.mjs', 'tools/wasm-ld-deep.sh']) add(join(ROOT, f))
+    for (const f of ['tools/bake.sh', 'tools/wgsl-wasm.sh', 'tools/web-fonts.mjs', 'tools/web-styles.mjs', 'tools/library-files.mjs', 'tools/web-version.mjs', 'tools/web-first.mjs', 'tools/web-app.mjs', 'tools/wasm-ld-deep.sh']) add(join(ROOT, f))
     for (const f of sources(g)) if (!f.startsWith(join(ROOT, 'games', g) + '/')) add(f)
     h.update(JSON.stringify(['THREADS', 'FONTS', 'COMMENTS', 'WITHOUT', 'KEEP_NAMES', 'PACKED', 'BAKE', 'WASM_LD'].map(k => process.env['BONES_' + k])))
   }
@@ -174,7 +174,7 @@ function home(ctx, g, exe) {
   return app
 }
 /// How a program is built that somebody only wants to try: with machine code kept for each function, optimised a little.
-const QUICK = ['--dev', '--opt', '2']
+export const QUICK = ['--dev', '--opt', '2']
 /// Builds into the session's own folder and returns the program, or the folder of the web build. Does nothing when no
 /// source has changed since, so an unchanged game starts at once even when every compiler slot is taken. Tells `ctx.progress`
 /// that it builds, and every 10 s that it still does: on a busy machine it may wait minutes for other builds.

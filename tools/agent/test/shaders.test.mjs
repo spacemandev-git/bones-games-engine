@@ -8,7 +8,7 @@ import { ROOT, exec } from '../core.mjs'
 import { browserRules, shown, troubles, TROUBLE } from '../shaders.mjs'
 import { load, suspicious } from '../png.mjs'
 import { start, Link, forget } from '../link.mjs'
-import { named, shelved, twins, worded } from '../../library-files.mjs'
+import { named, shelved, twins, unheld, worded } from '../../library-files.mjs'
 
 const DIR = 'build/shaders-test', GAME = `../${DIR}/game`, at = f => join(ROOT, DIR, f)
 const OWN = `namespace game
@@ -104,6 +104,15 @@ test('a style that a recipe in the code of a game names goes along, also with a 
   const put = (f, t) => { mkdirSync(join(at(f), '..'), { recursive: true }); writeFileSync(at(f), t) }
   put('coded/a.blood', '// style art=real\nconst GEM: str = "model gem\\nstyle art=low-poly main=red\\ng: ball 1"\nconst CUP: str = """\n    model cup\n    style art=comic-ink\n    """\n'); put('coded/a_tests.blood', '"style art=pencil"')
   assert.deepEqual(named(at('coded')), ['library/styles/comic-ink.style', 'library/styles/low-poly.style']); assert.deepEqual(twins(at('coded')).map(t => t[1]), ['styles/comic-ink.style', 'styles/low-poly.style'])
+})
+test('a build without the art style that a recipe asks for is refused, with the style and the file', async () => {
+  const put = (f, t) => { mkdirSync(join(at(f), '..'), { recursive: true }); writeFileSync(at(f), t) }, a = at('bare'), run = env => exec('node', ['tools/library-files.mjs', a, at('bare-out')], { env })
+  put('bare/a.scene', 'scene a\n'); put('bare/pine.txt', 'model pine\nstyle art=low-poly\na: box 1\n'); put('bare/a.blood', '// style art=real\n'); put('bare/a_tests.blood', '"style art=real"')
+  assert.deepEqual(unheld(a, 'houses drawn'), []); assert.deepEqual(unheld(a, 'houses styles').map(([s, f]) => [s, f.split('/').pop()]), [['low-poly', 'pine.txt']])
+  assert.equal((await run({ BONES_WITHOUT: 'houses' })).code, 0)
+  const r = await run({ BONES_WITHOUT: 'houses styles' }); assert.equal(r.code, 1, r.all); assert.match(r.all, /pine\.txt asks for the art style low-poly.*BONES_WITH=styles/)
+  // One that nobody has is named, too; one of the game's own is there.
+  put('bare/pine.txt', 'model pine\nstyle art=low-polly\n'); assert.match((await run({ BONES_WITHOUT: '' })).all, /low-polly.*tools\/bones style list/); put('bare/styles/low-polly.style', 'style low-polly version=1\nfor 3d\n'); assert.deepEqual(unheld(a), [])
 })
 test('the effects of the library go along with a game whose words lead to them', () => {
   const src = readFileSync(join(ROOT, 'engine/vfx/senses.blood'), 'utf8'), files = readdirSync(join(ROOT, 'library/effects')).filter(f => f.endsWith('.vfx')).map(f => f.slice(0, -4)).sort()

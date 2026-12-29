@@ -908,6 +908,57 @@ test "a strong card that begins below Low is on Low within seconds, and climbs f
     m.play(mut q, 40.0)
     assert !q.lean && q.tier == 2
 }
+/// A phone in a browser, below Low.
+fn handheld() -> Quality {
+    let q = Quality.at(0)
+    q.hand = true
+    q.may_lean = true
+    q.lean = true
+    q
+}
+test "a phone has all pixels before a higher tier, waits half a minute for that, and does not try one again that failed" {
+    let (m, q) = (Machine { w: 1700, h: 900 }, handheld())
+    m.play(mut q, 25.0)
+    assert q.lean && q.scale == 1.0
+    m.play(mut q, 20.0)
+    assert !q.lean && q.tier == 0 && q.scale == 1.0
+    m.play(mut q, 30.0)
+    assert q.tier == 1 && m.tiers.len() == 1
+    m.play(mut q, 60.0)
+    assert q.tier == 2
+    // The first visit stays below Low, with all pixels.
+    let (m1, q1) = (Machine { w: 1700, h: 900 }, handheld())
+    q1.most = 0
+    m1.play(mut q1, 120.0)
+    assert q1.lean && q1.scale == 1.0 && !q1.size_text().ends_with(" 1")
+    // Medium takes ten times as long as Low, which nothing says before.
+    let (m2, q2) = (Machine { w: 1700, h: 900, still: [1.0, 40.0, 60.0, 80.0] }, handheld())
+    m2.play(mut q2, 120.0)
+    assert q2.tier == 0 && q2.m.peak == 1
+    m2.play(mut q2, 600.0)
+    assert q2.tier == 0 && m2.tiers.is_empty()
+    // Nobody can time the card: then nothing shows that there is room.
+    let (m3, q3) = (Machine { w: 1700, h: 900, timers: false }, handheld())
+    m3.play(mut q3, 200.0)
+    assert q3.lean && q3.scale == 1.0
+}
+test "a phone to which Low is too much goes back to the size it had, and tries it no more, in the next visit either" {
+    // 5.6 ms below Low and 22 on it, four times as much, which nothing says before.
+    let (m, q) = (Machine { w: 1700, h: 900, still: [4.0, 24.0, 40.0, 60.0], each: [12.0, 20.0, 30.0, 40.0], leaner: 0.25 }, handheld())
+    let up = false
+    for _ in 0..120 {
+        m.play(mut q, 0.5)
+        if !q.lean { up = true }
+    }
+    assert up && q.lean && q.scale == 1.0
+    m.play(mut q, 300.0)
+    assert q.lean && q.scale == 1.0 && m.changes == 0
+    let next = handheld()
+    next.recall_size(q.size_text())
+    let (m2, q2) = (Machine { w: 1700, h: 900 }, next.clone())
+    m2.play(mut q2, 120.0)
+    assert q2.lean && q2.scale == 1.0
+}
 test "the player's Low is Low, and a slow page is no reason to draw less light" {
     let (m, q) = phone(7.0)
     m.play(mut q, 20.0)
@@ -932,4 +983,183 @@ test "a card that nobody can time is tried below Low once, and stays there only 
     m2.other = 30.0
     m2.play(mut q2, 40.0)
     assert !q2.lean && !q2.m.thirty
+}
+
+/// How the size of the picture went in a play of `seconds`: changes, the share of the time in pictures that came later than was aimed for, pixels on average in millions, and the seconds until the last change.
+@derive(Copy) struct Calm { changes: u32, under: f32, drawn: f32, last: f32 }
+/// A number from 0 to 1 without an order that one sees.
+fn dice(n: u32, k: f32) -> f32 {
+    let x = ((n % 100000).to_f32() * 0.129898 + k * 7.31).sin() * 43758.547
+    x - x.floor()
+}
+/// A play on a phone. Its load breathes by an eighth, as what is in view does; `misses` of the pictures are held up by something else for a beat or two. `wander` adds what happens in five minutes: a scene twice as
+/// dear for ten seconds, twice, and a phone that is 20 % slower after two minutes.
+fn phone_plays(mut m: Machine, mut q: Quality, seconds: f32, misses: f32, wander: bool) -> Calm {
+    let (t, late, area, last) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let n: u32 = 0
+    let usual = m.slow
+    while t < seconds {
+        let warm: f32 = if wander && t > 120.0 { 1.2 } else { 1.0 }
+        let dear: f32 = if wander && (t > 60.0 && t < 70.0 || t > 200.0 && t < 210.0) { 2.0 } else { 1.0 }
+        m.slow = usual * warm * dear * (1.0 + 0.07 * (t * 0.9).sin() + 0.05 * (t * 0.31).sin())
+        let was = q.scale
+        let aim: f32 = if q.m.thirty { 33.4 } else { 16.7 }
+        m.other = if dice(m.n, 1.0) < misses { aim + 4.0 + 12.0 * dice(m.n, 2.0) } else { 0.0 }
+        // Times stay small, so that they stay exact.
+        if m.at > 60000.0 {
+            let back = (60000.0 * m.hz / 1000.0).floor() * 1000.0 / m.hz
+            m.at -= back
+            m.done -= back
+            m.read -= back
+        }
+        m.frame(mut q)
+        let s = m.gap * 0.001
+        t += s
+        area += q.now() * s
+        if m.gap > aim + 2.0 { late += s }
+        if q.scale != was {
+            n += 1
+            last = t
+        }
+    }
+    m.slow = usual
+    Calm { changes: n, under: late / t, drawn: area / t, last }
+}
+/// Below Low on a phone whose screen shows 120 pictures a second: 10 ms that are the same at any size and 25 for a million pixels, and times that are read four times a second.
+fn weak_phone(lazy: f32) -> (Machine, Quality) {
+    let q = Quality.at(0)
+    q.may_lean = true
+    q.lean = true
+    (Machine { hz: 120.0, w: 2003, h: 900, lazy, leaner: 1.0, still: [10.0, 24.0, 40.0, 60.0], each: [25.0, 32.0, 40.0, 50.0], page: [15.0, 18.0, 20.0, 24.0], every: 250.0 }, q)
+}
+/// One that makes 60 pictures of full size.
+fn strong_phone(lazy: f32) -> (Machine, Quality) {
+    let (_, q) = weak_phone(lazy)
+    (Machine { hz: 60.0, w: 1951, h: 900, lazy, leaner: 1.0, still: [4.0, 6.0, 10.0, 16.0], each: [5.0, 8.0, 12.0, 16.0], page: [4.0, 5.0, 6.0, 7.0], every: 250.0 }, q)
+}
+/// Timers that say `said` of the truth, 0 for none.
+fn Machine.tells(mut m: Machine, said: f32) {
+    m.timers = said > 0.0
+    m.said = said
+}
+// Before size.blood the weak phone had 3 to 12 changes in the first 75 seconds, up to 4 in the next 75 and up to 15 in five minutes, with 7 to 18 % of the time in late pictures.
+test "the size of the picture settles below Low and stays" {
+    for kind in [(1.0f32, 1.0f32), (1.6f32, 1.0f32), (1.0f32, 0.7f32), (1.4f32, 0.75f32), (1.0f32, 0.0f32)] { for misses in [0.02f32, 0.05] {
+        let (lazy, said) = kind
+        let timed = said > 0.0
+        let (m, q) = weak_phone(lazy)
+        m.tells(said)
+        let c = phone_plays(mut m, mut q, 75.0, misses, false)
+        assert q.m.thirty && c.changes <= (if timed { 3 } else { 5 }) && c.under < misses * 1.6 + (if timed { 0.04 } else { 0.1 })
+        if timed && misses < 0.03 { assert c.last < 10.0 && q.now() > 0.38 }
+        let c = phone_plays(mut m, mut q, 75.0, misses, false)
+        assert c.changes <= 1 && c.under < misses + 0.03
+        // The next visit begins with what held in this one, and stays there.
+        let (m2, q2) = weak_phone(lazy)
+        m2.tells(said)
+        q2.fit(m2.w, m2.h)
+        q2.recall_size(q.size_text())
+        assert q2.m.thirty && (q2.now() / q.now() - 1.0).abs() < 0.01
+        assert phone_plays(mut m2, mut q2, 75.0, misses, false).changes <= 1
+        // Two dear scenes and a phone that becomes warm: down and back for the first, down for good for the second.
+        let (m3, q3) = weak_phone(lazy)
+        m3.tells(said)
+        let c = phone_plays(mut m3, mut q3, 300.0, misses, true)
+        assert c.changes <= 8 && c.under < misses + 0.115
+        // Where there is time for all of it, all of it, 60 times a second.
+        let (m4, q4) = strong_phone(lazy)
+        m4.tells(said)
+        let c = phone_plays(mut m4, mut q4, 60.0, misses * 0.25, false)
+        assert !q4.m.thirty && q4.now() > 1.5 && c.changes <= 6 && c.under < 0.04
+        // A screen with 60 pictures, and a card for an even 30 at three quarters of a million pixels.
+        let (m5, q5) = phone(17.0)
+        q5.lean = true
+        m5.lazy = lazy
+        m5.tells(said)
+        assert phone_plays(mut m5, mut q5, 75.0, misses, false).changes <= 6
+    } }
+}
+/// A phone that makes 60 pictures of full size, 13.4 ms each, and whose timers say 10 to 12 ms at any smaller one: it runs slowly while it has little to do.
+fn idle_phone() -> (Machine, Quality) {
+    let (m, q) = strong_phone(1.6)
+    m.still[0] = 3.2
+    m.each[0] = 6.3
+    (m, q)
+}
+test "a phone with room has all pixels within seconds, however long its shaders took, and at once at the next visit" {
+    for wait in [0.0f32, 14.0] {
+        let (m, q) = idle_phone()
+        // Nothing is judged while shaders are made. The search must not be over by then.
+        let t = 0.0f32
+        while t < wait {
+            q.step(Cost { gap: 16.7, page: 4.0, gpu: 3.0, beat: 16.7, veiled: true }, m.w, m.h)
+            t += 0.0167
+        }
+        let c = phone_plays(mut m, mut q, 8.0, 0.004, false)
+        assert !q.m.thirty && q.now() > 1.55 && c.changes <= 5
+        let _ = phone_plays(mut m, mut q, 60.0, 0.004, false)
+        assert q.now() > 1.35
+        let (m2, q2) = idle_phone()
+        q2.fit(m2.w, m2.h)
+        q2.recall_size(q.size_text())
+        assert (q2.now() / q.now() - 1.0).abs() < 0.01
+        assert phone_plays(mut m2, mut q2, 60.0, 0.004, false).changes <= 2 && q2.now() > 1.35
+    }
+}
+test "a phone whose card is slow for a while comes back to its size, and learns nothing for good from that" {
+    let (m, q) = weak_phone(1.0)
+    let _ = phone_plays(mut m, mut q, 30.0, 0.02, false)
+    let was = q.now()
+    m.slow = 2.4
+    let _ = phone_plays(mut m, mut q, 15.0, 0.02, false)
+    assert q.m.thirty && q.now() < was * 0.95
+    m.slow = 1.0
+    let _ = phone_plays(mut m, mut q, 60.0, 0.02, false)
+    assert q.now() > was * 0.85
+    // The same while it still looks for its size: what failed then is forgotten when the card is twice as fast as it was.
+    let (m2, q2) = weak_phone(1.0)
+    m2.slow = 2.4
+    let _ = phone_plays(mut m2, mut q2, 15.0, 0.02, false)
+    m2.slow = 1.0
+    let _ = phone_plays(mut m2, mut q2, 60.0, 0.02, false)
+    assert q2.now() > was * 0.7
+}
+test "a weak phone whose card nobody can time goes below Low by itself, soon, and finds an even 30 with more than the fewest pixels" {
+    // 45 ms on Low with the pixels it begins with, 27 below Low with twice the fewest.
+    let q = Quality.at(0)
+    q.may_lean = true
+    let m = Machine { hz: 120.0, w: 2003, h: 900, timers: false, leaner: 0.5, still: [15.0, 24.0, 40.0, 60.0], each: [52.0, 70.0, 90.0, 120.0], page: [15.0, 18.0, 20.0, 24.0] }
+    m.play(mut q, 10.0)
+    assert q.lean
+    // What is drawn with there takes long to make, past the half minute after the start: nothing is judged by what is still drawn as on Low.
+    let t = 0.0f32
+    while t < 25.0 {
+        q.ready = false
+        q.step(Cost { gap: 60.0, page: 15.0, beat: 8.33 }, m.w, m.h)
+        t += 0.06
+    }
+    assert q.lean && !q.m.left_lean && !q.m.thirty
+    m.play(mut q, 40.0)
+    assert q.lean && q.m.thirty && q.now() > q.fewest[0] * 1.1
+}
+test "what is written down of the size of the picture is read back, and nothing else is" {
+    let (m, q) = strong_phone(1.0)
+    q.fit(m.w, m.h)
+    let was = q.now()
+    for odd in ["", "30", "30 x 0 0 0", "30 -1 0 0 0", "30 0.5 0 1", "60 1000 0 0 0", "30 0.5 0 1 1 1"] {
+        q.recall_size(odd)
+        assert q.now() == was && !q.m.thirty
+    }
+    q.recall_size("30 0.5 0.61 29 0")
+    assert q.m.thirty && (q.now() - 0.5).abs() < 0.001 && q.m.size.failed > 0.6 && !q.size_stands()
+    // Never more than there is, nor fewer than Low may have.
+    q.recall_size("60 50 0 0 0")
+    assert !q.m.thirty && q.now() <= 1.76
+    q.recall_size("30 0.02 0 0 0")
+    assert q.now() >= q.fewest[0] * 0.99
+    // The smallest is written down too, late as pictures still come.
+    let (m2, q2) = weak_phone(1.0)
+    m2.slow = 1.6
+    let c = phone_plays(mut m2, mut q2, 40.0, 0.02, false)
+    assert c.under > 0.3 && q2.now() < q2.fewest[0] * 1.01 && q2.size_stands()
 }

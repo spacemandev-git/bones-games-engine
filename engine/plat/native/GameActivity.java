@@ -2,21 +2,46 @@
 // The thread of the window draws it, not that of the game, so it moves while the game stands still for its shaders. tools/agent/android.mjs compiles this file and writes the pictures.
 package bones;
 
+import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.ProgressBar;
+import java.io.File;
 import org.libsdl.app.SDLActivity;
 
 public class GameActivity extends SDLActivity {
     // Longer than this and something moves, so that nobody thinks the game hangs.
     private static final int PATIENCE_MS = 1500;
     private static View cover;
+    // An app to try is not installed again for each change: its new program and the files that changed are laid here (tools/agent/android.mjs), and the system empties the folder at every install.
+    private String laid;
+
+    @Override protected void attachBaseContext(Context base) {
+        super.attachBaseContext(base);
+        if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0) return; // one from a store never looks
+        File program = new File(getCodeCacheDir(), "libmain.so"), files = new File(getCodeCacheDir(), "fresh");
+        if (program.exists()) laid = program.getPath();
+        try { if (files.exists()) Os.setenv("BONES_FRESH", files.getPath(), true); } catch (ErrnoException e) { Log.w("bones", e); }
+    }
+    @Override public void loadLibraries() {
+        super.loadLibraries();
+        if (laid != null) try { System.load(laid); } catch (UnsatisfiedLinkError e) {
+            Log.w("bones", "the program beside the app: " + e.getMessage()); // then it is installed whole
+            throw e;
+        }
+    }
+    @Override protected String[] getLibraries() { return laid == null ? super.getLibraries() : new String[] { "SDL3" }; }
+    @Override protected String getMainSharedObject() { return laid == null ? super.getMainSharedObject() : laid; }
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);

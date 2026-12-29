@@ -22,6 +22,9 @@ const ask = (s, o) => new Promise((ok, no) => {
   let b = Buffer.alloc(0); const end = () => no(new Error('usbmuxd hung up')), on = d => { b = Buffer.concat([b, d]); const n = b.length >= 16 ? b.readUInt32LE(0) : Infinity; if (b.length < n) return; s.off('data', on); s.off('close', end); s.pause(); if (b.length > n) s.unshift(b.subarray(n)); ok(b.subarray(16, n).toString()) }
   s.on('data', on); s.once('close', end); s.write(question(o)); s.resume()
 })
+/// The numbers of the phones on the cable, at once: `devicectl` takes seconds to tell as much.
+export const plugged = list => [...list.matchAll(/<key>Properties<\/key>\s*<dict>([\s\S]*?)<\/dict>/g)].filter(([, d]) => /<string>USB<\/string>/.test(d)).map(([, d]) => /<key>SerialNumber<\/key>\s*<string>([^<]+)/.exec(d)?.[1]).filter(Boolean)
+export async function usb() { const s = net.connect(MUX); s.on('error', () => {}); try { return plugged(await ask(s, { MessageType: 'ListDevices' })) } catch { return [] } finally { s.destroy() } }
 /// A connection to `port` of the phone, or null while nobody listens there.
 export async function dial(udid, port) {
   const s = net.connect(MUX); s.on('error', () => {})
@@ -37,7 +40,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const p = spawn('/usr/bin/xcrun', ['devicectl', 'device', 'process', 'launch', '--console', '--terminate-existing', '--device', udid, id], { env, stdio: ['ignore', 'pipe', 'pipe'] })
   // How far it has come, for link.mjs, which reads that from a file beside the socket.
   const far = drawn => { if (sock) writeFileSync(sock + '.start', `0 ${drawn}\n`) }; far(0)
-  for (const s of [p.stdout, p.stderr]) createInterface({ input: s }).on('line', l => { process.stdout.write(l + '\n'); if (/^\[bones\] first picture after /.test(l)) far(1) })
+  for (const s of [p.stdout, p.stderr]) createInterface({ input: s }).on('line', l => { process.stdout.write(l.replaceAll(udid, 'the phone') + '\n'); if (/^\[bones\] first picture after /.test(l)) far(1) })
   if (sock) net.createServer({ pauseOnConnect: true }, async c => { let gone = false; c.on('error', () => {}); c.on('close', () => { gone = true }); let s; while (!gone && !(s = await dial(udid, port))) await new Promise(r => setTimeout(r, 200)); if (gone) return s?.destroy(); c.on('close', () => s.destroy()); s.on('close', () => c.destroy()); s.pipe(c); c.pipe(s) }).listen(sock)
   p.on('error', e => { console.log(e.message); process.exit(127) }); p.on('close', c => process.exit(c ?? 1))
 }
