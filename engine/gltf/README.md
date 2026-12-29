@@ -33,6 +33,8 @@ coordinates 4 instead of 8 where they stay inside of the picture. Other programs
 `gltf.write(m, false, true)` is what `bones model export` uses: normals stay whole, colours and coordinates take 16 bits, and every program reads it without an extension.
 `jpeg: 92` in either, and in `write_lods`, stores pictures without holes as JPEG: painted maps of 2048 take 40 % of their PNG at 42 decibels, their relief is off by 1 degree on average.
 
+`gltf.weight(glb)` says in one line what a file weighs: bytes for maps, shape and contents, memory on the card, meshes to draw. `gltf.together(models, "kit")` puts several models into one file with their maps once, and `part` gives each back. For browsers `bones model export --for web` does all that makes a file small.
+
 `write_obj`, `write_stl` and `write_ply` export too; `walker()` (skinned, morphing, two clips) and `swatches()` (every material feature) are models to test with.
 `tools/test.sh viewers` opens exported files in three.js and in the validator of Khronos (first `npm ci --prefix tools/test/viewers`).
 Load through `engine/asset` in a game. From a terminal: `tools/assets.sh check|info|time|convert`.

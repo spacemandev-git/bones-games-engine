@@ -25,6 +25,8 @@ namespace sculpt
     brows: math.Vec3 = math.Vec3 { x: 0.045, y: 0.028, z: 0.018 }
     stubble: f32 = 0.0
     thick: f32 = 1.0
+    /// It blinks, talks and shows feelings: face.blood.
+    moves: bool = false
 }
 /// Hair or a beard on part `part`.
 @derive(Copy) struct Hair {
@@ -145,6 +147,8 @@ fn Recipe.headed(mut r: Recipe, l: Line, n: u64) fails { Bad } {
         if !l.text("brows").is_empty() { r.look.brows = color(l.text("brows"))? }
         r.look.stubble = l.num("stubble", 0.0)?
         r.look.thick = l.num("full", 1.0)?
+        r.look.moves = l.has("moves")
+        if r.look.moves { if r.body is .Some(b) { let why = b.stiff_face(); if !why.is_empty() { fail Bad { why } } } }
         let down = l.num("down", 0.02)?
         let o = Lump { form: .Body, own: -2, round: 0.0, blend: 0.004, size: v3(0.1, down, 0.1) }
         o.lo = v3(-0.137 * s.h, s.neck - down - 0.004, s.lo.z)
@@ -253,7 +257,7 @@ fn Recipe.hair_away(r: Recipe, i: u64, p: math.Vec3, fine: bool) -> f32 {
     if d > h.full * 1.6 + 0.02 { return d - h.full * 1.6 }
     let q = p.sub(k.at).scale(1.0 / k.h)
     let s = h.strand(q, fine)
-    if s.edge < -0.030 { return d + 0.006 }
+    if s.edge < -0.030 { return if r.look.moves { 0.01 } else { d + 0.006 } }
     // It rises from its line; beyond that it goes down into the skin, where nobody sees it.
     let e = s.edge + (s.lock * 0.006 + (s.tip - 0.5) * 0.008) * if h.beard { 0.6 } else { 1.0 }
     let much = if h.beard { 0.75 + 0.55 * smooth(0.02, -0.03, q.y) * smooth(0.9, 0.2, std.f32.atan2(q.x.abs(), -q.z)) + 0.55 * smooth(0.027, 0.031, q.y) * smooth(0.034, 0.024, q.x.abs()) } else { mixf(h.sides, 1.0, smooth(0.115, 0.185, q.y)) * mixf(0.45, 1.0, smooth(0.085, 0.135, q.y + 0.10 * smooth(1.5, 2.1, std.f32.atan2(q.x.abs(), -q.z)))) }
@@ -262,6 +266,12 @@ fn Recipe.hair_away(r: Recipe, i: u64, p: math.Vec3, fine: bool) -> f32 {
     high += cut * ((s.back - 0.80) + s.lock * 0.45 + (s.tip * (1.0 - smooth(0.90, 1.0, s.tip)) - 0.45) * 0.8)
     if fine { high += s.hairs * 0.00075 * s.near * smooth(0.0, 0.006, e) }
     high -= 0.009 * (1.0 - smooth(-0.004, 0.001, e))
+    // A mouth that opens would show the back of hair that fills the head: then it is a shell.
+    if r.look.moves {
+        let o = ((d - high) * 0.78).max(-(d + 0.004))
+        // And no moustache grows from the underside of the nose.
+        return if h.beard && q.y > 0.022 { o.max((-0.090 - (0.040 - q.y) * 0.5 - q.z) * k.h * 0.8) } else { o }
+    }
     (d - high) * 0.78
 }
 /// How much of a brow stands at a place of the skin, and how its hairs lie.
@@ -314,30 +324,38 @@ fn Recipe.hair_paint(r: Recipe, k: u64, _p: Place, q: math.Vec3, t: Texel) -> Te
 /// How near a place is to the middle of a spot `w` wide.
 fn spot(g: math.Vec3, at: math.Vec3, w: f32) -> f32 { bulge_(g.distance(at), w) }
 fn bulge_(x: f32, w: f32) -> f32 { (-(x * x) / (w * w)).exp() }
+/// The eye at `e`, a place of the right one: white that reddens in the corners, a ring round the iris, lighter towards the pupil; the upper lid lays its `shade` on it.
+fn Recipe.eye_paint(r: Recipe, s: Skull, e: math.Vec3, t: Texel, shade: f32) -> Texel {
+    let o = t
+    let n = e.sub(s.eye).scale(1.0 / s.r)
+    let far = (n.x * n.x + n.y * n.y).sqrt()
+    let a = std.f32.atan2(n.y, n.x)
+    let ray = model.noise3(v3(a.cos() * 7.0, a.sin() * 7.0, 0.5), 181) * 0.8 + model.noise3(v3(a.cos() * 17.0, a.sin() * 17.0, far * 2.0), 182) * 0.5
+    let white = v3(0.37, 0.335, 0.30).mix(v3(0.34, 0.15, 0.12), smooth(0.50, 0.95, n.x.abs()) * 0.8)
+    let iris = r.look.eyes.scale((0.75 + 1.5 * smooth(0.40, 0.18, far)) * (1.0 + 0.9 * ray)).max(math.Vec3.splat(0.004))
+    let c = iris.mix(white, smooth(0.415, 0.455, far))
+    c = c.scale(1.0 - 0.70 * bulge_(far - 0.425, 0.045))
+    c = c.mix(math.Vec3.splat(0.003), smooth(0.195, 0.165, far))
+    c = c.scale(1.0 - shade * smooth(0.05, 0.46, n.y) - 0.20 * smooth(-0.22, -0.55, n.y))
+    o.color = c
+    o.orm = v3(t.orm.x.max(0.6), 0.09, 0.0)
+    o
+}
 fn Recipe.face_paint(r: Recipe, b: Body, s: Skull, p: Place, q: math.Vec3, t: Texel) -> Texel {
     let o = t
     let e = v3(p.at.x.abs(), p.at.y, p.at.z)
     let ball = e.distance(s.eye) - s.r
     let l = r.look
-    if ball < 0.0005 && e.z < s.eye.z {
-        // The eye: white that reddens in the corners, a ring round the iris, lighter towards the pupil; the upper lid lays its shade on it.
-        let n = e.sub(s.eye).scale(1.0 / s.r)
-        let far = (n.x * n.x + n.y * n.y).sqrt()
-        let a = std.f32.atan2(n.y, n.x)
-        let ray = model.noise3(v3(a.cos() * 7.0, a.sin() * 7.0, 0.5), 181) * 0.8 + model.noise3(v3(a.cos() * 17.0, a.sin() * 17.0, far * 2.0), 182) * 0.5
-        let white = v3(0.37, 0.335, 0.30).mix(v3(0.34, 0.15, 0.12), smooth(0.50, 0.95, n.x.abs()) * 0.8)
-        let iris = l.eyes.scale((0.75 + 1.5 * smooth(0.40, 0.18, far)) * (1.0 + 0.9 * ray)).max(math.Vec3.splat(0.004))
-        let c = iris.mix(white, smooth(0.415, 0.455, far))
-        c = c.scale(1.0 - 0.70 * bulge_(far - 0.425, 0.045))
-        c = c.mix(math.Vec3.splat(0.003), smooth(0.195, 0.165, far))
-        c = c.scale(1.0 - 0.72 * smooth(0.05, 0.46, n.y) - 0.20 * smooth(-0.22, -0.55, n.y))
-        o.color = c
-        o.orm = v3(t.orm.x.max(0.6), 0.09, 0.0)
-        return o
-    }
+    if ball < 0.0005 && e.z < s.eye.z && !l.moves { return r.eye_paint(s, e, t, 0.72) }
     let c = t.color
     let near = b.tone_near(p.at, 0.02)
-    if near.x >= 0.0 { let m = v3(near.x / s.tone.x, near.y / s.tone.y, near.z / s.tone.z); c = c.mul(m.max(math.Vec3.splat(0.25)).min(math.Vec3.splat(1.4))) }
+    if near.x >= 0.0 {
+        let m = v3(near.x / s.tone.x, near.y / s.tone.y, near.z / s.tone.z)
+        m = m.max(math.Vec3.splat(0.25)).min(math.Vec3.splat(1.4))
+        // Below the jaw the body wears a collar, and its colour is not that of the skin.
+        if l.moves { m = math.Vec3.ONE.mix(m, smooth(-0.030, -0.016, q.y)) }
+        c = c.mul(m)
+    }
     let ax = q.x.abs()
     let g = v3(ax, q.y, q.z)
     // Blood lies near the skin on the nose, the cheeks and the ears, bone pales it on the brow; under the eyes it is thin.
@@ -349,9 +367,9 @@ fn Recipe.face_paint(r: Recipe, b: Body, s: Skull, p: Place, q: math.Vec3, t: Te
     // Small unevenness that no skin is without.
     c = c.scale(1.0 + 0.09 * model.fractal(q.scale(70.0), 186) + 0.05 * model.noise3(q.scale(420.0), 187))
     // The rims of the lids: lashes seen from a little away are one dark line, above more than below.
-    if e.z < s.eye.z + 0.004 && ball < 0.0024 {
+    if e.z < s.eye.z + 0.004 && (ball < 0.0024 || (p.lash > 0.0 && ball < 0.004)) {
         let up = e.y > s.eye.y
-        let rim = smooth(if up { 0.0021 } else { 0.0014 }, 0.0006, ball)
+        let rim = if p.lash >= 0.0 { smooth(if up { 0.45 } else { 0.55 }, 0.90, p.lash) } else { smooth(if up { 0.0021 } else { 0.0014 }, 0.0006, ball) }
         c = c.mix(if up { v3(0.018, 0.010, 0.008) } else { v3(0.16, 0.070, 0.055) }, rim * if up { 0.88 } else { 0.55 })
     }
     if l.stubble > 0.0 {

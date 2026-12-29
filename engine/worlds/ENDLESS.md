@@ -73,4 +73,4 @@ And let nobody who has slid down go home by the way he came: ask `nav` for one.
 
 ## Where ideas come from
 
-Layers with margins: Johansen's LayerProcGen (2023), read as a description, no code. Places by jittered cells: Worley 1996. Rivers along the zero lines of noise: Perlin's noise as used by many. Ways: Dijkstra 1959 over lanes, prices in the manner of Galin et al. 2010. Tiles that halve: Ulrich's chunked level of detail, 2002. The first version was the trial `games/trial_endless` (`notes/next/procgen-3d.md`).
+Layers with margins: Johansen's LayerProcGen (2023), read as a description, no code. Places by jittered cells: Worley 1996. Rivers along the zero lines of noise: Perlin's noise as used by many. Ways: Dijkstra 1959 over lanes, prices in the manner of Galin et al. 2010. Tiles that halve: Ulrich's chunked level of detail, 2002. The first version was the trial `games/trial_endless`.

@@ -175,12 +175,12 @@ Collide with `c.collision(lo, hi)` (streets and buildings) and `c.solids(lo, hi)
 Rooms, corridors, stairs, locked doors with keys that can always be had, foes, chests, lamps, furniture. Draw `s.parts[p.part]` for each of `d.placed`, and the leaves of `d.doors`. `engine/dungeon/README.md` shows doors and lamps, `games/together/dungeon_tests.blood` walking.
 ```blood
 fn below(seed: u32) -> (dungeon.Dungeon, dungeon.Shape) {
-    let d = dungeon.Recipe { style: "crypt", rooms: 16, storeys: 2, locks: 2, seed }.build()  // or Recipe.describe("a big dark mine")
+    let d = dungeon.Recipe { grand: true, style: "crypt", rooms: 16, storeys: 2, locks: 2, seed }.build()  // or Recipe.describe("a grand dark mine")
     let s = d.shape(dungeon.Look {})  // s.model to draw; s.solid for phys and nav, with d.boxes
     (d, s)
 }  // d.start, d.goal, d.keys, d.foes, d.chests say where; d.map(0) prints a storey in letters
 ```
-Another `seed`, another level, and another than in 0.8. `plan: "ring"` (`wings`, `hub`, `court`, `hall`: `dungeon.PLANS`) says what the whole level is; without it the seed picks. `d.notes` says what the recipe asked for and could not have, `d.loops()` how many ways round there are. Rooms you draw by hand (`pieces`, or `room` in the text of a recipe), a gate in a hillside or a stair down from open ground (`gate`), and a level made in steps while the game goes on (`r.builder()`): `engine/dungeon/README.md`.
+Another `seed`, another level. **`grand`** gives round halls, open courts, galleries and a great hall as the goal. `plan: "ring"` (`wings`, `hub`, `court`, `hall`, with `grand` `citadel`, `cloister`, `nave`, `rotunda`) says what the whole level is; without it the seed picks. `d.notes` says what the recipe asked for and could not have, `d.loops()` how many ways round there are. Rooms you draw by hand (`pieces`, or `room` in the text of a recipe), a gate in a hillside or a stair down from open ground (`gate`), and a level made in steps while the game goes on (`r.builder()`): `engine/dungeon/README.md`.
 
 ### worlds: one map of the land that every maker reads and writes
 Where is a flat place near water, far from the village? What may a road cross? `Chart` knows heights, slopes, water and who has claimed what. Refusals are sentences to show or log.
