@@ -15,6 +15,8 @@ if (what === 'make') {
   if (!/^\d+\.\d+\.\d+$/.test(version ?? '')) stop('usage: node tools/site-demos.mjs make VERSION [NAME…], VERSION being the release that will carry them, such as 0.10.0')
   for (const n of names) if (!ids.includes(n)) stop(`site/demos.txt has no ${n}, but ${ids.join(', ')}`)
   const some = names.length ? names : ids; for (const n of ids) if (!some.includes(n) && !existsSync(`${DIR}/${n}`)) stop(`${n} was never built here: node tools/site-demos.mjs get brings what the last release had, or build all`)
+  // tools/bake.sh works levels out beforehand with a program that needs these libraries, and without them it only says so after the build.
+  if (!existsSync('engine/plat/third_party') || !existsSync('engine/rhi/third_party')) stop('The levels cannot be baked yet: sh tools/fetch-native.sh')
   // A workspace of their own, so that nothing else of the repository has to compile.
   const ws = DIR + '-ws', out = join(process.cwd(), ws, 'out'); rmSync(ws, { recursive: true, force: true }); rmSync(LOG, { force: true }); execFileSync('sh', ['tools/small-ws.sh', ws, ...folders], { stdio: 'inherit' })
   for (const n of some) {
