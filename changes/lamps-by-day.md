@@ -1,0 +1,6 @@
+### Added
+- `gfx.Light.daylit`: how much of the day reaches the place a lamp lights, 0 in a room to 1 in the open. A `kit.Level` finds it out for the lamps of its scene; for a lamp of your own that hangs in the open say `daylit: 1.0`, and it costs no shadow by day.
+
+### Faster
+- Lamps of a scene throw no shadow while sun and sky outshine them. Their shadows come by themselves as evening falls, and go in the morning. A lamp in a room keeps its shadow by day for whoever is within its reach.
+  The village of `start_third` draws no lamp shadow map by day, where it drew eight in every picture.
