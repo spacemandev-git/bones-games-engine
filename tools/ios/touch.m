@@ -33,15 +33,18 @@ static BOOL seen(void) { return TARGET_OS_SIMULATOR || (!now("com.apple.springbo
   XCUIApplication *app = [[XCUIApplication alloc] initWithBundleIdentifier:env[@"BONES_APP"]]; if (app.state != XCUIApplicationStateRunningForeground || !seen()) {
     [app activate]; for (int i = 0; i < 100 && !seen(); i++) [NSThread sleepForTimeInterval:0.1];
     [NSThread sleepForTimeInterval:1]; } // the game slides in
+  // Of Safari only the page itself: round it stand the names of its owner's tabs. A finger is then told from the corner of the page.
+  BOOL safari = [env[@"BONES_APP"] isEqual:@"com.apple.mobilesafari"]; CGRect part = CGRectZero;
   for (NSDictionary *s in steps) {
     // Nobody's home screen and no other app is touched or filmed.
     XCTAssertTrue([app waitForState:XCUIApplicationStateRunningForeground timeout:20], @"the game is not in front"); XCTAssertTrue(seen(), @"the lock screen is in front of the game");
+    if (safari && (s[@"fingers"] || s[@"shot"])) { XCUIElement *web = app.webViews.firstMatch; XCTAssertTrue([web waitForExistenceWithTimeout:10], @"Safari shows no page"); part = web.frame; XCTAssertFalse(CGRectIsEmpty(part), @"Safari shows no page"); }
     if (s[@"wait"]) [NSThread sleepForTimeInterval:[s[@"wait"] doubleValue] / 1000];
     else if (s[@"fingers"]) {
       // It takes points as the phone stands upright, whichever way it is told that the picture lies.
       NSInteger lies = app.interfaceOrientation; CGSize wide = app.frame.size; XCSynthesizedEventRecord *all = [[NSClassFromString(@"XCSynthesizedEventRecord") alloc] initWithName:@"fingers" interfaceOrientation:UIInterfaceOrientationPortrait];
       for (NSArray *path in s[@"fingers"]) { XCPointerEventPath *f = nil; for (NSArray *p in path) {
-        double t = [p[0] doubleValue] / 1000; if (p.count < 3) { [f liftUpAtOffset:t]; continue; } double x = [p[1] doubleValue] / scale, y = [p[2] doubleValue] / scale;
+        double t = [p[0] doubleValue] / 1000; if (p.count < 3) { [f liftUpAtOffset:t]; continue; } double x = [p[1] doubleValue] / scale + part.origin.x, y = [p[2] doubleValue] / scale + part.origin.y;
         CGPoint at = lies == UIInterfaceOrientationLandscapeRight ? CGPointMake(wide.height - y, x) : lies == UIInterfaceOrientationLandscapeLeft ? CGPointMake(y, wide.width - x) : lies == UIInterfaceOrientationPortraitUpsideDown ? CGPointMake(wide.width - x, wide.height - y) : CGPointMake(x, y);
         if (f) [f moveToPoint:at atOffset:t]; else f = [[NSClassFromString(@"XCPointerEventPath") alloc] initForTouchAtPoint:at offset:t]; } [all addPointerEventPath:f]; }
       NSError *e = nil; XCTAssertTrue([all synthesizeWithError:&e], @"%@", e);
@@ -54,7 +57,7 @@ static BOOL seen(void) { return TARGET_OS_SIMULATOR || (!now("com.apple.springbo
     else if (s[@"shot"]) {
       // The whole screen, for a picture of the app alone is cut when it lies on its side; drawn once more, so that its top is up in the file itself.
       UIImage *im = XCUIScreen.mainScreen.screenshot.image; UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat preferredFormat]; f.scale = im.scale; f.opaque = YES; f.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
-      NSData *png = [[[UIGraphicsImageRenderer alloc] initWithSize:im.size format:f] PNGDataWithActions:^(UIGraphicsImageRendererContext *c) { [im drawAtPoint:CGPointZero]; }];
+      NSData *png = [[[UIGraphicsImageRenderer alloc] initWithSize:safari ? part.size : im.size format:f] PNGDataWithActions:^(UIGraphicsImageRendererContext *c) { [im drawAtPoint:CGPointMake(-part.origin.x, -part.origin.y)]; }];
       XCTAttachment *a = [XCTAttachment attachmentWithUniformTypeIdentifier:@"public.png" name:s[@"shot"] payload:png userInfo:nil]; a.lifetime = XCTAttachmentLifetimeKeepAlways; [self addAttachment:a];
     }
   }

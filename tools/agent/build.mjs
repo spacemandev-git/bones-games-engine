@@ -174,7 +174,7 @@ function home(ctx, g, exe) {
   return app
 }
 /// How a program is built that somebody only wants to try: with machine code kept for each function, optimised a little.
-const QUICK = ['--dev', '--opt', '2']
+export const QUICK = ['--dev', '--opt', '2']
 /// Builds into the session's own folder and returns the program, or the folder of the web build. Does nothing when no
 /// source has changed since, so an unchanged game starts at once even when every compiler slot is taken. Tells `ctx.progress`
 /// that it builds, and every 10 s that it still does: on a busy machine it may wait minutes for other builds.
