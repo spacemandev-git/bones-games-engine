@@ -115,6 +115,10 @@ pub struct KitDesc {
     pub song: Option<mixer.SongDesc> = Option.None
     /// Up to 4 play at one screen, each with a part of the window: see `Kit.turn_to`.
     pub players: u32 = 1
+    /// What the game may tell its maker, and where to: a text as `telemetry.Tells` explains it, `to https://tell.example.org` and a line for each name. The title asks the player once, after the
+    /// first round, and the settings get a switch and the page "What is sent"; before a yes nothing leaves the machine. How the game runs and how rounds go is then told by itself, the rest with
+    /// `k.tell`. Empty: nothing is told and nobody is asked.
+    pub tells: str = ""
 }
 /// A frame in other hands: whoever films the game sets it before `begin`, and ends the app's frame after `show`. The interface is drawn only when `interface` is true.
 pub struct Reel {
@@ -141,6 +145,10 @@ pub struct Kit {
     pub desc: KitDesc
     pub app: app.App
     pub agent: agent.Agent
+    /// Tells the maker what `KitDesc.tells` names, once the player has agreed: `k.tell.event("died", "level=3")`, `count`, `measure`, `begin` and `end`. Rules may call it, for no answer of it depends on
+    /// what was told.
+    pub tell: telemetry.Telemetry = telemetry.Telemetry.none()
+    telling: Telling = Telling {}
     /// The drawn look, see `Kit.draw_as`.
     dress: Dress = Dress {}
     film: Lenses = Lenses {}
@@ -491,8 +499,9 @@ pub fn Kit.open(move d: KitDesc) -> Kit needs { rhi.Host, plat.Plat } {
     k.look_again()
     // Tools and tests want the game, not its front page.
     let plain = k.agent.on || k.app.headless
-    k.menu = match app.env("KIT_MENU") ?? "" { "title" => .Title, "pause" => .Pause, "settings" => .Settings, "over" | "lost" => .Over, "play" => .Play, "page" => .Page, _ => if plain { Menu.Play } else { Menu.Title } }
+    k.menu = match app.env("KIT_MENU") ?? "" { "title" | "ask" | "sent" => .Title, "pause" => .Pause, "settings" => .Settings, "over" | "lost" => .Over, "play" => .Play, "page" => .Page, _ => if plain { Menu.Play } else { Menu.Title } }
     if k.menu == .Over { k.ending = sample_ending(app.env("KIT_MENU") != .Some("lost")) }
+    if held.tells() { k.open_tells() }
     k
 }
 
@@ -591,6 +600,7 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
     if !k.app.begin() {
         // The window was closed in the settings: what was changed counts all the same.
         if k.menu == .Settings { k.save_settings() }
+        if held.tells() { k.close_tells() }
         return false
     }
     if k.reel is .Some(r) {
@@ -598,7 +608,10 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
         k.app.time = r.time
         k.app.input = r.input.clone()
     }
-    if !k.agent.begin(mut k.app) { return false }
+    if !k.agent.begin(mut k.app) {
+        if held.tells() { k.close_tells() }
+        return false
+    }
     let unseen = k.unseen()
     // Who presses a key when the game says that its title is there, but before the picture stands, means the title: it is heard with the first picture.
     if unseen || k.app.live && !k.at_once() && !k.app.shown && k.hid { k.app.input.keep_back(mut k.hasty) } else if !k.hasty.is_empty() { k.app.input.give_back(mut k.hasty) }
@@ -631,6 +644,7 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
     // `cost` is that of the frame before.
     k.showing = k.showing || k.app.frame > 1 && !k.app.headless && !k.app.cost.veiled
     k.batch.played(k.showing)
+    if held.tells() { k.pump_tells() }
     k.heroes = 0
     for g in mut k.cover { g.walkers.clear() }
     k.lights.clear()
@@ -881,6 +895,7 @@ pub fn Kit.start(mut k: Kit) {
     k.ticks = 0
     k.stirred = 0
     k.hush()
+    if held.tells() { k.tell.round_begun() }
     k.go(.Play)
 }
 /// Seconds of the round since the player last walked, pressed or touched something; a mouse that only moves does not count. For words that teach: `if !moved && k.idle() > 4.0`.
@@ -925,6 +940,7 @@ pub fn Kit.ended(mut k: Kit, title: str, words: str, won: bool, rows: [ui.Score]
 fn Kit.end_round(mut k: Kit, title: str, words: str, stars: Option<u32>, won: bool, rows: [ui.Score]) {
     if k.menu != .Play { return }
     k.ending = Ending { title: title.clone(), words: words.clone(), stars, won, rows: [ui.Score { label: r.label.clone(), value: r.value.clone(), best: r.best } for r in rows], timed: rows.is_empty() }
+    if held.tells() { k.tell.round_over(won, k.ticks.to_f32() * TICK) }
     k.left = 0
     k.saved = false
     // A tool plays on: a menu would only be in its way. It is told, so that the playtester knows when it has lost.
@@ -1502,6 +1518,7 @@ fn Kit.menus(mut k: Kit) needs { plat.Plat } {
     k.picked_paused = .None
     if k.aside { return }
     let before = k.menu
+    if held.tells() && k.tell_screens() { return k.hear_menu() }
     match k.menu {
         .Play => k.show_offer()
         .Title => {
@@ -1539,6 +1556,7 @@ fn Kit.menus(mut k: Kit) needs { plat.Plat } {
         }
         .Settings => {
             let names = [t.name.clone() for t in ui.themes()]
+            if held.tells() { k.show_switch() }
             let s = k.settings
             s.language = k.ui.strings.current
             let tongues = if k.ui.strings.langs.len() > 1 { k.ui.strings.names() } else { [] }
@@ -1548,6 +1566,7 @@ fn Kit.menus(mut k: Kit) needs { plat.Plat } {
                 k.tongue = k.ui.strings.language()
             }
             k.settings = s
+            if held.tells() { k.heed_switch() }
             k.look_again()
             if done {
                 k.wire()

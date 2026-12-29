@@ -38,6 +38,7 @@ if held.wheels() { … } else { app.log("level: $name: ${held.missing("cars")}")
 | `signs` | marks on things in the world, `Kit.prompt_at` and its kin | 34 | `.prompt_at(`, `.bar_over(`, `.number_at(`, `.marker_at(`, `.says_at(` and the same of `ui`; `mark` in a screen |
 | `ui_abilities` | a row of abilities in a screen | 10 | `abilities` in a `.ui` file |
 | `ui_wheels` | a wheel in a screen | 12 | `wheel` in a `.ui` file |
+| `tells` | what a game tells its maker, `KitDesc.tells`: `telemetry`, the question on the title, the switch and the page | 32, 14 packed | `tells:`, `.tell.`, `telemetry.` |
 | `styles` | art styles of models and drawings, `style` | 30 | `style.Choice`, `style.gather`, `art=` |
 | `serif` | `ui.SERIF`, the theme Parchment | 74 | `SERIF`, `Parchment`, `strong 3`, `font: 3` or a `font:` that is worked out, `draw.pictures(` |
 | `heavy` | `ui.HEAVY`, the theme Redline | 62 | `HEAVY`, `Redline`, `strong 2`, as above |

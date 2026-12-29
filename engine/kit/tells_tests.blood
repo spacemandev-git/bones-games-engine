@@ -1,0 +1,93 @@
+namespace kit
+
+/// Pictures of the question or the page, with keys that go down in the first.
+struct Asked { u: ui.Ui, t: Telling = Telling {}, tell: telemetry.Telemetry }
+fn Asked.new(tells: str) -> Asked {
+    let t = telemetry.Telemetry.none()
+    t.tells = telemetry.read(tells)
+    Asked { u: ui.Ui.new(), tell: t }
+}
+fn Asked.show(mut a: Asked, w: u32, h: u32, events: [app.Event], frames: u32) -> Option<bool> {
+    let out: Option<bool> = .None
+    for f in 0..frames {
+        let i = app.Input.new()
+        if f == 0 { for e in events { i.apply(e) } }
+        a.u.begin(i, ui.Pad.new(), w, h, TICK)
+        if a.t.open { a.t.page(mut a.u, a.tell) } else if a.t.ask(mut a.u, TICK) is .Some(b) { out = .Some(b) }
+        a.u.finish()
+    }
+    out
+}
+fn Asked.key(mut a: Asked, code: u32) -> Option<bool> {
+    let once = a.show(1280, 720, [app.Event { kind: app.EV_KEY_DOWN, code, x: 0.0, y: 0.0 }], 1)
+    let after = a.show(1280, 720, [], 3)
+    if once.is_some() { once } else { after }
+}
+const SAMPLE: str = "to https://tell.example.org\ndied level by  where you lost\ncoins  how many coins you found\n"
+
+test "the two answers are alike, nothing is chosen first, and what comes at once is no answer" {
+    let a = Asked.new(SAMPLE)
+    // Enter ended the screen before, and is still going down.
+    assert a.key(app.KEY_DOWN) is .None
+    assert a.key(app.KEY_ENTER) is .None
+    assert a.show(1280, 720, [], 60) is .None
+    let (yes, no) = (a.u.rect_of("@ui.tell_yes") ?? ui.Rect {}, a.u.rect_of("@ui.tell_no") ?? ui.Rect {})
+    assert yes.w > 100.0 && (yes.w - no.w).abs() < 0.5 && (yes.h - no.h).abs() < 0.5 && (yes.y - no.y).abs() < 0.5
+    let b = Asked.new(SAMPLE)
+    assert b.show(1280, 720, [], 60) is .None && b.key(app.KEY_ENTER) is .None && b.key(app.KEY_ESCAPE) == .Some(false)
+    let c = Asked.new(SAMPLE)
+    assert c.show(1280, 720, [], 60) is .None && c.key(app.KEY_DOWN) is .None && c.key(app.KEY_ENTER) == .Some(true)
+    let d = Asked.new(SAMPLE)
+    assert d.show(1280, 720, [], 60) is .None && d.key(app.KEY_DOWN) is .None && d.key(app.KEY_RIGHT) is .None && d.key(app.KEY_ENTER) == .Some(false)
+}
+test "the question and the page fit a window, a phone held upright and across" {
+    for (w, h) in [(1280u32, 720u32), (430, 932), (932, 430), (360, 640)] {
+        let a = Asked.new(SAMPLE)
+        assert a.show(w, h, [], 60) is .None
+        for name in ["ask", "@ui.tell_yes", "@ui.tell_no", "@ui.tell_what"] {
+            let r = a.u.rect_of(name) ?? ui.Rect {}
+            assert r.w > 0.0 && r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= a.u.w && r.y + r.h <= a.u.h
+        }
+        assert a.u.check().is_empty()
+        a.t.open = true
+        a.t.letter = lines_of("{\"a\":[1,2,3]}")
+        assert a.show(w, h, [], 30) is .None && a.t.open && a.u.check().is_empty()
+        let r = a.u.rect_of("@ui.back") ?? ui.Rect {}
+        assert r.w > 0.0 && r.y + r.h <= a.u.h
+    }
+}
+test "the page has the maker's words, where it goes and every name, and Escape leads back to the question" {
+    let a = Asked.new(SAMPLE)
+    a.t.open = true
+    assert a.show(1280, 720, [], 5) is .None
+    let said = std.text.join(a.u.shows().0, "\n")
+    assert said.contains("https://tell.example.org") && said.contains("where you lost") && said.contains("died: level, by")
+    for l in a.tell.page() { assert a.u.rect_of("sent ${l.name}").is_some() }
+    assert a.key(app.KEY_ESCAPE) is .None && !a.t.open && a.u.rect_of("ask").is_some()
+}
+test "every name that the engine sends has the same words on the page as in its own table" {
+    let u = ui.Ui.new()
+    for l in telemetry.Telemetry.none().page() { assert u.strings.get("ui.tell_${l.name.replace(".", "_")}") == l.words }
+}
+test "a letter is laid out in short lines and loses nothing" {
+    let long = "a text with , { and \\\" in it, and long enough that it stands alone on its line"
+    let json = "{\"resource\":{\"attributes\":[{\"key\":\"name\",\"value\":{\"stringValue\":\"$long\"}},{\"key\":\"n\",\"value\":{\"intValue\":\"3\"}}]},\"empty\":[]}"
+    let l = lines_of(json)
+    assert l.len() > 5 && std.text.join([x.replace("\u{a0}", "") for x in l], "") == json
+    assert l.contains("\u{a0}\u{a0}\"empty\":[]") && lines_of("").is_empty()
+    assert lines_of("{\"a\":1}\n{\"b\":2}") == ["{\"a\":1}", "{\"b\":2}"] && lines_of("{\"a\":\"<b>\"}") == ["{\"a\":\"<<b>\"}"]
+}
+@budget(max_heap_allocs: 0)
+fn steady(mut t: Telling, mut tell: telemetry.Telemetry, q: app.Quality) {
+    for _ in 0..1000u32 {
+        t.heed(mut tell, app.Cost { gap: 16.7, page: 3.0, gpu: 5.0 }, q)
+        t.seen_by(mut tell, 1280, 720, false)
+    }
+}
+test "a frame that is like the one before allocates nothing" {
+    let (t, tell, q) = (Telling {}, telemetry.Telemetry.none(), app.Quality {})
+    t.heed(mut tell, app.Cost {}, q)
+    t.seen_by(mut tell, 1280, 720, false)
+    steady(mut t, mut tell, q)
+    assert t.tier == q.tier && !t.away
+}
