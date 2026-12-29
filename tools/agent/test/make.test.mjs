@@ -305,7 +305,7 @@ test('a figure from a file is kept with its levels, checked, filmed in moves of 
   const e = await c({ do: 'export', what: 'look facet; hair crop; wear tshirt; wear jeans', lods: true, save: glb }); assert.ok(!e.bad, e.text)
   const k = await c({ do: 'keep', what: glb, save: kept }); assert.ok(!k.bad, k.text); assert.match(k.text, /^kept build\/make-test\/three\.cast: 3 levels, \d+ joints/); assert.match(k.text, /cast\.from_store/)
   const s = await c({ do: 'sheet', what: `${glb},${kept}`, view: 'three:0,three:2,top,behind' }); assert.ok(!s.bad, s.text); assert.equal(s.pictures, 1)
-  const h = await c({ do: 'check', what: kept }); assert.match(h.text, /\d+ \/ \d+ \/ \d+ triangles from near to far, \d+ joints/); assert.match(h.text, /not for files/); assert.doesNotMatch(h.text, /the studio failed/)
+  const h = await c({ do: 'check', what: kept }); assert.match(h.text, /\d+ \/ \d+ \/ \d+ triangles near, middle and far, \d+ joints/); assert.match(h.text, /not for files/); assert.doesNotMatch(h.text, /the studio failed/)
   writeFileSync(join(dir, 'moves.txt'), '=== bow\n0 idle; 0.5 spine lean 40; 1 idle\n=== salute\n0 idle; 0.4 arm_r up 80; 1 idle\n')
   const m = await c({ do: 'film', what: kept, move: 'build/make-test/moves.txt:salute', frames: 2 }); assert.ok(!m.bad, m.text); assert.match(m.text, /moves of the file: bow 1\.0 s, salute 1\.0 s/)
   assert.match((await c({ do: 'sheet', what: `${glb},ranger` })).text, /cannot be mixed/)
