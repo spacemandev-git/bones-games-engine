@@ -41,10 +41,21 @@ const PACKED = null
 // The game's file is linked for several threads, and runs on one just as well. tools/build-web.sh writes false here for a game without parallel work.
 const THREADS = true
 const NO_LINK = ''
+// Anybody can write a link. So a build for players (one without the tool link) takes from the address only how the game looks and runs here, an invitation, and what the game names itself: `web_settings` in its
+// package, which tools/build-web.sh writes down here. Never a script, a server or a key: with those a link would play the game for whoever clicks it. On this machine's own address, where games are made
+// and tested, all of it counts; what players could not say is named there. The page has the first word: `<meta name="bones-set" content="REALM_URL=wss://…">`, a line for each setting, which no address changes.
+const NAMED = ''
+const FREE = 'gpu LANG_CODE BONES_GPU BONES_SIZE BONES_QUALITY BONES_LIGHT BONES_STYLE BONES_WORKER BONES_THREADS BONES_PROFILE BONES_OVERLAY BONES_KEPT BONES_BUNDLES BONES_WHOLE BONES_EARLY BONES_GRAFTS BONES_INVITE BONES_ANSWER BONES_NET BONES_ROOM'
+export const addressed = (at = location, meta = document.querySelectorAll('meta[name=bones-set]')) => { const q = new URLSearchParams(at.search)
+  if (NO_LINK) { if (q.has('BONES_LINK')) { console.warn(NO_LINK); q.delete('BONES_LINK') }
+    const own = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(at.hostname), free = `${FREE} ${NAMED}`.split(' '), not = [...new Set(q.keys())].filter(k => !free.includes(k)); if (!own) for (const k of not) q.delete(k)
+    const said = not.filter(k => /^[A-Z][A-Z0-9_]*$/.test(k)); if (said.length) console.info(`[bones] ${said.join(', ')} in the address ${own ? 'would count for no player: only on this machine' : 'does not count: anybody can write a link'}. A game names what a link may say (web_settings in its package.blood), and a page says the rest itself (<meta name="bones-set">)`) }
+  for (const m of meta) { const [, k, v] = /^\s*(\w+)\s*=\s*(.*?)\s*$/s.exec(m.content) ?? []; if (k) q.set(k, v); else console.warn(`[bones] <meta name="bones-set" content="${m.content}"> should look like NAME=value`) }
+  return q }
 // How many helper threads to use: none when the page may not share memory. BONES_THREADS=n in the address asks for n threads in all.
 // A game in this tab stopped on a memory that cannot grow (`fixed` in `threaded`).
 const FULL = 'bones~full '; let solo = false; try { solo = !!sessionStorage[FULL + location.pathname] } catch { }
-export const helpers = (ask = new URLSearchParams(location.search)) => { if (!THREADS || solo || !globalThis.crossOriginIsolated || typeof Worker === 'undefined') return 0; const n = +(ask.get('BONES_THREADS') || NaN)
+export const helpers = (ask = addressed()) => { if (!THREADS || solo || !globalThis.crossOriginIsolated || typeof Worker === 'undefined') return 0; const n = +(ask.get('BONES_THREADS') || NaN)
   // One core is left for the browser's own work, or a helper that waits for a core would hold up the frame. Seven gained little over three.
   return Number.isInteger(n) ? Math.min(15, Math.max(0, n - 1)) : Math.max(0, Math.min(3, (navigator.hardwareConcurrency || 1) - 2)) }
 // A helper runs the page's own module on the page's own memory, with a stack and thread-local data of its own. Its life is one call. What stops it, it
@@ -99,8 +110,7 @@ const capped = (v, cap) => { const k = cap / Math.min(...v); return cap && k < 1
 const gather = (l, e) => { const m = l.length, p = l[m - 2]; if (p?.[0] === 3 && l[m - 1][0] === 4) { if (e[0] === 3) { l[m - 2] = e; return } if (e[0] === 4) { const q = l[m - 1]; for (const i of [2, 3]) q[i] = U(F(q[i]) + F(e[i])); return } } l.push(e) }
 const CARD = /^1 ([\w+/-]{4,256}) ([\w+/-]{22,256}) ([0-9a-f]{64})$/ // the first line of what one side of a direct line tells the other
 const face = canvas => {
-  const params = new URLSearchParams(location.search), on = {}, events = []; let W = 1, H = 1, widest = 8192, started = false
-  if (NO_LINK && params.has('BONES_LINK')) { console.warn(NO_LINK); params.delete('BONES_LINK') }
+  const params = addressed(), on = {}, events = []; let W = 1, H = 1, widest = 8192, started = false
   // A relay that gives out the game says so in the page (`relay --serve`), and what friends open to get here. Behind such an address `#CODE` is a room:
   // whoever comes first opens it, everybody else joins. The number of this tab keeps their place when the page is loaded anew.
   const said = n => document.querySelector(`meta[name=bones-${n}]`)?.content, relay = said('relay'), code = relay && /^#([A-Za-z0-9-]{4,24})$/.exec(location.hash)?.[1], home = { BONES_PAGE: said('page') || location.origin + location.pathname }
@@ -247,9 +257,9 @@ const face = canvas => {
 // So does one whose game stopped on a memory that cannot grow, at any time: it goes on with one thread, whose memory grows.
 // In play the game gets a last frame to save in (`farewell` in `play`), and then the page loads itself anew as well: Safari gives no page a second graphics card. It comes back plainer (LOST in `face`), for what
 // was too much once would be too much again. After another loss within ten minutes it only says so: a page that comes and goes for ever helps nobody.
-const LOST = 'bones~lost ', anew = (k = 'bones~anew ', why = 'the GPU went away before the first picture', again = Infinity) => { const q = new URLSearchParams(location.search); try { k += location.pathname; if (['BONES_HEADLESS', 'BONES_FRAMES', 'BONES_LINK', 'BONES_SCRIPT'].some(k => q.has(k)) || Date.now() - sessionStorage[k] < again) return false; sessionStorage[k] = Date.now(); if (!sessionStorage[k]) return false } catch { return false }
+const LOST = 'bones~lost ', anew = (q, k = 'bones~anew ', why = 'the GPU went away before the first picture', again = Infinity) => { try { k += location.pathname; if (['BONES_HEADLESS', 'BONES_FRAMES', 'BONES_LINK', 'BONES_SCRIPT'].some(k => q.has(k)) || Date.now() - sessionStorage[k] < again) return false; sessionStorage[k] = Date.now(); if (!sessionStorage[k]) return false } catch { return false }
   console.warn(`[bones] ${why}: the page loads itself once more`); location.reload(); return true }
-export async function boot(wasmUrl, canvas, told = m => console.error(m)) { const stopped = (m, lost) => { if (!(lost === 'start' ? anew() : lost && anew(LOST, 'the GPU went away', 600000))) { page.dark(); told(m) } }, page = face(canvas); page.compile(wasmUrl); const state = await hire(wasmUrl, canvas, stopped, page) ?? await play(wasmUrl, canvas, stopped, page); if (NO_LINK) state.noLink = NO_LINK; return state }
+export async function boot(wasmUrl, canvas, told = m => console.error(m)) { const stopped = (m, lost) => { if (!(lost === 'start' ? anew(page.params) : lost && anew(page.params, LOST, 'the GPU went away', 600000))) { page.dark(); told(m) } }, page = face(canvas); page.compile(wasmUrl); const state = await hire(wasmUrl, canvas, stopped, page) ?? await play(wasmUrl, canvas, stopped, page); if (NO_LINK) state.noLink = NO_LINK; return state }
 // The worker way. The page's thread keeps `face`; the game, its memory and the graphics card go to a worker of their own, which draws to the canvas through an
 // OffscreenCanvas. What holds up the page then holds up no picture, and a heavy frame does not hold up the page. All between the two are messages, [name, …];
 // what a game asks for and must have at once is sent before it asks. A canvas can be given away only once, so that comes last, when the worker has its graphics
@@ -275,7 +285,7 @@ const hire = async (wasmUrl, canvas, stopped, page) => {
     does.fetch = (id, url, how) => reply(id, async () => { const r = await page.fetch(url, how); return { ok: r.ok, bytes: r.ok ? await r.arrayBuffer() : null } }); does.cap = n => { page.cap(n); post(['room', size = page.room()]) }; does.compile = (id, url) => reply(id, async () => page.compile(url))
     const kept = []; try { const p = page.own(''); for (const k of Object.keys(localStorage)) if (k.startsWith(p)) kept.push([k.slice(p.length), localStorage.getItem(k)]) } catch { }
     on.hidden = () => post(['hidden', page.hidden()]) // from now on: a worker gets no frames while nobody sees the page
-    post(['work', { size, url: wasmUrl, search: NO_LINK ? params.toString() : location.search, home: page.home, base: page.base, kept, hidden: page.hidden(), last, solo, began: performance.timeOrigin, perf: import.meta.resolve?.('./perf.js' + BUILD) }] /* a page's import map does not hold in a worker */); page.limit(await ready)
+    post(['work', { size, url: wasmUrl, search: params.toString(), home: page.home, base: page.base, kept, hidden: page.hidden(), last, solo, began: performance.timeOrigin, perf: import.meta.resolve?.('./perf.js' + BUILD) }] /* a page's import map does not hold in a worker */); page.limit(await ready)
   } catch (e) { clearTimeout(bell); w?.terminate(); for (const [what, , k, t] of heard) if (what === 'keep' && k === '~early') try { page.keep(k, t) } catch { } /* the page begins in the plain way */ console.info("[bones] on the page's own thread: " + (e?.message || e)); return } finally { URL.revokeObjectURL(src) }
   const state = { frames: 0, count: 0, stood: false, stands: () => state.stood, said: '', waits: false, crew: 1, talks: false, worker: true, link: null, errors: () => state.count, text: () => state.said, busy: () => state.waits, threads: () => state.crew, picture: () => new Promise(r => { asked.push(r); post(['picture']) }) }
   // What the game measures (perf.js) comes four times a second and is put together here. Only the page knows its files and its screen. The panel asks the worker for what it shows.
@@ -283,7 +293,7 @@ const hire = async (wasmUrl, canvas, stopped, page) => {
     let files = () => []; const info = i => ({ ...i, dpr: devicePixelRatio }), whole = p => ({ ...p, info: info(p.info), load: [...files(), ...p.load] }); does.seen = (id, v) => { looks.get(id)(v); looks.delete(id) }
     state.perf = () => { const p = got; got = { ...p, frames: [], long: [] }; return whole(p) }
     const first = new Promise(r => { does.perf = p => { got = { ...p, frames: [...got.frames, ...p.frames].slice(-18000), long: [...got.long, ...p.long].slice(-1000) }; r() } })
-    const m = await import('./perf.js' + BUILD); files = m.files; await first; if (!/[?&]BONES_OVERLAY=0/.test(location.search)) await m.panel({ recent: n => look('recent', n), info: async () => info(await look('info')), all: async () => whole(await look('all')), errors: state.errors, slots: look('slots') }) }
+    const m = await import('./perf.js' + BUILD); files = m.files; await first; if (params.get('BONES_OVERLAY') !== '0') await m.panel({ recent: n => look('recent', n), info: async () => info(await look('info')), all: async () => whole(await look('all')), errors: state.errors, slots: look('slots') }) }
   const line = (id, act, x) => { const l = lines.get(id); if (!l) return; try { l[act](x) } catch { } if (act === 'send') post(['line', id, 'sent', x.length, l.load()]); if (act === 'close') lines.delete(id) }
   const keep = (k, t, n) => { try { page.keep(k, t) } catch { let was; try { was = page.kept(k) } catch { } post(['full', n, was]) } }
   Object.assign(does, { stopped, line, news: (frames, count, said, waits, crew, talks, stood) => { Object.assign(state, { frames, count, waits, crew, talks, stood }); if (said !== null) state.said = said }, keep: (n, k, t) => { keep(k, t, n); post(['kept', n]) }, picture: p => asked.shift()(p), link: t => state.link.send(t),
@@ -974,7 +984,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const failed = e => { let gone = false; try { page.keep(EARLY, BUILD + ' plain'); gone = page.kept(EARLY) === BUILD + ' plain' } catch { } if (page.stage || !gone) throw e; location.reload(); return new Promise(() => {}) }; let game
   // A memory that cannot grow. At nine tenths the maker is told: the game's allocator is asked for a tenth in one piece, and gets it back.
   // A game that stops there may have wanted more than was left; nobody can tell from outside. So the page loads itself anew, with one thread: a fault of the game's own then shows again.
-  let warned = false; const spent = () => { const n = mem.buffer.byteLength / 10, p = X.blood_alloc(n, 16); if (p) X.blood_free(p, n); return !p }, renewed = e => threads?.fixed && anew(FULL, `the game stopped (${e.message || e}), perhaps for want of memory, which cannot grow here; with one thread it can`)
+  let warned = false; const spent = () => { const n = mem.buffer.byteLength / 10, p = X.blood_alloc(n, 16); if (p) X.blood_free(p, n); return !p }, renewed = e => threads?.fixed && anew(params, FULL, `the game stopped (${e.message || e}), perhaps for want of memory, which cannot grow here; with one thread it can`)
   // No card has a name: nothing has begun yet, so all goes on in the plain way, with what `open` found instead.
   if (early) { await Promise.race([known, opened]); if (!offered) { D = await opened; tape = null; early = false; if (D.webgl) stays = true; for (const f of needy.splice(0)) f() } }
   if (early) try { let over = false; const landed = opened.then(land); landed.catch(() => {}).then(() => { over = true; if (gate) gate.on.value = 0; arrived?.() }); const t = performance.now(), cut = () => { reels.push(tape); tape = [] }

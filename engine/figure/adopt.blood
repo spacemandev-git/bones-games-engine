@@ -47,6 +47,10 @@ struct Taking {
     holds: Vec<bool>
     /// What sets a file upright whose head is not above its hips.
     up: math.Quat = math.Quat.IDENTITY
+    /// What turns the file upright and to -Z, and then sets it on the ground between its feet, in metres.
+    face: math.Quat = math.Quat.IDENTITY
+    mid: math.Vec3 = math.Vec3.ZERO
+    by: f32 = 1.0
     /// How large the hands are against ours, and how far their skin reaches from the wrist.
     hand: [f32; 2] = [1.0; 2]
     reach: [f32; 2] = [0.0; 2]
@@ -79,8 +83,17 @@ fn joints_in(m: geo.Model) -> (Vec<math.Mat4>, Vec<i32>, Vec<Alien>) {
 }
 /// Takes in a rigged model, such as `gltf.read` gives, as a character of ours. Joints are found by the table, then by their
 /// names, then by where they are. Proportions, rest pose, joint axes and units are the file's own business.
-pub fn adopt(m: geo.Model, name: str, o: Adopt) -> Adopted fails { Bad } {
-    if stiff(m) is .Some(k) { return adopt(k, name, o)? }
+pub fn adopt(m: geo.Model, name: str, o: Adopt) -> Adopted fails { Bad } { take_over(m, [], name, o)? }
+/// The same for a figure with levels of detail, finest first, as `gltf.read_lods` gives them: up to three, which `Actor.draw` picks by
+/// distance as it does for our own people. The coarser ones hang on the joints of the first, found by name, and may lack some of them.
+pub fn adopt_lods(levels: [geo.Model], name: str, o: Adopt) -> Adopted fails { Bad } {
+    if levels.len() == 0 { fail Bad { why: "\"${name}\" has no levels" } }
+    let a = take_over(levels[0], levels[1..std.num.min(levels.len(), LEVELS.len())], name, o)?
+    if levels.len() > LEVELS.len() { a.notes.push("the file has ${levels.len()} levels and a figure ${LEVELS.len()}: the coarsest are left out") }
+    a
+}
+fn take_over(m: geo.Model, further: [geo.Model], name: str, o: Adopt) -> Adopted fails { Bad } {
+    if stiff(m) is .Some(k) { return take_over(k, [stiff(q) ?? q.clone() for q in further], name, o)? }
     if m.skeletons.len() == 0 && [i for i in 0..m.nodes.len() if m.nodes[i].mesh >= 0].len() >= 8 { fail Bad { why: "\"${name}\" is made of stiff parts that do not hang on each other, so nothing says which limb belongs to which: hang shins on thighs, hands on forearms and all on the hips, and export it again${own_way(m)}" } }
     if m.skeletons.len() == 0 { fail Bad { why: "\"${name}\" has no skeleton: bind its skin to joints and export it with them${own_way(m)}" } }
     let (world, slot, bones) = joints_in(m)
@@ -90,10 +103,10 @@ pub fn adopt(m: geo.Model, name: str, o: Adopt) -> Adopted fails { Bad } {
     let notes = map.notes.clone()
     let holds = held(m, slot, bones.len())
     let t = Taking { bones, map, notes, holds }
-    let turn = t.stand()
+    t.face = t.stand()
     t.plan()
     t.tell_odd(m)
-    t.bake(m, world, slot, turn)?
+    t.bake(m, world, slot)?
     t.settle(o.height)?
     t.find_held()
     t.place()
@@ -104,7 +117,9 @@ pub fn adopt(m: geo.Model, name: str, o: Adopt) -> Adopted fails { Bad } {
         hang = .Some(t.hang_robe(r))
         t.notes.push("its robe or skirt hangs on joints of its own and stays clear of the legs; a line `robe = none` in the table leaves it to the legs, as the file has it")
     }
-    t.finish(m, name, o, slot, hang)?
+    let more: Vec<Vec<geo.Mesh>> = []
+    for i in 0..further.len() { more.push(t.coarser(further[i], i + 1, robe, hang)?) }
+    t.finish(m, further, move more, name, o, slot, hang)?
 }
 /// What else can be done with a figure that is not built like a person.
 fn own_way(m: geo.Model) -> str { if m.clips.len() == 0 { "" } else { ". Or let it keep its own skeleton and its ${m.clips.len()} clips, whatever it is built like: anim.Own, `bones character adopt FILE --own`" } }
@@ -303,8 +318,8 @@ fn Taking.named(t: Taking, ours: str) -> i32 {
 }
 
 /// Moves every mesh into our stance.
-fn Taking.bake(mut t: Taking, m: geo.Model, world: [math.Mat4], slot: [i32], turn: math.Quat) fails { Bad } {
-    let face = math.Mat4.from_quat(turn)
+fn Taking.bake(mut t: Taking, m: geo.Model, world: [math.Mat4], slot: [i32]) fails { Bad } {
+    let face = math.Mat4.from_quat(t.face)
     for i in 0..m.nodes.len() {
         if m.nodes[i].mesh < 0 { continue }
         let g = m.meshes[m.nodes[i].mesh.to_u64()].clone()
@@ -407,14 +422,20 @@ fn Taking.settle(mut t: Taking, height: f32) fails { Bad } {
     }
     let hips = t.map.find("hips").to_u64()
     let mid = t.pose[hips].point(t.was[hips])
-    mid = v3(mid.x, sole, mid.z)
+    t.mid = v3(mid.x, sole, mid.z)
+    t.by = k
+    t.set_down()
+    for i in 0..t.bones.len() { t.was[i] = t.pose[i].point(t.was[i]).sub(t.mid).scale(k) }
+    t.tall = tall * k
+    t.size = t.tall / 1.857
+}
+/// Moves the skins there and into metres.
+fn Taking.set_down(mut t: Taking) {
+    let (mid, k) = (t.mid, t.by)
     for s in mut t.skins {
         for v in 0..s.on.len() { for (c, o) in [(0u64, mid.x), (1, mid.y), (2, mid.z)] { s.mesh.pos[v * 3 + c] = (s.mesh.pos[v * 3 + c] - o) * k } }
         for h in mut s.mesh.morphs { for x in mut h.pos { x *= k } }
     }
-    for i in 0..t.bones.len() { t.was[i] = t.pose[i].point(t.was[i]).sub(mid).scale(k) }
-    t.tall = tall * k
-    t.size = t.tall / 1.857
 }
 
 /// Finds what the hands carry: a mesh that follows one hand alone, or joints of its own that hang on it, and reaches further from the wrist than any
@@ -467,10 +488,9 @@ fn Taking.place(mut t: Taking) {
         t.put("thigh_twist_${n}", t.sure("thigh_${n}"))
         t.put("shin_${n}", t.sure("shin_${n}"))
         t.put("foot_${n}", foot)
-        let (tip, reach) = (foot.z, 0.0f32)
+        let (tip, reach) = (foot.z, t.reach_of(s))
         for q in t.skins { if !q.held { for v in 0..q.on.len() {
             if t.follows(q.on[v], ["foot_${n}", "toe_${n}"]) > 0.5 { tip = std.f32.min(tip, q.mesh.pos[v * 3 + 2]) }
-            if t.follows(q.on[v], ["hand_${n}"]) > 0.5 { reach = std.f32.max(reach, q.mesh.at(v).sub(hand).dot(arm_dir(s))) }
         } } }
         t.put("toe_${n}", t.old("toe_${n}") ?? v3(foot.x, 0.026 * k, anim.lerp(foot.z, tip, 0.66)))
         if t.map.find("clavicle_${n}") < 0 { lost.push("clavicle_${n}") }
@@ -492,6 +512,12 @@ fn Taking.place(mut t: Taking) {
     for i in 0..t.names.len() { if t.parent[i] == "head" || t.parent[i] == "jaw" { if t.old(t.names[i]) is .Some(p) { t.at[i] = p } } }
     for q in t.extra { t.at[q.0] = t.was[q.1] }
     if lost.len() > 0 { t.notes.push("not in the file, so placed by the proportions of the body: ${std.text.join(lost, ", ")}") }
+}
+/// How far the skin of a hand itself reaches from its wrist.
+fn Taking.reach_of(t: Taking, s: u64) -> f32 {
+    let (far, wrist) = (0.0f32, t.sure("hand_${LR[s]}"))
+    for q in t.skins { if !q.held { for v in 0..q.on.len() { if t.follows(q.on[v], ["hand_${LR[s]}"]) > 0.5 { far = std.f32.max(far, q.mesh.at(v).sub(wrist).dot(arm_dir(s))) } } } }
+    far
 }
 fn Taking.put(mut t: Taking, ours: str, p: math.Vec3) {
     let i = t.named(ours)
@@ -615,15 +641,57 @@ fn Taking.share(mut t: Taking, g: u64) {
     t.skins[g].mesh.loose = loose
 }
 
-fn Taking.finish(mut t: Taking, m: geo.Model, name: str, o: Adopt, slot: [i32], robe: Option<Hang>) -> Adopted fails { Bad } {
+/// The skin of a coarser level, in the stance of the first and on its joints. What it lacks of them is made up for as in any file.
+fn Taking.coarser(mut t: Taking, m: geo.Model, level: u64, robe: Option<Robe>, hang: Option<Hang>) -> Vec<geo.Mesh> fails { Bad } {
+    let (world, slot, bones) = joints_in(m)
+    let same: Vec<i32> = []
+    for b in bones {
+        let at: i32 = -1
+        for i in 0..t.bones.len() { if at < 0 && t.bones[i].name == b.name && !b.name.is_empty() && !same.contains(i.to_i32()) { at = i.to_i32() } }
+        same.push(at)
+    }
+    let holds = held(m, slot, bones.len())
+    let strange: Vec<str> = [bones[i].name.clone() for i in 0..bones.len() if same[i] < 0 && holds[i]]
+    let own: u64 = 0
+    for h in holds { if h { own += 1 } }
+    if strange.len() * 2 >= own { fail Bad { why: "level ${level} of the file does not hang on the joints of level 0: export all levels from one skeleton, its joints named alike" } }
+    if strange.len() > 0 { t.notes.push("level ${level} has joints that level 0 lacks, ${std.text.join(strange, ", ")}: their skin goes with what they hang on") }
+    let of: Vec<str> = [if i < 0 { "" } else { t.map.of[i.to_u64()].clone() } for i in same]
+    let c = Taking {
+        map: Mapping { of, how: Vec.filled(bones.len(), Known.No) }, holds, names: t.names.clone(), parent: t.parent.clone(), at: t.at.clone()
+        tall: t.tall, size: t.size, face: t.face, mid: t.mid, by: t.by, hand: t.hand, bones
+    }
+    for i in 0..c.bones.len() {
+        let up = c.bones[i].parent
+        let known = same[i] >= 0
+        let k = std.num.max(same[i], 0).to_u64()
+        c.pose.push(if known { t.pose[k] } else if up >= 0 { c.pose[up.to_u64()] } else { anim.Xf {} })
+        c.goal.push(if known { t.goal[k] } else if up >= 0 { c.goal[up.to_u64()] } else { (0, -1) })
+        c.was.push(c.pose[i].point(anim.rot(t.face, c.bones[i].at)).sub(t.mid).scale(t.by))
+        if known && !t.map.of[k].is_empty() && c.was[i].distance(t.was[k]) > 0.05 * t.size { fail Bad { why: "level ${level} of the file stands otherwise than level 0: \"${c.bones[i].name}\" is elsewhere. Export all levels in one rest pose and one size" } }
+    }
+    for e in t.extra { for i in 0..same.len() { if same[i] == e.1.to_i32() { c.extra.push((e.0, i)) } } }
+    c.bake(m, world, slot)?
+    c.set_down()
+    c.find_held()
+    c.reach = [c.reach_of(0), c.reach_of(1)]
+    for i in 0..c.skins.len() { c.share(i) }
+    if robe is .Some(r) { if hang is .Some(h) {
+        if c.find_robe() is .Some(q) { c.onto_ring(r, q.on, h.first) } else { t.notes.push("level ${level}: its robe goes with the legs") }
+    } }
+    for n in c.notes { t.notes.push("level ${level}: $n") }
+    // Nobody sees a face move from there.
+    for s in mut c.skins { s.mesh.morphs = [] }
+    [s.mesh.clone() for s in c.skins]
+}
+
+fn Taking.finish(mut t: Taking, m: geo.Model, further: [geo.Model], move more: Vec<Vec<geo.Mesh>>, name: str, o: Adopt, slot: [i32], robe: Option<Hang>) -> Adopted fails { Bad } {
     let joints: Vec<anim.Joint> = [anim.Joint { name: t.names[i].clone(), parent: t.parent[i].clone(), at: t.at[i] } for i in 0..t.names.len()]
     let rig = anim.Rig.build(joints) catch { anim.Bad { why } => { fail Bad { why } } }
     for s in mut t.skins { for h in mut s.mesh.morphs { for q in t.map.shapes { if h.name == q.1 { h.name = q.0.clone() } } } }
     let hide = Hide.of(t)
     let meshes = [s.mesh.clone() for s in t.skins]
-    let model = anim.Character.new(name, rig, move meshes, m.materials.clone()).model.clone()
-    model.textures = m.textures.clone()
-    model.material_names = m.material_names.clone()
+    let model = dressed(name, rig, move meshes, m)
     let living = ""
     if t.map.alive.is_asked() {
         let e = model.enliven(t.map.alive) catch { geo.NoMaterial { why } => { fail Bad { why: "the table: $why" } } }
@@ -634,6 +702,18 @@ fn Taking.finish(mut t: Taking, m: geo.Model, name: str, o: Adopt, slot: [i32], 
         let known: Vec<str> = [std.text.join(q, ", ") for q in [e.skin.clone(), e.hair.clone(), e.eyes.clone()] if q.len() > 0]
         if known.len() > 0 { t.notes.push("${std.text.join(known, ", ")}: skin, hair or eyes by name; a line `skin = auto` in the table makes them look alive") }
         for w in e.notes { t.notes.push("$w: a line `skin = NAME` in the table makes it look alive") }
+    }
+    let coarse: Vec<geo.Model> = []
+    for i in 0..further.len() {
+        let q = dressed(name, rig, std.mem.take(mut more[i]), further[i])
+        if t.map.alive.is_asked() {
+            let lost = try {
+                q.enliven(t.map.alive)?
+                ""
+            } catch { geo.NoMaterial { why } => why }
+            if !lost.is_empty() { t.notes.push("level ${i + 1}: $lost") }
+        }
+        coarse.push(move q)
     }
     let shapes: Vec<str> = [q.clone() for q in anim.SHAPE_NAMES]
     let fits = [anim.Fit.new(shapes, g) for g in model.meshes]
@@ -650,9 +730,17 @@ fn Taking.finish(mut t: Taking, m: geo.Model, name: str, o: Adopt, slot: [i32], 
         drapes.push(Drape.new(rig, h, 1.0))
     }
     let c = Cast { name: name.clone(), rig, models: [model], springs: t.springs(rig), drapes, limbs: fasten(rig, limbs, 1.0), sockets: hide.places(rig), height: t.tall, eyes: hide.eyes(), seed: o.seed, fists: hide.fists(), fits }
+    c.models.append_move(move coarse)
     c.measure()
     let moves = t.moves(m, slot, c.rig, false)
     Adopted { cast: c, map: "${t.map.table(t.bones)}$living", notes: t.notes.clone(), moves }
+}
+/// These meshes on our skeleton, with the materials and pictures of `m`.
+fn dressed(name: str, rig: anim.Rig, move meshes: Vec<geo.Mesh>, m: geo.Model) -> geo.Model {
+    let out = anim.Character.new(name, rig, move meshes, m.materials.clone()).model.clone()
+    out.textures = m.textures.clone()
+    out.material_names = m.material_names.clone()
+    out
 }
 fn Taking.unnamed(t: Taking, m: geo.Model) -> str {
     let out: Vec<str> = []
@@ -673,9 +761,11 @@ fn Taking.springs(mut t: Taking, rig: anim.Rig) -> Vec<anim.Spring> {
         let q = t.extra[t.extra.len() - 1 - k]
         if used[q.0] { used[t.parent_of(q.0)] = true }
     }
+    let ours: Vec<str> = [q.0.clone() for q in our_joints()]
     for q in t.extra {
         let j = q.0.to_u32()
-        if on.contains(j) || !used[q.0] { continue }
+        // The tail of a brow is a joint of our own faces.
+        if on.contains(j) || !used[q.0] || ours.contains(t.names[q.0]) { continue }
         let core = said(t.bones[q.1].name).core
         for l in LOOSE {
             if !core.contains(l.0) || (l.0 == "ear" && core != "ear" && core != "ears") { continue }
