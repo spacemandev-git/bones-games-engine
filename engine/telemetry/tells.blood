@@ -1,0 +1,177 @@
+namespace telemetry
+
+/// The text in which a game says where its telemetry goes and everything that may be sent. The player reads the same text.
+///
+///     to https://tell.example.org
+///     version 1.2
+///     died level by        where you lost, and to what
+///     coins                how many coins you found
+///
+/// One line for each name: the name, then the facts that an event or a span brings along, then **two spaces or more**, then words for the player.
+/// - `to ADDRESS`: the maker's Collector, without `/v1/logs` behind it. `https://`, or `http://` on this machine. Without it nothing is ever sent.
+/// - `version 1.2`: the version of the game, if it has one.
+/// - `for children`: nothing is sent and nobody is asked, whatever else stands here.
+/// - Names and facts have small letters, digits and `_`, and begin with a letter. Lines that begin with `//` or are empty count for nothing.
+pub struct Tells {
+    pub to: str = ""
+    pub version: str = ""
+    pub children: bool = false
+    pub lines: Vec<Line> = []
+    /// What is wrong with it. A line with a fault counts for nothing, so what it names is not sent. `bones check` shows them.
+    pub faults: Vec<Fault> = []
+}
+/// One name that may be sent.
+pub struct Line {
+    pub name: str
+    pub facts: Vec<str> = []
+    /// What the player reads.
+    pub words: str = ""
+    /// The engine's own, from the table in names.blood. `kit` may show other words for it, in the player's language.
+    pub own: bool = false
+}
+pub struct Fault {
+    /// From 1.
+    pub row: u64
+    pub why: str = ""
+    slip: Slip
+    word: str
+}
+@derive(Copy, Eq) enum Slip { None, For, Again, One, Name, Words, Twice, Facts, Many, Address }
+fn sentence(slip: Slip, word: str) -> str {
+    match slip {
+        .None => ""
+        .For => "the only line that begins with `for` is `for children`, so nothing is sent"
+        .Again => "a second address, so nothing is sent: a game has one"
+        .One => "`$word` has one word behind it, such as `to https://tell.example.org` or `version 1.2`"
+        .Name => "`$word` is no name: small letters, digits and `_`, a letter first, $NAME at most. Two spaces or more stand between the names and the words for the player"
+        .Words => "`$word` has no words for the player: put two spaces behind the names, then say what it tells"
+        .Twice => "`$word` stands here twice"
+        .Facts => "`$word` has more than $FACTS facts"
+        .Many => "more than $LINES names"
+        .Address => wrong_address(word)
+    }
+}
+/// Most names of a game, and most facts of one name.
+const LINES: u64 = 64
+const FACTS: u64 = 8
+
+/// Reads such a text. It never fails: see `Tells.faults`. For tools, too: `for f in telemetry.read(text).faults { say("line ${f.row}: ${f.why}") }`.
+pub fn read(text: str) -> Tells {
+    let t = glance(text)
+    for f in mut t.faults { f.why = sentence(f.slip, f.word) }
+    t
+}
+/// The same without the sentences, which a game leaves to its tools: they would be a download for every player.
+fn glance(text: str) -> Tells {
+    let t = Tells {}
+    let row: u64 = 0
+    for l in text.lines() {
+        row += 1
+        let line = l.trim()
+        if line.is_empty() || line.starts_with("//") { continue }
+        let (slip, word) = t.take(line)
+        if slip != .None { t.faults.push(Fault { row, slip, word }) }
+    }
+    t
+}
+fn words_of(t: str) -> Vec<str> {
+    let l: Vec<str> = []
+    for w in t.split(" ") { if !w.is_empty() { l.push(w.clone()) } }
+    l
+}
+/// All but the first.
+fn rest(words: Vec<str>) -> Vec<str> { [words[i].clone() for i in 1..words.len()] }
+/// Takes one line, or says what is wrong with it, and with which word.
+fn Tells.take(mut t: Tells, line: str) -> (Slip, str) {
+    let gap = line.find("  ") ?? line.len()
+    let words = words_of(line[0..gap].clone())
+    let said = line[gap..line.len()].trim()
+    let name = words[0].clone()
+    // A slip of the pen here and in the address must not send more than was meant: nothing is sent at all.
+    if name == "for" { t.children = true; return (if line == "for children" { Slip.None } else { Slip.For }, "") }
+    if name == "to" || name == "version" {
+        let before = if name == "to" { std.mem.take(mut t.to) } else { "" }
+        if !before.is_empty() { return (.Again, "") }
+        if words.len() != 2 || !said.is_empty() { return (.One, name) }
+        if name == "version" { t.version = short(words[1], NAME); return (.None, "") }
+        if unsound(words[1]) != 0 { return (.Address, words[1].clone()) }
+        t.to = bare(words[1])
+        return (.None, "")
+    }
+    for w in words { if !plain(w) { return (.Name, w.clone()) } }
+    if said.is_empty() { return (.Words, name) }
+    if t.find(name) is .Some(_) { return (.Twice, name) }
+    if words.len() > FACTS + 1 { return (.Facts, name) }
+    if t.lines.len() >= LINES { return (.Many, "") }
+    t.lines.push(Line { name, facts: rest(words), words: said.clone() })
+    (.None, "")
+}
+/// The line of this name.
+pub fn Tells.find(t: Tells, name: str) -> Option<u64> {
+    for i in 0..t.lines.len() { if t.lines[i].name == name { return .Some(i) } }
+    .None
+}
+/// 0 for an address of a Collector; 1 when it is none to send to, 2 when it has more than a name and a path, 3 when it has what is put there by itself.
+fn unsound(a: str) -> u32 {
+    if !a.starts_with("https://") && !local(a) { return 1 }
+    if a.len() < 10 || a.contains("?") || a.contains("#") || a.contains("@") { return 2 }
+    if a.ends_with("/v1/logs") || a.ends_with("/v1/metrics") || a.ends_with("/v1/traces") { 3 } else { 0 }
+}
+/// What is wrong with an address of a Collector, or nothing. For tools.
+pub fn wrong_address(a: str) -> str {
+    match unsound(a) {
+        0 => ""
+        1 => "`$a` is no address to send to: https://, or http:// on this machine"
+        2 => "`$a` is no address of a Collector: a name and perhaps a path, nothing else"
+        _ => "leave out what stands behind the address: `${a[0..a.find("/v1/") ?? a.len()]}`. The rest is put there by itself"
+    }
+}
+/// Without a stroke at its end.
+fn bare(a: str) -> str { a[0..a.len() - if a.ends_with("/") { 1 } else { 0u64 }].clone() }
+/// `http://` to this very machine and nothing that only looks like it.
+fn local(a: str) -> bool {
+    for h in ["http://127.0.0.1", "http://localhost"] {
+        if !a.starts_with(h) { continue }
+        let rest = a[h.len()..a.len()]
+        if rest.is_empty() || rest == "/" { return true }
+        if !rest.starts_with(":") || rest.len() < 2 { return false }
+        for i in 1..rest.len() { let c = rest.byte(i); if (c < '0' || c > '9') && !(c == '/' && i > 1 && i + 1 == rest.len()) { return false } }
+        return true
+    }
+    false
+}
+/// A name as a text of the maker may have it.
+fn plain(w: str) -> bool {
+    if w.is_empty() || w.len() > NAME { return false }
+    for i in 0..w.len() { let c = w.byte(i); if !(c >= 'a' && c <= 'z' || i > 0 && (c >= '0' && c <= '9' || c == '_')) { return false } }
+    true
+}
+fn short(t: str, most: u64) -> str { if t.len() <= most { t.clone() } else { t[0..t.floor_char_boundary(most)].clone() } }
+
+test "a text of a maker is read as it is meant" {
+    let t = read("\n  to https://tell.example.org/\n  version 1.2\n  // for later\n  died level by     where you lost, and to what\n  coins  how many coins you found\n")
+    assert t.faults.is_empty() && t.to == "https://tell.example.org" && t.version == "1.2" && !t.children
+    assert t.lines.len() == 2 && t.lines[0].name == "died" && t.lines[0].facts == ["level", "by"] && t.lines[0].words == "where you lost, and to what"
+    assert t.find("coins") == .Some(1) && t.find("lives") is .None && read("for children").children && read("for childen").children && read("to https://a.example.org\nto https://b.example.org").to == "" && read("").to == ""
+}
+test "a line with a fault says why, counts for nothing and leaves the others alone" {
+    for (line, why) in [
+        ("died level by where you lost", "no words for the player")
+        ("Died  where", "is no name")
+        ("bones.frame  mine", "is no name")
+        ("coins", "no words for the player")
+        ("to http://tell.example.org", "no address")
+        ("to http://127.0.0.1:4318.example.org", "no address")
+        ("to http://localhost.example.org", "no address")
+        ("to https://me@tell.example.org", "no address")
+        ("to https://tell.example.org/v1/logs", "`https://tell.example.org`")
+        ("to", "one word behind it")
+        ("for adults", "for children")
+        ("a b c d e f g h i j  too many", "more than 8 facts")
+    ] {
+        let t = read("lives  how many are left\n$line\nlives  again")
+        assert t.faults.len() == 2 && t.faults[0].row == 2 && t.faults[0].why.contains(why) && t.faults[1].why.contains("twice")
+        assert t.lines.len() == 1 && t.to == ""
+    }
+    for a in ["to http://127.0.0.1:4318", "to http://localhost", "to http://localhost:4318/"] { assert read(a).faults.is_empty() && read(a).to.starts_with("http://") }
+}

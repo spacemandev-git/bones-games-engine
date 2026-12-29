@@ -1,0 +1,639 @@
+/// What a game tells its maker, see README.md. In a game with `kit`, `KitDesc { tells: TELLS }` does all but the calls for what is the game's own:
+///
+///     g.k.tell.event("died", "level=$level by=${foe.kind}")
+///     g.k.tell.count("coins")
+///     g.k.tell.measure("boss_fight", seconds)
+///
+/// Without `kit`:
+///
+///     let t = telemetry.Telemetry.open(TELLS, "my_game")       // once
+///     if t.asks() { … t.answer(true) … }                       // two equal buttons, after the first round
+///     t.pump()                                                 // in every frame
+///     t.close()                                                // when the game ends
+///
+/// - **Nothing is sent** that TELLS does not name, without an address in it, before the player's yes, or in tests, films, replays and runs without a window. Before the yes nothing is even written down.
+/// - **It only takes.** No answer of it depends on what was told, it draws from no chance of the rules, and nothing it does can fail: rules may call it. A game that goes back in time
+///   (`net.Online`) tells from its picture and not from its tick, or a tick that is played again would tell twice.
+namespace telemetry
+
+/// A stretch of time under way, see `begin`.
+@derive(Copy) pub struct Span {
+    id: u64 = 0
+    /// The number of the whole that it belongs to, 128 bits.
+    high: u64 = 0
+    low: u64 = 0
+    /// Not one of those that are told, so its parts are not either.
+    out: bool = false
+}
+/// What is known of the machine, for every letter. It is made rough before it is written down, so hand over what you have.
+pub struct Machine {
+    /// `rhi.card()`, which knows it once the first picture stands: "NVIDIA GeForce RTX 5080" becomes `nvidia rtx 50`.
+    pub card: str = ""
+    /// Pixels of the window: `small` up to 1 million, `middle` up to 2.5, `large`.
+    pub w: u32 = 0
+    pub h: u32 = 0
+    /// Megabytes of the whole machine, 0 when nobody knows: up to 4, 8, 16 GB or more.
+    pub memory: u32 = 0
+    pub touch: bool = false
+    /// A phone or tablet as an app: then the system is `ios` or `android`.
+    pub phone: bool = false
+}
+/// A letter of OTLP/JSON for a Collector: POST `body` to the address with `path` behind it, as `application/json`.
+pub struct Letter {
+    /// Give it back to `landed`.
+    pub number: u64
+    /// `/v1/logs`, `/v1/metrics` or `/v1/traces`.
+    pub path: str
+    pub body: str
+}
+/// How much waits, and how the letters did. For tools and for a look; a game decides nothing by it.
+@derive(Copy) pub struct Waits {
+    pub events: u64 = 0
+    pub spans: u64 = 0
+    pub numbers: u64 = 0
+    pub letters: u64 = 0
+    pub sent: u64 = 0
+    /// Left out because too much waited or nobody took it.
+    pub lost: u64 = 0
+}
+/// What may wait, and how long a letter gets. A browser lets a page that closes send 64 KB in all, so three letters fit.
+const NOTES: u64 = 200
+const SPANS: u64 = 100
+const NUMBERS: u64 = 32
+const LETTER: u64 = 20000
+/// Milliseconds until the first letter, and from one to the next.
+const SOON: f64 = 15000.0
+const EVERY: f64 = 60000.0
+/// A letter that nobody takes is tried three times more, after 10, 20 and 40 seconds. After three lost letters a game is quiet until its next start.
+const TRIES: u32 = 3
+const LOST: u32 = 3
+/// The longest that a site may ask to be left alone for, in seconds.
+const PATIENCE: u32 = 600
+
+struct Note { name: str, facts: str, at: f64, bad: bool }
+struct Leg { span: Span, above: u64, name: str, facts: str, from: f64, to: f64 = 0.0 }
+@derive(Copy, Eq) enum Kind { Sum, Spread, Now }
+struct Number { name: str, kind: Kind, ms: bool, bounds: u64, count: u64 = 0, sum: f64 = 0.0, least: f64 = 0.0, most: f64 = 0.0, buckets: [u64; 16] = [0; 16] }
+/// A letter that is written and not yet taken. `at` is when it may go, `flying` that it is under way, `farewell` that it went when the game left.
+struct Post { number: u64, path: str, body: str, at: f64, tries: u32 = 0, flying: bool = false, farewell: bool = false }
+
+pub struct Telemetry {
+    tells: Tells = Tells {}
+    game: str = ""
+    /// All that may be named: the engine's own and those of TELLS.
+    lines: Vec<Line> = []
+    server: bool = false
+    zone: str = ""
+    /// Nobody plays: no window, or a tool.
+    silent: bool = false
+    /// The address of a tool on this machine, which gets everything instead.
+    tool: str = ""
+    answered: Option<bool> = Option.None
+    /// The day of the yes, since 1970.
+    day: u64 = 0
+    /// There is somebody to tell, and the player agreed.
+    on: bool = false
+    hushed: bool = false
+    /// Nobody took three letters in a row.
+    quiet: bool = false
+    machine: Machine = Machine {}
+    now: f64 = 0.0
+    began: f64 = 0.0
+    /// When the numbers of the next letter begin, and when that is due.
+    since: f64 = 0.0
+    next: f64 = 0.0
+    session: (u64, u64)
+    seed: u64 = 1
+    /// What the next letter is about: 1 events, 2 spans, 3 numbers, and 0 when none is due.
+    turn: u32 = 0
+    notes: Vec<Note> = []
+    under_way: Vec<Leg> = []
+    done: Vec<Leg> = []
+    numbers: Vec<Number> = []
+    /// A number changed since the last letter.
+    fresh: bool = false
+    stops: [u32; 2] = [0, 0]
+    troubles: Vec<(str, u64)> = []
+    posts: Vec<Post> = []
+    asks: Vec<(u64, plat.Ask)> = []
+    count: u64 = 0
+    /// The bodies of the last round of letters.
+    shown: Vec<str> = []
+    sent: u64 = 0
+    /// What was left out: events, spans, names of numbers, letters. All, and those that no letter has told yet.
+    lost: u64 = 0
+    untold: [u64; 4] = [0, 0, 0, 0]
+    failed: u32 = 0
+    /// What the maker should know, each once, and what of it is not in the log yet.
+    known: Vec<str> = []
+    fresh_faults: Vec<str> = []
+    /// As `plat.Plat.away` said it last. While it is not 0, the mark of a running game is off.
+    away: u32 = 0
+}
+
+/// Reads TELLS, what the player answered at an earlier start, and whether the game broke off then. `game` is its name on every letter. `tool` says that no person plays, as `kit` knows from `agent`:
+/// then it stays silent, as without a window. `BONES_TELL=http://127.0.0.1:4318` sends everything to this machine and nowhere else, without asking and in every kind of run: `bones run my_game --tell`.
+pub fn Telemetry.open(tells: str, game: str = "", tool: bool = false) -> Telemetry needs { plat.Plat } {
+    if !held.tells() { return Telemetry.none() }
+    let own = setting() ?? ""
+    let r: Vec<u8> = Vec.filled(8, 0u8)
+    plat.Plat.random(mut r)
+    let seed: u64 = 0
+    for b in r { seed = seed << 8 | b.to_u64() }
+    let t = Telemetry.begun(tells, game, tool || plat.Plat.headless() != 0, own, plat.Plat.clock(0), seed, stored(ANSWER))
+    if t.on {
+        // Runs of tools end as they like, many at once, and are no crash of a player.
+        t.wake(if t.silent { "" } else { stored(MARK) })
+        t.set_mark()
+    }
+    t
+}
+/// Tells nothing and nobody, for a field before it is known.
+pub fn Telemetry.none() -> Telemetry { Telemetry { session: (0, 0) } }
+
+// What a game tells.
+
+/// Something happened. `facts` are those that TELLS names, as `level=3 by=big wolf won=true`: numbers and yes or no are known by their looks, and a value may have spaces.
+/// A name or a fact that is not in TELLS is left out, and the log says so once. Never put in what a player typed.
+pub fn Telemetry.event(mut t: Telemetry, name: str, facts: str = "") { t.note(name, facts, false) }
+/// The same for what should not have happened.
+pub fn Telemetry.error(mut t: Telemetry, name: str, facts: str = "") { t.note(name, facts, true) }
+/// So many more of something: `count("coins")`.
+pub fn Telemetry.count(mut t: Telemetry, name: str, n: u64 = 1) { if held.tells() { if t.number(name, .Sum) is .Some(i) { t.numbers[i].count += n } } }
+/// One value of many, such as seconds or milliseconds. What arrives is how they are spread, not each. It allocates nothing after the first of a name.
+pub fn Telemetry.measure(mut t: Telemetry, name: str, x: f32) { if held.tells() { t.spread(name, x) } }
+fn Telemetry.spread(mut t: Telemetry, name: str, x: f32) {
+    if !x.is_finite() { return }
+    let .Some(i) = t.number(name, .Spread) else { return }
+    let v = x.to_f64()
+    let k: u64 = 0
+    while k < 15 && x > BOUNDS[t.numbers[i].bounds][k] { k += 1 }
+    let first = t.numbers[i].count == 0
+    t.numbers[i].buckets[k] += 1
+    t.numbers[i].count += 1
+    t.numbers[i].sum += v
+    if first || v < t.numbers[i].least { t.numbers[i].least = v }
+    if first || v > t.numbers[i].most { t.numbers[i].most = v }
+}
+/// How much of something there is now. The last value before a letter counts.
+pub fn Telemetry.gauge(mut t: Telemetry, name: str, x: f32) { if held.tells() { if x.is_finite() { if t.number(name, .Now) is .Some(i) { t.numbers[i].sum = x.to_f64() } } } }
+/// Something begins that takes a while, such as loading: `let s = t.begin("load_level", "level=3")`, and later `t.end(s)`. `within` is the span that it is a part of, and a last word of 100 tells of one in a hundred: `t.begin("trade", "", telemetry.Span {}, 100)`.
+pub fn Telemetry.begin(mut t: Telemetry, name: str, facts: str = "", within: Span = Span {}, every: u32 = 1) -> Span needs { plat.Plat } {
+    if t.takes() { t.begin_at(plat.Plat.clock(0), name, facts, within, every) } else { t.begin_at(0.0, name, facts, within, every) }
+}
+pub fn Telemetry.end(mut t: Telemetry, s: Span) needs { plat.Plat } { if held.tells() && s.id != 0 { t.end_at(plat.Plat.clock(0), s) } }
+
+// The player's word.
+
+/// TELLS has an address and is not for children: the settings show the switch and the page "What is sent".
+pub fn Telemetry.offers(t: Telemetry) -> bool { !t.tells.to.is_empty() && !t.tells.children }
+/// Time to ask, once the first round is over: `offers`, and the player has not answered yet. False where nobody plays. A yes holds for what was named when it was given: when a
+/// new version of the game names more, or another address, this is true again. A no holds for good.
+pub fn Telemetry.asks(t: Telemetry) -> bool { t.offers() && t.answered is .None && !t.silent && t.tool.is_empty() }
+/// What the player answered.
+pub fn Telemetry.said(t: Telemetry) -> Option<bool> { t.answered }
+/// The player's answer, from the question and from the switch. It is kept in the player's store under `telemetry`, a yes with what it is for. After a no what waits is forgotten at once.
+pub fn Telemetry.answer(mut t: Telemetry, yes: bool) needs { plat.Plat } {
+    if !held.tells() || !t.offers() || t.answered == .Some(yes) { return }
+    t.decide(yes)
+    let _ = plat.Plat.store_set(ANSWER, t.record())
+    if t.on { t.set_mark() } else {
+        for a in mut t.asks { a.1.stop() }
+        t.asks = []
+        t.clear_mark()
+    }
+}
+/// Everything that may be sent, for "What is sent": first what stands on every letter, then the engine's own, then the maker's.
+pub fn Telemetry.page(t: Telemetry) -> Vec<Line> {
+    let l = [Line { name: a.0.clone(), words: a.1.clone(), own: true } for a in ALWAYS]
+    for o in move lines_of(OWN, t.tells) { l.push(move o) }
+    l
+}
+/// Where it goes, for the same page.
+pub fn Telemetry.to(t: Telemetry) -> str { t.tells.to.clone() }
+/// The last letter word for word, for the same page: up to three texts of JSON, one a line. Before the first has left, what it would say. Empty before the yes.
+pub fn Telemetry.last(t: Telemetry) -> str { if held.tells() { t.letter_now() } else { "" } }
+fn Telemetry.letter_now(t: Telemetry) -> str {
+    if !t.on { return "" }
+    if !t.shown.is_empty() { return std.text.join(t.shown, "\n") }
+    let l: Vec<str> = []
+    if !t.notes.is_empty() { l.push(t.logs().0.to_str() ?? "") }
+    if !t.done.is_empty() { l.push(t.traces().0.to_str() ?? "") }
+    if !t.numbers.is_empty() { l.push(t.metrics().to_str() ?? "") }
+    std.text.join(l, "\n")
+}
+
+// What `kit` puts in, or a game without it. All of it does nothing before the yes, so it can be called at any time; only the machine is remembered until then.
+
+/// Once, and again when the window has another size.
+pub fn Telemetry.machine(mut t: Telemetry, m: Machine) { if held.tells() { t.machine = Machine { card: family(m.card), w: m.w, h: m.h, memory: m.memory, touch: m.touch, phone: m.phone } } }
+/// The first picture stands, so many milliseconds after the start.
+pub fn Telemetry.started(mut t: Telemetry, ms: f32) { t.measure("bones.start", ms) }
+/// One picture: milliseconds since the last one, of the game's own work, and of the graphics card, 0 where that is not known: `app.Cost`. Leave out pictures that say nothing: hidden, loading, away.
+pub fn Telemetry.frame(mut t: Telemetry, gap: f32, page: f32, gpu: f32) {
+    if !t.takes() { return }
+    if gap > 0.0 { t.measure("bones.frame", gap) }
+    if page > 0.0 { t.measure("bones.page", page) }
+    if gpu > 0.0 { t.measure("bones.gpu", gpu) }
+    if gap > 34.0 { t.stops[0] += 1 }
+    if gap > 100.0 { t.stops[1] += 1 }
+}
+/// The quality is another now: `app.Quality.tier`, `scale` and `why.text()`.
+pub fn Telemetry.quality(mut t: Telemetry, tier: u32, scale: f32, why: str) { if t.takes() { t.event("bones.quality", "tier=$tier scale=${thousandths(scale.to_f64())} why=$why") } }
+pub fn Telemetry.round_begun(mut t: Telemetry, name: str = "") { if t.takes() { t.event("bones.round", if name.is_empty() { "" } else { "name=$name" }) } }
+pub fn Telemetry.round_over(mut t: Telemetry, won: bool, seconds: f32) { if t.takes() { t.event("bones.round_over", "won=$won seconds=${seconds.max(0.0).round().to_u64()}") } }
+/// So many faults more, `kind` such as `gpu`.
+pub fn Telemetry.trouble(mut t: Telemetry, kind: str, n: u64 = 1) {
+    if !t.takes() || n == 0 { return }
+    for i in 0..t.troubles.len() { if t.troubles[i].0 == kind { t.troubles[i].1 += n; return } }
+    if t.troubles.len() < 8 { t.troubles.push((kind.clone(), n)) }
+}
+/// While this is true nothing is taken and no letter goes out: a replay, a film, ticks that are played again. Say it in every frame.
+pub fn Telemetry.hush(mut t: Telemetry, on: bool) { t.hushed = on }
+/// Once a frame, also in menus: writes a letter when it is time, at most one in a frame, sends it, and looks for answers. When the page is hidden or the app goes to the background (`plat.Plat.away`) the last letters
+/// leave at once. It also keeps the mark by which the next start knows that this one broke off: set with the yes, away while nobody sees the game, and taken off by `close`.
+pub fn Telemetry.pump(mut t: Telemetry) needs { plat.Plat } { if held.tells() { t.go_round() } }
+fn Telemetry.go_round(mut t: Telemetry) needs { plat.Plat } {
+    if t.lines.is_empty() { return }
+    for m in t.mistakes() { plat.Plat.log("telemetry: $m") }
+    if !t.on { return }
+    t.at(plat.Plat.clock(0))
+    if !t.asks.is_empty() {
+        let asks: Vec<(u64, plat.Ask)> = []
+        for a in move std.mem.take(mut t.asks) { if a.1.done() is .Some(x) { t.landed(a.0, x.status, x.retry) } else { asks.push(move a) } }
+        t.asks = asks
+    }
+    // 1 may be the last frame of a phone's app, and 2 is the last that counts: at each of them, once, all that waits leaves. Nothing is lost if the player comes back.
+    let away = plat.Plat.away()
+    if away != t.away {
+        t.away = away
+        if away == 0 { for p in mut t.posts { p.farewell = false }; t.set_mark() } else { t.clear_mark(); t.leave() }
+    }
+    if away != 0 { return }
+    let turn = t.turn
+    if t.due() is .Some(l) { t.post(l) }
+    // Once a minute, so that a crash is told with its minute.
+    if turn == 0 && t.turn != 0 { t.set_mark() }
+}
+/// The game ends as it should: takes the mark off and sends what waits, without waiting for an answer.
+pub fn Telemetry.close(mut t: Telemetry) needs { plat.Plat } {
+    if !held.tells() || !t.on { return }
+    t.clear_mark()
+    t.at(plat.Plat.clock(0))
+    // A closed window has said so in the frame before, and what waited has left.
+    if t.away != 2 { t.leave() }
+    t.on = false
+}
+pub fn Telemetry.waits(t: Telemetry) -> Waits { Waits { events: t.notes.len(), spans: t.done.len(), numbers: t.numbers.len(), letters: t.posts.len(), sent: t.sent, lost: t.lost } }
+/// What the maker should know, each once: a name that TELLS has not, a fault in it, nobody who takes the letters. `pump` writes it to the log; a server does it with this.
+pub fn Telemetry.mistakes(mut t: Telemetry) -> Vec<str> { if t.fresh_faults.is_empty() { [] } else { std.mem.take(mut t.fresh_faults) } }
+
+// A server has no player to ask, no window and no `plat`: it tells of itself, hands over the time, and carries the letters itself.
+//
+//     let t = telemetry.Telemetry.serve(telemetry.ServerDesc { to: "http://127.0.0.1:4318", game: "town", chance: [a, b, c] }, now)
+//     t.at(now)                                                        // in every tick
+//     t.measure("realm.tick", 4.2)
+//     if t.due() is .Some(l) { post(l) }                               // a thread of its own posts it
+//     t.landed(l.number, 200)                                          // or 503 and what it said about `Retry-After`, or -3 for no answer
+
+pub struct ServerDesc {
+    /// Any address of a Collector, also `http://` in the server's own network, for its owner knows it. Empty: everything stays silent.
+    pub to: str = ""
+    /// The game's name and version, on every letter.
+    pub game: str = ""
+    pub version: str = ""
+    /// Which part of the world this process has, or nothing: on every letter as `bones.zone`.
+    pub zone: str = ""
+    /// Events and numbers of the world besides the engine's own, as `Tells` has them, without `to`.
+    pub tells: str = ""
+    /// Three numbers of the system's own chance, for the number of this run and of its spans.
+    pub chance: [u64; 3] = [0, 0, 0]
+}
+/// `now` is the time in milliseconds since 1970. Sums and spreads run on from here to the end of the server, as Prometheus likes them.
+pub fn Telemetry.serve(d: ServerDesc, now: f64) -> Telemetry {
+    let tells = read(d.tells)
+    tells.to = d.to.clone()
+    tells.version = short(d.version, NAME)
+    let t = Telemetry { lines: lines_of(SERVER, tells), tells, game: short(d.game, NAME), server: true, zone: short(d.zone, NAME), on: !d.to.is_empty(), session: (d.chance[0], d.chance[1]), seed: d.chance[2], now, began: now, since: now, next: now + SOON }
+    for f in t.tells.faults { t.fresh_faults.push("line ${f.row}: ${f.why}") }
+    t
+}
+/// The time, in milliseconds since 1970. `pump` does it for a game.
+pub fn Telemetry.at(mut t: Telemetry, now: f64) {
+    // Somebody set the clock back: what waits for a time goes back with it.
+    let back = t.now - now
+    if back > 0.0 {
+        t.since -= back
+        t.next -= back
+        for p in mut t.posts { p.at -= back }
+    }
+    t.now = now
+}
+/// `begin` and `end` with a time of your own.
+pub fn Telemetry.begin_at(mut t: Telemetry, now: f64, name: str, facts: str = "", within: Span = Span {}, every: u32 = 1) -> Span { if held.tells() { t.set_out(now, name, facts, within, every) } else { Span {} } }
+fn Telemetry.set_out(mut t: Telemetry, now: f64, name: str, facts: str, within: Span, every: u32) -> Span {
+    let .Some(i) = t.line(name) else { return Span {} }
+    if !t.takes() { return Span {} }
+    if within.out || every > 1 && t.chance() % every.to_u64() != 0 { return Span { out: true } }
+    if t.under_way.len() >= SPANS { t.miss(1); return Span { out: true } }
+    let told = t.told(i, facts)
+    let s = if within.id != 0 { Span { id: t.chance(), high: within.high, low: within.low } } else { Span { id: t.chance(), high: t.chance(), low: t.chance() } }
+    t.under_way.push(Leg { span: s, above: within.id, name: name.clone(), facts: told, from: now })
+    s
+}
+pub fn Telemetry.end_at(mut t: Telemetry, now: f64, s: Span) { if held.tells() { t.arrive(now, s) } }
+fn Telemetry.arrive(mut t: Telemetry, now: f64, s: Span) {
+    if s.id == 0 { return }
+    for i in 0..t.under_way.len() {
+        if t.under_way[i].span.id != s.id { continue }
+        let .Ok(l) = try t.under_way.remove(i) else { return }
+        l.to = now.max(l.from)
+        if t.done.len() >= SPANS { t.miss(1) } else { t.done.push(l) }
+        return
+    }
+}
+/// The letter to be posted now. None while one is under way, or when nothing is due. With `all` what waits goes without waiting for its time or for another, each letter once: for the end of a server.
+pub fn Telemetry.due(mut t: Telemetry, all: bool = false) -> Option<Letter> { if held.tells() { t.next_letter(all) } else { .None } }
+fn Telemetry.next_letter(mut t: Telemetry, all: bool) -> Option<Letter> {
+    if !t.takes() { return .None }
+    if all { t.round(); for k in 1..4u32 { let _ = t.write(k) }; t.turn = 0 }
+    else if t.turn != 0 { if !t.write(t.turn) { t.turn = (t.turn + 1) % 4 } }
+    else if t.now >= t.next && t.posts.is_empty() { t.round(); t.shown = []; t.turn = 1 }
+    if !all && t.posts.any({ p => p.flying }) { return .None }
+    for i in 0..t.posts.len() {
+        if t.posts[i].flying || !(if all { !t.posts[i].farewell } else { t.posts[i].at <= t.now }) { continue }
+        t.posts[i].flying = true
+        t.posts[i].farewell = all
+        return .Some(Letter { number: t.posts[i].number, path: t.posts[i].path.clone(), body: t.posts[i].body.clone() })
+    }
+    .None
+}
+/// What became of a letter: the number that the Collector gave, or below 0 when none came, as `plat.Answer.status`. `retry` is what `Retry-After` said, in seconds, as `plat.Answer.retry`.
+pub fn Telemetry.landed(mut t: Telemetry, number: u64, status: i32, retry: u32 = 0) {
+    let i: u64 = 0
+    while i < t.posts.len() && t.posts[i].number != number { i += 1 }
+    if i == t.posts.len() { return }
+    if status >= 200 && status < 300 { t.posts = without(move std.mem.take(mut t.posts), number); t.sent += 1; t.failed = 0; return }
+    // By the specification: too many, a bad way, not there now; and no line, no answer in time, too much under way. All else gets no better.
+    let again = [429i32, 502, 503, 504, -3, -5, -8, -9].any({ n => n == status })
+    if again && t.posts[i].tries < TRIES {
+        let wait = 10000.0 * (1u64 << t.posts[i].tries.to_u64()).to_f64()
+        t.posts[i].at = t.now + wait.max(std.num.min(retry, PATIENCE).to_f64() * 1000.0)
+        t.posts[i].tries += 1
+        t.posts[i].flying = false
+        return
+    }
+    t.posts = without(move std.mem.take(mut t.posts), number)
+    t.miss(3)
+    t.failed += 1
+    t.mistake("a letter was not taken (${if status > 0 { "the Collector answered $status" } else { "no answer, $status" }})")
+    // A server goes on: its sums still hold when somebody listens again.
+    if t.failed < LOST || t.server { return }
+    t.mistake("nobody takes the letters: quiet until the next start")
+    t.quiet = true
+    t.forget()
+}
+
+// Within.
+
+/// `open` without the machine around it. `own` is what the setting says, `answer` what the store holds.
+fn Telemetry.begun(tells: str, game: str, silent: bool, own: str, now: f64, seed: u64, answer: str) -> Telemetry {
+    let t = Telemetry { tells: glance(tells), game: short(game, NAME), silent, session: (0, 0), now, seed }
+    if local(own) { t.tool = bare(own) }
+    if t.tells.to.is_empty() && t.tool.is_empty() { return Telemetry.none() }
+    for f in t.tells.faults { t.fresh_faults.push("line ${f.row} of TELLS is wrong and counts for nothing; `tools/bones check` says why") }
+    t.lines = lines_of(OWN, t.tells)
+    t.recall(answer)
+    t.settle()
+    t
+}
+
+// `held.tells()` stands alone in a small function before each large one, `if held.tells() { … }`: behind an `||`, or beside other work, the linker keeps what follows.
+
+/// Something may be written down now.
+fn Telemetry.takes(t: Telemetry) -> bool { held.tells() && t.on && !t.hushed && !t.quiet }
+fn Telemetry.settle(mut t: Telemetry) { t.on = !t.tool.is_empty() || t.answered == .Some(true) && t.offers() && !t.silent }
+fn Telemetry.miss(mut t: Telemetry, kind: u64) { t.lost += 1; t.untold[kind] += 1 }
+fn Telemetry.mistake(mut t: Telemetry, what: str) {
+    if t.known.len() >= 32 || t.known.any({ k => k == what }) { return }
+    t.known.push(what.clone())
+    t.fresh_faults.push(what.clone())
+}
+/// The line that names this. Also asked before the yes, so that a maker learns of a slip in the first run.
+fn Telemetry.line(mut t: Telemetry, name: str) -> Option<u64> {
+    if !held.tells() || t.lines.is_empty() { return .None }
+    for i in 0..t.lines.len() { if t.lines[i].name == name { return .Some(i) } }
+    t.mistake("TELLS does not name `$name`, so it is not sent")
+    .None
+}
+fn Telemetry.told(mut t: Telemetry, line: u64, text: str) -> str {
+    if text.is_empty() { return "" }
+    let (told, odd) = facts(text, t.lines[line].facts)
+    if !odd.is_empty() { let name = t.lines[line].name.clone(); t.mistake("TELLS does not name `$odd` behind `$name`, so it is not sent") }
+    told
+}
+fn Telemetry.note(mut t: Telemetry, name: str, facts: str, bad: bool) {
+    let .Some(i) = t.line(name) else { return }
+    let told = t.told(i, facts)
+    if !t.takes() { return }
+    if t.notes.len() >= NOTES { t.miss(0) } else { t.notes.push(Note { name: name.clone(), facts: told, at: t.now, bad }) }
+}
+fn Telemetry.number(mut t: Telemetry, name: str, kind: Kind) -> Option<u64> {
+    if t.takes() { for i in 0..t.numbers.len() {
+        if t.numbers[i].name != name { continue }
+        if t.numbers[i].kind != kind { t.mistake("`$name` is counted, measured or gauged, one of the three"); return .None }
+        t.fresh = true
+        return .Some(i)
+    } }
+    let .Some(l) = t.line(name) else { return .None }
+    if !t.takes() { return .None }
+    if t.numbers.len() >= NUMBERS { t.miss(2); return .None }
+    let own = t.lines[l].own && t.lines[l].words.starts_with("milliseconds")
+    t.numbers.push(Number { name: name.clone(), kind, ms: own, bounds: if own && name == "realm.tick" { 2 } else if own && ["bones.frame", "bones.page", "bones.gpu"].any({ n => n == name }) { 1 } else { 0 } })
+    t.fresh = true
+    .Some(t.numbers.len() - 1)
+}
+/// A round of letters begins: what was only counted becomes an event.
+fn Telemetry.round(mut t: Telemetry) {
+    let span = ((t.now - t.since) / 1000.0).max(0.0).round().to_u64()
+    for k in 0..2u64 { if t.stops[k] > 0 { let n = t.stops[k]; t.event("app.jank", "app.jank.frame_count=$n app.jank.period=$span app.jank.threshold=${if k == 0 { "0.034" } else { "0.1" }}") } }
+    t.stops = [0, 0]
+    for (kind, n) in move std.mem.take(mut t.troubles) { t.error("bones.trouble", "kind=$kind count=$n") }
+    let missed = t.untold
+    t.untold = [0, 0, 0, 0]
+    for k in 0..4u64 { if missed[k] > 0 { t.push_note("bones.lost", "kind=${["events", "spans", "numbers", "letters"][k]} count=${missed[k]}") } }
+    t.next = t.now + EVERY
+}
+/// An event that finds room even when all is full.
+fn Telemetry.push_note(mut t: Telemetry, name: str, facts: str) {
+    let .Some(i) = t.line(name) else { return }
+    let told = t.told(i, facts)
+    t.notes.push(Note { name: name.clone(), facts: told, at: t.now, bad: true })
+}
+/// Writes one letter of this kind, if there is something to say. True when more of it waits.
+fn Telemetry.write(mut t: Telemetry, kind: u32) -> bool {
+    match kind {
+        1 => {
+            if t.notes.is_empty() { return false }
+            let (b, n) = t.logs()
+            let rest: Vec<Note> = []
+            for x in move std.mem.take(mut t.notes) { if n > 0 { n -= 1 } else { rest.push(move x) } }
+            t.notes = rest
+            t.put_by("/v1/logs", b)
+            !t.notes.is_empty()
+        }
+        2 => {
+            if t.done.is_empty() { return false }
+            let (b, n) = t.traces()
+            let rest: Vec<Leg> = []
+            for x in move std.mem.take(mut t.done) { if n > 0 { n -= 1 } else { rest.push(move x) } }
+            t.done = rest
+            t.put_by("/v1/traces", b)
+            !t.done.is_empty()
+        }
+        _ => {
+            if !t.fresh { return false }
+            let b = t.metrics()
+            t.fresh = false
+            if !t.server { t.numbers = []; t.since = t.now }
+            t.put_by("/v1/metrics", b)
+            false
+        }
+    }
+}
+fn Telemetry.put_by(mut t: Telemetry, path: str, b: std.bytes.Bytes) {
+    let body = b.to_str() ?? ""
+    t.count += 1
+    if !t.server && t.shown.len() < 3 { t.shown.push(body.clone()) }
+    t.posts.push(Post { number: t.count, path: path.clone(), body, at: t.now })
+}
+fn without(move posts: Vec<Post>, number: u64) -> Vec<Post> {
+    let l: Vec<Post> = []
+    for p in move posts { if p.number != number { l.push(move p) } }
+    l
+}
+fn Telemetry.forget(mut t: Telemetry) {
+    t.notes = []
+    t.under_way = []
+    t.done = []
+    t.numbers = []
+    t.troubles = []
+    t.posts = []
+    t.shown = []
+    t.stops = [0, 0]
+    t.untold = [0, 0, 0, 0]
+    t.fresh = false
+    t.turn = 0
+}
+/// The game leaves: all that waits goes at once, as much as a browser lets a closing page send. What is over stays, for a page may come back.
+fn Telemetry.leave(mut t: Telemetry) needs { plat.Plat } {
+    let room: u64 = 64000
+    for p in t.posts { if p.flying { room -= std.num.min(p.body.len(), room) } }
+    for _ in 0..6u32 {
+        let .Some(l) = t.due(true) else { return }
+        if l.body.len() > room { t.landed(l.number, -9); return }
+        room -= l.body.len()
+        t.post(l)
+    }
+}
+fn Telemetry.post(mut t: Telemetry, l: Letter) needs { plat.Plat } {
+    let to = if t.tool.is_empty() { t.tells.to } else { t.tool }
+    t.asks.push((l.number, plat.Ask.start("$to${l.path}", plat.AskDesc { method: "POST", headers: ["Content-Type: application/json"], body: std.bytes.of_str(l.body), most: 65536, keep: true })))
+}
+
+// The player's answer, and the mark of a running game. Both are texts in the player's store.
+
+/// `yes 20816`, then the address and every name with its facts: what the player agreed to.
+fn Telemetry.record(t: Telemetry) -> str {
+    if t.answered != .Some(true) { return "no" }
+    "yes ${t.day}\n${t.tells.to}\n${std.text.join(t.named(), "\n")}"
+}
+fn Telemetry.named(t: Telemetry) -> Vec<str> {
+    let l = ["always ${std.text.join([a.0.clone() for a in ALWAYS], " ")}"]
+    for n in t.lines { l.push(if n.facts.is_empty() { n.name.clone() } else { "${n.name} ${std.text.join(n.facts, " ")}" }) }
+    l
+}
+/// Reads that back. A yes counts only for what it was given for.
+fn Telemetry.recall(mut t: Telemetry, text: str) {
+    if text == "no" { t.answered = .Some(false); return }
+    if !text.starts_with("yes ") { return }
+    let l = [r.clone() for r in text.lines()]
+    t.day = std.num.max(whole(l[0][4..l[0].len()]) ?? 0, 0i64).to_u64()
+    if l.len() < 2 || l[1] != t.tells.to { return }
+    for now in t.named() {
+        let words = words_of(now)
+        if !l.any({ then => { let had = words_of(then); had.len() > 0 && had[0] == words[0] && words.all({ w => had.any({ h => h == w }) }) } }) { return }
+    }
+    t.answered = .Some(true)
+}
+fn Telemetry.decide(mut t: Telemetry, yes: bool) {
+    t.answered = .Some(yes)
+    if !yes { t.day = 0 } else if t.day == 0 { t.day = t.today() }
+    let was = t.on
+    t.settle()
+    if !t.on { t.forget() } else if !was { t.wake("") }
+}
+fn Telemetry.today(t: Telemetry) -> u64 { (t.now / 86400000.0).max(1.0).to_u64() }
+/// A start that may be told. `mark` is what the last one left when it broke off.
+fn Telemetry.wake(mut t: Telemetry, mark: str) {
+    if !mark.is_empty() { t.broke_off(mark) }
+    t.session = (t.chance(), t.chance())
+    t.began = t.now
+    t.since = t.now
+    t.next = t.now + SOON
+    let days = if t.day == 0 || t.today() < t.day { 0 } else { t.today() - t.day }
+    t.event("session.start", "since=${if days == 0 { "day" } else if days < 7 { "week" } else if days < 31 { "month" } else { "later" }}")
+}
+/// When it began, the last minute that is known, and what stood on its letters. So the crash is told under the number of that start, and nothing ties it to this one.
+fn Telemetry.mark(t: Telemetry) -> str { "${t.began.to_u64()}\n${t.now.to_u64()}\n${t.bearer()}" }
+fn Telemetry.set_mark(t: Telemetry) needs { plat.Plat } { if t.on && !t.quiet && !t.silent { let _ = plat.Plat.store_set(MARK, t.mark()) } }
+fn Telemetry.clear_mark(t: Telemetry) needs { plat.Plat } { if !t.silent { let _ = plat.Plat.store_set(MARK, "") } }
+fn Telemetry.broke_off(mut t: Telemetry, mark: str) {
+    let l = [r.clone() for r in mark.lines()]
+    if l.len() != 3 || !l[2].starts_with("{\"key\":") || l[2].len() > 4000 { return }
+    let from = whole(l[0]) ?? 0
+    let to = whole(l[1]) ?? 0
+    if from <= 0 || to < from { return }
+    let b = head(l[2], "Logs", "logRecords")
+    note(mut b, Note { name: "app.crash", facts: facts("after=${(to - from) / 60000}", ["after"]).0, at: to.to_f64(), bad: true })
+    put(mut b, TAIL)
+    t.put_by("/v1/logs", b)
+}
+fn stored(key: str) -> str needs { plat.Plat } {
+    let none: Vec<u8> = []
+    let n = plat.Plat.store_get(key, mut none)
+    if n <= 0 { return "" }
+    let b: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
+    let _ = plat.Plat.store_get(key, mut b)
+    std.text.from_utf8_lossy(b)
+}
+fn setting() -> Option<str> needs { plat.Plat } {
+    let b: Vec<u8> = Vec.filled(256, 0u8)
+    let n = plat.Plat.env(SETTING, mut b)
+    if n < 1 || n > 256 { .None } else { try std.text.from_utf8_slice(b[0..n.to_u64()]) }
+}
+/// Chance of its own, never that of the rules (SplitMix64).
+@overflow(wrap) fn Telemetry.chance(mut t: Telemetry) -> u64 {
+    t.seed += 0x9e3779b97f4a7c15
+    let z = t.seed
+    z = (z ^ z >> 30) * 0xbf58476d1ce4e5b9
+    z = (z ^ z >> 27) * 0x94d049bb133111eb
+    z = z ^ z >> 31
+    if z == 0 { 1 } else { z }
+}
+fn lines_of(own: str, t: Tells) -> Vec<Line> {
+    let l = read_own(own)
+    for m in t.lines { l.push(Line { name: m.name.clone(), facts: m.facts.clone(), words: m.words.clone() }) }
+    l
+}
+
+/// The engine's own lines. Their names have dots, which `read` does not take from a maker.
+fn read_own(text: str) -> Vec<Line> {
+    let l: Vec<Line> = []
+    for row in text.lines() {
+        let gap = row.find("  ") ?? continue
+        let words = words_of(row[0..gap].clone())
+        l.push(Line { name: words[0].clone(), facts: rest(words), words: row[gap..row.len()].trim().clone(), own: true })
+    }
+    l
+}
