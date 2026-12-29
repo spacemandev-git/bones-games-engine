@@ -10,6 +10,7 @@ import { start, reason, Runs, Link, readLog, teller } from './link.mjs'
 import * as iphone from './iphone.mjs'
 import { usb } from './cable.mjs'
 import { cOf, cPackages, digest, digests, gather, hide, lacks as lacking, noted, packed, rgb, shotFile, square, step } from './phone.mjs'
+import { unread } from './tells.mjs'
 import { PORT } from './phone-web.mjs'
 
 /// Blood's threads wait with a call that iOS has since 17.4: every iPhone from the XS on runs it. Uploads need the SDK of iOS 26 or newer since 28 April 2026.
@@ -78,10 +79,11 @@ export function info(a) {
 export const PRIVACY = { NSPrivacyTracking: false, NSPrivacyTrackingDomains: [], NSPrivacyCollectedDataTypes: [], NSPrivacyAccessedAPITypes: [{ NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategoryFileTimestamp', NSPrivacyAccessedAPITypeReasons: ['C617.1'] }, { NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategorySystemBootTime', NSPrivacyAccessedAPITypeReasons: ['35F9.1'] }] }
 /// The list for one game. With an address in its TELLS it names what may be sent: how it broke off, how fast it runs and how it is played, none of it tied to a player, to find out how the game does. Apple lets off only who keeps
 /// every condition of its programs for improving a product, which is for the maker to judge, so all is declared.
-export const privacy = a => ({ ...PRIVACY, NSPrivacyCollectedDataTypes: a.tells ? TOLD.map(([type]) => ({ NSPrivacyCollectedDataType: `NSPrivacyCollectedDataType${type}`, NSPrivacyCollectedDataTypeLinked: false, NSPrivacyCollectedDataTypeTracking: false, NSPrivacyCollectedDataTypePurposes: ['NSPrivacyCollectedDataTypePurposeAnalytics'] })) : [] })
+export const privacy = a => ({ ...PRIVACY, NSPrivacyCollectedDataTypes: a.tells || a.unread?.length ? TOLD.map(([type]) => ({ NSPrivacyCollectedDataType: `NSPrivacyCollectedDataType${type}`, NSPrivacyCollectedDataTypeLinked: false, NSPrivacyCollectedDataTypeTracking: false, NSPrivacyCollectedDataTypePurposes: ['NSPrivacyCollectedDataTypePurposeAnalytics'] })) : [] })
 const TOLD = [['CrashData', 'Crash Data'], ['PerformanceData', 'Performance Data'], ['ProductInteraction', 'Product Interaction']]
 /// What to answer in App Store Connect under App Privacy.
-export const answers = a => a.tells ? `under App Privacy: ${TOLD.map(t => t[1]).join(', ')}, each for Analytics, not linked to the player, not for tracking; and more, if your own events tell more or you keep addresses` : '"Data Not Collected" if your game sends nothing'
+export const answers = a => a.tells ? `under App Privacy: ${TOLD.map(t => t[1]).join(', ')}, each for Analytics, not linked to the player, not for tracking; and more, if your own events tell more or you keep addresses`
+  : a.unread?.length ? `under App Privacy: ${unread(a)}. If there is an address in it, name ${TOLD.map(t => t[1]).join(', ')}, each for Analytics, not linked to the player, not for tracking. The list inside the app names them already` : '"Data Not Collected" if your game sends nothing'
 /// Which of those calls a program makes that PRIVACY does not name, and which guarded parts of a phone it names without telling the player what for: both are found by a machine at Apple's.
 const REASONS = [['NSPrivacyAccessedAPICategoryFileTimestamp', /^_(f?stat|lstat|fstatat|getattrlist|fgetattrlist|getattrlistat|getattrlistbulk)$/], ['NSPrivacyAccessedAPICategorySystemBootTime', /^_(mach_absolute_time)$/], ['NSPrivacyAccessedAPICategoryDiskSpace', /^_(f?statfs|f?statvfs)$/], ['NSPrivacyAccessedAPICategoryUserDefaults', /^_OBJC_CLASS_\$_NSUserDefaults$/], ['NSPrivacyAccessedAPICategoryActiveKeyboards', /^_OBJC_CLASS_\$_UITextInputMode$/]]
 const GUARDED = [['NSBluetoothAlwaysUsageDescription', /^_OBJC_CLASS_\$_CB(Central|Peripheral)Manager$/], ['NSCameraUsageDescription', /^_OBJC_CLASS_\$_AVCaptureDevice$/], ['NSMotionUsageDescription', /^_OBJC_CLASS_\$_CM\w+$/], ['NSLocationWhenInUseUsageDescription', /^_OBJC_CLASS_\$_CLLocationManager$/], ['NSUserTrackingUsageDescription', /^_OBJC_CLASS_\$_ATTrackingManager$/], ['NSPhotoLibraryUsageDescription', /^_OBJC_CLASS_\$_PHPhotoLibrary$/]]

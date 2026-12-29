@@ -19,7 +19,7 @@ A line of TELLS is a name, its facts, two spaces or more, and words for the play
 
 **By itself** comes: how long the start took, picture times, stops, quality, memory, faults of the graphics card, rounds begun, won and lost, and that the game broke off the last time. Each letter says which game and version, the system, the family of the graphics card, and window and memory roughly.
 
-**What players see.** After the first round the title asks once, with two buttons that look alike. *What is sent* shows every line of TELLS, the address, and the last letter word for word. The switch stays in the settings. Before a yes nothing is even written down. No number lasts from one start to the next: you see starts, not people. How long somebody has played comes as first day, first week, first month or later, **counted from the day they said yes**.
+**What players see.** After the first round the title asks once, with two buttons that look alike. *What is sent* shows every line of TELLS, the address, and the last letter word for word. The switch stays in the settings, and a no in one tab or window holds in all of them. Before a yes nothing is even written down. No number lasts from one start to the next: you see starts, not people. How long somebody has played comes as first day, first week, first month or later, **counted from the day they said yes**.
 
 `for children` as a line of TELLS: nobody is asked and nothing is sent.
 
@@ -68,7 +68,7 @@ service:
 ```
 - **The last letter**: a closed tab still sends what waits. A browser that is ended as a whole may not, so up to a minute can be missing.
 - **HTTPS** is the work of a web server in front, which hands `https://tell.example.org` on to `127.0.0.1:4318`. It has to let the header `Access-Control-Expose-Headers: Retry-After` through, or a browser cannot read how long to wait when you are busy.
-- **Addresses of players**: this Collector writes none down. The web server in front does in most setups: switch its access log off for this address, or cut the addresses.
+- **Addresses of players**: this Collector writes none down. The web server in front does in most setups: switch its access log off for this address, or cut the addresses. That much any server sees: the address a letter comes from and, from a browser, its kind and languages. Cookies and the address of your page stay out of it.
 - **Delete what is old**, every day: `find /var/lib/told -name '*.jsonl' -mtime +90 -delete`
 - **For Prometheus** use `otelcol-contrib` and put `deltatocumulative` in front of it: games send what came since the last letter, Prometheus wants totals that run on. Servers send those already.
 - **A server of yours** tells too, to a Collector on the same machine: [realm](../engine/realm/README.md).
@@ -80,7 +80,7 @@ tools/bones telemetry read /var/lib/told/*.jsonl
 It says how many starts and by whom (first day … later), speed and stops for each system and card, rounds, your own events and numbers, where it broke off, and what was left out because too much waited. A letter that came twice counts once. `--json` has every row for a program of your own.
 
 ## Stores and the law
-`bones phone check` says what to answer when your game has an address in TELLS. For Apple the app's privacy list names *Crash Data*, *Performance Data* and *Product Interaction*, not linked to a player and not for tracking. Google wants *Crash logs*, *Diagnostics* and *App interactions*, collected and optional. If your own events tell more, declare more.
+`bones phone check` says what to answer when your game has an address in TELLS, also in a package it is built on. Write TELLS as one text: what only the running game knows, the check can name but not judge. For Apple the app's privacy list names *Crash Data*, *Performance Data* and *Product Interaction*, not linked to a player and not for tracking. Google wants *Crash logs*, *Diagnostics* and *App interactions*, collected and optional. If your own events tell more, declare more.
 
 We give no legal advice. Read these, or ask somebody who knows, before you publish:
 - **Europe**: to have a device send something needs a yes first ([EDPB, Guidelines 2/2023](https://www.edpb.europa.eu/system/files/2024-10/edpb_guidelines_202302_technical_scope_art_53_eprivacydirective_v2_en_0.pdf)). Then a notice is due: what, what for, how long, who runs the machine. With a company that hosts it you need a contract.

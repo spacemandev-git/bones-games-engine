@@ -129,6 +129,12 @@ pub struct Telemetry {
     fresh_faults: Vec<str> = []
     /// As `plat.Plat.away` said it last. While it is not 0, the mark of a running game is off.
     away: u32 = 0
+    /// The last answer could not be written down.
+    unkept: bool = false
+    /// When the store was asked last what was answered in another window, or was given a no once more.
+    looked: f64 = 0.0
+    /// See `broke`.
+    broken: bool = false
 }
 
 /// Reads TELLS, what the player answered at an earlier start, and whether the game broke off then. `game` is its name on every letter. `tool` says that no person plays, as `kit` knows from `agent`:
@@ -196,12 +202,8 @@ pub fn Telemetry.said(t: Telemetry) -> Option<bool> { t.answered }
 pub fn Telemetry.answer(mut t: Telemetry, yes: bool) needs { plat.Plat } {
     if !held.tells() || !t.offers() || t.answered == .Some(yes) { return }
     t.decide(yes)
-    let _ = plat.Plat.store_set(ANSWER, t.record())
-    if t.on { t.set_mark() } else {
-        for a in mut t.asks { a.1.stop() }
-        t.asks = []
-        t.clear_mark()
-    }
+    t.keep_answer()
+    if t.on { t.set_mark() } else { t.fall_silent() }
 }
 /// Everything that may be sent, for "What is sent": first what stands on every letter, then the engine's own, then the maker's.
 pub fn Telemetry.page(t: Telemetry) -> Vec<Line> {
@@ -256,8 +258,14 @@ pub fn Telemetry.pump(mut t: Telemetry) needs { plat.Plat } { if held.tells() { 
 fn Telemetry.go_round(mut t: Telemetry) needs { plat.Plat } {
     if t.lines.is_empty() { return }
     for m in t.mistakes() { plat.Plat.log("telemetry: $m") }
+    if t.owes_no(plat.Plat.clock(0)) { t.keep_answer() }
     if !t.on { return }
     t.at(plat.Plat.clock(0))
+    // A browser knows at once what another tab has kept. Elsewhere it is a file, which is read before each letter.
+    if std.os.target() is .Wasm && (t.now - t.looked).abs() >= 1000.0 {
+        t.looked = t.now
+        if t.heard_no() { return }
+    }
     if !t.asks.is_empty() {
         let asks: Vec<(u64, plat.Ask)> = []
         for a in move std.mem.take(mut t.asks) { if a.1.done() is .Some(x) { t.landed(a.0, x.status, x.retry) } else { asks.push(move a) } }
@@ -271,13 +279,17 @@ fn Telemetry.go_round(mut t: Telemetry) needs { plat.Plat } {
     }
     if away != 0 { return }
     let turn = t.turn
-    if t.due() is .Some(l) { t.post(l) }
+    if t.due() is .Some(l) { if t.heard_no() { return }; t.post(l) }
     // Once a minute, so that a crash is told with its minute.
     if turn == 0 && t.turn != 0 { t.set_mark() }
 }
+/// The game has to end although nobody wants it to, as when the graphics card went away. Say it before `pump` or `close`: the mark stays, and the next start tells that this one broke off.
+pub fn Telemetry.broke(mut t: Telemetry) { t.broken = t.on }
 /// The game ends as it should: takes the mark off and sends what waits, without waiting for an answer.
 pub fn Telemetry.close(mut t: Telemetry) needs { plat.Plat } {
-    if !held.tells() || !t.on { return }
+    if !held.tells() { return }
+    if t.unkept && t.answered == .Some(false) { t.keep_answer() }
+    if !t.on { return }
     t.clear_mark()
     t.at(plat.Plat.clock(0))
     // A closed window has said so in the frame before, and what waited has left.
@@ -527,6 +539,7 @@ fn Telemetry.forget(mut t: Telemetry) {
 }
 /// The game leaves: all that waits goes at once, as much as a browser lets a closing page send. What is over stays, for a page may come back.
 fn Telemetry.leave(mut t: Telemetry) needs { plat.Plat } {
+    if t.heard_no() { return }
     let room: u64 = 64000
     for p in t.posts { if p.flying { room -= std.num.min(p.body.len(), room) } }
     for _ in 0..6u32 {
@@ -538,7 +551,7 @@ fn Telemetry.leave(mut t: Telemetry) needs { plat.Plat } {
 }
 fn Telemetry.post(mut t: Telemetry, l: Letter) needs { plat.Plat } {
     let to = if t.tool.is_empty() { t.tells.to } else { t.tool }
-    t.asks.push((l.number, plat.Ask.start("$to${l.path}", plat.AskDesc { method: "POST", headers: ["Content-Type: application/json"], body: std.bytes.of_str(l.body), most: 65536, keep: true })))
+    t.asks.push((l.number, plat.Ask.start("$to${l.path}", plat.AskDesc { method: "POST", headers: ["Content-Type: application/json"], body: std.bytes.of_str(l.body), most: 65536, keep: true, bare: true })))
 }
 
 // The player's answer, and the mark of a running game. Both are texts in the player's store.
@@ -559,15 +572,51 @@ fn Telemetry.recall(mut t: Telemetry, text: str) {
     if !text.starts_with("yes ") { return }
     let l = [r.clone() for r in text.lines()]
     t.day = std.num.max(whole(l[0][4..l[0].len()]) ?? 0, 0i64).to_u64()
-    if l.len() < 2 || l[1] != t.tells.to { return }
-    for now in t.named() {
-        let words = words_of(now)
-        if !l.any({ then => { let had = words_of(then); had.len() > 0 && had[0] == words[0] && words.all({ w => had.any({ h => h == w }) }) } }) { return }
-    }
+    if l.len() < 3 || l[1] != t.tells.to { return }
+    let named = t.named()
+    // What stands on every letter has the third line for itself, or an event of the name `always`, or `yes`, would look agreed to.
+    if !covers(l[2], named[0]) { return }
+    for i in 1..named.len() { if !l[3..l.len()].any({ then => covers(then, named[i]) }) { return } }
     t.answered = .Some(true)
+}
+/// The line `had` names the same as `now`, with all of its facts.
+fn covers(had: str, now: str) -> bool {
+    let (then, words) = (words_of(had), words_of(now))
+    then.len() > 0 && then[0] == words[0] && words.all({ w => then.any({ h => h == w }) })
+}
+/// Writes the answer into the player's store.
+fn Telemetry.keep_answer(mut t: Telemetry) needs { plat.Plat } { t.kept(plat.Plat.store_set(ANSWER, t.record()) == 0) }
+/// Whether that went well. If not, an older yes may still stand there: this run obeys all the same, and a no is written again until it stands.
+fn Telemetry.kept(mut t: Telemetry, well: bool) {
+    t.unkept = !well
+    if !well { t.mistake(if t.answered == .Some(false) { "the player's no could not be written down. Nothing is sent, and it is written again every ten seconds" } else { "the player's yes could not be written down, so it holds for this run alone" }) }
+}
+/// Time to write a no down once more.
+fn Telemetry.owes_no(mut t: Telemetry, now: f64) -> bool {
+    if !t.unkept || t.answered != .Some(false) || (now - t.looked).abs() < 10000.0 { return false }
+    t.looked = now
+    true
+}
+/// Whether the player said no in another window meanwhile. Then it holds here too, for all that waits and is under way.
+fn Telemetry.heard_no(mut t: Telemetry) -> bool needs { plat.Plat } {
+    if !t.overheard(stored(ANSWER)) { return false }
+    t.fall_silent()
+    true
+}
+/// The same with what the store holds. A yes from there switches nothing on, and what goes to a tool on this machine goes on.
+fn Telemetry.overheard(mut t: Telemetry, answer: str) -> bool {
+    if answer != "no" || !t.on || t.unkept || !t.tool.is_empty() { return false }
+    t.decide(false)
+    true
+}
+fn Telemetry.fall_silent(mut t: Telemetry) needs { plat.Plat } {
+    for a in mut t.asks { a.1.stop() }
+    t.asks = []
+    t.clear_mark()
 }
 fn Telemetry.decide(mut t: Telemetry, yes: bool) {
     t.answered = .Some(yes)
+    if !yes { t.broken = false }
     if !yes { t.day = 0 } else if t.day == 0 { t.day = t.today() }
     let was = t.on
     t.settle()
@@ -587,7 +636,9 @@ fn Telemetry.wake(mut t: Telemetry, mark: str) {
 /// When it began, the last minute that is known, and what stood on its letters. So the crash is told under the number of that start, and nothing ties it to this one.
 fn Telemetry.mark(t: Telemetry) -> str { "${t.began.to_u64()}\n${t.now.to_u64()}\n${t.bearer()}" }
 fn Telemetry.set_mark(t: Telemetry) needs { plat.Plat } { if t.on && !t.quiet && !t.silent { let _ = plat.Plat.store_set(MARK, t.mark()) } }
-fn Telemetry.clear_mark(t: Telemetry) needs { plat.Plat } { if !t.silent { let _ = plat.Plat.store_set(MARK, "") } }
+fn Telemetry.clear_mark(t: Telemetry) needs { plat.Plat } { if t.marks_end() { let _ = plat.Plat.store_set(MARK, "") } }
+/// Whether the mark comes off when the game leaves.
+fn Telemetry.marks_end(t: Telemetry) -> bool { !t.silent && !t.broken }
 fn Telemetry.broke_off(mut t: Telemetry, mark: str) {
     let l = [r.clone() for r in mark.lines()]
     if l.len() != 3 || !l[2].starts_with("{\"key\":") || l[2].len() > 4000 { return }

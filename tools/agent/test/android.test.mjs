@@ -84,3 +84,7 @@ test('Android waits with taking the window until the game has let go of it', () 
   // wgpu ends the program at a window that is gone: it is set up in one place, and asked for pictures in one, both held.
   assert.equal(g.split('wgpuSurfaceConfigure(').length, 2); assert.equal(g.split('wgpuSurfaceGetCurrentTexture(').length, 2); assert.match(g, /static int show\(void\) \{ if \(!hold\(\)\) return 0; const int shown = show_held\(\); let\(\);/); assert.match(g, /if \(hold\(\)\) \{ config_surface\(\); let\(\); \}/)
 })
+test('a TELLS that cannot be read is named, gets the permission, and is never said to collect nothing', () => {
+  const a = { ...about('start_third'), unread: ['games/start_third/main.blood:7'] }, l = judge(a, { own: true, icon: null }).map(([, t]) => t); assert.match(manifest(a, { debug: false }), /permission\.INTERNET/)
+  assert.ok(l.some(t => /^data safety: games\/start_third\/main\.blood:7 hands over a TELLS that cannot be read here/.test(t))); assert.ok(l.some(t => /INTERNET.*may have an address/.test(t))); assert.ok(!l.some(t => /no data is collected|no permissions/.test(t)))
+})
