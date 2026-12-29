@@ -5,6 +5,9 @@
 
 ### Faster
 - An edit of a scene, a screen, a move, a sound or an effect builds no program any more: the next picture natively begins at once, the browser build takes over the file in 0.2 s.
-- `tools/bones go` and `go --web`: check, tests and builds run at the same time, the browser plays while the best run is drawn natively, and the picture is taken as soon as that run is known. After a changed line the builds take seconds, not a minute.
+- `tools/bones go` and `go --web`: check, tests and builds run at the same time, the browser plays while the best run is drawn natively, and the picture is taken as soon as that run is known. The pages load while the way is still looked for, and who looks for it needs no graphics card. After a changed line the builds take seconds, not a minute.
 - `tools/bones check` and `test`: each has a store of the compiler for itself, so that after an edit only what it touched is looked at again, also when both are asked in turn.
 - `tools/bones playtest --web`, `go --web` and every picture of a browser build after a longer play: ticks that nobody sees are played as fast as the browser can, not one for each picture of the screen. A minute of play takes three seconds.
+
+### Fixed
+- `tools/bones go`: where the playtest had to play with `CALM=1`, the picture shows that run and no longer the same keys without it.
