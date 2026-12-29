@@ -81,12 +81,12 @@ In PowerShell, in a clone made with `git clone --depth 1 -c core.autocrlf=false`
     Remove-Item Env:BLOOD_CC, Env:BONES_WASM_LD                                           # programs for Windows are built with LLVM's own Clang
     sh tools/test.sh                                                                      # the tests, see below
 
-| On the PC with the RTX 5080, with 10 of its 16 threads and Blood 0.0.22 (0.10: TODO(TO MEASURE: these four with the Blood of today)) | |
+| On the PC with the RTX 5080, with 8 of its 16 threads and Blood 0.0.26, 29 December 2026. Other builds and browsers used the other 8 threads; where two times stand, there was less of that during the first | |
 | --- | --- |
-| `blood pkg fetch` | 25 s |
-| `blood check starter.main`, the first time | 45 s |
-| `blood build starter.main --release`, the first time | 29 s |
-| `sh tools/build-web.sh starter`: the first time, while the tests ran beside it, and the second time | 3 min, 23 s |
+| `blood pkg fetch` | 17 s, 21 s |
+| `blood check starter.main`, the first time | 11 s, 14 s |
+| `blood build starter.main --release`, the first time | 37 s, 51 s |
+| `sh tools/build-web.sh starter`: the first time, and the second time | 100 s, 18 s |
 
 Frame 180 of that `starter.exe` is the same picture, bit for bit, as from the program built on Linux.
 There is no `flock` here, so `tools/blood` does not limit how many compilers run at once.
@@ -129,15 +129,16 @@ Windows of every size, the whole screen, minimising, packed zips in other folder
 
 ### 0.10, on both PCs
 
-Tried on 29 December 2026, before the last faults were mended.
+Tried on 29 December 2026. Most of it was before the last faults were mended; what ran again after that (`aefdc0a83`) says so.
 
 | Native programs, built on Windows itself, RTX 5080, driver 621.47 | Passed |
 | --- | --- |
-| Card tests (`games/gputest`) | 378 of 388; the other ten failed on Linux too and are mended since. TODO(TO MEASURE: again after the mends) |
+| Card tests (`games/gputest`) | 389 of 389 after the last mends. Before them 378 of 388; the other ten failed on Linux too |
 | `gfx` · `rhi` · `telemetry` | 102 of 102 · 11 of 11 · 16 of 16 |
-| `kit` · `ui` | 147 of 148 · 195 of 201; the seven failed everywhere and are mended since. TODO(TO MEASURE: again after the mends) |
+| `kit` · `ui` | 151 of 151 · 203 of 203 after the last mends. Before them 147 of 148 · 195 of 201; the seven failed everywhere |
+| `games/vfx_test` · the pages of `games/ui_demo` | 48 of 48 · 3 of 3, after the last mends |
 | `plat` | 7 of 7, after one was mended: an answer that a site breaks off no longer counts as a whole one |
-| Seven starters packed for players, picture 180 of each | as it should be |
+| Seven starters packed for players, picture 180 of each | as it should be; `start_third` and `start_side` again after the last mends |
 
 | Without Microsoft's headers, Radeon RX 6600M, no graphics card used | |
 | --- | --- |
