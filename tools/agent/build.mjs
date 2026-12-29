@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { join, dirname, basename } from 'node:path'
 import { ROOT, Refusal, exec, lock, game, games, rel, sleep } from './core.mjs'
-import { sources } from '../wasm/held.mjs'
+import { members, needed } from './alone.mjs'; import { sources } from '../wasm/held.mjs'
 import { signature } from './docs.mjs'
 import { near } from './api.mjs'
 import { tuneScene, tuneStarter } from './gameplay.mjs'
@@ -60,6 +60,9 @@ export async function turn(run, signal) {
     if (signal?.aborted) return r
   }
 }
+/// The surroundings for a command of the compiler that works in a store of its own, KIND. In one store the compiler goes on after an edit from what it knew, but keeps that only for the kind of
+/// question that came there first: a check behind tests, or the tests of a second game, begin from nothing each time (15 s where 0.2 do, Blood 0.0.26). So checks have a store, and the tests of each game.
+const kept = (ctx, kind) => ({ ...ctx, env: { ...ctx.env, BONES_STORE: process.env.BONES_STORE ? `${process.env.BONES_STORE}-${kind}` : kind } })
 /// The whole workspace, or one game with what it uses.
 export async function check(ctx, g) {
   if (g) game(g)
@@ -77,7 +80,7 @@ const unbuilt = (g, how, r) => new Refusal(`${g} does not build${how}\n${refusal
 /// Refuses with the errors when `dir`, or the workspace without one, does not type check.
 /// Gives '' as a rule, and a few words when another game had to be left out for it.
 async function typed(ctx, dir) {
-  const r = await turn(() => compiler(ctx, ['--json', 'check', '--all-errors', ...(dir ? [dir] : [])]), ctx.signal), j = json(r.out), out = leftOut(r), left = out && `alone: ${out} and was left out`; if (r.code === 0 && j?.ok !== false) return left
+  const r = await turn(() => compiler(kept(ctx, 'check'), ['--json', 'check', '--all-errors', ...(dir ? [dir] : [])]), ctx.signal), j = json(r.out), out = leftOut(r), left = out && `alone: ${out} and was left out`; if (r.code === 0 && j?.ok !== false) return left
   // A view that is handed back is refused twice for one line.
   const told = j?.diagnostics?.length ? j.diagnostics.map(shorten) : refusals(r.all), spot = x => /^(\S+:\d+):\d+ (\w+):/.exec(x) ?? [], live = new Set(told.map(spot).filter(m => m[2] === 'live_view').map(m => m[1]))
   const all = told.filter(x => { const m = spot(x); return m[2] !== 'view_escapes' || !live.has(m[1]) }), syntax = all.filter(x => x.includes(' syntax_error: '))
@@ -90,7 +93,7 @@ const none = j => j?.refusals?.length > 0 && j.refusals.every(x => x.why === 'no
 /// While other games are built at the same moment it may lose track of which tests belong to a game (Blood 0.0.25), and then asks for those of the whole workspace. A second question gets the right answer.
 export const lost = j => !!j?.refusals?.length && j.refusals.every(x => x.name === 'selection' && /^over \d+ tests; pass --all-reaching$|^incomplete .* dependency evidence$/.test(x.why))
 export async function test(ctx, pkg, name) {
-  const once = async more => { const r = await turn(() => compiler({ ...ctx, timeout: 900000, limit: 8 << 20 }, ['--json', 'test', ...(pkg ? [pkg] : []), ...more]), ctx.signal); return [r, json(r.out)] }
+  const once = async more => { const r = await turn(() => compiler({ ...kept(ctx, pkg?.startsWith('games/') ? `tests-${pkg.slice(6)}` : 'tests'), timeout: 900000, limit: 8 << 20 }, ['--json', 'test', ...(pkg ? [pkg] : []), ...more]), ctx.signal); return [r, json(r.out)] }
   const ask = async (...more) => { const a = await once(more); return pkg && lost(a[1]) ? once(more) : a }
   const where = pkg || 'the workspace', broken = j => { if (lost(j) && pkg) throw new Refusal(`the compiler could not tell which tests belong to ${where}, so none ran. Do it again when no other build runs`); if (j?.refusals?.length && !none(j)) { const list = refusals(j.refusals.map(x => x.why).join('\n')); throw new Refusal(`${where} does not compile, so no test ran\n${list.slice(0, 12).join('\n')}`) } }
   const [r, j] = await ask(...(name ? ['-k', name] : [])); broken(j)
@@ -116,12 +119,13 @@ export async function lint(ctx, pkg) {
   return list.length ? `${list.length} finding${list.length > 1 ? 's' : ''}\n` + list.slice(0, 30).map(x => `${x.at} ${x.name}: ${x.why}${x.fix ? `\n    fix: ${x.fix}` : ''}`).join('\n') + (list.length > 30 ? `\n… ${list.length - 30} more; name a package to narrow it` : '') : 'ok: no findings'
 }
 
-/// Changes whenever a file that can matter to a build of `g` changes. With `whole` it is made of what the files hold, else of their times and sizes: a few milliseconds less, but
+/// Changes whenever a file that can matter to a build of `g` changes: for a native one those of the packages it is made of, so an edit elsewhere in the engine builds nothing. With `whole` it is made of what the files hold, else of their times and sizes: a few milliseconds less, but
 /// another one after every checkout, merge or `touch`.
 function stamp(g, whole, web) {
   const h = createHash('sha256'), add = f => { if (whole) { const b = readFileSync(f); h.update(`${rel(f)}:${b.length}\n`).update(b) } else { const s = statSync(f); h.update(`${f}:${s.mtimeMs}:${s.size}\n`) } }
   const walk = d => { for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) if (e.isDirectory()) { if (e.name !== 'third_party') walk(join(d, e.name)) } else if (e.isFile()) add(join(d, e.name)) }
-  for (const d of ['engine', 'organs', join('games', g)]) if (existsSync(join(ROOT, d))) walk(join(ROOT, d))
+  const all = members(), own = all.find(p => p.dir === `games/${g}`)
+  for (const d of web || !own ? ['engine', 'organs', `games/${g}`] : needed(all, own).map(p => p.dir).sort()) if (existsSync(join(ROOT, d))) walk(join(ROOT, d))
   for (const f of ['package.lock', 'workspace.blood', 'tools/build-web.sh', 'tools/wasm-ld.sh', 'tools/wasm-ld-threads.sh', 'tools/wasm/held.mjs']) add(join(ROOT, f))
   if (web) {
     for (const d of ['tools/wasm', 'library/models', 'library/styles', 'games/wgsl_lab']) walk(join(ROOT, d))
@@ -140,34 +144,37 @@ function home(ctx, g, exe) {
   writeFileSync(join(dirname(app), '../Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>bones.dev.${g.replaceAll('_', '-')}</string><key>CFBundleExecutable</key><string>${g}</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n`)
   return app
 }
-/// Two builds in one store of the compiler can cancel each other, so sessions take turns.
-const alone = (f, signal) => lock('compiler', f, { signal })
+/// How a program is built that somebody only wants to try: with machine code kept for each function, optimised a little.
+const QUICK = ['--dev', '--opt', '2']
 /// Builds into the session's own folder and returns the program, or the folder of the web build. Does nothing when no
 /// source has changed since, so an unchanged game starts at once even when every compiler slot is taken. Tells `ctx.progress`
 /// that it builds, and every 10 s that it still does: on a busy machine it may wait minutes for other builds.
+/// With `ctx.quick` it makes what one looks at while working, in the session's folder `try`: after a changed line in seconds, not in half a minute or a whole one. The code plays the same, tick for tick, and
+/// is neither small nor fast. Those builds use what the compiler has kept of each function.
 export async function build(ctx, g, web) {
-  game(g); const t0 = Date.now(); let begun = false
-  const tell = () => { if (!ctx.signal?.aborted) ctx.progress?.(`building ${g}${web ? ' for the browser' : ''}${Date.now() - t0 < 1000 ? '' : `: ${Math.round((Date.now() - t0) / 1000)} s${begun ? '' : ', waiting for another build to end'}`}`) }, timer = setInterval(tell, 10000)
-  try { return await lock(`${ctx.session.name}-${g}-${web ? 'web' : 'native'}`, async () => {
+  game(g); const t0 = Date.now(); let waits = ''; const heard = d => { if (d.includes('tools/blood: waiting')) { waits = ', had to wait for compilers of others'; tell() } }
+  const tell = () => { if (!ctx.signal?.aborted) ctx.progress?.(`building ${g}${web ? ' for the browser' : ''}${Date.now() - t0 < 1000 ? '' : `: ${Math.round((Date.now() - t0) / 1000)} s${waits}`}`) }, timer = setInterval(tell, 10000)
+  const kind = web ? 'web' : ctx.quick ? 'try' : 'native'
+  try { return await lock(`${ctx.session.name}-${g}-${kind}`, async () => {
     if (web && ctx.quick) {
-      const r = await turn(() => alone(() => { begun = true; return exec(join(ROOT, 'tools/build-web.sh'), [g, '--quick'], ctx) }, ctx.signal), ctx.signal)
+      const r = await turn(() => exec(join(ROOT, 'tools/build-web.sh'), [g, '--quick'], { ...ctx, heard, env: { ...ctx.env, BONES_SESSION: ctx.session.name } }), ctx.signal)
       if (r.code) throw unbuilt(g, ' for the web', r)
-      return join(ROOT, 'build/try', g)
+      return join(ctx.session.dir, 'try', g)
     }
-    const mark = ctx.session.path('stamps', `${g}-${web ? 'web' : 'native'}`), now = stamp(g, false, web), was = existsSync(mark) ? readFileSync(mark, 'utf8').split('\n') : [], exe = ctx.session.path('bin', g), dir = ctx.session.path('web', g, 'game.wasm').slice(0, -10)
+    const mark = ctx.session.path('stamps', `${g}-${kind}`), now = stamp(g, false, web), was = existsSync(mark) ? readFileSync(mark, 'utf8').split('\n') : [], exe = ctx.session.path(ctx.quick ? 'try/bin' : 'bin', g), dir = ctx.session.path('web', g, 'game.wasm').slice(0, -10)
     const there = web ? ['index.html', 'host.js', 'game.wasm', 'wgsl.wasm'].every(f => existsSync(join(dir, f))) : existsSync(exe), done = () => web ? dir : home(ctx, g, exe)
     if (there && was[0] === now) return done()
     const held = stamp(g, true, web), keep = () => { writeFileSync(mark, `${now}\n${held}`); return done() }
     if (there && was[1] === held) return keep()
     rmSync(mark, { force: true }); tell()
     if (!web) {
-      const r = await turn(() => alone(() => { begun = true; return compiler(ctx, ['build', `${g}.main`, '-o', exe]) }, ctx.signal), ctx.signal)
+      const r = await turn(() => compiler({ ...ctx, heard }, ['build', `${g}.main`, ...(ctx.quick ? QUICK : []), '-o', exe]), ctx.signal)
       if (r.code) throw unbuilt(g, '', r)
       return keep()
     }
     // A removed asset must not survive in a session's delivery.
     rmSync(dir, { recursive: true, force: true })
-    const r = await turn(() => alone(() => { begun = true; return exec(join(ROOT, 'tools/build-web.sh'), [g, dir], { ...ctx, env: { ...ctx.env, BONES_AGENT: '1' } }) }, ctx.signal), ctx.signal)
+    const r = await turn(() => exec(join(ROOT, 'tools/build-web.sh'), [g, dir], { ...ctx, heard, env: { ...ctx.env, BONES_AGENT: '1' } }), ctx.signal)
     if (r.code) throw unbuilt(g, ' for the web', r)
     return keep()
   }, { signal: ctx.signal }) } finally { clearInterval(timer) }

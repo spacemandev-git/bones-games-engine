@@ -154,6 +154,7 @@ test('go is check, tests, playtest and one picture in one short answer', async (
   const { OPS } = await import('../ops.mjs'), r = await OPS.go.run(ctx, { game: 'agent_demo' }), lines = r.text.split('\n')
   assert.match(lines[0], /^(PASS agent_demo: check, tests, playtest, picture|FAIL agent_demo: playtest)$/); assert.match(lines[1], /^check: agent_demo type checks/); assert.match(lines[2], /^tests: (\d+ tests pass|none yet)/)
   assert.ok(lines.some(l => /^playtest: /.test(l)), r.text); assert.ok(lines.some(l => /^picture: \S+\.png: agent_demo at frame \d+, a moment before the end of the best run$/.test(l)), r.text); assert.ok(r.images.length >= 1)
+  assert.equal(lines.at(-1), 'played: QUICK builds, for trying only. Before you hand it in: bones go agent_demo --full')
   // All well, it is short: one line a step, the last lines that the game logged, a moment that the best run does not pass, and how a person plays it.
   if (r.ok) { assert.ok(lines.length <= 16, r.text); assert.ok(lines.some(l => /^a moment that this run does not pass: bones screenshot agent_demo --until "gate changes" \(or "NAME < 3", "goal NAME", "time >= 30"; --play "hold W 2s" leads there first\)$/.test(l)), r.text); assert.ok(lines.some(l => /^to play it yourself: tools\/bones run agent_demo --window; in a browser: tools\/build-web\.sh agent_demo, then python3 -m http\.server -d build\/web\/agent_demo 8000 and open http:\/\/localhost:8000$/.test(l)), r.text) }
   // A game that is not there is refused as everywhere.
