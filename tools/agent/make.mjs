@@ -66,7 +66,7 @@ const BLOCK_NOTES = {
   vehicle: 'name: city car, sports car, rally car, truck, off-road, bus, motorcycle.',
   plants: 'kinds: oak birch pine spruce palm willow cherry dead_tree bush fern reeds flowers maple acacia baobab cypress kapok banana bamboo cactus agave tussock heather mushroom, each with how often it comes.',
   decal: 'file: a .png of the game, or a ready one: bones assets use poster GAME. lies=front is upright, as a poster; floor lies flat.',
-  building: 'kind: house inn smithy chapel tower castle. style: timber stone alpine mediterranean temple adobe sky nordic colonial brick. People walk in.',
+  building: 'kind: house inn smithy chapel tower castle. style: timber stone alpine mediterranean temple adobe sky nordic colonial brick. plan, of a castle: court ring wall gate double spur rotunda. People walk in.',
   npc: 'who: ranger explorer knight witch robot fox giant keeper · wayfarer wanderer rambler · baker-1 smith-7 child-3 folk-20 (any number).',
   script: 'The game moves a slide: level.slide(NAME, 0..1).'
 }
