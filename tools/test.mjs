@@ -17,7 +17,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, openSync, closeSync } from 'node:fs'
 import { availableParallelism, freemem, totalmem } from 'node:os'
 import { join, resolve } from 'node:path'
-import * as rules from './test/rules.mjs'; import * as store from './test/store.mjs'
+import * as rules from './test/rules.mjs'; import * as store from './test/store.mjs'; import { suites as every } from './test/suite.mjs'
 
 const WIN = process.platform === 'win32', ROOT = join(import.meta.dirname, '..'), OUT = join(ROOT, 'build/test'), t0 = Date.now(), GB = 2 ** 30, from = process.cwd(), { closure } = rules
 process.chdir(ROOT)
@@ -33,9 +33,7 @@ if (flags['no-gpu']) for (const p of pkgs.values()) p.tests = p.tests.filter(t =
 for (const p of pkgs.values()) p.gpu = p.tests.some(t => drawing.has(t))
 const users = n => [...pkgs.values()].filter(p => p.deps.includes(n)).map(p => p.name)
 // The other suites, each in a file of its own: tools/test/suite.mjs says what stands in them.
-// One that has `parts` is a job for each of them, `docs:pages`, and `docs` means them all.
-const suites = Object.fromEntries((await Promise.all(readdirSync('tools/test/suites').filter(f => f.endsWith('.mjs')).sort().map(async f => { const file = f.slice(0, -4), { parts, ...s } = (await import(`./test/suites/${f}`)).default
-  return parts ? Object.entries(parts).map(([p, own]) => [`${file}:${p}`, { ...s, ...own, file }]) : [[file, { ...s, file }]] }))).flat()), named = n => Object.keys(suites).filter(s => s === n || suites[s].file === n)
+const suites = await every(), named = n => Object.keys(suites).filter(s => s === n || suites[s].file === n)
 // What Windows cannot run, and why (docs/WINDOWS.md). There these run only by name, and the last line says that they did not run.
 const UNIX = WIN ? { 'they steer a native game through a Unix socket': ['bare', 'hot-art', 'kinds', 'library', 'make', 'mcp', 'playtest', 'record', 'tiers', 'world'], 'the realm server needs the signals of Unix': ['line', 'realm', 'zones'], 'its test is made of fork and signals': ['net'] } : {}, here = s => !Object.values(UNIX).flat().includes(suites[s].file)
 // Single tests: the realm server wants a folder that nobody else can read (`chmod 700`), and these open one; and what somebody said right before a connection was reset is still heard on Unix, while Windows throws it away.
