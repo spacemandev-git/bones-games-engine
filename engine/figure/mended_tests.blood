@@ -1,0 +1,110 @@
+/// Faults of low-poly people that were seen on pictures, mended, and could come back without any other test noticing: each is measured on the shape
+/// at rest, which takes milliseconds. Found with tools/test/faults.mjs by taking the repairs back one at a time.
+namespace cast
+
+/// Somebody in flat planes; `lines` is what they are made of besides the body.
+fn plain_one(body: str, lines: str) -> Cast fails { Bad } { build("plain", "look facet\nbody ${body}\n${lines}", Options { whole: true })? }
+/// The corners of all surfaces of a part on the nearest level, in the order in which they are drawn.
+fn points_of(c: Cast, part: str) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for s in c.surfaces(0) {
+        let m = c.models[0].meshes[s.mesh]
+        if s.name != part { continue }
+        for i in s.first.to_u64()..(s.first + s.count).to_u64() { out.push(m.at(m.idx[i].to_u64())) }
+    }
+    out
+}
+/// How far the front of the legs of `part` gives way when `over` is worn as well: the most in metres between the heights `low` and `high`. The parts have to
+/// have the same corners both times.
+fn gives_way(body: str, part: str, over: str, low: f32, high: f32) -> f32 fails { Bad } {
+    let (a, b) = (points_of(plain_one(body, part)?, part), points_of(plain_one(body, "${part}\n${over}")?, part))
+    if a.len() == 0 || a.len() != b.len() { fail Bad { why: "${part}: ${a.len()} corners alone, ${b.len()} under ${over}" } }
+    let most: f32 = 0.0
+    for i in 0..a.len() { if a[i].y > low && a[i].y < high && a[i].z < 0.0 { most = std.f32.max(most, b[i].z - a[i].z) } }
+    most
+}
+fn plain_body(line: str) -> Body fails { Bad } { from_text("plain", "look facet\nbody ${line}", Options {})?.body }
+/// How deep the hollow of the back is under cloth stretched from the shoulder blades to the seat, at its deepest corner, and how deep it still is in a shirt.
+fn hollow_back(body: str) -> (f32, f32) fails { Bad } {
+    let b = plain_body(body)?
+    let (skin, shirt) = (b.form(.Trunk, 0, 0), b.form(.Trunk, 0, 0))
+    shirt.drape(0.012, false)
+    let n = skin.angles.len()
+    let (lo, hi) = (0u64, 0u64)
+    for r in 0..skin.rows.len() {
+        if skin.rows[r] <= SEAT + 0.001 { lo = r }
+        if skin.rows[r] <= 1.286 { hi = r }
+    }
+    let deep: (f32, f32) = (0.0, 0.0)
+    for r in lo + 1..hi { for k in 0..n {
+        let taut = anim.lerp(skin.at[lo * n + k].z, skin.at[hi * n + k].z, (skin.rows[r] - skin.rows[lo]) / (skin.rows[hi] - skin.rows[lo]))
+        let hollow = taut - skin.at[r * n + k].z
+        if skin.at[r * n + k].z > 0.0 && skin.at[r * n + k].x.abs() < 0.08 && hollow > deep.0 { deep = (hollow, taut - shirt.at[r * n + k].z) }
+    } }
+    deep
+}
+/// How far the straps of a breastplate stand out of its steel: the least of all four in metres, negative when one is sunk in.
+fn straps_show(body: str) -> f32 fails { Bad } {
+    let c = plain_one(body, "shirt\ncuirass")?
+    let m = c.models[0]
+    let rest: Vec<Vec<math.Vec3>> = [[g.at(i) for i in 0..g.vertex_count()] for g in m.meshes]
+    // Straps are the only part of it that is no steel: they are drawn with what the shirt is made of.
+    let soft = m.meshes[c.surfaces(0)[0].mesh].material
+    let steel: Vec<Husk> = [husk_of(m, s, rest, c.height) for s in c.surfaces(0) if s.name == "cuirass" && m.meshes[s.mesh].material != soft]
+    let least: f32 = 9.0
+    let straps: u64 = 0
+    for s in c.surfaces(0) { if s.name == "cuirass" && m.meshes[s.mesh].material == soft {
+        straps += 1
+        // Its corner farthest out to the side is what one sees of it.
+        let far = math.Vec3.ZERO
+        for i in s.first.to_u64()..(s.first + s.count).to_u64() {
+            let p = rest[s.mesh][m.meshes[s.mesh].idx[i].to_u64()]
+            if p.x.abs() > far.x.abs() { far = p }
+        }
+        for h in steel { least = std.f32.min(least, depth_of(h, rest[h.mesh], far) * (if winding(h, rest[h.mesh], far).abs() > 0.5 { -1.0 } else { 1.0 })) }
+    } }
+    if straps != 4 || steel.len() == 0 { fail Bad { why: "${straps} straps on ${steel.len()} pieces of steel" } }
+    least
+}
+/// How much of a corner goes with the thighs, 0..1.
+fn on_thighs(m: geo.Mesh, b: Body, v: u64) -> f32 {
+    let sum: f32 = 0.0
+    for i in v * 4..v * 4 + 4 { for t in 0..2u64 { if m.joints[i] == b.j(J_THIGH + t) || m.joints[i] == b.j(J_THIGH_TWIST + t) { sum += m.weights[i] } } }
+    sum
+}
+/// How far the lining of a hem is from bending with the plane before it: the largest difference in how much of a corner goes with the thighs.
+fn lining_bends(body: str) -> f32 fails { Bad } {
+    let b = plain_body(body)?
+    let f = b.form(.Trunk, 0, 0)
+    f.lap = true
+    let s = Sculpt.new(1.0)
+    let rows = [(0.84f32, 0.012f32), (0.93, 0.012)]
+    s.wrap(LINEN, f, rows, 0.008, grey(0.5), grey(0.5))
+    let m = s.meshes[LINEN.to_u64()]
+    let n = f.angles.len()
+    // First the lining, then the lower edge inside and outside, then the upper edge.
+    let most: f32 = 0.0
+    for i in 0..n {
+        let k = (m.at(i).y - m.at(2 * n + i).y) / (m.at(3 * n + i).y - m.at(2 * n + i).y)
+        most = std.f32.max(most, (on_thighs(m, b, i) - anim.lerp(on_thighs(m, b, 2 * n + i), on_thighs(m, b, 3 * n + i), k)).abs())
+    }
+    most
+}
+
+// Behind each number: what it was when the test was written, and without the repair.
+test "legs give way under a short shirt, and keep their shape where one sees them" {
+    // 134 and 64 mm; 0.
+    assert gives_way("sex=male age=45 build=heavy", "legs", "shirt low=0.95", 0.75, 1.1)? > 0.080
+    assert gives_way("sex=male age=32", "legs", "shirt low=0.95", 0.75, 1.1)? > 0.040
+    assert gives_way("sex=male age=45 build=heavy", "legs", "shirt low=0.95", 0.2, 0.80)? < 0.001
+}
+test "trousers give way under a coat" { assert gives_way("sex=male age=32", "trousers", "coat", 0.7, 1.1)? > 0.050 }  // 83 mm; 0
+test "the back of a shirt falls from the shoulder blades" {
+    // A third of the hollow is left; seven tenths on a woman, whose shirt follows the waist more.
+    for body in ["sex=female age=30", "sex=male age=32"] {
+        let (hollow, left) = hollow_back(body)?
+        assert hollow > 0.025 && left < 0.5 * hollow
+    }
+}
+test "the lining of a hem bends with the plane before it" { assert lining_bends("sex=female age=30")? < 0.02 }  // 0.001; 0.145
+test "the straps of a breastplate lie on the steel" { for body in ["sex=male age=32", "sex=female age=30", "sex=male age=9"] { assert straps_show(body)? > 0.005 } }  // 9 to 14 mm; 2 to 3 mm inside

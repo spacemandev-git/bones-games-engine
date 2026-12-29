@@ -4,3 +4,4 @@
 - What passed for one assistant counts for all of the machine: the name of the session is no longer part of a kept pass.
 - A new suite `places` opens every place of the example games for a third of a second, without a graphics card. A place that fell over at its first picture (the portraits of `show_styles`) was seen by no suite.
 - `tools/test/faults.mjs PACKAGE` plants faults in a package, one at a time, and writes down which tests notice; `tools/test/faults-table.mjs` makes tables of it. Clothes on every build in every move are tried with `--fresh` only; a short form with the hardest builds and moves always runs.
+- More long cases are tried with `--fresh` only: people on foot, half of the moves inside clothes, the knight's steel, 12 of 16 rows of dungeons. No planted fault was noticed by them alone. Five old repairs of low-poly clothes have quick tests of their own now.
