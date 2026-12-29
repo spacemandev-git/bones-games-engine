@@ -93,7 +93,7 @@ fn forms(m: geo.Model, mut known: model.Levels) -> Vec<gfx.Level> needs { std.ta
         known = model.Levels.of(m, FEWER)
         known.models(m) ?? []
     }
-    for (q, error) in all { out.push(gfx.Level { model: q.clone(), error }) }
+    for (q, error, shape) in all { out.push(gfx.Level { model: q.clone(), error, shape }) }
     out
 }
 /// Under this key lies what `forms` found out about the model of another.
@@ -483,9 +483,10 @@ fn Sides.note_solid(mut s: Sides, b: scene.Block, all: scene.Schemas) {
     let key = "${shape_word(kind)} ${scene.vec3_text(size)}"
     if s.solids.contains(key) { return }
     s.solids.push(key)
-    let m = solid_mesh(kind, size)
-    s.note_mesh(m)
-    s.note_mesh(apart(m))
+    for (m, _) in solid_forms(kind, size) {
+        s.note_mesh(m)
+        s.note_mesh(apart(m))
+    }
 }
 /// The files that the recipes of a scene need and nobody has asked for yet.
 fn Level.recipe_wants(l: Level, f: scene.Flat) -> Vec<str> {
@@ -1008,7 +1009,16 @@ fn Level.solid_shape(mut l: Level, kind: scene.Shape, s: math.Vec3) -> (u32, f32
     (q, up)
 }
 fn shape_word(k: scene.Shape) -> str { match k { .Box => "box", .Sphere => "sphere", .Cylinder => "cylinder", .Cone => "cone", .Capsule => "capsule", .Dome => "dome", .Wedge => "wedge", .Roof => "roof", .Arch => "arch", .Tube => "tube", .Rock => "rock" } }
-fn solid_mesh(kind: scene.Shape, size: math.Vec3) -> geo.Mesh { kind.mesh(size, if size.x.max(size.z) > 0.6 { 40 } else { 16 }) }
+/// A plain solid and its simpler forms: a round one has fewer sides the smaller it is seen. With each comes how far that takes its surface inwards, where its longest side is 1.
+fn solid_forms(kind: scene.Shape, size: math.Vec3) -> Vec<(geo.Mesh, f32)> {
+    let sides: u32 = if size.x.max(size.z) > 0.6 { 40 } else { 16 }
+    let out: Vec<(geo.Mesh, f32)> = [(kind.mesh(size, sides), 0.0f32)]
+    // One of few triangles is not worth a choice, and a rock with other sides is another rock.
+    if out[0].0.triangle_count() < THIN_FROM || !(kind == .Sphere || kind == .Cylinder || kind == .Cone || kind == .Capsule || kind == .Dome || kind == .Tube) { return out }
+    let wide = size.x.max(size.z) / size.x.max(size.z).max(size.y).max(0.000001)
+    for n in [16u32, 8, 5] { if n < sides { out.push((kind.mesh(size, n), wide * (0.5 - 0.5 * (std.f32.PI / n.to_f32()).cos()))) } }
+    out
+}
 /// The batch model of a `mesh` block, shared by all that look alike.
 fn Level.solid_model(mut l: Level, mut k: Kit, kind: scene.Shape, b: scene.Block, worn: Option<u64>) -> u32 needs { rhi.Host } {
     let s = l.schemas
@@ -1019,13 +1029,17 @@ fn Level.solid_model(mut l: Level, mut k: Kit, kind: scene.Shape, b: scene.Block
     if l.models.get_cloned(key) is .Some(m) { return m }
     let (c, alpha) = (s.color(b, "color"), s.num(b, "alpha"))
     let m = geo.Material { albedo: c, rough: s.num(b, "rough"), metal: s.num(b, "metal"), emissive: c.scale(s.num(b, "glow")), opacity: alpha, alpha: if alpha < 1.0 { .Blend } else { .Opaque }, groups: s.num(b, "groups").to_u32_sat() }
-    let mesh = solid_mesh(kind, size)
-    let made = if worn is .Some(n) {
-        let q = apart(mesh)
-        metre_uv(mut q, size)
-        let painted = l.skins[n].on(q, if b.has("color") { c } else { math.Vec3.ONE })
-        l.add_model(mut k, painted)
-    } else { l.add_mesh(mut k, mesh, m) }
+    let forms: Vec<gfx.Level> = []
+    for (mesh, error) in solid_forms(kind, size) {
+        // What one sees through is drawn in an order of its own.
+        if forms.len() > 0 && alpha < 1.0 { break }
+        forms.push(gfx.Level { error, model: if worn is .Some(n) {
+            let q = apart(mesh)
+            metre_uv(mut q, size)
+            l.skins[n].on(q, if b.has("color") { c } else { math.Vec3.ONE })
+        } else { geo.Model { meshes: [mesh.clone()], materials: [m] } } })
+    }
+    let made = l.add_levels(mut k, forms)
     k.batch.name(made, shape_word(kind), "thing")
     l.models.insert(key, made)
     made
