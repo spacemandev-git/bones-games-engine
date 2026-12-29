@@ -85,6 +85,10 @@ test('--quick: the tests of what was edited and the suites marked so, not of wha
   try { put(f, was + '// quick\n'); const r = run(['--quick']); assert.equal(r.code, 0, r.out); assert.deepEqual(r.ran, ['fast', 'low.disk', 'low.pure']); put(f, was); assert.match(run(['--quick']).out, /^nothing to test/) }
   finally { put(f, was); rmSync(join(at, 'tools/test/suites/fast.mjs')); git('add', '-A'); git('commit', '-qm', 'without it') }
 })
+test('a game that another test took away while the compiler read it is no fault: the job has another turn, but not for ever', () => {
+  const says = "echo '[load] rejected store_error: cannot read this file (games/test_empty_change_4711/a.blood)'", suite = left => put('tools/test/suites/reads.mjs', `export default { run: ['sh', '-c', "echo reads >> ran; [ $(wc -l < ran) -gt ${left} ] || { ${says}; exit 1; }"], of: ['docs/'], reads: [], guess: 1 }\n`)
+  try { suite(2); let r = run(['reads']); assert.equal(r.code, 0, r.out); assert.equal(r.ran.length, 3); suite(99); r = run(['reads']); assert.equal(r.code, 1); assert.equal(r.ran.length, 6); assert.match(r.out, /FAIL reads[^]*cannot read this file/) } finally { rmSync(join(at, 'tools/test/suites/reads.mjs')) }
+})
 test('what was edited while it ran is not kept', () => {
   put('engine/low/low.blood', readFileSync(join(at, 'engine/low/low.blood'), 'utf8') + '// three\n'); say('high.up', 'edit'); let r = run(); assert.equal(r.code, 0, r.out); assert.match(r.out, /not kept, for files changed meanwhile: [^;]*engine\/low/); quiet()
   r = run(); assert.deepEqual(r.ran, ['high.up', 'low.disk', 'low.pure'])

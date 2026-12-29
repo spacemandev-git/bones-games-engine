@@ -194,6 +194,7 @@ const run = j => {
 }
 /// A suite in parts has a colon in its names, which no file of Windows may have.
 const file = j => j.name.replace(/[^\w.-]+/g, '-').slice(0, 80)
+const GONE = /store_error: cannot read this file \(games\/(test_\w+_\d+|docs_\w+)\//
 const work = j => new Promise(done => {
   j.log = join(OUT, `${file(j)}.log`); const fd = openSync(j.log, 'w'), at = j.at = Date.now()
   const p = spawn(j.run[0], j.run.slice(1), { env: { BONES_HEADLESS: '1', ...process.env, BONES_CARD_LOCK: undefined, BLOOD_DB: undefined, BONES_STORE: `test-${j.db ?? file(j)}`, BLOOD_NO_VERDICT_CACHE: '1' }, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); j.pid = p.pid; running.add(j)
@@ -201,6 +202,8 @@ const work = j => new Promise(done => {
   p.on('error', e => { j.code = 127; writeFileSync(j.log, String(e)) })
   p.on('close', code => {
     clearTimeout(timer); running.delete(j); j.code ??= code ?? 128; j.s = (Date.now() - at) / 1000
+    // Other suites make games and take them away again. The compiler lists a folder first and reads it then, so it may miss one in between: that says nothing about anything.
+    if (j.code && !j.late && (j.turns ?? 0) < 5 && GONE.test(read(j))) { queue.unshift({ ...j, turns: (j.turns ?? 0) + 1, code: undefined }); jobs.splice(jobs.indexOf(j), 1, queue[0]); if (flags.v) console.log(`turn ${j.name}: a game of another test went away while the compiler read it`); return done() }
     // 75: only what measures time was at fault. So is whoever was stopped.
     const slow = (j.late || j.code === 75 && !j.tests) && !j.second, why = j.late ? `stopped after ${Math.round(j.s)} s\n${tail(read(j), 12)}` : j.judge ? j.judge(j, read(j)) : j.code ? tail(read(j), 25) || silent(j) : ''
     if (slow) { again.push({ ...j, name: `${j.name}-again`, db: j.db ?? j.name, of: j.name, second: true, late: undefined, code: undefined }); if (flags.v) console.log(`slow ${j.name} ${j.s.toFixed(0)} s, once more at the end`) }
@@ -229,7 +232,7 @@ await new Promise(done => {
   }; next()
 })
 for (const j of jobs.filter(j => j.alone)) await run(j)
-for (let j; (j = queue.shift() ?? again.shift());) { jobs.push(j); await run(j) }
+for (let j; (j = queue.shift() ?? again.shift());) { if (!jobs.includes(j)) jobs.push(j); await run(j) }
 
 for (const j of jobs) if (!j.tests && !j.second && !j.late && !j.code) { const n = `suite ${j.name}`; times[n] = Math.round(times[n] ? (times[n] * 2 + j.s * 1000) / 3 : j.s * 1000) }
 store.times(times); writeFileSync(join(OUT, 'jobs.json'), jobs.map(j => JSON.stringify({ job: j.name, from: j.at - t0, to: j.at - t0 + j.s * 1000, code: j.code, tests: j.tests?.length })).join('\n') + '\n')
