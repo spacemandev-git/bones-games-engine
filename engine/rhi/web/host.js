@@ -674,7 +674,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const next = new Set(), soonest = f => { const g = t => { if (next.delete(g)) f(t) }; next.add(g); requestAnimationFrame(g) }
   // `loop` asks before these are called, and its frame was left out if a picture still waited. It is made up for in the same picture, or each such wait would cost one more.
   let missed = 0
-  // Firefox looks whether the card is done when something is submitted, else ten times a second. While a picture waits nothing is submitted, so there an empty one asks for it: 3 ms instead of 101 (Firefox on Linux).
+  // Firefox looks whether the card is done when something is submitted, else ten times a second. While a picture waits nothing is submitted, so there an empty one asks for it: 3 ms instead of 101 (Firefox on Linux). So for every picture (`fly`), too: with a card slower than the screen the game stood still for that tenth again and again.
   const answer = () => { const a = Q.onSubmittedWorkDone(); if (D.webgl || !/Firefox\//.test(navigator.userAgent)) return a; const ask = setInterval(() => Q.submit([]), 4), over = () => clearInterval(ask); return a.then(over, over) }
   const settled = async () => { do { await flush(); fresh = false; send(); await answer(); step('graphics card done') } while (late.length && !quit) }
   const settle = () => { fresh = false; behind = true; ahead = heap = 0; calm = new Promise(r => { const go = () => { above = false; qnow = new Set(); if (!quit) show(); soonest(t => { behind = false; r(); if (t && t === missed) round(t) }) }; settled().then(go, go) }) }
@@ -881,7 +881,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     if (took < .5 && alike) lately[lately.length - 1] = (clump += took) / ++alike; else { lately.push(clump = took); alike = 1; if (lately.length > 5) lately.shift() }
     cost = [...lately].sort((a, b) => a - b)[lately.length - 1 >> 1]; retake()
   }
-  const fly = () => { if (D.webgl) return; flown.push(performance.now()); Q.onSubmittedWorkDone().then(landed, landed) }
+  const fly = () => { if (D.webgl) return; flown.push(performance.now()); answer().then(landed, landed) }
   const crowded = () => {
     const now = performance.now(), n = flown.length; clearTimeout(soonAt); if (!n) return false
     if (starting && !lately.length) return eager = n > 1
