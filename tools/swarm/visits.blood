@@ -1,0 +1,176 @@
+/// `swarm visit`: players as they sit at home, `realm.Visit` and an account for each, at any address and in any world. They walk about, and stay through a restart of the server.
+namespace swarm
+
+/// These know nothing of the world: they press something, and the server says what comes of it.
+@derive(Copy) struct Blind {}
+impl net.Mover for Blind {
+    fn step(mut b: Blind, input: u64) {}
+    fn correct(mut b: Blind, fields: [i32]) {}
+}
+/// Sockets that one program can have.
+const VISITS: u64 = 60
+struct Visitor {
+    name: str
+    v: realm.Visit
+    r: net.Rng
+    /// How often they came in, whether they are, and since when they are in or out.
+    times: u64 = 0
+    inside: bool = false
+    since: u64
+    press: u64 = 0
+    left: u64 = 0
+    tick: u32 = 0
+    /// The first numbers of what the world shows of them: when they came first, and when all stood still.
+    first: Vec<i32> = []
+    place: Vec<i32> = []
+}
+/// What the server last said of themselves; empty while they are not in.
+fn Visitor.now(x: Visitor, same: u64) -> Vec<i32> {
+    if x.v.uid == 0 { return [] }
+    let f = x.v.client.latest(x.v.uid) ?? return []
+    f.slice(0, std.num.min(same, f.len()))
+}
+fn Visitor.why(x: Visitor) -> str {
+    let w = x.v.words()
+    if w.is_empty() { "in, but not shown to themselves" } else { w[0..w.find(" Trying again") ?? w.len()].clone() }
+}
+/// Whether they are where they were, give or take `within`.
+fn close_to(a: [i32], b: [i32], within: u64) -> bool {
+    if a.len() != b.len() || a.is_empty() { return false }
+    for i in 0..a.len() { if (a[i].to_i64() - b[i].to_i64()).unsigned_abs() > within { return false } }
+    true
+}
+test "who is back a little beside their place is back, who is elsewhere or nowhere is not" {
+    assert close_to([120i32, -40], [121i32, -40], 1) && !close_to([120i32, -40], [122i32, -40], 1)
+    assert !close_to([120i32, -40], [], 1) && !close_to([], [], 1)
+}
+/// Everybody of this program, and what they noticed.
+struct Party { all: Vec<Visitor> = [], bits: u64, same: u64, began: u64, joins: Hist, gaps: Hist }
+/// One round for everybody. `walk`: they press something, else they stand still.
+fn Party.turn(mut p: Party, walk: bool) needs { plat.Net } {
+    let now = now_us() / 1000
+    // Twenty a second at the door.
+    let there = (now - p.began) / 50 + 1
+    for x in mut p.all {
+        if there == 0 { break }
+        there -= 1
+        if x.times == 0 && x.since == 0 { x.since = now }
+        x.v.pump(now)
+        let at = x.now(p.same)
+        if at.is_empty() == x.inside {
+            x.inside = !x.inside
+            if x.inside {
+                x.times += 1
+                p.joins.add(now - x.since)
+                if x.first.is_empty() { x.first = at }
+                x.tick = x.v.client.tick
+            }
+            x.since = now
+        } else if x.inside && x.v.client.tick != x.tick {
+            p.gaps.add(now - x.since)
+            x.tick = x.v.client.tick
+            x.since = now
+        }
+        for _ in 0..x.v.steps() {
+            if x.left == 0 {
+                x.left = 5 + x.r.below(35)
+                x.press = x.r.next() >> 8 & p.bits
+            }
+            x.left -= 1
+            x.v.client.drive(mut Blind {}, x.v.uid, if walk { x.press } else { 0 })
+        }
+        x.v.mail.clear()
+        x.v.flush(now)
+    }
+    plat.Net.wait(4)
+}
+fn Party.count(p: Party, f: |Visitor| -> bool) -> u64 {
+    let n: u64 = 0
+    for x in p.all { if f(x) { n += 1 } }
+    n
+}
+/// Goes on until `done` or for so many milliseconds; true when it is done.
+fn Party.until(mut p: Party, walk: bool, ms: u64, done: |Party| -> bool) -> bool needs { plat.Net } {
+    let end = now_us() / 1000 + ms
+    while now_us() / 1000 < end {
+        p.turn(walk)
+        if done(p) { return true }
+    }
+    false
+}
+/// The reasons of those who are not in, each once.
+fn Party.reasons(p: Party) needs { std.sys.Stdio } {
+    let all: Map<str, u64> = Map.new()
+    for x in p.all { if !x.inside { all.insert(x.why(), (all.get_cloned(x.why()) ?? 0) + 1) } }
+    all.for_each { why, n => print("    $n: $why") }
+}
+
+fn visit(a: Asked) -> u8 needs { std.sys.Stdio, plat.Net } {
+    let (url, game, players, secret) = (a.text("url", ""), a.text("game", ""), a.number("players", 30), a.text("accounts", ""))
+    let (patience, hold) = (a.number("coming", 30) * 1000, a.number("restart", 0) * 1000)
+    let wrong = if !url.starts_with("udp://") && !url.starts_with("ws://") { "url= is udp://ADDRESS:PORT or ws://NAME:PORT. For a server behind wss:// name its own port: programs do not speak TLS here" } else if net.ServerKey.parse(a.text("key", "")) is .None { "key= is what the server says at its start" } else if game.is_empty() { "game= is RealmDesc.game of the server" } else if players == 0 || players > VISITS { "players= is 1 to $VISITS: for more start this again, with first=${VISITS + 1}" } else if hold > 0 && secret.is_empty() { "restart= needs accounts=: guests come back as somebody else" } else { "" }
+    if !wrong.is_empty() {
+        say(wrong)
+        return 2
+    }
+    let first = a.number("first", 1)
+    let p = Party { bits: a.number("bits", 255), same: std.num.max(a.number("same", 2), 1), began: now_us() / 1000, joins: Hist.new(), gaps: Hist.new() }
+    for n in first..first + players {
+        let name = "Swarm $n"
+        let who: realm.Pass = if secret.is_empty() { .Guest { name: "" } } else { .Key { seed: std.hash.blake3(std.bytes.of_str("swarm $n $secret")), name: name.clone() } }
+        p.all.push(Visitor { name, v: realm.Visit.open_as(url, a.text("key", ""), game, a.number("version", 1).to_u32(), who, []), r: net.Rng { state: n * 7919 + 17 }, since: 0 })
+    }
+    let ok = p.until(true, players * 50 + patience, { p => p.count({ x => x.inside }) == p.all.len() })
+    let inside = p.count { x => x.inside }
+    print("$inside of $players are in, ms: median ${p.joins.rank(0.5)}, last ${p.joins.most}")
+    p.reasons()
+    if inside == 0 { return 1 }
+    p.gaps = Hist.new()
+    let _ = p.until(true, a.number("seconds", 10) * 1000, { _ => false })
+    let pings = Hist.new()
+    for x in p.all { if x.inside { pings.add(x.v.ping().to_u64()) } }
+    print("  there and back, ms: median ${pings.rank(0.5)}, worst ${pings.most}; news every ms: median ${p.gaps.rank(0.5)}, 99 % ${p.gaps.rank(0.99)}, worst ${p.gaps.most}; ${p.count({ x => x.inside && x.v.direct() })} by UDP")
+    let lost = p.count { x => x.times > 0 && (x.times > 1 || !x.inside) }
+    if lost > 0 {
+        ok = false
+        print("  $lost lost the connection on the way")
+        p.reasons()
+    }
+    if hold > 0 { ok = p.back(hold, a.number("within", 1)) && ok }
+    let now = now_us() / 1000
+    for x in mut p.all { x.v.leave(now) }
+    if ok { 0 } else { 1 }
+}
+/// Everybody stands still, the server is started again by whoever runs this, and then each must be where they were.
+fn Party.back(mut p: Party, ms: u64, within: u64) -> bool needs { std.sys.Stdio, plat.Net } {
+    // Long enough for a world that keeps places every second or two, and for the disk.
+    let _ = p.until(false, 4000, { _ => false })
+    let before = p.count { x => x.inside }
+    for x in mut p.all {
+        x.place = x.now(p.same)
+        x.times = 0
+    }
+    let still = p.count { x => !x.place.is_empty() && x.place == x.first }
+    print("NOW: $before stand still. Stop the server and start it again")
+    p.joins = Hist.new()
+    let all = p.until(false, ms, { p => p.count({ x => !x.place.is_empty() && !(x.inside && x.times > 0) }) == 0 })
+    // What a world shows in its first moment may still change.
+    let _ = p.until(false, 1000, { _ => false })
+    if p.count({ x => x.times > 0 || !x.inside }) == 0 {
+        print("  nobody lost the server within ${ms / 1000} s: was it started again?")
+        return false
+    }
+    let astray: u64 = 0
+    for x in p.all {
+        let at = x.now(p.same)
+        if x.place.is_empty() || at.is_empty() || close_to(x.place, at, within) { continue }
+        astray += 1
+        if astray <= 8 { print("    ${x.name} was at ${std.text.show(x.place)} and is at ${std.text.show(at)}") }
+    }
+    let here = p.count { x => !x.place.is_empty() && x.inside }
+    print("  $here of $before are back, the last after ${p.joins.most} ms; $astray are not where they were")
+    p.reasons()
+    // Who is where everybody begins would be there without any memory.
+    if still * 2 > before { print("  $still never moved, so this proves little: bits= says which bits of an input make them walk") }
+    all && here == before && astray == 0 && still * 2 <= before
+}
