@@ -11,8 +11,8 @@ test('steps keep every bit, also of what is no whole number of words', () => {
 })
 test('only what is the same in both rounds and comes sooner than it is made goes in', () => {
   const slow = noise(1000), large = noise(1 << 20), r = (k, b, ms) => [key(k), b, ms]
-  const got = worth([[r('a', slow, 90), r('b', slow, 90), r('c', slow, 90), r('d', large, 90), r('e', slow, 90), r('f', slow, 1)], [r('a', slow, 80), r('b', noise(1000).reverse(), 80), r('d', large, 80), r('e', slow, 2), r('f', slow, 80)]])
-  assert.deepEqual(got.map(g => [g[0][0], g[3]]), [['a', 80]])
+  const got = worth([[r('a', slow, 90), r('b', slow, 90), r('c', slow, 90), r('d', large, 90), r('e', slow, 90), r('f', slow, 1), r('g', large, 230), r('h', large, 330)], [r('a', slow, 80), r('b', noise(1000).reverse(), 80), r('d', large, 80), r('e', slow, 2), r('f', slow, 80), r('g', large, 230), r('h', large, 330)]])
+  assert.deepEqual(got.map(g => [g[0][0], g[3]]), [['a', 80], ['h', 330]]) // g takes about as long as its way: no clear gain, and the choice would hang on how busy the machine is
 })
 test('the file holds its mark, the name, and all results one after the other', () => {
   const [a, b] = [noise(10), noise(400)], f = gunzipSync(pack(key('n'), [[key('a'), a, 0], [key('b'), b, 1]])); assert.equal(f.toString('latin1', 0, 40), 'BONESKPT' + key('n')); assert.equal(f.readUInt32LE(40), 2)

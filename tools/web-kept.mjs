@@ -8,6 +8,7 @@
 import { createHash } from 'node:crypto'; import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'; import { gzipSync } from 'node:zlib'; import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import { CARDS, alone } from './wasm/alone.mjs'
 const SECTION = 'bones.kept', MARK = 'BONESKPT', LINE = 20e6 / 8000 // bytes in a millisecond at 20 Mbit/s
+const CLEAR = 1.5 // how many times longer than its way a result has to take: one that takes about as long gains nothing, and would be in the file or not as the machine is busy
 const LEAST = 5, PHONE = 2 // ms here: less is not worth a line in the list; and a phone's browser takes at least twice as long as this machine, whose start is timed without what stands in its way
 const leb = n => { const o = []; do { o.push(n & 127 | (n > 127 ? 128 : 0)); n >>>= 7 } while (n); return o }
 /** A game.wasm without the name that an earlier run gave it. */
@@ -21,7 +22,7 @@ export const pack = (name, all) => { const head = Buffer.alloc(44 + all.length *
   return gzipSync(Buffer.concat([head, ...all.map(([, b, way]) => way ? steps(b) : b)]), { level: 9 }) }
 /** What is worth its way out of two rounds of the same game: [key, bytes, way, ms, size]. */
 export const worth = ([a, b]) => { const other = new Map(b.map(r => [r[0], r])), out = []; for (const [key, x, ms] of a) { const o = other.get(key); if (!o || Buffer.compare(x, o[1])) continue
-    const [plain, stepped] = [x, steps(x)].map(y => gzipSync(y, { level: 9 }).length), size = Math.min(plain, stepped), least = Math.min(ms, o[2]); if (least >= LEAST && least * PHONE >= size / LINE) out.push([key, x, +(stepped < plain), least, size]) } return out }
+    const [plain, stepped] = [x, steps(x)].map(y => gzipSync(y, { level: 9 }).length), size = Math.min(plain, stepped), least = Math.min(ms, o[2]); if (least >= LEAST && least * PHONE >= size / LINE * CLEAR) out.push([key, x, +(stepped < plain), least, size]) } return out }
 
 // What this thread itself has worked, in ms. By the clock on the wall the same game brought two results or three, as busy as the machine was. Before node 23.9 there is only that one.
 const worked = () => { const u = process.threadCpuUsage?.(); return u ? (u.user + u.system) / 1000 : performance.now() }
