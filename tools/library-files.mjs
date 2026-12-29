@@ -3,7 +3,7 @@
 // `k.effect("clang", "the sword hits metal")` leads to library/effects/hit_impact.vfx, which is laid at effects/hit_impact.vfx.
 //   node tools/library-files.mjs ASSETS OUT   writes OUT/library/… and says how many. tools/build-web.sh and tools/pack-assets.sh call it.
 import { existsSync, readFileSync } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { plain, sources } from './wasm/held.mjs'; import { copy, files as below } from './files.mjs'
 
@@ -66,11 +66,26 @@ export function worded(assets) {
   }
   return out
 }
+/** The art styles that recipes below `assets` or the code ask for and the finished game would not hold: [style, the first file that asks]. `without` are the parts of the engine that the build leaves
+ *  out (tools/wasm/held.mjs); without the part `styles` it holds none. A game without scenes has only its code asked, see `named`. */
+export function unheld(assets, without = '', root = ROOT) {
+  const all = below(assets), none = without.split(/\s+/).includes('styles'), out = new Map(), scenes = all.some(f => f.endsWith('.scene'))
+  const code = [...new Set([...sources(basename(dirname(resolve(assets)))) ?? [], ...all].map(f => resolve(f)))].filter(f => f.endsWith('.blood') && !/[\\/_]tests?\.blood$/.test(f))
+  for (const f of [...scenes ? all.filter(f => f.endsWith('.txt')) : [], ...code, ...named(assets, root).filter(f => f.endsWith('.txt')).map(f => join(root, f))]) {
+    const text = readFileSync(f, 'utf8')
+    for (const m of (f.endsWith('.blood') ? text.replace(/(^|\s)\/\/.*$/gm, '').replace(/\\n|(?<!=)"/g, '\n') : text).matchAll(STYLE))
+      if (!out.has(m[2]) && (none || ![join(root, 'library'), assets].some(d => existsSync(join(d, `styles/${m[2]}.style`))))) out.set(m[2], relative(root, f).replaceAll('\\', '/'))
+  }
+  return [...out]
+}
 export const twin = (assets, to) => { for (const [from, f] of twins(assets)) copy(from, join(to, f)) }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [assets, to] = process.argv.slice(2); if (!to) { console.error('usage: node tools/library-files.mjs ASSETS OUT'); process.exit(2) }
   const list = named(assets); for (const f of list) copy(join(ROOT, f), join(to, f))
   twin(assets, to)
+  // Without its style no such model can be built where the game runs, and only the console of the player would say so.
+  const left = unheld(assets, process.env.BONES_WITHOUT)
+  if (left.length) { console.error(`${left.map(([s, f]) => `${f} asks for the art style ${s}`).join(', ')}, and this build does not hold it: its models would be missing. ${/\bstyles\b/.test(process.env.BONES_WITHOUT ?? '') ? 'Build with BONES_WITH=styles, which keeps the art styles' : 'Look at the name: tools/bones style list'}.`); process.exit(1) }
   // The game's own file of that name counts first.
   const effects = shelved(worded(assets)).filter(n => !existsSync(join(assets, `effects/${n}.vfx`))); for (const n of effects) { copy(join(ROOT, `library/effects/${n}.vfx`), join(to, `effects/${n}.vfx`)); list.push(`effects/${n}.vfx`) }
   if (list.length) console.log(`from the library: ${list.join(', ')}`)

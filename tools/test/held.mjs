@@ -1,7 +1,7 @@
 // node tools/test/held.mjs: what decides, without building anything, what a browser build leaves out: what keeps parts of the engine out of a game (tools/wasm/held.mjs), tried on small games of its own,
 // what takes the comments out of shaders and page scripts (tools/wasm/lean.mjs), and which drawn looks come along (tools/web-styles.mjs). tools/test/size.mjs builds.
 import { readdirSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, statSync, rmSync } from 'node:fs'; import { execFileSync, spawn, spawnSync } from 'node:child_process'; import { tmpdir } from 'node:os'; import { join, dirname } from 'node:path'
-import { PARTS, named } from '../wasm/held.mjs'; import { shader, lean, seeks, page, SCRIPTS } from '../wasm/lean.mjs'; import * as art from '../web-styles.mjs'; import { packed } from '../web-version.mjs'
+import { PARTS, named, sources } from '../wasm/held.mjs'; import { shader, lean, seeks, page, SCRIPTS } from '../wasm/lean.mjs'; import * as art from '../web-styles.mjs'; import { packed } from '../web-version.mjs'
 /** Thousands of bytes of game.wasm in 0.6.0, as it was released; the three flat games after the 0.8 cut to shaders. */
 const bad = [], fail = s => { bad.push(s); console.error(`held: ${s}`) }
 
@@ -23,6 +23,9 @@ try {
   // Things to wear: by the call or by their list, whose files come as ready things and bring no reader but that of their pictures. `Frame.equip()` is something else.
   game('clad', { 'main.blood': 'let back = g.hero.equip(mut g.k, "hat")', 'assets/gear.txt': 'hat = helmet\naxe slot=main hand = file axe.txt size=2\n' }); expect('clad', 'gear forged'); game('horned', { 'main.blood': 'h.wear(mut k, line)', 'assets/gear.txt': 'hat slot=head = file horned.glb\n', 'assets/horned.glb': '' }); expect('horned', 'gear forged'); game('forged', { 'main.blood': 'k.gear = logic.Gear.read("axe slot=main hand = file axe.txt\\nhat slot=head = file horned.glb")', 'assets/horned.glb': '' }); expect('forged', 'models making gear forged crafted'); game('frame', { 'main.blood': 'f.equip()' }); expect('frame', '')
   game('dressed', { 'main.blood': 'let line = g.hero.worn()' }); expect('dressed', ''); game('folder', { 'package.blood': 'Package { name: "inside" }', 'main.blood': 'let s = "npc"' }); game('named', { 'main.blood': '' }, 'Dep { name: "inside" }'); expect('named', 'people dressing')
+  // Windows writes \ between folders. Listed so, on every machine, a game keeps the same parts, among them the art style that a recipe names.
+  game('windows', { 'assets/a.scene': 'entity a\n  model file=pine.txt\n', 'assets/pine.txt': 'model pine\nstyle art=low-poly\na: box 1\n', 'assets/bell.wav': '', 'assets/gear.txt': 'hat = file hat.txt\n', 'assets/grafts/list.txt': '', 'windows_tests.blood': 'let s = "vehicle name=truck"' })
+  { const keeps = list => Object.keys(PARTS).filter(p => named('windows', home, list)[p]).join(' '), there = keeps(), back = keeps((g, b) => sources(g, b).map(f => f.replaceAll('/', '\\'))); if (back !== there || !/\bstyles\b/.test(back) || !/\bforged\b/.test(back)) fail(`held.mjs keeps "${back}" for a game listed with \\, and "${there}" with /`) }
   game('sport', { 'contest.blood': 'let s = "vehicle name=truck"', 'tests.blood': 'let s = "npc"' }); expect('sport', 'wheels')
   // What draws scenes is compiled at the start unless no file opens one: each way to open one has to count.
   game('tiles', { 'main.blood': 'fn show(n: u32) {}\nif k.app.frame > 2 { k.show_flat(mut c) }' }); expect('tiles', '')
