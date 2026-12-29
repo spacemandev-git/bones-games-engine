@@ -1,0 +1,60 @@
+namespace realm
+
+fn sent(weather: net.Weather, into: bool, direct: bool) -> Vec<(u64, u8)> {
+    let (l, got): (Lag, Vec<(u64, u8)>) = (Lag { weather, dice: net.Rng { state: 5 } }, [])
+    for t in 0..2000u64 {
+        if t < 1000 && t % 5 == 0 { l.put(t, into, direct, [(t / 5).to_u8()]) }
+        assert l.take(t, !into) is .None
+        while l.take(t, into) is .Some(p) { got.push((t, p.data[0])) }
+    }
+    assert l.late.is_empty()
+    got
+}
+test "a pretended bad line: by WebSocket all comes once and in order, directly some is lost, doubled and overtaken" {
+    let sea = net.Weather.parse("100 40 10 10")
+    for into in [false, true] {
+        let whole = sent(sea, into, false)
+        assert whole.len() == 200
+        for i in 0..200u64 { assert whole[i].1.to_u64() == i && whole[i].0 >= i * 5 + 50 }
+        // What was lost held up what came after it.
+        assert whole.any({ p => p.0 > p.1.to_u64() * 5 + 90 + 200 })
+        let some = sent(sea, into, true)
+        let seen = Set.new<u8>()
+        for p in some { let _ = seen.insert(p.1) }
+        assert seen.len() < 195 && seen.len() > 150 && some.len() > seen.len()
+        assert [i for i in 1..some.len() if some[i].1 < some[i - 1].1].len() > 0
+        for p in some { assert p.0 >= p.1.to_u64() * 5 + 50 && p.0 <= p.1.to_u64() * 5 + 90 }
+    }
+    assert Lag {}.calm() && !Lag { weather: sea }.calm()
+}
+test "BONES_LAG for a visit: over UDP and WebSocket it comes in, plays and leaves, and says how long the server has been silent" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, plat.Net } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let (r, w) = (Realm.open(desk(dir.path(), 0, true))?, Diary {})
+        let visits: Vec<Visit> = [guest(r, "udp", 1), guest(r, "ws", 2)]
+        for v in mut visits { v.weather(net.Weather.parse("200 10 2 2")) }
+        let clock: u64 = 1000
+        assert until_in(mut r, mut w, mut visits, mut clock, 1200)? < 1200
+        assert visits[0].tell(5, [1, 2], true) && visits[1].tell(5, [1, 2, 3], true)
+        for _ in 0..90 { let _ = until_in(mut r, mut w, mut visits, mut clock, 1)? }
+        assert w.heard.len() == 2 && w.heard.contains(2) && w.heard.contains(3)
+        for v in visits { assert v.ping() >= 190 && v.silent() < 1500 }
+        // The server stands still. What is on its way still arrives.
+        let last = clock
+        while clock < last + 4000 {
+            clock += 17
+            for v in mut visits { v.pump(clock) }
+        }
+        for v in visits { assert v.state() == .In && v.silent() >= 3000 && v.silent() <= 5500 }
+        // A goodbye is not held up until nobody is there to send it.
+        for v in mut visits {
+            v.weather(net.Weather.parse("200"))
+            v.leave(clock)
+        }
+        for _ in 0..120 { let _ = until_in(mut r, mut w, mut visits, mut clock, 1)? }
+        assert r.players() == 0
+        r.close(mut w, mut blank())
+        while r.turn(mut w, mut blank())? {}
+    }
+}

@@ -79,6 +79,9 @@ pub struct Visit {
     /// The WebSocket broke, and the session goes on through the next one.
     broken: bool = false
     called: u64 = 0
+    /// When the server said anything last.
+    heard: u64 = 0
+    lag: Lag = Lag {}
     again: u64 = 0
     clock: u64 = 0
     owed: f64 = 0.0
@@ -107,16 +110,10 @@ pub fn Visit.open_as(url: str, key: str, game: str, version: u32, move pass: Pas
 /// `answer`. Until then nobody is called, however long that takes: when the site fails, say so with `no_answer`, or the visit waits for ever. A new key comes after that, after every
 /// lost connection, and when UDP was not heard.
 ///
-///   if v.wanted() is .Some(key) { asking = plat.Plat.file_start("/note?caller=$key") }          // in a browser; your page's own site, which knows who is logged in
-///   if asking != 0 {
-///       let n = plat.Plat.file_size(asking)                                      // -1: not there yet
-///       if n > 0 {
-///           let note = Vec.filled(n.to_u64(), 0u8)
-///           let _ = plat.Plat.file_read(asking, mut note)
-///           let _ = v.answer(.Signed { note: std.text.from_utf8_lossy(note) })
-///       } else if n != -1 { let _ = v.no_answer() }                              // no network, an error of the site, or nothing in it
-///       if n != -1 { asking = 0 }
-///   }
+///   if v.wanted() is .Some(key) { q = plat.Ask.start("https://example.org/note?caller=$key", headers: ["Authorization: Bearer $mine"]) }   // `q` begins as plat.Ask.none()
+///   if q.done() is .Some(a) { let _ = if a.good() { v.answer(.Signed { note: a.text() }) } else { v.no_answer() } }
+///
+/// `mine` is what the site gave this player's game when they linked it. A page of the site itself needs no such header: the browser sends the player's cookies.
 pub fn Visit.wanted(mut v: Visit) -> Option<str> {
     let dice = v.dice ?? return .None
     if v.asked || v.now == .Over { return .None }
@@ -196,6 +193,7 @@ fn Visit.hang_up(mut v: Visit) needs { plat.Net } {
     v.side = false
     if v.handle > 0 { plat.Net.close(v.handle) }
     v.handle = 0
+    v.lag.clear()
 }
 fn Visit.end(mut v: Visit, why: str, number: u16) {
     v.now = .Over
@@ -223,6 +221,7 @@ pub fn Visit.pump(mut v: Visit, now: u64) needs { plat.Net } {
         v.client.advance(ticks.to_f32())
     }
     v.clock = std.num.max(now, 1)
+    if v.heard == 0 { v.heard = v.clock }
     if v.now == .Over { return }
     if v.handle <= 0 {
         if now >= v.again { v.call(now) }
@@ -230,6 +229,7 @@ pub fn Visit.pump(mut v: Visit, now: u64) needs { plat.Net } {
     }
     v.take_in(now)
     if !v.udp { v.take_beside(now) }
+    while v.lag.take(now, true) is .Some(p) { if !v.hear(now, p.direct && !v.udp, p.data) { break } }
     v.read_mail(now)
     if v.now == .Over || v.handle <= 0 { return }
     if v.session.state is .Closed(why) {
@@ -252,6 +252,7 @@ pub fn Visit.pump(mut v: Visit, now: u64) needs { plat.Net } {
             plat.Net.close(v.handle)
             v.handle = plat.Net.ws(v.socket_url())
             v.homed = false
+            v.lag.clear()
             if v.handle <= 0 { v.lose(now, "The connection was lost.", net.NO_LINE) }
         }
         return
@@ -265,19 +266,29 @@ pub fn Visit.pump(mut v: Visit, now: u64) needs { plat.Net } {
 }
 fn Visit.take_in(mut v: Visit, now: u64) needs { plat.Net } {
     let from: Vec<u32> = [0, 0]
+    let room = std.mem.take(mut v.buffer)
     for _ in 0..512u32 {
-        let n = plat.Net.recv(v.handle, mut from, mut v.buffer)
-        if n < 0 { return }
+        let n = plat.Net.recv(v.handle, mut from, mut room)
+        if n < 0 { break }
         if v.udp && (from[0] != v.ip || from[1] != v.port) { continue }
         v.bytes_in += n.to_u64()
-        // The server began again. Not to be waited out: we call at once, on the way that worked, and only once for each time that we were in.
-        if v.uid != 0 && n == 5 && v.buffer[0..5] == forgotten(v.session.id) {
-            v.fails = if v.udp { 0 } else { 1 }
-            v.call(now)
-            return
-        }
-        if v.session.receive(now, v.buffer[0..n.to_u64()]) && !v.udp && !v.session.tried() { v.homed = true }
+        if !v.lag.calm() { v.lag.put(now, true, v.udp, room[0..n.to_u64()]) } else if !v.hear(now, false, room[0..n.to_u64()]) { break }
     }
+    v.buffer = room
+}
+/// A packet, from the line beside the WebSocket or not. False: we called anew, and nothing of before counts.
+fn Visit.hear(mut v: Visit, now: u64, beside: bool, data: [u8]) -> bool needs { plat.Net } {
+    // The server began again. Not to be waited out: we call at once, on the way that worked, and only once for each time that we were in.
+    if !beside && v.uid != 0 && data.len() == 5 && data == forgotten(v.session.id) {
+        v.fails = if v.udp { 0 } else { 1 }
+        v.call(now)
+        return false
+    }
+    if v.session.receive(now, data) {
+        v.heard = v.clock
+        if !beside && !v.udp && !v.session.tried() { v.homed = true }
+    }
+    true
 }
 /// What came on the line beside the WebSocket, and what is to be done about it. One is looked for while we are in the world, and given up when it
 /// says nothing for a second.
@@ -288,7 +299,7 @@ fn Visit.take_beside(mut v: Visit, now: u64) needs { plat.Net } {
     if v.beside.take_card() is .Some(card) { let _ = v.session.tell(CALL_CARD, std.bytes.of_str(card), true) }
     while v.beside.read(now) is .Some(data) {
         v.bytes_in += data.len()
-        let _ = v.session.receive(now, data)
+        if !v.lag.calm() { v.lag.put(now, true, true, data) } else { let _ = v.hear(now, true, data) }
     }
     // What went into it last did not arrive: it goes again now, over the WebSocket.
     if v.beside.silent(now) || lost { v.session.moved() }
@@ -365,8 +376,10 @@ pub fn Visit.flush(mut v: Visit, now: u64) needs { plat.Net } {
     }
     let out: Vec<Vec<u8>> = []
     v.session.flush(now, mut out)
-    for p in out { if if v.side { v.beside.send(now, p) } else { plat.Net.send(v.handle, v.ip, v.port, p) == 0 } { v.bytes_out += p.len() } }
+    for p in out { if v.lag.calm() { v.post(now, v.side, p) } else { v.lag.put(now, false, v.udp || v.side, p) } }
+    while v.lag.take(now, false) is .Some(p) { v.post(now, p.direct && !v.udp, p.data) }
 }
+fn Visit.post(mut v: Visit, now: u64, beside: bool, data: [u8]) needs { plat.Net } { if if beside { v.beside.send(now, data) } else { plat.Net.send(v.handle, v.ip, v.port, data) == 0 } { v.bytes_out += data.len() } }
 pub fn Visit.state(v: Visit) -> VisitState { v.now.clone() }
 /// How long `words` gives a notice.
 const NOTICE_MS: u64 = 30000
@@ -384,6 +397,17 @@ pub fn Visit.words(v: Visit) -> str {
 pub fn Visit.number(v: Visit) -> u16 { v.number }
 /// Round trip to the server in milliseconds.
 pub fn Visit.ping(v: Visit) -> u32 { v.session.rtt.to_u32() }
+/// Milliseconds since the server said anything, by the clock of `pump`; before its first word, since the first `pump`. In the world it speaks with every snapshot, so a few
+/// hundred are a bad line, and `ping` stands still meanwhile. For a sign on the screen, and for tests that ask whether both sides agree by now.
+pub fn Visit.silent(v: Visit) -> u64 { v.clock.saturating_sub(v.heard) }
+/// Acts out a bad line, there and back, over UDP, WebRTC and WebSocket alike. Set it before the first `pump`: `v.weather(net.Weather.parse(app.env("BONES_LAG") ?? ""))`, and
+/// BONES_LAG="120 20 5 1" is 120 ms round trip, up to 20 ms jitter each way, 5 % loss and 1 % repeats. The server needs nothing for it.
+pub fn Visit.weather(mut v: Visit, sea: net.Weather) needs { plat.Net } {
+    let dice: [u8; 8] = [0u8; 8]
+    plat.Net.random(mut dice)
+    v.lag.dice = net.Rng { state: std.bytes.load_u64_le(dice, 0) }
+    v.lag.weather = sea
+}
 /// Over UDP, or over a line of WebRTC, rather than a WebSocket: a lost packet holds up nothing.
 pub fn Visit.direct(v: Visit) -> bool { v.udp || v.side }
 /// Says goodbye, so that the world does not wait for us to come back.
@@ -392,6 +416,8 @@ pub fn Visit.leave(mut v: Visit, now: u64) needs { plat.Net } {
     // A browser that closes a line at once may leave out what was said last.
     v.side = v.side && plat.Net.state(v.handle) != 1
     v.flush(now)
+    // What is still on its way on a pretended line would go down with it.
+    while v.lag.take(now + LAG_MOST, false) is .Some(p) { v.post(now, p.direct && !v.udp, p.data) }
     v.hang_up()
     v.end("", 0)
 }

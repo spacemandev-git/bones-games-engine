@@ -84,7 +84,7 @@ const setting = (l, d) => { for (const s of d.sets) { const m = new RegExp(`\\b\
 /// The answer for one game and one wish: what is ready and where this game sets it first, then where the words stand, then the engine.
 export function change(name, wish) {
   gameOf(name); if (!wish?.trim()) throw new Refusal('say what to change', `bones guide --game ${name} "the jump: higher, and a second one in the air"`)
-  const dir = join(ROOT, 'games', name), files = walk(dir).filter(f => /\.(blood|scene|txt|level|pieces|style|sfx|vfx|mat|film)$/.test(f) && !/[\\/]package\.blood$/.test(f)).sort((a, b) => /\.blood$/.test(b) - /\.blood$/.test(a) || a.localeCompare(b))
+  const dir = join(ROOT, 'games', name), files = walk(dir).filter(f => /\.(blood|scene|txt|level|pieces|style|sfx|tune|vfx|mat|film)$/.test(f) && !/[\\/]package\.blood$/.test(f)).sort((a, b) => /\.blood$/.test(b) - /\.blood$/.test(a) || a.localeCompare(b))
   const read = f => readFileSync(f, 'utf8'), short = f => f.slice(dir.length + 1).replaceAll('\\', '/'), out = []
   const said = wish.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean), words = wanted(wish), degrees = [...new Set(said.map(degreeOf).filter(Boolean))], parts = PARTS.filter(p => said.some(w => p.said.has(w))).slice(0, 2)
   const main = files.find(f => short(f) === `${name}.blood`) ?? files.find(f => /\.blood$/.test(f) && !/_tests\.blood$/.test(f)), code = main ? read(main) : '', { fields, me } = own(code)
