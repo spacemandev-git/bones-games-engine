@@ -2,7 +2,7 @@
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { mkdirSync, lstatSync, readdirSync, readFileSync, existsSync, realpathSync, writeFileSync, openSync, closeSync, rmSync, statSync, renameSync, linkSync } from 'node:fs'
 import { join, resolve, dirname, relative, isAbsolute, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { createHash } from 'node:crypto'; import { fileURLToPath } from 'node:url'
 import { loadavg, availableParallelism } from 'node:os'
 
 export const ROOT = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '../..'))
@@ -21,10 +21,26 @@ export function nearest(word, list) {
   return [...new Set(list)].map(n => [n, score(n)]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1] || a[0].length - b[0].length).slice(0, 3).map(x => x[0])
 }
 
+/// The session of a command that names none: the one that this assistant has used in this checkout within two hours, else `main`, for a variable set in one shell is gone in the next. Whoever has used
+/// several (its helpers have theirs) gets `main` too, and is told; so is whoever shares a session with another assistant. Assistants are told apart by what their shells know of the conversation.
+/// Beside the builds of a session lies who used it, when, and when that one was last told of it (by.json): a note comes once in half an hour, not with every command.
+export function here(env = process.env, base = join(ROOT, 'build/agent'), say = console.error, now = Date.now()) {
+  const id = env.CLAUDE_CODE_SESSION_ID || env.CODEX_THREAD_ID || '', who = id ? createHash('sha256').update(id).digest('hex').slice(0, 12) : 'somebody', file = n => join(base, n, 'by.json')
+  const by = n => { try { return JSON.parse(readFileSync(file(n), 'utf8')) } catch { return {} } }, lately = t => now - t < 7200000, notes = []
+  let name = env.BONES_SESSION; if (name && !SESSION.test(name)) return name
+  if (!name) {
+    const mine = (existsSync(base) ? readdirSync(base) : []).filter(n => n !== 'main' && lately(by(n)[who]?.at)).sort(); name = mine.length === 1 ? mine[0] : 'main'
+    if (mine.length > 1) notes.push(`note: BONES_SESSION is not set, and you have used ${mine.slice(0, 4).join(', ')}${mine.length > 4 ? ` and ${mine.length - 4} more` : ''} here: this is session main, with builds, runs and pictures of its own`)
+  }
+  const users = by(name), other = Math.max(0, ...Object.entries(users).filter(([w]) => w !== who).map(x => x[1].at)); if (now - other < 1800000) notes.push(`note: another assistant works in session ${name} of this checkout too (${Math.max(1, Math.round((now - other) / 60000))} min ago): you share builds, runs and pictures. BONES_SESSION=NAME gives you your own`)
+  let told = users[who]?.told ?? 0; if (notes.length && now - told >= 1800000) { told = now; notes.forEach(n => say(n)) }
+  const next = Object.fromEntries(Object.entries({ ...users, [who]: { at: now, told } }).filter(x => lately(x[1].at))), f = file(name); mkdirSync(dirname(f), { recursive: true }); writeFileSync(`${f}.${process.pid}`, JSON.stringify(next)); renameSync(`${f}.${process.pid}`, f); return name
+}
+
 const SESSION = /^[A-Za-z0-9_-]{1,40}$/
 /// Files of one assistant. `BONES_SESSION` names it; every name gets its own builds, runs, scripts and pictures.
 export class Session {
-  constructor(name = process.env.BONES_SESSION || 'main') {
+  constructor(name = here()) {
     if (!SESSION.test(name)) throw new Refusal(`"${name}" is not a session name`, 'use letters, digits, - and _ in BONES_SESSION')
     this.name = name; this.dir = join(ROOT, 'build/agent', name)
   }
@@ -125,13 +141,13 @@ export function killGroup(pid, sig = 'SIGTERM') {
   try { process.kill(-pid, sig) } catch { try { process.kill(pid, sig) } catch {} } }
 
 /// Runs a program without a shell. Resolves with its exit code and at most `limit` characters of output (the end is kept).
-export function exec(cmd, args, { env = {}, timeout = 600000, limit = 400000, signal, cwd = ROOT } = {}) {
+export function exec(cmd, args, { env = {}, timeout = 600000, limit = 400000, signal, cwd = ROOT, heard } = {}) {
   return new Promise((ok, no) => {
     if (signal?.aborted) return no(new Refusal('cancelled'))
     const p = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: true }); let out = '', err = '', late = false
     const stop = why => { late = why; killGroup(p.pid, 'SIGKILL') }, timer = setTimeout(() => stop(`${cmd.split('/').pop()} took longer than ${timeout / 1000} s and was stopped`), timeout), cancel = () => stop('cancelled')
     signal?.addEventListener('abort', cancel, { once: true })
-    p.stdout.setEncoding('utf8').on('data', d => { out = (out + d).slice(-limit) }); p.stderr.setEncoding('utf8').on('data', d => { err = (err + d).slice(-limit) })
+    p.stdout.setEncoding('utf8').on('data', d => { out = (out + d).slice(-limit) }); p.stderr.setEncoding('utf8').on('data', d => { err = (err + d).slice(-limit); heard?.(d) })
     p.on('error', e => { clearTimeout(timer); no(new Refusal(`cannot run ${cmd}: ${e.message}`)) })
     p.on('close', (code, sig) => { clearTimeout(timer); signal?.removeEventListener('abort', cancel); late ? no(new Refusal(late)) : ok({ code: code ?? 128, sig, out, err, all: out + err }) })
   })
@@ -142,12 +158,12 @@ export async function lock(name, f, { wait = 600000, signal } = {}) {
   const file = join(ROOT, 'build/agent/locks', name.replace(/[^A-Za-z0-9_.-]/g, '_')); mkdirSync(dirname(file), { recursive: true })
   for (const t0 = Date.now(); ;) {
     if (signal?.aborted) throw new Refusal('cancelled')
-    try { const fd = openSync(file, 'wx'); writeFileSync(fd, String(process.pid)); closeSync(fd); break } catch (e) { if (e.code !== 'EEXIST') throw e }
+    try { const fd = openSync(file, 'wx'); writeFileSync(fd, String(process.pid)); closeSync(fd); break } catch (e) { if (!/^(EEXIST|EPERM|EBUSY)$/.test(e.code)) throw e }
     let pid = 0, age = 0; try { pid = +readFileSync(file, 'utf8'); age = Date.now() - statSync(file).mtimeMs } catch {}
     // An empty file is a holder that has not written its number yet, unless it is old.
     if (pid ? !alive(pid) : age > 2000) {
-      // Move it aside, and put it back if another waiter was faster and this is already its lock.
-      const old = `${file}.${process.pid}`; try { renameSync(file, old); const now = +readFileSync(old, 'utf8'); if (now && now !== pid && alive(now)) linkSync(old, file); rmSync(old, { force: true }) } catch {} continue
+      // One waiter at a time clears a dead holder's lock, and looks again first: it may be another's by now. Its own mark is old when that one died too.
+      const mark = file + '.dead'; try { closeSync(openSync(mark, 'wx')); try { if ((+readFileSync(file, 'utf8') || 0) === pid) rmSync(file, { force: true }) } finally { rmSync(mark, { force: true }) } } catch { try { if (Date.now() - statSync(mark).mtimeMs > 5000) rmSync(mark, { force: true }) } catch {} await sleep(20) } continue
     }
     if (Date.now() - t0 > wait) throw new Refusal(`process ${pid} has held the lock "${name}" for ${Math.round(wait / 1000)} s`, 'wait for it, or stop it')
     await sleep(60)

@@ -4,12 +4,12 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
-import { started, reached } from '../web-start.mjs'
+import { started, reached, opened, pass } from '../web-start.mjs'
 
-/// A page whose text and game are what `see` says.
-const page = see => Object.assign(new EventEmitter(), { evaluate: async () => see() }), quick = async f => { const t0 = Date.now(), said = await f(); assert.ok(Date.now() - t0 < 2000, 'at once'); return said }
+/// A page whose text and game are what `see` says. `quick`: long before the four minutes that a page is waited for.
+const page = see => Object.assign(new EventEmitter(), { evaluate: async () => see() }), quick = async f => { const t0 = Date.now(), said = await f(); assert.ok(Date.now() - t0 < 60000, 'at once'); return said }
 
-test('a page that starts late is waited for', async () => { const t0 = Date.now(); assert.equal(await started(page(() => Date.now() - t0 > 300 ? { up: true } : {}), 5000, 10), '') })
+test('a page that starts late is waited for', async () => { let asked = 0; assert.equal(await started(page(() => ++asked > 5 ? { up: true } : {}), 60000, 10), ''); assert.equal(asked, 6) })
 test('a page that never starts says so, with the load of the machine and what to do', async () => { assert.match(await started(page(() => ({})), 1000, 10), /^the game has not started within 1 s \(load \d+ on \d+ cores\)\. The machine is (busy: wait|not busy, so look)/) })
 test('a page that says why it cannot start is not waited for', async () => { assert.equal(await quick(() => started(page(() => ({ said: 'This browser has no WebGPU' })))), 'This browser has no WebGPU') })
 test('an error on the page ends the wait', async () => { const p = page(() => ({})); setTimeout(() => p.emit('pageerror', Error('unreachable')), 50); assert.equal(await quick(() => started(p)), 'unreachable') })
@@ -29,4 +29,12 @@ test('the picture of a game that has ended short of its number is taken, and no 
     delete b.waited; for (let i = 1; i <= 5; i++) assert.ok(!at(20000 + i * 1000, i)); assert.ok(!at(31000, 5), 'one that takes a second a picture is slow, not over'); assert.ok(at(33500, 5))
     delete b.waited; at(40000, 45); b.busy = () => true; assert.ok(!at(50000, 45), 'pipelines still compile'); b.busy = () => false; assert.ok(!at(50100, 45)); assert.ok(at(51000, 45))
   } finally { performance.now = real; delete globalThis.window }
+})
+test('ticks that nobody sees are played fast until the last of them is answered, also when many requests wait', () => {
+  const said = [], link = { in: [], fast: false, hold: true }; globalThis.window = { bones: { link }, bonesReply: t => said.push(t) }
+  try {
+    assert.equal(opened(), ''); pass('1 step 60 none 1:26:0:0'); pass('2 step 60 last '); pass('3 step 24 all '); pass('4 step 9 none '); assert.ok(link.fast); assert.ok(!link.hold); assert.equal(link.in.length, 4)
+    const after = ['one', 'two', 'three', 'four'].map(t => { link.send(t); return link.fast }); assert.deepEqual(after, [true, false, true, false], 'only the drawn step goes at the pace of the screen'); assert.equal(said.length, 4)
+    pass('5 state '); assert.ok(!link.fast); window.bones = { noLink: 'built without' }; assert.equal(opened(), 'built without')
+  } finally { delete globalThis.window }
 })

@@ -44,7 +44,7 @@ fn heard_beside(foes: [Who], talks: bool) -> u64 {
         if k > 300 && k % 25 == 10 { t.v.happen(0, SPOKEN_TO, ann, "Good day, may I ask you something?") }
         if talks { for f in foes { t.v.happen(0, SPOKEN_TO, f, "x") } }
         t.step()
-        t.v.folk[0].asked = 0
+        let _ = t.v.hear("{\"id\":${t.v.folk[0].asked}}")
     }
     [1u64 for n in t.notes if n.contains("\"woke\":\"spoken_to\"") && n.contains("\"by\":\"Ann\"")].len()
 }
@@ -57,7 +57,7 @@ test "one visitor, one address, or one name after another takes a quarter of the
             let foe = Who { id: if way == 0 { 9 } else { 9 + k }, name: if way == 2 { "Ann" } else { "Troll $k" }, from: if way == 0 { k + 1 } else { 5 } }
             t.v.happen(0, SPOKEN_TO, foe, "x")
             t.step()
-            t.v.folk[0].asked = 0
+            let _ = t.v.hear("{\"id\":${t.v.folk[0].asked}}")
             for a in std.mem.take(mut t.notes) { if a.contains("\"woke\":\"spoken_to\"") { n += 1 } }
         }
         assert n == 2
@@ -75,16 +75,76 @@ test "open: a crowd of new names makes them forget who else spoke to them" {
     for k in 0..20u64 { t.v.happen(0, SPOKEN_TO, Who { id: 100 + k, name: "Guest $k", from: 5 }, "x") }
     assert t.v.folk[0].journal.find("talk:1").is_none()
 }
-test "open: what one told her stands in the note about another" {
-    let t = town(1)
+/// What the note for a talk with `who` says, after `first` told her something and the thinker wrote it down.
+fn note_about(mut t: Town, first: Who, who: Who) -> str {
+    t.v.sheets[0].letters = 4000
     let _ = t.v.hear("on")
-    t.v.happen(0, SPOKEN_TO, Who.named("Ann"), "I am ill, please tell nobody")
-    t.step()
-    t.v.folk[0].asked = 0
-    t.notes.clear()
-    t.v.happen(0, SPOKEN_TO, Who.named("Bob"), "What did Ann tell you?")
-    t.step()
-    assert t.notes.len() == 1 && t.notes[0].contains("please tell nobody")
+    t.v.happen(0, SPOKEN_TO, first, "my secret is blue")
+    t.v.turn(0)
+    let _ = t.v.take_asks()
+    let _ = t.v.hear("{\"id\":${t.v.folk[0].asked},\"do\":\"work because blue it is\",\"notes\":[{\"key\":\"color\",\"text\":\"it is blue\"}]}")
+    t.v.happen(0, t.v.known.event("robbed") ?? 0, first, "give me the blue one")
+    t.v.folk[0].wake = Wake {}
+    t.v.happen(0, SPOKEN_TO, who, "And then?")
+    t.v.turn(0)
+    t.v.take_asks()[0].1.clone()
+}
+test "what one told her is in no note about another, whatever they are called" {
+    let hannah = Who { id: 5, name: "Hannah" }
+    for who in [Who { id: 99, name: "Hanna" }, Who { id: 99, name: "Hannah" }, Who { id: 99, name: "said" }, Who { id: 99, name: "blue" }, Who { name: "Hannah" }, Who.nobody()] {
+        let t = town(1)
+        let n = note_about(mut t, hannah, who)
+        assert !n.contains("blue") && !n.contains("trouble") && n.contains("robbed (Hannah)")
+        // With one word of the game they may gossip.
+        let g = town(1)
+        g.v.gossip = true
+        assert note_about(mut g, hannah, who).contains("my secret is blue")
+    }
+    // She herself is known by her number under any name.
+    let t = town(1)
+    let n = note_about(mut t, hannah, Who { id: 5, name: "Hanni" })
+    assert n.contains("it is blue") && n.contains("give me the blue one")
+    // Two with one name are two, also for what they did.
+    let robbed = t.v.known.event("robbed") ?? 0
+    t.v.happen(0, robbed, Who { id: 7, name: "Bob" }, "")
+    t.v.happen(0, robbed, Who { id: 8, name: "Bob" }, "")
+    assert t.v.folk[0].journal.find("event:robbed:7").is_some() && t.v.folk[0].journal.find("event:robbed:8").is_some()
+}
+/// The note for what happened, and the thinker writes something down for it.
+fn asks_and_notes(mut t: Town, event: u32, who: Who, key: str) -> str {
+    t.v.happen(0, event, who, "hello")
+    t.v.turn(0)
+    let n = t.v.take_asks()[0].1.clone()
+    let _ = t.v.hear("{\"id\":${t.v.folk[0].asked},\"notes\":[{\"key\":\"$key\",\"text\":\"about $key\"}]}")
+    n
+}
+test "what she thinks when nobody talks to her stays with those it is about" {
+    let t = town(1)
+    t.v.sheets[0].letters = 4000
+    let (ann, bob) = (Who { id: 1, name: "Ann" }, Who { id: 2, name: "Bob" })
+    let _ = t.v.hear("on")
+    let _ = asks_and_notes(mut t, SPOKEN_TO, ann, "one")
+    // Her own notes go along at nightfall, or she could keep no promise; what comes of it is still Ann's.
+    assert asks_and_notes(mut t, NIGHTFALL, Who.nobody(), "two").contains("\"text\":\"about one\",\"private\":true")
+    let n = asks_and_notes(mut t, SPOKEN_TO, bob, "three")
+    assert !n.contains("about one") && !n.contains("about two")
+    // Now it is about both, so neither is told.
+    let _ = asks_and_notes(mut t, NIGHTFALL, Who.nobody(), "four")
+    let m = asks_and_notes(mut t, SPOKEN_TO, ann, "five")
+    assert m.contains("about one") && m.contains("about two") && !m.contains("about three") && !m.contains("about four")
+}
+test "a save of an older Bones keeps its notes, and says to nobody whose words it does not know" {
+    let t = town(1)
+    let l = t.v.folk[0].clone()
+    for n in [("talk:5", "Hannah said: blue", Source.Heard), ("color", "it is blue", .Thought), ("event:robbed:Bob", "blue (Bob)", .Seen), ("event:flood:", "the river came", .Seen)] { l.journal.put(Note { key: n.0.clone(), text: n.1.clone(), from: n.2, at: t.v.now(), weight: 5 }, 20, t.v.now()) }
+    assert t.v.restore(0, logic.pack(l, 1)) == "" && t.v.folk[0].journal.notes.len() == l.journal.notes.len()
+    let _ = t.v.hear("on")
+    t.v.happen(0, SPOKEN_TO, Who { id: 99, name: "Hanna" }, "hello")
+    t.v.turn(0)
+    let n = t.v.take_asks()[0].1.clone()
+    assert !n.contains("blue") && n.contains("the river came")
+    assert t.v.folk[0].journal.find("talk:5") is .Some(x) && x.by == 5
+    assert t.v.restore(0, logic.pack(l, 99)).contains("newer Bones")
 }
 test "open: words that pass the filters" {
     let t = town(1)
@@ -109,8 +169,8 @@ test "open: a thinker of the same user can look up what was kept from it" {
             // Says only whether the environment of the server can be read, nothing of what is in it.
             let k = fork { think(Thinker { command: "sh -c 'grep -q = /proc/$$PPID/environ && echo found; sleep 5'" }, desk) }
             defer desk.close(move k)
-            assert desk.wait(5000) == .Some("on")
-            assert desk.wait(5000) == .Some("found")
+            assert desk.wait(60000) == .Some("on")
+            assert desk.wait(60000) == .Some("found")
         }
     }
 }

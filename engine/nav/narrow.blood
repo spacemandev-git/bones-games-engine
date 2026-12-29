@@ -1,0 +1,128 @@
+namespace nav
+
+/// Ground that the walker of a mesh gets to and a wider body does not.
+@derive(Copy) pub struct Narrow {
+    pub at: math.Vec3
+    /// How much of it lies there, square metres.
+    pub area: f32
+}
+@derive(Copy) struct Stand { i: i32, j: i32, at: math.Vec3, by: Spot, tight: bool }
+/// Where ways are narrower than `wide` metres, the largest places first: doors, gaps, slivers behind things. For tests of a plan; it bakes the world a second time. To about one
+/// voxel; a corner sharper than a right angle counts as narrow. With `World.entrance` only ground is looked at that somebody can reach.
+pub fn Mesh.narrower_than(m: Mesh, w: World, wide: f32) -> Vec<Narrow> needs { std.tasks.Tasks } {
+    let (own, half) = (m.bake.walker.radius, wide * 0.5)
+    let cell = m.bake.cell.max(half / 16.0)
+    if !(half - cell * 0.5 > own) { return [] }
+    let broad = Mesh.bake(w, Bake { cell, walker: Walker { radius: half - cell * 0.5, jump_up: 0.0, jump_far: 0.0, drop: 0.0, ..m.bake.walker }, ..m.bake })
+    broad.lost = []
+    // In a right angle the wide one stands so much farther from the corner.
+    let reach = (half - own) * 1.4143 + cell
+    let step = (wide / 6.0).max(m.bake.cell).min(own * 1.5)
+    // The ground in small squares, and where the wide one stands who is nearest to each.
+    let (all, next, head): (Vec<Stand>, Vec<u32>, Map<u64, u32>) = ([], [], Map.new())
+    for t in 0..m.tiles.len() {
+        let q = m.tiles[t]
+        for p in q.poly {
+            if m.is_lost(t, p) { continue }
+            for i in (p.lo.x / step).ceil().to_i32()..=(p.hi.x / step).floor().to_i32() { for j in (p.lo.z / step).ceil().to_i32()..=(p.hi.z / step).floor().to_i32() {
+                let (x, z) = (i.to_f32() * step, j.to_f32() * step)
+                if q.closest(p, x, z).0 > 0.0 { continue }
+                let at = math.Vec3.new(x, q.flat_height(p, x, z), z)
+                let by = broad.nearest(at, reach)
+                let k = cell_key(i, j)
+                next.push(head.get_cloned(k) ?? NOWHERE)
+                head.insert(k, all.len().to_u32())
+                all.push(Stand { i, j, at, by, tight: !by.found() })
+            } }
+        }
+    }
+    // Between two squares side by side the wide one has to get from the one place to the other, if need be round a corner: in a door they lie before it and behind it.
+    let find = Search.new()
+    for s in 0..all.len() {
+        for (di, dj) in [(1i32, 0i32), (0i32, 1i32)] {
+            let o = head.get_cloned(cell_key(all[s].i + di, all[s].j + dj)) ?? NOWHERE
+            while o != NOWHERE {
+                let (a, b) = (all[s], all[o.to_u64()])
+                if (a.at.y - b.at.y).abs() < m.bake.walker.height && a.by.found() && b.by.found() && broad.parted(mut find, a.by, b.by) {
+                    all[s].tight = true
+                    all[o.to_u64()].tight = true
+                }
+                o = next[o.to_u64()]
+            }
+        }
+    }
+    let out: Vec<Narrow> = []
+    let done: Vec<bool> = [!q.tight for q in all]
+    for s in 0..all.len() {
+        if done[s] { continue }
+        done[s] = true
+        let patch: Vec<u64> = [s]
+        let mid = math.Vec3.ZERO
+        let k: u64 = 0
+        while k < patch.len() {
+            let q = all[patch[k]]
+            mid = mid.add(q.at)
+            k += 1
+            for dj in -1..=1i32 { for di in -1..=1i32 {
+                let o = head.get_cloned(cell_key(q.i + di, q.j + dj)) ?? NOWHERE
+                while o != NOWHERE {
+                    let e = o.to_u64()
+                    if !done[e] && (all[e].at.y - q.at.y).abs() < m.bake.walker.height {
+                        done[e] = true
+                        patch.push(e)
+                    }
+                    o = next[e]
+                }
+            } }
+        }
+        mid = mid.scale(1.0 / patch.len().to_f32())
+        let best = all[s].at
+        for q in patch { if all[q].at.distance_sq(mid) < best.distance_sq(mid) { best = all[q].at } }
+        out.push(Narrow { at: best, area: patch.len().to_f32() * step * step })
+    }
+    sorting.by(mut out) { a, b => if a.area > b.area { .Less } else if a.area < b.area { .Greater } else { .Equal } }
+    out
+}
+fn Mesh.parted(m: Mesh, mut s: Search, a: Spot, b: Spot) -> bool {
+    if m.part(a) != m.part(b) { return true }
+    if m.raycast(a, b.pos, Filter {}).t >= 1.0 { return false }
+    m.path_between(mut s, a, b, Filter {}).length > a.pos.distance(b.pos) * 2.0 + m.bake.cell
+}
+fn cell_key(i: i32, j: i32) -> u64 { std.i32.cast_unsigned(i).to_u64() << 32 | std.i32.cast_unsigned(j).to_u64() }
+
+/// How far outside of a shape somebody `height` metres tall is who stands with the middle of their feet at `p`: metres on the map, below 0 inside of a closed mesh, infinite when
+/// all of it lies above or below them. Whoever is as wide as a walker is clear of it from `Walker.radius` on. For one question; `phys.World.closest` is quicker for many.
+pub fn World.outside(w: World, shape: u32, p: math.Vec3, height: f32) -> f32 {
+    let s = w.shapes[shape.to_u64()]
+    let m = w.meshes[s.mesh.to_u64()]
+    let best = std.f32.INFINITY
+    // Faces over their middle, and whether one goes through them.
+    let (over, through): (u32, bool) = (0, false)
+    let (v, row): (Vec<f32>, Vec<f32>) = (Vec.filled(36, 0.0f32), Vec.filled(36, 0.0f32))
+    let (cap, spare): (Vec<f32>, Vec<f32>) = (Vec.filled(36, 0.0f32), Vec.filled(36, 0.0f32))
+    for t in 0..m.triangle_count() {
+        // Seen from where they stand.
+        for k in 0..3u64 {
+            let q = s.at.transform_point3(m.at(m.idx[t * 3 + k].to_u64())).sub(p)
+            v[k * 3] = q.x
+            v[k * 3 + 1] = q.y
+            v[k * 3 + 2] = q.z
+        }
+        if inside(0.0, 0.0, v) {
+            let (e, f) = (math.Vec3.new(v[3] - v[0], v[4] - v[1], v[5] - v[2]), math.Vec3.new(v[6] - v[0], v[7] - v[1], v[8] - v[2]))
+            let n = e.cross(f)
+            let y = if n.y != 0.0 { v[1] + (n.x * v[0] + n.z * v[2]) / n.y } else { 0.0 }
+            if y > height * 0.5 { over += 1 }
+            if y > TOUCH && y < height { through = true }
+        }
+        let (_, a) = cut(v, 3, 1, TOUCH, mut spare, mut row)
+        if a < 3 { continue }
+        let (c, _) = cut(row, a, 1, height, mut cap, mut spare)
+        if c < 3 { continue }
+        for k in 0..c {
+            let o = (k + 1) % c
+            best = best.min(seg_dist2(0.0, 0.0, cap[k * 3], cap[k * 3 + 2], cap[o * 3], cap[o * 3 + 2]))
+        }
+    }
+    if through || over % 2 == 1 { -best.sqrt() } else { best.sqrt() }
+}

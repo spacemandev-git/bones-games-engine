@@ -1,0 +1,45 @@
+/// A bad line acted out between a visit and its server: `Visit.weather`.
+namespace realm
+
+/// A packet on its way. `direct`: by UDP or WebRTC, where packets get lost and overtake each other; otherwise the WebSocket, where nothing does.
+struct Late { due: u64, into: bool, direct: bool, data: Vec<u8> }
+struct Lag {
+    weather: net.Weather = net.Weather {}
+    dice: net.Rng = net.Rng { state: 0 }
+    late: Vec<Late> = []
+    /// When the last packet of the WebSocket arrives, out and in.
+    last_out: u64 = 0
+    last_in: u64 = 0
+}
+/// How long TCP waits at least before it sends something again.
+const RESEND_MS: u64 = 200
+/// No packet is on its way for longer than this.
+const LAG_MOST: u64 = 60000
+fn Lag.calm(l: Lag) -> bool { l.late.is_empty() && l.weather.latency == 0 && l.weather.jitter == 0 && l.weather.loss <= 0.0 && l.weather.repeat <= 0.0 }
+fn Lag.clear(mut l: Lag) {
+    l.late.clear()
+    l.last_out = 0
+    l.last_in = 0
+}
+fn Lag.put(mut l: Lag, now: u64, into: bool, direct: bool, data: [u8]) {
+    let (way, uneven) = (l.weather.latency.to_u64(), l.weather.jitter.to_u64() + 1)
+    let due = now + way + l.dice.below(uneven)
+    let lost = l.dice.unit() * 100.0 < l.weather.loss
+    if direct {
+        if lost { return }
+        if l.dice.unit() * 100.0 < l.weather.repeat { l.late.push(Late { due: now + way + l.dice.below(uneven), into, direct, data: data.to_vec() }) }
+    } else {
+        // It is sent again, and all that comes after it waits.
+        if lost { due += way * 2 + RESEND_MS }
+        due = std.num.min(std.num.max(due, if into { l.last_in } else { l.last_out }), now + LAG_MOST)
+        if into { l.last_in = due } else { l.last_out = due }
+    }
+    l.late.push(Late { due, into, direct, data: data.to_vec() })
+}
+/// The next that has arrived by `now`, coming in or going out.
+fn Lag.take(mut l: Lag, now: u64, into: bool) -> Option<Late> {
+    let best = l.late.len()
+    for i in 0..l.late.len() { if l.late[i].into == into && l.late[i].due <= now && (best == l.late.len() || l.late[i].due < l.late[best].due) { best = i } }
+    if best == l.late.len() { return .None }
+    .Some(l.late.remove(best) ?? return .None)
+}

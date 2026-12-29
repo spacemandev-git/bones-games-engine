@@ -897,6 +897,27 @@ fn Batch.rows_for(mut b: Batch, n: u32) -> u32 {
     for _ in 0..n * 20 { b.materials.push(0.0) }
     from
 }
+/// Gives a model other textures and materials under the same handle: `m` is the same model with finer pictures, or with others. Whoever draws it goes on as before.
+/// Call it before the pushes of a frame. What is placed (`place`) or trimmed keeps its look: `trouble` says so, and nothing changes.
+pub fn Batch.retexture(mut b: Batch, model: u32, m: geo.Model) needs { rhi.Host } {
+    let i = model.to_u64()
+    if i >= b.owned.len() || !b.owned[i].live { return }
+    let placed = false
+    for k in 1..b.lots.len() { if b.lots[k].live && b.lots[k].model == model { placed = true } }
+    if placed || b.owned[i].trims.len() > 0 || b.owned[i].of != NONE || !(b.waiting(model) is .None) {
+        b.trouble = "\"${m.name}\" is placed, trimmed or still awaited: it cannot be given other textures"
+        return
+    }
+    let other = b.add(m).to_u64()
+    let parts = std.mem.take(mut b.models[other])
+    let own = std.mem.replace(mut b.owned[other], Own {})
+    b.models[other] = std.mem.replace(mut b.models[i], move parts)
+    b.owned[other] = std.mem.replace(mut b.owned[i], move own)
+    let l = b.ladder_of[other]
+    b.ladder_of[other] = b.ladder_of[i]
+    b.ladder_of[i] = l
+    b.remove(other.to_u32())
+}
 /// Takes a model out of the batch, with everything of it that was pushed or placed. Its memory and its handle are used again
 /// by a later `add`. Levels that come and go need this; what is only out of sight does not.
 pub fn Batch.remove(mut b: Batch, model: u32) needs { rhi.Host } {
@@ -1157,6 +1178,7 @@ fn Batch.wear(mut b: Batch, all: [(u32, u32, Vec<u32>)]) needs { rhi.Host } {
 impl geo.Crowd for Batch {
     fn push_skinned(mut b: Self, model: u32, m: math.Mat4, joints: [math.Mat4]) { Batch.push_skinned(mut b, model, m, joints) }
     fn push_posed(mut b: Self, model: u32, m: math.Mat4, nodes: [math.Mat4], weights: [Vec<f32>]) { Batch.push_posed(mut b, model, m, nodes, weights) }
+    fn tint(mut b: Self, model: u32, material: u32, tint: math.Vec4) { Batch.tint(mut b, model, material, tint) }
     fn dye(mut b: Self, model: u32, m: geo.Model) {
         let all = b.painted(model, m)
         b.dyed.push(all)
@@ -1517,6 +1539,27 @@ pub fn Batch.push_skinned_tinted(mut b: Batch, model: u32, m: math.Mat4, joints:
         let q = b.parts[p.to_u64()]
         let (at, ball): (math.Mat4, Option<Ball>) = if q.kind == RIGID { (m.mul(q.local), .None) } else { (m, .Some(if stood is .Some(_) { b.stay.balls[balls + k].moved(m) } else { carried(q.centre, q.radius, m, joints) })) }
         b.put(p, at, shade, bend, ball, swell)
+    }
+}
+/// Gives one material of a model another tint in the copy that was pushed last, however it was pushed: a coat in the colours of a team. Call it right after the push,
+/// once for each material; the others keep the tint of the push.
+pub fn Batch.tint(mut b: Batch, model: u32, material: u32, tint: math.Vec4) {
+    let m = model.to_u64()
+    if m >= b.owned.len() || material >= b.owned[m].rows { return }
+    let row = b.owned[m].first + material
+    let left = b.models[m].len()
+    // The copy lies at the end, its parts in the order of the model.
+    let i = b.count
+    while i > 0 && left > 0 {
+        let p = b.part_of[i - 1]
+        while left > 0 && b.models[m][left - 1] != p { left -= 1 }
+        if left == 0 { return }
+        left -= 1
+        i -= 1
+        if b.parts[p.to_u64()].material == row {
+            b.words[i * 16 + 14] = half2(tint.x, tint.y)
+            b.words[i * 16 + 15] = half2(tint.z, tint.w)
+        }
     }
 }
 /// A ball around a skinned mesh: every vertex lies between the places its joints would carry the whole mesh to.
@@ -2013,7 +2056,7 @@ fn Batch.bind(b: Batch, mut c: rhi.Cmd, p: Part, outline: bool) {
 fn Part.indices(p: Part, mut c: rhi.Cmd, ib: rhi.Buffer) { if p.short { c.indices_u16(ib) } else { c.indices(ib) } }
 /// What the pass being recorded has bound. `picks` asks for the indices sorted into heaps and `step` is the mesh that is drawn, as `Part.step` counts them; `vb` and `ib` are bound, for parts of one page share them. `rolls`: the call goes over a list. `list`: what of a run is seen, where that may be worth one.
 /// `extra` the corners that copies in this call have too many because they came along with finer ones.
-struct Pen { pipe: u32 = 0, lot: u32 = NONE, part: u32 = NONE, casting: bool = false, from: u32 = 0, to: u32 = 0, picks: bool = false, step: u64 = 0, extra: u64 = 0, vb: u32 = 0, ib: u32 = 0, rolls: bool = false, lists: bool = false, list: Vec<Stretch> = [], heeds: bool = false, moves: bool = false, sum: u64 = 0, pushed: u32 = 0 }
+struct Pen { pipe: u32 = 0, lot: u32 = NONE, part: u32 = NONE, casting: bool = false, from: u32 = 0, to: u32 = 0, picks: bool = false, step: u64 = 0, extra: u64 = 0, vb: u32 = 0, ib: u32 = 0, rolls: bool = false, lists: bool = false, list: Vec<Stretch> = [], heeds: bool = false, eye: Option<View> = Option.None, moves: bool = false, sum: u64 = 0, pushed: u32 = 0 }
 /// Notes what of the pushed things moves fast, for the shadow maps that are not drawn in every picture. Known by its place in the list: when something comes or goes, one picture goes by.
 fn Batch.note_fast(mut b: Batch) {
     b.fast.clear()
@@ -2027,18 +2070,28 @@ fn Batch.note_fast(mut b: Batch) {
 /// Among more pushed copies nobody looks for fast ones.
 const FAST_AMONG: u64 = 2048
 /// So many pushed copies in one shadow pass are looked at one by one, whether they stand where they stood. More count as moving.
-const STANDING: u32 = 512
-/// Notes what the words of a shadow pass do not tell of `n` copies from slot `first` on.
+const STANDING: u32 = 2048
+/// Notes what the words of a shadow pass do not tell of `n` copies from slot `first` on. A copy that the map does not hold leaves no trace in it, though it may be drawn along with
+/// others of its kind: a coin that turns at the other end of a village.
 @inline(never) fn Batch.heed(b: Batch, mut pen: Pen, lot: u64, part: u32, first: u32, n: u32) {
     if !pen.heeds || pen.moves { return }
     if lot == 0 { pen.pushed += n }
     pen.moves = pen.pushed > STANDING || b.parts[part.to_u64()].kind != RIGID
     if lot != 0 || pen.moves { return }
     let w = b.sent().view_of()
-    for i in first.to_u64() * 8..(first + n).to_u64() * 8 {
-        let (x, y) = (w[i * 2], w[i * 2 + 1])
-        // The matrix is three rows, then come two pairs that are no lengths.
-        pen.sum = mixed(pen.sum, if i % 8 < 6 { about(x).to_u64() << 32 | about(y).to_u64() } else { x.to_u64() << 32 | y.to_u64() })
+    let (at, radius) = (b.parts[part.to_u64()].centre, b.parts[part.to_u64()].radius)
+    for s in first.to_u64()..(first + n).to_u64() {
+        if pen.eye is .Some(v) {
+            let m = w[s * 16..s * 16 + 12]
+            let (x, y, z) = ([std.f32.from_bits(m[0]), std.f32.from_bits(m[4]), std.f32.from_bits(m[8])], [std.f32.from_bits(m[1]), std.f32.from_bits(m[5]), std.f32.from_bits(m[9])], [std.f32.from_bits(m[2]), std.f32.from_bits(m[6]), std.f32.from_bits(m[10])])
+            let here = math.Vec3.new(x[0] * at.x + y[0] * at.y + z[0] * at.z + std.f32.from_bits(m[3]), x[1] * at.x + y[1] * at.y + z[1] * at.z + std.f32.from_bits(m[7]), x[2] * at.x + y[2] * at.y + z[2] * at.z + std.f32.from_bits(m[11]))
+            if v.holds(here, radius * widest(x, y, z)) is .Out { continue }
+        }
+        for i in s * 8..s * 8 + 8 {
+            let (x, y) = (w[i * 2], w[i * 2 + 1])
+            // The matrix is three rows, then come two pairs that are no lengths.
+            pen.sum = mixed(pen.sum, if i % 8 < 6 { about(x).to_u64() << 32 | about(y).to_u64() } else { x.to_u64() << 32 | y.to_u64() })
+        }
     }
 }
 /// A number of a matrix to half a millimetre: a crate that physics has laid down still creeps by a few thousandths of that.
@@ -2340,7 +2393,7 @@ fn Batch.record(b: Batch, mut c: rhi.Cmd, mut pen: Pen, work: [(u32, u64)], far:
 pub fn combed(n: math.Vec3, way: math.Vec3) -> f32 { geo.combed(n, way) }
 /// Inside `Frame.begin_shadow`.
 pub fn Batch.cast(b: Batch, mut c: rhi.Cmd) {
-    let (from, pen) = (c.words.len(), Pen { heeds: true })
+    let (from, pen) = (c.words.len(), Pen { heeds: true, eye: view_of(c) })
     b.record(mut c, mut pen, [(0, 2), (1, 3), (LOOK_FAR, 2)], b.far_cast)
     let haste: f32 = 0.0
     if b.fast.len() > 0 && view_of(c) is .Some(v) { for x in b.fast { if x.1 > haste && v.sees(x.0.at, x.0.radius) { haste = x.1 } } }

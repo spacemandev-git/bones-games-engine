@@ -7,7 +7,7 @@ For each package what it is for and the smallest code that works: the functions 
 ## Pictures
 
 ### gfx, geo: meshes, light, materials
-Always there. The ready shapes are `geo.box` and `geo.sphere`, stretched by the matrix you push; any other shape is a `model` recipe or your own triangles (`Mesh.add`, `Mesh.tri`; see `spiky` in `games/first_game`). `Batch` draws models and meshes; `Frame.post` holds exposure, bloom, depth of field and `target_ms` for dynamic resolution.
+Always there. The ready shapes are `geo.box` and `geo.sphere`, stretched by the matrix you push; any other shape is a `model` recipe or your own triangles (`Mesh.add`, `Mesh.tri`; see `spiky` in `docs/FIRST_GAME.md`). `Batch` draws models and meshes; `Frame.post` holds exposure, bloom, depth of field and `target_ms` for dynamic resolution.
 ```blood
 fn red_ball(mut b: gfx.Batch) -> u32 needs { rhi.Host } {
     b.add_mesh(geo.sphere(0.5, 48), geo.Material { albedo: math.Vec3.new(0.7, 0.05, 0.03), rough: 0.35, clearcoat: 1.0 })
