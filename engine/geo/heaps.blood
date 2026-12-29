@@ -75,12 +75,12 @@ fn cut(at: [math.Vec3], mut order: [u32], mut rest: Vec<u32>, from: u64, to: u64
     if k == to { from } else { k }
 }
 /// Sorts the triangles of a mesh into heaps of at most `most`. Gives the corners in their new order, for the index buffer, and the heaps, counted in corners:
-/// `Cmd.draw_indexed(heap.count, 1, heap.first, 0, …)` draws one. The mesh stays as it is, and drawn whole it looks the same.
+/// `Cmd.draw_indexed(heap.count, 1, heap.first, 0, …)` draws one. In each the outer ones come first, see `outer_first`. The mesh stays as it is, and drawn whole it looks the same.
 pub fn Mesh.heaps(m: Mesh, most: u64) -> (Vec<u32>, Vec<Heap>) {
-    let n = m.triangle_count()
-    let (order, ends) = sorted([m.at(m.idx[t * 3].to_u64()).add(m.at(m.idx[t * 3 + 1].to_u64())).add(m.at(m.idx[t * 3 + 2].to_u64())) for t in 0..n], most)
+    let (n, outer) = (m.triangle_count(), outer_first(m.idx, m.pos))
+    let (order, ends) = sorted([m.at(outer[t * 3].to_u64()).add(m.at(outer[t * 3 + 1].to_u64())).add(m.at(outer[t * 3 + 2].to_u64())) for t in 0..n], most)
     let idx: Vec<u32> = Vec.filled(n * 3, 0u32)
-    for i in 0..n { for k in 0..3u64 { idx[i * 3 + k] = m.idx[order[i].to_u64() * 3 + k] } }
+    for i in 0..n { for k in 0..3u64 { idx[i * 3 + k] = outer[order[i].to_u64() * 3 + k] } }
     let out: Vec<Heap> = Vec.with_capacity(ends.len())
     let corners = [m.at(i.to_u64()) for i in idx]
     let from: u64 = 0
@@ -90,6 +90,43 @@ pub fn Mesh.heaps(m: Mesh, most: u64) -> (Vec<u32>, Vec<Heap>) {
     }
     (idx, out)
 }
+/// The triangles of a mesh in an order in which it hides much of itself: first those that lie farthest out in the direction they face, last those that look inwards. Drawn so, the outside of a
+/// house comes before its rooms from wherever one looks, and a card lights few pixels that are painted over. Triangles of one plane keep the order they had, for there the order may show.
+pub fn outer_first(idx: [u32], pos: [f32]) -> Vec<u32> {
+    let n = idx.len() / 3
+    if n < 2 || n * 3 != idx.len() { return idx.to_vec() }
+    let lo = place(pos, idx[0])
+    let hi = lo
+    for i in idx {
+        lo = lo.min(place(pos, i))
+        hi = hi.max(place(pos, i))
+    }
+    let (mid, far) = (lo.add(hi).scale(0.5), std.f32.max(hi.distance(lo) * 0.5, 0.000001))
+    // Triangles that follow each other and share corners stay together, for a card keeps the corners that it moved last. Of such a patch counts how far out it lies on average.
+    let patches: Vec<(i32, u32, u32)> = []
+    let (from, sum, area): (u64, f32, f32) = (0, 0.0, 0.0)
+    for t in 0..=n {
+        if t == n || (t > from && !idx[t * 3..t * 3 + 3].any { i => idx[std.num.max(t * 3, from * 3 + KEPT) - KEPT..t * 3].any { q => q == i } }) {
+            // In steps, so that rounding does not part what lies in one plane.
+            patches.push(((sum / std.f32.max(area * far, 1.0e-30) * -8192.0).round().to_i32(), from.to_u32(), t.to_u32()))
+            from = t
+            sum = 0.0
+            area = 0.0
+        }
+        if t == n { break }
+        let a = place(pos, idx[t * 3])
+        let across = place(pos, idx[t * 3 + 1]).sub(a).cross(place(pos, idx[t * 3 + 2]).sub(a))
+        sum += across.dot(a.sub(mid))
+        area += across.length()
+    }
+    patches.sort()
+    let out: Vec<u32> = Vec.with_capacity(n * 3)
+    for p in patches { for i in p.1.to_u64() * 3..p.2.to_u64() * 3 { out.push(idx[i]) } }
+    out
+}
+/// Corners that a card remembers, about.
+const KEPT: u64 = 24
+@inline(always) fn place(pos: [f32], i: u32) -> math.Vec3 { math.Vec3.new(pos[i.to_u64() * 3], pos[i.to_u64() * 3 + 1], pos[i.to_u64() * 3 + 2]) }
 
 test "heaps hold neighbours, each thing once and in its order" {
     // Two crowds far apart, mixed.
@@ -136,5 +173,25 @@ test "a mesh in heaps has the same triangles, and each heap holds its own" {
     old.sort()
     new.sort()
     assert old == new
+}
+test "a mesh shows its outside first, and one plane keeps its order" {
+    // A room in a box, made before the walls round it; on the lid two patches in one plane.
+    let (inner, outer) = (box(math.Vec3.splat(1.0)), box(math.Vec3.splat(2.0)))
+    let pos = inner.pos.clone()
+    pos.append_copy(outer.pos)
+    let idx = inner.idx.clone()
+    for i in outer.idx { idx.push(i + inner.vertex_count().to_u32()) }
+    let lid = outer.idx.len() / 3
+    let sorted = outer_first(idx, pos)
+    assert sorted.len() == idx.len()
+    for t in 0..lid { assert sorted[t * 3].to_u64() >= inner.vertex_count() && sorted[t * 3] == idx[(t + inner.idx.len() / 3) * 3] }
+    // Turned inside out it comes last.
+    let turned = outer.idx.clone()
+    turned.reverse()
+    for i in inner.idx { turned.push(i + outer.vertex_count().to_u32()) }
+    let both = outer.pos.clone()
+    both.append_copy(inner.pos)
+    assert outer_first(turned, both)[0].to_u64() >= outer.vertex_count()
+    assert outer_first([0, 1, 2], outer.pos) == [0, 1, 2]
 }
 fn corner_triples(v: [u32]) -> Vec<u64> { [(v[t * 3].to_u64() << 40) | (v[t * 3 + 1].to_u64() << 20) | v[t * 3 + 2].to_u64() for t in 0..v.len() / 3] }

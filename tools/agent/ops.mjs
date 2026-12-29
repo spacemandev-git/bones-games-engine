@@ -20,6 +20,7 @@ import { ORGAN } from './organ.mjs'
 import { GRAFT } from './graft.mjs'
 import { UI } from './ui.mjs'
 import { FEATURE } from './feature.mjs'
+import { TEAM } from './team.mjs'
 import { FONT } from './font.mjs'
 import { WORDS } from './words.mjs'
 import { PUPPET } from './puppet.mjs'
@@ -360,7 +361,7 @@ export const OPS = {
   },
   go: {
     about: 'After every edit of a game, in one call: check, its own tests, playtest and a picture of where the best run ended. A step that is wrong answers in full, and after a wrong check or test nothing else is run.',
-    args: { game: GAME, play: { type: 'string', about: 'input for the playtest to play first, as in playtest' }, web: { type: 'boolean', about: 'playtest and picture of the browser build, too' }, full: { type: 'boolean', about: 'with the builds that players get: a minute longer; before you hand a game in' } },
+    args: { game: GAME, play: { type: 'string', about: 'input for the playtest to play first, as in playtest' }, web: { type: 'boolean', about: 'playtest and picture of the browser build, too' }, full: { type: 'boolean', about: 'with the builds that players get and the whole search: a minute longer; before you hand a game in' } },
     run: async (ctx, a) => {
       game(a.game); const lines = [], head = t => t.split('\n')[0], left = step => { const all = ['check', 'tests', 'playtest', 'picture'], rest = all.slice(all.indexOf(step) + 1); return rest.length ? `\nnot run: ${rest.join(', ')}` : '' }
       // What does not need each other runs side by side: while the game is checked its tests are built, and the programs to play it with. Whoever finds a fault first ends the rest; the check has the first word.
@@ -372,7 +373,7 @@ export const OPS = {
       let s, at; const film = best => { at = best?.frames > 40 ? best.frames - 20 : best?.frames; s = begin(() => OPS.screenshot.run(quick, { game: a.game, web: a.web, ...(at ? { script: best.replay, frame: at, env: best.env } : {}) })) }
       // Its page loads while the way is looked for.
       const soon = env => { if (a.web) target(quick, a.game, true).then(t => ahead(ctx.session, a.game, paused({ ...t, size: sized(), env: settings(a.game, env), shaders: true }))).catch(() => {}) }
-      const played = begin(() => OPS.playtest.run({ ...quick, best: film, soon }, { game: a.game, play: a.play, web: a.web }))
+      const played = begin(() => OPS.playtest.run({ ...quick, best: film, soon }, { game: a.game, play: a.play, web: a.web, full: a.full }))
       try { lines.push('check: ' + (await checked).text.replace(/^ok: /, '')) } catch (e) { return stop('check', e) }
       try { const t = await tested; lines.push('tests: ' + (/has no tests yet/.test(t) ? `none yet; a first one goes into games/${a.game}/${a.game}_tests.blood` : head(t).replace(/^ok: /, ''))) } catch (e) { return stop('tests', e) }
       // Played to its goals, where the game names any.
@@ -388,10 +389,10 @@ export const OPS = {
   },
   playtest: {
     about: 'Plays the game by itself, thousands of ticks a second, towards its goals, and reports crashes, falls, stuck players, soft locks, dead controls, unreachable goals, silent sounds, slow frames, GPU errors, broken numbers and non-determinism, each with time, picture and a replayable input file, and what the game logged in the best run. With web the browser build must come to the same states.',
-    args: { game: GAME, strategy: { type: 'string', choices: ['all', 'seek', 'climb', 'monkey', 'scripted'], about: 'all (default); seek walks to markers, climb searches at random for shorter distances, monkey presses anything, scripted only plays the input' }, play: PLAY, script: SCRIPT, seconds: { type: 'number', about: 'game time to try each goal for, default 60' }, spike: { type: 'number', about: 'a frame slower than this many ms is a spike, default 25' }, web: { type: 'boolean', about: 'also in the browser build: every control with real keys and pad, the best run, page and GPU errors' }, draw: DRAW, pad: { type: 'boolean', about: 'plays on a gamepad instead of the keys' }, paths: { type: 'boolean', about: 'also write where the player went in every run, as text' }, env: ENV },
+    args: { game: GAME, strategy: { type: 'string', choices: ['all', 'seek', 'climb', 'monkey', 'scripted'], about: 'all (default); seek walks to markers, climb searches at random for shorter distances, monkey presses anything, scripted only plays the input' }, play: PLAY, script: SCRIPT, seconds: { type: 'number', about: 'game time to try each goal for, default 60' }, spike: { type: 'number', about: 'a frame slower than this many ms is a spike, default 25' }, web: { type: 'boolean', about: 'also in the browser build: every control with real keys and pad, the best run, page and GPU errors' }, draw: DRAW, pad: { type: 'boolean', about: 'plays on a gamepad instead of the keys' }, paths: { type: 'boolean', about: 'also write where the player went in every run, as text' }, full: { type: 'boolean', about: 'looks for a way anew, though the one that won last time still wins' }, env: ENV },
     run: async (ctx, a) => {
       game(a.game); { const m = mute(a.game); if (m) throw new Refusal(`${a.game} cannot be playtested: ${m[0]}`, `${m[1]}. The playtester wants player, control, goal and marker, too. Without them: bones screenshot ${a.game} --play "hold W 1s"`) } if (a.strategy === 'scripted' && a.play === undefined && a.script === undefined) throw new Refusal('the scripted strategy needs play or script'); const env = settings(a.game, a.env); if (a.play !== undefined && a.script !== undefined) throw new Refusal('give play or script, not both')
-      const { web } = a.web ? await target(ctx, a.game, true) : {}, { exe } = await target(ctx, a.game, false), r = await playtest(ctx, a.game, { exe, web, draw: a.draw, pad: a.pad, paths: a.paths, env, strategy: a.strategy, seconds: range(a.seconds ?? 60, 5, 600, 'seconds'), spike: a.spike, script: a.script !== undefined ? readText(a.script) : a.play }); return { ok: r.ok, text: r.text, images: r.images.slice(0, 6), replay: r.replay, frames: r.frames }
+      const { web } = a.web ? await target(ctx, a.game, true) : {}, { exe } = await target(ctx, a.game, false), r = await playtest(ctx, a.game, { exe, web, again: !a.full, draw: a.draw, pad: a.pad, paths: a.paths, env, strategy: a.strategy, seconds: range(a.seconds ?? 60, 5, 600, 'seconds'), spike: a.spike, script: a.script !== undefined ? readText(a.script) : a.play }); return { ok: r.ok, text: r.text, images: r.images.slice(0, 6), replay: r.replay, frames: r.frames }
     }
   },
   record: {
@@ -424,7 +425,7 @@ export const OPS = {
       const r = await exec('build/players', words, { signal: ctx.signal, timeout: 86400000 }); return { ok: r.code === 0, text: r.all.trim().split('\n').slice(-60).join('\n') }
     }
   },
-  ...MAKE, ...CHARACTER, ...LIBRARY, ...ORGAN, ...GRAFT, ...UI, ...FEATURE, ...PUPPET, ...VIDEO, ...FONT, ...WORDS, ...PHONE, ...PACK,
+  ...MAKE, ...CHARACTER, ...LIBRARY, ...ORGAN, ...GRAFT, ...UI, ...FEATURE, ...TEAM, ...PUPPET, ...VIDEO, ...FONT, ...WORDS, ...PHONE, ...PACK,
   ...preflight({ session, target, complaints, shotFile }),
   guide
 }

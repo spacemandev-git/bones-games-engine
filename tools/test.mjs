@@ -98,7 +98,7 @@ if (co.files) {
   for (const p of some) {
     p.dep = depends(p); const cast = p.tests.some(rules.spare); if (cast) p.dep.shapes = rules.ofShapes(co, pkgs, host).key; if (flags.fresh) continue
     const own = store.get(p.dep.key), free = store.get(p.dep.free), short = cast && !names.length ? store.get(p.dep.shapes) : new Map()
-    p.todo = p.tests.filter(t => { const was = own.get(t) ?? (pure.has(t) ? free.get(t) : undefined); if (was) kept.set(t, was); else if (rules.spare(t) && short.has(t)) spared++; else return true; return false })
+    p.todo = p.tests.filter(t => { const was = own.get(t) ?? (pure.has(t) ? free.get(t) : undefined); if (was) kept.set(t, was); else if (rules.spare(t) && short.has(t) || rules.rare(t) && !names.length) spared++; else return true; return false })
   }
 }
 const closed = {}; for (const p of some) { p.todo ??= p.tests; if (WIN) for (const [why, re] of Object.entries(CLOSED)) { const n = p.todo.length; p.todo = p.todo.filter(t => !re.test(t)); if (n > p.todo.length) closed[why] = n - p.todo.length } }
@@ -132,7 +132,7 @@ const SYSTEM = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }[process.pla
 /// What was not run, and since when that is known.
 const before = () => {
   const t = [...kept.keys()].filter(k => !k.startsWith('suite ') || pkgs.has(k)).length, all = [...kept.values()], when = all.map(p => p.when).sort(), far = all.filter(p => p.where !== 'here'), day = w => new Date(w + 'Z').toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-  return [all.length && `not run again: ${t} tests and ${all.length - t} suites that passed with the same content, ${day(when[0])}${when.at(-1) === when[0] ? '' : ` to ${day(when.at(-1))}`}${far.length ? `, ${far.length} of them on ${[...new Set(far.map(p => p.where))].join(' and ')}` : ''}`, spared && `${spared} cases of cast left out until a character changes`, out && `NOT RUN on ${SYSTEM}: ${out}`].filter(Boolean).map(l => '; ' + l).join('')
+  return [all.length && `not run again: ${t} tests and ${all.length - t} suites that passed with the same content, ${day(when[0])}${when.at(-1) === when[0] ? '' : ` to ${day(when.at(-1))}`}${far.length ? `, ${far.length} of them on ${[...new Set(far.map(p => p.where))].join(' and ')}` : ''}`, spared && `${spared} long cases left to --fresh${some.some(p => p.dep?.shapes) ? ', or until a character changes' : ''}`, out && `NOT RUN on ${SYSTEM}: ${out}`].filter(Boolean).map(l => '; ' + l).join('')
 }
 if (flags.list) {
   for (const j of jobs) console.log(`${j.name}${flags.v ? ` (at most ${minutes(j)} minutes)` : ''}${j.tests ? `: ${j.tests.length} tests of ${j.says}` : ''}`)

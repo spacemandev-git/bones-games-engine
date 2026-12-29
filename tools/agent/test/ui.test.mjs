@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { ROOT, Session } from '../core.mjs'
 import { misread } from '../recipes.mjs'
 import { create, kinds } from '../build.mjs'
+import { writeEmpty } from '../empty.mjs'
 import { UI, graft, ready, screenNames, shapes } from '../ui.mjs'
 import { load } from '../png.mjs'
 import { scratch, sweep } from './scratch.mjs'
@@ -89,6 +90,12 @@ test('every ready screen goes into every kit starter, once, and tells what is in
     const { head, lost } = screenNames(G); assert.deepEqual(lost, [], k); for (const [n, t] of [['bag', 'Bag'], ['shop', 'Shop'], ['skills', 'Skills'], ['abilities', 'Abilities'], ['hud', 'Hud'], ['chest', 'Chest']]) assert.match(head, new RegExp(`^screen ${n} ${t}$`, 'm'), `${k} ${n}`)
     assert.throws(() => graft(G, 'bag', 'bag', all.bag), /already/)
   }
+})
+test('in a game with features a screen changes features.blood and not the main file', () => {
+  rmSync(dir, { recursive: true, force: true }); writeEmpty(dir, G, 'third'); const main = readFileSync(join(dir, G + '.blood'), 'utf8'), all = ready(); for (const n of ['bag', 'abilities', 'wardrobe']) graft(G, n, n, all[n]); graft(G, 'bag', 'chest', all.bag)
+  const t = readFileSync(join(dir, 'features.blood'), 'utf8'), code = readFileSync(join(dir, 'chest.blood'), 'utf8'); assert.equal(readFileSync(join(dir, G + '.blood'), 'utf8'), main.replace(/kit\.Hero\.new\((mut \w+, mut [\w.]+), anim\.HumanDesc \{\s*\}, /, 'kit.Hero.cast($1, "wayfarer", cast.Options {}, ')); assert.equal(t.match(/screens: kit\.Screens/g).length, 1)
+  for (const l of ['bag: Bag = Bag.sample()', 'chest: Chest = Chest.sample()', 'if now is .Draw { g.bag_screen() }', 'if now is .Open { abilities_keys(mut g.k) }']) assert.equal(t.split(`\n    ${l}\n`).length, 2, l)
+  assert.match(code, /g\.features\.screens\.show\(mut g\.k, "chest", g\.features\.chest\)/); assert.doesNotMatch(code, /\bg\.(screens|chest)\b/); const { head, lost } = screenNames(G); assert.deepEqual(lost, []); assert.match(head, /^screen chest Chest$/m); assert.throws(() => graft(G, 'bag', 'bag', all.bag), /struct Features already/)
 })
 test('the ready screens are in order in every theme and size, and are drawn with their sample', async () => {
   for (const n of Object.keys(ready())) { const r = await UI.ui.run(ctx, { do: 'check', what: n }); assert.ok(r.ok, r.text) }

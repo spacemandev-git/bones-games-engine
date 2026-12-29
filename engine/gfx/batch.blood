@@ -1284,7 +1284,7 @@ fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], shelves: [(u64, b
         thin.push(Thin { first: (m.idx.len() + more.len()).to_u32(), count: q.0.len().to_u32(), pixel: q.1 / THIN_PIXELS, texel: q.1 / THIN_PIXELS * CASTING, shut: false })
         for i in q.0 { more.push(i) }
     } }
-    let whole = m.idx.clone()
+    let whole = if look == 0 && kind != BENT { geo.outer_first(m.idx, m.pos) } else { m.idx.clone() }
     for i in more { whole.push(i) }
     if order.len() > 0 { for i in more { order.push(i) } }
     let ib = if paged { rhi.Buffer {} } else { index_buffer(whole, short, level) }
@@ -1292,7 +1292,7 @@ fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], shelves: [(u64, b
     let scale = largest_scale(local)
     let glass = if n == 0 { 0 } else if k.alpha is .Blend { half2(0.03 * scale * std.f32.min(box.max.x - box.min.x, std.f32.min(box.max.y - box.min.y, box.max.z - box.min.z)) + 0.0001, 0.0) } else { glass_bits(box.max.sub(box.min).scale(scale)) }
     let part = Part { vb: if paged { rhi.Buffer {} } else { rhi.buffer_u32(v, if level { rhi.BUF_VERTEX | rhi.BUF_COPY_SRC } else { rhi.BUF_VERTEX }) }, asked: !level, alike: if level { alike_of(v, m.idx, joints, shelves[which].0 != 0) } else { 0 }, words: v.len(), skin, ib, outline, count: m.idx.len().to_u32(), short, look, casts: k.casts, material: base + which.to_u32(), shelf: shelves[which].0, local, centre, radius, half: if n == 0 { math.Vec3.ZERO } else { box.max.sub(box.min).scale(0.5) }, glass, pane, flat, vertices: n.to_u32(), heaped, heap_ib: if heaped { index_buffer(sorted, short, level) } else { rhi.Buffer {} }, thin, each: thin.len() > 0, stamp: b.changed + 1, kind, morph, lit: k.emissive_tex < 0 && std.num.max(k.emissive.x, std.num.max(k.emissive.y, k.emissive.z)) >= 0.5, paint, ink: paint && k.contour > 0.0, living: living || written, rich, bare, leant, seamless: tight, front, home: is_identity(local) }
-    if paged { b.settle(mut part, v, m.idx, order) }
+    if paged { b.settle(mut part, v, whole, order) }
     let id = b.keep_part(part)
     // What shows its front only needs no verdict.
     if tight && !front {
@@ -2184,6 +2184,8 @@ fn Batch.pick(b: Batch, mut c: rhi.Cmd, mut pen: Pen, lot: u64, part: u32, pipe:
         to = h.first + h.count
     }
     if to > from {
+        // All of them: then in the order in which the whole mesh hides most of itself.
+        pen.picks = to - from < b.parts[part.to_u64()].count
         b.ink(mut c, mut pen, lot, part, pipe)
         c.draw_indexed(to - from, 1, from, 0, slot)
     }
@@ -2233,35 +2235,103 @@ fn Batch.choose(b: Batch, view: Option<View>) -> Vec<Vec<Vec<u8>>> {
     if !b.lots.any({ l => l.herds.len() > 0 }) { return [] }
     [[l.levels(h, b.ladders[h.ladder.to_u64()], view, b.detail) for h in l.herds] for l in b.lots]
 }
-/// The runs of solid things in the order in which the camera's pass draws them: near ones first, so that what they hide is not lit only to be painted over. A run counts
-/// as far as the group of its copies that ends nearest: a ground, whose ball holds everything on it, then comes last. Distances go in steps of a fifth, and in one step the
-/// old order stays: a pass that is the same from frame to frame is recorded once.
-fn Batch.nearest_first(b: Batch, lots: [u64], view: Option<View>) -> Vec<(u32, u64, u64)> {
-    let out: Vec<(u32, u64, u64)> = []
+/// One stretch of copies that a pass draws: a run of a lot or, where the model has levels, copies side by side that show the same step.
+@derive(Copy) struct Turn { key: u64 = 0, lot: u64, run: u64 = 0, herd: u32 = NONE, part: u32 = NONE, first: u32 = 0, from: u64 = 0, to: u64 = 0 }
+/// The solid things in the order in which the camera's pass draws them: near ones first, so that what they hide is not lit only to be painted over. A run counts
+/// as near as its nearest group of copies, see `View.nearest`. Distances go in steps of a fifth, and in one step the
+/// old order stays: a pass that is the same from frame to frame is recorded once. What lies flat under the eye comes after all that stands, see `View.lies`.
+fn Batch.nearest_first(b: Batch, lots: [u64], chosen: [Vec<Vec<u8>>], view: Option<View>) -> Vec<Turn> {
+    let out: Vec<Turn> = []
     let .Some(v) = view else { return out }
     for l in lots {
         let lot = b.lot_at(l)
         if lot.group.id == 0 { continue }
         for r in 0..lot.runs.len() {
             let run = lot.runs[r]
-            if b.parts[run.part.to_u64()].look != 0 { continue }
+            let part = b.parts[run.part.to_u64()]
+            if part.look != 0 { continue }
             let chunks = (run.count.to_u64() + CHUNK - 1) / CHUNK
-            if v.nearest(lot.chunks[run.chunk..run.chunk + chunks]) is .Some(near) { out.push((near, l, r)) }
+            if v.nearest(lot.chunks[run.chunk..run.chunk + chunks]) is .Some(near) { out.push(Turn { key: v.lies(part.half, lot.chunks[run.chunk].radius, lot.chunks[run.chunk].at.y + part.half.y) | near.to_u64() << 32, lot: l, run: r }) }
+        }
+        if lot.herds.len() > 0 {
+            let from = out.len()
+            b.stretches(l, chosen[l], 0, 0, view, mut out)
+            for i in from..out.len() {
+                let q = out[i]
+                let herd = lot.herds[q.herd.to_u64()]
+                let part = b.parts[q.part.to_u64()]
+                let balls = lot.balls[herd.ball + q.from..herd.ball + q.to]
+                out[i].key = v.lies(part.half, balls[0].radius, balls[0].at.y + part.centre.y - b.ladders[herd.ladder.to_u64()].centre.y + part.half.y) | (v.nearest(balls) ?? 255).to_u64() << 32
+            }
         }
         if l < b.lots.len() { continue }
         let sheet = b.sheets[l - b.lots.len()]
-        for r in 0..sheet.rows.len() { if b.parts[sheet.rows[r].part.to_u64()].look == 0 { if v.nearest(sheet.rows[r].chunks) is .Some(near) { out.push((near, l, lot.runs.len() + r)) } } }
+        for r in 0..sheet.rows.len() { if b.parts[sheet.rows[r].part.to_u64()].look == 0 { if v.nearest(sheet.rows[r].chunks) is .Some(near) { out.push(Turn { key: near.to_u64() << 32, lot: l, run: lot.runs.len() + r }) } } }
     }
-    sorting.by(mut out) { p, q => if p.0 != q.0 { p.0.cmp(q.0) } else if p.1 != q.1 { p.1.cmp(q.1) } else { p.2.cmp(q.2) } }
-    out
+    // Those with the same key keep the order in which they came.
+    let order: Vec<(u64, u32)> = [(out[i].key, i.to_u32()) for i in 0..out.len()]
+    order.sort()
+    [out[q.1.to_u64()] for q in order]
 }
-/// Where the group that ends nearest ends, in steps of a fifth. None if all are out of sight.
+/// What a large flat thing that the eye looks down on adds to its place in the order: floors come after all that stands on them, and the larger after the smaller, for a ground
+/// lies under floors. In one step of distance the higher comes first: tiles before the bed that they lie in. `radius` is that of its group, `top` how high it reaches.
+fn View.lies(v: View, half: math.Vec3, radius: f32, top: f32) -> u64 {
+    if radius < 2.0 || half.y > std.f32.min(half.x, half.z) * 0.35 || v.eye.y <= top { return 0 }
+    1 << 48 | (radius.log2() * 2.0).to_u64() << 40 | std.f32.clamp(1.0e6 - top * 100.0, 0.0, 2.0e6).to_u64()
+}
+/// The stretches of a lot's herds with this look, in the order of their steps.
+fn Batch.stretches(b: Batch, l: u64, chosen: [Vec<u8>], look: u32, pipe: u64, view: Option<View>, mut out: Vec<Turn>) {
+    let lot = b.lot_at(l)
+    for h in 0..lot.herds.len() {
+        let herd = lot.herds[h]
+        let steps = chosen[h]
+        let k: u64 = 0
+        for s in 0..b.ladders[herd.ladder.to_u64()].steps.len() {
+            for p in b.ladders[herd.ladder.to_u64()].steps[s].parts {
+                let part = b.parts[p.to_u64()]
+                k += 1
+                if !b.wanted(part, look, pipe, view) || (part.hidden && pipe != 2 && pipe != 3) { continue }
+                let i: u64 = 0
+                while i < steps.len() {
+                    let from = i
+                    while i < steps.len() && steps[i].to_u64() == s { i += 1 }
+                    if i > from { out.push(Turn { lot: l, herd: h.to_u32(), part: p, first: herd.first[k - 1], from, to: i }) }
+                    i += 1
+                }
+            }
+        }
+    }
+}
+fn Batch.record_stretch(b: Batch, mut c: rhi.Cmd, mut pen: Pen, q: Turn, look: u32, pipe: u64, view: Option<View>, far: rhi.Pipeline) {
+    let lot = b.lot_at(q.lot)
+    let herd = lot.herds[q.herd.to_u64()]
+    let part = b.parts[q.part.to_u64()]
+    let (n, first) = ((q.to - q.from).to_u32(), q.first + q.from.to_u32())
+    if look == LOOK_FAR {
+        b.ink(mut c, mut pen, q.lot, q.part, far)
+        c.draw_range(6, n, 0, first)
+        b.heed(mut pen, q.lot, q.part, first, n)
+        return
+    }
+    let away = pipe == 0 && herd.upright && (part.front || part.shut && if view is .Some(v) { v.outside(lot.balls[herd.ball + q.from..herd.ball + q.to]) } else { false })
+    let with = if away { b.shut_pipe(part) } else { b.pipe_for(part, pipe) }
+    if part.heaped && view is .Some(v) { for i in q.from..q.to {
+        let one = lot.balls[herd.ball + i]
+        let slot = q.first + i.to_u32()
+        if v.holds(one.at, one.radius) is .Whole { b.span(mut c, mut pen, q.lot, q.part, with, slot, 1, false) } else { b.pick(mut c, mut pen, q.lot, q.part, with, slot, v) }
+    } } else { b.span(mut c, mut pen, q.lot, q.part, with, first, n, false) }
+    b.flush(mut c, mut pen, q.lot, q.part, with)
+}
+/// Where the nearest group in sight begins, as a step. None if all are out of sight.
 fn View.nearest(v: View, chunks: [Ball]) -> Option<u32> {
-    let far: f32 = 1.0e12
-    for q in chunks { if v.sees(q.at, q.radius) { far = std.f32.min(far, v.ahead(q.at) + q.radius) } }
-    if far >= 1.0e12 { return .None }
-    .Some(if v.even > 0.0 { (std.f32.max(far, 0.0) / v.even * 12.0).to_u32() } else { ((std.f32.max(far, 0.01) * 100.0).log2() * 4.0).to_u32() })
+    let near: f32 = 1.0e12
+    for q in chunks { if v.sees(q.at, q.radius) { near = std.f32.min(near, v.begins(q)) } }
+    if near >= 1.0e12 { .None } else { .Some(v.step(near)) }
 }
+/// How far away a group begins: a house comes before the rooms that it hides. One round the eye counts as far as it ends.
+fn View.begins(v: View, q: Ball) -> f32 { v.ahead(q.at) + if q.at.distance_sq(v.eye) > q.radius * q.radius { -q.radius } else { q.radius } }
+/// A distance in steps of a fifth, 0 to 255.
+fn View.step(v: View, far: f32) -> u32 { std.num.min(if v.even > 0.0 { (std.f32.max(far, 0.0) / v.even * 12.0).to_u32() } else { ((std.f32.max(far, 0.01) * 100.0).log2() * 4.0).to_u32() }, 255) }
 /// One run of copies, as far as a view sees it.
 fn Batch.record_run(b: Batch, mut c: rhi.Cmd, mut pen: Pen, l: u64, r: u64, look: u32, pipe: u64, view: Option<View>) {
     let lot = b.lot_at(l)
@@ -2351,54 +2421,24 @@ fn Batch.record(b: Batch, mut c: rhi.Cmd, mut pen: Pen, work: [(u32, u64)], far:
     let all: Vec<u64> = if c.naming { [l for l in 0..b.lots.len()] } else { [l.to_u64() for l in b.loose] }
     if !c.naming { for s in 0..b.sheets.len() { all.push(b.lots.len() + s) } }
     let near = if view is .Some(v) { !v.lamp && !v.ortho } else { false }
+    let herds: Vec<Turn> = []
     for q in work {
         let (look, pipe) = q
-        let casting = pipe == 2 || pipe == 3
         pen.casting = pipe == 2
         let sorts = near && look == 0 && pipe == 0
-        if sorts { for q in b.nearest_first(all, view) { b.record_run(mut c, mut pen, q.1, q.2, look, pipe, view) } }
+        if sorts {
+            for q in b.nearest_first(all, chosen, view) { if q.herd == NONE { b.record_run(mut c, mut pen, q.lot, q.run, look, pipe, view) } else { b.record_stretch(mut c, mut pen, q, look, pipe, view, far) } }
+            continue
+        }
         for l in all {
             let lot = b.lot_at(l)
             if lot.group.id == 0 { continue }
-            if !sorts {
-                for r in 0..lot.runs.len() { b.record_run(mut c, mut pen, l, r, look, pipe, view) }
-                if l >= b.lots.len() && look < 2 { for r in 0..b.sheets[l - b.lots.len()].rows.len() { b.record_run(mut c, mut pen, l, lot.runs.len() + r, look, pipe, view) } }
-            }
-            for h in 0..lot.herds.len() {
-                let herd = lot.herds[h]
-                let steps = chosen[l][h]
-                let k: u64 = 0
-                for s in 0..b.ladders[herd.ladder.to_u64()].steps.len() {
-                    for p in b.ladders[herd.ladder.to_u64()].steps[s].parts {
-                        let part = b.parts[p.to_u64()]
-                        k += 1
-                        if !b.wanted(part, look, pipe, view) || (part.hidden && !casting) { continue }
-                        let i: u64 = 0
-                        while i < steps.len() {
-                            let from = i
-                            while i < steps.len() && steps[i].to_u64() == s { i += 1 }
-                            if i > from {
-                                let (n, first) = ((i - from).to_u32(), herd.first[k - 1] + from.to_u32())
-                                if look == LOOK_FAR {
-                                    b.ink(mut c, mut pen, l, p, far)
-                                    c.draw_range(6, n, 0, first)
-                                    b.heed(mut pen, l, p, first, n)
-                                } else {
-                                    let away = pipe == 0 && herd.upright && (part.front || part.shut && if view is .Some(v) { v.outside(lot.balls[herd.ball + from..herd.ball + i]) } else { false })
-                                    let with = if away { b.shut_pipe(part) } else { b.pipe_for(part, pipe) }
-                                    if part.heaped && view is .Some(v) { for q in from..i {
-                                        let one = lot.balls[herd.ball + q]
-                                        let slot = herd.first[k - 1] + q.to_u32()
-                                        if v.holds(one.at, one.radius) is .Whole { b.span(mut c, mut pen, l, p, with, slot, 1, false) } else { b.pick(mut c, mut pen, l, p, with, slot, v) }
-                                    } } else { b.span(mut c, mut pen, l, p, with, first, n, false) }
-                                    b.flush(mut c, mut pen, l, p, with)
-                                }
-                            }
-                            i += 1
-                        }
-                    }
-                }
-            }
+            for r in 0..lot.runs.len() { b.record_run(mut c, mut pen, l, r, look, pipe, view) }
+            if l >= b.lots.len() && look < 2 { for r in 0..b.sheets[l - b.lots.len()].rows.len() { b.record_run(mut c, mut pen, l, lot.runs.len() + r, look, pipe, view) } }
+            if lot.herds.len() == 0 { continue }
+            herds.clear()
+            b.stretches(l, chosen[l], look, pipe, view, mut herds)
+            for q in herds { b.record_stretch(mut c, mut pen, q, look, pipe, view, far) }
         }
     }
 }
