@@ -3,7 +3,7 @@
 import { writeFileSync, readFileSync, rmSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'; import { pathToFileURL } from 'node:url'
 import { ENGINE, HOME, ROOT, Refusal, real, nearest, game, games, pkg, packages, summary, hasAgent, mute, settings, inside, output, rel, lock, busy, gpuBusy, exec, alive, sleep } from './core.mjs'
-import { start, ahead, forget, Runs, Link, using, readLog, wholeLog, logged, shaderFile, reason, progress, starting, teller, tier } from './link.mjs'
+import { start, ahead, loaded, forget, Runs, Link, using, readLog, wholeLog, logged, shaderFile, reason, progress, starting, teller, tier } from './link.mjs'
 import { compile, EV, fromFile, isFile, toFile, keyName, HELP, PAD_NUMBERS, LOOK } from './script.mjs'
 import * as blood from './build.mjs'
 import { search } from './docs.mjs'
@@ -75,9 +75,9 @@ async function verdicts(ctx, r) {
 
 /// Starts a game paused, plays `events` for `frames`, hands the link to `f`, and cleans up. Needs engine/agent.
 const paused = o => ({ lazy: true, ...o, paused: true, idle: 120 })
-async function session(ctx, g, o, f) {
-  const p = start(ctx.session, g, paused(o)), stop = () => forget(p.r); ctx.signal?.addEventListener('abort', stop)
-  try { const l = await Link.open(p.r, { dead: () => p.code !== undefined, say: teller(ctx) }); try { return await f(l, p.r) } finally { l.close() } } finally { ctx.signal?.removeEventListener('abort', stop); stop() }
+async function session(ctx, g, o, f, first = false) {
+  const p = start(ctx.session, g, paused(o), first), stop = () => forget(p.r); ctx.signal?.addEventListener('abort', stop)
+  try { const from = await loaded(p), l = await Link.open(p.r, { dead: () => p.code !== undefined, say: teller(ctx) }); try { return await f(l, p.r, from) } finally { l.close() } } finally { ctx.signal?.removeEventListener('abort', stop); stop() }
 }
 /// The input of a command. Turning by degrees needs the mouse speed of the game, which it tells after its first tick.
 async function prepare(ctx, g, a, o) {
@@ -145,11 +145,11 @@ async function film(ctx, g, a, frames) {
   // round that `until` found is filmed from the round on, tick for tick as the tool played it.
   if (a.menus && env.KIT_MENU === undefined) env.KIT_MENU = a.closing ? 'play' : 'title'
   const i = await prepare(ctx, g, a, { ...t, env })
-  if (hasAgent(g) && !a.menus) return session(ctx, g, { ...t, size, env, shaders: true }, async (l, r) => {
-    let at = 0, state, over; const how = a.log ? 'all' : drawn(i)
+  if (hasAgent(g) && !a.menus) return session(ctx, g, { ...t, size, env, shaders: true }, async (l, r, from) => {
+    let at = from, state, over; const how = a.log ? 'all' : drawn(i)
     for (const k of frames.map((n, j) => j).sort((x, y) => frames[x] - frames[y])) { const n = Math.max(at, frames[k]); if (n > at) state = await l.play(i?.events ?? [], n, { from: at, draw: how, each: s => { if (s.notes?.['last round']) over ??= { t: s.tick, text: s.notes['last round'].replace(/^\d+: /, '') } } }); at = n; if (n === end && a.log) for (; at < end + 600 && !a.log(state, state, wholeLog(r)); at += EVERY) state = await l.play(i?.events ?? [], at + EVERY, { from: at, draw: how }); if (a.camera) await l.ask(`camera ${vec(a.camera, 6, 'camera').join(' ')}`); await l.ask('shot ' + files[k]) }
     state = { ...state, ...(await l.ask('state')) }; return { files, notes: [...await verdicts(ctx, r), ...over ? [unmet(g, i?.events ?? [], over, state.controls)] : []], state, said: logged(l.heard.take(state.tick ?? at), r, ctx.session.path('logs', `${g}-last.log`)) }
-  })
+  }, i?.events.some(e => e.t < 1))
   if (a.camera && a.menus) throw new Refusal('camera and menus cannot be combined')
   if (a.camera) { const m = mute(g); throw new Refusal(`${g} has no free camera: ${m[0]}`, m[1]) }
   const script = i ? ctx.session.path('scripts', `${g}-${process.pid}-${Math.random().toString(36).slice(2, 8)}.txt`) : undefined; if (i) writeFileSync(script, toFile(i.events)); const notes = [], live = new Set(), stopAll = () => { for (const r of live) forget(r) }
@@ -374,8 +374,8 @@ export const OPS = {
       if (!PAGES && (!a.web || hasAgent(a.game))) begin(() => target(quick, a.game, false)); if (a.web) begin(() => target(quick, a.game, true))
       // The picture is of the end of the best run, a third of a second before its last frame: in that frame a round that was won is over, and for tools the next has begun. It is taken as soon as that run is known.
       let s, at; const film = best => { at = best?.frames > 40 ? best.frames - 20 : best?.frames; s = begin(() => OPS.screenshot.run(quick, { game: a.game, web: a.web, ...(at ? { script: best.replay, frame: at, env: best.env } : {}) })) }
-      // Its page loads while the way is looked for.
-      const soon = env => { if (a.web) target(quick, a.game, true).then(t => ahead(ctx.session, a.game, paused({ ...t, size: sized(), env: settings(a.game, env), shaders: true }))).catch(() => {}) }
+      // Its game loads while the way is looked for. A page would draw on while it waits, and what moves with each drawn frame, as clouds do, would stand elsewhere in the picture: so it does not play its first tick yet.
+      const soon = env => { target(quick, a.game, a.web).then(t => ahead(ctx.session, a.game, paused({ ...t, size: sized(), env: settings(a.game, env), shaders: true }), !a.web)).catch(() => {}) }
       const played = begin(() => OPS.playtest.run({ ...quick, best: film, soon }, { game: a.game, play: a.play, web: a.web, full: a.full }))
       try { lines.push('check: ' + (await checked).text.replace(/^ok: /, '')) } catch (e) { return stop('check', e) }
       let some = false; try { const t = await tested; some = /^not judged/m.test(t); lines.push('tests: ' + (/has no tests yet/.test(t) ? `none yet; a first one goes into games/${a.game}/${a.game}_tests.blood` : t.replace(/^ok: /, ''))) } catch (e) { return stop('tests', e) }

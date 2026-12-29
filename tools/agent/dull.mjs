@@ -57,8 +57,8 @@ export async function dull(w, { base, model, best, won, most = 12000 }) {
   }
   // A world that was calmed for the tester is watched as players have it.
   const calm = w.env.CALM !== undefined, wild = calm ? { ...w, env: { ...w.env, CALM: undefined }, copies: undefined, cues: {}, ends: undefined } : w; if (calm) { delete wild.env.CALM; wild.lab = new Lab(wild, 1) }
-  let still; try { still = await see(base, IDLE, null, wild) } finally { if (calm) wild.lab.finish() }
-  const ran = await see(base, best.t - base.t, best.events.filter(e => e.t >= base.t)), last = ran.at(-1)?.s.cues ?? {}
+  // Side by side.
+  const [still, ran] = await Promise.all([see(base, IDLE, null, wild).finally(() => { if (calm) wild.lab.finish() }), see(base, best.t - base.t, best.events.filter(e => e.t >= base.t))]), last = ran.at(-1)?.s.cues ?? {}
   return told({ idle: { ...alone(still), watched: still.at(-1).t - still[0].t }, won: calm ? 0 : won, defeats: defeats(ran), quiet: gap(ran), keys: mute(model.controls, model.movers, model.idle, model.best), sounds: Object.keys(last).length, has: kept(sources(w.game)), moves: byMoves(still[0].s) })
 }
 /// Whether a game goes by moves: no figure to walk with, and a goal whose note says what to press.
