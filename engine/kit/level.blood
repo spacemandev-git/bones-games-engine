@@ -7,7 +7,7 @@ pub const BAKE: model.Bake = model.LEVEL_BAKE
 const HULL: u32 = 24
 
 /// One mesh of a thing. `body` carries it when physics does.
-@derive(Copy) struct Draw { model: u32, at: math.Mat4, tint: math.Vec4, prop: u32 = NONE }
+@derive(Copy) struct Draw { model: u32, at: math.Mat4, tint: math.Vec4 }
 @derive(Copy) struct Lamp { light: gfx.Light, flicker: f32 }
 struct Leaf { door: town.Door, place: math.Mat4, body: u32, open: f32 = 0.0, was: f32 = 0.0 }
 /// What one entity of the scene became.
@@ -78,12 +78,26 @@ pub struct Goal { pub name: str, pub pos: math.Vec3 }
 /// `quiet`: a recipe asked for it, and what builds the recipe says whether it is missed.
 struct Asset { name: str, ticket: u32, state: u32 = 0, bytes: Vec<u8> = [], else_at: Vec<str> = [], quiet: bool = false }
 /// A model with the shape it has for physics.
-struct Prop { key: str, model: u32, hulls: Vec<geo.Mesh>, box: math.Aabb, coarse: Vec<Coarse> = [] }
-/// A model with fewer triangles, and how many metres away it takes over.
-@derive(Copy, Eq) struct Coarse { model: u32, from: f32 }
-/// Where a level with `share` of the triangles of a model `size` metres long looks the same: its surface is off by
-/// 0.4 % of the size for each halving, which there is about a pixel at 1080p.
-fn coarse_from(size: f32, share: f32) -> f32 { size * 3.6 / share.clamp(0.02, 1.0) }
+struct Prop { key: str, model: u32, hulls: Vec<geo.Mesh>, box: math.Aabb }
+/// How many of the triangles of a recipe's model its simpler forms keep, and how few make none worth while.
+const FEWER: [f32; 3] = [0.4, 0.15, 0.05]
+const THIN_FROM: u64 = 120
+/// A model made from a recipe with its simpler forms, for `Level.add_levels`. `known`: what an earlier visit or the build of the game found out about them; it comes to hold what
+/// is found out here where that was nothing.
+fn forms(m: geo.Model, mut known: model.Levels) -> Vec<gfx.Level> needs { std.tasks.Tasks } {
+    let out: Vec<gfx.Level> = [gfx.Level { model: m.clone() }]
+    if triangles(m) < THIN_FROM { return out }
+    let all = known.models(m) ?? {
+        known = model.Levels.of(m, FEWER)
+        known.models(m) ?? []
+    }
+    for (q, error, shape) in all { out.push(gfx.Level { model: q.clone(), error, shape }) }
+    out
+}
+/// Under this key lies what `forms` found out about the model of another.
+fn forms_key(k: kept.Key) -> kept.Key { k.text("simpler forms") }
+/// Nanoseconds that thinning out takes for each triangle of a model, about, as `Making` counts work: no clock.
+const THINNING: f32 = 6000.0
 
 /// A scene file brought to life: solid ground, models, buildings, lamps, sounds, effects, cars and people.
 /// It follows its file while the game runs and rebuilds only what an edit changed.
@@ -136,7 +150,8 @@ pub struct Level {
     zones: Vec<Zone> = []
     land: Land = Land {}
     ground_key: str = ""
-    ground_model: u32 = NONE
+    /// Models of the ground, tile by tile. Paths of a ground that looks grown over by itself have tiles of their own, for no grass lies there.
+    grounds: Vec<u32> = []
     ground_body: u32 = NONE
     ground_shape: u32 = NONE
     /// Colour of the ground at each sample of its heights, and how much may grow there.
@@ -154,8 +169,6 @@ pub struct Level {
     habit: Habit = Habit {}
     /// Models of the paths that are laid with something.
     paved: Vec<u32> = []
-    /// The paths of a ground that looks grown over by itself: a model of their own, for no grass lies there.
-    trodden: u32 = NONE
     places: nav.World
     crowd: nav.Crowd
     /// The houses of the scene so far, and where each stands.
@@ -410,7 +423,7 @@ pub fn bake(text: str, libs: [str], price: f32, read: |str| -> Vec<u8> from {}) 
             let key = "house ${h.kind}, ${h.style}, ${h.seed}, ${h.name}, ${h.storeys}, ${h.ruined}"
             if seen.contains(key) || !h.problem().is_empty() { continue }
             seen.push(key)
-            for m in built(h).models { sides.note(m) }
+            for m in levels_in(built(h)) { for f in m { sides.note(f.model) } }
         }
         if b.word == "mesh" { sides.note_solid(b, s) }
         if b.word != "model" || seen.contains(prop_key(b)) { continue }
@@ -424,7 +437,10 @@ pub fn bake(text: str, libs: [str], price: f32, read: |str| -> Vec<u8> from {}) 
         let styles = [model.File { name: s.clone(), bytes: read(s) } for s in model.style_files(files)]
         let (key, made) = make_prop(b, files, kept.Shelf {}, mut woven, price, styles) catch { model.Bad { .. } => continue }
         shelf.add(key, made.kept)
-        sides.note(still(made.model))
+        let (whole, known) = (still(made.model), model.Levels {})
+        for f in forms(whole, mut known) { sides.note(f.model) }
+        let bytes = kept.write(known)
+        if triangles(whole) >= THIN_FROM && triangles(whole).to_f32() * THINNING >= bytes.len().to_f32() * price { shelf.add(forms_key(key), bytes) }
         n += 1
     } }
     if seen.is_empty() { return ([], 0) }
@@ -467,9 +483,10 @@ fn Sides.note_solid(mut s: Sides, b: scene.Block, all: scene.Schemas) {
     let key = "${shape_word(kind)} ${scene.vec3_text(size)}"
     if s.solids.contains(key) { return }
     s.solids.push(key)
-    let m = solid_mesh(kind, size)
-    s.note_mesh(m)
-    s.note_mesh(apart(m))
+    for (m, _) in solid_forms(kind, size) {
+        s.note_mesh(m)
+        s.note_mesh(apart(m))
+    }
 }
 /// The files that the recipes of a scene need and nobody has asked for yet.
 fn Level.recipe_wants(l: Level, f: scene.Flat) -> Vec<str> {
@@ -582,7 +599,7 @@ fn box_of(all: [(str, math.Aabb)], file: str) -> Option<math.Aabb> {
     .None
 }
 /// Ground with the grain of a skin: the texture gives the grain, the colours stay what they are.
-fn Level.grained(mut l: Level, mut k: Kit, move m: geo.Mesh, skin: u64) -> u32 needs { rhi.Host } {
+fn Level.grained(l: Level, move m: geo.Mesh, skin: u64) -> geo.Model {
     let (grain, lift) = l.skins[skin].grain()
     for v in 0..m.vertex_count() {
         let p = m.at(v)
@@ -602,7 +619,13 @@ fn Level.grained(mut l: Level, mut k: Kit, move m: geo.Mesh, skin: u64) -> u32 n
         }
         made.textures.truncate(2)
     }
-    l.add_model(mut k, made)
+    made
+}
+/// Puts a ground there, in tiles.
+fn Level.spread(mut l: Level, mut k: Kit, m: geo.Model, cell: f32) needs { rhi.Host } {
+    let all = l.add_tiles(mut k, m, tiled(m.meshes[0], cell), "ground")
+    for id in all { k.batch.is_ground(id) }
+    l.grounds.append_copy(all)
 }
 /// The ground for physics, for walking and for the eye. True when it changed.
 fn Level.shape_ground(mut l: Level, mut k: Kit, f: scene.Flat) -> bool needs { rhi.Host, plat.Plat } {
@@ -656,8 +679,7 @@ fn Level.shape_ground(mut l: Level, mut k: Kit, f: scene.Flat) -> bool needs { r
     l.land = land_of(f, l.schemas)
     if l.ground_body != NONE { l.world.remove(l.ground_body) }
     l.ground_body = NONE
-    l.ground_model = NONE
-    l.trodden = NONE
+    l.grounds = []
     l.ground = .None
     l.paved = []
     if !l.land.on { return true }
@@ -682,9 +704,8 @@ fn Level.shape_ground(mut l: Level, mut k: Kit, f: scene.Flat) -> bool needs { r
         // A path that covers everything leaves nothing to grow, and one that lies elsewhere nothing bare.
         if over.idx.len() > 0 && bare.idx.len() > 0 {
             let trod = l.sward("earth")
-            l.trodden = l.grained(mut k, bare, trod)
-            k.batch.name(l.trodden, "ground", "ground")
-            k.batch.is_ground(l.trodden)
+            let made = l.grained(bare, trod)
+            l.spread(mut k, made, g.cell)
             land = over
         } else if faced.is_some() { land = fused(over, bare) }
     } else if faced is .Some(q0) {
@@ -692,15 +713,13 @@ fn Level.shape_ground(mut l: Level, mut k: Kit, f: scene.Flat) -> bool needs { r
         let (over, bare) = q.meshes(a, b, trails)
         land = fused(over, bare)
     }
-    l.ground_model = if worn is .Some(n) { l.grained(mut k, land, n) } else { l.add_mesh(mut k, land, geo.Material { albedo: math.Vec3.ONE, rough: 0.95 }) }
-    k.batch.name(l.ground_model, "ground", "ground")
-    k.batch.is_ground(l.ground_model)
+    let made = if worn is .Some(n) { l.grained(land, n) } else { geo.Model { meshes: [land], materials: [geo.Material { albedo: math.Vec3.ONE, rough: 0.95 }] } }
+    l.spread(mut k, made, g.cell)
     l.ground_body = l.world.add(phys.BodyDesc { shape: l.world.heights(g), kind: .Static, ground: geo.GRASS, friction: 0.8 })
     k.fx.set_ground(g)
     for i in 0..laid.len() {
-        let id = l.add_mesh(mut k, paving(g, laid[i].2, laid[i].0, laid[i].1, i.to_u32() + 1), geo.Material { albedo: math.Vec3.ONE, rough: 0.85 })
-        k.batch.name(id, "path", "ground")
-        l.paved.push(id)
+        let all = l.add_tiles(mut k, geo.Model { meshes: [], materials: [geo.Material { albedo: math.Vec3.ONE, rough: 0.85 }] }, paving(g, laid[i].2, laid[i].0, laid[i].1, i.to_u32() + 1), "path")
+        l.paved.append_copy(all)
     }
     l.ground = .Some(g)
     true
@@ -773,7 +792,7 @@ fn Level.shade_later(mut l: Level, mut k: Kit, b: scene.Block, file: str, key: s
     true
 }
 /// What a level needs of a recipe that has been built, as the next visit finds it: without the pixels of patterns, which are kept once for all models.
-@derive(kept.Data) struct Ready { model: geo.Model, dyed: Vec<model.Dyed>, hulls: Vec<geo.Mesh>, lo: math.Vec3, hi: math.Vec3 }
+@derive(kept.Data) struct Ready { model: geo.Model, dyed: Vec<model.Dyed>, hulls: Vec<geo.Mesh>, lo: math.Vec3, hi: math.Vec3, simpler: model.Levels }
 /// The recipe from an earlier visit, with its patterns: those of models before it, or kept ones, or drawn anew when they were lost.
 fn recall_dyed(key: kept.Key, mut woven: model.Weaves) -> Option<Ready> needs { plat.Plat, std.tasks.Tasks } {
     let .Some(r) = app.recall<Ready>(key) else { return .None }
@@ -793,19 +812,19 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block, mut woven: model.We
         if l.shade_later(mut k, b, file, key) { return }
         let files = l.recipe_files(b)
         let styles = l.style_files(files)
-        let kept_as = model.key_of(file, files, b.raw("with"), BAKE, HULL, model.choice_of(styles) ?? style.Choice {}).text("ready")
+        let kept_as = model.key_of(file, files, b.raw("with"), BAKE, HULL, model.choice_of(styles) ?? style.Choice {}).text("ready with levels")
         let t = plat.Plat.now_ms()
         let took: f64 = -1.0
         let made = recall_dyed(kept_as, mut woven) ?? {
-            let (_, m) = make_prop(b, files, l.shelf, mut woven, std.f32.MAX, styles) catch { model.Bad { text } => {
+            let (named, m) = make_prop(b, files, l.shelf, mut woven, std.f32.MAX, styles) catch { model.Bad { text } => {
                 app.mistake(cannot_build(file, text))
                 return
             } }
             let box = m.kit.bounds()
             took = plat.Plat.now_ms() - t
-            Ready { model: still(m.model.clone()), dyed: m.dyed.clone(), hulls: m.hulls.clone(), lo: box.min, hi: box.max }
+            Ready { model: still(m.model.clone()), dyed: m.dyed.clone(), hulls: m.hulls.clone(), lo: box.min, hi: box.max, simpler: kept.read<model.Levels>(l.shelf.find(forms_key(named))) ?? model.Levels {} }
         }
-        let id = l.add_model(mut k, made.model)
+        let id = l.add_levels(mut k, forms(made.model, mut made.simpler))
         k.batch.name(id, stem(file), class_of(file))
         l.props.push(Prop { key, model: id, hulls: made.hulls.clone(), box: math.Aabb { min: made.lo, max: made.hi } })
         if took >= 1.0 && app.keeps(kept_as) {
@@ -827,16 +846,12 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block, mut woven: model.We
         lo = lo.min(c.min)
         hi = hi.max(c.max)
     }
-    let coarse: Vec<Coarse> = []
-    for q in levels[1..levels.len()] {
-        let from = coarse_from(hi.sub(lo).length(), triangles(q).to_f32() / std.num.max(triangles(m), 1).to_f32())
-        coarse.push(Coarse { model: k.batch.add(alive(still(q.clone()), b, true)), from })
-    }
-    let id = l.add_model(mut k, alive(still(move m), b, false))
-    let called = if one { named } else { stem(file) }
-    k.batch.name(id, called, class_of(if one { named } else { file }))
-    for c in coarse { k.batch.name(c.model, called, class_of(if one { named } else { file })) }
-    l.props.push(Prop { key, model: id, hulls: parts, box: math.Aabb { min: lo, max: hi }, coarse })
+    let whole = std.num.max(triangles(m), 1).to_f32()
+    let all: Vec<gfx.Level> = [gfx.Level { model: alive(still(move m), b, false) }]
+    for q in levels[1..levels.len()] { all.push(gfx.Level { model: alive(still(q.clone()), b, true), error: model.astray(hi.sub(lo).length(), triangles(q).to_f32() / whole) }) }
+    let id = l.add_levels(mut k, all)
+    k.batch.name(id, if one { named } else { stem(file) }, class_of(if one { named } else { file }))
+    l.props.push(Prop { key, model: id, hulls: parts, box: math.Aabb { min: lo, max: hi } })
 }
 /// Every level of a file of another program, finest first. `stay` keeps them until the scene is built: its other parts are wanted next.
 fn Level.opened(mut l: Level, file: str, bytes: [u8], stay: bool) -> Vec<geo.Model> needs { plat.Plat, std.tasks.Tasks } fails { gltf.Error } {
@@ -994,7 +1009,16 @@ fn Level.solid_shape(mut l: Level, kind: scene.Shape, s: math.Vec3) -> (u32, f32
     (q, up)
 }
 fn shape_word(k: scene.Shape) -> str { match k { .Box => "box", .Sphere => "sphere", .Cylinder => "cylinder", .Cone => "cone", .Capsule => "capsule", .Dome => "dome", .Wedge => "wedge", .Roof => "roof", .Arch => "arch", .Tube => "tube", .Rock => "rock" } }
-fn solid_mesh(kind: scene.Shape, size: math.Vec3) -> geo.Mesh { kind.mesh(size, if size.x.max(size.z) > 0.6 { 40 } else { 16 }) }
+/// A plain solid and its simpler forms: a round one has fewer sides the smaller it is seen. With each comes how far that takes its surface inwards, where its longest side is 1.
+fn solid_forms(kind: scene.Shape, size: math.Vec3) -> Vec<(geo.Mesh, f32)> {
+    let sides: u32 = if size.x.max(size.z) > 0.6 { 40 } else { 16 }
+    let out: Vec<(geo.Mesh, f32)> = [(kind.mesh(size, sides), 0.0f32)]
+    // One of few triangles is not worth a choice, and a rock with other sides is another rock.
+    if out[0].0.triangle_count() < THIN_FROM || !(kind == .Sphere || kind == .Cylinder || kind == .Cone || kind == .Capsule || kind == .Dome || kind == .Tube) { return out }
+    let wide = size.x.max(size.z) / size.x.max(size.z).max(size.y).max(0.000001)
+    for n in [16u32, 8, 5] { if n < sides { out.push((kind.mesh(size, n), wide * (0.5 - 0.5 * (std.f32.PI / n.to_f32()).cos()))) } }
+    out
+}
 /// The batch model of a `mesh` block, shared by all that look alike.
 fn Level.solid_model(mut l: Level, mut k: Kit, kind: scene.Shape, b: scene.Block, worn: Option<u64>) -> u32 needs { rhi.Host } {
     let s = l.schemas
@@ -1005,13 +1029,17 @@ fn Level.solid_model(mut l: Level, mut k: Kit, kind: scene.Shape, b: scene.Block
     if l.models.get_cloned(key) is .Some(m) { return m }
     let (c, alpha) = (s.color(b, "color"), s.num(b, "alpha"))
     let m = geo.Material { albedo: c, rough: s.num(b, "rough"), metal: s.num(b, "metal"), emissive: c.scale(s.num(b, "glow")), opacity: alpha, alpha: if alpha < 1.0 { .Blend } else { .Opaque }, groups: s.num(b, "groups").to_u32_sat() }
-    let mesh = solid_mesh(kind, size)
-    let made = if worn is .Some(n) {
-        let q = apart(mesh)
-        metre_uv(mut q, size)
-        let painted = l.skins[n].on(q, if b.has("color") { c } else { math.Vec3.ONE })
-        l.add_model(mut k, painted)
-    } else { l.add_mesh(mut k, mesh, m) }
+    let forms: Vec<gfx.Level> = []
+    for (mesh, error) in solid_forms(kind, size) {
+        // What one sees through is drawn in an order of its own.
+        if forms.len() > 0 && alpha < 1.0 { break }
+        forms.push(gfx.Level { error, model: if worn is .Some(n) {
+            let q = apart(mesh)
+            metre_uv(mut q, size)
+            l.skins[n].on(q, if b.has("color") { c } else { math.Vec3.ONE })
+        } else { geo.Model { meshes: [mesh.clone()], materials: [m] } } })
+    }
+    let made = l.add_levels(mut k, forms)
     k.batch.name(made, shape_word(kind), "thing")
     l.models.insert(key, made)
     made
@@ -1068,7 +1096,7 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
             for p in 0..l.props.len() {
                 if l.props[p].key != key { continue }
                 let (at, own) = l.prop_at(i, g, n, o.block, alone)
-                t.draws.push(Draw { model: l.props[p].model, at, tint: own.1, prop: p.to_u32() })
+                t.draws.push(Draw { model: l.props[p].model, at, tint: own.1 })
                 if !ghost { l.stand_prop(p, at, own.2, !carried && i.block("body").is_none(), mut parts, mut t.nav) }
             }
             continue
@@ -1188,6 +1216,12 @@ fn built(h: town.House) -> town.Town {
     q.pack(48.0)
     q
 }
+/// Every model of a house, near by and simpler for further away.
+fn levels_in(q: town.Town) -> Vec<Vec<gfx.Level>> {
+    let rooms = Vec.filled(q.models.len(), false)
+    for p in q.placed { if p.inside { rooms[p.model.to_u64()] = true } }
+    [q.levels(m.to_u32(), rooms[m]) for m in 0..q.models.len()]
+}
 /// A house: merged into a few models, solid, with doors that open for whoever comes near.
 fn Level.build_house(mut l: Level, mut k: Kit, mut t: Thing, i: scene.Item, g: scene.Block, carried: bool) needs { rhi.Host, plat.Plat } {
     let s = l.schemas
@@ -1200,8 +1234,8 @@ fn Level.build_house(mut l: Level, mut k: Kit, mut t: Thing, i: scene.Item, g: s
     let world = math.Mat4.from_translation(math.Vec3.new(0.0, SILL, 0.0)).mul(i.world)
     let q = built(h)
     let ids: Vec<u32> = []
-    for m in q.models {
-        ids.push(l.add_model(mut k, m))
+    for m in levels_in(q) {
+        ids.push(l.add_levels(mut k, m))
         k.batch.name(ids[ids.len() - 1], h.kind, "building")
     }
     for p in q.placed { t.draws.push(Draw { model: ids[p.model.to_u64()], at: world.mul(p.at), tint: p.tint.extend(1.0) }) }
@@ -1605,7 +1639,7 @@ fn Npc.show(mut n: Npc, mut k: Kit) {
 /// Draws everything, and puts lamps, sounds and effects where they are now.
 pub fn Level.draw(mut l: Level, mut k: Kit) needs { rhi.Host } {
     if held.signs() { l.answer(mut k) }
-    for m in [l.ground_model, l.trodden] { if m != NONE { k.batch.push(m, math.Mat4.IDENTITY) } }
+    for m in l.grounds { k.batch.push(m, math.Mat4.IDENTITY) }
     for m in l.paved { k.batch.push(m, math.Mat4.IDENTITY) }
     // Between the last two ticks, like the player and the camera.
     let ease = k.ease()
@@ -1630,9 +1664,7 @@ pub fn Level.draw(mut l: Level, mut k: Kit) needs { rhi.Host } {
         for d in l.things[n].draws {
             k.batch.thing(piece)
             if !l.things[n].house { piece += 1 }
-            let (m, here) = (d.model, at.mul(d.at))
-            if d.prop != NONE { for c in l.props[d.prop.to_u64()].coarse { if axis(here.w_axis).distance(k.view.eye) > c.from * axis(here.x_axis).length() { m = c.model } } }
-            k.batch.push_tinted(m, here, d.tint)
+            k.batch.push_tinted(d.model, at.mul(d.at), d.tint)
         }
         for x in l.things[n].lamps {
             let q = x.light
