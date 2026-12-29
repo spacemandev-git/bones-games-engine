@@ -10,6 +10,8 @@ namespace gfx
     pub lamp: bool = false
     /// How far from the eye the corners of its near side are: whatever is nearer may be cut open. 0 for the sun.
     near: f32 = 0.0
+    /// What is farther from the eye than this throws no shadow into the light of a lamp.
+    reach: f32 = 1.0e9
     planes: [math.Vec4; 5]
     /// For the camera: where each shadow map of the sun lies and how far it reaches, and the texels in a metre of that.
     suns: [math.Vec4; 4] = [math.Vec4 { x: 0.0, y: 0.0, z: 0.0, w: -1.0e9 }; 4]
@@ -25,7 +27,7 @@ pub fn view_of(c: rhi.Cmd) -> Option<View> {
     if v.len() == 38 {
         for i in 0..4u64 { out.suns[i] = vec4_at(v, 21 + i * 4) }
         out.grain = v[37]
-    }
+    } else if v.len() == 22 { out.reach = v[21] }
     .Some(out)
 }
 fn vec4_at(v: [f32], i: u64) -> math.Vec4 { math.Vec4.new(v[i], v[i + 1], v[i + 2], v[i + 3]) }
@@ -62,7 +64,7 @@ pub fn View.sees(v: View, centre: math.Vec3, radius: f32) -> bool {
     }
     if v.ortho { radius >= v.least } else if v.even > 0.0 { radius >= v.even * v.least } else {
         let far = centre.sub(v.eye).length() - radius
-        far <= 0.0 || radius >= far * v.least
+        far <= 0.0 || (radius >= far * v.least && far < v.reach)
     }
 }
 /// How much of a sphere a view holds.
@@ -70,6 +72,7 @@ pub fn View.sees(v: View, centre: math.Vec3, radius: f32) -> bool {
 /// Whether a sphere is in view, however small it is. What is `Out` can be left out of the picture without a trace, which is not so for
 /// something small that belongs to something large.
 pub fn View.holds(v: View, centre: math.Vec3, radius: f32) -> Held {
+    if v.lamp && centre.distance(v.eye) - radius >= v.reach { return .Out }
     let whole = true
     for i in 0..5u64 {
         let p = v.planes[i]
@@ -79,6 +82,8 @@ pub fn View.holds(v: View, centre: math.Vec3, radius: f32) -> Held {
     }
     if whole { .Whole } else { .Partly }
 }
+/// The bit of `cuts` for the reach of a lamp.
+const REACH: u32 = 32
 /// The sides of a view that a sphere sticks out of, a bit for each. For a sphere that `sees` keeps: what lies inside it can only be cut off by these.
 fn View.cuts(v: View, centre: math.Vec3, radius: f32) -> u32 {
     let out: u32 = 0
@@ -86,11 +91,13 @@ fn View.cuts(v: View, centre: math.Vec3, radius: f32) -> u32 {
         let p = v.planes[i]
         if p.x * centre.x + p.y * centre.y + p.z * centre.z + p.w < radius { out |= 1 << i.to_u32() }
     }
+    if v.lamp && centre.distance(v.eye) + radius > v.reach { out |= REACH }
     out
 }
 /// Like `holds`, for a sphere inside one with these `cuts`. Most groups at the edge of a picture stick out of one side, so their copies ask once and not five times.
 @inline(always) fn View.within(v: View, cuts: u32, centre: math.Vec3, radius: f32) -> Held {
-    let (left, whole) = (cuts, true)
+    if cuts & REACH != 0 && centre.distance(v.eye) - radius >= v.reach { return .Out }
+    let (left, whole) = (cuts & (REACH - 1), true)
     while left != 0 {
         let p = v.planes[left.trailing_zeros().to_u64()]
         left &= left - 1
@@ -136,6 +143,26 @@ test "views keep what is in front and drop the rest" {
     // Small as it is, it is there.
     assert v.holds(math.Vec3.new(0.0, 0.0, -1000.0), 0.1) is .Whole
     assert v.holds(math.Vec3.new(0.0, 0.0, 0.5), 1.0) is .Partly && v.holds(math.Vec3.new(0.0, 0.0, 5.0), 1.0) is .Out
+}
+test "the view of a lamp ends where its light does" {
+    let c = rhi.Cmd.new()
+    let l = Light { pos: math.Vec3.new(1.0, 2.0, 0.0), range: 9.0, color: math.Vec3.ONE }
+    record_view(mut c, lamp_view(l, 1), l.pos, 0.004, OF_LAMP)
+    c.view.push(l.range)
+    let .Some(v) = view_of(c) else {
+        assert false
+        return
+    }
+    // A wall in its light, a house that begins there, and one across the square.
+    assert v.sees(math.Vec3.new(6.0, 2.0, 0.0), 1.0) && v.sees(math.Vec3.new(14.0, 2.0, 0.0), 5.0) && !v.sees(math.Vec3.new(30.0, 2.0, 0.0), 5.0)
+    assert v.holds(math.Vec3.new(14.0, 2.0, 0.0), 5.0) != .Out && v.holds(math.Vec3.new(30.0, 2.0, 0.0), 5.0) == .Out
+    let (mid, out) = (math.Vec3.new(8.0, 2.0, 0.0), 0u32)
+    for i in 0..60u32 {
+        let one = mid.add(math.Vec3.X.scale(i.to_f32() * 0.1))
+        assert v.within(v.cuts(mid, 7.0), one, 0.5) == v.holds(one, 0.5)
+        if v.holds(one, 0.5) == .Out { out += 1 }
+    }
+    assert out > 20 && out < 50
 }
 test "a sphere in a group is held as if it were asked alone" {
     let m = math.Mat4.perspective_infinite_reverse_rh(1.0, 1.5, 0.1).mul(math.Mat4.look_at_rh(math.Vec3.ZERO, math.Vec3.NEG_Z, math.Vec3.Y))

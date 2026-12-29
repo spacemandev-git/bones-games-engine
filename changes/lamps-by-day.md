@@ -4,3 +4,4 @@
 ### Faster
 - Lamps of a scene throw no shadow while sun and sky outshine them. Their shadows come by themselves as evening falls, and go in the morning. A lamp in a room keeps its shadow by day for whoever is within its reach.
   The village of `start_third` draws no lamp shadow map by day, where it drew eight in every picture.
+- The shadow map of a lamp draws only what its light reaches, and not all that stands behind that. No picture changes.
