@@ -161,7 +161,14 @@ fn Vfx.core_by_hand(mut v: Vfx) needs { rhi.Host } {
     v.pictures(rhi.TEX_COPY_DST)
     v.room_by_hand(std.num.min(v.particles, HAND_FEW))
     // All looks at once: each that came later would have the shaders made again while the game runs.
-    for p in LOOK_PARTS { rhi.part_gently(p.0) }
+    for p in LOOK_PARTS { if !rare(p.0) { rhi.part_gently(p.0) } }
+}
+/// But for the rare ones, which only an effect that has them brings.
+fn Vfx.join_rare(mut v: Vfx) needs { rhi.Host } {
+    let fresh = v.looks & (v.looks ^ v.joined)
+    if fresh == 0 { return }
+    v.joined = v.joined | fresh
+    for p in LOOK_PARTS { if rare(p.0) && (fresh >> p.1[0] | fresh >> p.1[1] | fresh >> p.1[2]) & 1 == 1 { rhi.part_gently(p.0) } }
 }
 /// What part of its particles each layer of `e` gets when it starts now, and what part of its slots will live at once. An effect that wants more than there is for it gives up where most are in the air,
 /// for there one misses a particle least: a downpour loses a quarter of its drops and keeps all of its mist.
@@ -224,6 +231,7 @@ fn Vfx.room_by_hand(mut v: Vfx, held: u32) needs { rhi.Host } {
         v.sprites_by_hand()
     }
     v.g = drawn_groups(v.b, v.l, v.noise, v.puffs, v.shade, v.tile)
+    v.tied = false
     if all.sprite.id == 0 { return }
     for g in [all.sprite, all.trail, all.strip, all.decal, all.mesh, all.veil, all.flash] { rhi.destroy_group(g) }
     if old.defs.id != v.b.defs.id { rhi.destroy_buffer(old.defs) }
@@ -284,6 +292,7 @@ fn Vfx.upload_by_hand(mut v: Vfx) needs { rhi.Host } {
         v.ticks.clear()
         return
     }
+    v.join_rare()
     // Natively nobody waits for shaders, and a tool wants the first picture whole.
     let whole = !(std.os.target() is .Wasm) || v.ahead.pictures < HAND_COVER
     let busy = v.prepare()
@@ -311,6 +320,9 @@ fn Vfx.upload_by_hand(mut v: Vfx) needs { rhi.Host } {
         if used < v.run_shown { rhi.write_f32(v.b.runs, used.to_u64() * RUN_FLOATS * 4, Vec.filled((v.run_shown - used).to_u64() * RUN_FLOATS, 0.0f32)) }
         v.run_shown = used
     }
+    v.hold()
+    if v.holds { rhi.write_f32(v.b.runs, 0, v.carried()) }
+    v.tie()
     v.rehearse()
     v.veils = v.grids_used()
     v.fresh = false
@@ -319,7 +331,7 @@ fn Vfx.upload_by_hand(mut v: Vfx) needs { rhi.Host } {
         v.ahead.grids = std.num.min(v.veils * 2, SHADE_SLOTS)
         v.b.grid = rhi.buffer(v.ahead.grids.to_u64() * 65536, rhi.BUF_COPY_SRC | rhi.BUF_COPY_DST)
     }
-    rhi.write_u32(v.b.small, 512, [0, 0, v.veils, v.ago.to_bits()])
+    rhi.write_u32(v.b.small, 512, [0, 0, v.veils, v.back().to_bits()])
     v.send_strips()
     v.send_marks()
     v.send_flash()
@@ -332,10 +344,11 @@ fn Vfx.compute_by_hand(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) nee
     if v.wipe { let _ = v.order(motes.WIPE, none, 0, [], []) }
     v.wipe = false
     let e = f.env
+    let wind = [e.wind.x, e.wind.z, e.gust]
     for i in 0..v.ticks.len() {
         let t = v.ticks[i]
         for l in v.lists { if l.0 == t.first { v.blocks_now = l.1.clone() } }
-        let (now, list): (Vec<f32>, Vec<u32>) = ([std.f64.rem_euclid(t.time, 8192.0).to_f32(), e.wind.x, e.wind.z, e.gust], [x for x in t.level])
+        let (now, list): (Vec<f32>, Vec<u32>) = ([std.f64.rem_euclid(t.time, 8192.0).to_f32(), wind[0], wind[1], wind[2]], [x for x in t.level])
         now.append_copy(v.records[i])
         list.append_copy(v.blocks_now)
         let _ = v.order(motes.TICK, none, 0, now, list)
@@ -344,6 +357,12 @@ fn Vfx.compute_by_hand(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) nee
     v.records.clear()
     v.lists.clear()
     if !draw { return }
+    // Records with nothing to move: only what is drawn next goes by them.
+    if v.holds {
+        let now: Vec<f32> = [0.0, wind[0], wind[1], wind[2]]
+        now.append_copy(v.carried())
+        let _ = v.order(motes.TICK, none, 0, now, [0, 0, 0, 0, 0])
+    }
     let still = v.stands(f)
     if v.blocks.top == 0 { return }
     // Under a drawn look sprites may stand still for a while; debris and trails move on.
@@ -368,7 +387,7 @@ fn Vfx.compute_by_hand(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) nee
     let see: Vec<f32> = []
     for a in [p.x_axis, p.y_axis, p.z_axis, p.w_axis] { four(mut see, v3(a.x, a.y, a.z), a.w) }
     four(mut see, eye, v3(p.x_axis.x, p.y_axis.x, p.z_axis.x).length())
-    four(mut see, v3(v3(p.x_axis.y, p.y_axis.y, p.z_axis.y).length(), if flat { p.w_axis.w } else { 0.0 }, v3(p.x_axis.z, p.y_axis.z, p.z_axis.z).length()), v.ago)
+    four(mut see, v3(v3(p.x_axis.y, p.y_axis.y, p.z_axis.y).length(), if flat { p.w_axis.w } else { 0.0 }, v3(p.x_axis.z, p.y_axis.z, p.z_axis.z).length()), v.back())
     four(mut see, sun, 0.0)
     for l in f.lit { if !l.shaped() {
         four(mut see, l.pos, std.f32.max(l.range, 0.01))
