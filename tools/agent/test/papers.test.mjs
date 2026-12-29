@@ -41,7 +41,8 @@ function words(s) {
   }
   if (q) return null; if (w || any) out.push(w); return out
 }
-const finds = (what, look) => test(what, () => { const bad = []; for (const f of PAPERS) for (const c of code(f)) for (const why of look(c, f) ?? []) bad.push(`${f}:${c.at} ${why}`); assert.deepEqual([...new Set(bad)], []) })
+/// UPGRADE.md names what is gone, so the names in it are not looked for; its links, settings and kinds are.
+const finds = (what, look) => test(what, () => { const bad = []; for (const f of PAPERS) if (f !== 'UPGRADE.md') for (const c of code(f)) for (const why of look(c, f) ?? []) bad.push(`${f}:${c.at} ${why}`); assert.deepEqual([...new Set(bad)], []) })
 
 // Programs of their own, with options that only they know.
 const OWN = ['record', 'players', 'bench', 'bench_models', 'share', 'measure', 'help', 'mcp', 'version']

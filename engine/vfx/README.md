@@ -31,6 +31,9 @@ let fx = vfx.Vfx.new(frame, vfx.VfxDesc {})
 let boom = fx.define(vfx.preset("explosion") ?? vfx.Effect {})     // or vfx.parse(text).effect, Effect.describe(..).effect
 let h = fx.play(boom, vfx.Place { pos, dir, scale: 1.5, seed: 7 }) // move_to, stop, kill, alive, blade
 let _ = fx.tick()              // once per 60 Hz step; particles show at most 8 a frame
+let _ = fx.shoot(boom, from, to, 20.0)              // flies there, its +Y along the way; 0 for the speed takes `shot 20` of its text
+for a in fx.arrivals() { … }   // after tick: the shots that are there
+fx.carry(h, hand)              // before upload, in every picture: `ride 1` keeps to a thing that is drawn, such as the torch in a hand
 fx.lights(mut lights)          // before Frame.begin; fx.shake(eye) moves the camera
 fx.upload(); fx.compute(frame, mut cmd, true)
 fx.cast(mut cmd)               // in shadow passes; draw in the opaque pass; draw_late in the late pass
@@ -38,13 +41,15 @@ fx.draw_behind(mut frame, batch, mut cmd)   // late pass, just before batch.draw
 fx.draw_under(mut frame, 0.0, mut cmd)      // late pass, just before water.draw_late, with the height of still water
 ```
 
+`fx.add_picture(image)` gives the number for `picture N` in the text of a decal: a sign of your own on the ground. `fx.live_in(nature)` tells which world it is: without air dust flies in arcs and smoke does not rise.
+
 `set_ground`, `set_floor` give it the ground, `add_surface` a mesh to be born on. `Studio.render` is a complete frame to copy.
 
 ## The text
 
 ```
 effect puff
-duration 0.4              also: loop yes, stage day|dusk|night, show SECONDS, view DISTANCE HEIGHT
+duration 0.4              also: loop yes, stage day|dusk|night|airless, show SECONDS, view DISTANCE HEIGHT
 layer smoke sprites       sprites trails meshes | slash beam bolt decal light flash shake
   burst 30 over 0.1
   life 0.7..1.4           a range
@@ -57,8 +62,8 @@ A mistake is answered with its line, what is wrong and what to write. Metres, se
 - **When** `delay` (negative with a `rate`: the loop begins full, as if it had run so long already), `burst N over S`, `every S times N`, `rate`, `until`, `from LAYER death|trail|hit N`
 - **Where** `shape point|sphere|cone|ring|disc|box|line|mesh X Y Z` (bolts in a `sphere` strike out in all directions), `shell`, `offset`, `surface`
 - **Motion** `dir`, `spread`, `speed`, `out`, `swirl`, `inherit`, `ride`, `life`, `gravity`, `drag`, `wind`, `noise STRENGTH SIZE RATE`, `vortex`, `pull STRENGTH X Y Z`, `collide ground|scene bounce|stick|die 0.3`
-- **Looks** `look` (glow smoke fireball flame spark star ring glyph rune leaf chip bubble drop snow wisp splash swirl heat shock orb rock shard petal scorch crack splat blade energy dust), `facing camera|motion|flat|upright`, `size`, `grow`, `aspect`, `stretch`, `angle`, `spin`, `color` (lit), `glow` (light), `alpha`, `cover` (0 additive, 1 opaque), `erode`, `lit`, `soft`, `detail`, `ramp`, `flicker`, `vary`, `front`, `trail`
-- **Others** `arc`, `width`, `chaos`, `branches`, `reach`, `shake`
+- **Looks** `look` (glow smoke fireball flame spark star ring glyph rune leaf chip bubble drop snow wisp splash swirl heat shock orb rock shard petal scorch crack splat blade energy dust, and plain ones for signs: disc hoop dashes square cross arrow), `facing camera|motion|flat|upright`, `size`, `grow`, `aspect`, `stretch`, `angle`, `spin`, `color` (lit), `glow` (light), `alpha`, `cover` (0 additive, 1 opaque), `erode`, `lit`, `soft`, `detail`, `ramp`, `flicker`, `vary`, `front`, `trail`
+- **Others** `shadow no` (this layer throws none), `even yes` (meshes stand upright as modelled, in one shape and tone, for signs), `shot 20` (metres a second for `shoot`), `arc`, `width`, `chaos`, `branches`, `reach`, `shake`
 
 `soft` is the metres over which a sprite fades before what is behind it (0.2). In most frames that is told by the last picture, so an effect on something that turns with the eye, such as a torch in the hand of the player, wants `soft 0`: after a quick turn it would fade where the hand was.
 
@@ -76,8 +81,6 @@ M4, 1920x1080, fastest frame of each timer slot, on a GPU shared with other prog
 | explosion | 0.01 | 0.03 | 0.06 | 0.12 (0.06 without its smoke) | 2.0 | 3.0 | 0.6 |
 | 1,000,000 sparks | 1.1 | 0.6 | 1.6 | 0.06 | 1.9 | 30 | 0.6 |
 
-The GPU was busy: an earlier measurement of the last row had 0.35 for the sort and 2.5 for `late`, and that older version, run again beside this one, took 1.9 and 29.
-
 Smoke with glass ([`glass_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/glass_demo) of v0.4.0, `TURN=20`, whole late pass in ms, 1920x1080, NVIDIA GB10 with other programs at 80 to 90 % of it; one or two runs each, so read them to a tenth):
 
 | | without the call | with it |
@@ -88,18 +91,7 @@ Smoke with glass ([`glass_demo`](https://github.com/spacemandev-git/bones-games-
 
 About 0.2 ms of that is fixed: the depth of the glass, and the picture resolved and blurred again. Only frost, lenses and water need the second part. The rest is sprites going through the GPU twice.
 
-`fit` on films it was not made from: four painted by `games/vfx_demo/refs/paint.mjs` (noise and lines, two over busy pictures), three rendered by the `fluid` package, four effects written by hand in `refs/*.vfx`. Nothing given but frame times, 1000 tries, scored afterwards by `compare`: 0 is the same, 1 nothing in common. In brackets, how much of the change in the film the effect explains; below 0 it is worse than showing nothing.
-
-| | tuning a preset only (before) | now | | before | now |
-|---|---|---|---|---|---|
-| lightning orb, brick wall | 0.73 | **0.18** (64 %) | coloured smoke | 0.43 | **0.26** (20 %) |
-| rising light columns | 0.67 | **0.20** (44 %) | spore swirl | 0.53 | **0.27** (30 %) |
-| fireball, night street | 0.68 | **0.22** (59 %) | curse | 0.54 | **0.29** (36 %) |
-| burning crate | 0.73 | **0.23** (32 %) | spiral trail | 0.67 | **0.33** (14 %) |
-| blue geyser | 0.47 | **0.24** (51 %) | campfire | 0.68 | **0.39** (-9 %) |
-| | | | chimney smoke, forest | 0.72 | **0.52** (-106 %) |
-
-Before, all eleven were below 0 %. The chimney with `VFX_EMPTY` given: 0.29 (15 %). The spiral as an AVI, without times: 0.30 (26 %). Colour, place, size and timing come out right; single shapes do not: the crate's flames became a glowing disc under red smoke, the three smoke colours mix, the chimney has stray streaks. Take the result as a start for `refine`.
+`fit` on eleven films it was not made from, scored by `compare` (0 is the same, 1 nothing in common): 0.18 for a lightning orb, 0.22 for a fireball in a street, 0.26 to 0.39 for swirls, coloured smoke and a campfire, 0.52 for chimney smoke in a forest, 0.29 with `VFX_EMPTY` given. [The whole table](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/engine/vfx/README.md#numbers). Colour, place, size and timing come out right; single shapes do not: the crate's flames became a glowing disc under red smoke, the three smoke colours mix, the chimney has stray streaks. Take the result as a start for `refine`.
 
 ## Light costs less than smoke
 

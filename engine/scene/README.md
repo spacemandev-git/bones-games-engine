@@ -41,7 +41,9 @@ state = scene.delta(old.flat, b.flat).carry(state, { i => fresh(i) })  // runnin
 ```
 
 - **Critic**: overlap, floating, buried, dark, outside, spawn-blocked, unreachable, scale, missing files, broken links, duplicates, counts. Quiet it per entity with `tags=floats`, `sunk`, `soft`, `outside`.
-- **Eyes**: `b.map(...)` (PNG plan with names), `b.ascii(...)`, `b.outline(d)`, `b.near("table", 3)`. `agent.label` puts names on a screenshot.
+- **Two files, one place**: `d.join(other)` puts the things and prefabs of another file beside these; `kit.Level.also("shop")` does it for a game.
+- **By hand**: in a build for trying, F2 stops the round; what one drags changes its own lines of the file and no others. `tools/bones scene edit FILE --say "move crate to 3,0,2.5"` does the same from a terminal.
+- **Eyes**: `b.map(...)` (PNG plan with names), `b.ascii(...)`, `b.outline(d)`, `b.near("table", 3)`.
 - **Live**: `Watch.poll` returns the file's text when it changed, natively and on the web.
 
 ## Numbers

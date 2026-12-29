@@ -16,12 +16,13 @@ pub fn walk_about() needs { rhi.Host, plat.Plat } {
 ```
 
 - **`App`**: `w`, `h`, `frame`, `time`, `dt` (seconds, never over 0.1), `quit`, `headless`. For rules that must repeat exactly, step 60 times a second yourself; [`kit`](../kit/README.md) does.
-- **`Input`**: keys, `button`, `button_pressed`, `mouse_x`, `mouse_dx`, `wheel`, `touches`, typed `text`, and the raw `events`. Actions with names and rebinding are in [`logic`](../logic/README.md).
+- **`Input`**: keys, `button`, `button_pressed`, `mouse_x`, `mouse_dx`, `wheel` (also two fingers that spread on a Mac's trackpad: `distance *= (-i.wheel * 0.1).exp()` follows them), `touches`, typed `text`, and the raw `events`. Actions with names and rebinding are in [`logic`](../logic/README.md).
 - **`Pads`**: `read()` once a frame, then `list[i]` for eight gamepads: `on`, `info` (name, family, what it can), `v` (six axes, then buttons, dead zones and curve applied), `lead` (the one used last), `came`, `gone`. A pad that comes back finds its number again.
 - **`Look`** turns a stick into a camera's radians, **`Gyro`** a turned pad; **`Shaker`** plays shakes by name (`tap hit land shot blast engine heartbeat`); **`Feel`** holds what a player set; **`Learn`** asks for the buttons of a device nobody knows. [All about controllers](../../docs/CONTROLLERS.md).
 - **`App.keyboard(on)`**: every frame, whether a text field waits for typing: `a.keyboard(ui.wants_keyboard())`. Phones show their keyboard then; typed characters come as `text`, corrections as Backspace.
-- **`App.edges`**: on a phone, in the app made for it, how many pixels the notch, the round corners and the home bar cover, from the left, the top, the right and the bottom. `kit` stays clear of them; without it say `g.ui.keep_clear(g.app.edges)` before `Ui.begin`.
+- **`App.edges`**: on a phone, in the browser as in the app made for it, how many pixels the notch, the round corners and the home bar cover, from the left, the top, the right and the bottom. `kit` stays clear of them; without it say `g.ui.keep_clear(g.app.edges)` before `Ui.begin`.
 - **Left for another app** (a call, the home button): `EV_BLUR` comes, and the game has that frame to save in. On a phone nothing runs after it until the player is back, and the system may end the game meanwhile without another word.
+- **`App.tell`**: what the interface says to a screen reader, `g.app.tell(g.ui.tells())` after `finish`. `kit` does it; browsers listen, native games do not yet.
 - **`app.env("NAME")`**: a setting, from the environment or from the address of the page. **`app.log`** writes a line to the terminal or console. Both need `needs { plat.Plat }` in the signature, and so do all callers.
 - **`App.log`** needs nothing: `g.k.app.log("hit ${n}")` in any function that has the game as `mut`. The line comes out at the end of the frame. Read settings once, in `init`, and keep them in a field.
 - **`app.recall(key)`** and **`app.keep(key, x, ms)`**: in browsers, what took long to make is there on the next visit. [How](../kept/README.md#the-next-visit).
@@ -47,6 +48,7 @@ fn Game.adapt(mut g: Game) needs { rhi.Host, plat.Plat } {                      
 ```
 
 - **Two dials.** `tier` is 0 low, 1 medium, 2 high, 3 ultra: what takes a moment to build. `scale` is the share of the screen's width that is drawn, and changes in small steps.
+- **Below Low**, for cards to which even that is too much: call `quality.allow_lean()` right after `start` and `g.frame.lean(g.quality.lean)` before every `grade`, and it gets there by measuring, says so in the log, and begins with it at the next visit. If 60 pictures a second are still too many it holds an even 30. `kit` and `stage` do it by themselves. `BONES_LEAN=1` shows it, `0` forbids it. [What it leaves out](../gfx/README.md#beauty-and-speed).
 - **Where it begins.** In a browser on Low, or one below the tier that held at the last visit; natively on High. It climbs to High by itself, to Ultra only when a player asks.
 - **What counts as slow.** One picture in five that comes late, or almost one a second from a card that is full. Timers alone prove nothing: Apple's cards work on two frames at once and both count that time, so 24 ms may be told of a card that needs 14.
 - **Why a picture is late.** The graphics card (its timers near the time there is), the page (the game's own code), or neither. For the card it draws fewer pixels, then a lower tier. For the page a lower tier helps, so the pixels stay; on Low it tries fewer of them once, for a page may also wait for the card. When a step down wins nothing, it goes back and leaves that alone for two minutes, unless there are under 25 pictures a second.

@@ -762,8 +762,8 @@ A game of `kit` already has sticks and buttons for the thumbs, keeps clear of th
 1. **Large see-through layers** are the dearest thing: glow, smoke, mist, water one behind the other. Take fewer and thicker ones, and make the glow stronger by the same factor.
 2. **Ground and sky** cost, trees cost almost nothing. Let water look at the scene behind it only where one sees that.
 3. **One sample a pixel**: `KitDesc.one_sample: true`. It took a flying game on an iPhone from 31 to 59 pictures a second; thin bright lines get rougher.
-4. **The step below Low** comes by itself where even Low is too much: one sample, no glow, no shade in corners, coarser clouds, and an even 30 if 60 are too many. It says so in the log and begins with it the next time. `BONES_LEAN=1` shows it, `KitDesc.lean = false` forbids it.
-5. **The short light**, `BONES_SHORT=1`: the sun's shadow takes fewer looks, lamps shine without shadows. Off until asked for, and `KitDesc` has no word for it yet: name `"BONES_SHORT"` in `web_settings`, and a link can say it.
+4. **The step below Low** comes by itself where even Low is too much: one sample, no glow, no shade in corners, coarser clouds, the short light, and an even 30 if 60 are too many. It says so in the log and begins with it the next time. `BONES_LEAN=1` shows it, `KitDesc.lean = false` forbids it.
+5. **The short light**: the sun's shadow takes fewer looks, lamps shine without shadows, wet ground mirrors nothing. A pixel then takes about a seventh of the steps. `BONES_SHORT=1` shows it alone; for a link to players name it in `web_settings`.
 6. **A small first picture**: a title before the land. Safari makes shaders one by one, a large one in most of a second, and the first picture waits only for what it shows. Export models with `--for web`.
 7. **Save at every step that counts.** The browser may take the card away: the game gets one last frame with `app.EV_BLUR`, then the page loads anew.
 
