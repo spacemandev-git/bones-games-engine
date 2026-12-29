@@ -13,6 +13,8 @@ const state = () => all(engine).map(f => `${f} ${lstatSync(f).mtimeMs}`).join('\
 const ok = async (cwd, ...a) => { const r = await bones(cwd, ...a); assert.equal(r.code, 0, `bones ${a.join(' ')}\n${r.all}`); return r.all }, no = async (re, cwd, ...a) => { const r = await bones(cwd, ...a); assert.notEqual(r.code, 0, `bones ${a.join(' ')} was not refused\n${r.all}`); assert.match(r.all, re) }
 /// `tools/test.sh --no-gpu` says so, for machines that have none: then nothing is opened, and what is checked, tested, taken and packed there is looked at all the same.
 const card = !process.env.BONES_NO_CARD
+/// What is new, gone or written anew in the folder of the engine: thousands of lines side by side would tell nobody.
+const untouched = () => { const now = state().split('\n'), then = was.split('\n'), a = new Set(now), b = new Set(then); assert.deepEqual([...now.filter(l => !b.has(l)).map(l => '+ ' + l), ...then.filter(l => !a.has(l)).map(l => '- ' + l)].slice(0, 40), []) }
 let was
 before(() => {
   mkdirSync(engine); for (const n of readdirSync(ROOT)) if (!/^(build|\.git|bones-worktrees)$/.test(n)) cpSync(join(ROOT, n), join(engine, n), { recursive: true, verbatimSymlinks: true, filter: f => !/[\\/](\.blood|build)$/.test(f) })
@@ -33,7 +35,7 @@ test('no path leads a verb out of the folder of the game', async () => {
   symlinkSync(T, join(fox, 'assets/out'), 'junction')
   for (const to of ['../evil.txt', join(T, 'evil.txt'), 'assets/out/evil.txt', join(engine, 'library/models/evil.txt'), 'library/models/evil.txt', 'games/starter/assets/evil.txt']) await no(/outside|belongs to the engine|use a path under/, fox, 'level', 'new', 'crypt', '--save', to.replace(/txt$/, 'level'))
   await no(/belongs to the engine/, fox, 'assets', 'use', 'barrel', 'start_third'); await no(/belongs to the engine/, fox, 'ui', 'add', 'start_third', 'wardrobe'); await no(/belongs to the engine/, fox, 'feature', 'add', 'start_third', 'evil'); await no(/engine/, fox, 'organ', 'new', 'evil')
-  rmSync(join(fox, 'assets/out')); assert.ok(![T, games, fox].some(d => readdirSync(d).some(n => /evil/.test(n)))); assert.equal(state(), was)
+  rmSync(join(fox, 'assets/out')); assert.ok(![T, games, fox].some(d => readdirSync(d).some(n => /evil/.test(n)))); untouched()
 })
 test('from the folder of a game it is checked, tested, played by itself and shown, natively and in a browser', { timeout: 2400000 }, async () => {
   if (card) { const went = await ok(fox, 'go'); assert.match(went, /^PASS fox/m); assert.doesNotMatch(went, /my build/, 'a full path is left whole'); assert.match(await ok(fox, 'go', '--web'), /^PASS fox/m) }
@@ -66,7 +68,7 @@ test('two games build at once in one build of the engine; a broken one and one o
   appendFileSync(join(crab, 'crab.blood'), 'fn broken( {\n'); await no(/crab\.blood:\d+.*syntax_error/, crab, 'check'); appendFileSync(join(fox, 'fox.blood'), '// again\n'); assert.match(await ok(fox, 'check'), /games\/crab does not load .* left out/)
   const twin = join(T, 'else/fox'); await ok(join(T, 'else'), 'new', 'fox', '--empty', '--idea', 'another fox'); await ok(twin, 'check'); assert.ok(!existsSync(join(twin, 'assets/barrel.txt')))
 })
-test('the engine is as it was', () => assert.equal(state(), was))
+test('the engine is as it was', untouched)
 
 test('a worktree goes only when nothing is lost with it', { skip: process.platform === 'win32' && 'needs a shell' }, async t => {
   const d = realpathSync(mkdtempSync(join(tmpdir(), 'bones-worktree-'))), main = join(d, 'main'), w = join(d, 'bones-worktrees/one'), git = async (cwd, ...a) => { const r = await exec('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd }); assert.equal(r.code, 0, r.all); return r.out }

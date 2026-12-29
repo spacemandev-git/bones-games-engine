@@ -24,7 +24,9 @@ if held.wheels() { … } else { app.log("level: $name: ${held.missing("cars")}")
 | `obj`, `ply` | these two in `gltf` | 18, 16 | a name that ends like one |
 | `packs` | `game.pack`: what unpacks it and reads the models and pictures in it, `asset` | none there; 104 in a small 3D page | `.pack`, `pack:`, and every release of `tools/pack.sh` |
 | `stuffs` | materials and decals from words, `mat` | 62 | `material`, `decal`, `worn`, `.mat` |
-| `streams` | what decodes a sound while it plays, `mixer.Mixer.add_stream` | 38 | `add_stream` |
+| `streams` | what decodes a sound while it plays, and speech with its lips, `mixer.Mixer.add_stream` and `add_speech` | 167 | `add_stream`, `add_speech`, `k.say(`, and `.speaker(` or `.recording(` with something in the brackets |
+| `tunes` | music that is written as text, `mixer.Song.parse` and `kit` | 84 | `.tune` in a name, `.tune(` of `kit`, `Song.parse` |
+| `reveals` | roofs and walls that open round somebody, `kit.Kit.reveal` and `gfx.Batch.may_open` | 15 | `.reveal(`, `.may_open(` |
 | `takes` | motion capture as `.bvh`, `gltf` and `kit` | 200 | `.bvh`, `.learn_file(`, `.recorded(` |
 | `making` | models made over several frames during play, `live`: without it they are made at once | | `.model(`, `.build(`, `.ask(`, a scene |
 | `dressing` | people of `cast` whose near model comes later: without it all at once | | `.actor(`, `.cast(`, `npc` |
