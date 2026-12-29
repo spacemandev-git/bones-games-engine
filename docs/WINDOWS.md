@@ -27,7 +27,7 @@ for a game that came from its own page; the README in the zip says so to players
 
 ## Make a game on Windows
 
-This needs neither Microsoft's headers nor administrator rights: Blood, Clang with LLD, Portable Git and Node, as in the list [below](#build-on-windows-itself), and `npm ci` once in the clone. Edge, which every Windows has, is the browser. In PowerShell:
+This needs neither Microsoft's headers nor administrator rights: Blood, Clang with LLD, Portable Git and Node, as in the list [below](#build-on-windows-itself), and `npm ci` and `sh tools/fetch-native.sh` once in the clone. Edge, which every Windows has, is the browser. In PowerShell:
 
     node tools/bones new fox --kind tiles       # in the clone, or in any folder of your own, by the full path of tools/bones; the path may hold blanks
     node tools/bones go fox                     # check, tests, playtest and a picture; --web asks for nothing more here

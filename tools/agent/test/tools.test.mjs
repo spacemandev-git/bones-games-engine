@@ -142,6 +142,7 @@ test('a game that says nothing to tools is refused at once, with the reason, and
   for (const op of process.platform === 'win32' ? ['playtest'] : ['playtest', 'profile']) await assert.rejects(async () => OPS[op].run({}, { game: g }), e => e.refusal && /never calls kit.Kit.open/.test(e.message))
   writeFileSync(join(d, 'zz_mute.blood'), 'namespace zz_mute\nfn f() { let k = kit.Kit.open(d) }\n'); assert.equal(mute(g), null)
   let n = 0; assert.match(await unheard(async () => n += 60, () => false, 30, 5), /draws, but nothing in it has read/)
+  let busy = 6, m = 0; assert.match(await unheard(async () => busy-- > 0 ? null : m += 60, () => false, 10, 5), /draws, but/); assert.ok(busy < 0 && m >= 120, 'while shaders are made nobody is called deaf')
   let said = false; setTimeout(() => said = true, 60); assert.equal(await unheard(async () => 5, () => said, 20, 5), '')
 })
 test('input text compiles to frames', () => {

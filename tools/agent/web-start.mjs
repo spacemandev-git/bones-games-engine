@@ -19,12 +19,13 @@ export async function started(page, limit = PATIENCE, every = 100) {
   try { return await Promise.race(ends) } finally { over = true; clearTimeout(timer) }
 }
 
-/// Resolves to '' as soon as the game has answered a tool, or to why it never will: it goes on drawing and reads nothing. `frames` gives the pictures so far; a game that stands still may be loading.
-export async function unheard(frames, heard, wait = 10000, every = 250) {
+/// Resolves to '' as soon as the game has answered a tool, or to why it never will: it goes on drawing and reads nothing. `frames` gives the pictures so far, or null while shaders are made; a game that stands still may be loading.
+/// So may one that draws: as long as it shows a loading screen it reads nothing (`Agent.loading`), and with five pages at once on a full machine that takes far more than ten seconds.
+export async function unheard(frames, heard, wait = 60000, every = 250) {
   for (let from = await frames(), t0 = Date.now(); ;) {
     if (heard()) return ''; await new Promise(ok => setTimeout(ok, every)); if (Date.now() - t0 < wait) continue
     const now = await frames(); if (heard()) return ''
-    if (now - from >= 30) return `this game draws, but nothing in it has read what tools ask for ${Math.round(wait / 1000)} s: does it reach Kit.open or Agent.open, and then k.begin or agent.begin in every frame?`
+    if (from !== null && now - from >= 30) return `this game draws, but nothing in it has read what tools ask for ${Math.round(wait / 1000)} s: does it reach Kit.open or Agent.open, and then k.begin or agent.begin in every frame? Or does it call k.loading() or agent.loading for ever?`
     from = now; t0 = Date.now()
   }
 }

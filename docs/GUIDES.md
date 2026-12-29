@@ -606,7 +606,7 @@ packages: agent
 about: driving a game, and letting it be tested
 `bones run GAME` keeps a game open; `play "hold W 2s, press Space"`, `state`, `look --camera …`, `time step 60`, `stop`. `bones playtest GAME` plays by itself.
 How it runs on machines of others: write `TELLS`, hand it to `KitDesc { tells: TELLS }`, and call `g.k.tell.event("died", "level=$level")`. Players are asked once, and what `TELLS` does not name is never sent. Look at it with `bones run GAME --tell out.jsonl`, then `bones telemetry read out.jsonl`: `docs/TELEMETRY.md`.
-On Windows `go`, `playtest` and `screenshot` play in the browser build by themselves; a playtest takes one to four minutes.
+On Windows `go`, `playtest` and `screenshot` play in the browser build by themselves; a playtest takes one to eight minutes, and `go` longer.
 Tag with `use` what players must click in a game seen from above: `look` and `playtest` say what the camera never shows.
 Tell it what matters with `agent.goal`, `agent.marker`, `agent.probe`; `docs/AGENTS_GUIDE.md` lists every call.
 
