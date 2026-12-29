@@ -19,6 +19,8 @@ if (!globalThis.crossOriginIsolated) navigator.serviceWorker?.register('./isolat
     })
   })
   pick(Math.max(0, tabs.findIndex(t => t.hash === location.hash)))
+  // A link further up may lead to one of the sentences.
+  addEventListener('click', e => { const i = tabs.findIndex(t => t.hash === e.target.closest?.('a')?.hash); if (i >= 0) pick(i) }, true)
 }
 
 // The trailer: YouTube is asked for nothing before the press. Without this script the link opens the video there. So it does where
@@ -26,7 +28,7 @@ if (!globalThis.crossOriginIsolated) navigator.serviceWorker?.register('./isolat
 all('[data-video]').forEach(a => a.addEventListener('click', e => {
   if (e.metaKey || e.ctrlKey || e.shiftKey || globalThis.crossOriginIsolated && !('credentialless' in HTMLIFrameElement.prototype)) return
   e.preventDefault(); const f = document.createElement('iframe'); f.credentialless = !!globalThis.crossOriginIsolated; f.title = 'The trailer'; f.allow = 'autoplay; fullscreen; encrypted-media; picture-in-picture'; f.allowFullscreen = true; f.referrerPolicy = 'strict-origin-when-cross-origin'
-  f.src = `https://www.youtube-nocookie.com/embed/${a.dataset.video}?autoplay=1&rel=0&playsinline=1`; a.parentElement.replaceChildren(f); f.focus({ preventScroll: true })
+  f.src = `https://www.youtube-nocookie.com/embed/${a.dataset.video}?autoplay=1&rel=0&playsinline=1`; $('.still', a.closest('.demo')).replaceChildren(f); a.closest('.demo').classList.add('wide'); a.hidden = true; f.focus({ preventScroll: true })
 }))
 
 // Sounds.
@@ -126,50 +128,21 @@ all('.slide').forEach(s => {
   }, { rootMargin: '600px 0px' }); near.observe(box)
 }
 
-// Listings and small print are folded on a phone. Without this script they lie open.
-if (innerWidth <= 760) all('.fold').forEach(d => { d.open = false })
-
-// The five uses wait for the opening picture: on a slow line they would share it, and hold back what is seen first.
+// What Bones can do: the search opens every group that holds something, and shows only that. A number such as 0.9 finds what came or got better with that version.
 {
-  const first = $('.hero img'), go = () => all('.uses img[data-src]').forEach(i => { i.src = i.dataset.src })
-  if (first.complete) go(); else ['load', 'error'].forEach(e => first.addEventListener(e, go, { once: true }))
-}
-
-// Strips that move: a short silent film over the still, loaded when it is nearly in view and playing only while it is.
-if (!matchMedia('(prefers-reduced-motion: reduce)').matches && !navigator.connection?.saveData) {
-  const look = new IntersectionObserver(seen => seen.forEach(({ isIntersecting: on, target: i }) => {
-    let v = i.nextElementSibling; if (v?.tagName !== 'VIDEO') {
-      if (!on) return
-      v = document.createElement('video'); v.muted = v.defaultMuted = v.loop = v.playsInline = true; v.setAttribute('muted', ''); v.setAttribute('playsinline', ''); v.setAttribute('aria-hidden', 'true'); v.tabIndex = -1; v.src = i.dataset.loop
-      v.style.opacity = 0; v.addEventListener('playing', () => { v.style.opacity = 1 }, { once: true }); v.addEventListener('error', () => { look.unobserve(i); v.remove() }); i.after(v)
+  const box = $('.ask'), field = $('input', box), found = $('.found', box), groups = all('.feat').map(d => ({ d, name: d.dataset.words, items: all('li', d).map(li => ({ li, text: li.textContent.toLowerCase() })) })); box.hidden = false
+  const search = () => {
+    const words = field.value.toLowerCase().split(/\s+/).filter(Boolean).map(w => /^\d+\.\d+$/.test(w) ? RegExp(`(^|[^\\d.])${w.replace('.', '\\.')}(?!\\d)`) : { test: t => t.includes(w) }); let n = 0
+    for (const { d, name, items } of groups) {
+      let here = 0; for (const { li, text } of items) { const hit = words.every(w => w.test(text) || w.test(name)); li.hidden = !hit; here += hit }
+      d.hidden = !here; d.open = words.length > 0 && here > 0; n += here
     }
-    if (on) v.play().catch(() => {}); else v.pause()
-  }), { rootMargin: '80px 0px' })
-  all('img[data-loop]').forEach(i => look.observe(i))
-}
-
-// The spine: the picture follows the reader, and any vertebra that is pointed at or focused.
-{
-  const items = all('.region li'), img = $('#shown-img'), cap = $('#shown-cap'), cmd = $('#shown-cmd'), small = Object.fromEntries((img.dataset.small || '').split(' ').map(n => [n, 1])); let now, held = 0
-  const show = li => {
-    if (li === now) return
-    now?.classList.remove('at'); now = li; li.classList.add('at')
-    const src = `img/${small[li.dataset.img] && innerWidth <= 760 ? 'small/' : ''}${li.dataset.img}.webp`; cap.textContent = li.dataset.cap; cmd.textContent = li.dataset.cmd; img.alt = li.dataset.cap
-    if (!img.src.endsWith(src)) { const next = new Image(); next.src = src; next.decode().catch(() => {}).then(() => { if (now === li) { img.removeAttribute('srcset'); img.src = src } }) }
+    found.textContent = !words.length ? '' : n ? `${n} of them` : 'Nothing here has these words. The guides may.'
   }
-  items.forEach(li => { li.addEventListener('pointerenter', e => { if (e.pointerType === 'mouse') { held = scrollY; show(li) } }); li.addEventListener('focusin', () => { held = scrollY; show(li) }) })
-  const line = () => innerWidth <= 760 ? innerHeight * .62 : innerHeight * .5
-  let wait
-  addEventListener('scroll', () => {
-    if (wait) return
-    wait = requestAnimationFrame(() => {
-      wait = 0; if (Math.abs(scrollY - held) < 40) return
-      const y = line(); let best, far = 1e9
-      for (const li of items) { const r = li.getBoundingClientRect(), d = Math.abs((r.top + r.bottom) / 2 - y); if (d < far) { far = d; best = li } }
-      if (far < innerHeight) show(best)
-    })
-  }, { passive: true })
-  now = items[0]; now.classList.add('at')
+  const ask = t => { field.value = t; search() }; let wait
+  field.addEventListener('input', () => { clearTimeout(wait); wait = setTimeout(search, 150) }); $('form', box).addEventListener('submit', e => { e.preventDefault(); search() })
+  all('.tries button', box).forEach(b => b.addEventListener('click', () => ask(b.dataset.find ?? b.textContent)))
+  all('a[data-find]').forEach(a => a.addEventListener('click', () => ask(a.dataset.find)))
 }
 
 // Copy buttons.
