@@ -1,0 +1,14 @@
+### Added
+- `sculpt look --view 35:30 --fov 28 --beside ref.jpg`: the finished thing from the place and with the lens of a reference picture, both on one sheet. Several views with `;` between them, several texts and `.glb` files with commas: a row each, on one scale or with `--fit each` as large as each fits. `--size 960x540` for pictures that are not square, `--at` and `--clip "walk 0.4"` as before.
+- `sculpt look --map 512`: a look in about half the time.
+- `sculpt`: `mat visor #0e1418 clear=0.5` is glass: a material of its own in the file, it hides nothing and throws no baked shade on what is behind it; far levels have it closed and dark.
+- `sculpt`: `mat accent #b03418 dye` keeps the colour out of the maps: parts of it have a material `accent` at every level, and the game sets `materials[i].albedo` where `material_name(i)` is `accent`.
+- `sculpt`: `point muzzle at=(0,1.2,-0.8) to=(0,1.2,-2) bone=hand_r` puts an empty node with that name into the file, looking towards `to=`, on a joint or module; `pair` on both sides. `anim.Acting.at(own, model, "muzzle")` finds it while the figure moves; `sculpt look` shows it as a red thorn.
+- `sculpt`: numbers and states in a text, written as in `model`: `param tilt=0 wreck=no`, sums in every value, `if` and `else` with the lines below them, `make crashed wreck=yes tilt=13` for a state with a name. `sculpt look` and `sculpt export` take `--with crashed` or `--with "crashed tilt=4"`; with `--view` and `;` between them several states stand on one sheet.
+- `sculpt`: `use pod` at the top of a text puts another one before it, from beside it or from `library/sculpts`; a `mat` of the same name replaces its own. Messages name the file and the line in it. Programs: `sculpt.laid_out` before `sculpt.asked` and `sculpt.read`, with the files of `model.read_recipe(path, root, sculpt.grammar(), [])`.
+- `sculpt`: `rot=` turns every shape round its middle, not only `ball`, `box` and `hoop`.
+- `sculpt`: `torn=0.02` on `outline`, `slab`, `inset`, `raise` and `paint` bites into the edge as of torn sheet.
+- `sculpt`: `part NAME MATERIAL loose` is meant to touch nothing, and the look no longer complains of it.
+- `sculpt`: creatures move. `leg a arm fore paw` makes a leg of three joints, on both sides at once; `gait walk time=1 stride=0.3 duty=0.6 lift=0.08` lets the legs step, two in turn, four at a trot, six by threes, or as `order=` says; `clip attack 1.1` tells moments below it, such as `0.5! head=(-16,0,0) a_r=(0,0.25,-0.2)`. Feet hold on to their places while the body moves, and a foot that would slide is told with its line. The clips are in the `.glb` at every level; `anim.Own` plays them by name.
+- `sculpt look --clip "attack 0.5"` shows that moment of a clip.
+- `model.View` has `fov`, the lens in degrees, and `far`, how far off the camera stands; `model.Scene.near` tells from where a lens sees all of a model.
