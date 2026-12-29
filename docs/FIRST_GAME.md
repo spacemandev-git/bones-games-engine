@@ -1,7 +1,7 @@
 # Your first game
 
 You build **Fallen stars**: gather ten stars on a hill at dusk while a shadow hunts you. It has a goal, controls, a score, sounds, effects, a pause menu, a win and two ways to lose, in about 450 lines.
-The finished game is [`games/first_game`](../games/first_game). You need a working checkout: [README, Quick start](../README.md#quick-start). Run every command from its folder.
+All of its code stands on this page. You need a working checkout: [README, Quick start](../README.md#quick-start). Run every command from its folder.
 **No graphics card?** A driver that draws on the processor, as in many virtual machines, takes minutes for a picture. Add `--draw=false` to every `playtest`: it then needs none, and a minute is enough.
 
 ![A small figure with a lamp among glowing stars, a dark shape behind](first_game.jpg)
