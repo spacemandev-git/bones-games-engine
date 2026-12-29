@@ -89,6 +89,9 @@ const cases = [
   ['no adapter', 'chromium', pocket, 'show_isle', '', noAdapter, 'film'], ['no device', 'chromium', pocket, 'show_isle', '', noDevice, 'live'], ['device lost', 'chromium', pocket, 'show_isle', '', lost, 'film'], ['trapped', 'chromium', pocket, 'show_isle', '', trap, 'film'],
   ['blank picture', 'chromium', pocket, 'show_isle', '', blank, 'film'], ['start hangs', 'chromium', pocket, 'show_isle', '', still, 'offer'], ['five frames a second', 'chromium', pocket, 'show_isle', '', slow, 'offer']]
 const page = readFileSync(join(root, 'index.html'), 'utf8'); for (const id of new Set([...page.matchAll(/data-live="(\w+)"/g)].map(m => m[1]))) if (id !== 'show_isle') cases.push([`${id} on a phone`, 'chromium', pocket, id, '', null, 'live'])
+// Plants wait on an iPhone for Safari 27.3; other demos do not, and ?demo=light asks for them all the same.
+const apple = v => ({ ...pocket, userAgent: `Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) ${v} Mobile/15E148 Safari/604.1` })
+if (/data-live="show_isle"[^>]*? data-plants/.test(page)) cases.push(['iPhone, plants', 'chromium', apple('Version/27.2'), 'show_isle', '', null, 'film'], ['iPhone, plants, no version', 'chromium', apple('CriOS/148.0'), 'dogfight', '', null, 'film'], ['iPhone, plants, Safari 27.3', 'chromium', apple('Version/27.3'), 'show_isle', '', null, 'live'], ['iPhone, plants asked for', 'chromium', apple('Version/27.2'), 'show_isle', '?demo=light', null, 'live'], ['iPhone, no plants', 'chromium', apple('Version/27.2'), 'show_players', '', null, 'live'])
 // A new page must not run with the script or the style of the last one, which a browser may still hold.
 if ('marks'.includes(only)) for (const f of ['site.css', 'site.js']) say(new RegExp(`"${f}\\?v=\\w{12}"`).test(page), `the page asks for ${f} with a mark`)
 // Demos without a 3D scene play without WebGPU too, and take the one copy of what that needs.

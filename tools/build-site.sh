@@ -1,7 +1,10 @@
 #!/bin/sh
 # tools/build-site.sh [--demos[=NAME,NAME]] OUT: puts the web site, ready to publish, into the new or empty folder OUT.
 # site/ is the source. The public address stands in site/address.txt and nowhere else. SITE_ADDRESS=https://… tries another one.
-# site/demos.txt lists the demos. --demos first builds them all again, or only those named, and stores them compressed in
+# The page holds its sentences; what is a list has a file of its own, and tools/site-cards.mjs writes it into the page:
+#   site/demos.txt     the demos, in their order          site/features.tsv  what Bones can do, a line each, with its proof
+#   site/versions.txt  what came when, a line a version   site/packages.txt  the packages of engine/
+# --demos first builds them all again, or only those named, and stores them compressed in
 # site/demo/NAME, to be committed. Without it the stored ones are used, so that publishing needs no Blood toolchain.
 # On phones the page shows the copies of its pictures in site/img/small (tools/site-pictures.mjs), and where a demo cannot run
 # its film (tools/film-demo.sh NAME). The trailer appears on the page when its address stands in site/trailer.txt; the version comes from package.json. To see the page: python3 -m http.server -d OUT
@@ -26,11 +29,11 @@ if [ -n "$want" ]; then
   rm -rf "$w"
 fi
 if [ -e "$out" ] && [ -n "$(ls -A "$out")" ]; then echo "$out is not empty" >&2; exit 1; fi
-mkdir -p "$out"; cp -R site/. engine/rhi/web/isolate.js "$out/"; rm -rf "$out/address.txt" "$out/trailer.txt" "$out/scene" "$out/part" "$out/demos.txt" "$out/player.html"; find "$out" -name .DS_Store -delete
+mkdir -p "$out"; cp -R site/. engine/rhi/web/isolate.js "$out/"; rm -rf "$out/address.txt" "$out/trailer.txt" "$out/scene" "$out/part" "$out/demos.txt" "$out/features.tsv" "$out/versions.txt" "$out/packages.txt" "$out/player.html"; find "$out" -name .DS_Store -delete
 a=${SITE_ADDRESS:-$(cat site/address.txt)}; a=${a%/}
 case $a in http://*|https://*) ;; *) echo "not an address: $a" >&2; exit 1;; esac
 for f in index.html sitemap.xml; do sed -e "s|@ADDRESS@|$a|g" "site/$f" > "$out/$f"; done
-node tools/site-pictures.mjs --check; node tools/site-shelf.mjs --check; cp tools/agent/search.mjs "$out/shelf/search.js"
+node tools/site-features.mjs --check; node tools/site-pictures.mjs --check; node tools/site-shelf.mjs --check; cp tools/agent/search.mjs "$out/shelf/search.js"
 rm -rf "$out/film" "$out/img/small/from.json"
 node tools/site-cards.mjs "$out"; cp engine/rhi/web/perf.js engine/rhi/web/perf-overlay.js "$out/demo/"  # one copy for all demos, fetched by whoever measures
 sed "s|href=\"index.html\"|href=\"$a/\"|" site/404.html > "$out/404.html"
