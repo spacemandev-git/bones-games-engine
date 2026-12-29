@@ -4,9 +4,11 @@
 - `Kit.spot` and `Kit.under`: what lies under the mouse or the finger. A finger may miss a thing by its own width.
 - `Kit.offer` and `Kit.offered`: a menu beside the pointer with what can be done with a thing, for mouse, finger, keys and gamepad. The world goes on behind it.
 - `kit.arm`: the ray of the hero's camera, for a camera of your own: what is thinner than a hand does not stop it.
-- `KitDesc.ears`: `.Subject` hears from where the camera looks instead of from the camera, for a game seen from above.
+- `KitDesc.ears`: `.Subject` hears from where the camera looks instead of from the camera, for a game seen from above. New games of the kinds `top` and `click` have it; yours stays as it was until you say so.
+- `kit.Screens.choose`, `write`, `over` and `sheet`: what `ui.Screens` has under these names, for a game with the kit.
 
 ### Fixed
 - `kit`: a key, button, wheel or finger is heard in a picture that a tool leaves out, also where a game asks behind `drawing`. That picture is drawn now; before, only games with screens from files had this.
 - `kit`: the hero's camera looks past a lamp post, a rail or a rope instead of jumping close to the player.
 - `Kit.bind` says so when it is given a key that no action can have. The control was dead without a word.
+- `kit`: clothes and armour from a file with levels of detail are whole from far away too when its levels number their joints differently. They were torn before. A level without joints is told by name; it stopped the game.
