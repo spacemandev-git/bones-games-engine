@@ -1,7 +1,9 @@
-// node tools/wasm/evening.mjs GAME index.html: the picture that a page shows while it loads gets the hour and weather of the game's own sky.
+// node tools/wasm/evening.mjs GAME index.html: the picture that a page shows while it loads gets the hour and weather of the game's own sky, and the loading picture
+// itself (engine/rhi/web/loading.js) where the page says `/*loading*/`. tools/pack.sh does it with the page of a release.
+// With a folder for index.html only the picture that the game names in `App.loading` goes there, for a release keeps the other files in one, which nobody opens so early.
 // Which one that is stands in the game: `sky look=moonlit` of a scene, or `sky.Look.named("moonlit")`. A game that names none keeps the evening.
-import { readFileSync, writeFileSync, readdirSync, existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
 /// Four colours of the sky from above to the horizon, the sun or moon and its glow, the ground and two hills, and how strong the lamp in the middle is.
 export const HOURS = {
@@ -20,5 +22,12 @@ export function look(dir) {
   const of = (d, end, re) => { for (const f of existsSync(d) ? readdirSync(d).filter(f => f.endsWith(end)).sort() : []) { const m = re.exec(readFileSync(join(d, f), 'utf8')); if (m) return m[1] } }
   return of(join(dir, 'assets'), '.scene', /^\s*sky\b[^#\n]*\blook=(\w+)/m) ?? of(dir, '.blood', /^(?!\s*\/\/).*\bLook\.named\("(\w+)"\)/m)
 }
-export const paint = (html, dir) => html.replace(HOURS.evening, HOURS[hour(look(dir))])
-if (process.argv[1] === import.meta.filename) { const [, , game, file] = process.argv; writeFileSync(file, paint(readFileSync(file, 'utf8'), join(process.env.BONES_PLACE || join(import.meta.dirname, '../..'), 'games', game))) }
+/// What the game says of the loading picture: "bones" where it says nothing, "none", or a picture among its assets: `App.loading("cover.png")` in its code.
+export const loading = dir => { for (const f of existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.blood') && !/tests?\.blood$/.test(f)).sort() : []) { const m = /^(?!\s*\/\/).*\bApp\.loading\("([^"]*)"\)/m.exec(readFileSync(join(dir, f), 'utf8')); if (m) return m[1] || 'none' } return 'bones' }
+const script = () => readFileSync(join(import.meta.dirname, '../../engine/rhi/web/loading.js'), 'utf8').replace(/^\s*\/\/.*\n/gm, '').replace(/^ +/gm, '')
+const quoted = s => encodeURI(s).replace(/[&"'<>#?]/g, c => '%' + c.charCodeAt(0).toString(16))
+/// A picture of the game's own stands in the middle, and the thin bar goes on as it is.
+export const paint = (html, dir) => { const l = loading(dir), page = html.replace(HOURS.evening, HOURS[hour(look(dir))]); if (l === 'bones') return page.replace('/*loading*/', script); if (l === 'none') return page
+  const img = css => `<img src="./${quoted(l)}" alt="" style="max-width:80vw;max-height:60vh;${css}">`; return page.replace('<canvas></canvas><i></i>', s => s.replace('<i>', img('position:absolute;inset:0;margin:auto') + '<i>')).replace('<div id="bar">', s => img('margin:auto') + s) }
+if (process.argv[1] === import.meta.filename) { const [, , game, file] = process.argv, dir = join(process.env.BONES_PLACE || join(import.meta.dirname, '../..'), 'games', game), own = loading(dir), to = file.endsWith('.html') ? dirname(file) : file; if (to !== file) writeFileSync(file, paint(readFileSync(file, 'utf8'), dir))
+  if (!['bones', 'none'].includes(own)) { const from = join(dir, 'assets', own); if (!existsSync(from)) { console.error(`App.loading("${own}"): there is no ${from}`); process.exit(1) } if (!existsSync(join(to, own))) { mkdirSync(dirname(join(to, own)), { recursive: true }); copyFileSync(from, join(to, own)) } } }
