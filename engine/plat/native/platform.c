@@ -12,6 +12,9 @@
 #if defined(__APPLE__)
 #include <SDL3/SDL_metal.h>
 #endif
+#if defined(SDL_PLATFORM_MACOS)
+#include <objc/message.h>
+#endif
 #if defined(__ANDROID__)
 int bones_asset_stat(const char *f, struct stat *st); // android.c
 #define stat(f, st) bones_asset_stat(f, st)
@@ -114,6 +117,15 @@ static void follow_window(void) {
 // The key or gesture "back" of Android is the way out of a menu, which every game has on Escape.
 static uint32_t key_of(const SDL_Event *e) { return e->key.scancode == SDL_SCANCODE_AC_BACK && PHONE ? SDL_SCANCODE_ESCAPE : (uint32_t)e->key.scancode; }
 
+#if defined(SDL_PLATFORM_MACOS)
+// One notch of a wheel is 1, a hundred points of a trackpad too, as in browsers. SDL makes 1 of ten points, and of one notch as many as macOS lets a quick wheel run on. Which of the two it was only the event of the system says.
+static bool SDLCALL even_wheel(void *p, SDL_Event *e) { (void)p; if (e->type != SDL_EVENT_MOUSE_WHEEL) return true;
+  id now = ((id (*)(id, SEL))objc_msgSend)(((id (*)(Class, SEL))objc_msgSend)(objc_getClass("NSApplication"), sel_registerName("sharedApplication")), sel_registerName("currentEvent"));
+  if (!now || ((unsigned long (*)(id, SEL))objc_msgSend)(now, sel_registerName("type")) != 22 /* NSEventTypeScrollWheel */) return true;
+  float *v[] = { &e->wheel.x, &e->wheel.y }; const bool pad = ((BOOL (*)(id, SEL))objc_msgSend)(now, sel_registerName("hasPreciseScrollingDeltas"));
+  for (int i = 0; i < 2; i++) *v[i] = pad ? *v[i] * 0.1f : (float)((*v[i] > 0) - (*v[i] < 0)); return true; }
+#endif
+
 static int32_t open_all(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uint32_t flags) {
   if (opened) return 0; opened = 1; // a hot-reloaded game that starts over keeps its window and GPU
   bones_quit = 1; // until all is open: without a window nobody could close the game that engine/hotload runs
@@ -123,6 +135,9 @@ static int32_t open_all(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uin
   SDL_InitSubSystem(SDL_INIT_GAMEPAD); // a game plays on without gamepads, or without sound (see audio_open)
   SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0"); // a finger is a finger, as in browsers: sent as a mouse too, it would click twice and hide the buttons for fingers
   SDL_SetHint(SDL_HINT_MAC_CTRL_CLICK_EMULATE_RIGHT_CLICK, "1"); // see bones_plat_capture_mouse
+#if defined(SDL_PLATFORM_MACOS)
+  SDL_AddEventWatch(even_wheel, NULL);
+#endif
   if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) { fprintf(stderr, "[bones] This game needs a screen to open its window on, and none was found (%s).\n", SDL_GetError()); return -10; }
   size_t k = tn < 255 ? tn : 255; memcpy(title_, t, k); title_[k] = 0;
   if (PHONE) { SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0"); // SDL would stand still at once, before the game can save and let go of its window; `wait_back` does it after that
@@ -304,7 +319,9 @@ static size_t in_games(const uint8_t *p, size_t n) { if (n < 6 || memcmp(p, "gam
 // Assets come from $BONES_ASSETS, or the working folder, or beside the program (Contents/Resources in an app folder). A release holds them there
 // without the folder they have in the repository, while a game goes on asking for `games/NAME/assets/FILE`. Gives how many letters of `p` were left out so.
 static size_t asset_path(char *o, size_t cap, const uint8_t *p, size_t n, int local) {
-  const char *r = getenv("BONES_ASSETS"), *base; char root[1024]; struct stat st; size_t k = r ? 0 : in_games(p, n);
+  const char *r = getenv("BONES_ASSETS"), *base, *fresh = getenv("BONES_FRESH"); char root[1024]; struct stat st; size_t k = r ? 0 : in_games(p, n);
+  // An app that is being made is not installed again for a changed file: it lies in a folder beside it (tools/agent/phone.mjs). Names of folders are not looked for there, for it holds only a few of their files.
+  if (fresh && !r && k < n && !full_path(p, n)) { snprintf(root, sizeof root, "%s/", fresh); path_of(o, cap, root, p + k, n - k); if (!stat(o, &st) && (st.st_mode & S_IFMT) == S_IFREG) return k; }
   static int release; if (release && k && k < n && (base = SDL_GetBasePath())) { path_of(o, cap, base, p + k, n - k); if (!stat(o, &st)) return k; } // found so before: files are looked at many times a second
   snprintf(root, sizeof root, "%s/", r ? r : "."); path_of(o, cap, root, p, n);
   const char *s = getenv("BONES_SCRIPT"); if (!local && r && s && strlen(s) == n && !memcmp(s, p, n) && !stat(s, &st)) { snprintf(o, cap, "%s", s); return 0; } // named by whoever starts the game, from where they are

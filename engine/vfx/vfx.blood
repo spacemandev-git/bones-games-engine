@@ -187,6 +187,9 @@ pub struct Vfx {
     mute: u64 = 0
     /// Shots that have reached their goal, see `arrivals`.
     arrived: Vec<Arrival> = []
+    /// Loops that `once` has ended lately, and one of them that somebody still wanted to move or stop, see `outlived`.
+    faded: Vec<(u32, u32)> = []
+    wanted: Option<Known> = .None
     /// Something hangs on what is drawn, see `carry`; and the records of the last tick then.
     holds: bool = false
     last: Vec<f32> = []
@@ -528,6 +531,7 @@ pub fn Vfx.recast(mut v: Vfx, k: Known, e: Effect) {
             // What is left of the way of a shot begins where it is.
             v.all[j].flight = if old.flight is .Some(f) { .Some(Flight { from: old.place.pos, ..f }) } else { .None }
             v.all[j].held = old.held
+            v.all[j].once = old.once
             let next = v.all[j].clone()
             v.all[i] = Instance { age: old.age, ..next }
             v.all[j] = Instance { age: h.age, dying: true, ..old }
@@ -553,6 +557,7 @@ pub fn Vfx.clear(mut v: Vfx) {
     v.records.clear()
     v.lists.clear()
     v.arrived.clear()
+    v.faded.clear()
     v.last.clear()
     v.wipe = true
 }
@@ -696,6 +701,12 @@ fn scatter(m: geo.Mesh) -> Vec<f32> {
 
 /// Starts an effect. One-shot effects end by themselves; loops run until `stop`.
 pub fn Vfx.play(mut v: Vfx, k: Known, place: Place) -> Playing { if k.id.to_u64() < v.known.len() { v.begin(k, place, v.known[k.id.to_u64()].effect.looping) } else { Playing {} } }
+/// The same for one event: a loop, too, ends by itself. It emits for its own `duration` and what is in the air lives out its life.
+pub fn Vfx.once(mut v: Vfx, k: Known, place: Place) -> Playing {
+    let h = v.play(k, place)
+    if v.at(h) is .Some(i) { v.all[i].once = true }
+    h
+}
 /// Sends an effect off to fly from `from` straight to `to`, at `speed` metres per second or, with 0, as fast as its text says with `shot`. Its +Y points along the way, it emits
 /// until it is there, and then `arrivals` tells. What shall be seen of the shot itself has `life 1000` and `ride 1`: it leaves whole and is gone where it hits. The way takes as many
 /// ticks as it takes, whether they are drawn or not. `stop` or `kill` end a shot on its way, and it never arrives.
@@ -810,10 +821,15 @@ pub fn Vfx.alive(v: Vfx, h: Playing) -> bool { v.at(h).is_some() }
 /// Moves or turns a playing effect: from its next tick on it is there. Emission is spread along the way. A shot keeps to its way and takes only size and tint.
 pub fn Vfx.move_to(mut v: Vfx, h: Playing, p: Place) {
     if v.at(h) is .Some(i) {
-        v.all[i].place = Place { seed: v.all[i].place.seed, ..p }
+        let next = Place { seed: v.all[i].place.seed, ..p }
+        if next != v.all[i].place { v.all[i].since = v.all[i].ticks }
+        v.all[i].place = next
         v.all[i].held = false
-    }
+    } else { v.miss_faded(h) }
 }
+/// A loop that was played `once`, had ended, and that somebody then moved or stopped, as if it still went on. Told once.
+pub fn Vfx.outlived(mut v: Vfx) -> Option<Known> { std.mem.take(mut v.wanted) }
+fn Vfx.miss_faded(mut v: Vfx, h: Playing) { for f in v.faded { if f.0 == h.age && h.slot != 0 { v.wanted = .Some(Known { id: f.1 }) } } }
 /// The same for what hangs on a thing that is drawn, as the flame on a torch in somebody's hand: `p` is where that is in the picture that comes next. Call it before `upload` in every
 /// picture, and particles with `ride 1` keep to the thing, however fast it moves; with `move_to` they are a tick or two behind.
 pub fn Vfx.carry(mut v: Vfx, h: Playing, p: Place) {
@@ -824,7 +840,7 @@ pub fn Vfx.carry(mut v: Vfx, h: Playing, p: Place) {
 }
 /// Ends emission; what is in the air lives out its life.
 pub fn Vfx.stop(mut v: Vfx, h: Playing) {
-    if v.at(h) is .Some(i) && v.all[i].stopped.is_none() { v.end(i, v.all[i].ticks) }
+    if v.at(h) is .Some(i) { if v.all[i].stopped.is_none() { v.end(i, v.all[i].ticks) } } else { v.miss_faded(h) }
 }
 fn Vfx.end(mut v: Vfx, i: u64, tick: u64) {
     let e = v.known[v.all[i].known].effect.clone()
@@ -869,6 +885,11 @@ pub fn Vfx.tick(mut v: Vfx) -> bool {
             continue
         }
         if v.all[i].ticks.to_f64() * DT > v.all[i].ends {
+            if v.all[i].once && v.all[i].lasts {
+                // Whoever never steers one keeps no more than these.
+                if v.faded.len() >= 64 { v.faded = v.faded.slice(32, v.faded.len()) }
+                v.faded.push((v.all[i].age, v.all[i].known.to_u32()))
+            }
             v.release(i)
         } else if v.all[i].dying {
             if v.all[i].runs.len() == 0 { v.release(i) }
@@ -886,6 +907,7 @@ pub fn Vfx.tick(mut v: Vfx) -> bool {
     for i in 0..v.all.len() { if v.all[i].live {
         // Glow is added up only while another effect has smoke for it to fall on.
         v.all[i].shining = v.all[i].shade >= 0 && clouds > (if v.all[i].smoky { 1 } else { 0 }) && v.known[v.all[i].known].effect.shines()
+        if v.all[i].once && v.all[i].lasts && v.all[i].stopped.is_none() && v.all[i].ticks.to_f64() * DT >= v.known[v.all[i].known].effect.duration.to_f64() { v.end(i, v.all[i].ticks) }
         v.fly(i)
         v.emit(i, mut words)
     } }
@@ -1286,13 +1308,15 @@ pub fn Vfx.compute(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) needs {
     c.end()
 }
 fn mesh_vertices() -> Vec<rhi.VertexBuffer> { [rhi.VertexBuffer { stride: 24, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }] }] }
-fn Vfx.solids_of(v: Vfx, mut c: rhi.Cmd, p: rhi.Pipeline, told: bool) {
+/// Returns a sum over what the words do not tell of the pieces, or 0 if any of them may move.
+fn Vfx.solids_of(v: Vfx, mut c: rhi.Cmd, p: rhi.Pipeline, told: bool) -> u64 {
     let bound = false
+    let sum: u64 = 1
     for it in v.all {
         if !it.live || it.ticks == 0 { continue }
         for r in it.runs {
             let l = v.known[it.known].effect.layers[r.layer]
-            if !(l.kind is .Meshes) || r.gone || p.id == 0 || !told && !l.shadow { continue }
+            if !(l.kind is .Meshes) || r.gone || p.id == 0 || !told && !l.casts(it.place.scale) { continue }
             if !bound {
                 c.pipeline(p)
                 if told { gfx.twin(mut c, p) { rhi.Twin { still: true, wgsl: "${COMMON}${MESH_IO}${MESH}${MESH_LABEL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, fs_entry: "known_fs", layouts: [v.l.mesh], cull: .None, buffers: mesh_vertices() } } } }
@@ -1304,20 +1328,28 @@ fn Vfx.solids_of(v: Vfx, mut c: rhi.Cmd, p: rhi.Pipeline, told: bool) {
             c.vertices(0, s.vb, 0)
             c.indices(s.ib)
             c.draw_indexed(s.count, r.cap, 0, 0, r.base)
+            let rest = if told || sum == 0 { 0 } else { it.rests(l) }
+            sum = if rest == 0 { 0 } else { gfx.summed(sum, rest) }
         }
     }
+    sum
 }
 /// Shadows of debris and, from the sun, of smoke. Inside `Frame.begin_shadow`, after `compute`.
 pub fn Vfx.cast(v: Vfx, mut c: rhi.Cmd) {
-    v.solids_of(mut c, v.p.cast, false)
+    // Nothing is recorded that throws no shadow, and what lies still says so: a shadow map with anything else in it is drawn again in every picture. See `rhi.Cmd.still`.
+    let from = c.words.len()
+    let rest = v.solids_of(mut c, v.p.cast, false)
+    if rest != 0 && c.words.len() > from { c.still(from, rest) }
     if v.veils == 0 || v.p.veil.id == 0 { return }
+    // Smoke throws no shadow into the light of a lamp.
+    if gfx.view_of(c) is .Some(q) && q.lamp { return }
     c.pipeline(v.p.veil)
     c.group(1, v.g.veil)
     if v.mute == 0 { return c.draw(36, v.veils) }
     for s in 0..v.veils { if v.mute >> s & 1 == 0 { c.draw_range(36, 1, 0, s) } }
 }
 /// Debris. Inside `Frame.begin_opaque`.
-pub fn Vfx.draw(v: Vfx, mut c: rhi.Cmd) { v.solids_of(mut c, v.p.mesh, true) }
+pub fn Vfx.draw(v: Vfx, mut c: rhi.Cmd) { let _ = v.solids_of(mut c, v.p.mesh, true) }
 /// Puts smoke, sparks and marks behind the glass of `b`, which then tints them and, when rough, blurs them. One call in
 /// the late pass, after water and before `b.draw_late`; `draw_late` then draws the rest. Costs nothing without glass in
 /// view or without particles.

@@ -1,0 +1,60 @@
+namespace gfx
+
+/// What a part needs that follows from its mesh and its material alone. Working it out asks nothing of the card, so the meshes of a model take their turns side by side where there
+/// are threads, see `Batch.add_for`.
+struct Reckoned {
+    /// The corners as the card keeps them, and what they hang on.
+    v: Vec<u32> = []
+    joints: Vec<u32> = []
+    box: math.Aabb = math.Aabb.EMPTY
+    centre: math.Vec3 = math.Vec3.ZERO
+    radius: f32 = 0.0
+    heaped: bool = false
+    sorted: Vec<u32> = []
+    heaps: Vec<geo.Heap> = []
+    first: Vec<u32> = []
+    /// The triangles from the outside in, and for shadows with one corner for each place.
+    whole: Vec<u32> = []
+    order: Vec<u32> = []
+    seamless: bool = false
+    /// Sums of the places and of the triangles: only of a mesh that needs a verdict about its far sides.
+    places: u64 = 0
+    turns: u64 = 0
+    /// May get levels by itself, and what it has in common with others then.
+    level: bool = false
+    alike: u64 = 0
+}
+fn kind_in(m: geo.Mesh) -> u64 { if m.morphs.len() > 0 { BENT } else if m.joints.len() > 0 { SKINNED } else { RIGID } }
+/// 0 solid, 1 with holes, 2 seen through, 3 glass.
+fn look_of(k: geo.Material) -> u32 { if k.transmission > 0.0 { 3 } else if k.alpha is .Blend { 2 } else if k.alpha is .Mask { 1 } else { 0 } }
+/// `pictured`: the material has textures. `software`: there is no card.
+fn Reckoned.of(m: geo.Mesh, k: geo.Material, pictured: bool, shelved: bool, software: bool) -> Reckoned {
+    let (n, kind, look) = (m.vertex_count(), kind_in(m), look_of(k))
+    let r = Reckoned { v: vertex_words(m), box: m.bounds() }
+    if held.reliefs() && leans(m, k, pictured) { lean(mut r.v, m.tangents()) }
+    if kind != RIGID { r.joints = skin_from(m, 0) }
+    if n > 0 { r.centre = r.box.min.add(r.box.max).scale(0.5) }
+    for i in 0..n { r.radius = std.f32.max(r.radius, m.at(i).distance(r.centre)) }
+    r.whole = if look == 0 && kind != BENT { geo.outer_first(m.idx, m.pos) } else { m.idx.clone() }
+    // What bends has no fixed place, and what is seen through is drawn whole, in its order.
+    r.heaped = kind == RIGID && look < 2 && m.triangle_count() >= DRAW_WORTH.to_u64() * 2
+    if r.heaped {
+        let (sorted, heaps) = if look == 0 { m.heaps_in(r.whole, DRAW_WORTH.to_u64()) } else { m.heaps(DRAW_WORTH.to_u64()) }
+        r.sorted = sorted
+        r.heaps = heaps
+    }
+    // A mesh that may get levels is read back for that.
+    r.level = kind != BENT && levels_suit(m.triangle_count(), n, k, look) && !software
+    if r.level { r.alike = alike_of(r.v, m.idx, r.joints, shelved) }
+    if look == 0 && kind != BENT {
+        r.first = geo.places_of(m.pos, r.joints)
+        if k.casts { r.order = outline_of(if r.heaped { r.sorted } else { m.idx }, r.first) ?? [] }
+        r.seamless = kind == RIGID && geo.seamless(m.idx, r.first)
+        // What shows its front only needs no verdict.
+        if r.seamless && (k.double_sided || !(k.sides is .Front)) {
+            r.places = geo.sum_of(m.pos, [])
+            r.turns = geo.sum_of([], m.idx)
+        }
+    }
+    r
+}

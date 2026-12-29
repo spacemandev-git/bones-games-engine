@@ -695,6 +695,33 @@ test "what a scene's recipes worked out lies beside it, for every one with its s
         assert found == 4
     }
 }
+test "the textures of a scene's materials lie in its baked file, each once and as the level would make them" {
+    provide { std.tasks.PoolTasks } {
+        let own = "surface = brick"
+        let text = "scene all min=-9,-1,-9 max=9,9,9\nentity a\n  mesh kind=box\n  material say=grass grain=32\nentity b\n  mesh kind=box\n  material say=grass grain=32 size=3\nentity c\n  mesh kind=box\n  material file=gone.mat grain=32\nentity d\n  mesh kind=box\n  material say=\"wet brick\" grain=32"
+        let shelf = kept.Shelf.read(bake(text, [], PRICE) { _ => [] }.0)
+        for w in ["grass", "wet brick"] {
+            let (there, made) = (kept.read<Skin>(shelf.find(skin_key(w, "", 32))), Skin.make(w, "", 32)?)
+            assert there is .Some(q) && kept.write(q) == kept.write(made)
+        }
+        // Another grain or other words are another key, and one that cannot be made is not there: the level says so.
+        assert shelf.len() <= 3 && shelf.find(skin_key("grass", "", 64)).is_empty() && shelf.find(skin_key("", "", 32)).is_empty() && shelf.find(skin_key("", own, 32)).is_empty()
+    }
+}
+test "where one can walk lies in a scene's baked file when asked for, under the key of the very same places" {
+    provide { std.tasks.PoolTasks } {
+        let text = "scene all min=-20,-1,-20 max=20,9,20\nentity a at=3,0,2\n  building kind=house style=timber seed=3\nentity b at=-6,0,0\n  mesh kind=box size=2,2,2\n  body kind=static\nentity c at=0,0,0\n  terrain size=40"
+        let g = Ground.of(text, [], "") { _ => [] }
+        let key = walks_key(g.places, walks_for(g.places))
+        let file = bake(text, [], PRICE, true) { _ => [] }.0
+        let there = kept.climbed(kept.Shelf.read(file).find(key))
+        assert !there.is_empty() && there == kept.write(g.walks())
+        assert kept.Shelf.read(bake(text, [], PRICE) { _ => [] }.0).find(key).is_empty()
+        // One thing moved is another key: such a level makes its own.
+        let other = Ground.of(text.replace("at=-6,0,0", "at=-6,0,1"), [], "") { _ => [] }
+        assert kept.Shelf.read(file).find(walks_key(other.places, walks_for(other.places))).is_empty()
+    }
+}
 test "a level knows from its baked file what a batch would have to find out about its houses and models" {
     provide { std.tasks.PoolTasks } {
         let text = "scene all min=-9,-1,-9 max=9,9,9\nentity a\n  building kind=house style=timber seed=3\nentity b at=5,0,0\n  mesh kind=arch size=1,2,0.4\nentity c\n  model file=ball.glb"
@@ -860,11 +887,11 @@ test "looks can change for ever: files that a game has not, and empty ones, give
         plat.Plat.file_put("lib/there.style", std.bytes.of_str("style there"))
         plat.Plat.file_put("lib/empty.style", [])
         for i in 0..300u32 {
-            let there = Paper { ticket: plat.Plat.file_open("styles/there.style"), other: "lib/there.style" }
+            let there = live.Paper { ticket: plat.Plat.file_open("styles/there.style"), other: "lib/there.style" }
             assert there.read() == .Some("style there")
-            let empty = Paper { ticket: plat.Plat.file_open("lib/empty.style"), other: "" }
+            let empty = live.Paper { ticket: plat.Plat.file_open("lib/empty.style"), other: "" }
             assert empty.read() == .Some("")
-            let nowhere = Paper { ticket: plat.Plat.file_open("styles/nowhere.style"), other: "lib/nowhere.style" }
+            let nowhere = live.Paper { ticket: plat.Plat.file_open("styles/nowhere.style"), other: "lib/nowhere.style" }
             assert nowhere.read() == .Some("")
         }
     }
@@ -1094,6 +1121,24 @@ test "a camera from above does not show a bench behind a hall, and shows the one
         assert l.unseen(seq.RigDesc.new(.Top), 1.78, math.Vec3.ZERO).is_empty() && l.unseen(seq.RigDesc.new(.Orbit), 1.78, math.Vec3.ZERO).is_empty()
         // Without perspective too.
         assert l.unseen(seq.RigDesc { yaw: 0.0, wide: 18.0, ..seq.RigDesc.new(.Iso) }, 1.78, math.Vec3.ZERO).any({ u => u.name == "bench" })
+    }
+}
+test "a roof hides what lies in a room, until the game opens it, and knows who is under it" {
+    provide { std.tasks.PoolTasks } {
+        let l = bare_level()
+        let d = scene.parse("scene home\n\nentity house at=0,0,0\n  building kind=cottage style=stone storeys=1 seed=3\nentity chest at=0,0.04,0\n", l.schemas)
+        let b = d.build(l.schemas, { _m => .None }, { _x, _z => 0.0 })
+        meet(mut l.homes, b.flat, l.schemas)
+        l.built = .Some(b)
+        let sill = l.world.add(phys.BodyDesc { shape: l.world.box(math.Vec3.new(1.0, 0.1, 1.0)), kind: .Static, pos: math.Vec3.new(0.0, -1.0, 0.0) })
+        l.things = [Thing { fixed: [(sill, math.Vec3.ZERO, math.Quat.IDENTITY)] }, Thing {}]
+        l.world.step()
+        let above = seq.RigDesc { distance: 14.5, pitch: -0.94, ..seq.RigDesc.new(.Top) }
+        let lost = l.unseen(above, 1.78, math.Vec3.new(0.0, 0.0, 8.0))
+        assert lost.len() == 1 && lost[0].name == "chest" && lost[0].by == "house"
+        assert l.indoors(math.Vec3.ZERO) == 1.0 && l.indoors(math.Vec3.new(0.0, 0.0, 12.0)) == 0.0
+        l.opens = 4.0
+        assert l.unseen(above, 1.78, math.Vec3.new(0.0, 0.0, 8.0)).is_empty()
     }
 }
 test "names of things that are used where they stand" {

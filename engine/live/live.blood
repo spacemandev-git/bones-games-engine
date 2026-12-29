@@ -8,7 +8,8 @@ pub struct Models {
 /// What all jobs share: patterns, drawn once for all, hulls that nobody has taken yet, and what stands in for a recipe with a mistake.
 struct Desk { woven: model.Weaves = model.Weaves {}, hulls: Vec<Hulls> = [], wrong: geo.Model = geo.Model {} }
 /// `mark` tells it from a later model that got the same number, see `gfx.Batch.mark`.
-struct Job { model: u32, mark: u32, making: model.Making, ready: model.Ready = model.Ready.Nothing }
+/// `styles`: the names and texts of the art styles that its recipe names, while they are on their way. It does not begin before they are there.
+struct Job { model: u32, mark: u32, making: model.Making, ready: model.Ready = model.Ready.Nothing, styles: Vec<(str, Paper)> = [] }
 struct Hulls { model: u32, mark: u32, all: Vec<geo.Mesh> }
 
 /// `wrong` stands in for a recipe with a mistake; without it a grey box does.
@@ -16,18 +17,19 @@ pub fn Models.new(wrong: geo.Model = geo.Model {}) -> Models { Models { desk: De
 /// The number of a model that is to be made. It can be shown, placed and named at once, as if `gfx.Batch.add` had given it. Nothing is drawn under it before its
 /// shape is there, often still in this frame; then it is shown without shade in its corners and gaps, and some frames later as `Kit.finish` makes it, to the bit.
 /// Who does not want it any more says `batch.remove(id)`, and no more work is done for it. A share of `par.Share.ALL` makes it all at once.
-/// A mistake in a recipe is named in the log.
-pub fn Models.ask(mut l: Models, mut b: gfx.Batch, mut s: par.Share, move m: model.Making) -> u32 needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
+/// A mistake in a recipe is named in the log. `styles`: files that the recipe needs and that are still on their way, by their names.
+pub fn Models.ask(mut l: Models, mut b: gfx.Batch, mut s: par.Share, move m: model.Making, move styles: Vec<(str, Paper)> = []) -> u32 needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
     let id = b.reserve()
-    let job = Job { model: id, mark: b.mark(id), making: m }
+    let job = Job { model: id, mark: b.mark(id), making: m, styles }
     // Nobody has shown it yet, so it may change in the middle of a frame. The others wait for `turn`.
     // Nor do they get a turn in a build that has no `making`: then all is made now.
     if !held.making() {
+        let _ = job.arrived(true)
         while job.step(mut l.desk, mut b, true) {}
         return id
     }
     let whole = s.endless()
-    let _ = s.run({ => plat.Plat.now_ms() }, { => job.step(mut l.desk, mut b, whole) && (whole || job.ready == .Nothing) })
+    if job.arrived(whole) { let _ = s.run({ => plat.Plat.now_ms() }, { => job.step(mut l.desk, mut b, whole) && (whole || job.ready == .Nothing) }) }
     if job.ready != .Whole { let _ = l.row.add(job) }
     id
 }
@@ -38,10 +40,14 @@ pub fn Models.turn(mut l: Models, mut b: gfx.Batch, mut s: par.Share) needs { rh
     if l.desk.hulls.any({ h => b.mark(h.model) != h.mark }) { l.desk.hulls = [h.clone() for h in l.desk.hulls if b.mark(h.model) == h.mark] }
     let row = std.mem.replace(mut l.row, par.Later.new())
     let whole = s.endless()
+    // Who waits for a file has no turn, so that it takes no time from the others.
+    let waits: Vec<Job> = []
     while row.turn(mut s, { => plat.Plat.now_ms() }, { _t, mut job =>
         let was = job.ready
+        if !job.arrived(whole) { return par.Go.Done }
         if !job.step(mut l.desk, mut b, whole) { par.Go.Done } else if job.ready == was { par.Go.On } else { par.Go.After }
-    }) is .Some(_) {}
+    }) is .Some(done) { if !done.1.styles.is_empty() { waits.push(done.1) } }
+    for j in move waits { let _ = row.add(j) }
     l.row = row
 }
 /// How many are not finished yet.
@@ -50,6 +56,20 @@ pub fn Models.len(l: Models) -> u64 { l.row.len() }
 pub fn Models.hulls(mut l: Models, b: gfx.Batch, id: u32) -> Option<Vec<geo.Mesh>> {
     for i in 0..l.desk.hulls.len() { if l.desk.hulls[i].model == id && l.desk.hulls[i].mark == b.mark(id) { return .Some((l.desk.hulls.try_remove(i) ?? { return .None }).all) } }
     .None
+}
+/// Whether its styles are there; `whole`: waits for them, but not in a browser, where nothing comes before the frame ends.
+fn Job.arrived(mut j: Job, whole: bool) -> bool needs { plat.Plat } {
+    while j.styles.try_pop() is .Some(s) {
+        let (name, paper) = (s.0, s.1)
+        match paper.read() {
+            .Some(text) => if !text.is_empty() { j.making.give(model.File.of(name, text)) }
+            .None => {
+                j.styles.push((name, paper))
+                if !whole || plat.Plat.is_web() != 0 { return false }
+            }
+        }
+    }
+    true
 }
 /// One step. False when there is no more to do.
 fn Job.step(mut j: Job, mut d: Desk, mut b: gfx.Batch, whole: bool) -> bool needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
@@ -69,4 +89,23 @@ fn Job.step(mut j: Job, mut d: Desk, mut b: gfx.Batch, whole: bool) -> bool need
         .Nothing => {}
     }
     ready != .Whole
+}
+
+/// A small text on its way, and where it lies when it is not there, or nothing.
+pub struct Paper { pub ticket: u32, pub other: str }
+pub fn Paper.open(path: str, other: str) -> Paper needs { plat.Plat } { Paper { ticket: plat.Plat.file_open(path), other: other.clone() } }
+/// The text once it is there, empty when it is nowhere.
+pub fn Paper.read(mut p: Paper) -> Option<str> needs { plat.Plat } {
+    let n = plat.Plat.file_size(p.ticket)
+    if n == -1 { return .None }
+    // Reading gives the ticket back, of a file that is not there or empty as well: there are 255 of them.
+    let b: Vec<u8> = Vec.filled(std.num.max(n, 0).to_u64(), 0u8)
+    let _ = plat.Plat.file_read(p.ticket, mut b)
+    if n < 0 {
+        if p.other.is_empty() { return .Some("") }
+        p.ticket = plat.Plat.file_open(p.other)
+        p.other = ""
+        return p.read()
+    }
+    .Some(std.text.from_utf8_slice(b) ?? "")
 }

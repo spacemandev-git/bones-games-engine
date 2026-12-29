@@ -1,5 +1,5 @@
 // A browser build of a game without a browser: `alone(mod, home)` starts it on one thread, with the files of the folder `home`. Every call to the host is answered at once, nothing is drawn or heard, and
-// what is written into a buffer of the card can be read again. For tools/bench-start.mjs, which times the game's own code, and tools/web-kept.mjs, which keeps what that code makes at the start.
+// what is written into a buffer of the card can be read again. For tools/bench-start.mjs, which times the game's own code.
 import { existsSync, readFileSync } from 'node:fs'; import { join } from 'node:path'; import { gunzipSync } from 'node:zlib'
 /** What a card can do, in the order of `able` in engine/rhi/web/host.js: a good desktop's, and a phone's. */
 export const CARDS = { desktop: [1, 1, 8192, 10, 1 << 30, 256, 1024, 1, 1, 8, 16, 8, 0, 0, 0, 0, 0, 0, 0, 0], phone: [1, 0, 4096, 8, 1 << 27, 256, 256, 0, 0, 4, 16, 8, 0, 1, 1, 0, 0, 0, 0, 0] }

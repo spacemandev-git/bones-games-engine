@@ -98,6 +98,10 @@ pub struct Sky {
     fine: rhi.Texture
     weather: rhi.Texture
     heaps: rhi.Texture
+    /// What fills `heaps`, from the first cloud in `placed` on, and whether that is done.
+    baker: rhi.Shader
+    heaping: Vec<Fill> = []
+    heaped: bool = false
     /// `rhi.Caps.software`.
     soft: bool = false
     galaxy: rhi.Texture
@@ -141,6 +145,12 @@ pub struct Sky {
     march_group: rhi.Group = rhi.Group {}
     resolve_groups: Vec<rhi.Group> = []
     draw_groups: Vec<rhi.Group> = []
+    /// On a phone's first visit the clouds come after the first picture, for their shaders would hold it up for seconds (`rhi.Caps.first_visit`): what is still to do before they can be
+    /// drawn, else empty; whether pictures without them have been drawn, with `none`; and how far they have come since, up to 1.
+    due: Vec<Fill> = []
+    without: bool = false
+    grown: f32 = 1.0
+    none: Vec<rhi.Group> = []
     // Carried from frame to frame.
     index: u32 = 0
     last_time: f64 = 0.0
@@ -179,6 +189,8 @@ pub struct Sky {
 }
 /// So many pictures without cloud are still made before the passes for clouds rest: what the last ones left behind has faded by then.
 const FADE: u32 = 16
+/// In so many seconds clouds that came late fade in. Not by their density: a thick cloud covers nearly all with a tenth of it.
+const GROW: f32 = 2.5
 /// After so many quiet pictures the light and the reflections of the sky have caught up, and are made at a quarter of the pace. Until then what clouds move is
 /// less than a texel of the cube in a round: `DRIFT_MOST` in radians a second.
 const QUIET: u32 = 90
@@ -190,41 +202,47 @@ fn tex2(w: u32, h: u32, format: rhi.Format) -> rhi.Texture needs { rhi.Host } { 
 fn tex3(w: u32, h: u32, d: u32, mips: u32, format: rhi.Format) -> rhi.Texture needs { rhi.Host } { rhi.texture(rhi.TextureDesc { w, h, layers: d, mips, d3: true, format, usage: rhi.TEX_BIND | rhi.TEX_STORAGE }) }
 fn level(t: rhi.Texture, dim: rhi.Dim, mip: u32) -> rhi.View needs { rhi.Host } { rhi.view(t, rhi.ViewDesc { dim, mip, mips: 1 }) }
 
-/// Fills the textures that never change. One submit, before the first frame.
-fn bake(shape: rhi.Texture, fine: rhi.Texture, weather: rhi.Texture, heaps: rhi.Texture, galaxy: rhi.Texture, less: u32) needs { rhi.Host } {
-    let s = rhi.shader(BAKE)
+/// One piece of work that fills a texture.
+@derive(Copy) struct Fill { pipe: rhi.Pipeline, group: rhi.Group, x: u32, y: u32, z: u32 }
+fn Fill.new(pipe: rhi.Pipeline, group: rhi.Group, x: u32, y: u32, z: u32) -> Fill { Fill { pipe, group, x, y, z } }
+/// Fills the textures that never change. One submit, before a frame.
+fn bake(fills: [Fill]) needs { rhi.Host } {
     let c = rhi.Cmd.new()
-    let blobs = rhi.buffer_f32(heap_data(), rhi.BUF_STORAGE)
+    c.compute(0)
+    for f in fills {
+        c.pipeline(f.pipe)
+        c.group(0, f.group)
+        c.dispatch(f.x, f.y, f.z)
+    }
+    c.end()
+    let _ = c.submit()
+}
+/// All that `bake` does for the clouds and the night, but for `heap_fill`.
+fn fills(s: rhi.Shader, shape: rhi.Texture, fine: rhi.Texture, weather: rhi.Texture, galaxy: rhi.Texture, less: u32) -> Vec<Fill> needs { rhi.Host } {
     let d3: rhi.Dim = .D3
     let into3 = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, d3, rhi.Format.RGBA8)])
     let into2 = rhi.layout([rhi.Slot.image_write(1, rhi.COMPUTE, .D2, rhi.Format.RGBA8)])
-    let with_blobs = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, d3, rhi.Format.RGBA8), rhi.Slot.read(2, rhi.COMPUTE)])
     let from3 = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, d3, rhi.Format.RGBA8), rhi.Slot.texture(3, rhi.COMPUTE, d3)])
-    c.compute(0)
+    let all: Vec<Fill> = []
     let (shape_size, fine_size) = (SHAPE_SIZE / less, FINE_SIZE / less)
     for j in [(shape, shape_size, "shape_noise"), (fine, fine_size, "fine_noise")] {
-        c.pipeline(rhi.compute(s, j.2, [into3]))
-        c.group(0, rhi.group(into3, [rhi.Bind.view(0, level(j.0, d3, 0))]))
-        c.dispatch(j.1 / 4, j.1 / 4, j.1 / 4)
+        all.push(Fill.new(rhi.compute(s, j.2, [into3]), rhi.group(into3, [rhi.Bind.view(0, level(j.0, d3, 0))]), j.1 / 4, j.1 / 4, j.1 / 4))
     }
     let halve = rhi.compute(s, "halve", [from3])
-    c.pipeline(halve)
     for j in [(shape, shape_size, SHAPE_LEVELS), (fine, fine_size, FINE_LEVELS)] { for m in 1..j.2 {
         let n = std.num.max((j.1 >> m) / 4, 1)
-        c.group(0, rhi.group(from3, [rhi.Bind.view(0, level(j.0, d3, m)), rhi.Bind.view(3, level(j.0, d3, m - 1))]))
-        c.dispatch(n, n, n)
+        all.push(Fill.new(halve, rhi.group(from3, [rhi.Bind.view(0, level(j.0, d3, m)), rhi.Bind.view(3, level(j.0, d3, m - 1))]), n, n, n))
     } }
-    c.pipeline(rhi.compute(s, "heaps", [with_blobs]))
-    c.group(0, rhi.group(with_blobs, [rhi.Bind.view(0, level(heaps, d3, 0)), rhi.Bind.buffer(2, blobs)]))
-    c.dispatch(shape_size / 4, shape_size / 4, shape_size / 4)
-    c.pipeline(rhi.compute(s, "weather_map", [into2]))
-    c.group(0, rhi.group(into2, [rhi.Bind.texture(1, weather)]))
-    c.dispatch(128 / less, 128 / less, 1)
-    c.pipeline(rhi.compute(s, "milky_way", [into2]))
-    c.group(0, rhi.group(into2, [rhi.Bind.texture(1, galaxy)]))
-    c.dispatch(128 / less, 64 / less, 1)
-    c.end()
-    let _ = c.submit()
+    all.push(Fill.new(rhi.compute(s, "weather_map", [into2]), rhi.group(into2, [rhi.Bind.texture(1, weather)]), 128 / less, 128 / less, 1))
+    all.push(Fill.new(rhi.compute(s, "milky_way", [into2]), rhi.group(into2, [rhi.Bind.texture(1, galaxy)]), 128 / less, 64 / less, 1))
+    all
+}
+
+/// The shapes of single clouds. Only `Sky.placed` shows them, and every point asks nearly two thousand lobes, which keeps a phone's card busy for long.
+fn heap_fill(s: rhi.Shader, heaps: rhi.Texture, less: u32) -> Fill needs { rhi.Host } {
+    let layout = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D3, rhi.Format.RGBA8), rhi.Slot.read(2, rhi.COMPUTE)])
+    let n = SHAPE_SIZE / less / 4
+    Fill.new(rhi.compute(s, "heaps", [layout]), rhi.group(layout, [rhi.Bind.view(0, level(heaps, .D3, 0)), rhi.Bind.buffer(2, rhi.buffer_f32(heap_data(), rhi.BUF_STORAGE))]), n, n, n)
 }
 
 /// Makes everything and lends it to the frame. Call before the first `Frame.begin`.
@@ -249,7 +267,12 @@ pub fn Sky.new(mut f: gfx.Frame, desc: SkyDesc) -> Sky needs { rhi.Host } {
     let weather = tex2(1024 / less, 1024 / less, rhi.Format.RGBA8)
     let heaps = tex3(SHAPE_SIZE / less, SHAPE_SIZE / less, SHAPE_SIZE / less, 1, rhi.Format.RGBA8)
     let galaxy = tex2(1024 / less, 512 / less, rhi.Format.RGBA8)
-    bake(shape, fine, weather, heaps, galaxy, less)
+    let baker = rhi.shader(BAKE)
+    let due = fills(baker, shape, fine, weather, galaxy, less)
+    if !rhi.caps().first_visit || !whole || soft {
+        bake(due)
+        due.clear()
+    }
     let cube = rhi.texture(rhi.TextureDesc { w: CUBE, h: CUBE, layers: 6, format: hdr, usage: image })
     let shadow = tex2(desc.shadow_size, desc.shadow_size, hdr)
     let dummy = tex2(1, 1, hdr)
@@ -287,6 +310,8 @@ pub fn Sky.new(mut f: gfx.Frame, desc: SkyDesc) -> Sky needs { rhi.Host } {
     f.use_sky(gfx.SkyViews { env: cube_all, air: air_sum.view(), clouds: shadow.view(), data: frame_data })
 
     let sky = Sky {
+        due
+        baker
         desc
         full: desc
         air: Air.new()
@@ -527,6 +552,40 @@ pub fn Sky.renew(mut s: Sky) {
     s.redo_map = true
     s.cleared.clear()
 }
+/// Whether the clouds are still to come. They keep nobody waiting unless the sky without them would be another one: closed, or seen from above or among them.
+fn Sky.lacks_clouds(mut s: Sky, v: View) -> bool needs { rhi.Host } {
+    if s.due.is_empty() || s.again { return s.lacking() }
+    let there = true
+    for p in [s.shading, s.marching, s.resolving] { if !rhi.ready(p) { there = false } }
+    for f in s.due { if !rhi.ready(f.pipe) { there = false } }
+    let e = v.weather
+    let low = std.f32.min(if e.low.cover > 0.001 { e.low.base } else { 1.0e9 }, if e.mid.cover > 0.001 { e.mid.base } else { 1.0e9 })
+    if !there && s.placed.is_empty() && std.f32.max(e.low.closes(), e.mid.closes()) < 0.5 && v.eye.y < low {
+        if s.none.is_empty() {
+            let t = rhi.texture(rhi.TextureDesc { w: 1, h: 1, layers: 2, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+            rhi.write_texture(t, rhi.Region { w: 1, h: 1 }, 8, [0u8, 0, 0, 0, 0, 0, 0, 0x3c])
+            s.none = [rhi.group(s.draw_layout, [rhi.Bind.buffer(0, s.data), rhi.Bind.texture(1, s.trans), rhi.Bind.texture(2, s.view_tex), rhi.Bind.sampler(3, s.clamped), rhi.Bind.texture(4, t), rhi.Bind.texture(6, s.fog_far), rhi.Bind.texture(7, s.galaxy), rhi.Bind.sampler(8, s.tiled), rhi.Bind.buffer(9, s.stars), rhi.Bind.texture(10, s.dummy)])]
+        }
+        s.without = true
+        return true
+    }
+    bake(s.due)
+    s.due.clear()
+    if s.without {
+        s.grown = 0.0
+        s.renew()
+    }
+    false
+}
+/// Whether single clouds can be drawn. The first of them makes their shapes; in a running game it comes once their shader is there, so that no picture waits.
+fn Sky.has_heaps(mut s: Sky) -> bool needs { rhi.Host } {
+    if s.heaped || s.placed.is_empty() { return s.heaped }
+    if s.heaping.is_empty() { s.heaping.push(heap_fill(s.baker, s.heaps, if s.soft { 4 } else { 1 })) }
+    if s.index > 0 && !rhi.ready(s.heaping[0].pipe) { return false }
+    bake(s.heaping)
+    s.heaped = true
+    true
+}
 /// Uploads this frame's sky and returns the matching environment for `Frame.begin`. `w` and `h` are the screen's.
 pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs { rhi.Host } {
     if s.sized(w) != s.w || s.sized(h) != s.h {
@@ -538,10 +597,20 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
     if s.index > 0 && s.last_sun.dot(sun) < 0.9994 { s.renew() }
     s.last_sun = sun
     let d = s.desc
+    let bare = s.lacks_clouds(v)
     let e = v.weather
     s.flash = e.flash(v.time, s.storm_centre)
     let l = s.air.light(d, v, s.flash)
+    if bare {
+        e.low.cover = 0.0
+        e.mid.cover = 0.0
+        e.high.cover = 0.0
+    }
     let dt = v.time - s.last_time
+    // By time, but a picture that stood still for long moves them no further than another; and by pictures where the game's time stands.
+    let growing = s.grown < 1.0
+    s.grown = std.f32.min(s.grown + std.f32.max(std.f64.clamp(dt, 0.0, 0.05).to_f32() / GROW, 1.0 / 240.0), 1.0)
+    let there = std.f32.smoothstep(0.0, 1.0, s.grown)
     // A jump in time or place: nothing of the last picture can be used.
     s.kept = s.index > 0 && dt >= 0.0 && dt < 0.5 && v.eye.add(math.Vec3.new((v.east - s.last_east).to_f32(), 0.0, (v.south - s.last_south).to_f32())).distance(s.last_eye) < 400.0
     let kept = s.kept
@@ -550,7 +619,7 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
         s.redo_tables = true
     }
     let layers = [x for x in [e.low, e.mid] if x.cover > 0.001 && x.height > 1.0]
-    let placed = std.num.min(s.placed.len(), 8)
+    let placed = if s.has_heaps() { std.num.min(s.placed.len(), 8) } else { 0 }
     let boxes = std.num.min(s.boxes.len(), 8)
     if !s.foggy && (e.fog > 0.0 || boxes > 0) {
         s.foggy = true
@@ -574,7 +643,7 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
     s.cloudy = hi > lo || e.high.cover > 0.001
     s.floor = if e.high.cover > 0.0 { std.f32.min(lo, e.high.height) } else { lo }
     let u: Vec<f32> = Vec.with_capacity(UNIFORMS / 4)
-    put(mut u, e.haze, GROUND_ALBEDO, if luma(l.moon_e) > 0.00001 { 2.0 } else { 1.0 }, 0.0)
+    put(mut u, e.haze, GROUND_ALBEDO, if luma(l.moon_e) > 0.00001 { 2.0 } else { 1.0 }, 1.0 - there)
     put3(mut u, l.under, l.shut)
     let night = std.f32.smoothstep(-0.05, -0.20, v.heavens.sun.y)
     put3(mut u, v.heavens.sun.normalize_or_zero(), (0.00465 * d.sun_size).cos())
@@ -627,16 +696,17 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
         put3(mut u, x.color, 0.0)
     }
     // Towards a very low sun the map would stretch without end; shadows stop leaning at about 4 degrees.
-    s.redo_map = !s.again && (!kept || s.moments % if s.soft { SOFT_REST } else if s.thrifty { THRIFTY_REST } else { 4 } == 0)
+    s.redo_map = !s.again && (!kept || s.moments % if s.soft { SOFT_REST } else if s.thrifty && !growing { THRIFTY_REST } else { 4 } == 0)
     if s.redo_map {
         let steep = std.f32.max(l.key.y, 0.07)
         let (sx, sz) = (l.key.x / steep, l.key.z / steep)
         let width = std.f32.max(26000.0, v.eye.y * 5.0)
         let texel = width / d.shadow_size.to_f32()
-        s.map = MapPlace { cx: ((v.eye.x - sx * v.eye.y) / texel).floor() * texel, cz: ((v.eye.z - sz * v.eye.y) / texel).floor() * texel, width, sx, sz }
+        // No map yet: it lies where nobody is, and beyond it the sun shines as if between two clouds.
+        s.map = if bare { MapPlace { cx: 1.0e9, width } } else { MapPlace { cx: ((v.eye.x - sx * v.eye.y) / texel).floor() * texel, cz: ((v.eye.z - sz * v.eye.y) / texel).floor() * texel, width, sx, sz } }
     }
     let MapPlace { cx, cz, width, sx, sz } = s.map
-    let beyond = 1.0 - l.closed * 0.9
+    let beyond = 1.0 - l.closed * 0.9 * if bare { 0.0 } else { there }
     put(mut u, cx, cz, 1.0 / width, beyond)
     put(mut u, sx, sz, boxes.to_f32(), 0.0)
     put(mut u, s.mw.to_f32(), s.mh.to_f32(), (s.mw * 2).to_f32(), (s.mh * 2).to_f32())
@@ -649,7 +719,7 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
     s.last_flash = s.flash.strength
     put(mut u, d.air_far, 10.0, if struck { 1.0 } else { 0.0 }, if kept { 1.0 } else { 0.0 })
     put3(mut u, v.heavens.star_x, night)
-    put3(mut u, v.heavens.star_y, night * 0.055)
+    put3(mut u, v.heavens.star_y, night * 0.055 * there)
     put3(mut u, v.heavens.star_z, std.f64.rem_euclid(v.time, 3600.0).to_f32())
     s.starry = night > 0.0
     put(mut u, e.rain, e.snow, e.wind.x, e.wind.z)
@@ -675,7 +745,7 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
 /// Whether this picture makes a face of the cube, and which.
 fn Sky.pace(mut s: Sky, v: View, layers: [CloudLayer], dt: f32) {
     let h = v.weather.high
-    let mood: Vec<f32> = [h.cover, h.height, h.density, h.angle]
+    let mood: Vec<f32> = [h.cover, h.height, h.density, h.angle, s.grown]
     let speed: f32 = 0.0
     for x in layers {
         for y in [x.cover, x.form, x.base, x.height, x.density] { mood.push(y) }
@@ -747,7 +817,8 @@ pub fn Sky.compute(mut s: Sky, f: gfx.Frame, mut c: rhi.Cmd) {
         c.end()
         s.cleared = s.clear.clone()
     }
-    if s.redo_map {
+    let bare = s.lacking()
+    if s.redo_map && !bare {
         c.compute(TIMER_SHADOW)
         c.group(0, bind)
         c.group(1, s.shade_group)
@@ -756,7 +827,7 @@ pub fn Sky.compute(mut s: Sky, f: gfx.Frame, mut c: rhi.Cmd) {
         c.end()
     }
     // Both pictures of the clouds are empty by the time that they rest, and stay right for as long as no cloud can be seen.
-    s.bare = if s.index > 1 && (!s.cloudy || s.looks_down(f.camera)) { std.num.min(s.bare + 1, FADE) } else { 0 }
+    s.bare = if bare { FADE } else if s.index > 1 && (!s.cloudy || s.looks_down(f.camera)) { std.num.min(s.bare + 1, FADE) } else { 0 }
     if s.bare < FADE {
         c.compute(TIMER_CLOUDS)
         c.group(0, bind)
@@ -794,9 +865,12 @@ pub fn Sky.compute(mut s: Sky, f: gfx.Frame, mut c: rhi.Cmd) {
     c.dispatch(CUBE / 8, CUBE / 8, if s.kept && s.twins.is_empty() { 1 } else { 6 })
     c.end()
 }
+/// Whether this picture is one without the clouds that are still to come.
+fn Sky.lacking(s: Sky) -> bool { s.without && !s.due.is_empty() }
+fn Sky.seen(s: Sky) -> rhi.Group { if s.lacking() { s.none[0] } else { s.draw_groups[((s.index - 1) % 2).to_u64()] } }
 /// The sky, sun, moon, stars and clouds wherever no geometry is. Last in the opaque pass.
 pub fn Sky.draw(s: Sky, mut c: rhi.Cmd) {
-    c.group(1, s.draw_groups[((s.index - 1) % 2).to_u64()])
+    c.group(1, s.seen())
     c.pipeline(s.sky_pipe)
     c.draw(3, 1)
     if s.starry {
@@ -815,7 +889,7 @@ const RIM: str = """
 pub fn Sky.draw_late(s: Sky, mut c: rhi.Cmd) {
     s.draw_bolt(mut c)
     if !s.cloudy || s.bare == FADE { return }
-    c.group(1, s.draw_groups[((s.index - 1) % 2).to_u64()])
+    c.group(1, s.seen())
     c.pipeline(s.front_pipe)
     gfx.twin(mut c, s.front_pipe) { rhi.Twin { plain: true, wgsl: "${COMMON}${VIEW_MAP}${SCREEN}${DRAW}${RIM}", desc: rhi.PipelineDesc { fs_entry: "front_rim", ..front_desc(rhi.Shader {}, s.draw_layout) } } }
     c.draw(4, ((s.mw * 2 + 7) / 8) * ((s.mh * 2 + 7) / 8))
@@ -823,7 +897,7 @@ pub fn Sky.draw_late(s: Sky, mut c: rhi.Cmd) {
 /// The lightning of `draw_late` alone. It asks nothing of the scene but its depth test, so it may come at the end of the opaque pass, after `draw`, when no cloud `hides`.
 pub fn Sky.draw_bolt(s: Sky, mut c: rhi.Cmd) {
     if !s.cloudy || s.flash.strength <= 0.0 || s.flash.bolt <= 0.0 { return }
-    c.group(1, s.draw_groups[((s.index - 1) % 2).to_u64()])
+    c.group(1, s.seen())
     c.pipeline(s.bolt_pipe)
     c.draw(4, BOLT)
 }
@@ -836,7 +910,7 @@ pub fn Sky.hides(s: Sky, eye: math.Vec3, top: f32, far: f32) -> bool { s.cloudy 
 /// Falling rain and snow around the eye, by `Weather.rain`, `snow` and `wind`. Last in the late pass, if you want them.
 pub fn Sky.draw_rain(s: Sky, mut c: rhi.Cmd) {
     if s.drops == 0 { return }
-    c.group(1, s.draw_groups[((s.index - 1) % 2).to_u64()])
+    c.group(1, s.seen())
     c.pipeline(s.rain_pipe)
     c.draw(4, s.drops)
 }

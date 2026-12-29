@@ -7,7 +7,7 @@ export const title = (dir, name) => { for (const f of existsSync(dir) ? readdirS
   return name.replace(/(^|_)(\w)/g, (_, gap, c) => (gap && ' ') + c.toUpperCase()) }
 /// The page with those lines, and the file they name. `icon` is a picture's width and height.
 export const app = (html, name, icon) => { const head = '<title>'; if (!html.includes(head)) throw Error('the page has no title any more')
-  return [html.replace(head, `<link rel="manifest" href="./web-app.json"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">${icon ? '<link rel="apple-touch-icon" href="./icon.png">' : ''}${head}`),
+  return [html.replace(head, `<link rel="manifest" href="./web-app.json"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><link rel="icon" href="data:,">${icon ? '<link rel="apple-touch-icon" href="./icon.png">' : ''}${head}`),
     JSON.stringify({ name, short_name: name, id: './', start_url: './', scope: './', display: 'fullscreen', background_color: '#0b0b10', theme_color: '#0b0b10', ...icon && { icons: [{ src: './icon.png', sizes: icon.join('x'), type: 'image/png' }] } })] }
 if (process.argv[1] === import.meta.filename) { const [, , game, out, named] = process.argv, dir = join(process.env.BONES_PLACE || join(import.meta.dirname, '..'), 'games', game), icon = join(dir, 'icon.png'), page = join(out, 'index.html'); let size
   if (existsSync(icon)) { const b = readFileSync(icon); size = [b.readUInt32BE(16), b.readUInt32BE(20)]; copyFileSync(icon, join(out, 'icon.png')) }

@@ -1,8 +1,8 @@
 // What tools/agent/ios.mjs writes and decides, on any machine: Xcode itself is tried by hand on a Mac (docs/PHONES.md).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { info, plist, project, choose, unsaid, threaded, square, rounded, upright, lacks, nextStep, PRIVACY, faults } from '../ios.mjs'
-import { about } from '../phone.mjs'
+import { info, plist, project, choose, unsaid, threaded, rounded, upright, lacks, nextStep, PRIVACY, faults } from '../ios.mjs'
+import { about, square } from '../phone.mjs'
 
 const lantern = more => ({ game: 'lantern', name: 'Lantern Walk', id: 'com.example.lantern', version: '1.2', build: 7, orientation: 'landscape', start: '#102030', start_picture: null, icon: null, online: false, given: new Set(['name', 'id', 'version']), ...more })
 test('the app names a scene, or it would not start with the SDK after iOS 26', () => {

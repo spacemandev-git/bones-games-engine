@@ -2,9 +2,9 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { readFileSync, rmSync } from 'node:fs'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ROOT } from '../core.mjs'
+import { ROOT, Session } from '../core.mjs'; import { paged } from '../make.mjs'
 import { load } from '../png.mjs'
 
 const at = n => join(ROOT, 'build', `beasts-test-${process.pid}.${n}`), png = at('png'), txt = at('txt'), glb = at('glb'); after(() => { for (const f of [png, txt, glb]) rmSync(f, { force: true }) })
@@ -26,3 +26,10 @@ test('an exported animal has its skeleton, and clips that end where they begin',
   for (const a of j.animations) for (const s of a.samplers) { const k = j.accessors[s.output], v = j.bufferViews[k.bufferView], n = { VEC3: 3, VEC4: 4 }[k.type], at = (i, c) => b.readFloatLE(bin + (v.byteOffset ?? 0) + (k.byteOffset ?? 0) + (i * n + c) * 4); let same = 0, turned = 0; for (let c = 0; c < n; c++) { same += Math.abs(at(0, c) - at(k.count - 1, c)); turned += Math.abs(at(0, c) + at(k.count - 1, c)) } assert.ok(Math.min(same, n === 4 ? turned : 9) < 0.01, `${a.name}: a joint jumps by ${same}`) }
 })
 test('a game with a person in it is not made of an animal', () => { const r = bones('new', 'beasts_test_never', '--say', 'beast form=canine'); assert.notEqual(r.code, 0); assert.match(r.text, /sheet "red fox"/) })
+test('the studio in the browser build, as Windows takes it, draws a recipe from a file and hands the picture over', async () => {
+  const ctx = { session: new Session(`beasts-${process.pid}`) }; writeFileSync(txt, '=== guard\nlook facet\nwear tunic\n=== smith\nlook facet\nwear apron\n')
+  try {
+    const r = await paged(ctx, 'character', { RECIPE: txt, OUT: png, CELLS: '0/front,1/side', COLS: '2', BONES_SIZE: '120x160' }, 120000); assert.doesNotMatch(r.text, /^wrong/m)
+    const im = load(png), tones = new Set(); assert.deepEqual([im.w, im.h], [240, 160]); for (let i = 0; i < im.px.length; i += 4) tones.add(im.px.readUIntBE(i, 3)); assert.ok(tones.size > 200, `${tones.size} colours`)
+  } finally { rmSync(ctx.session.dir, { recursive: true, force: true }) }
+})
