@@ -1,0 +1,284 @@
+namespace logic
+
+const OLD_QUESTS: str = """
+@rescue Free the prisoner
+- Find the key [has_key] {gold += 5}
+- Open the cell [cell_open]
+- Get out unseen [outside and !alarm] {gold += 20}
+@purse Loose change
+- Pick up six coins [coins >= 6] {gold += 1}
+@eat Eat something
+- Eat [food != 0]
+"""
+const OLD_TALK: str = """
+@start
+[!met] Mira: You there. Keep your voice down. {met}
+[met] Mira: Back again?
+? Where is the key? -> key
+? Goodbye. -> end
+@key
+Mira: Under the third barrel. {told += 1}
+Mira: Now go.
+-> start
+"""
+/// What the released Bones 0.9.0 saved of a game with the two texts above: `pack(g, 3)`. The key and the open cell are paid (gold 10 + 5), the purse is
+/// finished (+ 1), nothing is eaten, and Mira says her first line of `key`. Never make it anew: old players have such bytes.
+const SAVE_09: str = """
+4253415601000000030000000000000059010000d4b9ac902d75c019595c3b1b07000000030000004f6461881525570c0000000000c03f00000000000000c0a497081b710000008f71e5e6
+49000000050000000800000004000000676f6c640b000000070000006861735f6b65790900000005000000636f696e730d0000000900000063656c6c5f6f70656e0800000004000000746f
+6c643b4c47341800000005000000000080410000803f0000d0400000803f0000803f4fe42c1463000000c9c45ed301000000018f2af42a08000000040000004d6972613e4ee6bd1b000000
+17000000556e646572207468652074686972642062617272656c2e9c49412c04000000010000001436787c07000000030000006b65792716db17040000000100000093e67cce4a0000008f
+71e5e62a000000030000000a00000006000000726573637565090000000500000070757273650700000003000000656174dfbf60561000000003000000020000000100000000000000
+"""
+@derive(State) struct Game {
+    hero: str = ""
+    at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Not in the old save.
+    level: u32 = 4
+    facts: Facts = Facts {}
+    talk: Talk = Talk {}
+    journey: Journey = Journey {}
+}
+fn save_09() -> Vec<u8> {
+    let out: Vec<u8> = []
+    let half: Option<u8> = .None
+    for c in std.bytes.of_str(SAVE_09) {
+        if c == '\n' { continue }
+        let d = if c <= '9' { c - '0' } else { c - 'a' + 10 }
+        if half is .Some(h) {
+            out.push(h * 16 + d)
+            half = .None
+        } else { half = .Some(d) }
+    }
+    out
+}
+fn old_game() -> Game {
+    let g = Game {}
+    let l = unpack(mut g, save_09())
+    assert l.problem == "" && l.version == 3 && l.odd == 0
+    g
+}
+
+test "a save of 0.9 is read, and a new field has its default" {
+    let (g, q, d) = (old_game(), Quests.parse(OLD_QUESTS), Dialogue.parse(OLD_TALK))
+    assert g.hero == "Oda" && g.level == 4 && g.facts.get("gold") == 16.0 && g.facts.whole("gold") == 16 && g.facts.get("coins") == 6.5
+    assert g.journey.complete(q, "purse") && !g.journey.complete(q, "rescue")
+    assert std.text.join(g.journey.open(q), "|") == "Free the prisoner: Get out unseen|Eat something: Eat"
+    // Nothing is paid again, and what was open goes on.
+    assert g.journey.step(q, mut g.facts).is_empty() && g.facts.get("gold") == 16.0
+    g.facts.set("outside", 1.0)
+    assert std.text.join(g.journey.step(q, mut g.facts), "|") == "Get out unseen: done|Free the prisoner: complete"
+    assert g.facts.get("gold") == 36.0 && g.facts.get("told") == 1.0
+    g.talk.next(d, mut g.facts)
+    assert g.talk.text == "Now go." && g.facts.get("told") == 1.0
+}
+test "a save of 0.9, then a changed text: names, a goal in front, one behind, new words" {
+    let new = """
+@rescue Rescue the prisoner
+- @ask Ask the woman by the well [asked] {gold += 100}
+- @key Get the key [has_key and !never] {gold += 5}
+- @out Get out unseen [outside and !alarm] {gold += 20}
+- @cell Open the cell [cell_open]
+@purse Loose change
+- Pick up six coins, or seven [coins >= 6] {gold += 1}
+- Pick up a purse [purse] {gold += 1000}
+"""
+    let (g, q) = (old_game(), Quests.parse(new))
+    assert q.problem == ""
+    g.journey.recall(Quests.parse(OLD_QUESTS))
+    // Before the names came, the goals went by their conditions: the cell is known, the key has got another condition.
+    assert g.journey.complete(q, "purse") && g.journey.open(q)[0] == "Rescue the prisoner: Ask the woman by the well"
+    let named = Quests.parse(OLD_QUESTS.replace("- Find", "- @key Find").replace("- Open", "- @cell Open"))
+    assert g.journey.step(named, mut g.facts).is_empty()
+    g.facts.set("asked", 1.0)
+    assert std.text.join(g.journey.step(q, mut g.facts), "|") == "Ask the woman by the well: done" && g.facts.get("gold") == 116.0
+    assert g.journey.open(q)[0] == "Rescue the prisoner: Get out unseen"
+    g.facts.set("purse", 1.0)
+    g.facts.set("outside", 1.0)
+    assert std.text.join(g.journey.step(q, mut g.facts), "|") == "Get out unseen: done|Rescue the prisoner: complete" && g.facts.get("gold") == 136.0
+}
+test "an old save loaded into a game that is further on" {
+    let (g, q) = (old_game(), Quests.parse(OLD_QUESTS))
+    g.facts.set("outside", 1.0)
+    let _ = g.journey.step(q, mut g.facts)
+    assert g.journey.complete(q, "rescue")
+    assert unpack(mut g, save_09()).problem == "" && !g.journey.complete(q, "rescue")
+    assert g.journey.step(q, mut g.facts).is_empty() && g.facts.get("gold") == 16.0
+    // A game may set the count itself: the quest begins anew.
+    g.journey.goals[0] = 0
+    assert g.journey.step(q, mut g.facts).len() == 2 && g.facts.get("gold") == 21.0
+}
+test "a goal in front is not paid twice, one behind leaves the quest finished" {
+    for name in ["", "@key "] {
+        let (j, f) = (Journey {}, Facts {})
+        j.start("r")
+        f.set("k", 1.0)
+        assert j.step(Quests.parse("@r R\n- ${name}Key [k] {gold += 1}"), mut f).len() == 2
+        let more = Quests.parse("@r R\n- New [n]\n- ${name}The key [k] {gold += 1}\n- Last [l]")
+        f.set("n", 1.0)
+        assert j.complete(more, "r") && j.open(more).is_empty() && j.step(more, mut f).is_empty() && f.get("gold") == 1.0
+    }
+    // The one goal that was still open is taken out: that finishes it, once.
+    let (j, f) = (Journey {}, Facts {})
+    j.start("r")
+    f.set("k", 1.0)
+    let _ = j.step(Quests.parse("@r R\n- Key [k]\n- Far [far]"), mut f)
+    let less = Quests.parse("@r R\n- Key [k]")
+    assert j.step(less, mut f).len() == 1 && j.step(less, mut f).is_empty() && j.complete(less, "r")
+}
+test "the same condition twice is two goals" {
+    let (q, j, f) = (Quests.parse("@r R\n- Out [out]\n- In [!out]\n- Out again [out] {gold += 1}"), Journey {}, Facts {})
+    j.start("r")
+    f.set("out", 1.0)
+    assert j.step(q, mut f).len() == 1 && j.step(q, mut f).is_empty()
+    f.set("out", 0.0)
+    assert j.step(q, mut f).len() == 1 && f.get("gold") == 0.0
+    f.set("out", 1.0)
+    assert j.step(q, mut f).len() == 2 && f.get("gold") == 1.0
+}
+test "names of goals are checked" {
+    assert Quests.parse("@r R\n- @a A [a]\n- @a B [b]").problem == "line 3: the quest 'r' already has a goal '@a'"
+    assert Quests.parse("@r R\n- @ A [a]").problem.starts_with("line 2: a goal's name stands right behind")
+    assert Quests.parse("@r R\n- @a A [a]\n@s S\n- @a A [a]").problem == ""
+}
+
+/// A goal of the random test: its number tells its condition and its reward. `words` and `more` are what changes in its line.
+@derive(Copy) struct Edited { id: u64, named: bool, words: u64 = 0, more: bool = false }
+fn edited_text(all: [Edited]) -> str {
+    let out = "@q Q\n"
+    for g in all { out.push("- ${if g.named { "@g${g.id} " } else { "" }}Words ${g.words} [f${g.id}${if g.more { " and !never" } else { "" }}] {paid${g.id} += 1}\n") }
+    out
+}
+test "goals are put in, moved, renamed and taken out at random: no other goal changes" (seed: u64) {
+    let r = Rng.new(seed, "edits")
+    let (all, j, f): (Vec<Edited>, Journey, Facts) = ([], Journey {}, Facts {})
+    let (met, paid, done, next): (Vec<bool>, Vec<u32>, bool, u64) = (Vec.filled(64, false), Vec.filled(64, 0u32), false, 0)
+    j.start("q")
+    for _ in 0..24u32 {
+        let (what, at) = ((r.unit() * 7.0).to_u64(), (r.unit() * (all.len() + 1).to_f32()).to_u64())
+        if what <= 1 || all.is_empty() {
+            all.insert(std.num.min(at, all.len()), Edited { id: next, named: r.unit() < 0.6 })?
+            next += 1
+        } else {
+            let k = std.num.min(at, all.len() - 1)
+            if what == 2 {
+                let g = all[k]
+                let _ = all.remove(k)?
+                all.insert((r.unit() * all.len().to_f32()).to_u64(), g)?
+            } else if what == 3 {
+                if all.len() > 1 { let _ = all.remove(k)? }
+            } else if what == 4 { all[k].words += 1 } else if what == 5 {
+                // First a name, which a tick has seen, and then another condition.
+                if all[k].named { all[k].more = !all[k].more } else { all[k].named = true }
+            } else { f.set("f${all[k].id}", 1.0) }
+        }
+        let q = Quests.parse(edited_text(all))
+        assert q.problem == ""
+        // What has to happen: goals in the order of the text, each once.
+        let lines: u64 = 0
+        if !done {
+            for g in all {
+                if met[g.id] { continue }
+                if f.get("f${g.id}") == 0.0 { break }
+                met[g.id] = true
+                paid[g.id] += 1
+                lines += 1
+            }
+            if !all.any({ g => !met[g.id] }) {
+                done = true
+                lines += 1
+            }
+        }
+        assert j.step(q, mut f).len() == lines && j.complete(q, "q") == done
+        for i in 0..next { assert f.get("paid${i}") == paid[i].to_f32() && paid[i] <= 1 }
+        // Sometimes the player leaves and comes back.
+        if r.unit() < 0.3 {
+            let (a, b) = (Journey {}, Facts {})
+            assert from_bytes(mut a, to_bytes(j)) == 0 && from_bytes(mut b, to_bytes(f)) == 0 && hash(a) == hash(j)
+            j = a
+            f = b
+        }
+    }
+}
+test "a damaged save that names a quest twice is no trap" {
+    let (q, f) = (Quests.parse("@r R\n- A [a]\n- B [b]"), Facts {})
+    let j = Journey { names: ["r", "r", "gone"], goals: [1, 2] }
+    for _ in 0..3u32 { let _ = j.step(q, mut f) }
+    let _ = j.open(q)
+    assert j.goals.len() == 3
+}
+
+test "a talk that was changed after a save goes on behind the words said last" {
+    let old = Dialogue.parse("@s\nA: One. {gold += 1}\nA: Two.\n? Yes. -> s\n? No. -> end")
+    let new = Dialogue.parse("@s\nA: Hello.\nA: And this.\nA: One. {gold += 1}\nA: Two.\nA: Three.\n? Well. -> end\n? No. -> end")
+    let (t, f) = (Talk {}, Facts {})
+    t.begin(old, "s", mut f)
+    t.next(new, mut f)
+    assert t.text == "Two." && f.get("gold") == 1.0
+    t.next(new, mut f)
+    assert t.text == "Three." && t.offers(new, f)[0].text == "Well."
+    // A part that is gone ends the talk.
+    t.next(Dialogue.parse("@other\nA: One."), mut f)
+    assert !t.open
+}
+test "somebody greets once" {
+    let d = Dialogue.parse("@start\n[met] Mira: Back again?\n[!met] Mira: You there. {met}\n? Goodbye. -> end")
+    let (t, f) = (Talk {}, Facts {})
+    for words in ["You there.", "Back again?"] {
+        t.begin(d, "start", mut f)
+        assert t.text == words && t.offers(d, f).len() == 1
+        t.choose(d, mut f, 0)
+    }
+}
+
+test "whole numbers are exact, and fractions stay what they were" {
+    let f = Facts {}
+    f.set("gold", 16777216.0)
+    assert f.change("gold += 1") == "" && f.whole("gold") == 16777217 && f.test_all("gold == 16777217 and gold > 16777216")
+    f.set_whole("gold", 9007199254740993)
+    let _ = f.change("gold -= 1, debt -= 5")
+    f.add("gold", 3.0)
+    assert f.whole("gold") == 9007199254740995 && f.whole("debt") == -5 && f.get("debt") == -5.0
+    // Saved and read, and written into directly.
+    let g = Facts {}
+    assert from_bytes(mut g, to_bytes(f)) == 0 && g.whole("gold") == 9007199254740995
+    g.values[0] = 2.5
+    assert g.get("gold") == 2.5 && g.whole("gold") == 2 && g.test_all("gold > 2 and gold < 3 and gold >= 2.5")
+    // Over the edge it is an f32 again, and no trap.
+    f.set_whole("gold", std.i64.MAX)
+    f.set_whole("low", std.i64.MIN)
+    assert f.change("gold += 1, low -= 9223372036854775807, gold += 1000000000000000000000") == "" && f.get("gold") > 9.0e20 && f.get("low") < -1.8e19
+}
+test "small numbers and fractions count bit for bit as in 0.9" (seed: u64) {
+    let (r, f, was) = (Rng.new(seed, "facts"), Facts {}, 0.0f32)
+    for _ in 0..60u32 {
+        let by = if r.unit() < 0.5 { (r.range(-9.0, 9.0)).floor() } else { r.range(-9.0, 9.0) }
+        if r.unit() < 0.2 {
+            was = by
+            f.set("x", by)
+        } else {
+            was = was + by
+            f.add("x", by)
+        }
+        assert f.get("x") == was
+        assert f.test_all("x >= 1") == (was >= 1.0) && f.test_all("x") == (was != 0.0) && f.test_all("x < 0.5") == (was < 0.5)
+    }
+}
+
+test "a text asks the game" {
+    let q = Quests.parse("@dig Dig\n- @ore Bring ore [has ore >= 5 and level self > 2] {gold += 1}")
+    let d = Dialogue.parse("@s\n[!has ore] A: Nothing?\n[has ore] A: Ah!\n? [has ore >= 5] Here. -> end\n? No. -> end")
+    assert q.problem == "" && d.problem == "" && std.text.join(q.asks, "|") == "has ore|level self" && std.text.join(d.asks, "|") == "has ore"
+    let (j, t, f, ore) = (Journey {}, Talk {}, Facts {}, 0i64)
+    j.start("dig")
+    for n in [0i64, 4, 5] {
+        ore = n
+        f.answer(q.asks) { kind, name => if kind == "has" && name == "ore" { ore } else { 3 } }
+        t.begin(d, "s", mut f)
+        assert t.text == (if n == 0 { "Nothing?" } else { "Ah!" }) && t.offers(d, f).len() == (if n < 5 { 1 } else { 2 })
+        assert j.step(q, mut f).len() == (if n < 5 { 0 } else { 2 })
+    }
+    // Slips stay slips.
+    for bad in ["not met", "met, gold", "gold 5", "has ore 5", "has ore or met", "! met", "has  ore >= five", "a b c >= 1"] { assert !Quests.parse("@q Q\n- G [${bad}]").problem.is_empty() }
+    assert !f.change("has ore -= 5").is_empty()
+}
