@@ -23,7 +23,11 @@ const COLS: u64 = 20
     pub shoe: [Vec<math.Vec3>; 2] = [[], []]
     /// How thick the thighs are with what clothes them, from the hip joint to the knee.
     pub thigh: [f32; 5] = [0.0; 5]
+    /// How much a skirt adds to a raised thigh that it lies on, 0 without one.
+    pub lap: f32 = 0.0
 }
+/// The part of `lap` that counts for a thigh from `a` to `b`: cloth hangs beside a leg that stands.
+fn Shell.lap_on(s: Shell, a: math.Vec3, b: math.Vec3) -> f32 { if s.lap > 0.0 { s.lap * smooth(0.80, 0.45, (a.y - b.y) / std.f32.max(a.distance(b), 0.001)) } else { 0.0 } }
 const EDGE: u64 = 8
 /// How far a point lies out in one of these directions.
 fn outward(p: math.Vec3, i: u64) -> f32 { p.y * deg(i.to_f32() * 45.0).cos() + p.z * deg(i.to_f32() * 45.0).sin() }
@@ -81,11 +85,12 @@ pub fn Shell.of(r: Rig, meshes: [geo.Mesh], loose: [str]) -> Shell {
             }
         }
     }
-    let (thigh, legs) = (hanging(r, ["thigh"]), hanging(r, ["shin", "calf"]))
+    let (thigh, legs, skirt) = (hanging(r, ["thigh"]), hanging(r, ["shin", "calf"]), hanging(r, ["skirt_", "robe_ring_"]))
     for m in meshes {
         if m.joints.len() < m.vertex_count() * 4 { continue }
         for v in 0..m.vertex_count() {
             let j = heaviest(m, v)
+            if skirt[j] { s.lap = 0.028 * k }
             if !thigh[j] || legs[j] { continue }
             let p = m.at(v)
             let o = if p.x < 0.0 { 0 } else { RIGHT }
@@ -162,6 +167,7 @@ pub fn Shell.part(s: Shell, r: Rig, mut pose: [Xf], mut world: [Xf], free: [f32;
     let (low, high) = (r.world[hips].mul(world[hips].inverse()), r.world[chest].mul(world[chest].inverse()))
     let (low_back, high_back) = (low.q.conjugate(), high.q.conjugate())
     let waist = r.world[hips].p.y
+    let laps = [s.lap_on(world[r.of(THIGH + o).to_u64()].p, world[r.of(SHIN + o).to_u64()].p) for o in [0u32, RIGHT]]
     for side in 0..2u64 {
         if free[side] <= 0.0 { continue }
         let o = side.to_u32() * RIGHT
@@ -187,7 +193,7 @@ pub fn Shell.part(s: Shell, r: Rig, mut pose: [Xf], mut world: [Xf], free: [f32;
             // The thigh of that side has moved away from where it was at rest.
             let (u, off) = beside(p, world[r.of(THIGH + o).to_u64()].p, world[r.of(SHIN + o).to_u64()].p)
             let i = std.num.min((u * 4.0).floor().to_u64(), 3)
-            let wide = lerp(s.thigh[i], s.thigh[i + 1], u * 4.0 - i.to_f32()) * smooth(0.0, 0.12, u)
+            let wide = lerp(s.thigh[i], s.thigh[i + 1], u * 4.0 - i.to_f32()) * smooth(0.0, 0.12, u) + laps[side]
             let leg = wide - off.length()
             let trunk = std.f32.max(s.at(q.x, q.y, q.z) - far, cloth(p))
             let deep = soft_plus(std.f32.max(trunk, leg) + x.1 + 0.009 * k, 0.012 * k) * free[side]
@@ -202,6 +208,56 @@ pub fn Shell.part(s: Shell, r: Rig, mut pose: [Xf], mut world: [Xf], free: [f32;
         if all.w < 0.9999999 { turn_to(r, mut pose, mut world, arm, unit(all.mul(world[arm].q))) }
     }
     deepest
+}
+/// Gives a lap room: where the belly would sink into a raised thigh, the trunk leans back about both hip joints until there is place for what is worn
+/// on either. Legs stay where they are, and so do hands near the ground. `share` is how much of it is done, 0..1.
+pub fn Shell.sit_back(s: Shell, r: Rig, mut pose: [Xf], mut world: [Xf], share: f32) {
+    if s.reach.len() == 0 || share <= 0.0 { return }
+    let k = r.hip_height
+    let (hips, chest) = (r.of(HIPS).to_u64(), if r.of(CHEST) >= 0 { r.of(CHEST).to_u64() } else { r.of(HIPS).to_u64() })
+    let thigh = [r.of(THIGH).to_u64(), r.of(THIGH + RIGHT).to_u64()]
+    let hands = [world[r.of(HAND).to_u64()].p, world[r.of(HAND + RIGHT).to_u64()].p]
+    let pivot = mix_v(world[thigh[0]].p, world[thigh[1]].p, 0.5)
+    let axis = world[thigh[1]].p.sub(world[thigh[0]].p).normalize_or_zero()
+    let (waist, moved) = (r.world[hips].p.y, 0.0f32)
+    for _i in 0..3u32 {
+        let (low, high) = (world[hips].mul(r.world[hips].inverse()), world[chest].mul(r.world[chest].inverse()))
+        let lean: f32 = 0.0
+        for row in 0..ROWS {
+            let y = s.low + row.to_f32() * s.step
+            // Below begins the skirt, above are the ribs.
+            if y < waist + 0.05 * k || y > waist + 0.45 * k { continue }
+            let t = smooth(waist, waist + 0.3 * k, y)
+            for c in 0..5u32 {
+                let a = deg(c.to_f32() * 22.0 - 44.0)
+                let far = s.at(a.sin(), y, -a.cos())
+                if far <= 0.0 { continue }
+                let p = v3(a.sin() * far, y, -a.cos() * far)
+                p = mix_v(low.point(p), high.point(p), t)
+                let way = axis.cross(p.sub(pivot))
+                for side in 0..2u64 {
+                    let (u, off) = beside(p, world[thigh[side]].p, world[r.of(SHIN + side.to_u32() * RIGHT).to_u64()].p)
+                    let i = std.num.min((u * 4.0).floor().to_u64(), 3)
+                    // Right at the hip belly and thigh are one.
+                    let wide = lerp(s.thigh[i], s.thigh[i + 1], u * 4.0 - i.to_f32()) * smooth(0.05, 0.30, u)
+                    let gain = way.dot(off.normalize_or_zero())
+                    let deep = soft_plus(if gain < 0.0 { wide + off.length() } else { wide - off.length() }, 0.010 * k)
+                    if deep > 0.0 && wide > 0.0 { lean = std.f32.max(lean, deep / std.f32.max(gain.abs(), 0.5 * way.length() + 0.01 * k)) }
+                }
+            }
+        }
+        lean = std.f32.min(lean * share, 0.7 - moved)
+        if lean < 0.0005 { break }
+        moved += lean
+        let q = math.Quat.from_axis_angle(axis, lean)
+        let legs = [world[thigh[0]], world[thigh[1]]]
+        let base = if r.parent[hips] < 0 { Xf {} } else { world[r.parent[hips].to_u64()] }
+        let now = Xf { p: pivot.add(rot(q, world[hips].p.sub(pivot))), q: unit(q.mul(world[hips].q)) }
+        pose[hips] = base.inverse().mul(now)
+        for side in 0..2u64 { pose[thigh[side]] = now.inverse().mul(legs[side]) }
+        refresh(r, pose, mut world, hips)
+    }
+    if moved > 0.0 { for side in 0..2u32 { reach(r, mut pose, mut world, r.of(ARM + side * RIGHT).to_u64(), r.of(FORE + side * RIGHT).to_u64(), r.of(HAND + side * RIGHT).to_u64(), hands[side.to_u64()], math.Vec3.ZERO, smooth(0.45 * k, 0.20 * k, hands[side.to_u64()].y)) } }
 }
 /// A body that crouches, sits or lies rests on the ground and not in it: the trunk rises by as much as its thickness asks for, and
 /// hands and feet that were near the ground stay there, above it. `share` 0 leaves alone who stands or walks, whose feet others mind;
