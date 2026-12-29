@@ -6,7 +6,7 @@ import { timingSafeEqual } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
 import { join, extname, sep } from 'node:path'
 import { launch, home, shoot, ISOLATED, MACHINE } from '../browser.mjs'
-import { dom, visit, started, reached, unheard, PATIENCE } from './web-start.mjs'
+import { dom, visit, started, opened, pass, reached, unheard, PATIENCE } from './web-start.mjs'
 
 const token = Buffer.from(process.env.BONES_LINK_TOKEN)
 async function serve(dir, script, prefix = '/') {
@@ -62,7 +62,7 @@ async function hold() {
   // The graphics card is where the game is, mostly in a worker: `window.bones` of the page does not know it.
   if (old && !await (await home(page)).evaluate(() => !!globalThis.bones.device.webgl)) { console.log('page error: GPU=webgl2 was asked for, but the page draws with WebGPU'); await browser.close(); process.exit(1) }
   if (old) console.log('drawn with WebGL2')
-  const noLink = await page.evaluate(() => { const l = window.bones.link; if (!l) return window.bones.noLink || 'this game has no link'; l.send = t => { l.fast = false; window.bonesReply(t) }; return '' }), linked = !noLink
+  const noLink = await page.evaluate(opened), linked = !noLink
 
   // Requests the page itself does not know: `frames N` waits for that picture or the last one of a game that ends by itself, `picture FILE` films a game without a link, `key down|up CODE`
   // presses a key on the page's real keyboard. The game stands still from there to its next request, so that the key falls into that step.
@@ -77,7 +77,7 @@ async function hold() {
     if (verb === 'frames' || verb === 'picture' || (verb === 'key' && linked)) own(verb, arg).then(o => say(n, o), no)
     else if (!linked) no({ message: noLink })
     else if (deaf) no({ message: deaf })
-    else { if (!heard) listening ??= checkLink(); if (verb === 'shot') await made(); await page.evaluate(l => { const k = window.bones.link; k.in.push(l); k.hold = false; if (/^\d+ step \d+ none/.test(l)) k.fast = true }, `${n} ${verb} ${arg}`).catch(no) }
+    else { if (!heard) listening ??= checkLink(); if (verb === 'shot') await made(); await page.evaluate(pass, `${n} ${verb} ${arg}`).catch(no) }
   }
   listen(request)
 }
