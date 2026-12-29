@@ -25,10 +25,11 @@ fn Shader.load(name: str, mut book: Book, source: str, ours: bool) -> Shader nee
 /// `flat`: for a picture without a frame, see `Screen.flat`.
 fn Shader.load_as(name: str, mut book: Book, source: str, ours: bool, flat: bool) -> Shader needs { rhi.Host } {
     let kind = book.kind
-    let c = book.check(source)
+    let c = book.judge(source)
     let none = Wrapped { text: "", first: 0 }
     if c.problems.len() > 0 {
         let p = c.report()
+        refuse(name, source, p, c.problems[0].line)
         return Shader { name: name.clone(), source: source.clone(), checked: c, state: .Broken, problem: p, draw_text: none, cast_text: Wrapped { text: "", first: 0 } }
     }
     let d = if flat { c.wrap_flat() } else { c.wrap(.Draw) }
@@ -52,7 +53,9 @@ fn Shader.settle(mut s: Shader) -> bool needs { rhi.Host } {
             .Pending => return false
             .Failed(why) => {
                 s.state = .Broken
-                s.problem = explain(why, if m.1 { s.draw_text } else { s.cast_text }, s.source).text()
+                let bad = explain(why, if m.1 { s.draw_text } else { s.cast_text }, s.source)
+                s.problem = bad.text()
+                refuse(s.name, s.source, s.problem, bad.line)
                 return true
             }
             .Ready => {}
@@ -69,7 +72,7 @@ fn Shader.free(s: Shader) needs { rhi.Host } {
 fn assign(params: [Param], mut block: [f32], name: str, value: [f32]) -> str {
     for p in params {
         if p.name != name { continue }
-        for k in 0..slots_of(p.ty) { if value.len() > 0 { block[p.at + k] = value[std.num.min(k, value.len() - 1)].clamp(if p.color || p.lo > p.hi { std.f32.MIN } else { p.lo }, if p.color || p.lo > p.hi { std.f32.MAX } else { p.hi }) } }
+        for k in 0..slots_of(p.ty) { if value.len() > 0 { block[p.at + k] = value[std.num.min(k, value.len() - 1)].clamp(if p.ranged && p.lo <= p.hi { p.lo } else { std.f32.MIN }, if p.ranged && p.lo <= p.hi { p.hi } else { std.f32.MAX }) } }
         return ""
     }
     let all: Vec<str> = [p.name.clone() for p in params]
@@ -78,8 +81,11 @@ fn assign(params: [Param], mut block: [f32], name: str, value: [f32]) -> str {
 
 /// New code for shader `id`, waiting for the compiler.
 struct Edit { id: u64, shader: Shader }
-struct Skin { shader: u64, traits: Traits, layers: Layers, box: bool, tiles: f32, holes: bool, user: Vec<f32>, group: rhi.Group, dirty: bool, baked: Baked, sides: geo.Sides = geo.Sides.Any }
-@derive(Copy) struct Shape { vb: rhi.Buffer, ib: rhi.Buffer, count: u32 }
+struct Skin { shader: u64, traits: Traits, layers: Layers, box: bool, tiles: f32, holes: bool, user: Vec<f32>, group: rhi.Group, dirty: bool, baked: Baked, sides: geo.Sides = geo.Sides.Any, changes: u64 = 0 }
+/// `late`: from which index on the triangles lie as they came, for blended things; before that the outer ones are first. `shut`: closed, so from outside no far side shows.
+@derive(Copy) struct Shape { vb: rhi.Buffer, ib: rhi.Buffer, count: u32, late: u32 = 0, bulk: gfx.Bulk, shut: bool = false }
+/// How much of the closed meshes nobody knows yet is looked at in a picture, in steps of about ten nanoseconds.
+const LOOKS: u64 = 20000
 /// Numbers of an item, as `MatItem` in the shader has them.
 const ITEM_WORDS: u64 = 20
 /// All things of one mesh and one material: one draw. What is pushed is compared with what was pushed at the same place the last time, and only what differs is sent.
@@ -102,6 +108,9 @@ struct Heap {
     then: u64 = 0
     /// Put down by `place`: `clear` leaves it alone, and no push goes into it.
     stays: bool = false
+    places: gfx.Places = gfx.Places {}
+    /// How often something in it became another.
+    changes: u64 = 0
 }
 @derive(Copy) struct Over { heap: u64, v: [simd<u32, 4>; 5] }
 const NO_ITEM: u64 = std.u64.MAX
@@ -110,7 +119,9 @@ const UNKNOWN: u64 = std.u64.MAX - 1
 const JOIN: u64 = 32
 /// Pieces a picture at most: in a browser 4,000 take longer than 8 MB in one. With more to send, more of what stands still goes along.
 const PIECES: u64 = 2048
-@derive(Copy) struct Run { mesh: u32, skin: u32, first: u32, count: u32, front: bool = false }
+@derive(Copy) struct Run { mesh: u32, skin: u32, heap: u64, first: u32, count: u32, front: bool = false, shut: bool = false }
+/// So many pushed things a map are looked through for whether they stand still; of more it is only asked whether any changed.
+const STANDING: u32 = 2048
 /// Bytes that the numbers of a material have on the card, a multiple of every `caps().uniform_align`.
 const SKIN_BYTES: u64 = 512
 /// Materials lie together in few buffers, for each buffer that a picture reads costs a browser time, 4,000 of them more than their draws. The first buffer holds one material, as
@@ -136,6 +147,8 @@ pub struct Painter {
     sent_skins: u64 = 0
     edits: Vec<Edit> = []
     shapes: Vec<Shape> = []
+    /// Meshes without a hole of which nobody knows yet whether a far side shows.
+    waits: Vec<(u32, geo.Judge)> = []
     heaps: Vec<Heap> = []
     /// Finds a heap by its mesh and its material: 0 or one more than its place in `heaps`, a power of two long. Then the heap of the last push, and all in the order in which they are drawn.
     slots: Vec<u32> = []
@@ -179,7 +192,7 @@ pub fn Painter.new(f: gfx.Frame) -> Painter needs { rhi.Host } {
         skin_layout: rhi.layout([rhi.Slot.uniform(0, vf), rhi.Slot.texture(1, vf, .D2), rhi.Slot.texture(2, vf, .D2), rhi.Slot.texture(3, vf, .D2), rhi.Slot.texture(4, vf, .D2), rhi.Slot.sampler(5, vf)])
         item_layout: rhi.layout([rhi.Slot.read(0, vf)])
         sampler: rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 8 })
-        plain: Baked { albedo: flat_texture([204, 204, 204, 255]), normal: flat_texture([128, 128, 255, 255]), orm: flat_texture([255, 128, 0, 255]), relief: flat_texture([128, 0, 128, 255]), n: 1, traits: Traits {}, bytes: 16 }
+        plain: Baked { albedo: flat_texture([204, 204, 204, 255]), normal: flat_texture([128, 128, 255, 255]), orm: flat_texture([255, 128, 0, 255]), relief: flat_texture([128, 0, 128, 255]), n: 1, traits: Traits {}, bytes: 16, solid: true }
         book: Book.new(.Surface)
     }
     for s in [("safe", SAFE.clone()), ("standard", STANDARD.clone()), ("standard with holes", "${STANDARD}${HOLES}")] {
@@ -315,7 +328,7 @@ pub fn Painter.map_box(mut p: Painter, material: u32, on: bool) {
     p.skins[material.to_u64()].dirty = true
 }
 /// `Front`: things of this material show only the sides from which the corners of a triangle go round against the clock, as nearly every closed mesh is made. That is up to half
-/// the work of drawing them. A thing whose matrix makes a mirror image is drawn from both sides all the same, and so is all that is drawn together with it.
+/// the work of drawing them. A mesh that is closed needs no word: seen from outside its far sides are left out by themselves, unless its shader has holes. A thing whose matrix makes a mirror image is drawn from both sides all the same, and so is all that is drawn together with it.
 pub fn Painter.set_sides(mut p: Painter, material: u32, s: geo.Sides) { p.skins[material.to_u64()].sides = s }
 pub fn Painter.layers(p: Painter, material: u32) -> Layers { p.skins[material.to_u64()].layers }
 /// Weather and wear; cheap enough to change every frame.
@@ -353,14 +366,22 @@ fn Painter.shape(mut p: Painter, m: geo.Mesh, all: math.Vec3) -> u32 needs { rhi
         v.push(halves(c.x * all.x, c.y * all.y))
         v.push(halves(c.z * all.z, c.w))
     }
-    p.shapes.push(Shape { vb: rhi.buffer_f32(v, rhi.BUF_VERTEX), ib: rhi.buffer_u32(m.idx, rhi.BUF_INDEX), count: m.idx.len().to_u32() })
+    let idx = geo.outer_first(m.idx, m.pos)
+    let late: u32 = if idx == m.idx { 0 } else { m.idx.len().to_u32() }
+    if late > 0 { for i in m.idx { idx.push(i) } }
+    let known = m.settled()
+    if known is .None {
+        let first = geo.places_of(m.pos, [])
+        if !geo.seamless(m.idx, first) { known = .Some(false) } else if geo.outward(m.idx, m.pos, first) { known = .Some(true) } else { p.waits.push((p.shapes.len().to_u32(), geo.Judge.of(m.idx, m.pos, first, true))) }
+    }
+    p.shapes.push(Shape { vb: rhi.buffer_f32(v, rhi.BUF_VERTEX), ib: rhi.buffer_u32(idx, rhi.BUF_INDEX), count: m.idx.len().to_u32(), late, bulk: gfx.Bulk.of(m), shut: known ?? false })
     (p.shapes.len() - 1).to_u32()
 }
 pub fn Painter.clear(mut p: Painter) {
     for h in mut p.heaps { if !h.stays { h.next = h.place * ITEM_WORDS } }
     if p.over.len() > 0 { p.over = [o for o in p.over if p.heaps[o.heap].stays] }
 }
-/// Puts things down for good, as `gfx.Batch.place` does: `clear` leaves them, and pictures in which they stand still cost nothing for them, not even a walk through the list.
+/// Puts things down for good, as `gfx.Batch.place` does: `clear` leaves them, and pictures in which they stand still cost nothing for them but the question which are in view.
 /// `draw`, `cast` and `draw_late` show them with what is pushed. `tint` may be empty. Returns a handle for `unplace`.
 pub fn Painter.place(mut p: Painter, mesh: u32, material: u32, at: [math.Mat4], tint: [math.Vec4]) -> u32 {
     // There is always a heap for pushes, so that the first push does not find this one.
@@ -513,12 +534,21 @@ fn Painter.settle_items(mut p: Painter) {
     p.data = data
     p.over = []
 }
+/// Things `from` up to `to` are others than before, as `data` has them.
+fn Heap.renew(mut h: Heap, b: gfx.Bulk, data: [u32], from: u64, to: u64) {
+    if to > from { h.places.renew(b, data[h.place * ITEM_WORDS..data.len()], ITEM_WORDS, from, to) }
+    h.changes += 1
+}
 /// Sends what changed since the last time, in few pieces.
 fn Painter.send_items(mut p: Painter) needs { rhi.Host } {
     p.sent = 0
     // A heap may be there without a thing: pushed, and then thought better of.
     if p.over.len() > 0 || p.order.len() != p.heaps.len() {
         p.settle_items()
+        for h in mut p.heaps {
+            h.places.shorten(0)
+            h.renew(p.shapes[h.mesh.to_u64()].bulk, p.data, 0, h.count())
+        }
         let n = p.data.len() / ITEM_WORDS
         if n > p.item_cap {
             p.item_cap = std.num.max(n, 64)
@@ -537,8 +567,13 @@ fn Painter.send_items(mut p: Painter) needs { rhi.Host } {
     for o in p.order {
         if p.heaps[o].to == p.heaps[o].from { continue }
         let at = p.heaps[o].place
-        for m in p.heaps[o].marks { all.push((at + m.0, at + m.1)) }
-        all.push((at + p.heaps[o].from, at + p.heaps[o].to))
+        let bulk = p.shapes[p.heaps[o].mesh.to_u64()].bulk
+        p.heaps[o].marks.push((p.heaps[o].from, p.heaps[o].to))
+        for i in 0..p.heaps[o].marks.len() {
+            let m = p.heaps[o].marks[i]
+            all.push((at + m.0, at + m.1))
+            p.heaps[o].renew(bulk, p.data, m.0, m.1)
+        }
         p.heaps[o].marks.clear()
         p.heaps[o].from = 0
         p.heaps[o].to = 0
@@ -596,6 +631,7 @@ pub fn Painter.upload(mut p: Painter) needs { rhi.Host } {
     for i in 0..p.skins.len() {
         if !p.skins[i].dirty { continue }
         p.skins[i].dirty = false
+        p.skins[i].changes += 1
         let (t, l) = (p.skins[i].traits, p.skins[i].layers)
         let u: Vec<f32> = [1.0 / t.size, t.depth, t.clearcoat, t.sheen, t.translucency, t.transmission, t.ior, t.emission, t.aniso, if p.skins[i].box { 1.0 } else { 0.0 }, t.size, 0.0, l.wet, l.dirt, l.snow, l.moss, l.wear, l.wear_metal, l.wear_rough, 0.0]
         for c in [l.dirt_color, l.wear_color, l.moss_color] { for f in [c.x, c.y, c.z, 0.0] { u.push(f) } }
@@ -607,14 +643,25 @@ pub fn Painter.upload(mut p: Painter) needs { rhi.Host } {
     }
     p.send_items()
     p.early()
+    let left = LOOKS
+    while left > 0 {
+        let w = p.waits.pop() ?? { break }
+        if w.1.step(mut left) is .Some(shut) { p.shapes[w.0.to_u64()].shut = shut } else {
+            p.waits.push(w)
+            break
+        }
+    }
     p.runs.clear()
     for o in p.order {
         let (mesh, skin, count) = (p.heaps[o].mesh, p.heaps[o].skin, p.heaps[o].count())
         if count == 0 { continue }
         let late = p.late(skin)
         let front = !late && p.skins[skin.to_u64()].sides is .Front && !p.mirrors(o)
-        p.runs.push(Run { mesh, skin, first: p.heaps[o].place.to_u32(), count: count.to_u32(), front })
-        p.build(p.shown_by(p.skins[skin.to_u64()].shader), late, front)
+        let shown = p.shown_by(p.skins[skin.to_u64()].shader)
+        let shut = !late && !front && p.shapes[mesh.to_u64()].shut && !p.shaders[shown].checked.shows_through(p.skins[skin.to_u64()].baked.solid) && !p.mirrors(o)
+        p.runs.push(Run { mesh, skin, heap: o, first: p.heaps[o].place.to_u32(), count: count.to_u32(), front, shut })
+        p.build(shown, late, front)
+        if shut { p.build(shown, false, true) }
     }
 }
 /// While the first models are on their way a browser can already compile what will draw them, and it does so beside the game. Asked once, in the first picture that has materials and no
@@ -648,29 +695,64 @@ fn Painter.mirrors(mut p: Painter, o: u64) -> bool {
 }
 fn column(m: [u32], k: u64) -> math.Vec4 { math.Vec4.new(std.f32.from_bits(m[k]), std.f32.from_bits(m[4 + k]), std.f32.from_bits(m[8 + k]), 0.0) }
 @derive(Copy, Eq) enum Pass { Shadow, Solid, Clear }
+/// Draws what this view shows: by the rules of `gfx.Batch`, see engine/gfx/places.blood. The camera's pass goes from near to far, all others keep to the order of the shaders.
 fn Painter.run(p: Painter, mut c: rhi.Cmd, pass: Pass) {
     if p.runs.len() == 0 { return }
-    c.group(2, p.item_group)
-    let (pipe, skin): (u32, u32) = (0, NONE)
-    for r in p.runs {
+    let view = gfx.view_of(c)
+    let (begin, sum, moves, pushed): (u64, u64, bool, u32) = (c.words.len(), 1, false, 0)
+    let rows: Vec<(u32, u32)> = []
+    // When it is its turn, twice its run and one more where its far sides are left out, and its rows.
+    let turns: Vec<(u64, u64, u64, u64)> = []
+    for i in 0..p.runs.len() {
+        let r = p.runs[i]
         // Shadows of glass would be black; clear things cast none.
         if p.late(r.skin) != (pass == Pass.Clear) { continue }
-        let s = p.skins[r.skin.to_u64()].shader
-        let i = p.shown_by(s)
-        let want = if pass == Pass.Shadow { p.shaders[i].cast } else if pass == Pass.Solid { if r.front { p.shaders[i].front } else { p.shaders[i].solid } } else { p.shaders[i].clear }
+        let skin = p.skins[r.skin.to_u64()]
+        let checked = p.shaders[p.shown_by(skin.shader)].checked
+        let (from, key, away) = (rows.len(), 0u64, r.front)
+        if view is .Some(v) {
+            let bulk = p.shapes[r.mesh.to_u64()].bulk
+            let w = p.data[r.first.to_u64() * ITEM_WORDS..(r.first + r.count).to_u64() * ITEM_WORDS]
+            let h = p.heaps[r.heap]
+            let swell = if !checked.moves { 1.0 } else if checked.reach is .Some(m) { 1.0 + m / std.f32.max(bulk.radius, 0.001) } else { 1.0e9 }
+            let .Some(turn) = h.places.seen(v, bulk, w, ITEM_WORDS, r.count.to_u64(), swell, mut rows) else { continue }
+            if pass == Pass.Solid {
+                key = turn
+                away = r.front || (r.shut && h.places.outside(v, bulk, w, ITEM_WORDS, rows[from..rows.len()]))
+            }
+            if pass == Pass.Shadow {
+                moves = moves || checked.stirs
+                if checked.moves || checked.cuts { sum = gfx.summed(sum, skin.changes) }
+                for q in rows[from..rows.len()] { pushed += q.1 - q.0 }
+                sum = if h.stays || pushed > STANDING { gfx.summed(sum, h.changes) } else { h.places.sum(v, w, ITEM_WORDS, swell, rows[from..rows.len()], sum) }
+            }
+        } else { rows.push((0, r.count)) }
+        turns.push((key, i * 2 + if away { 1 } else { 0 }, from, rows.len()))
+    }
+    if pass == Pass.Solid { turns.sort() }
+    if turns.len() > 0 { c.group(2, p.item_group) }
+    let (pipe, skin, mesh): (u32, u32, u32) = (0, NONE, NONE)
+    for t in turns {
+        let (r, away) = (p.runs[t.1 / 2], t.1 % 2 == 1)
+        let i = p.shown_by(p.skins[r.skin.to_u64()].shader)
+        let want = if pass == Pass.Shadow { p.shaders[i].cast } else if pass == Pass.Solid { if away { p.shaders[i].front } else { p.shaders[i].solid } } else { p.shaders[i].clear }
         if want.id == 0 { continue }
         if want.id != pipe {
             c.pipeline(want)
-            if pass == Pass.Solid { gfx.twin(mut c, want) { rhi.Twin { still: true, wgsl: p.shaders[i].checked.told(), desc: rhi.PipelineDesc { vs: rhi.Shader {}, vs_entry: "mat_vs", fs_entry: "known_fs", layouts: [p.skin_layout, p.item_layout], cull: if r.front { .Back } else { .None }, buffers: mesh_vertices() } } } }
+            if pass == Pass.Solid { gfx.twin(mut c, want) { rhi.Twin { still: true, wgsl: p.shaders[i].checked.told(), desc: rhi.PipelineDesc { vs: rhi.Shader {}, vs_entry: "mat_vs", fs_entry: "known_fs", layouts: [p.skin_layout, p.item_layout], cull: if away { .Back } else { .None }, buffers: mesh_vertices() } } } }
         }
         pipe = want.id
         if r.skin != skin { c.group(1, p.skins[r.skin.to_u64()].group) }
         skin = r.skin
         let m = p.shapes[r.mesh.to_u64()]
-        c.vertices(0, m.vb, 0)
-        c.indices(m.ib)
-        c.draw_indexed(m.count, r.count, 0, 0, r.first)
+        if r.mesh != mesh {
+            c.vertices(0, m.vb, 0)
+            c.indices(m.ib)
+        }
+        mesh = r.mesh
+        for q in rows[t.2..t.3] { c.draw_indexed(m.count, q.1 - q.0, if pass == Pass.Clear { m.late } else { 0 }, 0, r.first + q.0) }
     }
+    if pass == Pass.Shadow && c.words.len() > begin { c.still(begin, if moves { 0 } else { sum }) }
 }
 /// Inside `begin_shadow`.
 pub fn Painter.cast(p: Painter, mut c: rhi.Cmd) { p.run(mut c, .Shadow) }

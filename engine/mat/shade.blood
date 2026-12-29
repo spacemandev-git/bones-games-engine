@@ -14,6 +14,8 @@ pub struct Param {
     pub value: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
     pub lo: f32 = 0.0
     pub hi: f32 = 1.0
+    /// Its note has a `@range`: only then `set` keeps the value between `lo` and `hi`, which are else no more than a guess for a slider.
+    pub ranged: bool = false
     pub color: bool = false
     pub doc: str = ""
     /// Position in the uniform block, in floats.
@@ -46,6 +48,11 @@ pub struct Checked {
     pub blend: bool
     pub moves: bool
     pub cuts: bool
+    /// How far `displace` moves a corner at most, in the measure of the mesh: `// @reach 0.3` on a line of its own. None where the author does not say, and then the things of
+    /// this shader are never left out of a picture.
+    pub reach: Option<f32> = Option.None
+    /// `displace` or `cutout` ask for the time or the wind, so its shadows never stand still.
+    stirs: bool = false
     /// Shows its own light and nothing else, whatever it is given: the light of the scene is left out.
     dark: bool = false
     /// May be coated, brushed, clear, of cloth or like a leaf.
@@ -315,6 +322,7 @@ fn annotate(mut p: Param, note: str) {
         if w[i] == "@range" && i + 2 < w.len() {
             p.lo = floats(w[i + 1]).first_or(0.0)
             p.hi = floats(w[i + 2]).first_or(1.0)
+            p.ranged = true
             i += 3
             continue
         }
@@ -348,15 +356,10 @@ pub fn check(kind: Kind, source: str) -> Checked {
     let b = Book.new(kind)
     b.judge(source)
 }
-/// The same for a shader that is about to be used: what is wrong is in the log too, with the line itself, for the picture shows only that something is.
-fn Book.check(mut book: Book, source: str) -> Checked needs { rhi.Host } {
-    let c = book.judge(source)
-    if c.problems.len() > 0 {
-        let line = c.problems[0].line
-        let all = source.lines()
-        rhi.refused(if line > 0 && line <= all.len() { "${c.report()}\n  | ${all[line - 1].trim()}" } else { c.report() })
-    }
-    c
+/// Says in the log what is wrong with a shader, with its name and the line itself: the picture shows only that something is.
+fn refuse(name: str, source: str, why: str, line: u64) needs { rhi.Host } {
+    let all = source.lines()
+    rhi.refused(if line > 0 && line <= all.len() { "`$name`, $why\n  | ${all[line - 1].trim()}" } else { "`$name`, $why" })
 }
 fn Book.judge(mut book: Book, source: str) -> Checked {
     let kind = book.kind
@@ -536,15 +539,17 @@ fn Book.judge(mut book: Book, source: str) -> Checked {
     if cost.samples > 96 { bad.push(Bad { line: 0, why: "up to ${cost.samples} texture reads per pixel; stay under 96" }) }
     let moves = mine.contains("displace")
     let cuts = mine.contains("cutout")
+    let stirs = false
     if kind == Kind.Surface && (moves || cuts) {
         for d in reach(c, decls) {
             for k in decls[d].a..=decls[d].b {
                 let w = c.text(k)
+                stirs = stirs || w == "time" || w == "wind"
                 if c.toks[k].t == T.Word && book.names.contains(w) && !book.shadow.contains(w) && !(k > 0 && c.is(k - 1, '.')) { bad.push(Bad { line: c.line(k), why: "`${w}` is not there in the shadow pass, where displace and cutout also run; use only their inputs, noise and textureSampleLevel" }) }
             }
         }
     }
-    Checked { kind, params, cost, problems: bad, blend: source.contains("// @blend"), moves, cuts, dark: kind == Kind.Surface && is_dark(c, decls), rich: is_rich(c), code, decls }
+    Checked { kind, params, cost, problems: bad, blend: source.contains("// @blend"), moves, cuts, reach: if source.contains("// @reach ") { floats(source.split("// @reach ")[1].lines()[0]).get_cloned(0) } else { .None }, stirs, dark: kind == Kind.Surface && is_dark(c, decls), rich: is_rich(c), code, decls }
 }
 /// Words of a surface that can be more than rough, metal and glowing: fields of `Look`, `Look(...)` with all of them, and the functions that read a baked material.
 const RICH: str = "clearcoat sheen translucency aniso transmission Look base base_box standard weather"
@@ -681,6 +686,9 @@ fn Checked.wrap(c: Checked, stage: Stage) -> Wrapped {
 /// Whether a solid surface may have holes: its lines name `alpha`, or take a look that is not `look()`'s. A shader that may drop a pixel is slower on Apple's cards wherever it is
 /// drawn, for they can no longer leave out what something nearer covers.
 fn Checked.holed(c: Checked) -> bool { ["alpha", "base", "standard", "Look(", "mat_look"].any { w => c.code.contains(w) } }
+/// Whether one may look through the near side of a closed thing onto its far side, on a material that is `solid` or not. Whatever else learns to leave out pixels, as
+/// MAT_HOLE does in surface.blood, has to say so here: far sides are not drawn where this is false.
+fn Checked.shows_through(c: Checked, solid: bool) -> bool { c.moves || c.blend || c.code.contains("alpha") || c.code.contains("Look(") || (!solid && c.holed()) }
 /// The surface with labels for colours, as `gfx.twin` wants it: without the prelude.
 fn Checked.told(c: Checked) -> str {
     let all = c.wrap(.Draw).text
