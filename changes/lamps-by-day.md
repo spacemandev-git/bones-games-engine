@@ -7,3 +7,5 @@
   The village of `start_third` draws no lamp shadow map by day, where it drew eight in every picture.
 - The shadow map of a lamp draws only what its light reaches, and not all that stands behind that. No picture changes.
 - `mat.Painter` gives a shadow map only the things that it sees, and a map in which nothing has changed is not drawn again, as for `gfx.Batch`: one painter kept every map busy before. A shader of your own with `displace` still has all its things drawn, and one that uses `time` or `wind` in `displace` or `cutout` keeps the maps that show it busy.
+- The shadow maps of lamps take turns while what they show hardly moves, as people who stand and breathe do: each is then drawn in one picture of four, and at once when something has moved by more than 4 mm since. On Low the second map of the sun likewise rests every other picture while nothing in it moves by more than half a texel in a picture; before, anybody in it kept it busy.
+- A drawer of your own can say how far its things moved: `c.still(from, stamp, haste, rest)`.

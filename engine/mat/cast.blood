@@ -7,17 +7,17 @@ namespace mat
 const FLOCK: u64 = 64
 /// Corners that a card draws in vain rather than begin one more draw.
 const IN_VAIN: u64 = 4096
-/// Among more changed things nobody looks for fast ones, and a thing slower than this many metres a picture is none: as in `gfx.Batch`.
+/// Of more moving things than these nobody says how far they moved: as in `gfx.Batch`.
 const FAST_AMONG: u64 = 2048
-const FAST: f32 = 0.08
 /// A ball around a thing, `w` its radius, below 0 where there is none; and what tells it from another in its place.
 @derive(Copy) struct Known { ball: math.Vec4 = math.Vec4 { x: 0.0, y: 0.0, z: 0.0, w: -1.0 }, sum: u64 = 0 }
 struct Casts {
     /// By the place in `Painter.data`, and the same for every `FLOCK` of them.
     things: Vec<Known> = []
     flocks: Vec<Known> = []
-    /// What moved fast since the last `upload`, and how far.
+    /// What has moved, turned or come since the `upload` before the last, and how far its middle went. `knows`: that is all.
     fast: Vec<(math.Vec4, f32)> = []
+    knows: bool = false
     /// Counts the changes to materials that may cut or move what they are on.
     worn: u64 = 0
 }
@@ -53,6 +53,7 @@ fn known(w: [u32], ball: math.Vec4) -> Known {
 }
 /// Room for `n` things, none of them known.
 fn Casts.begin(mut k: Casts, n: u64) {
+    k.knows = false
     k.things = Vec.filled(n, Known {})
     k.flocks = Vec.filled((n + FLOCK - 1) / FLOCK, Known {})
 }
@@ -61,7 +62,7 @@ fn Casts.learn(mut k: Casts, data: [u32], from: u64, to: u64, ball: math.Vec4) {
     for i in from..to {
         let (new, old) = (known(data[i * ITEM_WORDS..(i + 1) * ITEM_WORDS], ball), k.things[i].ball)
         let far = new.ball.truncate().distance_sq(old.truncate())
-        if old.w >= 0.0 && far > FAST * FAST && far < 100.0 && k.fast.len() < FAST_AMONG { k.fast.push((new.ball, far.sqrt())) }
+        if new.sum != k.things[i].sum { if k.fast.len() < FAST_AMONG { k.fast.push((new.ball, if old.w < 0.0 { 0.0 } else { far.sqrt() })) } else { k.knows = false } }
         k.things[i] = new
     }
     if to > from { for q in from / FLOCK..(to - 1) / FLOCK + 1 { k.flocks[q] = k.flock(q) } }
@@ -148,8 +149,14 @@ pub fn Painter.cast(p: Painter, mut c: rhi.Cmd) {
         for q in parts { c.draw_indexed(m.count, (q.1 - q.0).to_u32(), 0, 0, q.0.to_u32()) }
     }
     let haste: f32 = 0.0
-    for x in p.casts.fast { if x.1 > haste && v.sees(x.0.truncate(), x.0.w) { haste = x.1 } }
-    c.still(begin, if moves { 0 } else { std.num.max(sum, 1) }, haste)
+    let stamp = if moves { 0 } else { std.num.max(sum, 1) }
+    let rest = if p.casts.knows { stamp } else { 0 }
+    for x in p.casts.fast { if v.sees(x.0.truncate(), x.0.w) {
+        haste = haste.max(x.1)
+        // By how much it turned, nobody knows.
+        rest = 0
+    } }
+    c.still(begin, stamp, haste, rest)
 }
 
 test "a map gets the things that it sees, in few pieces, and knows when one of them has moved" {
@@ -165,7 +172,9 @@ test "a map gets the things that it sees, in few pieces, and knows when one of t
     }
     k.begin(300)
     k.learn(data, 0, 300, math.Vec4.new(0.0, 0.0, 0.0, 1.0))
-    assert k.fast.len() == 0
+    // All have come, and none has gone anywhere.
+    assert k.fast.len() == 300 && k.fast.all { x => x.1 == 0.0 }
+    k.fast.clear()
     let (some, sum) = k.seen(v, 0, 300, 0, 1)
     let hit: Vec<bool> = Vec.filled(300, false)
     for q in some { for i in q.0..q.1 { hit[i] = true } }
@@ -175,6 +184,7 @@ test "a map gets the things that it sees, in few pieces, and knows when one of t
     data[250 * ITEM_WORDS + 3] = 3.0f32.to_bits()
     k.learn(data, 250, 251, math.Vec4.new(0.0, 0.0, 0.0, 1.0))
     assert k.seen(v, 0, 300, 0, 1).1 == sum && k.fast.len() == 1
+    k.fast.clear()
     data[50 * ITEM_WORDS + 3] = 0.01f32.to_bits()
     k.learn(data, 50, 51, math.Vec4.new(0.0, 0.0, 0.0, 1.0))
     assert k.seen(v, 0, 300, 0, 1).1 != sum && k.fast.len() == 1

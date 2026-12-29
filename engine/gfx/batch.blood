@@ -386,6 +386,8 @@ struct Part {
     ladder: u32 = NONE
     /// Which vertex shader: RIGID, SKINNED or BENT.
     kind: u64 = 0
+    /// For one with joints, what each of them carries: see `reaches_of`.
+    reaches: Vec<math.Vec4> = []
     /// Where it came from in its model: a node, a mesh, and a skeleton counted over all models; NONE for none.
     node: u32 = NONE
     mesh: u32 = 0
@@ -481,8 +483,12 @@ pub struct Batch {
     balls: Vec<Ball> = []
     count: u64 = 0
     /// Where the pushed things of the last picture stood, and which of now have moved far since, by how many metres.
-    were: Vec<math.Vec3> = []
+    were: Vec<(u64, u64)> = []
+    were_words: Vec<u32> = []
+    were_bent: Vec<f32> = []
     fast: Vec<(Ball, f32)> = []
+    /// `fast` tells of all that moved.
+    knows: bool = false
     sorted: Vec<u32> = []
     palette: Vec<f32> = []
     /// How much of it is this frame's. It keeps its length, for to write into what is there is much faster than to push.
@@ -1280,6 +1286,7 @@ fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], shelves: [(u64, b
     let glass = if n == 0 { 0 } else if k.alpha is .Blend { half2(0.03 * scale * std.f32.min(box.max.x - box.min.x, std.f32.min(box.max.y - box.min.y, box.max.z - box.min.z)) + 0.0001, 0.0) } else { glass_bits(box.max.sub(box.min).scale(scale)) }
     let part = Part { vb: if paged { rhi.Buffer {} } else { rhi.buffer_u32(v, if level { rhi.BUF_VERTEX | rhi.BUF_COPY_SRC } else { rhi.BUF_VERTEX }) }, asked: !level, alike: if level { alike_of(v, m.idx, joints, shelves[which].0 != 0) } else { 0 }, words: v.len(), skin, ib, outline, count: m.idx.len().to_u32(), short, look, casts: k.casts, material: base + which.to_u32(), shelf: shelves[which].0, local, centre, radius, half: if n == 0 { math.Vec3.ZERO } else { box.max.sub(box.min).scale(0.5) }, glass, pane, flat, vertices: n.to_u32(), heaped, heap_ib: if heaped { index_buffer(sorted, short, level) } else { rhi.Buffer {} }, thin, each: thin.len() > 0, stamp: b.changed + 1, kind, morph, lit: k.emissive_tex < 0 && std.num.max(k.emissive.x, std.num.max(k.emissive.y, k.emissive.z)) >= 0.5, paint, ink: paint && k.contour > 0.0, living: living || written, rich, bare, leant, seamless: tight, front, home: is_identity(local) }
     if paged { b.settle(mut part, v, m.idx, order) }
+    if kind == SKINNED { part.reaches = reaches_of(m) }
     let id = b.keep_part(part)
     // What shows its front only needs no verdict.
     if tight && !front {
@@ -2056,24 +2063,103 @@ fn Batch.bind(b: Batch, mut c: rhi.Cmd, p: Part, outline: bool) {
 fn Part.indices(p: Part, mut c: rhi.Cmd, ib: rhi.Buffer) { if p.short { c.indices_u16(ib) } else { c.indices(ib) } }
 /// What the pass being recorded has bound. `picks` asks for the indices sorted into heaps and `step` is the mesh that is drawn, as `Part.step` counts them; `vb` and `ib` are bound, for parts of one page share them. `rolls`: the call goes over a list. `list`: what of a run is seen, where that may be worth one.
 /// `extra` the corners that copies in this call have too many because they came along with finer ones.
-struct Pen { pipe: u32 = 0, lot: u32 = NONE, part: u32 = NONE, casting: bool = false, from: u32 = 0, to: u32 = 0, picks: bool = false, step: u64 = 0, extra: u64 = 0, vb: u32 = 0, ib: u32 = 0, rolls: bool = false, lists: bool = false, list: Vec<Stretch> = [], heeds: bool = false, moves: bool = false, sum: u64 = 0, pushed: u32 = 0 }
-/// Notes what of the pushed things moves fast, for the shadow maps that are not drawn in every picture. Known by its place in the list: when something comes or goes, one picture goes by.
+struct Pen { pipe: u32 = 0, lot: u32 = NONE, part: u32 = NONE, casting: bool = false, from: u32 = 0, to: u32 = 0, picks: bool = false, step: u64 = 0, extra: u64 = 0, vb: u32 = 0, ib: u32 = 0, rolls: bool = false, lists: bool = false, list: Vec<Stretch> = [], heeds: bool = false, moves: bool = false, morphs: bool = false, sum: u64 = 0, pushed: u32 = 0 }
+/// Notes how far the pushed things have moved, turned and bent, for the shadow maps that are not drawn in every picture. Known by its place in the list: when something comes or goes, one picture goes by.
 fn Batch.note_fast(mut b: Batch) {
     b.fast.clear()
-    if b.were.len() == b.count { for i in 0..b.count {
-        let far = b.balls[i].at.distance_sq(b.were[i])
-        if far > 0.0064 && far < 100.0 { b.fast.push((b.balls[i], far.sqrt())) }
-    } }
-    b.were.clear()
-    if b.count <= FAST_AMONG { for i in 0..b.count { b.were.push(b.balls[i].at) } }
+    let few = b.count <= FAST_AMONG
+    b.knows = few && b.were.len() == b.count
+    let now: Vec<(u64, u64)> = []
+    for i in 0..if few { b.count } else { 0 } {
+        let (o, p) = (i * 16, b.part_of[i].to_u64())
+        let (kind, centre, radius) = (b.parts[p].kind, b.parts[p].centre, b.parts[p].radius)
+        let word = b.words[o + 12]
+        let set: (u64, u64) = if kind == SKINNED && word != 0 { b.set_of(word) } else { (0, 0) }
+        now.push(set)
+        if !b.knows { continue }
+        let (is_, was) = (twelve_of(b.words[o..o + 12]), twelve_of(b.were_words[o..o + 12]))
+        // Limbs may reach beyond the mesh as it was made.
+        let far = bent_by(is_, was, [centre.extend(if set.1 > set.0 { radius * 1.5 } else { radius })])
+        if set.1 > set.0 { far += bent_by(b.palette[set.0..set.1], b.were_bent[b.were[i].0..b.were[i].1], b.parts[p].reaches) * wide_of(is_) }
+        if far > HARDLY { b.fast.push((b.balls[i], far)) }
+    }
+    b.were = now
+    if few {
+        b.were_words = b.words[0..b.count * 16].to_vec()
+        b.were_bent = b.palette[0..b.filled].to_vec()
+    }
 }
+fn twelve_of(w: [u32]) -> [f32; 12] {
+    let out: [f32; 12] = [0.0f32; 12]
+    for i in 0..12u64 { out[i] = std.f32.from_bits(w[i]) }
+    out
+}
+/// The floats of the joints that a palette word stands for. Those of a pose that is kept lie before all of this picture.
+fn Batch.set_of(b: Batch, word: u32) -> (u64, u64) {
+    if ((word - 1).to_u64() * 12) < b.stay.floats { for p in b.stay.all { if p.word == word { return ((word - 1).to_u64() * 12, (word - 1 + p.joints).to_u64() * 12) } } }
+    let (lo, hi): (u64, u64) = (0, b.sets.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if b.sets[mid] < word { lo = mid + 1 } else { hi = mid }
+    }
+    ((word - 1).to_u64() * 12, if lo < b.sets.len() { b.sets[lo].to_u64() * 12 } else { b.filled })
+}
+/// How far something has gone at most between two poses, of which each matrix carries what is in its ball of `reaches`.
+fn bent_by(now: [f32], was: [f32], reaches: [math.Vec4]) -> f32 {
+    // Another figure in its place.
+    if now.len() != was.len() { return 1000.0 }
+    let most: f32 = 0.0
+    for j in 0..std.num.min(now.len() / 12, reaches.len()) {
+        let q = reaches[j]
+        if q.w < 0.0 { continue }
+        let (go, turn) = (0.0f32, 0.0f32)
+        for r in 0..3u64 {
+            let o = j * 12 + r * 4
+            let (x, y, z) = (now[o] - was[o], now[o + 1] - was[o + 1], now[o + 2] - was[o + 2])
+            let d = x * q.x + y * q.y + z * q.z + now[o + 3] - was[o + 3]
+            go += d * d
+            turn += x * x + y * y + z * z
+        }
+        // A turn counts twice in the sum of its squares.
+        most = most.max(go.sqrt() + (turn * 0.5).sqrt() * q.w)
+    }
+    most
+}
+/// Around the vertices that each joint carries, below 0 where it carries none.
+fn reaches_of(m: geo.Mesh) -> Vec<math.Vec4> {
+    let (lo, hi): (Vec<math.Vec3>, Vec<math.Vec3>) = ([], [])
+    for i in 0..m.joints.len() {
+        if m.weights[i] <= 0.0 { continue }
+        let j = m.joints[i].to_u64()
+        while lo.len() <= j {
+            lo.push(math.Vec3.splat(std.f32.INFINITY))
+            hi.push(math.Vec3.splat(-std.f32.INFINITY))
+        }
+        lo[j] = lo[j].min(m.at(i / 4))
+        hi[j] = hi[j].max(m.at(i / 4))
+    }
+    [if lo[j].x > hi[j].x { math.Vec4.new(0.0, 0.0, 0.0, -1.0) } else { lo[j].add(hi[j]).scale(0.5).extend(hi[j].distance(lo[j]) * 0.5) } for j in 0..lo.len()]
+}
+/// The largest scale of a matrix with these rows.
+fn wide_of(w: [f32]) -> f32 {
+    let most: f32 = 0.0
+    for k in 0..3u64 {
+        let (x, y, z) = (w[k], w[4 + k], w[8 + k])
+        most = most.max(x * x + y * y + z * z)
+    }
+    most.sqrt()
+}
+/// Metres in a picture: less is no movement.
+const HARDLY: f32 = 0.00002
 /// Among more pushed copies nobody looks for fast ones.
 const FAST_AMONG: u64 = 2048
 /// So many pushed copies in one shadow pass are looked at one by one, whether they stand where they stood. More count as moving.
 const STANDING: u32 = 512
 /// Notes what the words of a shadow pass do not tell of `n` copies from slot `first` on.
 @inline(never) fn Batch.heed(b: Batch, mut pen: Pen, lot: u64, part: u32, first: u32, n: u32) {
-    if !pen.heeds || pen.moves { return }
+    if !pen.heeds { return }
+    if b.parts[part.to_u64()].kind == BENT { pen.morphs = true }
+    if pen.moves { return }
     if lot == 0 { pen.pushed += n }
     pen.moves = pen.pushed > STANDING || b.parts[part.to_u64()].kind != RIGID
     if lot != 0 || pen.moves { return }
@@ -2387,7 +2473,7 @@ pub fn Batch.cast(b: Batch, mut c: rhi.Cmd) {
     b.record(mut c, mut pen, [(0, 2), (1, 3), (LOOK_FAR, 2)], b.far_cast)
     let haste: f32 = 0.0
     if b.fast.len() > 0 && view_of(c) is .Some(v) { for x in b.fast { if x.1 > haste && v.sees(x.0.at, x.0.radius) { haste = x.1 } } }
-    c.still(from, if pen.moves { 0 } else { std.num.max(mixed(mixed(pen.sum, b.changed.to_u64()), b.mat_sent), 1) }, haste)
+    c.still(from, if pen.moves { 0 } else { std.num.max(mixed(mixed(pen.sum, b.changed.to_u64()), b.mat_sent), 1) }, haste, if b.knows && !pen.morphs { std.num.max(mixed(mixed(1, b.changed.to_u64()), b.mat_sent), 1) } else { 0 })
 }
 /// Inside `Frame.begin_opaque`.
 pub fn Batch.draw(b: Batch, mut c: rhi.Cmd) {
