@@ -519,6 +519,12 @@ export function judged(spikes, crowded, load) {
   return { spikes: [], note: `${spikes.length === 1 ? 'one slow frame' : `${spikes.length} slow frames`} (${ms.toFixed(0)} ms at ${secs(k)}) not judged, because ${why.split(':')[0]}: test again when it is calm` }
 }
 
+/// The browser half of a playtest: every control that did something, on the keys and on the pad, and the best run.
+function inBrowser(w, best, model, buttons, report) {
+  const alive = model.controls.filter(c => c.alive), of = (c, code) => ({ name: c.name, code, with: c.proof?.with })
+  return browse({ ...w, report }, best, alive.map(c => of(c, c.key)), alive.filter(c => buttons[c.name] !== undefined).map(c => of(c, PAD + buttons[c.name])))
+}
+
 export async function playtest(ctx, g, o = {}) {
   const w = { session: ctx.session, signal: ctx.signal, game: g, exe: o.exe, env: o.env || {}, runs: new Set(), ticks: 0, cues: {}, findings: [], falls: 0, jams: 0, closest: { d: Infinity }, look: 0, copies: o.copies, blind: o.draw === false, web: o.web, starts: [] }, t0 = Date.now(), limit = (o.seconds || 60) * 60, laps = []
   if (o.paths) w.paths = []; const say = t => { w.lap = t; laps.push([t, Date.now() - t0]); ctx.progress?.(t) }; let crowded = o.crowded ?? gpuBusy(); w.say = say; w.lab = new Lab(w, o.jobs ?? Lab.room())
@@ -533,7 +539,7 @@ export async function playtest(ctx, g, o = {}) {
   const helped = () => w.env.CALM === undefined && reads(g, 'CALM'); w.losses = helped() ? 2 : 8
   const strategies = new Set(o.strategy && o.strategy !== 'all' ? [o.strategy] : ['seek', 'climb', 'monkey']), facts = o.calmed ? [`played with CALM=1, because without it ${o.calmed}`] : []
   try {
-    say('starting'); w.lab.free.push(w.lab.add()); let base = { events: [], t: 30 }; const first = await Run.open(w, base), zero = await first.link.ask('state'); first.close()
+    say('starting'); w.lab.fill(); let base = { events: [], t: 30 }; const first = await Run.open(w, base), zero = await first.link.ask('state'); first.close()
     w.bounds = zero.bounds; w.look = zero.look; const names = Object.keys(zero.goals), declared = Object.keys(zero.controls).length > 0, controls = Object.entries(declared ? zero.controls : DEFAULT).map(([name, key]) => ({ name, key })); w.start = zero.player; w.floor = Math.min(zero.player?.[1] ?? 0, ...Object.values(zero.markers).map(m => m[1])) - 15
     // Same input, same game? In two processes, then once more after going back in one of them.
     const mixed = () => watch(w, base, mashAll(controls), 240), [a, b] = await Promise.all([mixed(), mixed()]), sure = same(a, b)
@@ -599,14 +605,18 @@ export async function playtest(ctx, g, o = {}) {
     for (const [name, c] of Object.entries(w.cues)) if (c.peak < 0.001) w.report('silent sound', `the sound "${name}" was started ${c.count} time${c.count > 1 ? 's' : ''} but nothing was audible`, { events: c.history.events, t: Math.min(c.history.t, c.tick + 30) }, 'check volume, that the samples are loaded, and that agent.audio gets the final mix')
     // Draw the best run in a new process: it must end in the same state, and a slow frame counts only when it is slow every time.
     let frames = []; w.lab.finish()
+    const replay = ctx.session.path('playtest', `${g}-best.txt`); writeFileSync(replay, toFile(best.events, `best run of ${g}, ${best.t} frames`)); if (!broken) ctx.best?.({ replay: rel(replay), frames: best.t })
+    // The browser plays while the run is drawn here. What it finds is told in its turn.
+    const told = [], web = w.web && !broken && sure ? inBrowser(w, best, model, zero.pads ?? {}, (...x) => told.push(x)) : null; web?.catch(() => {})
     if (!broken) {
       say(w.blind ? 'repeating the run' : 'drawing the run')
       // Undisplayed frames run ahead of the graphics chip, which then holds up every fourth or so: a slow frame counts only when its neighbours cannot make up for it.
       const even = l => l.map(([k, ms], i) => [k, ms, l.slice(Math.max(0, i - 3), i + 1).reduce((s, f) => s + f[1], 0) / Math.min(4, i + 1)])
       w.keep = ctx.session.path('playtest', `${g}-best.log`); const one = await film(w, best, best.t); w.keep = undefined; w.said = one.said; const t = even(one.times.slice(30, one.row)).map(f => f[2]).sort((x, y) => x - y), mid = t[t.length >> 1] || 0, line = Math.max(o.spike ?? 25, mid * 5), slow = l => even(l).filter(([k, ms, near]) => k > 30 && ms > line && near > mid * 3); frames = t
-      if (sure && w.copies && ended && proof(one.state) !== ended) { for (const r of w.runs) forget(r); return await playtest(ctx, g, { ...o, copies: false }) }
+      if (sure && w.copies && ended && proof(one.state) !== ended) { await web?.catch(() => {}); for (const r of w.runs) forget(r); return await playtest(ctx, g, { ...o, copies: false }) }
       let spikes = w.blind ? [] : slow(one.times); const judge = load => { const j = judged(spikes, crowded, load); if (j.note) facts.push(j.note); spikes = j.spikes }; judge('')
-      // On a busy machine hiccups can meet by chance, but not four times.
+      // A slow frame is looked at again when the browser is through. On a busy machine hiccups can meet by chance, but not four times.
+      if (spikes.length) await web
       for (let i = 0; i < 3 && spikes.length; i++) { const again = new Map(slow((await film(w, best, Math.min(best.t, spikes.at(-1)[0] + EVERY))).times)); spikes = spikes.filter(([k]) => again.has(k)).map(([k, ms]) => [k, Math.min(ms, again.get(k))]) }
       if (spikes.length && o.crowded === undefined) { await new Promise(r => setTimeout(r, 1500)); crowded = gpuBusy() }   // others may have begun since; our own games are closed by now
       judge(o.load ?? busy())
@@ -615,10 +625,7 @@ export async function playtest(ctx, g, o = {}) {
       const told = troubles(one.log, g), gpu = /shader refused|\[bones gpu\]/, other = told.filter(t => !gpu.test(t) && !/^mistake: |^and \d+ more/.test(t)); if (other.length) w.report('missing', other.join('\n   '), { events: [], t: 60 }, 'bring the file: the game put something in its place')
       if (one.errors.length) w.report('GPU error', `${one.errors.reduce((s, e) => s + e.n, 0)} errors, first at ${secs(one.errors[0].t)}: ${told.find(t => gpu.test(t))?.replace('[bones gpu] ', '').slice(0, 900) || 'see the log'}`, { events: best.events, t: one.errors[0].t }, 'the message names the call; look for bad handles, sizes and layouts')
     }
-    if (w.web && !broken && sure) {
-      say('the browser'); const alive = model.controls.filter(c => c.alive), buttons = zero.pads ?? {}
-      facts.push(await browse(w, best, alive.map(c => ({ name: c.name, code: c.key, with: c.proof?.with })), alive.filter(c => buttons[c.name] !== undefined).map(c => ({ name: c.name, code: PAD + buttons[c.name], with: c.proof?.with }))))
-    }
+    if (web) { say('the browser'); facts.push(await web); for (const x of told) w.report(...x) }
     // Each finding is replayed from the start in a new process, which also takes its picture.
     if (w.blind) facts.push('nothing was drawn: no pictures, frame times or GPU errors')
     say(w.findings.length ? 'proving findings' : 'done'); const images = [], env = Object.entries(w.env).map(([k, v]) => ` --env ${k}=${v}`).join('')
@@ -633,7 +640,6 @@ export async function playtest(ctx, g, o = {}) {
     await pool(w.findings, Math.min(2, w.lab.size), async (f, i) => { await prove(f, i); for (let n = 0; f.slight && f.hops?.length && n < 6; n++) { Object.assign(f, f.hops.shift(), { gone: false, slight: false }); await prove(f, i) } })
     if (slight.length && w.findings.some(f => f.slight)) facts.push(`the camera hops a little at ${secs(slight[0])}, hardly to be seen`)
     const lost = w.findings.filter(f => f.gone && !f.slight); if (lost.length) { facts.push(`left out, because they did not happen again in a new process: ${lost.map(f => f.kind).join(', ')}`) } w.findings = w.findings.filter(f => !f.gone)
-    const replay = ctx.session.path('playtest', `${g}-best.txt`); writeFileSync(replay, toFile(best.events, `best run of ${g}, ${best.t} frames`))
     facts.unshift(`goals ${done.length}/${names.length}${done.length ? ': ' + done.map(([n, t]) => `${n} at ${secs(t)}`).join(', ') : ''}`, `controls ${model.controls.filter(c => c.alive).length}/${model.controls.length} work`)
     facts.push(...(frames.length ? [`frame ${frames[frames.length >> 1].toFixed(1)} ms median, ${frames.at(-1).toFixed(1)} ms worst at ${SIZE}${frames.length + 90 < best.t ? `, only the first ${secs(frames.length + 30)} timed (busy machine)` : ''}`] : []), `${Math.round(w.ticks / 60)} s played in ${((Date.now() - t0) / 1000).toFixed(1)} s`)
     if (w.learned) facts.push(`learned: ${w.learned}`)

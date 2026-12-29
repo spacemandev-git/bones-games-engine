@@ -1,6 +1,6 @@
 #!/bin/sh
 # tools/build-web.sh GAME [DIR]: builds games/GAME for the browser into DIR (build/web/GAME).
-# tools/build-web.sh GAME --quick [--threads]: a local preview only, always in build/try/GAME.
+# tools/build-web.sh GAME --quick [--threads]: a local preview only, always in build/try/GAME, or build/agent/SESSION/try/GAME with BONES_SESSION.
 # game.wasm is linked for several threads and runs on one as well (docs/WEB_THREADS.md). A game without parallel work, and any with BONES_THREADS=0, is linked plainly.
 # BONES_AGENT=1 keeps the tool link, for pages driven by BONES_LINK. tools/bones sets it for its own builds.
 # BONES_KEEP_NAMES=1 keeps the names of functions in both, for tools/profile-cpu.mjs.
