@@ -1,0 +1,2 @@
+### Fixed
+- The size of the picture on the step below Low settles within seconds and then stays, where it wandered between half and nearly all of its width for as long as one played. It goes up in small steps and down by what the last pictures say, a size that failed is left alone for four minutes and then ever longer, and a dear scene or a phone that has become warm is told from a size that is too large. The next visit begins with the size and the pace that held in the last one.
