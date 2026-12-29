@@ -6,7 +6,7 @@
 #include <unistd.h>
 static int real, over, touches; static uint32_t number; // the window as the system knows it: whether it is there, and which
 static void *game(void *u) { (void)u; uint32_t mine = 0; while (!__atomic_load_n(&over, __ATOMIC_ACQUIRE)) {
-    uint32_t now = window_hold(); if (now) { assert(window_hold() == now); window_let(); mine = now; } // one hold inside the other, as when a picture is shown and the window set up anew
+    uint32_t now = window_hold(); if (now) { uint32_t again = window_hold(); assert(again == now || !again); window_let(); mine = now; } // one hold inside the other, as when a picture is shown and the window set up anew: 0 once the system waits for it
     for (int i = 0; now && i < 5; i++) { assert(__atomic_load_n(&real, __ATOMIC_ACQUIRE) && mine == __atomic_load_n(&number, __ATOMIC_ACQUIRE)); touches++; usleep(50); }
     window_let(); usleep(20); } return NULL; }
 static void *stuck(void *u) { (void)u; window_hold(); usleep(1500000); window_let(); return NULL; }
