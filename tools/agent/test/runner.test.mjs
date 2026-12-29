@@ -5,7 +5,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'; import { dirname, join } from 'node:path'
 import { ROOT } from '../core.mjs'
-import { results, spare } from '../../test/rules.mjs'
+import { results, spare } from '../../test/rules.mjs'; import { suites } from '../../test/suite.mjs'
 
 const at = mkdtempSync(join(tmpdir(), 'bones-runner-')), put = (f, text, mode = 0o644) => { mkdirSync(dirname(join(at, f)), { recursive: true }); writeFileSync(join(at, f), text, { mode }) }
 // The stand-in answers as Blood 0.0.22 does. `say/TEST` holds what happens to a test: fail, timeout, or edit, which changes a file while it runs. `slow` heals after one timeout.
@@ -56,6 +56,14 @@ test('too slow is not wrong: one more try, alone, and the last line says so', ()
   say('low.pure', 'timeout'); r = run(['--fresh', 'low']); assert.equal(r.code, 1); assert.match(r.out, /FAIL cpu1-again, also alone[^]*low\.pure/); quiet()
   say('words', '75'); r = run(['--fresh', 'words']); assert.equal(r.code, 1); assert.equal(r.ran.length, 2); assert.match(r.out, /FAIL words-again, also alone/); quiet()
 })
+test('a suite in parts: each is kept alone, by its own name or all by that of the file, and what one took is known in another checkout', () => {
+  const part = n => `{ run: ['sh', '-c', 'echo ${n} >> ran; exit $(cat say/${n} 2>/dev/null || echo 0)'] }`; put('tools/test/suites/two.mjs', `export default { parts: { left: ${part('left')}, right: ${part('right')} }, of: ['docs/'], reads: [], guess: 1 }\n`)
+  try {
+    say('right', '1'); let r = run(['two']); assert.equal(r.code, 1); assert.deepEqual(r.ran, ['left', 'right']); assert.match(r.out, /FAIL two:right \(all of it in build\/test\/two-right\.log/); quiet()
+    r = run(['two']); assert.equal(r.code, 0, r.out); assert.deepEqual(r.ran, ['right']); assert.deepEqual(run(['two:left', '--fresh']).ran, ['left']); assert.ok(JSON.parse(readFileSync(join(at, 'store/times.json'), 'utf8'))['suite two:right'] > 0)
+    assert.match(readFileSync(join(at, 'build/test/jobs.json'), 'utf8'), /^\{"job":"two:left","from":\d+,"to":[\d.]+,"code":0\}$/m)
+  } finally { rmSync(join(at, 'tools/test/suites/two.mjs')); quiet() }
+})
 test('what was edited while it ran is not kept', () => {
   put('engine/low/low.blood', readFileSync(join(at, 'engine/low/low.blood'), 'utf8') + '// three\n'); say('high.up', 'edit'); let r = run(); assert.equal(r.code, 0, r.out); assert.match(r.out, /not kept, for files changed meanwhile: [^;]*engine\/low/); quiet()
   r = run(); assert.deepEqual(r.ran, ['high.up', 'low.disk', 'low.pure'])
@@ -63,7 +71,7 @@ test('what was edited while it ran is not kept', () => {
 // A test file that no suite names is run by nobody: two were red for days and no run said so.
 test('every test file of the tools is named by a suite, and every file a suite names is there', async () => {
   const walk = d => readdirSync(join(ROOT, d), { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(`${d}/${e.name}`) : e.name.endsWith('.test.mjs') ? [`${d}/${e.name}`] : [])
-  const named = new Set(); for (const f of readdirSync(join(ROOT, 'tools/test/suites')).filter(f => f.endsWith('.mjs'))) { const s = (await import(`../../test/suites/${f}`)).default; for (const a of [...s.run ?? [], ...s.bare ?? []]) if (typeof a === 'string' && a.endsWith('.test.mjs')) named.add(a) }
+  const named = new Set(); for (const s of Object.values(await suites())) { for (const a of [...s.run ?? [], ...s.bare ?? []]) if (typeof a === 'string' && a.endsWith('.test.mjs')) named.add(a) }
   const files = walk('tools/agent'); assert.ok(files.length > 30); for (const f of files) assert.ok(named.has(f), `${f} is in no suite of tools/test/suites: put it into the one whose \`of\` names what it tests`)
   for (const f of named) assert.ok(existsSync(join(ROOT, f)), `a suite names ${f}, which is not there`)
 })
