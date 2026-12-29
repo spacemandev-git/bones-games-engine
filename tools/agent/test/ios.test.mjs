@@ -1,7 +1,7 @@
 // What tools/agent/ios.mjs writes and decides, on any machine: Xcode itself is tried by hand on a Mac (docs/PHONES.md).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { info, plist, project, choose, unsaid, threaded, rounded, upright, lacks, nextStep, PRIVACY, faults } from '../ios.mjs'
+import { info, plist, project, choose, unsaid, threaded, rounded, upright, lacks, nextStep, PRIVACY, privacy, answers, faults } from '../ios.mjs'
 import { about, square } from '../phone.mjs'
 
 const lantern = more => ({ game: 'lantern', name: 'Lantern Walk', id: 'com.example.lantern', version: '1.2', build: 7, orientation: 'landscape', start: '#102030', start_picture: null, icon: null, online: false, given: new Set(['name', 'id', 'version']), ...more })
@@ -20,6 +20,11 @@ test('nobody is told that a game with rooms has no encryption', () => {
 test('a call that wants a reason, and a guarded part of the phone, are found by their names', () => {
   assert.deepEqual(unsaid(['_stat', '_mach_absolute_time', '_malloc']), []); assert.match(unsaid(['_statfs'])[0], /DiskSpace/); assert.match(unsaid(['_OBJC_CLASS_$_CBCentralManager'])[0], /NSBluetoothAlwaysUsageDescription/)
   assert.deepEqual(unsaid(['_OBJC_CLASS_$_AVCaptureDevice'], { NSCameraUsageDescription: 'x' }), []); assert.equal(unsaid(['_stat'], {}, { ...PRIVACY, NSPrivacyAccessedAPITypes: [] }).length, 1)
+})
+test('a game that may send says to Apple what, tied to nobody, and another says nothing', () => {
+  assert.deepEqual(privacy(lantern()), PRIVACY); const p = privacy(lantern({ tells: true })), l = p.NSPrivacyCollectedDataTypes; assert.deepEqual(l.map(t => t.NSPrivacyCollectedDataType), ['CrashData', 'PerformanceData', 'ProductInteraction'].map(t => 'NSPrivacyCollectedDataType' + t)); assert.equal(p.NSPrivacyTracking, false)
+  for (const t of l) assert.deepEqual([t.NSPrivacyCollectedDataTypeLinked, t.NSPrivacyCollectedDataTypeTracking, t.NSPrivacyCollectedDataTypePurposes], [false, false, ['NSPrivacyCollectedDataTypePurposeAnalytics']]); assert.match(plist(p), /<key>NSPrivacyCollectedDataTypeLinked<\/key>\s*<false\/>/)
+  assert.match(answers(lantern()), /Data Not Collected/); assert.match(answers(lantern({ tells: true })), /Crash Data, Performance Data, Product Interaction/)
 })
 test('a game whose main has threads gets them on the phone, and another stays as it is', () => {
   const web = '@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, plat.Plat, par.Web } { std.hot.box_new(init()) } }\n@export("bones_frame") pub fn web_frame(h: u64) {\n    provide { rhi.Host, plat.Plat, par.Web } {\n        let g: Game = std.hot.box_take(h)\n        frame(mut g)\n        std.hot.box_put(h, move g)\n    }\n}\n'

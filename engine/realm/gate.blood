@@ -172,6 +172,9 @@ struct Guest {
     login: Option<Login> = .None
     /// As whom the world let them in.
     who: Login = Login {}
+    /// When they had shaken hands, 0 once that was told, and when it was known who they are.
+    since: u64 = 0
+    known: u64 = 0
     /// Counts all visitors: of two, the one with the larger number came later.
     came: u64 = 0
     ticket: Vec<u8> = []
@@ -239,6 +242,9 @@ struct Gate {
     journal: Journal = Journal {}
     spent: Phases = Phases {}
     inside: u64 = 0
+    /// For `--tell`: who came in since somebody looked.
+    tells: bool = false
+    entered: Vec<CameIn> = []
 }
 /// What the world's `net.Server` is made of.
 fn RealmDesc.server_desc(d: RealmDesc) -> net.ServerDesc { net.ServerDesc { packet: std.num.min(d.server.packet, SNAPSHOT), recall: if d.server.recall == 0 { net.fair(d.tick_rate, std.num.max(d.snapshot_every, 1)) } else { d.server.recall }, ..d.server } }
@@ -342,7 +348,7 @@ fn Gate.welcome(mut g: Gate, now: u64, share: u64, from: u64, move session: net.
     g.welcomes += 1
     g.where.insert(session.id.to_u64(), g.guests.len())
     g.came += 1
-    g.guests.push(Guest { from, share, session, hello: hello.to_vec(), came: g.came })
+    g.guests.push(Guest { from, share, session, hello: hello.to_vec(), came: g.came, since: now })
 }
 /// A visitor whose WebSocket broke may come back through another. Visit each guest once per poll.
 fn Gate.lost(mut g: Gate, ways: [u64]) needs { std.tasks.Tasks } {
@@ -462,6 +468,9 @@ fn Gate.let_in<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u
     g.guests[i].words = 2 * g.words * g.rate.to_u64()
     g.guests[i].word_bytes = (g.word_bytes * g.rate.to_u64()).to_i64()
     g.inside += 1
+    // Who comes in once more, after a no to somebody else, has been told already.
+    if g.tells && g.guests[i].since != 0 { g.entered.push(CameIn { came: g.guests[i].since, known: g.guests[i].known, inside: now }) }
+    g.guests[i].since = 0
     let note = std.bytes.Bytes.new()
     note.push_byte(GATE_IN)
     note.push_u32_le(uid)
@@ -496,6 +505,7 @@ fn Gate.ask(mut g: Gate, mut a: Accounts, mut store: Store, desk: LoginDesk, now
         match r.1 {
             .In { who, ticket } => {
                 g.guests[i].login = .Some(who)
+                g.guests[i].known = now
                 g.guests[i].ticket = ticket
             }
             .No(number, why) => {
@@ -732,9 +742,11 @@ fn Ways.add(mut w: Ways, s: net.Session, web: bool) {
     w.n[k + 2] += s.waits
     w.n[k + 3] += s.skipped
 }
+/// Nowhere is somebody whose WebSocket broke.
+fn by_web(from: u64) -> bool { from & SOCKET != 0 || from == NOWHERE }
 fn Gate.ways(g: Gate) -> Ways {
     let w = g.past
-    for v in g.guests { w.add(v.session, v.from & SOCKET != 0) }
+    for v in g.guests { w.add(v.session, by_web(v.from)) }
     w
 }
 fn Gate.remove(mut g: Gate, i: u64) {
@@ -745,7 +757,7 @@ fn Gate.remove(mut g: Gate, i: u64) {
     if n > 1 { g.places.insert(share, n - 1) } else { let _ = g.places.remove(share) }
     let _ = g.where.remove(g.guests[i].session.id.to_u64())
     g.gone.push(g.guests[i].session.id.to_u64())
-    g.past.add(g.guests[i].session, from & SOCKET != 0)
+    g.past.add(g.guests[i].session, by_web(from))
     for p in move std.mem.take(mut g.guests[i].out) { g.out.push((from, p)) }
     let _ = g.guests.swap_remove(i) catch { NotFound {} => return }
     if i < g.guests.len() { g.where.insert(g.guests[i].session.id.to_u64(), i) }

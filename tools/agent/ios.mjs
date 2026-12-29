@@ -74,8 +74,14 @@ export function info(a) {
     ...(a.online ? { NSLocalNetworkUsageDescription: `${a.name} finds games of friends in the same network.` } : {}), ...(!a.online || a.encryption === 'none' ? { ITSAppUsesNonExemptEncryption: false } : a.encryption === 'standard' ? { ITSAppUsesNonExemptEncryption: true } : {})
   }
 }
-/// Apple wants a reason for calls that could also tell phones apart. Bones, SDL and wgpu look at files of the game itself (C617.1) and count time while it runs (35F9.1), and nothing leaves the phone.
+/// Apple wants a reason for calls that could also tell phones apart. Bones, SDL and wgpu look at files of the game itself (C617.1) and count time while it runs (35F9.1). Bones sends nothing unless you give an address and the player says yes.
 export const PRIVACY = { NSPrivacyTracking: false, NSPrivacyTrackingDomains: [], NSPrivacyCollectedDataTypes: [], NSPrivacyAccessedAPITypes: [{ NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategoryFileTimestamp', NSPrivacyAccessedAPITypeReasons: ['C617.1'] }, { NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategorySystemBootTime', NSPrivacyAccessedAPITypeReasons: ['35F9.1'] }] }
+/// The list for one game. With an address in its TELLS it names what may be sent: how it broke off, how fast it runs and how it is played, none of it tied to a player, to find out how the game does. Apple lets off only who keeps
+/// every condition of its programs for improving a product, which is for the maker to judge, so all is declared.
+export const privacy = a => ({ ...PRIVACY, NSPrivacyCollectedDataTypes: a.tells ? TOLD.map(([type]) => ({ NSPrivacyCollectedDataType: `NSPrivacyCollectedDataType${type}`, NSPrivacyCollectedDataTypeLinked: false, NSPrivacyCollectedDataTypeTracking: false, NSPrivacyCollectedDataTypePurposes: ['NSPrivacyCollectedDataTypePurposeAnalytics'] })) : [] })
+const TOLD = [['CrashData', 'Crash Data'], ['PerformanceData', 'Performance Data'], ['ProductInteraction', 'Product Interaction']]
+/// What to answer in App Store Connect under App Privacy.
+export const answers = a => a.tells ? `under App Privacy: ${TOLD.map(t => t[1]).join(', ')}, each for Analytics, not linked to the player, not for tracking; and more, if your own events tell more or you keep addresses` : '"Data Not Collected" if your game sends nothing'
 /// Which of those calls a program makes that PRIVACY does not name, and which guarded parts of a phone it names without telling the player what for: both are found by a machine at Apple's.
 const REASONS = [['NSPrivacyAccessedAPICategoryFileTimestamp', /^_(f?stat|lstat|fstatat|getattrlist|fgetattrlist|getattrlistat|getattrlistbulk)$/], ['NSPrivacyAccessedAPICategorySystemBootTime', /^_(mach_absolute_time)$/], ['NSPrivacyAccessedAPICategoryDiskSpace', /^_(f?statfs|f?statvfs)$/], ['NSPrivacyAccessedAPICategoryUserDefaults', /^_OBJC_CLASS_\$_NSUserDefaults$/], ['NSPrivacyAccessedAPICategoryActiveKeyboards', /^_OBJC_CLASS_\$_UITextInputMode$/]]
 const GUARDED = [['NSBluetoothAlwaysUsageDescription', /^_OBJC_CLASS_\$_CB(Central|Peripheral)Manager$/], ['NSCameraUsageDescription', /^_OBJC_CLASS_\$_AVCaptureDevice$/], ['NSMotionUsageDescription', /^_OBJC_CLASS_\$_CM\w+$/], ['NSLocationWhenInUseUsageDescription', /^_OBJC_CLASS_\$_CLLocationManager$/], ['NSUserTrackingUsageDescription', /^_OBJC_CLASS_\$_ATTrackingManager$/], ['NSPhotoLibraryUsageDescription', /^_OBJC_CLASS_\$_PHPhotoLibrary$/]]
@@ -156,10 +162,10 @@ async function lay(ctx, x, a, kind, full) {
   im ??= existsSync(own) ? load(own) : { w: 1, h: 1, px: Buffer.from([...rgb(a.start), 255]) }
   const cat = join(dir, 'Assets.xcassets'), look = digest(im.px, a.start, a.start_picture ? readFileSync(a.start_picture) : '', art + square + rounded), mark = join(dir, 'art.key')
   if (!existsSync(cat) || !existsSync(mark) || readFileSync(mark, 'utf8') !== look) { rmSync(cat, { recursive: true, force: true }); art(a, cat, im); writeFileSync(mark, look) }
-  write(join(dir, 'Info.plist'), plist(info(a))); write(join(dir, 'PrivacyInfo.xcprivacy'), plist(PRIVACY))
+  write(join(dir, 'Info.plist'), plist(info(a))); write(join(dir, 'PrivacyInfo.xcprivacy'), plist(privacy(a)))
   const proj = join(dir, `${a.game}.xcodeproj`), schemes = join(proj, 'xcshareddata/xcschemes'); mkdirSync(schemes, { recursive: true }); write(join(proj, 'project.pbxproj'), p.pbx); write(join(schemes, `${a.game}.xcscheme`), p.scheme)
   const c = [...new Set([...SOURCES, ...cOf(cPackages(a.game), 'macos').files.map(([f]) => rel(f))].map(f => dirname(f)))].map(d => Object.entries(digests(join(ROOT, d))).filter(([f]) => /\.[chm]$/.test(f))), libs = LIBS(kind).map(([, l]) => { const s = statSync(l); return [s.size, s.mtimeMs] })
-  return { dir, proj, now: { shell: digest(p.pbx, p.scheme, plist(info(a)), plist(PRIVACY), look, c, libs, x.version), program: digest(readFileSync(join(dir, `lib-${KINDS[kind].sdk}`, 'libgame.a'))), files: pack.files } }
+  return { dir, proj, now: { shell: digest(p.pbx, p.scheme, plist(info(a)), plist(privacy(a)), look, c, libs, x.version), program: digest(readFileSync(join(dir, `lib-${KINDS[kind].sdk}`, 'libgame.a'))), files: pack.files } }
 }
 /// What is missing before anything can be built for `kind`.
 async function ready(kind) { const x = await xcode(); if (!natives(kind)) throw new Refusal('SDL and wgpu for iOS are not in this checkout yet', 'sh tools/fetch-native.sh ios   (once for a checkout; some minutes)'); return x }
@@ -283,7 +289,7 @@ async function check(ctx, a) {
   if (x) try { const d = await device(ctx, x, undefined, false); tell(true, `simulator: ${d.name}, iOS ${d.os}`) } catch (e) { if (!e.refusal) throw e; const [w, t] = e.message.split('\nDo: '); good = tell(false, w, t) }
   if (x) for (const d of await iphone.phones(x, ctx)) tell(!iphone.lacking(d), `on the cable: ${d.name}, ${d.model}, iOS ${d.os}`, iphone.lacking(d))
   const l = lacks(a, { sdk: x?.sdk, team: team() }), app = home(a.game, 'made/Build/Products/Release-iphoneos', `${a.game}.app`), gaps = x && existsSync(app) ? await gapsOf(ctx, x, app, a) : []
-  return { ok: good, text: `${a.name}, ${a.id}, version ${a.version} (${a.build}), ${a.orientation}, iOS ${MIN} or newer, iPhone and iPad\nhere\n  ${here.join('\n  ')}\nfor the App Store\n  ${[...l.map(([w, d]) => `missing ${w}\n        ${d}`), ...gaps.map(g => `missing ${g}`)].join('\n  ') || 'ok      as far as the game itself goes'}\n  yours   in App Store Connect: pictures of the game (6.9 inch iPhone and 13 inch iPad), a text, an address for support and one for privacy, the age rating, and "Data Not Collected" if your game sends nothing` }
+  return { ok: good, text: `${a.name}, ${a.id}, version ${a.version} (${a.build}), ${a.orientation}, iOS ${MIN} or newer, iPhone and iPad\nhere\n  ${here.join('\n  ')}\nfor the App Store\n  ${[...l.map(([w, d]) => `missing ${w}\n        ${d}`), ...gaps.map(g => `missing ${g}`)].join('\n  ') || 'ok      as far as the game itself goes'}\n  yours   in App Store Connect: pictures of the game (6.9 inch iPhone and 13 inch iPad), a text, an address for support and one for privacy, the age rating, and ${answers(a)}` }
 }
 async function store(ctx, a) {
   const x = await ready('phone'), l = lacks(a, { sdk: x.sdk, team: team() }); if (l.length) throw new Refusal(`${a.game} is not ready for the App Store\n${l.map(([w, d]) => `  ${w}\n      ${d}`).join('\n')}`, `mend that, then: tools/bones phone store ${a.game} --system ios`)

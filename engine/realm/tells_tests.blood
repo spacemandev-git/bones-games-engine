@@ -1,0 +1,189 @@
+namespace realm
+
+/// A realm for these tests that nobody visits, with a teller and the line to its letters.
+fn teller_of(to: str) -> Teller needs { std.sys.Clock, std.sys.Random } fails { std.os.Errno } { Teller.new(RealmDesc { game: "town", version: 3, tell: to.clone() })? }
+
+test "without --tell nothing is noted and nothing is told" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let r = Realm.open(RealmDesc { game: "town", port: 0, data: dir.path().clone() })?
+        let store = Store.in_memory()?
+        let line = PostLine.new()
+        defer PostLine.close(move line)
+        let a = teller_of("")?
+        assert !a.on && !r.gate.tells && !store.tells
+        a.tick(mut r, mut store, line.desk(), 1.8e12, 0.0)
+        a.trouble("disk")
+        a.bye(mut r, mut store, line.desk(), "network")
+        assert !a.away && a.t.waits().events == 0 && a.t.waits().numbers == 0
+        // The thread of the letters is over before anybody asks it to be.
+        take_letters("", line.desk())
+        r.sockets.stop()
+    }
+}
+test "a server without a Collector runs for a day: no tick waits, nothing grows, and the log says it once an hour at most" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let r = Realm.open(RealmDesc { game: "town", port: 0, data: dir.path().clone(), tick_rate: 1 })?
+        let store = Store.in_memory()?
+        let line = PostLine.new()
+        defer PostLine.close(move line)
+        let desk = line.desk()
+        let a = teller_of("http://127.0.0.1:4318")?
+        let (posted, bytes, waited, held) = (0u64, 0u64, 0u64, 0u64)
+        for s in 0..86400u64 {
+            let ms = s.to_f64() * 1000.0
+            r.took = 4000 + s % 3000
+            r.gate.server.tick += 1
+            r.traffic.sent += 1000
+            // Somebody comes in every second, and the disk is bad every minute.
+            r.gate.entered.push(CameIn { came: s * 1000, known: s * 1000 + 20, inside: s * 1000 + 50 })
+            store.saves.push(Stretch { from: ms, to: ms + 8.0 })
+            store.state = if s % 60 == 0 { .Failing { why: "/home/somebody/realm-data: disk full" } } else { .Fine }
+            a.tick(mut r, mut store, desk, 1.8e12 + ms, ms)
+            if desk.out.try_recv() is .Ok(l) {
+                posted += 1
+                bytes = std.num.max(bytes, l.body.len())
+                assert !l.body.contains("somebody")
+                // For the first hour nobody even takes them, as when one letter hangs. Then each comes back unread.
+                if s > 3600 { let _ = desk.back.try_send(Landed { number: l.number, status: NOBODY }) } else { held = l.number }
+            }
+            if s == 3600 { let _ = desk.back.try_send(Landed { number: held, status: NO_WORD }) }
+            let w = a.t.waits()
+            waited = std.num.max(waited, w.events + w.spans + w.numbers)
+        }
+        assert r.gate.entered.is_empty() && store.saves.is_empty()
+        assert a.news.len() >= 1 && a.news.len() <= 24
+        assert posted >= 20 && posted <= 86400 / 5
+        assert bytes < 60000 && waited < 1000
+        r.sockets.stop()
+    }
+}
+test "what goes wrong is told by its kind, once for as long as it lasts, and only by the words of the list" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let store = Store.in_memory()?
+        let a = teller_of("http://127.0.0.1:4318")?
+        a.t.at(1.8e12)
+        for s in [SaveState.Fine, .Failing { why: "/srv/town: no space left" }, .Failing { why: "/srv/town: no space left" }, .Late { ms: 9000 }, .Fine] {
+            store.state = s.clone()
+            a.troubles(store, .Some(2))
+        }
+        a.troubles(store, .Some(1))
+        store.stands = true
+        a.troubles(store, .Some(1))
+        a.troubles(store, .Some(1))
+        a.trouble("somebody said: hello")
+        assert a.t.waits().events == 4
+        let told = all_of_it(mut a)
+        for k in ["disk", "disk_slow", "road", "clock"] { assert told.contains("\"$k\"") }
+        assert !told.contains("srv") && !told.contains("hello")
+    }
+}
+/// Every letter that waits, one after the other, as they would go out at the end.
+fn all_of_it(mut a: Teller) -> str {
+    let text = ""
+    while a.t.due(true) is .Some(l) {
+        text.push(l.body)
+        a.t.landed(l.number, 200)
+    }
+    text
+}
+
+/// A world in which people have names and talk, for what must not be in a letter.
+struct Tavern { heard: u64 = 0 }
+impl World for Tavern {
+    fn admit(mut w: Tavern, mut store: Store, who: Login) -> Result<u32, str> { .Ok(std.bytes.load_u32_le(who.extra, 0)) }
+    fn enter(mut w: Tavern, mut s: net.Server, mut store: Store, uid: u32) { let _ = store.set("guest/$uid", std.bytes.of_str("Zaphodia")) }
+    fn leave(mut w: Tavern, mut s: net.Server, mut store: Store, uid: u32) {}
+    fn mail(mut w: Tavern, mut s: net.Server, mut store: Store, uid: u32, m: net.Mail) { w.heard += 1 }
+    fn tick(mut w: Tavern, mut s: net.Server, mut store: Store, tick: u32) {}
+}
+/// Runs the whole server beside a Collector of this kind until it is told to stop, with `many` players in it. Gives its exit status, and what the Collector was sent.
+fn evening(how: Manner, many: u32) -> (u8, Vec<str>) needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Dns, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno, Trouble } {
+    let dir = std.r#test.TempDir.with_prefix("realm-secret-place")?
+    defer std.r#test.TempDir.close(move dir) catch { _ => {} }
+    let port = free_port()?
+    let key = net.ServerKey.of(secret_of(dir.path())?)
+    let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+    defer std.sys.Net.close_quiet(move l)
+    std.sys.Net.set_nonblocking(l, true)?
+    let to = "http://127.0.0.1:${std.sys.Net.local_port(l)?}"
+    let stop = std.sync.Atomic.new(false)
+    let came: Vec<str> = []
+    // The threads of the test begin before the server: without `prepare` they would take the SIGTERM.
+    let code = prepare() {
+        let out: u8 = 9
+        scope {
+            let there = fork { collect(l, how, stop) }
+            let players = fork { come_and_stop(port, key, many) }
+            out = serve_as(RealmDesc { game: "book", port, tick_rate: 60, data: dir.path().clone(), tell: to.clone() }, mut Tavern {})
+            if !std.tasks.Task.join_ok(move players) { out = 8 }
+            stop.store(true, .Release)
+            came = std.tasks.Task.join_ok(move there)
+        }
+        out
+    }
+    (code, came)
+}
+test "a server that ends tells the last of it, and nothing about who was there" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let (code, came) = evening(.Says { text: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}" }, 6)?
+        assert code == 0
+        let told = ""
+        for c in came { told.push(c[(c.find("\r\n\r\n") ?? 0)..c.len()]) }
+        for name in ["realm.tick", "realm.players", "realm.sent", "realm.received", "realm.login", "realm.save"] { assert told.contains("\"$name\"") }
+        assert told.contains("\"book\"")
+        for secret in ["Zaphodia", "guest", "realm-secret-place", "127.0.0.1", "/tmp"] { assert !told.contains(secret) }
+    }
+}
+test "a Collector that never answers keeps no server from ending well" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        assert evening(.Silent, 2)?.0 == 0
+    }
+}
+test "a save counts with all its tries, and lines for other files are none" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let d = StoreDesc { folder: "${dir.path()}/world", every_ms: 0 }
+        let line = Line.new()
+        defer Line.close(move line)
+        let desk = line.desk()
+        scope {
+            let saver = fork { save(d, desk) }
+            defer desk.close(move saver)
+            let s = Store.start(d, desk)?
+            s.tells = true
+            s.note("${dir.path()}/stats", "1 2 3\n")
+            s.stop(d, desk)?
+            assert s.saves.is_empty()
+            let _ = s.set("a", [1])
+            s.stop(d, desk)?
+            assert s.saves.len() == 1 && s.saves[0].to >= s.saves[0].from && s.saves[0].from > 0.0
+            // One that the disk refused at first: the thread says when it was handed over.
+            s.hear(.Failing { why: "full" })
+            s.hear(.Saved { round: s.round, ms: 1, from: 5000000, to: 95000000 })
+            assert s.failed == 1 && s.saves.len() == 2 && s.saves[1].to - s.saves[1].from == 90.0
+        }
+    }
+}
+test "what somebody lost by WebSocket is not told as lost by UDP once their connection broke" {
+    provide { std.sys.Host } {
+        let key = (std.crypto.SipKey.from_bytes([1u8; 16]), std.crypto.SipKey.from_bytes([2u8; 16]))
+        let g = Gate.new(RealmDesc { game: "town" }, [3u8; 32], [4u8; 32], key)
+        for from in [SOCKET | 7, 0x7f0000011234u64, LINE | 9] {
+            let s = net.Session.dial(net.ServerKey.of([3u8; 32]), "town", 1, [], [5u8; 32], 0)
+            s.lost_out = 5
+            g.guests.push(Guest { from, share: 1, session: s })
+        }
+        assert (g.ways().n[0], g.ways().n[4]) == (10u64, 5u64)
+        g.guests[0].from = NOWHERE
+        assert (g.ways().n[0], g.ways().n[4]) == (10u64, 5u64)
+        g.remove(0)
+        assert (g.ways().n[0], g.ways().n[4]) == (10u64, 5u64)
+    }
+}
