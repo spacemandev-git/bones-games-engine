@@ -77,7 +77,9 @@ test('games of moves lead to the kind for them, and what only looks like one doe
   for (const i of ['a pirate finds treasure crates on an island', 'a quiz about flags', 'whack a mole', 'tetris with fruit', 'a boarding school at night']) assert.notEqual(answer(i).kind, 'board', i)
 })
 test('topics, packages, techniques and recipes answer as they are called; other words are an idea or a refusal', async () => {
-  for (const [k, t] of Object.entries(topics())) assert.ok((await ask({ topic: k, short: true })).includes(t.text), k)
+  // A long one comes in pages, and all of them together hold every line of it.
+  const whole = async (topic, page = 1) => { const said = await ask({ topic, short: true, page }); return /^Next \(/m.test(said) ? said + '\n' + await whole(topic, page + 1) : said }
+  for (const [k, t] of Object.entries(topics())) { const said = (await whole(k)).split('\n'); for (const l of t.text.split('\n')) assert.ok(said.includes(l), `${k}: ${l}`) }
   assert.match(await ask({ topic: 'nav' }), /^# /); assert.match(await ask({ topic: 'coyote time' }), /^Coyote time — /)
   assert.match(await ask({ topic: 'day and night' }), /^Day and night\n/); assert.match(await ask({ topic: 'door' }), /^doors, keys/)
   assert.match(await ask({ topic: 'how do I make a door' }), /^doors, keys/); assert.match(await ask({ topic: 'snake' }), /^Suggested starter {2}--kind/)
