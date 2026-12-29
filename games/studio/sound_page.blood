@@ -4,7 +4,7 @@ fn several(names: str) -> Vec<str> { [w.trim().clone() for w in names.split(",")
 /// A finished file, or what the recipe or the words make.
 fn heard(what: str) -> Result<mixer.Clip, str> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     if what.ends_with(".tune") {
-        return match tune_of(what) {
+        return match tune_of(what, read(what)) {
             .Ok(t) => .Ok(t.full.clone())
             .Err(why) => .Err(why)
         }
@@ -36,26 +36,25 @@ fn hundredths(x: f32) -> str { hundredths_of(x.clamp(0.0, 1.0)) }
 fn page(names: [str], title: str, out: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     let (clips, shown, items, table): (Vec<mixer.Clip>, Vec<str>, Vec<str>, Vec<str>) = ([], [], [], [])
     let (bad, levels): (u64, Vec<Level>) = (0, [])
+    // Tunes are long: several at a time.
+    let tunes = [Row { path: n.clone(), text: read(n) } for n in names if n.ends_with(".tune")]
+    par.chunks(mut tunes, 1) { _, mut x => { x[0].fill() } }
     for n in names {
         let text = read(n)
         let file = n.split("/")
         let name = file[file.len() - 1].replace(".sfx", "").replace(".tune", "")
-        // What a line that begins with # says is what the sound is for.
-        let what = std.text.join([l.trim()[1..l.trim().len()].trim().clone() for l in text.lines() if l.trim().starts_with("#")], " ")
+        let what = purpose(text)
         if n.ends_with(".tune") {
-            match tune_of(n) {
-                .Err(why) => {
-                    say("$n:\n$why")
+            for t in tunes { if t.path == n {
+                if !t.wrong.is_empty() {
+                    say("$n:\n${t.wrong}")
                     return 1
                 }
-                .Ok(t) => {
-                    items.push(tune_item(t, name, what, text))
-                    if !t.faults.is_empty() { bad += 1 }
-                    let (once, round) = t.song.seconds()
-                    table.push("$name  ${tenths(once + round)} s  ${tenths(t.loudest)} LUFS  tune, ${megabytes(t.bytes)} once it plays, ${(t.song.repeats() * 100.0).round().to_u64()} of 100 bars return${std.text.join(["\n  ! $f" for f in t.faults], "")}")
-                    levels.push(Level { name: name.clone(), loudest: t.loudest, kind: "tune" })
-                }
-            }
+                items.push(t.item.clone())
+                table.push(t.told.clone())
+                if t.bad { bad += 1 }
+                levels.push(Level { name: name.clone(), loudest: t.loudest, kind: "tune" })
+            } }
             continue
         }
         let .Ok(r) = mixer.Recipe.parse(text) else {
@@ -88,10 +87,29 @@ fn page(names: [str], title: str, out: str) -> u8 needs { std.sys.Fs, std.sys.St
     say("${names.len()} sounds, $bad with faults: $out")
     0
 }
+/// What a line that begins with # says is what the sound is for.
+fn purpose(text: str) -> str { std.text.join([l.trim()[1..l.trim().len()].trim().clone() for l in text.lines() if l.trim().starts_with("#")], " ").replace("`", "") }
+/// A tune on its way to the page.
+struct Row { path: str, text: str, wrong: str = "", item: str = "", told: str = "", bad: bool = false, loudest: f32 = 0.0 }
+fn Row.fill(mut r: Row) needs { std.tasks.Tasks } {
+    match tune_of(r.path, r.text) {
+        .Err(why) => { r.wrong = why.clone() }
+        .Ok(t) => {
+            let file = r.path.split("/")
+            let name = file[file.len() - 1].replace(".tune", "")
+            let (once, round) = t.song.seconds()
+            r.item = tune_item(t, name, purpose(r.text), r.text)
+            r.told = "$name  ${tenths(once + round)} s  ${tenths(t.loudest)} LUFS  tune, ${megabytes(t.bytes)} once it plays, ${(t.song.repeats() * 100.0).round().to_u64()} of 100 bars return${std.text.join(["\n  ! $f" for f in t.faults], "")}"
+            r.bad = !t.faults.is_empty()
+            r.loudest = t.loudest
+        }
+    }
+}
 /// A tune for the page: both ways it sounds, its notes to draw, and its text.
-fn tune_item(t: Tune, name: str, what: str, text: str) -> str {
+fn tune_item(t: Tune, name: str, what: str, text: str) -> str needs { std.tasks.Tasks } {
     let s = t.song
-    let takes = ["\"${std.enc.base64_str(mixer.qoa_encode(c), .Standard)}\"" for c in [t.calm.clone(), t.full.clone()]]
+    let takes: Vec<str> = ["", ""]
+    par.chunks(mut takes, 1) { i, mut x => { x[0] = "\"${std.enc.base64_str(mixer.qoa_encode(if i == 0 { t.calm } else { t.full }), .Standard)}\"" } }
     let (parts, at, lead, over): (Vec<str>, f32, f32, f32) = ([], 0.0, s.seconds().0, t.full.loop_start.to_f32() / mixer.SR)
     let beat = 60.0 / s.tempo
     for k in s.order {
@@ -135,7 +153,7 @@ li pre { margin: 0; padding: 12px; overflow: auto; max-height: 420px; border: 1p
 footer { position: fixed; inset: auto 0 0; padding: 10px 16px; display: flex; gap: 16px; justify-content: center; align-items: center; background: Canvas; border-top: 1px solid var(--line); }
 </style>
 <h1></h1>
-<p>Press Dislike on what you do not want and say why. “Copy marks” gives a text to send back; the marks stay in this browser.</p>
+<p>Press Dislike on what you do not want and say why. “Copy marks” gives a text to send back; the marks stay in this browser.<span hidden> A tune is heard at rest or in full, with every layer it has; press its notes to play from there.</span></p>
 <ul></ul>
 <footer><label>Volume <input type="range" min="0" max="1" step="0.01" value="0.7"></label><button id="copy">Copy marks</button></footer>
 <script>
@@ -209,6 +227,7 @@ function score(s) {
   c.onclick = e => play(s, s.go, Math.max(0, e.offsetX / c.clientWidth * t.seconds)); addEventListener('resize', s.draw); ways.append(...both, more); setTimeout(show); return [c, ways, text]
 }
 document.querySelector('h1').textContent = document.title = TITLE
+document.querySelector('p span').hidden = !LIST.some(s => s.tune)
 for (const s of LIST) {
   const row = document.createElement('li'), go = document.createElement('button'), text = document.createElement('div'), name = document.createElement('b'), what = document.createElement('span'), no = document.createElement('button'), why = document.createElement('input')
   go.textContent = 'Play'; go.setAttribute('aria-pressed', false); go.setAttribute('aria-label', 'Play ' + s.name); go.onclick = () => play(s, go); s.go = go
