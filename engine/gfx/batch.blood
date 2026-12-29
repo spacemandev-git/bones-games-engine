@@ -2239,7 +2239,7 @@ fn Batch.choose(b: Batch, view: Option<View>) -> Vec<Vec<Vec<u8>>> {
 @derive(Copy) struct Turn { key: u64 = 0, lot: u64, run: u64 = 0, herd: u32 = NONE, part: u32 = NONE, first: u32 = 0, from: u64 = 0, to: u64 = 0 }
 /// The solid things in the order in which the camera's pass draws them: near ones first, so that what they hide is not lit only to be painted over. A run counts
 /// as near as its nearest group of copies, see `View.nearest`. Distances go in steps of a fifth, and in one step the
-/// old order stays: a pass that is the same from frame to frame is recorded once. What lies flat under the eye comes after all that stands, see `Part.lies`.
+/// old order stays: a pass that is the same from frame to frame is recorded once. What lies flat under the eye comes after all that stands, see `View.lies`.
 fn Batch.nearest_first(b: Batch, lots: [u64], chosen: [Vec<Vec<u8>>], view: Option<View>) -> Vec<Turn> {
     let out: Vec<Turn> = []
     let .Some(v) = view else { return out }
@@ -2251,7 +2251,7 @@ fn Batch.nearest_first(b: Batch, lots: [u64], chosen: [Vec<Vec<u8>>], view: Opti
             let part = b.parts[run.part.to_u64()]
             if part.look != 0 { continue }
             let chunks = (run.count.to_u64() + CHUNK - 1) / CHUNK
-            if v.nearest(lot.chunks[run.chunk..run.chunk + chunks]) is .Some(near) { out.push(Turn { key: part.lies(v, lot.chunks[run.chunk], 0.0) | near.to_u64() << 32, lot: l, run: r }) }
+            if v.nearest(lot.chunks[run.chunk..run.chunk + chunks]) is .Some(near) { out.push(Turn { key: v.lies(part.half, lot.chunks[run.chunk].radius, lot.chunks[run.chunk].at.y + part.half.y) | near.to_u64() << 32, lot: l, run: r }) }
         }
         if lot.herds.len() > 0 {
             let from = out.len()
@@ -2261,7 +2261,7 @@ fn Batch.nearest_first(b: Batch, lots: [u64], chosen: [Vec<Vec<u8>>], view: Opti
                 let herd = lot.herds[q.herd.to_u64()]
                 let part = b.parts[q.part.to_u64()]
                 let balls = lot.balls[herd.ball + q.from..herd.ball + q.to]
-                out[i].key = part.lies(v, balls[0], part.centre.y - b.ladders[herd.ladder.to_u64()].centre.y) | (v.nearest(balls) ?? 255).to_u64() << 32
+                out[i].key = v.lies(part.half, balls[0].radius, balls[0].at.y + part.centre.y - b.ladders[herd.ladder.to_u64()].centre.y + part.half.y) | (v.nearest(balls) ?? 255).to_u64() << 32
             }
         }
         if l < b.lots.len() { continue }
@@ -2273,12 +2273,11 @@ fn Batch.nearest_first(b: Batch, lots: [u64], chosen: [Vec<Vec<u8>>], view: Opti
     order.sort()
     [out[q.1.to_u64()] for q in order]
 }
-/// What a large flat part that the eye looks down on adds to its place in the order: floors come after all that stands on them, and the larger after the smaller, for a ground
-/// lies under floors. In one step of distance the higher comes first: tiles before the bed that they lie in. `rise`: how far above the middle of `at` its own middle lies.
-fn Part.lies(p: Part, v: View, at: Ball, rise: f32) -> u64 {
-    let top = at.at.y + rise + p.half.y
-    if at.radius < 2.0 || p.half.y > std.f32.min(p.half.x, p.half.z) * 0.35 || v.eye.y <= top { return 0 }
-    1 << 48 | ((at.radius.log2() * 2.0).to_u64() << 40) | std.f32.clamp(1.0e6 - top * 100.0, 0.0, 2.0e6).to_u64()
+/// What a large flat thing that the eye looks down on adds to its place in the order: floors come after all that stands on them, and the larger after the smaller, for a ground
+/// lies under floors. In one step of distance the higher comes first: tiles before the bed that they lie in. `radius` is that of its group, `top` how high it reaches.
+fn View.lies(v: View, half: math.Vec3, radius: f32, top: f32) -> u64 {
+    if radius < 2.0 || half.y > std.f32.min(half.x, half.z) * 0.35 || v.eye.y <= top { return 0 }
+    1 << 48 | (radius.log2() * 2.0).to_u64() << 40 | std.f32.clamp(1.0e6 - top * 100.0, 0.0, 2.0e6).to_u64()
 }
 /// The stretches of a lot's herds with this look, in the order of their steps.
 fn Batch.stretches(b: Batch, l: u64, chosen: [Vec<u8>], look: u32, pipe: u64, view: Option<View>, mut out: Vec<Turn>) {
@@ -2323,13 +2322,16 @@ fn Batch.record_stretch(b: Batch, mut c: rhi.Cmd, mut pen: Pen, q: Turn, look: u
     } } else { b.span(mut c, mut pen, q.lot, q.part, with, first, n, false) }
     b.flush(mut c, mut pen, q.lot, q.part, with)
 }
-/// Where the nearest group begins, in steps of a fifth: a house comes before the rooms that it hides. A group round the eye counts as far as it ends. None if all are out of sight.
+/// Where the nearest group in sight begins, as a step. None if all are out of sight.
 fn View.nearest(v: View, chunks: [Ball]) -> Option<u32> {
-    let far: f32 = 1.0e12
-    for q in chunks { if v.sees(q.at, q.radius) { far = std.f32.min(far, v.ahead(q.at) + if q.at.distance_sq(v.eye) > q.radius * q.radius { -q.radius } else { q.radius }) } }
-    if far >= 1.0e12 { return .None }
-    .Some(std.num.min(if v.even > 0.0 { (std.f32.max(far, 0.0) / v.even * 12.0).to_u32() } else { ((std.f32.max(far, 0.01) * 100.0).log2() * 4.0).to_u32() }, 255))
+    let near: f32 = 1.0e12
+    for q in chunks { if v.sees(q.at, q.radius) { near = std.f32.min(near, v.begins(q)) } }
+    if near >= 1.0e12 { .None } else { .Some(v.step(near)) }
 }
+/// How far away a group begins: a house comes before the rooms that it hides. One round the eye counts as far as it ends.
+fn View.begins(v: View, q: Ball) -> f32 { v.ahead(q.at) + if q.at.distance_sq(v.eye) > q.radius * q.radius { -q.radius } else { q.radius } }
+/// A distance in steps of a fifth, 0 to 255.
+fn View.step(v: View, far: f32) -> u32 { std.num.min(if v.even > 0.0 { (std.f32.max(far, 0.0) / v.even * 12.0).to_u32() } else { ((std.f32.max(far, 0.01) * 100.0).log2() * 4.0).to_u32() }, 255) }
 /// One run of copies, as far as a view sees it.
 fn Batch.record_run(b: Batch, mut c: rhi.Cmd, mut pen: Pen, l: u64, r: u64, look: u32, pipe: u64, view: Option<View>) {
     let lot = b.lot_at(l)
