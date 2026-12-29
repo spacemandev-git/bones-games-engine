@@ -15,6 +15,15 @@ let _ = plat.Plat.store_set("best", std.bytes.of_str("42"))
 
 A function that uses one says `needs { plat.Plat }`; `main`, tests and the exports of a web build `provide` it. In `package.blood`: `Dep { name: "plat", allow_ffi: true }`.
 
+## Ask a site
+A game asks over HTTPS without waiting, natively as in browsers:
+
+```
+let q = plat.Ask.start("https://api.example.org/scores")          // plat.AskDesc: headers, POST, PUT or DELETE with a body, limits for size and time
+if q.done() is .Some(a) { if a.good() { show(a.text()) } else { say(a.why()) } }     // once a frame, in what `needs { plat.Net }`; also `status` and `body`
+```
+Only `https://`, and `http://` to this machine. Certificates are checked, redirects are not followed, 16 at a time. The system's own TLS does it, on Linux the player's libcurl. In a browser the other site has to allow the page (CORS). Tried on Linux and in Chromium; macOS, iOS, Windows and an Android phone are not.
+
 ## The two sides
 `plat.blood` declares the calls. Natively `native/*.c` answers them with SDL3, in browsers [`host.js`](../rhi/web/host.js), which also holds the graphics and so stays with `rhi`; a call
 added to one is added to both. `tools/fetch-native.sh` gets SDL3, `tools/test-host.sh`, `tools/test/net.sh` and `tools/test-web-host.mjs` test the sides.

@@ -24,10 +24,12 @@ if held { let _ = past.back(mut world) }               // time runs back
 | `Yard` | crates that are pushed: plates, doors, ice, holes |
 | `Larder`, `Wear` | food that goes off, tools that wear out |
 | `Ballot` | choices made in secret and shown together |
+| `Window` | one moment in which a press counts: a parry, a mark on a bar, a prompt; early, good, perfect, late or missed |
 
 - **Say what shall happen, in your own words**: `tools/bones guide "each room remembers what I broke"` answers with the rule, what to settle first and what we would take. `tools/bones guide mechanic rooms rewind` prints them whole, with a tested example each, and what they ask of each other. Without a name it lists all.
 - **They can be saved**: `@derive(logic.State)`, so `logic.save` and `net` take them. Only `Past` is not: it holds structs that need not be saveable, and is as long as you make it.
 - **The same keys give the same game**: chance comes from a `logic.Rng` that you hand over, time is counted in ticks of 1/60 second.
-- Guards that see and hear, facts, inventory and timers are in [logic](../logic/README.md), as before.
+- **Most rules need no core here**: guards, inventory, timers, talks, friendships, tasks, orders, keys, skill trees, dice, money, needs, clocks, rounds are built with [logic](../logic/README.md) alone, and `tools/bones guide mechanic NAME` shows how.
+- When you name four or more things beside the rules, `tools/bones guide` answers with the plan of a whole game and the rules in it.
 
 `Dep { name: "rule", caps: [] }`. The examples are the package `games/mechanics`; how a rule gets its words is told in [library/mechanics](../../library/mechanics/README.md).
