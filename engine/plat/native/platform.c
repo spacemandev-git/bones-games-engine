@@ -178,8 +178,14 @@ static int built;
 static int unseen, fresh; static void (*card_idle)(void);
 void bones_plat_card_idle(void (*idle)(void)) { card_idle = idle; }
 static void uncover(void) { static int k; if (!covered) return; const int wait = unseen || (fresh && ++k < 8); unseen = fresh = 0; if (wait) return; if (card_idle) card_idle(); covered = 0; bones_cover(0); fprintf(stderr, "[bones] first picture after %.1f s\n", bones_plat_now_ms() / 1000); }
-void bones_plat_making(void) { built = fresh = 1; }
-uint32_t bones_plat_loading(uint32_t first) { unseen = first == 2; return 0; } // pipelines are made at once here
+// Until the first picture nobody reads events, for the `init` of a game runs in one go, for seconds. The window is there already (`greet` in engine/rhi/native/gpu.c), so somebody has to answer
+// the desktop, or it calls the game "not responding"; and who closes the window means it. So whatever `init` asks for on its way, pipelines and files, looks at the events, 20 times a second at most.
+// They stay in their row for `poll`, but for the wish to leave: then the game ends at once. It has not begun, so there is nothing to save.
+static int begun; // the game has shown a picture of its own
+static void stir(void) { static uint64_t last; if (begun || !win || headless || PHONE || !SDL_IsMainThread()) return; uint64_t now = SDL_GetTicks(); if (now - last < 50) return; last = now;
+  SDL_PumpEvents(); if (SDL_HasEvent(SDL_EVENT_QUIT)) { fflush(NULL); _Exit(0); } }
+void bones_plat_making(void) { built = fresh = 1; stir(); }
+uint32_t bones_plat_loading(uint32_t first) { unseen = first == 2; stir(); return 0; } // pipelines are made at once here
 uint32_t bones_plat_built(void) { int b = built | covered << 1; built = 0; return (uint32_t)b; }
 // So many beats of the screen each picture stands: as many as fit in the ms a game asked for. The picture is shown again on each of them, for only the row of
 // waiting pictures keeps to the screen's own clock; one that came at the right time by ours would now and then be a beat early or late.
@@ -190,7 +196,7 @@ static float beat_ms(void) { if (!win) return 0; const SDL_DisplayMode *m = SDL_
 uint32_t bones_plat_guard(uint32_t n, double now, float beat) { static double from, until, rest = 5000; static uint32_t shown; if (n < 2 || now < until) { from = 0; return 1; }
   if (!from) { from = now; shown = 0; } else if (now - from > 500) { double each = (now - from) / shown; from = 0; if (each > beat * 1.6) { until = now + rest; rest = rest < 300000 ? rest * 4 : rest; return 1; } from = now; shown = 0; } shown += n; return n; }
 static uint32_t stood = 1; float bones_plat_pace(float ms) { paced = ms; return stood > 1 ? -beat_ms() : beat_ms(); }
-void bones_plat_present(void) { float beat = paced > 0 ? beat_ms() : 0; stood = bones_plat_guard(bones_plat_stands(paced, beat), bones_plat_now_ms(), beat); if (card.present && !(PHONE && GET(away))) { card.present(stood); uncover(); } }
+void bones_plat_present(void) { begun = 1; float beat = paced > 0 ? beat_ms() : 0; stood = bones_plat_guard(bones_plat_stands(paced, beat), bones_plat_now_ms(), beat); if (card.present && !(PHONE && GET(away))) { card.present(stood); uncover(); } }
 // Puts the game behind the others, as the home gesture does. Only Android has a key for that.
 void bones_plat_leave(void) {
 #if defined(SDL_PLATFORM_ANDROID)
@@ -342,9 +348,9 @@ int bones_plat_asset_at(const uint8_t *p, size_t n, char *o, size_t cap) {
   for (size_t e = 0; e < sizeof ends / sizeof *ends; e++) { const size_t m = strlen(ends[e]); memcpy(name + k, ends[e], m + 1); if (file_path(f, sizeof f, (const uint8_t *)name, k + m, 0) && !stat(f, &st) && strlen(f) < cap) { memcpy(o, f, strlen(f) + 1); break; } }
   return 1; }
 static uint32_t file_slot(const uint8_t *p, size_t n, int local) { uint32_t i = 1; while (i < 256 && GET(files[i].used)) i++; if (i == 256) { fprintf(stderr, "[bones] 255 files are being read at once; the next one is refused\n"); return 0; } files[i].p = NULL; files[i].n = -1; files[i].go = 0; files[i].used = 1; if (!file_path(files[i].path, sizeof files[i].path, p, n, local)) { *files[i].path = 0; files[i].n = -2; refused(p, n); } return i; }
-uint32_t bones_plat_file_open(const uint8_t *p, size_t n) { uint32_t i = file_slot(p, n, 0); if (i && *files[i].path && !over_fill(i, p, n)) file_fill((void *)(uintptr_t)i); return i; }
+uint32_t bones_plat_file_open(const uint8_t *p, size_t n) { stir(); uint32_t i = file_slot(p, n, 0); if (i && *files[i].path && !over_fill(i, p, n)) file_fill((void *)(uintptr_t)i); return i; }
 static uint32_t file_start(const uint8_t *p, size_t n, int local) { uint32_t i = file_slot(p, n, local); if (i && *files[i].path && !over_fill(i, p, n)) { SDL_Thread *t = SDL_CreateThread(file_thread, "bones file", (void *)(uintptr_t)i); if (t) { SDL_DetachThread(t); PUT(files[i].go, 1); } else file_fill((void *)(uintptr_t)i); } return i; }
-uint32_t bones_plat_file_start(const uint8_t *p, size_t n) { return file_start(p, n, 0); }
+uint32_t bones_plat_file_start(const uint8_t *p, size_t n) { stir(); return file_start(p, n, 0); }
 uint32_t bones_plat_asset_start(const uint8_t *p, size_t n) { return file_start(p, n, 1); }
 static double file_time(const uint8_t *p, size_t n, int local) {
   char f[2048]; struct stat st; if (!file_path(f, sizeof f, p, n, local)) return -1;
