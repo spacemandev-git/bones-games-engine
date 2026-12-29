@@ -67,7 +67,8 @@ export const theOne = () => HOME ? links().find(x => x[0] === HOME)?.[1].slice(6
 /** The games in that folder. */
 export const theirs = () => links().filter(x => x[1].startsWith('games/')).map(x => x[1].slice(6))
 /** An answer for somebody who stands in the folder of the game: its files by their names there, and a way to its page that works there. */
-export const said = text => HOME ? links().filter(x => x[1].startsWith('games/')).reduce((t, [d, as]) => t.replace(new RegExp(`(?<![\\w./-])${as}/`, 'g'), under(d, HOME) && d !== HOME ? relative(HOME, d).replaceAll(sep, '/') + '/' : ''), text.replaceAll('tools/build-web.sh ', 'tools/bones pack ')) : text
+// Not where it ends the full path of that folder, as in "/home/me/my games/fox/".
+export const said = text => HOME ? links().filter(x => x[1].startsWith('games/')).reduce((t, [d, as]) => t.replace(new RegExp(`(?<![\\w./-])${as}/`, 'g'), (m, i, all) => all.slice(Math.max(0, i + as.length - d.length), i + as.length) === d.replaceAll(sep, '/') ? m : under(d, HOME) && d !== HOME ? relative(HOME, d).replaceAll(sep, '/') + '/' : ''), text.replaceAll('tools/build-web.sh ', 'tools/bones pack ')) : text
 
 /// Where a path leads, through all links, also when the end of it is not there yet.
 export function real(p) { const f = resolve(p); try { return realpathSync(f) } catch { return dirname(f) === f ? f : join(real(dirname(f)), relative(dirname(f), f)) } }

@@ -34,7 +34,7 @@ test('no path leads a verb out of the folder of the game', async () => {
   rmSync(join(fox, 'assets/out')); assert.ok(![T, games, fox].some(d => readdirSync(d).some(n => /evil/.test(n)))); assert.equal(state(), was)
 })
 test('from the folder of a game it is checked, tested, played by itself and shown, natively and in a browser', { timeout: 2400000 }, async () => {
-  assert.match(await ok(fox, 'go'), /^PASS fox/m); assert.match(await ok(fox, 'go', '--web'), /^PASS fox/m)
+  const went = await ok(fox, 'go'); assert.match(went, /^PASS fox/m); assert.doesNotMatch(went, /my build/, 'a full path is left whole'); assert.match(await ok(fox, 'go', '--web'), /^PASS fox/m)
   await Promise.all([ok(fox, 'test'), ok(fox, 'lint'), ok(games, 'check', 'fox'), ok(T, 'check', './my games/fox'), ok(fox, 'screenshot'), ok(fox, 'playtest')])
 })
 test('a game is played there, takes models and figures, and is packed; what is written lies in it', { timeout: 1800000 }, async () => {
