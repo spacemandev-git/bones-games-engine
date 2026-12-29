@@ -1,0 +1,3 @@
+### Faster
+- In browsers a level is built in pieces of about 50 ms when it is first loaded, and no longer in one frame. The page draws its loading bar meanwhile and takes shaders that are ready. The rules see no difference: the order is the same, and `Level.follow` is true once, when everything stands. Until then `Level.ready` is false, and the level neither moves nor is drawn. Tools, native games and edits build it at once, as before.
+- Building a level does less: the plan of a house and the hulls of models take a third to two thirds less, and where a browser has threads, houses and the tiles of the ground are made side by side. The result is the same to the bit.

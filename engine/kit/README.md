@@ -83,6 +83,7 @@ A GLB with levels of detail (`tools/bones model export X --lods 1,0.3,0.08`) cha
 A `terrain` covers itself with what suits its colour: a meadow, a forest floor, sand, snow, stones or earth, with changes of tone and worn ways. `cover KIND` names another, **`cover none`** brings back bare ground of two colours, `path points=0,22;0,9 width=3 of=cobbles` lays a way, `plants kinds="oak 2, birch" clear=26` plants a wood round a clearing, and `vary` makes no two trees alike. Everything about them: [GROUND.md](GROUND.md).
 
 An edit, in the file or through `Level.edit`, rebuilds only the entities it changed; a problem leaves the last good world standing and is printed.
+In a browser the first build is spread over several frames: until `Level.ready` there is nothing to stand on, as while its files are on their way.
 
 ## Limits
 - A house of `Wrecks` does not weigh on the blocks under it: a crust of turf over a cave carries it until the crust falls (`burden`). `Voxels` are no block of scene files.
