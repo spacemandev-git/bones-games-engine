@@ -1,5 +1,7 @@
 #!/bin/sh
-# tools/blood ARGS…: `blood`, with at most $BONES_SLOTS (6) running at once on this machine, so parallel work does not swamp it.
+# tools/blood ARGS…: `blood`, with only so many running at once as this machine has room for: one for every two cores and for every 4 GB, at least 3, and none is begun while less than 3 GB are free. One
+# session (BONES_SESSION, else the checkout) has at most half of them. BONES_SLOTS=N says how many instead, for all together. Blood itself deals the cores to all that build. Who has to wait
+# is told who is running. Slots are files in a folder of the user, locked as long as the compiler runs; in each stands its process, its session and what it does.
 # BONES_STORE=NAME gives this build a store of its own among those of this checkout, for two builds in one store cancel each other. BLOOD_DB=DIR, outside the checkout, goes before it.
 PATH="$HOME/.blood/bin:/opt/homebrew/bin:$PATH"; export PATH
 # Blood deletes the oldest of its cache above 10 GB by itself, and with it libraries that are still needed: then nothing builds until `tools/blood pkg fetch`. A few checkouts of Bones need more.
@@ -27,10 +29,26 @@ end() {
 if [ -n "${BONES_IN_SLOT:-}" ]; then [ -n "$old" ] || exec blood "$@"; r=0; blood "$@" || r=$?; end "$r"; fi
 if [ -z "$lock" ]; then [ -n "$old" ] || exec blood "$@"; r=0; blood "$@" || r=$?; end "$r"; fi
 BONES_IN_SLOT=1; export BONES_IN_SLOT
+me=${BONES_SESSION:-$(cd "$(dirname "$0")/.." && pwd)}; most=${BONES_SLOTS:-}; share=$most
+if [ -z "$most" ]; then
+  cores=$(getconf _NPROCESSORS_ONLN); if [ -r /proc/meminfo ]; then gb=$(awk '/^MemTotal/ { print int($2 / 1000000) }' /proc/meminfo); else gb=$(($(sysctl -n hw.memsize) / 1000000000)); fi
+  most=$((cores / 2 < gb / 4 ? cores / 2 : gb / 4)); [ "$most" -ge 3 ] || most=3; share=$(((most + 1) / 2))
+fi
+# Whose compilers run: "PROCESS SECONDS SESSION: WHAT", a line for each.
+running() { now=$(date +%s); for f in "$d"/[0-9]*; do [ -f "$f" ] && read -r pid since what < "$f" && kill -0 "$pid" 2>/dev/null && echo "$pid $((now - since)) $what"; done; }
+tries=0
 while :; do
-  i=1; while [ "$i" -le "${BONES_SLOTS:-6}" ]; do
-    $lock "$d/$i" blood "$@"; r=$?
-    [ "$r" -ne 75 ] && end "$r"
-    i=$((i + 1))
-  done; sleep 0.2
+  mine=0; [ "$share" = "$most" ] || mine=$(running | cut -d' ' -f3- | grep -cF "$me: "); free=
+  if [ "$mine" -lt "$share" ]; then
+    [ -n "${BONES_SLOTS:-}" ] || [ ! -r /proc/meminfo ] || free=$(awk '/^MemAvailable/ && $2 < 3000000 { print "no" }' /proc/meminfo)
+    i=1; [ -z "$free" ] || i=$most  # then only in the last slot: one at a time goes on
+    while [ "$i" -le "$most" ]; do
+      # The line is written by who then becomes the compiler, so its process is the right one.
+      $lock "$d/$i" sh -c 'f=$1; shift; echo "$$ $(date +%s) $0" > "$f"; exec blood "$@"' "$me: $verb" "$d/$i" "$@"; r=$?
+      [ "$r" -ne 75 ] && end "$r"
+      i=$((i + 1))
+    done
+  fi
+  tries=$((tries + 1)); [ "$tries" -ne 10 ] || { echo "tools/blood: waiting. $([ -z "$free" ] || echo "Less than 3 GB of memory are free. ")Running now, at most $most together and $share for one session:"; running | sort -k2,2nr | while read -r pid s what; do echo "  $what, for $s s (process $pid)"; done; } >&2
+  sleep 0.2
 done

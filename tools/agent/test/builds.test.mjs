@@ -2,7 +2,7 @@
 import { test } from 'node:test'; import assert from 'node:assert/strict'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'; import { tmpdir } from 'node:os'; import { join, dirname } from 'node:path'
-import { ROOT } from '../core.mjs'
+import { ROOT, sleep } from '../core.mjs'
 
 const temp = f => async () => { const d = mkdtempSync(join(tmpdir(), 'bones-builds-')); try { await f(d) } finally { rmSync(d, { recursive: true, force: true }) } }
 const put = (d, files) => { for (const [n, t] of Object.entries(files)) { mkdirSync(dirname(join(d, n)), { recursive: true }); writeFileSync(join(d, n), t); if (t.startsWith('#!')) chmodSync(join(d, n), 0o755) } }
@@ -44,4 +44,20 @@ test('a new store of the compiler begins with what the nearest checkout has buil
   return new Promise(ok => busy.stdout.once('data', ok)).then(() => { assert.match(ask(one, 'web'), /\/part /); assert.equal(got('one', 'web'), 'part')
     // With an option before the verb, too.
     const r = spawnSync(join(one, 'tools/blood'), ['--json', 'check'], { cwd: one, env: { ...env, BONES_STORE: 'json' }, encoding: 'utf8' }); assert.equal(r.stdout, '--json check\n'); assert.ok(existsSync(key('one', 'json'))) }).finally(() => process.kill(-busy.pid, 'SIGKILL'))
+}))
+
+test('one session leaves half of the slots to others, and who waits is told who is running', { skip: process.platform === 'win32' || spawnSync('sh', ['-c', 'command -v lockf || command -v flock']).status !== 0 }, temp(async d => {
+  // A compiler that says when it begins and goes on until it may end.
+  mkdirSync(`${d}/tmp`); put(d, { '.blood/bin/blood': `#!/bin/sh\necho "$2" >> "${d}/begun"\nwhile [ ! -e "${d}/end" ]; do sleep 0.05; done\n` }); cpSync(join(ROOT, 'tools/blood'), join(d, 'tools/blood'), { recursive: true })
+  const env = { ...process.env, HOME: d, TMPDIR: `${d}/tmp`, BONES_STORE: '', BLOOD_DB: `${d}/db`, BONES_CARD_LOCK: '', BONES_SLOTS: '', BONES_IN_SLOT: '' }, all = []
+  const start = (session, name, more = {}) => { const p = spawn(join(d, 'tools/blood'), ['check', name], { env: { ...env, BONES_SESSION: session, ...more }, stdio: ['ignore', 'ignore', 'pipe'] }); p.err = ''; p.stderr.setEncoding('utf8').on('data', t => { p.err += t }); all.push(new Promise(ok => p.on('close', ok))); return p }
+  const begun = () => existsSync(`${d}/begun`) ? readFileSync(`${d}/begun`, 'utf8').split('\n').filter(Boolean) : [], until = async f => { for (let i = 0; !f(); i++) { assert.ok(i < 600, `begun: ${begun()}`); await sleep(50) } }
+  try {
+    const mine = []; for (let i = 0; i < 64 && !mine.at(-1)?.err; i++) { const p = start('greedy', `g${i}`); mine.push(p); await until(() => p.err || begun().includes(`g${i}`)) }
+    const n = begun().length; assert.ok(n >= 2 && n < 64); assert.match(mine.at(-1).err, new RegExp(`^tools/blood: waiting\\. Running now, at most (${2 * n}|${2 * n - 1}) together and ${n} for one session:\\n( {2}greedy: check, for \\d+ s \\(process \\d+\\)\\n){${n}}$`))
+    start('modest', 'm'); await until(() => begun().includes('m')); assert.ok(!begun().includes(`g${n}`))
+    // A number of slots that somebody set holds for all together.
+    const p = start('other', 'o', { BONES_SLOTS: '1' }); await until(() => p.err); assert.match(p.err, /at most 1 together/)
+  } finally { writeFileSync(`${d}/end`, ''); await Promise.all(all) }
+  assert.ok(begun().includes('o'))
 }))
