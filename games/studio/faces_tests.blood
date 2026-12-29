@@ -1,0 +1,118 @@
+namespace studio
+
+// Heads of the sculptor that move: skin that belongs to its joints, lids that close, lips that part, and far levels that keep still.
+const BUST: str = """
+sculpt bust
+body age=40 sex=male
+mat skin #b08468
+part head skin
+  head eyes=#54482f moves
+"""
+fn bust(quick: bool) -> sculpt.Made needs { std.tasks.Tasks } fails { sculpt.Bad } {
+    let r = sculpt.read(BUST, .Some(body_of("age=40 sex=male", "")?), [])?
+    r.make(sculpt.How { map: 128, most: 6000, quick })
+}
+/// The joints that hold something in a model.
+fn holding(m: geo.Model) -> Vec<str> {
+    let o: Vec<str> = []
+    for g in m.meshes { for i in 0..g.joints.len() { if g.weights[i] > 0.0 { let n = m.nodes[m.skeletons[0].joints[g.joints[i].to_u64()].to_u64()].name; if !o.contains(n) { o.push(n.clone()) } } } }
+    o
+}
+/// The height of the opening between what two joints hold, over the middle of the eye or mouth: how high the lowest corner of the upper stands over the highest of the lower.
+fn gap(m: geo.Model, up: str, low: str, wide: f32, x: f32) -> f32 {
+    let at = stood(m)
+    let (a, b) = (1.0e9f32, -1.0e9f32)
+    for k in 0..m.meshes.len() { for i in 0..at[k].len() {
+        let p = at[k][i]
+        if (p.x - x).abs() > wide || p.z > -0.05 { continue }
+        for z in 0..4u64 { if m.meshes[k].weights[i * 4 + z] > 0.6 {
+            let n = m.nodes[m.skeletons[0].joints[m.meshes[k].joints[i * 4 + z].to_u64()].to_u64()].name
+            if n == up { a = std.f32.min(a, p.y) } else if n == low { b = std.f32.max(b, p.y) }
+        } }
+    } }
+    a - b
+}
+test "a sculpted head that moves hangs on the joints of a face, blinks and opens its mouth" { provide { std.tasks.PoolTasks } {
+    let m = bust(true)?.model.clone()
+    let all = holding(m)
+    for n in ["jaw", "tongue", "eye_l", "eye_r", "lid_l", "lid_low_r", "lip_up", "lip_down", "lip_l", "brow_r", "head"] { assert all.contains(n) }
+    let eye: f32 = 0.0
+    let w = model.pose(m, "", 0.0)
+    for i in 0..m.nodes.len() { if m.nodes[i].name == "eye_r" { eye = w[i].transform_point3(math.Vec3.ZERO).x } }
+    let rest = faced(m, "", anim.Face {})?
+    let shut = faced(m, "", faces_of("blink")?[0].1)?
+    assert gap(rest, "lid_r", "lid_low_r", 0.004, eye) > 0.004
+    assert gap(shut, "lid_r", "lid_low_r", 0.004, eye) < 0.0012
+    let open = faced(m, "", faces_of("ah")?[0].1)?
+    assert gap(open, "lip_up", "lip_down", 0.006, 0.0) > gap(rest, "lip_up", "lip_down", 0.006, 0.0) + 0.008
+} }
+test "the bare neck of a head that moves is skin, not the dark inside of a collar" { provide { std.tasks.PoolTasks } {
+    let r = sculpt.read(BUST.replace("moves", "down=0.10 moves"), .Some(body_of("age=40 sex=male", "")?), [])?
+    let m = r.make(sculpt.How { map: 256, most: 6000, quick: false }).model
+    let (low, high) = (100.0f32, 0.0f32)
+    for g in m.meshes { for i in 0..g.vertex_count() { low = low.min(g.pos[i * 3 + 1]); high = high.max(g.pos[i * 3 + 1]) } }
+    // The neck without its foot, which nobody sees, and the brow.
+    let (neck, brow, a, b): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+    let c = m.textures[0]
+    for g in m.meshes { for i in 0..g.vertex_count() {
+        let y = (g.pos[i * 3 + 1] - low) / (high - low)
+        let (x, z) = ((g.uv[i * 2] * c.w.to_f32()).to_u64().min(c.w.to_u64() - 1), (g.uv[i * 2 + 1] * c.h.to_f32()).to_u64().min(c.h.to_u64() - 1))
+        let red = c.pixels[(z * c.w.to_u64() + x) * 4].to_f32()
+        if y > 0.05 && y < 0.20 { neck += red; a += 1.0 } else if y > 0.75 && y < 0.90 { brow += red; b += 1.0 }
+    } }
+    assert a > 10.0 && b > 10.0
+    assert neck / a > brow / b * 0.6
+} }
+test "the farthest level of a head that moves keeps still, and the one before it still talks" { provide { std.tasks.PoolTasks } {
+    let l = bust(false)?.levels()
+    assert l.len() == 3
+    assert holding(l[1]).contains("jaw") && holding(l[1]).contains("lid_l")
+    for n in holding(l[2]) { assert !["jaw", "tongue", "lid_l", "lid_r", "lip_up", "eye_l", "brow_l"].any({ w => w == n }) }
+    // Its eyes are not left out for being small.
+    assert l[2].meshes[0].triangle_count() > 200
+} }
+test "a head that moves gets shapes under the usual names, each on its own side" { provide { std.tasks.PoolTasks } {
+    let m = bust(true)?.model.clone()
+    shaped(mut m)?
+    let g = m.meshes[0].clone()
+    assert g.morphs.len() == USUAL.len()
+    let f = anim.Fit.new([q.clone() for q in anim.SHAPE_NAMES], g)
+    assert f.len() > 20
+    for q in g.morphs {
+        let (far, left, right) = (0.0f32, 0.0f32, 0.0f32)
+        for i in 0..g.vertex_count() { let d = v3_of(q.pos, i).length(); far = std.f32.max(far, d); if g.at(i).x < -0.013 { left += d } else if g.at(i).x > 0.013 { right += d } }
+        assert far > 0.0005 && far < 0.06
+        if q.name.ends_with("Left") { assert right == 0.0 && left > 0.0 }
+        if q.name.ends_with("Right") { assert left == 0.0 && right > 0.0 }
+    }
+} }
+fn v3_of(p: [f32], i: u64) -> math.Vec3 { math.Vec3.new(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]) }
+test "faces by their words, and a word that is none is told" {
+    assert faces_of("all")?.len() == 9
+    assert faces_of(" happy, blink ")?.len() == 2
+    let why = try {
+        let _ = faces_of("hapy")?
+        ""
+    } catch { sculpt.Bad { why } => why }
+    assert why.contains("hapy") && why.contains("blink")
+}
+/// Also in engine/sculpt/eyes_tests.blood.
+const NEWT: str = """
+sculpt newt
+mat hide #6a7048
+mat gold #c89a30
+bone hips (0,0.3,0.3) (0,0.3,0)
+bone head (0,0.3,0) (0,0.3,-0.3) of=hips
+bone jaw (0,0.27,-0.05) (0,0.25,-0.3) of=head
+part body hide
+  ball (0,0.3,0) r=(0.12,0.1,0.32)
+eye look gold (0.09,0.34,-0.16) r=0.03 look=(1,0.1,-0.4) open=60
+"""
+test "the lids of a creature are as far apart as open= says, and the angles that are measured close them" { provide { std.tasks.PoolTasks } {
+    let r = sculpt.read(NEWT, .None, [])?
+    let o = r.make(sculpt.How { map: 64, most: 3000, quick: true })
+    let .Some(l) = anim.lids_of(o.model) else { fail sculpt.Bad { why: "it has no lids" } }
+    // 60 degrees and a little more, so that no light comes through; a coarse net is a few degrees off.
+    assert l.x + l.y > 54.0 && l.x + l.y < 70.0
+    assert l.x > l.y * 2.0
+} }
