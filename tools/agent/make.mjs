@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync
 import { createHash } from 'node:crypto'
 import { join, dirname, basename } from 'node:path'
 import { ROOT, Refusal, exec, inside, output, rel, game, slashed, bare, lock } from './core.mjs'
-import { build, native } from './build.mjs'
+import { build, native, inNode } from './build.mjs'
 import { blocksOf } from './organ.mjs'
 import { STYLE, choiceFile } from './style.mjs'
 import { doubts, shapes, sizes } from './scale.mjs'
@@ -32,10 +32,11 @@ export function source(kind, w) {
 }
 /// Runs a program of ours in a fresh folder of the session, so that sessions never share files. Returns { code, text, made }.
 export async function program(ctx, g, args = [], env = {}, timeout = 300000) {
-  native()
+  native(g)
   const exe = await build(ctx, g, false), dir = join(ctx.session.dir, 'work', `${g}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`); mkdirSync(join(dir, 'build'), { recursive: true })
   const clean = Object.fromEntries(Object.keys(process.env).filter(k => /^(BONES_|VFX)/.test(k)).map(k => [k, undefined])), assets = join(ROOT, 'games', g, 'assets')
-  const r = await exec(exe, args.map(slashed), { ...ctx, cwd: dir, timeout, env: { ...clean, ...(existsSync(assets) ? { BONES_ASSETS: assets } : {}), ...env } })
+  const [run, ...first] = inNode(g) ? [process.execPath, join(ROOT, 'tools/node/run.mjs'), exe] : [exe]
+  const r = await exec(run, [...first, ...args.map(slashed)], { ...ctx, cwd: dir, timeout, env: { ...clean, ...(existsSync(assets) ? { BONES_ASSETS: assets } : {}), ...env } })
   const made = readdirSync(join(dir, 'build')).map(f => join(dir, 'build', f))
   // Pictures move to where all pictures of a session are; the rest of the folder goes.
   const kept = made.map(f => { const to = ctx.session.path('shots', `${basename(dir)}-${basename(f)}`); copyFileSync(f, to); return to }); rmSync(dir, { recursive: true, force: true })
@@ -179,7 +180,7 @@ const History = {
 }
 
 /// A scene file as folder and name, the way `scene_view` takes them.
-const staged = f => ({ SCENES: dirname(f), SCENE: basename(f, '.scene') })
+const staged = f => ({ SCENES: slashed(dirname(f)), SCENE: basename(f, '.scene') })
 const sceneOf = w => { const f = w && !/[/\\]/.test(w) && !w.endsWith('.scene') ? firstScene(w) : inside(w ?? '', ROOT, 'scene'); if (!f || !existsSync(f)) throw new Refusal(`there is no scene ${w}`, 'give a .scene file, or a game that has one in its assets'); if (!f.endsWith('.scene')) throw new Refusal(`${w} is not a .scene file`); return f }
 export const scenesOf = g => { const d = join(ROOT, 'games', g, 'assets'); return existsSync(d) ? readdirSync(d, { recursive: true }).filter(f => f.endsWith('.scene')).map(f => join(d, f)).sort() : [] }
 const firstScene = g => scenesOf(game(g))[0]

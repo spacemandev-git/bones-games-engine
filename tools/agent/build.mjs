@@ -39,8 +39,11 @@ export function shorten(d) {
 /// Pulls the compiler's refusals out of its plain output.
 /// The libraries that Git does not hold, where a native build looks for them: those that are not there.
 export function lacking(root = ROOT) { const own = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos-arm64' : 'linux'; return [`engine/rhi/third_party/wgpu/${own}`, `engine/plat/third_party/sdl3/${own}`].filter(d => !existsSync(join(root, d))) }
-/// Said before anything is compiled: the compiler finds it only after minutes, and in its own words.
-export function native(root = ROOT) { const l = lacking(root); if (l.length) throw new Refusal(`the graphics driver and the window library are not in this checkout yet: ${l.join(' and ')} ${l.length > 1 ? 'are' : 'is'} missing`, 'sh tools/fetch-native.sh   (once for a checkout; fetches and builds them), then the same command again') }
+/// The programs of ours that draw no window. On Windows they are built as WebAssembly and run by Node (tools/node): to link a program of Windows takes Microsoft's SDK, which few people have.
+const PLAIN = ['model_demo', 'studio', 'sprite_tool', 'style_tool', 'world_tool']
+export const inNode = g => process.platform === 'win32' && (PLAIN.includes(g) || !!g?.startsWith('survey_of_')) // see surveyed() in make.mjs
+/// Said before anything is compiled: the compiler finds it only after minutes, and in its own words. Not for a program `g` that is linked without them.
+export function native(g, root = ROOT) { const l = inNode(g) || g && !needs(`games/${g}`, root).some(d => /\/(rhi|plat)$/.test(d)) ? [] : lacking(root); if (l.length) throw new Refusal(`the graphics driver and the window library are not in this checkout yet: ${l.join(' and ')} ${l.length > 1 ? 'are' : 'is'} missing`, 'sh tools/fetch-native.sh   (once for a checkout; fetches and builds them), then the same command again') }
 export function refusals(text) {
   // Headers and libraries that are fetched, not kept in git: what a C compiler says of that helps nobody.
   if (/third_party[^\n]*(No such file|not found|does not exist)|(No such file|not found)[^\n]*third_party|'(webgpu|SDL3)\/[^'\n]+' file not found|(cannot find|unable to find|library not found for)[^\n]*(wgpu|SDL3)/i.test(text)) return ['the graphics driver and the window library are not in this checkout yet\n    fix: sh tools/fetch-native.sh   (once for a checkout; fetches and builds them)']
@@ -89,10 +92,10 @@ function foreign(what, list, dir) {
 }
 /// The copy of the checkout in which one game is checked alone: one place for a checkout, so that the compiler's store for it is used again.
 export const ALONE = 'build/agent/alone'
-/// Games that a package names in its `deps`, and those that these name.
-function gamesOf(dir, root, seen = new Set()) {
+/// The folders of the packages that one names in its `deps`, and of those that these name.
+function needs(dir, root, seen = new Set()) {
   let text = ''; try { text = readFileSync(join(root, dir, 'package.blood'), 'utf8') } catch {}
-  for (const [, n] of text.matchAll(/Dep \{ name: "(\w+)"/g)) if (!seen.has(n) && existsSync(join(root, 'games', n, 'package.blood'))) { seen.add(n); gamesOf(`games/${n}`, root, seen) }
+  for (const [, n] of text.matchAll(/Dep \{ name: "(\w+)"/g)) for (const d of [`engine/${n}`, `organs/${n}`, `games/${n}`]) if (!seen.has(d) && existsSync(join(root, d, 'package.blood'))) { seen.add(d); needs(d, root, seen) }
   return [...seen]
 }
 /// Makes that copy anew: the engine, the organs, this game and the games it needs, as hard links to the files as they are now. A file that was
@@ -101,7 +104,7 @@ function gamesOf(dir, root, seen = new Set()) {
 export function linked(dir, root = ROOT) {
   const to = join(root, ALONE); rmSync(to, { recursive: true, force: true }); mkdirSync(to, { recursive: true }); let n = 0
   const walk = (from, into) => { mkdirSync(into, { recursive: true }); for (const e of readdirSync(from, { withFileTypes: true })) { if (e.isDirectory()) { if (!/^(third_party|node_modules|build|\.git)$/.test(e.name)) walk(join(from, e.name), join(into, e.name)) } else if (e.isFile()) { try { linkSync(join(from, e.name), join(into, e.name)) } catch { copyFileSync(join(from, e.name), join(into, e.name)) } n++ } } }
-  for (const d of ['engine', 'organs', 'tools/model_files', dir, ...gamesOf(dir, root).map(g => `games/${g}`)]) if (existsSync(join(root, d))) walk(join(root, d), join(to, d))
+  for (const d of ['engine', 'organs', 'tools/model_files', dir, ...needs(dir, root).filter(d => d.startsWith('games/'))]) if (existsSync(join(root, d))) walk(join(root, d), join(to, d))
   if (existsSync(join(root, 'package.lock'))) copyFileSync(join(root, 'package.lock'), join(to, 'package.lock'))
   const toolchain = /toolchain: "([^"]+)"/.exec(readFileSync(join(root, 'workspace.blood'), 'utf8'))?.[1]
   writeFileSync(join(to, 'workspace.blood'), `Workspace { ${toolchain ? `toolchain: "${toolchain}", ` : ''}members: ["engine/*", "games/*", "organs/*"${existsSync(join(to, 'tools/model_files')) ? ', "tools/model_files"' : ''}] }\n`); return n
@@ -165,6 +168,7 @@ function stamp(g, whole, web) {
   const walk = d => { for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) if (e.isDirectory()) { if (e.name !== 'third_party') walk(join(d, e.name)) } else if (e.isFile()) add(join(d, e.name)) }
   for (const d of ['engine', 'organs', join('games', g)]) if (existsSync(join(ROOT, d))) walk(join(ROOT, d))
   for (const f of ['package.lock', 'workspace.blood', 'tools/build-web.sh', 'tools/wasm-ld.sh', 'tools/wasm-ld-threads.sh', 'tools/wasm/held.mjs']) add(join(ROOT, f))
+  if (!web && inNode(g)) for (const d of ['tools/node', 'tools/wasm']) walk(join(ROOT, d))
   if (web) {
     for (const d of ['tools/wasm', 'library/models', 'library/styles', 'games/wgsl_lab']) walk(join(ROOT, d))
     for (const f of ['tools/bake.sh', 'tools/wgsl-wasm.sh', 'tools/web-fonts.mjs', 'tools/web-styles.mjs', 'tools/library-files.mjs', 'tools/web-version.mjs', 'tools/wasm-ld-deep.sh']) add(join(ROOT, f))
@@ -196,14 +200,14 @@ export async function build(ctx, g, web) {
       if (r.code) throw unbuilt(g, ' for the web', r)
       return join(ROOT, 'build/try', g)
     }
-    const mark = ctx.session.path('stamps', `${g}-${web ? 'web' : 'native'}`), now = stamp(g, false, web), was = existsSync(mark) ? readFileSync(mark, 'utf8').split('\n') : [], exe = ctx.session.path('bin', g), dir = ctx.session.path('web', g, 'game.wasm').slice(0, -10)
+    const mark = ctx.session.path('stamps', `${g}-${web ? 'web' : 'native'}`), now = stamp(g, false, web), was = existsSync(mark) ? readFileSync(mark, 'utf8').split('\n') : [], exe = ctx.session.path('bin', inNode(g) ? `${g}.wasm` : g), dir = ctx.session.path('web', g, 'game.wasm').slice(0, -10)
     const there = web ? ['index.html', 'host.js', 'game.wasm', 'wgsl.wasm'].every(f => existsSync(join(dir, f))) : existsSync(exe), done = () => web ? dir : home(ctx, g, exe)
     if (there && was[0] === now) return done()
     const held = stamp(g, true, web), keep = () => { writeFileSync(mark, `${now}\n${held}`); return done() }
     if (there && was[1] === held) return keep()
     rmSync(mark, { force: true }); tell()
     if (!web) {
-      const r = await turn(() => alone(() => { begun = true; return exec(BLOOD, ['build', `${g}.main`, '-o', exe], ctx) }, ctx.signal), ctx.signal)
+      const r = await turn(() => alone(() => { begun = true; return inNode(g) ? exec(join(ROOT, 'tools/node/build.sh'), [g, exe], ctx) : exec(BLOOD, ['build', `${g}.main`, '-o', exe], ctx) }, ctx.signal), ctx.signal)
       if (r.code) throw unbuilt(g, '', r)
       return keep()
     }
