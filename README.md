@@ -1,7 +1,7 @@
 # Bones
 
 Bones is a game engine you talk to. There is no editor: you say what you want, an AI agent writes code and short text recipes, and the engine renders, plays and tests the result.
-Every game builds natively and for the browser (WebGPU) from the same source. It is written in [Blood](https://github.com/anomalyco/blood), a compiled language.
+From one source it builds games for macOS, Linux, Windows and the browser, and apps for iPhone and Android. It is written in [Blood](https://github.com/anomalyco/blood), a compiled language, and free under the [MIT licence](LICENSE).
 
 [![Sponsor Bones on GitHub](.github/sponsor.svg)](https://github.com/sponsors/spacemandev-git)
 
@@ -18,7 +18,20 @@ The trailer, on YouTube.
 
 Every picture is a frame from the engine. More pictures, sounds and scenes to play in the browser: [bloodandbones.dev](https://bloodandbones.dev/).
 
-**Contents:** [What to make with it](#what-to-make-with-it) · [Quick start](#quick-start) · [Use it with your agent](#use-it-with-your-agent) · [The starter game](#the-starter-game) · [Features](#features) · [How agents work with it](#how-agents-work-with-it) · [Where it runs](#where-it-runs) · [Numbers](#numbers) · [Limits](#limits) · [Packages](#packages) · [Changelog](CHANGELOG.md) · [Contributing](#contributing) · [Licence](#licence)
+**Contents:** [Why Bones](#why-bones) · [What to make with it](#what-to-make-with-it) · [Quick start](#quick-start) · [Use it with your agent](#use-it-with-your-agent) · [The starter game](#the-starter-game) · [Features](#features) · [How agents work with it](#how-agents-work-with-it) · [Where it runs](#where-it-runs) · [Numbers](#numbers) · [Limits](#limits) · [Packages](#packages) · [Changelog](CHANGELOG.md) · [Contributing](#contributing) · [Licence](#licence)
+
+## Why Bones
+
+- **You say it. It gets built, tried and mended.** Everything in a game is text, so an agent can write it, look at its own pictures, play it to the end and mend what it finds. A starter game is played to its goals in 7 seconds, without drawing it, on a Linux PC with 24 cores.
+- **One source: desktop, browser, phone.** In a browser a game plays at once: [Isles](https://bloodandbones.dev/#demo-show_isle) loads 1.1 MB.
+- **Nothing to draw or buy first.** Land, houses, people, animals, sounds and effects come from words and short texts that you may change. [`library/`](library) has hundreds ready.
+- **Your friends can come in.** A match among friends by one link, or [one world on a server of your own](#worlds-for-many), with accounts and saving included.
+- **Fast, and measured in the open.** A heap of 10,000 bodies in a browser takes 15.8 ms a tick, on one thread of a Core Ultra 9 285K; Havok takes 21.1. The next Box3D, not released yet, takes 22.5, but over all scenes it is ahead with four threads and more. [All numbers](docs/PERFORMANCE.md) name their machine, and the comparisons we lose stand there too.
+- **Free, and yours.** Sell your game, change the engine, pay nobody. The engine sends nothing anywhere.
+
+**What it is not good at:** games in 3D on phones, which are slow or soft so far; dragging things about, for there is no editor window; staying the same, for it is young and names still change; Windows as a workplace; consoles; faces from very near, and spoken words. [All limits](#limits).
+
+**All it does**, by what you want to do, with a search: [bloodandbones.dev](https://bloodandbones.dev/#features). By package: [Features](#features).
 
 ## What to make with it
 
@@ -84,7 +97,7 @@ tools/bones record my_game --hours 10 --layers rgb,depth,ids,classes,normals,flo
 A player runs on your machine with your rights; the Bench measures honest players, it does not catch every cheat.
 
 ```sh
-tools/bones bench run start_third    # four minutes here; no graphics card needed
+tools/bones bench run start_third    # some minutes; no graphics card needed
 tools/bones players my_game
 ```
 
@@ -255,7 +268,7 @@ tools/bones assets use chair my_game     # copies it into the game and prints th
 Each name links to a README with the API by example, and with measured costs and limits where there are any. Demos of single packages, `NAME_demo`, are in [`games/` of v0.4.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games), but for a few that are still here.
 
 ### Rendering and light
-- **[gfx](engine/gfx/README.md)**: forward renderer in linear HDR with 4x MSAA. Up to 4096 lamps, sun and lamp shadows, clearcoat, sheen, glass and wet surfaces, bloom, depth of field, motion blur, automatic exposure, dynamic resolution. Edges stay calm in motion with `taa: true` in `KitDesc`; `one_sample: true` beside it is easier on a weak card. Of thousands of things that all differ, one call draws a hundred at a time. Textures can stay compressed on the graphics card, at a quarter of the memory each: call `f.pack_textures()` right after `gfx.Frame.new()`, or try it with `BONES_PACK=1 build/show_worlds`. `tools/bones assets texture "wall.png bc" --save build/wall.ktx2` makes a file ahead, with `astc` or `etc2` for phones.
+- **[gfx](engine/gfx/README.md)**: forward renderer in linear HDR with 4x MSAA. Up to 4096 lamps, sun and lamp shadows, clearcoat, sheen, glass and wet surfaces, bloom, depth of field, motion blur, automatic exposure, dynamic resolution. Edges stay calm in motion with `taa: true` in `KitDesc`; `one_sample: true` beside it is easier on a weak card. Of thousands of things that all differ, one call draws a hundred at a time. Large textures of models stay compressed on the graphics card, at a quarter of the memory; for all others call `f.pack_textures()` right after `gfx.Frame.new()`, or try it with `BONES_PACK=1 build/show_worlds`. `tools/bones assets texture "wall.png bc" --save build/wall.ktx2` makes a file ahead, with `astc` or `etc2` for phones.
 - **[sky](engine/sky/README.md)**: sun, moon and stars by date and place, volumetric clouds and their shadows, fog, light shafts, eight weathers that blend; hour and weather in one word, `sky look=moonlit`, of which there are twenty.
 - **[gi](engine/gi/README.md)**: bounce light and reflections in changing scenes, without ray tracing hardware.
 - **[mat](engine/mat/README.md)**: 66 surfaces computed from recipes, more from a description (“old mossy brick, wet”), surface shaders and screen effects.
