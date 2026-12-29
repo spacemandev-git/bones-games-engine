@@ -209,6 +209,8 @@ export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {
 }
 /// The starter an idea asks for clearly enough to begin with it unasked.
 export const clearly = idea => starters(read(idea)).find(s => s.score >= 5)?.kind
+/// Whether an idea says who the player is, in a sentence of its own and as somebody we know: "you are a mailman", not "as a ghost". Then it is a game and no single rule.
+export const played = idea => { const own = /\b(?:you are|you're|youre|you play(?: as)?|i am|i'm) (?:an?|the) [^.;!?]*/i.exec(idea)?.[0], f = own && figure(own, read(own)); return !!f && !!(f.beast || f.wild || f.ready || f.told) }
 const ASKS = /^(how (do|can|to|does|would|should)|what is|what are|where (is|do|are)|can i|can bones|can it|could it|does it|is there|does bones)\b/i
 /// A question, or a bare word that is no kind of game, wants the calls for one need and no plan: that answer, or null.
 export function brief(idea) {
