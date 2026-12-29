@@ -68,7 +68,7 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat } {
     k.bind("use", "Use", app.KEY_E, kit.PAD_X)
     k.bind("read", "Read the note", app.KEY_R, kit.PAD_Y)
     k.ready()
-    k.frame.lamps_yield = true    // lamps the day outshines rest
+    k.frame.lamps_yield = true    // by day weak lamps rest
     k.sound("take", "coin")
     k.sound("door", "heavy wooden door creaks")
     k.sound("bark", "growl")
