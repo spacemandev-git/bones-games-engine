@@ -149,7 +149,7 @@ export const reader = (canvas, ev, { finger, field, wake }) => {
   const fill = (p, flags, box, name, words) => { const { e, role } = p, on = flags.includes('+'); [p.x, p.y, p.w, p.h] = box.map(Number)
     if (role === 'dialog') { e.style.inset = 0; return attr(e, 'aria-label', name) } for (const [k, v, all] of [['left', p.x, W], ['top', p.y, H], ['width', p.w, W], ['height', p.h, H]]) e.style[k] = v / all * 100 + '%'
     attr(e, 'aria-disabled', flags.includes('-') ? true : null)
-    if (p.range) { e.min = 0; e.max = role === 'slider' ? 1 : Math.max(p.of - 1, 0); e.step = role === 'slider' ? p.of || 0.05 : 1; e.value = p.at; attr(e, 'aria-label', name); return attr(e, 'aria-valuetext', words || null) }
+    if (p.range) { attr(e, 'min', 0); attr(e, 'max', role === 'slider' ? 1 : Math.max(p.of - 1, 0)); attr(e, 'step', role === 'slider' ? p.of || 0.05 : 1); e.value = p.at; attr(e, 'aria-label', name); return attr(e, 'aria-valuetext', words || null) }
     if (p.words) { attr(e, 'aria-label', name); if (role === 'field' && e.value !== words && !(document.activeElement === e && performance.now() - wrote < 1000)) e.value = words; return }
     if (role === 'meter') { attr(e, 'aria-label', name); attr(e, 'aria-valuemin', 0); attr(e, 'aria-valuemax', 1); attr(e, 'aria-valuenow', p.at); return attr(e, 'aria-valuetext', words || null) }
     if (role === 'picture') return attr(e, 'aria-label', name); if (role === 'switch') attr(e, 'aria-checked', on); if (HOLDS[role]) attr(e, 'aria-selected', on); if (role === 'button') attr(e, 'aria-pressed', on || null)
