@@ -489,7 +489,7 @@ async function climb(w, goal, find, distance, m, seed) {
 }
 
 /// Plays a run once more in a new process and draws it: every tick for `seconds`, then every sixth for as long again, then
-/// about one a second to the end, so that a GPU error late in the run is seen on a slow machine too. A build for trying is looked at briefly: how fast it is says little.
+/// about one a second to the end, so that a GPU error late in the run is seen on a slow machine too.
 /// Returns the time of each tick [[tick, ms]], how many were drawn in a row, the GPU errors [{ t, n }], the log and the last state.
 ///
 /// While somebody works at the game it draws what is looked at: how play begins, the moments around each goal, and one frame a second. The time of a tick without a picture counts, too: a slow step of the game shows there.

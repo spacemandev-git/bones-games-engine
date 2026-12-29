@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT } from '../core.mjs'
-import { IDLE, QUIET, alone, defeats, dullText, gap, kept, mute, told } from '../dull.mjs'
+import { IDLE, QUIET, alone, byMoves, defeats, dullText, gap, kept, mute, told } from '../dull.mjs'
 import { rules } from '../parts.mjs'
 
 const at = (t, cues = {}, more = {}) => ({ t, s: { player: [0, 0, 0, 0], markers: {}, notes: {}, ...more, cues: Object.fromEntries(Object.entries(cues).map(([k, n]) => [k, [n, t, 1]])) } })
@@ -37,4 +37,8 @@ test('each line says what was seen and what to call, and a good game gets none',
 test('the sources tell of a kept number and of chance', () => { assert.deepEqual(kept('let _ = logic.save("best", b, 1)'), { best: true, luck: false }); assert.deepEqual(kept('logic.Rng.new(k.seed, "loot")'), { best: false, luck: true }) })
 test('the rules of play are short enough to end every page, and name calls that exist', () => {
   assert.ok(rules().length < 2200, `${rules().length} letters`); assert.equal(rules().match(/^\d\. /gm).length, 7); assert.ok(readFileSync(join(ROOT, 'skills/bones/references/play.md'), 'utf8').length < 5500)
+})
+test('a game of moves waits for the player and is told its solution: no pursuer, no haste and no chance are asked of it', () => {
+  assert.ok(byMoves({ notes: { 'level 1 by': 'press right' } })); assert.ok(!byMoves({ player: [0, 0, 0, 0], notes: { 'lever by': 'hold use 3s' } })); assert.ok(!byMoves({ notes: {} }))
+  const still = { ...good, idle: { watched: IDLE }, won: 600, has: { best: true, luck: false } }; assert.equal(told(still).length, 3); assert.deepEqual(told({ ...still, moves: true }), [])
 })

@@ -32,6 +32,8 @@ const said = (t, all) => {
 function shownWith(name, expr, b, all, every) {
   const made = /^(?:\w+\.)?([A-Z]\w*)\s*\{/.exec(expr)?.[1], path = expr.trim().replace(/\.clone\(\)$/, ''), last = /(?:^|\.)(\w+)(?:\(\))?$/.exec(path)?.[1], bare = t => t?.replace(/^(?:std\.)?Option<(.*)>$/, '$1').split('.').at(-1)
   const own = /^\w+(\.\w+)+$/.test(path) ? path.split('.').slice(1).reduce((t, f) => bare(every.get(t)?.fields?.find(x => x[0] === f)?.[1]), 'Game') : undefined, fits = [made, own, ...b.types.get(last) ?? []].find(t => t && all.has(t))
+  // `show(.., cards())`: what that function returns.
+  const fn = /^(?:\w+\.)*(\w+)\([^]*\)$/.exec(path)?.[1], gives = fn && b.files.map(f => new RegExp(`\\bfn\\s+(?:\\w+\\.)?${fn}\\s*\\([^)]*\\)\\s*->\\s*([\\w.]+)`).exec(f.code)?.[1]).find(Boolean)?.split('.').at(-1); if (all.has(gives)) return gives
   return fits ?? [...all.keys()].find(k => k.toLowerCase() === name.replaceAll(/[_-]/g, '').toLowerCase())
 }
 /// How a screen names what the game asks with each of these.
@@ -39,6 +41,8 @@ const ASKED = { did: '(?:does|sets|drops|right(?!="))', moved: 'moves', over: 'o
 /// The pictures in a sheet as `icon=` names them, `things:sword` for the part `sword` of things.json: written by Aseprite or TexturePacker.
 const picturesIn = dir => { const named = end => walk(dir).filter(f => f.endsWith(end)).map(f => [f, f.slice(dir.length + 1, -end.length).replaceAll('\\', '/')]); return [...named('.png').map(x => x[1]), ...named('.json').flatMap(x => parts(...x))] }
 const parts = (f, name) => { try { const l = JSON.parse(readFileSync(f, 'utf8')).frames; return (Array.isArray(l) ? l.map((x, i) => x.filename || `${i}`) : Object.keys(l ?? {})).map(n => `${name}:${n.replace(/\.png$/, '')}`).filter(n => !/\s/.test(n)) } catch { return [] } }
+/// The signs of the engine by their words, from engine/ui/facts.blood.
+let signs_; const signs = () => signs_ ??= new Set([.../const ICON_WORDS[^=]*=\s*\[([^\]]*)\]/.exec(readFileSync(join(ROOT, 'engine/ui/facts.blood'), 'utf8'))[1].matchAll(/"(\w+)"/g)].map(m => m[1]).filter(w => w !== 'none'))
 const literal = (c, a) => { const m = /^\u0001(\d+)\u0001$/.exec((a ?? '').trim()); return m && c.file.lits[+m[1]].holes.length === 0 ? c.file.lits[+m[1]].text : undefined }
 /// What the code of a game gives its screens: { head, lost }. `head` are the lines for the reader of screens, `lost` what the code asks of screens that is not there, with file and line.
 export function screenNames(g) {
@@ -63,6 +67,8 @@ export function screenNames(g) {
   const binds = b.calls.filter(c => c.name === 'bind' && c.args.length >= 3).map(c => literal(c, c.args[0])); if (binds.every(Boolean)) out.push(`bound forward back left right ${binds.join(' ')}`)
   const scenes = walk(assets).filter(f => f.endsWith('.scene')); if (scenes.length && !b.calls.some(c => c.name === 'open_with' || c.name === 'edit')) out.push(`places ${[...new Set(scenes.flatMap(f => [...readFileSync(f, 'utf8').matchAll(/^\s*entity\s+([\w-]+)/gm)].map(m => m[1])))].join(' ')}`)
   const pictures = picturesIn(assets), given = b.calls.filter(c => c.name === 'picture' && screens(c)).map(c => literal(c, c.args[0])).filter(Boolean); if (pictures.length + given.length) out.push(`pictures ${[...pictures, ...given].join(' ')}`)
+  // A sign of ours is there at once, so nobody looks for a file of that name: only what the game hands over itself takes its place.
+  for (const n of pictures.filter(n => signs().has(n) && !given.includes(n))) for (const [f, text] of texts) { const i = text.split('\n').findIndex(l => new RegExp(`\\bicon(?:=|\\s+)"?${n}"?(?![\\w:-])`).test(l.replace(/\/\/.*/, ''))); if (i >= 0) lost.push(`${rel(assets)}/${f}.ui:${i + 1} screen: \`${n}\` is a sign of the engine, so assets/${n}.png is not shown: call the file otherwise, such as my_${n}.png, or hand it over with \`g.screens.all.picture("${n}", …)\``); if (i >= 0) break }
   return { head: out.join('\n'), lost }
 }
 
@@ -86,8 +92,9 @@ export function graft(g, name, as, entry) {
   const files = [], type = as.split(/[_-]/).map(w => w[0].toUpperCase() + w.slice(1)).join(''), Old = name.split(/[_-]/).map(w => w[0].toUpperCase() + w.slice(1)).join(''), ns = within(main.t, /^namespace\s+(\S+)/m, 'its namespace')[1]
   const list = all.find(x => basename(x.f) === 'features.blood' && /\bstruct Features\b/.test(x.t)), holder = list ? 'Features' : 'Game', its = within((list ?? main).t, new RegExp(`\\bstruct ${holder}\\s*\\{[^]*?\\n\\}`), `struct ${holder}`)[0], SCREENS = /\bscreens\s*:\s*kit\.Screens\b/, had = SCREENS.test(within(main.t, /\bstruct Game\s*\{[^]*?\n\}/, 'struct Game')[0]), moved = t => list ? t.replace(new RegExp(`\\bg\\.(${had ? '' : 'screens|'}${as})\\b`, 'g'), 'g.features.$1') : t
   const code = moved(entry.blood.replace(/^namespace \S+$/m, `namespace ${ns}`).replaceAll(new RegExp(`\\b${Old}(?=[A-Z]|\\b)`, 'g'), type).replaceAll(new RegExp(`\\b${name}_(screen|keys)\\b`, 'g'), `${as}_$1`).replaceAll(`"${name}"`, `"${as}"`).replaceAll(new RegExp(`\\bg\\.${name}\\b`, 'g'), `g.${as}`))
-  for (const m of code.matchAll(/^(?:@derive\([^)]*\)\s*)?(?:pub )?(?:struct|enum) (\w+)/gm)) { const at = all.find(x => new RegExp(`\\b(struct|enum) ${m[1]}\\b`).test(x.t)); if (at) throw new Refusal(`${rel(at.f)} already has a type ${m[1]}`, `give the screen another name: bones ui add ${g} ${name} --as my_${name}`) }
+  // The same screen twice: said of its field first, for its types are there then, too.
   if (new RegExp(`^\\s*(pub )?${as}\\s*:`, 'm').test(its)) throw new Refusal(`struct ${holder} already has a field ${as}`, `give the screen another name: bones ui add ${g} ${name} --as my_${name}`)
+  for (const m of code.matchAll(/^(?:@derive\([^)]*\)\s*)?(?:pub )?(?:struct|enum) (\w+)/gm)) { const at = all.find(x => new RegExp(`\\b(struct|enum) ${m[1]}\\b`).test(x.t)); if (at) throw new Refusal(`${rel(at.f)} already has a type ${m[1]}`, `give the screen another name: bones ui add ${g} ${name} --as my_${name}`) }
   const out = join(dir, as + '.blood'), asset = join(dir, 'assets', as + '.ui'); for (const f of [out, asset]) if (existsSync(f)) throw new Refusal(`${rel(f)} is there already`, `give the screen another name with --as, or look at yours: bones ui look ${rel(asset)}`)
   let t = main.t; const keys = new RegExp(`^fn ${as}_keys\\(`, 'm').test(code), field = [had || SCREENS.test(its) ? '' : '    /// Screens from assets/*.ui.\n    screens: kit.Screens = kit.Screens {}\n', `    ${as}: ${type} = ${type}.sample()\n`].join('')
   if (!list) t = t.replace(/(\bstruct Game\s*\{[^]*?\n)(\})/, (_, a, z) => a + field + z)

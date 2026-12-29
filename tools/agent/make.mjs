@@ -2,12 +2,14 @@
 // bones TOOL ACTION WHAT, with --say for words, --save for the file to keep and --out for the picture.
 import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync, copyFileSync, renameSync, statSync, realpathSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { join, dirname, basename } from 'node:path'
-import { ROOT, Refusal, exec, inside, ours, output, rel, game, slashed, bare, lock } from './core.mjs'
-import { build, native, inNode } from './build.mjs'
+import { join, dirname, basename, relative } from 'node:path'
+import { ROOT, Refusal, exec, sleep, inside, ours, output, rel, game, slashed, bare, lock } from './core.mjs'
+import { build, native, inNode, inPage } from './build.mjs'
 import { blocksOf } from './organ.mjs'
 import { STYLE, choiceFile } from './style.mjs'
 import { doubts, shapes, sizes } from './scale.mjs'
+import { start, forget, wholeLog, reason } from './link.mjs'
+import { driver, NO_DRIVER } from '../browser.mjs'; import { files } from '../files.mjs'
 
 const LIB = { model: ['models', '.txt'], sculpt: ['sculpts', '.txt'], vfx: ['effects', '.vfx'], mat: ['materials', '.mat'], sound: ['sounds', '.sfx'], tune: ['tunes', '.tune'] }
 const act = (choices, about) => ({ type: 'string', pos: 0, required: true, choices, about })
@@ -33,6 +35,7 @@ export function source(kind, w) {
 /// Runs a program of ours in a fresh folder of the session, so that sessions never share files. Returns { code, text, made }. The one that draws screens writes only where it is told,
 /// and stands in the workspace: from there it finds the letters of the themes, engine/ui/packs, as a game does.
 export async function program(ctx, g, args = [], env = {}, timeout = 300000) {
+  if (inPage(g)) return paged(ctx, g, env, timeout)
   native(g)
   const exe = await build(ctx, g, false), dir = join(ctx.session.dir, 'work', `${g}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`); mkdirSync(join(dir, 'build'), { recursive: true })
   const clean = Object.fromEntries(Object.keys(process.env).filter(k => /^(BONES_|VFX)/.test(k)).map(k => [k, undefined])), assets = join(ROOT, 'games', g, 'assets')
@@ -42,6 +45,30 @@ export async function program(ctx, g, args = [], env = {}, timeout = 300000) {
   // Pictures move to where all pictures of a session are; the rest of the folder goes.
   const kept = made.map(f => { const to = ctx.session.path('shots', `${basename(dir)}-${basename(f)}`); copyFileSync(f, to); return to }); rmSync(dir, { recursive: true, force: true })
   return { code: r.code, text: bare(r.all.trim()), made: kept, sig: r.sig }
+}
+/// The settings of `character` that name files: what it reads, where several stand with | between them, and what it writes.
+const READS = ['RECIPE', 'FILE', 'MAP', 'LEARN', 'LEARN_MAP'], WRITES = ['OUT', 'EXPORT', 'KEEP']
+/// The same for a program that draws, on Windows: in the browser build, as all that is played there. What it reads is laid down for the page, with what lies near a model and is named in it.
+export async function paged(ctx, g, env, timeout) {
+  if (!driver()) throw new Refusal(...NO_DRIVER)
+  const web = await build({ ...ctx, quick: true }, g, true), at = join(ctx.session.dir, 'work', `${g}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`), given = [], set = { ...env }; let run
+  const lay = (from, to) => { const f = join(at, to); mkdirSync(dirname(f), { recursive: true }); copyFileSync(from, f); given.push(`given/${to}`); return `given/${to}` }
+  try {
+    for (const k of READS) if (set[k]) set[k] = set[k].split('|').map((f, i) => {
+      if (!f || !existsSync(f)) return f; const here = k + i, bytes = /\.(gltf|glb|fbx)$/i.test(f) && readFileSync(f)
+      if (bytes) for (const n of files(dirname(f))) if (n !== f && bytes.includes(basename(n))) lay(n, `${here}/${relative(dirname(f), n).replaceAll('\\', '/')}`)
+      return lay(f, `${here}/${basename(f)}`) }).join('|')
+    for (const k of WRITES) if (set[k]) set[k] = basename(set[k])
+    delete set.BONES_SIZE; run = start(ctx.session, g, { web, size: env.BONES_SIZE, given: at, env: { ...set, GIVEN: given.join('|') } })
+    const until = Date.now() + timeout, wants = WRITES.filter(k => env[k]), over = () => /^done$/m.test(wholeLog(run.r)), wrong = () => /^wrong\t/m.test(wholeLog(run.r)), broken = () => /^page error|^blood (trap|failure)/m.test(wholeLog(run.r)), there = k => existsSync(join(run.r.save, set[k]))
+    while (!wrong() && !(over() && wants.every(there))) {
+      if (ctx.signal?.aborted) break
+      if (broken() || run.code !== undefined || Date.now() > until) throw new Refusal(`${g} stopped in the browser${!broken() && run.code === undefined ? ` after ${timeout / 1000} s without an answer` : ''}`, `it said:\n${reason(run.r)}`)
+      await sleep(50)
+    }
+    for (const k of wants) if (there(k)) copyFileSync(join(run.r.save, set[k]), env[k])
+    return { code: 0, text: bare(wholeLog(run.r).replace(/^done$\n?/m, '').trim()), made: [], sig: null }
+  } finally { if (run) forget(run.r); rmSync(at, { recursive: true, force: true }) }
 }
 const shot = (ctx, name, out) => out ? output(out, '.png') : ctx.session.path('shots', `${name}-${Date.now().toString(36)}-${process.pid.toString(36)}.png`)
 const pngs = l => l.filter(f => f.endsWith('.png') && existsSync(f))
