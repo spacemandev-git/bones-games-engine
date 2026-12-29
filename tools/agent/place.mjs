@@ -59,8 +59,9 @@ export function placed(words, cwd = realpathSync(process.cwd())) {
   let at = home(cwd); const alone = !at && !engine(cwd)
   for (const [i, w] of rest.entries()) if (!w.startsWith('-') && (path(w) || alone && NAME.test(w)) && existsSync(join(resolve(cwd, w), 'package.blood'))) {
     const d = home(real(w)), n = d && Object.entries(packagesIn(d)).find(x => x[1] === real(w))?.[0]; if (n) { rest[i] = n; at = d } }
-  // An engine that nobody may write to has no place for what is made in a folder without a game.
-  if (alone && !at) try { accessSync(ENGINE, constants.W_OK) } catch { at = cwd }
+  // In a folder without a game: a server for an assistant makes its games there, but not all over somebody's home. An engine that nobody may write to has no place for what is made either.
+  const can = d => { try { accessSync(d, constants.W_OK); return true } catch { return false } }
+  if (alone && !at && (words[0] === 'mcp' && cwd !== realpathSync(homedir()) && can(cwd) || !can(ENGINE))) at = cwd
   return { at, words: [...words.slice(0, 1), ...rest] }
 }
 if (!process.env.BONES_PLACE) { const { at, name, words } = placed(process.argv.slice(2)); if (at) { process.env.BONES_PLACE = lay(at, name); process.argv.splice(2, Infinity, ...words) } }
