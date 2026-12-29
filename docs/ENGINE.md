@@ -15,7 +15,8 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Do | Command |
 | --- | --- |
 | After a new checkout, a merge or an update: the libraries in `package.lock` | `tools/blood pkg fetch` (a message about a "dependency path" that "cannot be verified" means this) |
-| Type check everything (1 s; a minute or two the first time) | `tools/blood check` |
+| A second checkout, with all it needs, in a second | `tools/worktree.sh NAME [FROM]`; name your session once with `BONES_SESSION` when several work in one |
+| Type check everything (1 s; 10 s to two minutes the first time) | `tools/blood check` |
 | Lint | `tools/blood lint` (ignore lines from `blood/v1/pkgs`) |
 | After an edit: types, the tests of the packages you edited, what is written wrong | `tools/test.sh --quick` (2 to 15 s) |
 | Before a commit: tests of what you changed and of what uses it, check, lint, side by side | `tools/test.sh --changed` (one game: 40 s); without `--changed` everything that has not passed yet with the same content (all of it, in a new checkout: 22 min; nothing: 2 s) |
@@ -105,7 +106,7 @@ The demos of the web site are committed before that step, for it wants a clean t
 A new Blood compiler version is a `patch`, with a line under Fixed, when games need no change; else a `minor`, with a line under Changed. Lines of older branches under Unreleased in `CHANGELOG.md` stay valid; after merging one, look that they stand there and not in a released version; `check` finds those that do not.
 
 ## Blood, learned the hard way
-- One broken package blocks `check` for the whole workspace. Keep yours compiling. `tools/blood check GAME.main` looks only at what that `main` reaches: functions nobody calls yet stay unchecked, so the whole `check` is the one that counts.
+- A package that does not load stops the whole `tools/blood check`. `tools/blood check games/NAME`, `test` and `build` of one package leave out what it does not need, say so, and go on. `tools/blood check GAME.main` looks only at what that `main` reaches: functions nobody calls yet stay unchecked, so the whole `check` is the one that counts.
 - Packages: `Dep { name: "geo" }`; first-party libraries: `Dep { name: "math", source: .Blood }`; `rhi` and `plat` always with `allow_ffi: true`.
   Threads: `Dep { name: "par", caps: [.Scheduler] }` plus `caps: [.Scheduler]`. New libraries need `tools/blood pkg lock`.
 - Games need `ffi: Ffi { symbols: ["bones_start", "bones_frame"] }`.
@@ -126,7 +127,7 @@ A new Blood compiler version is a `patch`, with a line under Fixed, when games n
 - A shader's own global must not carry the name of a WGSL function (`step`, `mix`, `sign`): the prelude uses them.
 - **Apple's cards cut a large triangle into pieces** and shade the pixels on a cut once a piece, each in the middle of what that piece covers (`centroid`), so a test that counts pixels sees other colours there. Lay the floor of such a test in squares of 2 m, or draw it twice with the triangle placed differently.
 - **Tests of `gputest` run by hand need `BONES_HEADLESS=1`**, as `tools/test.sh` sets it: `BONES_HEADLESS=1 tools/blood test 'gputest.…' --release`. Without it each opens a real window, and what is made at once without one comes over several frames. Without `--release` some pass the limit of 30 s.
-- Builds side by side in one checkout cancel each other on macOS ("superseded by a newer owner"). Give each a store of its own: `BONES_STORE=NAME tools/blood build …`, as `tools/test.mjs` does. Four native builds with one store all finished on Linux (Blood 0.0.20), but of two `tools/blood check` at once one was cancelled there too (0.0.22).
+- Builds side by side: `tools/bones` gives each its own store. By hand, two with one store can cancel each other ("superseded by a newer owner"): `BONES_STORE=NAME tools/blood build …`.
 - What `is` binds is a copy, and since 0.0.21 changing it is refused: `if g.o is .Some(v) { v.push(2) }` never reached `g.o`. Take the value out with `std.mem.take(mut g.o)`, change it and put it back; or make your own copy, `let x = v`.
 - Since 0.0.23 compiler stores and fetched libraries lie in `~/.cache/blood/v1`, and a `BLOOD_DB` inside the checkout is refused. Removing a worktree does not free its stores there: the file `origin` in each folder of `v1/ws` names its checkout. `tools/libs.mjs` finds the libraries.
 - Since 0.0.23 `lerp` of `math.Vec2`, `Vec3`, `Vec4` and `std.f32` is slow (about 4 times as slow as `mix` in 0.0.26): write `a.mix(b, t)`, which `geo` has for all four.

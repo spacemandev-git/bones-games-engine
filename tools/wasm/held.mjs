@@ -5,9 +5,9 @@
 //   node tools/wasm/held.mjs --make      makes held/PART.o anew: after a new Blood, when tools/test/size.mjs says so (clang 23)
 //   node tools/wasm/held.mjs --names ARGS...  for --make: called in the place of the linker
 // held/PART.o says `false` under the very name of `held.PART`. The linker meets it first, takes it for all calls, and drops what lies behind them.
-import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdirSync, rmSync } from 'node:fs'; import { join, dirname } from 'node:path'; import { spawnSync } from 'node:child_process'; import { fileURLToPath } from 'node:url'
+import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdirSync, rmSync } from 'node:fs'; import { join, dirname } from 'node:path'; import { spawnSync } from 'node:child_process'; import { fileURLToPath } from 'node:url'; import { files } from '../files.mjs'
 
-const here = dirname(fileURLToPath(import.meta.url)), root = join(here, '../..')
+const here = dirname(fileURLToPath(import.meta.url)), root = process.env.BONES_PLACE || join(here, '../..')
 const read = f => readFileSync(join(root, f), 'utf8'), table = (text, name) => { const at = text.indexOf(`const ${name}:`), end = text[text.indexOf('= ', at) + 2] === '[' ? /\]\n/g : /"\n/g; end.lastIndex = at; return text.slice(at, end.exec(text).index + 1) }
 let words
 /** Whether `Effect.describe` understands a sentence by the things an effect is made of alone, without what happens and without the library (engine/vfx/senses.blood). In doubt it does not. */
@@ -96,7 +96,6 @@ function pictures(f) {
 const READS = /\bart\.read\s*\(|\bheld\.picture\b|\.dropped\s*\(|(?<![.\w])(image|gltf)\.[a-z]\w*\s*\(/
 /** A text in code as the engine will read it: in `look facet\nanimal_head kind=fox` the `n` would hide the word behind it from the patterns. */
 const spoken = text => text.replace(/\\(.)/g, (all, c) => 'nrt'.includes(c) ? '\n' : all)
-const files = dir => existsSync(dir) ? readdirSync(dir).flatMap(n => { const p = `${dir}/${n}`; return statSync(p).isDirectory() ? files(p) : [p] }) : []
 /** Every file of the game, of the games and organs it is built from, and of their assets, or null for a game that is not in this checkout. */
 export function sources(game, base = root) {
   const seen = new Set(), all = []

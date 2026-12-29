@@ -8,6 +8,47 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+Bones 0.10 makes games in the browser of a phone run well, hears rules said in everyday words, and lets people speak.
+
+**In the browser of a phone**
+- Weak graphics cards get a step below Low by themselves, with a plainer light. `start_third` goes from 36 to 60 pictures a second on an iPhone 15 Pro Max, and from 13 to 21 on an Android phone of the middle class; flat games run at 60 on both. The first visit takes 13 s on that iPhone instead of 28, later ones under a second.
+- The picture reaches under the notch, menus keep clear of it, the screen stays on, and a game goes on the Home Screen with its icon. [What a game must do for a phone](docs/GUIDES.md#phones).
+
+**Rules in everyday words**
+- `tools/bones guide "a bear runs after me and I hide in a cook's uniform"` answers how such a rule is built, what to settle first, and with a tested example. The new package `rule` holds what such rules need. The [Game Mechanic Mixer](https://davidnorman.dev/game-mixer/) set this off; the entries are our own.
+- `bones playtest` names what makes a game dull, and `bones guide play` has seven questions to ask before a game counts as done.
+
+**Voices, tunes, people**
+- `k.say("voices/hello.ogg", "Good evening!", "Mira")` plays your recording, and the lips of who speaks move with it, guessed from the sound.
+- Tunes are texts that you write and change, with voices that come in when danger does; six are ready. Every sound can have several versions.
+- Figures from files keep their levels of detail, take colours of their own, and hold long things in both hands. Creatures of `sculpt` walk.
+
+**Worlds**
+- A moon has no air and little weight: dust flies in arcs and people lope. Its craters have all ages.
+- Castles and dungeons have round towers, galleries and courts: the word `grand`.
+- A shared world can be walked with clicks, its server packs into one small file, and players come in with the account of your own site.
+
+**Making a game**
+- F2 in a running game, and you move things by hand; the scene file follows.
+- A game may live in any folder, with one engine for many. `bones feature add my_game shop` gives each feature a file of its own, so several agents can work on one game at once.
+- Menus and dialogs speak to screen readers in browsers, without a line in your game.
+- An edit of a scene, a screen or a sound builds nothing any more, and `bones go` does its parts side by side.
+
+**What you have to do**
+- Build your game again and upload all files together: [UPGRADE.md](UPGRADE.md) has every step, with before and after.
+- A link to a game for players sets only how it looks, an invitation, and what the game names in `web_settings`.
+- 15 older looks of people and animals are gone, and some names that nothing used. `tools/blood check` finds them.
+- A server that does work before `realm.serve` puts it into `realm.prepare() { … }`. Now it warns; from 0.11 on it does not start without.
+
+**How fast it is**
+- Houses, things and ground are drawn plainer far away: `start_third` has half the triangles, and nothing changes near by.
+- Browsers without WebGPU are asked for less than half the calls. People are posed only for the pictures that are shown.
+- A browser build is one file for both visits; the second one no longer downloads another.
+
+**Repaired**: plants could hang the graphics card of an iPhone 15 Pro or a Mac with an M3 in Safari, black rows on phones with a Mali card, Firefox without sound for a whole visit, a click on steep ground that ended metres beside what one sees.
+
+**What it cannot do**: consoles. A village in 3D does not reach 60 pictures a second on a phone of the middle class. Native games say nothing to screen readers. Lips meet about half of the closed sounds m, b and p. Two phones were tried, no others. The [list](skills/bones/references/limits.md).
+
 ## [0.9.0] - 2026-12-29
 
 Bones 0.9 brings games to iPhone and Android, gives people faces, and makes a screen, a film or a suit of armour a matter of a few lines.

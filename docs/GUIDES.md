@@ -9,13 +9,17 @@ New game: `bones new NAME --kind third` copies a small complete game; `bones hel
 input, sound, menus) and a `kit.Level` read from `assets/NAME.scene`.
 1. Change the world in the scene file (`bones guide scenes`); a running game follows it.
 2. Change the rules in `NAME.blood`: `step` runs 60 times a second, `hud` draws the interface.
-3. `bones check`, `bones screenshot NAME`, `bones playtest NAME`, at the end `bones preflight NAME`.
+3. `bones go NAME` after every edit: check, tests, playtest and a picture in one. At the end `bones preflight NAME`, and `bones go NAME --full` with the builds that players get.
+4. Is it a game yet? `bones guide play`: a goal, somebody against you, a choice, an answer to every press.
+**In a folder of its own**, with one engine for many games: stand there and call the engine by its path, `/path/to/bones/tools/bones new fox`, then in `fox` `/path/to/bones/tools/bones go`. All commands work there, the name of the game may be left out, and what they make lies in its `build/`. `bones pack fox` makes what you hand out, under `build/release/`.
+**Several agents on one game**, or several features on branches: `bones feature add my_game shop` writes `games/my_game/shop.blood`. All of the feature goes in there: its state, keys, rules, picture and words, with `shop_tests.blood` beside it. Two lines in `features.blood` join it, and Git keeps those of both branches. Its things in the world go into `assets/shop.scene`, which `g.level.also("shop")` in `.Open` adds; never into `world.scene`, where two branches would meet. For games made with `--empty` for one player; the command says what to add to another.
 `bones api --find "shake the camera"` finds a call by what it does, `bones api gfx.Batch` explains one type.
 
 ## gameplay
 packages: logic, sprite
 about: turn game ideas into mechanics, engine calls and tests
 Start with `bones guide --idea "a forgiving platformer with heavy hits but no shake"`. Pick the techniques that serve the request.
+Say a rule as you would to a friend: `bones guide "enemies only move when I move"`, `bones guide "a bear runs after me and I hide in a cook's uniform"`. The answer says how it is built, what to settle first and what two rules ask of each other. `bones guide mechanic` lists them all, `bones guide mechanic window permits` prints some whole, each with a tested example.
 Inspect signatures with `bones api sprite.Feel`, implement the smallest playable rule, then `bones test NAME` and `bones playtest NAME`.
 Blows, landings and pick-ups that are felt: `bones guide hits`.
 The complete list follows. Use `bones guide gameplay --short` for names only.
@@ -29,6 +33,7 @@ bones scene bake GAME --center 0,1.6,0 --spacing 0.75 --cascades 2 --save games/
 ```
 Add `bake=room.bgi bounce=1` to the existing `sky` block, or put `sky bake=room.bgi bounce=1` under a lighting entity. Restart the game when replacing the bytes. Check `bones scene view GAME` and walk past the volume edge. A missing file falls back to sky. Native and WebGPU share the file. Each cascade adds 6 MiB.
 For moving lamps keep direct lights and shadows live. For changing indirect light choose `gi.Gi` and measure GPU time. Use `sun width=3 contact=0.3` for softer sunlight and fine contact shadows. Try `sky roofs=0.9 ao=0.9 ao_radius=0.6` for cheaper interiors with sky lighting. Use `light rect` for panels, `light spot` for a torch, `light point lumen=800 kelvin=2700` for a warm bulb. Supply a type C profile with `ies=lamps/down.ies`. For a sprite game see `bones guide 2d`.
+Lamps that the sun outshines throw no shadow by day, by themselves in a scene. For a lamp of your own in the open say `daylit: 1.0` (`gfx.Light`). `k.frame.lamps_yield = true` in `setup` also takes their light by day: cheaper, but the faint glow on walls beside them goes. `k.env.cracks = true` darkens cracks and joints of bricks and rock as the sun sinks; not on phones or in WebGL2.
 
 ## 3d
 packages: kit
@@ -84,7 +89,6 @@ for s in level.spots { … }                                      // foes, chest
 - **Save** the seed, the level's number and the `id`s of spots that are gone: `Kept` in both games.
 - **No hitch**: make the next level while this one is played, some `b.step()` of `r.builder(s)` a frame: `Game.dig` in both.
 - **A bot for tests**: from above walk `level.tour()`; from the side press `level.proof.presses`, a byte a tick, once the hero stands. So `bones playtest` wins any seed.
-- A seed gives another level than in 0.8, also with an old text: a game that keeps seeds in saves counts those as gone.
 - Else: by hand in 3D `bones guide scenes`; under a roof in 3D `bones guide dungeon`; only a random number: `logic.Rng`, or `seed` for one that many places share.
 
 ## drawings
@@ -146,10 +150,14 @@ tools/net-two.sh my_coop "120 20 5"                                       two wi
 bones new my_party --kind party                                           up to sixteen on the host's machine, with a lobby
 bones share my_party                                                      the game with its rooms on one port: any tunnel in front, one link for all
 bones new my_world --kind world                                           a small world on a server, with accounts and saving
+bones new my_town --kind world --walk click                               the same walked with clicks and taps; whoever comes back is known by a key that the machine or browser keeps
 bones run my_world                                                        its server and a player; again: another player; --window to play
 bones run my_world --crowd 100                                            simulated players
 bones stop my_world
+bones pack my_world --server                                              the server alone, one file for any Linux container, with a Dockerfile
+build/realm-data say FOLDER "Update in 5 minutes"                         tells everybody who is in the running world
 ```
+A bad line, tried at home: `BONES_LAG="120 20 5 1" bones run my_world` (ms there and back, jitter, % lost, % twice). A server of yours anywhere, full of players: `build/swarm visit url=udp://ADDRESS:PORT key=KEY game=my_world players=30` ([swarm](../tools/swarm/README.md)). A test that nothing players own is made or lost, whatever comes twice, late or in a crash: `realm.trial`.
 A fault of last night on a server: start it with `--record FOLDER`; `--replay FOLDER` then plays the same again without sockets, hundreds of times as fast, and names the first tick, thing and number that come out otherwise; `--replay-thing 17` follows one thing. A recording is data about people: names and messages are in it only with `--record-words`, passwords and keys never (`bones guide realm`, "A recording, to find a fault").
 Say how many players it carries only with numbers you measured, and say how.
 
@@ -165,26 +173,27 @@ bones scene near GAME --name well               what stands around it
 bones scene edit GAME --say "move well by 2,0,0; set lamp light.power=8"
 bones scene undo GAME
 ```
+**By hand:** in a build for trying, F2 (or two fingers held) stops the round, and what one drags changes its own lines of the file: `entity barrel at=5.2,0,3.4` becomes `at=1.3,0,14.03`. What a rule places stays with its rule until "Set free" makes `spot at=…` lines of `place row of 3 …`. In a browser the tool that opened the page writes the file. Not in a game with several players, nor in builds for players.
 The same tree twenty times looks unfinished: write `vary` beside `terrain`, and give a `path` something to be laid with: `path points=0,20;0,-8 width=2 of=stones` (cobbles, planks). What covers the ground, plants, the hour and the weather: `bones guide ground`.
 
 Every block at work: `games/scene_view/assets/yard.scene`. `bones scene guide` prints the edit and place commands. Give places as relations ("place along the street, every 6 m"), not as numbers: the rules keep them true.
 
 ## library
 packages: asset
-about: ready models, materials, decals, effects and sounds, found by words
+about: ready models, materials, decals, effects, sounds and tunes, found by words
 Look here before you make something. Everything is small text you may change after copying.
 ```
 bones assets search "something to sit on"       names, sizes and a picture
 bones assets show chair                         one entry closely
 bones assets use chair GAME                     copies it into games/GAME/assets, with the line for a scene
-bones assets sheet models                       everything of a kind; also materials, decals, effects, sounds
+bones assets sheet models                       everything of a kind; also materials, decals, effects, sounds, tunes
 ```
 For files from elsewhere: `bones assets check|info|convert FILE`, with .fbx, .glb, .gltf, .obj, .stl or .ply, and .bvh for motion capture. `check` says whether the file is correct and whether the shape is sound: holes, faces turned inwards, two colours in one plane, a size that is a unit off. To add your own: the file under `library/KIND/`, a line in `library/words/KIND.txt`, `bones assets index`. A file that holds several things gives one of them to a scene with `model file=props.glb part=barrel`.
 
 ## models
 packages: model
 about: shapes from text recipes
-A recipe is a short text that becomes a mesh with materials. `bones model guide` prints the one page to begin with, `bones model guide shapes,changes` single topics in full, `bones model guide lowpoly` the rule of a set with few flat faces. Finely detailed, with painted maps and a skeleton, for what is looked at closely: `bones sculpt guide`; for everyday things stay here.
+A recipe is a short text that becomes a mesh with materials. `bones model guide` prints the one page to begin with, `bones model guide shapes,changes` single topics in full, `bones model guide lowpoly` the rule of a set with few flat faces. Finely detailed, with painted maps and a skeleton, for what is looked at closely: `bones sculpt guide`; for everyday things stay here. `dirt=#c8d2d8` on `style`, a part or a `material` is the colour of what gathers in corners.
 ```
 bones model look games/NAME/assets/chair.txt    turntable, 40 pixels with an outline, and report: open seams, floating or too thin parts, triangles; --draft is quicker, --large shows small detail
 bones model view FILE --view "35 20" --zoom 2   one closer picture
@@ -201,6 +210,7 @@ bones model view FILE --variants LIST --save games/NAME/assets/all.png   one rec
 Few faces: `style art=low-poly` in a recipe builds it in flat faces and one material; `lods` and `export --lods` build its far levels anew from the recipe, whole and coarser, instead of thinning them out. Ten ready ones in one hand: `bones assets search "low poly barrel"`.
 A line such as `must seat.top < 0.5`, `must leg on ground` or `must open clear` is a promise: `look` and `check` measure it and say when it is broken (`bones model guide promises`).
 Recipes share a body with a line `use parts/body.txt`, and `use barrel` brings a model of the library: `bones model guide use`. In a scene: `model file=chair.txt with="height=0.9"`; what the recipe uses and prints lies in the assets too. For other programs, or for levels of detail in a big world: `bones model export FILE --lods 1,0.3,0.08 --save build/chair.glb`. Every part is a node there, with its name and pivot; `--list` prints them, `bones model guide export` says more. Rims, inlays and other thin trim that break in a level get the mark `keep` on their line.
+For a page: `bones model export FILE --for web --save build/chair.glb`, about a third of the bytes, and it says what the file weighs and takes on the card. A kit: `bones model export barrel,crate,chest --atlas --save build/kit.glb`, each a part under its own name on one set of maps; `--no-maps` for plain colours that the game paints itself.
 A list has one variant a line, `red-king body=#c02030 height=1.4`; `bones model guide variants` says more. `bones model export FILE --variants LIST --save FOLDER` writes a .glb of each, and `bones model check FILE --variants LIST` says which are sound. All pictures have one scale; `--base 38` makes them for a board on which a base is 38 pixels wide.
 
 ## materials
@@ -223,13 +233,15 @@ bones character new hero --look facet                 a game with one figure to 
 bones character sheet hero                            the figure from all sides; --view portrait,nape,hands for parts, larger
 bones character describe "tired old wizard, blue robe"   somebody from a sentence: picture and recipe
 bones character check hero                            faults: what comes through clothes, budgets, flicker
-bones character film hero --move wave                 a move from start to end
+bones character film hero --move wave                 a move from start to end; --move moves.txt:salute: a recipe of yours, below its line `=== salute`
 bones character list haircuts --look facet            what there is, with pictures: wardrobe, gear, poses, moods, moves
 bones character words face                            looks a word up
 ```
-Not only people: "frog man in a cloak" has the head of an animal (`animal_head kind=`), "stone golem with moss on its shoulders" is built from boulders (`golem`), "small and round" has large eyes (`body proportions=round`); `headwear kind=` has nineteen hats and helmets. A cloak or a long skirt hangs and swings by itself. Low-poly people (`look facet`) have new heads and hair since 0.9, and a `seed` deals other people than before. Hair also `bald`, `balding`, `choppy`; `hair crop grey=0.4 thin=0.6` greys and recedes. Figures of pixel art in a 3D world: `standee coat=#a03840 hat=#708090 clip=walk high=1.8` in a scene.
+Not only people: "frog man in a cloak" has the head of an animal (`animal_head kind=`), "stone golem with moss on its shoulders" is built from boulders (`golem`), "small and round" has large eyes (`body proportions=round`); `headwear kind=` has nineteen hats and helmets. A cloak or a long skirt hangs and swings by itself. `face female=0..1`, `taper`, `arch` and `throat` shape a natural face (`look real`). Hair also `bald`, `balding`, `choppy`; `hair crop grey=0.4 thin=0.6` greys and recedes. Figures of pixel art in a 3D world: `standee coat=#a03840 hat=#708090 clip=walk high=1.8` in a scene.
 Change a line of the recipe and draw again: nothing is built. A slip is answered with its line and the nearest word.
 The player: `kit.Hero.cast(mut k, mut world, "knight", cast.Options { height: 1.75, without: ["sword"] }, at, yaw)`. Your own text goes through `cast.from_text`. In code without kit: `cast.make`, then `cast.Actor`. All moves of `anim` work on all of them.
+A move that goes on until told, such as sitting: `loop FROM TO` in the head of its recipe, and `actor.stop` lets it end; `gaze off` there leaves head and eyes to the move. Something long in both hands: `a.both = .Some(cast.BothHands {})`, then `a.lead("0 at 0.1 1.1 0.3 up 0.2 0.9 0.4; 1 rest")?` while a move plays.
+Whoever speaks: `bones guide voices`.
 From the first figure to a hero, step by step: `docs/CHARACTERS.md`; every word with its range: `docs/CHARACTER_WORDS.md`.
 
 ## effects
@@ -242,7 +254,9 @@ bones vfx review hit_impact    --game, --style cel, --film x.png
 ```
 Once `k.effect("hit", "the sword hits metal")`, then `k.burst("hit", pos)`. In a scene: `effect name=fire`.
 Good: half a metre, brightest in 3 frames, over in 0.4 s, white only in the core. Bad: "huge white explosion": it hides who was hit.
-Browsers without WebGPU show them too since 0.9, moved by the processor: at most 12,288 particles at once, and `collide scene` meets only the ground. `?gpu=webgl2` in the address shows it on any machine.
+A shot that flies and arrives, in a kit game: `k.shoot("bolt", from, to, 20.0)`, then each tick `for a in k.fx.arrivals() { k.burst("sparks", a.at) }`. Marks and signs: `even yes` for `meshes`, the looks `disc hoop dashes square cross arrow`, or a picture of yours (`k.fx.add_picture`, then `picture N`). `shadow no` keeps dust from throwing any. On a torch in a hand: `k.fx.carry` once a picture.
+Without air, as on the Moon: `stage airless` to review it, `sky look=airless` in the scene to have it.
+Browsers without WebGPU move them by the processor: at most 12,288 particles at once, and `collide scene` meets only the ground. `?gpu=webgl2` in the address shows it on any machine.
 A blow, a shot, a blast, a landing or a pick-up needs more than an effect: `bones guide hits`.
 
 ## hits
@@ -276,7 +290,7 @@ if g.level.world.ray(eye, ahead, 80.0, filter) is .Some(h) { let _ = k.hit("shot
 - Look at it in slow steps: `bones sheet NAME --times "2,2.03,2.07,2.1,2.2,2.4" --play "wait 2s, click"`. Does one see where, how hard, from where and what was hit?
 ## sounds
 packages: mixer
-about: sounds from words, and what is wrong with a sound file
+about: sounds from words, tunes from text, and what is wrong with a sound file
 ```
 bones sound render "heavy wooden door slams" --save build/door.wav    report and spectrogram
 bones sound analyse games/NAME/assets/theme.qoa                       loudness, clicks, silence
@@ -284,6 +298,21 @@ bones sound list                                                      presets
 ```
 Two words that each name a sound ("sword whoosh") give one of them, and the command says which: render both and play them together.
 In code: `k.sound("coin", "coin")`, then `k.hear("coin")` or `k.hear_at("coin", pos)`. In a scene: `sound say="crackling camp fire"`.
+- **Never twice the same**: `"boot in dust, varied"`, or `takes 4` in an `.sfx` file, makes four versions. **Not a wall of noise**: `mixer.Play { most: 4 }` plays the four loudest of one sound at once.
+- **From above**, a hero is heard where the camera looks with `KitDesc.ears: .Subject`.
+- **A tune is a text** you can change: voices, key, chords, notes in letters. Copy one with `bones assets search "boss music"`, then in a scene `sound name=harbour file=harbour_morning.tune loop=no`, the last one of a scene plays; in code `k.tune("boss", text)`. Voices marked `with danger` come in at the next bar with `k.layer("danger", foes > 0)`. The grammar: [mixer](../engine/mixer/README.md).
+- **Listen**: `bones sound page games/NAME/assets --save build/sounds.html` has all sounds and tunes on one page to play and mark. `bones sound level games/NAME/assets` brings tunes to one loudness and names sounds that stick out; `bones sound alike a.sfx,b.sfx` says which are taken for each other. The numbers find faults, not beauty: a person has to listen.
+
+## voices
+packages: 
+about: somebody speaks: recorded sentences with moving lips, bubbles and subtitles
+Put recordings (Ogg Vorbis, QOA or WAV) into the game's `assets/voices`:
+```blood
+k.say("voices/hello.ogg", "Good evening!", "Mira")                  // once, when it happens; `true` behind it waits until all have finished
+a.face = anim.Face.of(.Happy).over(k.speaker("Mira", head))         // every tick, `head` a hand above it: voice, bubble and lips have a place
+if !k.saying("Mira") { … }                                          // and k.hush("Mira")
+```
+The second text is what is said, a key of the game's texts, or a file of subtitles (`.srt`, `.vtt`). Without `speaker` the voice comes from nowhere and the words stand at the lower edge. The music goes down meanwhile, and "Voices" and "Subtitles" appear in the settings. Lips are guessed from the sound itself, in any language: jaw and round lips follow well, of the closed lips of m, b and p about half. `games/voices_demo` is all of it. A line of a film: `theatre.Stage.recording`. Without recordings `theatre` lets actors babble a text with its melody.
 
 ## terrain
 packages: terrain
@@ -293,7 +322,7 @@ about: land from words
 ## towns
 packages: town
 about: houses, villages, cities
-`bones town look "timber river village with a chapel and a market"`. Single houses in a scene: `building kind=inn style=timber`; people can walk in. With `breaks=yes` it can be shot to pieces, blown up and burnt down.
+`bones town look "timber river village with a chapel and a market"`. Single houses in a scene: `building kind=inn style=timber`; people can walk in. With `breaks=yes` it can be shot to pieces, blown up and burnt down. A castle with a round great hall and a throne: `castle plan rotunda style stone seed 3` as a line of a town's recipe, or `town.House { kind: "castle", plan: "rotunda", .. }`.
 
 ## figures from files
 packages: cast, gltf
@@ -355,7 +384,14 @@ bones sculpt look build/knight.txt                      eight pictures, and what
 bones sculpt export build/knight.txt --save build/knight.glb
 bones sculpt export build/knight.txt --piece helmet --save build/helmet.glb      a line `wear helmet …` in the text says which parts
 bones sculpt export build/knight.txt --exact --save build/knight.glb      maps as PNG to paint on, nearly twice the bytes
+bones sculpt export build/knight.txt --for web --save build/knight.glb      for a page: a third of the bytes; --map 2048 for what is seen from within a metre
+bones sculpt export build/knight.txt --piece all --save "build/knight_{piece}.glb"      every piece of armour a file
+bones sculpt look build/knight.txt --view 35:30 --beside ref.png      from the place of a reference picture, both on one sheet
 ```
+- **States in one text**: `param wreck=no`, `if wreck` with lines below it, `make crashed wreck=yes`; then `--with crashed` for `look` and `export`. `use pod` puts another text before this one.
+- **What the game paints or needs to find**: `mat accent #b03418 dye` stays a material of its own, `clear=0.5` is glass, `point muzzle at=(0,1.2,-0.8) to=(0,1.2,-2) bone=hand_r` an empty node: `anim.Acting.at(own, model, "muzzle")`.
+- **Creatures move**: `bone` lines, one `leg` line for each pair, one `gait` line; the ground passes at stride / (duty x time) metres a second. `clip attack 1.1` with moments below it is a blow: `bones sculpt look x.txt --clip "attack 0.5"`. `anim.Own` plays them by name.
+
 Walls, windows and gates that fit each other, on one set of maps: a line `module` for each, as in `library/sculpts/masonry.txt`; a scene takes one with `model file=masonry.glb part=window`. Ground that fits itself: `tile=1.2,1.2`, as in `library/sculpts/ground.txt`.
 
 ## building from pieces
@@ -428,8 +464,10 @@ g.screens.open(mut g.k, "shop")                  // from your rules; also shut, 
 **Values**: `{coins}`, `{time:clock}`, `{time:lap}`, `{speed:1}`, `{share:%}`, `{boss.name}`, `{nr}` the row. `if=quest` shows a line only then: `if="coins>=5 and !sold"`. `tip="words"` on any part.
 **Colours** `tone=`: `accent good warn danger quiet`, `common uncommon rare epic legendary`, `#ffcc00`.
 **Pictures**: every `icon=` takes an icon of the engine or a file: `icon=bread` is assets/bread.png. Small ones keep their pixels sharp.
+**Larger sets**: `slot … right=menu over=seen` tells the right button and the pointer: `did("menu")`, `g.screens.over("seen")`. `icon=things:sword` is one part of a sheet, `assets/things.png` with its `.json`. `field secret` hides a password, `field focus` has the cursor when it comes up; `g.screens.write("chat", "line", "")` empties one, `g.screens.choose("bag", "it", 0)` chooses a row. `case=as-written` keeps small letters where a theme writes capitals, `fixed` holds a form in its place.
+**Drawn by you**: `look=orb` on a button, a slot, a window or any box, then `g.screens.look(mut g.k.ui, "orb") { c, own => … }`: only the drawing is yours, keys, touch and focus stay. In code `u.look_last`.
 **Your own part**, used like any other: `part price` on the left edge, its lines below, then `price of=12`, where it says `{of}`.
-**The look** is the theme's: `KitDesc.theme`, see bones guide interface. Texts `"@key"` come from the game's words.
+**The look** is the theme's: `KitDesc.theme`, see bones guide interface; one of your own, before a game has it: `bones ui look my_game/bag --theme my.theme`. Texts `"@key"` come from the game's words.
 
 ## equipment
 packages: logic
@@ -524,6 +562,9 @@ about: widgets that fit every screen
 `k.ui` draws widgets by name, sized in units that fit every screen. `bones state` shows a note `interface` with clipped, overlapping, off-screen, too small or
 low-contrast widgets of the present frame; `bones preflight GAME --only interface` looks at every screen at five sizes.
 **One look for title, menus, counters and end**: `KitDesc.theme: "Timber"`, or Midnight, Parchment, Redline, Meadow, Relay, Lagoon, Brass, Neon, Chalk, Blocks, Comic, Arcade, Plain; each brings its letters, frames, buttons, movements and sounds. Without a name the game gets one that suits it, and a line of the console says which. Your own is a few lines of text in the same field. Letters set free, turned, bent or dancing: `Canvas.free`, `Canvas.letters`.
+**The pause page**: a world shared with others goes on behind it with `KitDesc.pause: .Runs`; with `.Own` the page is yours: `k.actions.pressed("pause")`, `k.lay_aside(true)`, `k.show_settings()`.
+**What can be done with a thing**: `KitDesc.right_button: true`, then `k.spot(id, box)` each tick for what can be pointed at, and `if k.right_clicked() { if k.under() is .Some(u) { k.offer(u.id, "Old door", ["Open", "Knock"]) } }`; `k.offered()` gives thing and line. A finger that rests half a second is the right button.
+**Players who hear the screen**: in browsers screen readers read every menu made with `ui`, without a line from you. Give a button that is only a picture a name or a `tip=`, and say what only the picture shows: `k.announce("Goal! 2 to 1")`. Native games are silent for readers.
 **Marks in the world**, one line each, in `step`. Each player of a split screen sees them in their part:
 ```blood
 if g.k.prompt_at(feet, chest, "use", "Open") { .. }   // the key and "Open" over the nearest; hold: 0.8 for a long press; every tick
@@ -592,14 +633,15 @@ bones organ demo glow                           games/glow_demo, to play it
 packages: gfx
 about: measuring, and the budget
 `bones profile GAME --save` measures CPU zones and GPU passes and names the worst; the next run compares. `bones profile GAME --web` does it in Chrome, as a player has it (`docs/PERFORMANCE.md`). Goal: 16 ms for a whole frame at 1080p on an M4.
-Measure only while the machine is quiet; the report says when it is not.
-**Edges in motion** cost: `KitDesc.taa: true` keeps them calm for about half a million pixels more. `one_sample: true` beside it takes a sixth to a fifth off the graphics card's time (measured on an RTX 5090 only), and thin bright lines flicker more while the camera turns: for dense scenes on weak cards, not for wires and grass.
+**Other numbers**: `bones measure -- COMMAND` waits until nobody builds and keeps it so; two builds only by turns, never one after the other: `bones measure --pair A -- B`.
+**Edges in motion**: `KitDesc.taa: true` keeps them calm for about half a million pixels more. `KitDesc.one_sample: true` draws one sample a pixel instead of four, with `taa` or alone (`fxaa` smooths the edges then): on phones up to half of a picture's time. Thin bright lines flicker more: not for wires and blades of grass.
+**A weak card** gets a step below Low by itself, with a line in the log; `KitDesc.lean = false` forbids it: `bones guide phones`.
 **Without a graphics card** the game draws plainer by itself, natively too, and one line of the console says so. To see there what players with a card see, only slowly: `BONES_GPU=card tools/shot.sh GAME build/a.png 60`, or the same word in front of the built game. `bones screenshot` hands it on too.
 
 ## many things
 packages: gfx, mat
 about: thousands of copies, or thousands of things that each have a shape of their own
-- **Copies of one shape**: `k.batch.push_all(id, n) { … }` for what moves in every picture, `batch.place(id, places)` once for what stands. Coarser meshes for the far ones come by themselves.
+- **Copies of one shape**: `k.batch.push_all(id, n) { … }` for what moves in every picture, `batch.place(id, places)` once for what stands. Coarser meshes for the far ones come by themselves; `batch.detail = 2.0` takes them twice as early. Your own: `model.Levels.of(m, [0.4, 0.15])` works them out, `batch.add_levels` takes them, and `batch.add_tiles` a ground in tiles, each with its own detail.
 - **Different things, each with a mesh or a material of its own**: give all of them to `batch.add_mesh` or `batch.add` before the first picture and `place` them in one go; what comes by the hundred shares its buffers. Some thousands are fine; with 64,000 a start takes six seconds, so make meshes and materials shared where the eye does not see it.
 - **Shaders of your own on many things**: `mat.Painter`, with `place` for what stands and `push_all` for what moves. It sends only what changed.
 - **What stands stays cheap**: a shadow map that would show the same again is not drawn again.
@@ -624,6 +666,7 @@ entity pond at=20,0,-10
 Save the scene while the game runs, and it follows. `bones scene blocks` has every field.
 - **Night**: things keep enough light to play in. `sky black=1` takes that away, for horror, and for lamps that shall be all there is. A `mesh` with `glow` lights the ground round it at night.
 - **From code**: `KitDesc.look: "moonlit"`; while it runs `k.wear(sky.Look.named("storm") ?? sky.Look {})`. Mist, two colours of fog: `sky fog_near=#e8c8a0 fog_far=#7a90b0`.
+- **The Moon, Mars**: `sky look=airless weight=0.165` is a black sky with hard shadows, dust in arcs, slow falls and people who lope; `air=` and `weight=` also stand alone (`sky look=desert air=0.01 weight=0.38`). In a land recipe `craters many=0.6 smallest=8 largest=300 worn=0.8` strews impacts, `crater` digs one, `ground kind=mud rays=0.9` lays bright rays round the young ones. `games/show_moon` is a walk there.
 - **Is it any good with other seeds?** `bones world many "alpine valley with a lake"` shows 24 beside each other and says what is wrong and what is dull.
 - **A land that never ends**, places by wish, roads and villages on one map: `bones guide worlds`. The land itself from a sentence: `bones guide terrain`.
 
@@ -669,10 +712,11 @@ entity giant at=4000,300,-9000
 ## dungeon
 packages: dungeon
 about: crypts, sewers, mines, bunkers and space stations in 3D, with locks, keys, foes and lamps; new ones from every seed
-`dungeon.Recipe.describe("a small dark crypt on two storeys with three locked doors").build()` in code. A recipe is text too, so a level may lie in `assets` and rooms may be drawn by hand:
+`dungeon.Recipe.describe("a grand crypt on two storeys with three locked doors").build()` in code. **Say `grand`**: round halls, courts under the sky, galleries with stairs and a great hall as the goal; in a recipe `grand yes`. A recipe is text too, so a level may lie in `assets` and rooms may be drawn by hand:
 ```
 dungeon The Undercroft
 style crypt
+grand yes
 gate stair up=6 turn=20
 room vault for=treasury A=altar o=pillar
   #########
@@ -681,7 +725,7 @@ room vault for=treasury A=altar o=pillar
   +.......#
   ####++###
 ```
-A line `plan ring` (or `wings`, `hub`, `court`, `hall`) says what the whole level is; without it the seed picks, so levels differ in kind. `d.map(0)` prints a storey in letters, `d.notes` says which wish found no room. A seed gives another level than in 0.8. `r.builder()` makes the next level in steps of a millisecond while this one is played.
+A line `plan ring` (or `wings`, `hub`, `court`, `hall`, and with `grand` `citadel`, `cloister`, `nave`, `rotunda`) says what the whole level is; without it the seed picks, so levels differ in kind. `d.map(0)` prints a storey in letters, `d.notes` says which wish found no room. `r.builder()` makes the next level in steps of a millisecond while this one is played.
 Twenty-four of them in one picture, with what is dull about each: `bones world many "flooded crypt"`.
 Seen from above in 2D it is `bones guide levels`; its place in a land comes from `bones guide worlds`.
 
@@ -708,9 +752,33 @@ about: building for the browser, publishing, and what the web build needs
 **To publish it**: `tools/pack.sh GAME "Title"` makes `build/release/GAME`: a program for this machine, and a zip of the page for any host of plain files (itch.io, GitHub Pages).
 `bones screenshot GAME --web` builds and films the browser version and fails on any GPU error. Browsers allow 8 storage buffers per stage and 4 bind groups, want
 `(a & b) << c` with its parentheses, and may run only one thread, on hosts like GitHub Pages always so on a first visit: keep loading light.
-**To start soon**: the first picture waits for the shaders and models that it shows, so show little first, a title before the land. What a scene does not use (lamps with shadows, fog, glass) is left out of its shaders, and what comes later is made behind the game. Pictures of a `.glb` are decoded beside it. The second visit finds models, land and people in the browser's store, by itself; `bones playtest GAME --web` and a look at the page with an empty profile show the first. A long start says on the console what it waited for.
+**Settings in a link** count only as far as they change the look (`BONES_QUALITY`, `BONES_STYLE`, `LANG_CODE`), invite to a room, or are named by the game in a remark of its `package.blood`: `// web_settings: ["LEVEL", "SEED"]`. A server or a script never comes from a link; the page says it: `<meta name="bones-set" content="REALM_URL=wss://play.example.org">`. On `localhost` all count; `http://players.localhost:PORT` shows what players get.
+**To start soon**: the first picture waits for the shaders and models that it shows, so show little first, a title before the land. What a scene does not use (lamps with shadows, fog, glass) is left out of its shaders, and what comes later is made behind the game. Pictures of a `.glb` are decoded beside it. What is new in the middle of play, such as a model with a shader of its own, appears a moment later and stops nothing. The second visit finds models, land and people in the browser's store, by itself; `bones playtest GAME --web` and a look at the page with an empty profile show the first. A long start says on the console what it waited for.
 **Without WebGPU** a player's browser draws through WebGL2 by itself, particle effects too; fluids, bounced light and the grass of `foliage` are left out. Look at yours with `?gpu=webgl2` in the address; what it costs: `skills/bones/references/web.md`.
 **To drive the page yourself** over `BONES_LINK`, build it with `BONES_AGENT=1 tools/build-web.sh GAME`: a plain build leaves the package `agent` and its link out. The tools of `bones` build their own copy with it.
+
+## phones
+packages: 
+about: a game that runs well in the browser of a phone: what to do, what it costs, how to try it
+A game of `kit` already has sticks and buttons for the thumbs, keeps clear of the notch, saves when the player leaves, keeps the screen on and goes on the Home Screen with `games/NAME/icon.png`: on an iPhone the only way to the whole screen. The same game as an app: `bones help phone`, [iPhone](PHONES.md), [Android](PHONES_ANDROID.md).
+**The card is short first, not the processor.** Dear is what covers many pixels, not what has many triangles:
+1. **Large see-through layers** are the dearest thing: glow, smoke, mist, water one behind the other. Take fewer and thicker ones, and make the glow stronger by the same factor.
+2. **Ground and sky** cost, trees cost almost nothing. Let water look at the scene behind it only where one sees that.
+3. **One sample a pixel**: `KitDesc.one_sample: true`. It took a flying game on an iPhone from 31 to 59 pictures a second; thin bright lines get rougher.
+4. **The step below Low** comes by itself where even Low is too much: one sample, no glow, no shade in corners, coarser clouds, the short light, and an even 30 if 60 are too many. It says so in the log and begins with it the next time. `BONES_LEAN=1` shows it, `KitDesc.lean = false` forbids it.
+5. **The short light**: the sun's shadow takes fewer looks, lamps shine without shadows, wet ground mirrors nothing. A pixel then takes about a seventh of the steps. `BONES_SHORT=1` shows it alone; for a link to players name it in `web_settings`.
+6. **A small first picture**: a title before the land. Safari makes shaders one by one, a large one in most of a second, and the first picture waits only for what it shows. Export models with `--for web`.
+7. **Save at every step that counts.** The browser may take the card away: the game gets one last frame with `app.EV_BLUR`, then the page loads anew.
+
+| Measured, 1280x590, Low | iPhone 15 Pro Max, Safari's engine | Android of the middle class, Mali-G615, Chrome |
+| --- | --- | --- |
+| `start_tiles`, all pixels | 60 | 60 |
+| `start_third` | 36 | 13 |
+| `start_third` with the short light | 60 | 21 |
+| first visit to `start_third`, later ones | 13 s, 0.7 s | not measured |
+
+So a flat game runs everywhere, a village in 3D on a strong phone. Aim at 60 there and at an even 30 on weaker ones.
+**Try it** on the PC first: `bones screenshot NAME --web`, then the page with `?BONES_SIZE=1280x590&BONES_QUALITY=0`. On the phone it has to come over https, or it draws without WebGPU: put the folder of `bones pack NAME` on any host. Look at the densest place, and at night, for five minutes: a warm phone gets slower. To compare, name a word for each switch of yours in `web_settings` and open the page with and without it.
 
 ## puppets
 packages: puppet, sprite

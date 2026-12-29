@@ -1,0 +1,151 @@
+namespace gputest
+
+// What `mat.Painter` leaves out of a view, in which order it draws the rest, and which shadow maps may rest while it casts.
+
+/// How many copies each `draw_indexed` in these words draws, in order.
+fn copies_in(w: [u32]) -> Vec<u32> {
+    let after: [u64; 21] = [0, 0, 1, 0, 4, 3, 6, 4, 4, 5, 2, 2, 0, 1, 3, 2, 5, 12, 12, 13, 3]
+    let (at, out): (u64, Vec<u32>) = (0, [])
+    while at < w.len() {
+        let op = w[at]
+        if op == 9 { out.push(w[at + 2]) }
+        at += 1 + if op == 1 { 7 + w[at + 1].to_u64() * 8 } else if op == 3 { 3 + w[at + 3].to_u64() } else { after[op.to_u64()] }
+    }
+    out
+}
+fn sum_all(v: [u32]) -> u32 {
+    let n: u32 = 0
+    for x in v { n += x }
+    n
+}
+fn stand_at(x: f32, y: f32, z: f32) -> math.Mat4 { math.Mat4.from_translation(math.Vec3.new(x, y, z)) }
+/// One picture from the middle of the world towards -Z, and the copies that the camera's pass and all shadow passes drew.
+fn look_round(mut f: gfx.Frame, mut p: mat.Painter, i: u32, eye: math.Vec3) -> (Vec<u8>, Vec<u32>, u32) needs { rhi.Host } {
+    p.upload()
+    f.begin(SIDE, SIDE, i.to_f64() / 60.0, gfx.Camera { eye, target: eye.add(math.Vec3.NEG_Z) }, gfx.Environment { sun_dir: math.Vec3.new(0.2, 0.9, -0.3), shadow_distance: 40.0, fog_density: 0.0 }, [])
+    let c = rhi.Cmd.new()
+    for v in f.shadows() {
+        f.begin_shadow(mut c, v)
+        p.cast(mut c)
+        c.end()
+    }
+    let shadows = sum_all(copies_in(c.words))
+    let from = c.words.len()
+    f.begin_opaque(mut c)
+    p.draw(mut c)
+    let drawn = copies_in(c.words[from..c.words.len()])
+    c.end()
+    f.skip_late(mut c)
+    f.finish(mut c)
+    assert c.submit()
+    assert rhi.take_error() == ""
+    (rhi.read_pixels(rhi.SCREEN, SIDE, SIDE, true), drawn, shadows)
+}
+test "unseen: a painter leaves out what lies behind the eye, and the picture and its shadows stay the same" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        // The same things twice; the second painter has a shader that may move them anywhere, so it leaves out none.
+        let shown: Vec<Vec<u8>> = []
+        for anywhere in [false, true] {
+            let f = plain()
+            let p = mat.Painter.new(f)
+            let code = "fn surface(in: SurfaceIn) -> Look { return look(in.tint, in.normal, 0.8, 0.0); }\n"
+            let k = p.custom(p.shader("look", if anywhere { "${code}fn displace(in: VertexIn) -> vec3f { return in.local; }\n" } else { code }), .None)
+            // Flat cards, for of them the normal that `displace` works out anew is the same.
+            let (tree, floor) = (p.mesh(facing_card(0.5)), p.mesh(geo.box(math.Vec3.new(60.0, 0.2, 60.0))))
+            for i in 0..200u32 {
+                let a = i.to_f32() * 0.0314159
+                p.push(tree, k, stand_at(a.sin() * 9.0, 0.5, a.cos() * 9.0))
+            }
+            // Between the sun and what is in view, and high above it: nobody sees it, only its shadow.
+            p.push(tree, k, stand_at(2.67, 12.0, -10.0).mul(math.Mat4.from_scale(math.Vec3.splat(3.0))))
+            p.push(floor, k, stand_at(0.0, -0.1, 0.0))
+            for i in 0..3u32 {
+                let (px, drawn, shadows) = look_round(mut f, mut p, i, math.Vec3.new(0.0, 1.6, 0.0))
+                assert if anywhere { sum_all(drawn) == 202 } else { sum_all(drawn) < 110 && sum_all(drawn) > 20 }
+                assert i > 0 || shadows > 0
+                shown.push(px)
+            }
+            p.free()
+        }
+        for i in 0..3u64 { assert widest(shown[i], shown[i + 3]) <= 2 }
+    }
+}
+test "unseen: a painter draws the wall before what it hides, and the floor last" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let p = mat.Painter.new(f)
+        let k = p.custom(p.shader("look", "fn surface(in: SurfaceIn) -> Look { return look(in.tint, in.normal, 0.8, 0.0); }\n"), .None)
+        // One floor, three things far away, two walls near the eye: made and pushed in the wrong order.
+        let (floor, far, wall) = (p.mesh(geo.box(math.Vec3.new(30.0, 0.2, 30.0))), p.mesh(geo.sphere(1.0, 12)), p.mesh(geo.box(math.Vec3.new(4.0, 3.0, 0.2))))
+        p.push(floor, k, stand_at(0.0, -0.1, 0.0))
+        for x in [-2.0f32, 0.0, 2.0] { p.push(far, k, stand_at(x, 1.0, -11.0)) }
+        for x in [-2.0f32, 2.0] { p.push(wall, k, stand_at(x, 1.5, -4.0)) }
+        let (_, drawn, _) = look_round(mut f, mut p, 0, math.Vec3.new(0.0, 1.6, 0.0))
+        assert drawn == [2, 3, 1]
+        p.free()
+    }
+}
+test "unseen: from inside a closed box a painter shows its walls, from outside it draws no far side" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        for inside in [false, true] {
+            let f = plain()
+            let p = mat.Painter.new(f)
+            // It says itself which side it shows: red for a far one.
+            let k = p.custom(p.shader("look", "fn surface(in: SurfaceIn) -> Look { var s = look(vec3f(0.0), in.normal, 0.5, 0.0); s.unlit = 1.0; s.emissive = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), in.front); return s; }\n"), .None)
+            p.push(p.mesh(geo.box(math.Vec3.splat(2.0))), k, stand_at(0.0, 0.0, if inside { 0.0 } else { -4.0 }))
+            for i in 0..3u32 {
+                let (px, _, _) = look_round(mut f, mut p, i, math.Vec3.ZERO)
+                let m = middle(px)
+                assert if inside { m.r > m.g + 100 } else { m.g > m.r + 100 }
+            }
+            p.free()
+        }
+    }
+}
+test "unseen: shadow maps rest while all that a painter casts into them stands still" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        // The middle one begins to turn with picture 12. A shader that asks for the time never rests.
+        for stirs in [false, true] {
+            let f = plain()
+            let p = mat.Painter.new(f)
+            let code = "fn surface(in: SurfaceIn) -> Look { return look(in.tint, in.normal, 0.8, 0.0); }\n"
+            let k = p.custom(p.shader("look", if stirs { "// @reach 0.2\n${code}fn displace(in: VertexIn) -> vec3f { return in.local + vec3f(0.0, sin(in.time) * 0.2, 0.0); }\n" } else { code }), .None)
+            let (thing, floor) = (p.mesh(geo.box(math.Vec3.splat(0.8))), p.mesh(geo.box(math.Vec3.new(30.0, 0.2, 30.0))))
+            let _ = p.place(floor, k, [stand_at(0.0, -0.1, 0.0)], [])
+            let cast: Vec<u32> = []
+            for i in 0..20u32 {
+                p.clear()
+                for x in 0..5u32 { p.push(thing, k, stand_at(x.to_f32() * 1.5 - 3.0, 0.4, -6.0).mul(math.Mat4.from_rotation_y(if x == 2 && i >= 12 { i.to_f32() * 0.2 } else { 0.0 }))) }
+                cast.push(cast_words(mut f, mut p, i))
+            }
+            for i in 7..12u64 { assert (cast[i] == 0) == !stirs }
+            for i in 13..20u64 { assert cast[i] > 0 }
+            p.free()
+        }
+    }
+}
+/// How many copies the shadow passes still draw once the frame has taken out those that would show the same.
+fn cast_words(mut f: gfx.Frame, mut p: mat.Painter, i: u32) -> u32 needs { rhi.Host } {
+    p.upload()
+    f.begin(SIDE, SIDE, i.to_f64() / 60.0, gfx.Camera { eye: math.Vec3.new(0.0, 1.6, 0.0), target: math.Vec3.new(0.0, 1.0, -6.0) }, gfx.Environment { sun_dir: math.Vec3.new(0.4, 0.8, 0.5) }, [])
+    let c = rhi.Cmd.new()
+    for v in f.shadows() {
+        f.begin_shadow(mut c, v)
+        p.cast(mut c)
+        c.end()
+    }
+    f.begin_opaque(mut c)
+    let before = sum_all(copies_in(c.words))
+    p.draw(mut c)
+    let drawn = sum_all(copies_in(c.words)) - before
+    c.end()
+    f.skip_late(mut c)
+    f.finish(mut c)
+    assert c.submit()
+    assert rhi.take_error() == ""
+    sum_all(copies_in(c.words)) - drawn
+}

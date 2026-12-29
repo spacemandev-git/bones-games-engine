@@ -1,0 +1,150 @@
+namespace gfx
+
+// Where the things of one mesh stand, for whoever draws them without a `Batch`, as `mat.Painter` does. What a view leaves out, what comes first and whether the eye is outside
+// is asked here of the same functions as in the batch. Things are words: three rows of a matrix come first, and `stride` words further on the next thing begins.
+
+/// How large a mesh is.
+@derive(Copy) pub struct Bulk { pub centre: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, pub half: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, pub radius: f32 = 0.0, pub triangles: u32 = 0 }
+pub fn Bulk.of(m: geo.Mesh) -> Bulk {
+    if m.vertex_count() == 0 { return Bulk {} }
+    let box = m.bounds()
+    let centre = box.min.add(box.max).scale(0.5)
+    let radius: f32 = 0.0
+    for i in 0..m.vertex_count() { radius = std.f32.max(radius, m.at(i).distance(centre)) }
+    Bulk { centre, half: box.max.sub(box.min).scale(0.5), radius, triangles: m.triangle_count().to_u32() }
+}
+/// A ball for every thing, one for every `CHUNK` of them, and the smallest radius in each chunk.
+pub struct Places { balls: Vec<Ball> = [], chunks: Vec<Ball> = [], least: Vec<f32> = [] }
+
+/// Things `from` up to `to` are others than before.
+pub fn Places.renew(mut p: Places, b: Bulk, w: [u32], stride: u64, from: u64, to: u64) {
+    while p.balls.len() < to { p.balls.push(Ball { at: math.Vec3.ZERO, radius: 0.0 }) }
+    for i in from..to {
+        let m = [std.f32.from_bits(w[i * stride + k]) for k in 0..12u64]
+        let (x, y, z, c) = ([m[0], m[4], m[8]], [m[1], m[5], m[9]], [m[2], m[6], m[10]], b.centre)
+        p.balls[i] = Ball { at: math.Vec3.new(x[0] * c.x + y[0] * c.y + z[0] * c.z + m[3], x[1] * c.x + y[1] * c.y + z[1] * c.z + m[7], x[2] * c.x + y[2] * c.y + z[2] * c.z + m[11]), radius: b.radius * widest(x, y, z) }
+    }
+    for k in from / CHUNK..(to + CHUNK - 1) / CHUNK {
+        let all = p.balls[k * CHUNK..std.num.min((k + 1) * CHUNK, p.balls.len())]
+        let (whole, least) = (all[0], all[0].radius)
+        for q in all {
+            whole = joined(whole, q)
+            least = std.f32.min(least, q.radius)
+        }
+        while p.chunks.len() <= k {
+            p.chunks.push(whole)
+            p.least.push(least)
+        }
+        p.chunks[k] = whole
+        p.least[k] = least
+    }
+}
+/// Only the first `n` are left.
+pub fn Places.shorten(mut p: Places, n: u64) {
+    p.balls.truncate(n)
+    p.chunks.truncate((n + CHUNK - 1) / CHUNK)
+    p.least.truncate((n + CHUNK - 1) / CHUNK)
+}
+/// The rows of the first `n` things that a view shows go to `rows`: what is out of sight or too small to notice is left out, but for a few triangles between others that come
+/// along. The answer says when it is their turn in the camera's pass, the smallest first; none when nothing is left. `swell`: how many times larger than its mesh a thing may be, where its shader moves the corners.
+pub fn Places.seen(p: Places, v: View, b: Bulk, w: [u32], stride: u64, n: u64, swell: f32, mut rows: Vec<(u32, u32)>) -> Option<u64> {
+    let gap = (DRAW_WORTH / std.num.max(b.triangles, 1)).to_u64()
+    let (begin, near) = (rows.len(), 1.0e12f32)
+    for k in 0..(n + CHUNK - 1) / CHUNK {
+        let whole = p.chunks[k].swollen(swell)
+        if !v.sees(whole.at, whole.radius) { continue }
+        near = std.f32.min(near, v.begins(whole))
+        let all = v.holds(whole.at, whole.radius) is .Whole && v.notices(whole, p.least[k])
+        for i in k * CHUNK..std.num.min((k + 1) * CHUNK, n) {
+            let q = p.balls[i].swollen(swell)
+            if !all && !v.sees(q.at, q.radius) { continue }
+            let last = rows.len()
+            if last > begin && i - rows[last - 1].1.to_u64() <= gap { rows[last - 1].1 = i.to_u32() + 1 } else { rows.push((i.to_u32(), i.to_u32() + 1)) }
+        }
+    }
+    if rows.len() == begin { return .None }
+    let first = rows[begin].0.to_u64()
+    let low = if stand_of(w, first * stride, b.centre, b.half) is .Some(s) { v.lies(s.half, p.chunks[first / CHUNK].radius, s.at.y + s.half.y) } else { 0 }
+    .Some(low | v.step(near).to_u64() << 32)
+}
+/// Whether the eye is outside of all things of these rows, none of which is a mirror image: then nobody sees the far sides of a closed mesh.
+pub fn Places.outside(p: Places, v: View, b: Bulk, w: [u32], stride: u64, rows: [(u32, u32)]) -> bool {
+    for r in rows {
+        if v.outside(p.chunks[r.0.to_u64() / CHUNK..(r.1.to_u64() + CHUNK - 1) / CHUNK]) { continue }
+        for i in r.0.to_u64()..r.1.to_u64() {
+            if v.outside(p.balls[i..i + 1]) { continue }
+            if !(if stand_of(w, i * stride, b.centre, b.half) is .Some(s) { v.beside(s) } else { false }) { return false }
+        }
+    }
+    true
+}
+/// What a shadow map shows of these things, as a sum for `rhi.Cmd.still`: whatever moves where the map does not reach leaves it as it was. `rows` as `seen` gives them.
+pub fn Places.sum(p: Places, v: View, w: [u32], stride: u64, swell: f32, rows: [(u32, u32)], sum: u64) -> u64 {
+    let out = sum
+    for r in rows { for i in r.0.to_u64()..r.1.to_u64() {
+        let q = p.balls[i].swollen(swell)
+        if v.holds(q.at, q.radius) is .Out { continue }
+        for k in 0..stride { out = mixed(out, (if k < 12 { about(w[i * stride + k]) } else { w[i * stride + k] }).to_u64()) }
+    } }
+    out
+}
+/// One more number in such a sum. It is never 0, which would say that something moves.
+pub fn summed(sum: u64, x: u64) -> u64 { std.num.max(mixed(sum, x), 1) }
+@inline(always) fn Ball.swollen(q: Ball, by: f32) -> Ball { Ball { at: q.at, radius: q.radius * by } }
+/// Whether a view notices whatever is as large as `radius`, wherever it is in this ball.
+fn View.notices(v: View, whole: Ball, radius: f32) -> bool {
+    if v.ortho { radius >= v.least } else if v.even > 0.0 { radius >= v.even * v.least } else {
+        let far = whole.at.distance(v.eye) + whole.radius
+        radius >= far * v.least && far < v.reach
+    }
+}
+
+test "places: a view gets the rows that it sees, and the eye is told to be inside or not" {
+    let m = math.Mat4.perspective_infinite_reverse_rh(1.0, 1.5, 0.1).mul(math.Mat4.look_at_rh(math.Vec3.ZERO, math.Vec3.NEG_Z, math.Vec3.Y))
+    let v = View.from(m, math.Vec3.ZERO, 0.0005, OF_CAMERA)
+    let b = Bulk { half: math.Vec3.splat(0.5), radius: 0.87, triangles: 5000 }
+    let w: Vec<u32> = []
+    // A row from far on the left to far on the right, ten metres ahead, and one thing round the eye.
+    for i in 0..101u32 {
+        let at = if i == 100 { math.Vec3.ZERO } else { math.Vec3.new(i.to_f32() - 50.0, 0.0, -10.0) }
+        for x in [1.0f32, 0.0, 0.0, at.x, 0.0, 1.0, 0.0, at.y, 0.0, 0.0, 1.0, at.z] { w.push(x.to_bits()) }
+    }
+    let (p, rows): (Places, Vec<(u32, u32)>) = (Places {}, [])
+    p.renew(b, w, 12, 0, 101)
+    assert p.seen(v, b, w, 12, 100, 1.0, mut rows).is_some()
+    assert rows.len() == 1 && rows[0].0 > 35 && rows[0].1 < 65 && p.outside(v, b, w, 12, rows)
+    for i in 0..100u64 { assert !v.sees(p.balls[i].at, p.balls[i].radius) || (i.to_u32() >= rows[0].0 && i.to_u32() < rows[0].1) }
+    rows.clear()
+    assert p.seen(v, b, w, 12, 101, 1.0, mut rows).is_some() && !p.outside(v, b, w, 12, rows)
+    // Nothing is left out of what may be anywhere.
+    rows.clear()
+    assert p.seen(v, b, w, 12, 100, 1.0e9, mut rows).is_some() && rows == [(0, 100)]
+    // What turns out of sight does not change the sum, what is in sight does.
+    rows.clear()
+    let _ = p.seen(v, b, w, 12, 100, 1.0, mut rows)
+    let was = p.sum(v, w, 12, 1.0, rows, 1)
+    w[2] = (0.1f32).to_bits()
+    p.renew(b, w, 12, 0, 1)
+    assert p.sum(v, w, 12, 1.0, rows, 1) == was
+    w[50 * 12 + 2] = (0.1f32).to_bits()
+    p.renew(b, w, 12, 50, 51)
+    assert p.sum(v, w, 12, 1.0, rows, 1) != was
+}
+test "places: a house comes before what is in it, a floor after what stands on it, and open ground last" {
+    let eye = math.Vec3.new(0.0, 1.7, 0.0)
+    let v = View.from(math.Mat4.perspective_infinite_reverse_rh(1.0, 1.5, 0.1).mul(math.Mat4.look_at_rh(eye, math.Vec3.new(0.0, 1.0, -9.0), math.Vec3.Y)), eye, 0.0005, OF_CAMERA)
+    let w: Vec<u32> = [x.to_bits() for x in [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -12.0]]
+    let turns: Vec<u64> = []
+    // A house, a table in it, the tiles of a court and the bed below them, the land; each by half its size and by how high its middle is.
+    for q in [(math.Vec3.new(5.0, 3.0, 5.0), 3.0f32), (math.Vec3.new(0.5, 0.5, 0.5), 0.5), (math.Vec3.new(9.0, 0.06, 9.0), 0.06), (math.Vec3.new(9.0, 0.04, 9.0), 0.04), (math.Vec3.new(30.0, 0.5, 30.0), -0.45)] {
+        let (p, rows): (Places, Vec<(u32, u32)>) = (Places {}, [])
+        let b = Bulk { centre: math.Vec3.new(0.0, q.1, 0.0), half: q.0, radius: q.0.length(), triangles: 100 }
+        p.renew(b, w, 12, 0, 1)
+        let .Some(turn) = p.seen(v, b, w, 12, 1, 1.0, mut rows) else {
+            assert false
+            return
+        }
+        turns.push(turn)
+    }
+    for i in 1..turns.len() { assert turns[i - 1] < turns[i] }
+}

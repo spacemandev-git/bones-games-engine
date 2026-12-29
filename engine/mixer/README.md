@@ -31,13 +31,48 @@ m.pump(app.dt)                                                                  
 - **Voices**: 12 `TALKERS` (man to monster), 6 feelings, English spelling rules; questions rise, `!` and CAPITALS are louder. Babble: the melody and mouth of the text, not clear words.
 - **Music**: 19 `MOODS` in 4/4, 3/4 and 6/8; 7 `STINGERS`; `m.until(song, .Beat)` keeps a game in time.
 - **Recipes** are text: `recipe.text()`, `Recipe.parse`. `Sfx.explain(words)` tells how each word was understood. 52 presets in `PRESETS`.
+- **Takes**: `varied` in the words, or `takes 4` in the text, makes four versions of a sound, and none comes twice in a row. `Play { most: 4 }` lets four of one sound be heard at once, the loudest; with `within: 0.3` four that began in 0.3 s.
+- **Recordings of speech**: `m.say(name, bytes, text, Play {})` plays one with the music lower, `m.mouth(voice)` is the shape of the lips, worked out from the sound; `lipped` puts them behind a file, about 100 bytes a second, and the game has nothing to work out. A game of `kit` writes `k.say`: `tools/bones guide voices`.
+- **Memory**: a long loop made from words gives its memory back after `m.forget` (180) seconds without a listener and is made again when it is played. `m.gaps` counts how often the loudspeakers ran dry.
 - **For agents**: `analyse(clip).text()` gives LUFS, peaks, bands, pitch, onsets and faults (silence, clipping, clicks); `spectrogram`, `sheet`, `png` draw; `m.text()`, `m.level(voice)`, `m.spectrum(n)`, `m.meter(bus)` show a running mix.
 - **Listen without ears**: `tools/bones sound render "heavy wooden door slams"` writes a report and a spectrogram, `sound analyse x.wav` describes a file. [`mixer_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/mixer_demo) of v0.4.0 plays every kind and prints the table below (`MIXER_BENCH=1`).
+
+## Tunes as text
+A tune that you can write, read and change; six for a start: `tools/bones assets search "boss music"`.
+
+```
+tune harbour                              # also: time 3/4 · swing 0.1 · hall 1.8 · level -3.5
+key D major                               # or minor dorian lydian mixolydian phrygian harmonic hijaz octatonic
+tempo 92
+play intro, A A B A                       # before the comma once, the rest goes round; `play A B once` ends
+voice melody flute mf                     # a name, an instrument, how loud: pp p mp mf f ff
+voice bass upright mp
+voice pad strings p low D4 wide           # also: as lead · pan -0.3 · short · tuned -5 · from 0.5 · to 0.4 (of the intensity)
+voice drum taiko f with danger            # only while the game has the layer `danger` on; or `without danger`
+part intro
+  chords  D | A7
+  pad     *w                              # the whole chord, moving as little as possible
+part A
+  chords  D | Bm | G Em | A7              # D/F# has another bass, `.` lets a chord go on, % is the bar before
+  melody  F#5h E5q D | B4q. C#5e D5h | B4h G4 | A4w     # letter, octave, length w h q e s; both stay until they change
+  bass    1h 5,                           # steps of the chord: 1 its root, 3 5 7 8; a comma an octave down, ' one up
+  pad     *w
+  drum    X... x.o.                       # a bar in equal steps: X loud, x plain, o soft
+part B f
+  chords  G | D
+  melody  B4q ~e A4 G4h | rh < F#4!        # ~ goes on, r rests, ! stresses, `t` behind a length: three in the time of two; < and > lead to the next loudness
+  bass    1h 5,
+```
+A line shorter than its part repeats. `tools/bones sound render harbour.tune` tells mistakes by line, notes outside the key, clashes and the loudness of every voice; a wrong instrument gets the list of all. In a scene `sound name=harbour file=harbour.tune loop=no`, in a game of `kit` `k.tune("harbour", text)` and `k.layer("danger", true)`. Without the kit:
+
+```
+match mixer.Song.parse(text) { .Ok(s) => { song = m.play_music(mixer.Player.new(s)) } .Err(why) => app.mistake(why) }
+```
 
 ## Numbers
 One thread, both machines busy; a 60 Hz frame carries 16.7 ms of sound.
 
-| per frame | M4, before 0.5 | Linux x86-64 |
+| per frame | M4, 0.4 | Linux x86-64 |
 | --- | --- | --- |
 | empty mixer | 0.06 ms | 0.01 ms |
 | 64 placed voices, resampled, head model, room reverb | 0.60 ms | 0.60 ms |

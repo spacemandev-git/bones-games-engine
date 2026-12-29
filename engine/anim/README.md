@@ -21,6 +21,9 @@ take.grounded(theirs, c.rig)?   take.part(c.rig, 2.0, 9.5).looping(c.rig)?      
 
 // Live, any speed, on real ground: no clips at all. `ground` may cast rays.
 walker.tick(c.rig, anim.Move { forward: 3.0 }, dt, mut pose, mut world) { x, z => heights.height(x, z) }
+walker.steer(anim.Move { forward: 3.0 }, dt) { x, z => heights.height(x, z) }       // the first half of `tick`, every tick: only where it is. For crowds
+walker.stride(c.rig, since, mut pose, mut world) { x, z => heights.height(x, z) }   // the second, once a picture and only for who is seen: the pose, for all the time since the last
+walker.weight = 0.165                                                   // on the Moon: long, slow steps
 walker.shove(velocity)                                                  // staggers; past 1.7 m/s use a Doll
 beast_walker.tick(dog, anim.Move { forward: 6.0, turn: 1.0 }, dt, mut pose, mut world) { x, z => heights.height(x, z) }
 

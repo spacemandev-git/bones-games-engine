@@ -2,20 +2,19 @@
 import '../windows.mjs'
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { join, relative } from 'node:path'
 import { spawn } from 'node:child_process'
 import { lock, ROOT } from '../agent/core.mjs'
 import { sources } from './held.mjs'
 import { paint } from './evening.mjs'
 import { named, twin } from '../library-files.mjs'
-import { packed, stamp, version } from '../web-version.mjs'
+import { packed, stamp, version } from '../web-version.mjs'; import { copy as put, files } from '../files.mjs'
 
 const [g, , option] = process.argv.slice(2)
 if (!/^[a-z0-9_]+$/.test(g ?? '')) throw Error('expected a game name')
 // A session has previews of its own, or two that try one game write over each other's.
 if (!/^[\w-]{0,40}$/.test(process.env.BONES_SESSION ?? '')) throw Error('BONES_SESSION takes letters, digits, - and _')
 const dir = (process.env.BONES_SESSION ? `build/agent/${process.env.BONES_SESSION}/try/` : 'build/try/') + g, mark = dir + '.json', assets = 'games/' + g + '/assets'
-const files = d => existsSync(d) ? readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? files(join(d, e.name)) : [join(d, e.name)]) : []
 const hash = (...parts) => {
   const h = createHash('sha256')
   for (const p of parts) h.update(String(p.length) + ':').update(p)
@@ -44,7 +43,8 @@ async function quick() {
   if (!own) throw Error('no game ' + g)
   const threads = option === '--threads'
   const config = ['package.lock', 'workspace.blood', 'tools/blood', 'tools/linker.sh', 'tools/wasm/quick-ld.sh', 'tools/wasm/quick.mjs']
-  const engine = files('engine').filter(f => f.endsWith('.blood'))
+  // Each folder of the engine is a package of its own, and `files` stops before those.
+  const engine = readdirSync('engine').flatMap(d => files('engine/' + d)).filter(f => f.endsWith('.blood')); if (!engine.length) throw Error('no engine beside this tool')
   if (threads) config.push('tools/build-web.sh', 'tools/wasm-ld.sh', 'tools/wasm-ld-threads.sh', ...files('tools/wasm'))
   const code = hash(tree([...config, ...engine, ...own.filter(f => f.endsWith('.blood'))]), process.env.BONES_WASM_LD ?? '', process.env.BLOOD_TOOLCHAIN ?? '')
   const wgsl = tree([...config, ...files('engine/wgsl'), ...files('games/wgsl_lab'), 'tools/wasm-ld-deep.sh', 'tools/wgsl-wasm.sh'])
@@ -68,7 +68,6 @@ async function quick() {
     await run('tools/build-web.sh', [g, dir], { BONES_BAKE: '0', BONES_THREADS: '1', BONES_COMMENTS: '1', BONES_AGENT: '1' })
   } else {
     if (copy) {
-      const put = (from, to) => { mkdirSync(dirname(to), { recursive: true }); copyFileSync(from, to) }
       for (const f of files(assets)) {
         const name = relative(assets, f)
         if (['game.wasm', 'wgsl.wasm'].includes(name)) throw Error(name + ' is reserved for the browser build')

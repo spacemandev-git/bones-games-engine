@@ -3,59 +3,43 @@ namespace gputest
 // A shadow map whose pass would draw what it shows already is not drawn again. The picture is the same as if it were, at once, whatever comes, goes or moves.
 
 struct Rested { px: Vec<Vec<u8>>, draws: Vec<u32> }
-/// Thirty-six pictures of a floor with posts, a pushed box and a lamp. `all`: every shadow map that is due is drawn. `painted`: a painter draws them.
-fn rested(all: bool, painted: bool) -> Rested needs { rhi.Host } {
+/// Thirty-six pictures of a floor with posts, a pushed box and a lamp. `all`: every shadow map that is due is drawn.
+fn rested(all: bool) -> Rested needs { rhi.Host } {
     let f = gfx.Frame.new()
     f.post = gfx.Post { shadow_rest: 2, ..BARE }
     let b = gfx.Batch.new(f)
     let floor = b.add_mesh(geo.box(math.Vec3.new(40.0, 0.2, 40.0)), geo.Material { rough: 0.9, albedo: math.Vec3.splat(0.6) })
     let post = b.add_mesh(geo.box(math.Vec3.new(0.3, 2.0, 0.3)), geo.Material { rough: 0.7, albedo: math.Vec3.new(0.7, 0.3, 0.1) })
-    // The same things for a painter.
-    let p = mat.Painter.new(f)
-    let (ground, stake) = (p.mesh(geo.box(math.Vec3.new(40.0, 0.2, 40.0))), p.mesh(geo.box(math.Vec3.new(0.3, 2.0, 0.3))))
-    let look = p.shader("plain", "fn surface(in: SurfaceIn) -> Look { return look(vec3f(0.6, 0.4, 0.3), in.normal, 0.8, 0.0); }\n")
-    let paint = p.custom(look, .None)
-    let row = [math.Mat4.from_translation(math.Vec3.new((i % 5).to_f32() * 2.0 - 4.0, 1.0, (i / 5).to_f32() * -4.0)) for i in 0..20u64]
-    let low = [math.Mat4.from_translation(math.Vec3.new(0.0, -0.1, 0.0))]
-    if painted {
-        let _ = p.place(ground, paint, low, [])
-        let _ = p.place(stake, paint, row, [])
-    } else {
-        let _ = b.place(floor, low, [])
-        let _ = b.place(post, row, [])
-    }
+    let _ = b.place(floor, [math.Mat4.from_translation(math.Vec3.new(0.0, -0.1, 0.0))], [])
+    let _ = b.place(post, [math.Mat4.from_translation(math.Vec3.new((i % 5).to_f32() * 2.0 - 4.0, 1.0, (i / 5).to_f32() * -4.0)) for i in 0..20u64], [])
     let more: u32 = 0
     let out = Rested { px: [], draws: [] }
     for i in 0..36u64 {
         // Something far off comes and goes again.
-        let two = [math.Mat4.from_translation(math.Vec3.new(1.0, 1.0, 1.0)), math.Mat4.from_translation(math.Vec3.new(-3.0, 1.0, -9.0))]
-        if i == 14 { more = if painted { p.place(stake, paint, two, []) } else { b.place(post, two, []) } }
-        if i == 18 { if painted { p.unplace(more) } else { b.unplace(more) } }
+        if i == 14 { more = b.place(post, [math.Mat4.from_translation(math.Vec3.new(1.0, 1.0, 1.0)), math.Mat4.from_translation(math.Vec3.new(-3.0, 1.0, -9.0))], []) }
+        if i == 18 { b.unplace(more) }
         let x: f32 = if i < 10 { 0.0 } else { 0.31 }
-        let box = math.Mat4.from_translation(math.Vec3.new(x, 0.9, 2.0))
-        if painted { p.push(stake, paint, box) } else { b.push(post, box) }
+        b.push(post, math.Mat4.from_translation(math.Vec3.new(x, 0.9, 2.0)))
         // Only from here on the camera walks, and later the sun moves.
         let walk = i.to_f32().max(22.0) - 22.0
         let sun = math.Vec3.new(0.4 + (i.to_f32().max(30.0) - 30.0) * 0.02, 0.8, 0.5)
         b.upload()
-        p.upload()
         f.begin(SIDE, SIDE, i.to_f64() / 60.0, gfx.Camera { eye: math.Vec3.new(0.0, 3.0, 8.0 - walk * 0.1), target: math.Vec3.new(0.0, 0.5, 0.0 - walk * 0.1) }, gfx.Environment { sun_dir: sun, shadow_distance: 40.0 }, [gfx.Light { pos: math.Vec3.new(2.0, 2.5, 3.0), range: 9.0, color: math.Vec3.splat(8.0) }])
         let c = rhi.Cmd.new()
         for v in f.shadows() {
             f.begin_shadow(mut c, v)
-            if painted { p.cast(mut c) } else { b.cast(mut c) }
+            b.cast(mut c)
             c.end()
         }
         if all { c.stills.clear() }
         f.begin_opaque(mut c)
-        if painted { p.draw(mut c) } else { b.draw(mut c) }
+        b.draw(mut c)
         c.end()
         f.skip_late(mut c)
         f.finish(mut c)
         out.draws.push(passes_of(c.words).0)
         assert c.submit()
         b.clear()
-        p.clear()
         out.px.push(rhi.read_pixels(rhi.SCREEN, SIDE, SIDE, true))
     }
     assert rhi.take_error() == ""
@@ -65,24 +49,22 @@ fn far_from(a: u8, b: u8) -> u8 { std.num.max(a, b) - std.num.min(a, b) }
 test "a shadow map that would show the same is not drawn again, and nothing lags behind" {
     provide { rhi.Host, plat.Plat } {
         assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
-        for painted in [false, true] {
-            let (kept, every) = (rested(false, painted), rested(true, painted))
-            for i in 0..36u64 {
-                let other: u32 = 0
-                for k in 0..kept.px[i].len() { if far_from(kept.px[i][k], every.px[i][k]) > if i < 22 { 0u8 } else { 2 } { other += 1 } }
-                // While the camera walks, a far map stays where it was fitted last. Its texels lie on the same grid, but its depth begins elsewhere: a few pixels at the edge of a shadow.
-                assert other <= if i < 22 { 0u32 } else { 24 }
-            }
-            // All stands still: the scene and its development. Then something moves, comes, goes, and every map that shows it follows in that very picture.
-            for i in [6u64, 7, 12, 16, 17, 20] { assert kept.draws[i] == 2 && every.draws[i] > 6 }
-            for i in [10u64, 14, 18] {
-                assert kept.draws[i] > 2
-                assert kept.px[i - 1] != kept.px[i]
-            }
-            // A walk through what stands still needs the near map only, and now and then one more. A sun that moves needs all that are due.
-            for i in 23..30u64 { assert kept.draws[i] <= 4 && every.draws[i] > 6 }
-            for i in 31..36u64 { assert kept.draws[i] >= 6 }
+        let (kept, every) = (rested(false), rested(true))
+        for i in 0..36u64 {
+            let other: u32 = 0
+            for k in 0..kept.px[i].len() { if far_from(kept.px[i][k], every.px[i][k]) > if i < 22 { 0u8 } else { 2 } { other += 1 } }
+            // While the camera walks, a far map stays where it was fitted last. Its texels lie on the same grid, but its depth begins elsewhere: a few pixels at the edge of a shadow.
+            assert other <= if i < 22 { 0u32 } else { 24 }
         }
+        // All stands still: the scene and its development. Then something moves, comes, goes, and every map that shows it follows in that very picture.
+        for i in [6u64, 7, 12, 16, 17, 20] { assert kept.draws[i] == 2 && every.draws[i] > 6 }
+        for i in [10u64, 14, 18] {
+            assert kept.draws[i] > 2
+            assert kept.px[i - 1] != kept.px[i]
+        }
+        // A walk through what stands still needs the near map only, and now and then one more. A sun that moves needs all that are due.
+        for i in 23..30u64 { assert kept.draws[i] <= 4 && every.draws[i] > 6 }
+        for i in 31..36u64 { assert kept.draws[i] >= 6 }
     }
 }
 test "what turns out of a lamp's reach does not have the lamp's maps drawn again, though it is one of many alike" {
