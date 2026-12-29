@@ -58,6 +58,8 @@ export class Lab {
   /// More than two only where memory is plentiful or games are light: a big one takes a few hundred megabytes.
   static room() { return process.platform === 'linux' && freemem() > 12e9 ? 4 : 2 }
   add(timed) { if (this.w.signal?.aborted) throw new Refusal('cancelled'); const h = new Host(this.w, timed); this.all.add(h); return h }
+  /// As many as there may be, at once: the first trials want all of them, and each takes its time to begin.
+  fill() { while (this.all.size < this.size) this.free.push(this.add()) }
   /// A process for `base`; `fresh` asks for one that has simulated nothing yet, `timed` for a new one whose frame times count.
   async take(base, fresh, early, timed) {
     for (;;) {

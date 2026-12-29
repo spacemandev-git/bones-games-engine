@@ -1,0 +1,107 @@
+namespace sprite_tool
+
+// `sprite show SHEET OUT.png at=32`: every picture as small as a game shows it, and which of them look alike there.
+
+/// Slots of an interface, dark and light.
+const DARK: u32 = 0x38323f
+const LIGHT: u32 = 0xc9c2b4
+/// How much larger it is shown once more.
+const ZOOM: i32 = 5
+
+/// A picture with its longer side at `side` pixels, in the middle of a square: each pixel is the mean of those that fall on it, weighed by their alpha.
+fn at_size(f: art.Frame, side: i32) -> sprite.Art {
+    let a = sprite.Art.new(side, side)
+    let k = std.num.max(f.w, f.h).to_f32() / side.to_f32()
+    let (left, top) = ((side.to_f32() - f.w.to_f32() / k) * 0.5, (side.to_f32() - f.h.to_f32() / k) * 0.5)
+    for y in 0..side { for x in 0..side {
+        let (x0, y0) = (((x.to_f32() - left) * k).floor().to_i32(), ((y.to_f32() - top) * k).floor().to_i32())
+        let (x1, y1) = (std.num.max(((x.to_f32() + 1.0 - left) * k).floor().to_i32(), x0 + 1), std.num.max(((y.to_f32() + 1.0 - top) * k).floor().to_i32(), y0 + 1))
+        let sum: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        for v in y0..y1 { for u in x0..x1 {
+            let c = f.picture.get(u - f.x, v - f.y)
+            sum[0] += c.r * c.a
+            sum[1] += c.g * c.a
+            sum[2] += c.b * c.a
+            sum[3] += c.a
+        } }
+        if sum[3] > 0.0 { a.set(x, y, ui.Color { r: sum[0] / sum[3], g: sum[1] / sum[3], b: sum[2] / sum[3], a: sum[3] / ((x1 - x0) * (y1 - y0)).to_f32() }) }
+    } }
+    a
+}
+fn grey_of(c: ui.Color) -> f32 { c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722 }
+/// The lightness of every pixel on a dark slot, 0 to 255.
+fn greys(a: sprite.Art) -> Vec<f32> {
+    let slot = grey_of(ui.rgb(DARK))
+    let out: Vec<f32> = []
+    for y in 0..a.h { for x in 0..a.w {
+        let c = a.get(x, y)
+        out.push((grey_of(c) * c.a + slot * (1.0 - c.a)) * 255.0)
+    } }
+    out
+}
+/// The mean difference of two such pictures, where they fit best within one pixel to each side.
+fn unlike(a: [f32], b: [f32], side: i32) -> f32 {
+    let best: f32 = std.f32.MAX
+    for dy in -1..=1i32 { for dx in -1..=1i32 {
+        let (sum, n): (f32, f32) = (0.0, 0.0)
+        for y in std.num.max(dy, 0)..side + std.num.min(dy, 0) { for x in std.num.max(dx, 0)..side + std.num.min(dx, 0) {
+            sum += (a[(y * side + x).to_u64()] - b[((y - dy) * side + x - dx).to_u64()]).abs()
+            n += 1.0
+        } }
+        best = best.min(sum / n.max(1.0))
+    } }
+    best
+}
+/// The five pairs that look most alike at that size in grey, the worst first, with how far they are apart.
+fn alike(s: art.Set, small: [sprite.Art], side: i32) -> Vec<(f32, str)> {
+    let seen = [greys(a) for a in small]
+    let all: Vec<(f32, str)> = []
+    for i in 0..seen.len() { for j in i + 1..seen.len() {
+        let d = unlike(seen[i], seen[j], side)
+        if all.len() == 5 && d >= all[4].0 { continue }
+        if all.len() == 5 { let _ = all.pop() ?? (0.0, "") }
+        all.push((d, "${s.frames[i].name} and ${s.frames[j].name}"))
+        all.sort_by() { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    } }
+    all
+}
+/// Each picture at that size on dark, on light and in grey, below that much larger, and its name.
+fn small_sheet(s: art.Set, small: [sprite.Art], side: i32) -> sprite.Art {
+    let (cw, ch) = (std.num.max(side * ZOOM, side * 3 + 8) + 12, side * (ZOOM + 1) + 30)
+    let n = small.len().to_i32()
+    let across = std.num.clamp(1600 / cw, 1, std.num.max(n, 1))
+    let a = sprite.Art.new(across * cw + 12, (n + across - 1) / across * ch + 12)
+    a.rect(0, 0, a.w, a.h, ui.rgb(PAPER))
+    for i in 0..n {
+        let p = small[i.to_u64()]
+        let (left, top) = (12 + i % across * cw, 12 + i / across * ch)
+        for g in 0..3i32 { a.rect(left + g * (side + 4), top, side, side, ui.rgb(if g == 1 { LIGHT } else { DARK })) }
+        a.rect(left, top + side + 4, side * ZOOM, side * ZOOM, ui.rgb(DARK))
+        for y in 0..side { for x in 0..side {
+            let c = p.get(x, y)
+            let l = grey_of(c)
+            a.blend(left + x, top + y, c)
+            a.blend(left + side + 4 + x, top + y, c)
+            a.blend(left + (side + 4) * 2 + x, top + y, ui.Color { r: l, g: l, b: l, a: c.a })
+            a.rect(left + x * ZOOM, top + side + 4 + y * ZOOM, ZOOM, ZOOM, c)
+        } }
+        let words = s.frames[i.to_u64()].name.clone()
+        while width(words, 2) > cw - 8 && words.len() > 1 { words = words[0..words.floor_char_boundary(words.len() - 1)].clone() }
+        let _ = write(mut a, left, top + ch - 20, 2, words, ui.rgb(FAINT))
+    }
+    a
+}
+test "at the size of use the two pictures that look alike are told first" {
+    provide { std.tasks.PoolTasks } {
+        // A square, the same a hair larger, and a bar: at 16 pixels nobody tells the first two apart.
+        let recipe = "picture sign view=(64,64) size=64\nframe crate\n  a: rect (40,40) at=(32,32) white\nframe box\n  a: rect (42,42) at=(32,32) white\nframe bar\n  a: rect (56,10) at=(32,32) white\n"
+        let s = drawn_set(draw.paint(draw.read(recipe)?, "")?)
+        let small = [at_size(f, 16) for f in s.frames]
+        let near = alike(s, small, 16)
+        assert near.len() == 3 && near[0].1.contains("crate") && near[0].1.contains("box") && near[0].0 < 12.0 && near[1].0 > near[0].0 * 2.0
+        // What is clear stays clear, what is full keeps its colour, and trimming moves nothing.
+        assert small[0].w == 16 && small[0].get(0, 0).a == 0.0 && small[0].get(8, 8) == ui.rgb(0xffffff)
+        let sheet = small_sheet(s, small, 16)
+        assert sheet.get(12, 12) == ui.rgb(DARK) && sheet.get(12 + 8, 12 + 8) == ui.rgb(0xffffff)
+    }
+}

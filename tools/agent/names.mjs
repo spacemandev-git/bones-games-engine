@@ -7,7 +7,7 @@ import { find } from './search.mjs'
 
 const read = f => { try { return readFileSync(f, 'utf8') } catch { return '' } }
 const walk = d => { try { return readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]) } catch { return [] } }
-const OPEN = '\u0002', LIT = /\u0001(\d+)\u0001/, once = f => { let v; return () => v ??= f() }
+const OPEN = '\u0002', once = f => { let v; return () => v ??= f() }
 
 /// The source without comments, with `\u0001N\u0001` for the Nth text in quotes. A hole in a text is OPEN, and `holes` has what stands in it, itself without texts of its own.
 export function scan(src) {
@@ -66,7 +66,6 @@ export function book(files) {
   for (const c of b.calls) c.in = b.fns.filter(f => f.file === c.file && f.from < c.at && c.at < f.to).at(-1)
   return b
 }
-const lineOf = (file, at) => { let a = 0, z = file.lines.length; while (z - a > 1) { const m = a + z >> 1; if (file.lines[m] <= at) a = m; else z = m } return a + 1 }
 
 /// The texts that `code` can be: { all: [{ text, file, line }], whole }. `whole` is false where some of them are only known when the game runs.
 function values(b, code, file, at, fn, deep = 0, seen = new Set()) {
@@ -79,7 +78,7 @@ function values(b, code, file, at, fn, deep = 0, seen = new Set()) {
     for (const [i, t] of bits.entries()) { all = all.map(x => ({ ...x, text: x.text + t })); if (i < l.holes.length) { const v = at_(l.holes[i]); whole &&= v.whole; all = all.flatMap(x => v.all.map(y => ({ text: x.text + y.text, file: y.file, line: y.line, of: [...x.of, y.text, ...y.of ?? []] }))).slice(0, 400) } }
     return { all, whole }
   }
-  const taken = (c, k, n) => { // what a list holds: itself, or the Nth part of each
+  const taken = (c, k) => { // what a list holds: itself, or the Nth part of each
     const inner = /^\[([\s\S]*)\]$/.exec(c.code.trim()); if (!inner) return none
     return join_(parts(inner[1]).map(p => { if (k === undefined) return values(b, p, c.file, c.at, undefined, deep + 1, seen); const t = /^\(([\s\S]*)\)$/.exec(p); return t && parts(t[1])[k] ? values(b, parts(t[1])[k], c.file, c.at, undefined, deep + 1, seen) : none }))
   }
@@ -108,7 +107,6 @@ function values(b, code, file, at, fn, deep = 0, seen = new Set()) {
 function callsOf(b, fn) {
   return b.calls.filter(c => c.name === fn.name).flatMap(c => { const dot = !!c.on, type = c.on.split('.').at(-1); if (fn.of) return dot ? [{ ...c, shift: type === fn.of ? 0 : 1 }] : []; return !dot || /^[a-z_]\w*$/.test(c.on) && c.args.length === fn.params.length ? [{ ...c, shift: 0 }] : [] })
 }
-const IS = { kit: 'Kit', level: 'Level', hero: 'Hero', shelf: 'Shelf' }
 /// Whether a call stands on something of that type: by its name where the game declares it, or by the short name that every starter has.
 function on(b, c, type) {
   const own = c.on.replace(/\[[^\]]*\]/g, '').split('.').at(-1); if (own === type) return true

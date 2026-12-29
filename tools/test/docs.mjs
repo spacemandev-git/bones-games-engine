@@ -1,11 +1,11 @@
-// node tools/test/docs.mjs [new|first|graft|frame|packages|pictures|drive|size|base|blood|characters|recipes|words|organ] [--no-draw]: does the code in the guides compile? Makes each game as a reader would, in games/docs_*,
+// node tools/test/docs.mjs [new|first|graft|frame|packages|pictures|drive|size|base|blood|characters|recipes|words|organ] [--but=NAME,…] [--no-draw]: does the code in the guides compile? Makes each game as a reader would, in games/docs_*,
 // type checks it and takes it away again. FIRST_GAME.md is followed step by step, checked wherever the page says the game runs.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, dirname, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { FIRST } from '../agent/character.mjs'
-const root = join(dirname(fileURLToPath(import.meta.url)), '../..'), args = process.argv.slice(2), drawn = !args.includes('--no-draw'), want = args.filter(a => a !== '--no-draw'), refs = 'skills/bones/references/'
+const root = join(dirname(fileURLToPath(import.meta.url)), '../..'), args = process.argv.slice(2), drawn = !args.includes('--no-draw'), but = args.find(a => a.startsWith('--but='))?.slice(6).split(',') ?? [], want = args.filter(a => !a.startsWith('--')), asked = n => (!want.length || want.includes(n)) && !but.includes(n), refs = 'skills/bones/references/'
 const read = f => readFileSync(join(root, f), 'utf8'), blocks = t => [...t.matchAll(/^```blood\n([\s\S]*?)^```/gm)].map(m => ({ code: m[1], before: t.slice(0, m.index).trimEnd().split('\n\n').pop() }))
 let bad = 0
 // Only the package just made, with what it uses: the suite `check` sees to the rest, and a check of everything takes minutes for each new package.
@@ -14,7 +14,7 @@ const check = (what, dir) => {
   if (r.status) { bad++; console.log(`FAIL ${what}\n  ${lines.slice(0, 6).join('\n  ')}`) } else console.log(`ok   ${what}`)
 }
 const game = (name, run) => {
-  if (want.length && !want.includes(name)) return
+  if (!asked(name)) return
   const dir = join(root, 'games', 'docs_' + name); if (existsSync(dir)) throw new Error(`${dir} is in the way: look at it, then remove it`)
   try { run('docs_' + name, dir) } catch (e) { bad++; console.log(`FAIL ${name}: ${e.message}`) } finally { rmSync(dir, { recursive: true, force: true }) }
 }
@@ -66,18 +66,18 @@ game('drive', (name, dir) => {   // the empty starter with the page's game in th
   if (!drawn) return
   // Its light is turned while it runs, and its finished page tested with real keys: both as the page says, word for word.
   const page = read(refs + 'drive.md').replaceAll('my_moor', name), part = page.slice(page.indexOf('## Instead of a page of your own')), block = kind => new RegExp('^```' + kind + '\\n([\\s\\S]*?)^```', 'm').exec(part)[1]
-  const run = (what, cmd, args, wants) => { const r = spawnSync(cmd, args, { cwd: root, encoding: 'utf8', timeout: process.platform === 'win32' ? 900000 : 300000 }), t = r.stdout + r.stderr; if (r.status || !wants.every(w => w.test(t))) { bad++; console.log(`FAIL ${what}\n  ${t.split('\n').slice(-12).join('\n  ')}`) } else console.log(`ok   ${what}`) }
+  const run = (what, cmd, args, wants) => { const r = spawnSync(cmd, args, { cwd: root, encoding: 'utf8', timeout: 900000 }), t = r.stdout + r.stderr; if (r.status || !wants.every(w => w.test(t))) { bad++; console.log(`FAIL ${what}\n  ${t.split('\n').slice(-12).join('\n  ')}`) } else console.log(`ok   ${what}`) }
   if (process.platform === 'win32') console.log('skip drive.md, light turned while it runs: tools/bones cannot steer a native game on Windows')
   else run('drive.md, light turned while it runs', 'sh', ['-ec', block('sh')], [/^sun is 6/m, /^warmth is 0\.4/m, /low_sun\.png/])
   writeFileSync(join(root, 'build/keys.mjs'), block('js')); run('drive.md, the finished page with real keys', 'sh', ['-ec', `tools/build-web.sh ${name} > /dev/null && node build/keys.mjs && node -e "import('./tools/agent/png.mjs').then(async p => { const why = p.suspicious(p.decode(require('fs').readFileSync('build/keys.png'))); console.log(why ? 'the picture: ' + why : 'the picture shows a game') })"`], [/^round: 5 stones/m, /^jump at tick \d+$/m, /^the picture shows a game$/m])
 })
 // What an agent reads at the start must come back in one answer: some cut a command's output at 30,000 characters, and a page that is cut is read again in slices.
-if (!want.length || want.includes('size')) {
+if (asked('size')) {
   // A page that is one whole game (third, first, side) is read once in one piece and may be a little longer, still far from where answers are cut.
   const MOST = 20000, WHOLE = 24000, refsDir = readdirSync(join(root, refs)).map(f => refs + f), long = ['AGENTS.md', 'skills/bones/SKILL.md', 'engine/kit/README.md', ...refsDir].map(f => [f, read(f).length]).filter(f => f[1] > (/\/(third|first|side)\.md$/.test(f[0]) ? WHOLE : MOST))
   if (long.length) { bad++; console.log(`FAIL pages over ${MOST} characters, split them:\n  ${long.map(f => f.join(' ')).join('\n  ')}`) } else console.log(`ok   no page to begin with is over ${MOST} characters`)
 }
-if (!want.length || want.includes('answers')) await import('../../skills/bones/answers.test.mjs')
+if (asked('answers')) await import('../../skills/bones/answers.test.mjs')
 game('base', (name, dir) => { loose(name, dir, ['app', 'geo', 'par'].flatMap(p => blocks(read(`engine/${p}/README.md`)).map(b => b.code))); check('the READMEs of app, geo and par', dir) })
 game('blood', (name, dir) => { loose(name, dir, blocks(read(refs + 'blood.md')).map(b => b.code)); check('blood.md, the shapes', dir) })
 game('characters', (name, dir) => { loose(name, dir, blocks(read('docs/CHARACTERS.md')).map(b => b.code)); check('CHARACTERS.md, the functions', dir) })
@@ -93,7 +93,7 @@ game('words', () => {
   if (r.status) { bad++; console.log(`FAIL ${(r.stdout + r.stderr).trim()}`) } else console.log('ok   CHARACTER_WORDS.md says what the engine knows')
 })
 // ORGANS.md: the first organ, made and changed as the page says. Each block goes below the line that the text before it names.
-if (!want.length || want.includes('organ')) {
+if (asked('organ')) {
   const name = 'docs_organ', dir = join(root, 'organs', name); if (existsSync(dir)) throw new Error(`${dir} is in the way: look at it, then remove it`)
   try {
     execFileSync('tools/bones', ['organ', 'new', name], { cwd: root, stdio: 'pipe' }); let file

@@ -1,0 +1,147 @@
+namespace studio
+
+fn several(names: str) -> Vec<str> { [w.trim().clone() for w in names.split(",") if !w.trim().is_empty()] }
+/// A finished file, or what the recipe or the words make.
+fn heard(what: str) -> Result<mixer.Clip, str> needs { std.sys.Fs, std.sys.Stdio } {
+    if what.ends_with(".sfx") || !(what.ends_with(".wav") || what.ends_with(".ogg") || what.ends_with(".qoa")) { return .Ok(recipe_of(what).render()) }
+    mixer.decode(what, std.sys.Fs.read(what) ?? [])
+}
+/// Which of these sounds are too much like each other.
+fn likeness(names: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if names.len() < 2 {
+        say("alike compares two sounds or more, with commas between them")
+        return 1
+    }
+    let clips: Vec<mixer.Clip> = []
+    for n in names {
+        match heard(n) {
+            .Ok(c) => clips.push(move c)
+            .Err(why) => {
+                say("$n: $why")
+                return 1
+            }
+        }
+    }
+    for p in mixer.pairs_alike(clips) { say("${hundredths(p.2)}  ${names[p.0]}, ${names[p.1]}${if p.2 > mixer.ALIKE { ": easily taken for each other" } else { "" }}") }
+    0
+}
+fn hundredths(x: f32) -> str {
+    let n = (x.clamp(0.0, 1.0) * 100.0).round().to_u64()
+    "${n / 100}.${n / 10 % 10}${n % 10}"
+}
+/// A page with all these recipes, to listen to and to mark what one does not like. It holds the sounds themselves and needs no net. What it says here is for those who cannot hear.
+fn page(names: [str], title: str, out: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let (clips, items, table): (Vec<mixer.Clip>, Vec<str>, Vec<str>) = ([], [], [])
+    let bad: u64 = 0
+    for n in names {
+        let text = read(n)
+        let file = n.split("/")
+        let name = file[file.len() - 1].replace(".sfx", "")
+        let .Ok(r) = mixer.Recipe.parse(text) else {
+            if mixer.Recipe.parse(text) is .Err(why) { say("$n: $why") }
+            return 1
+        }
+        // What a line that begins with # says is what the sound is for.
+        let what = std.text.join([l.trim()[1..l.trim().len()].trim().clone() for l in text.lines() if l.trim().starts_with("#")], " ")
+        let takes: Vec<str> = []
+        for k in 0..r.versions() {
+            let c = r.take(k).render()
+            takes.push("\"${std.enc.base64_str(mixer.qoa_encode(c), .Standard)}\"")
+            if k == 0 { clips.push(move c) }
+        }
+        let c = clips[clips.len() - 1].to_mono()
+        let q = mixer.analyse(clips[clips.len() - 1])
+        let faults = q.problems().trim().replace("\n", "; ")
+        if !faults.is_empty() { bad += 1 }
+        let loops = if c.loop_end > 0 { "[${c.loop_start.to_f32() / mixer.SR},${c.loop_end.to_f32() / mixer.SR}]" } else { "null" }
+        items.push("{\"name\":${std.json.encode<str>(name.clone())},\"what\":${std.json.encode<str>(what)},\"loop\":$loops,\"takes\":[${std.text.join(takes, ",")}]}")
+        table.push("$name  ${tenths(q.seconds)} s  ${tenths(q.loudest)} LUFS${if takes.len() > 1 { "  ${takes.len()} takes" } else { "" }}${if faults.is_empty() { "" } else { "  $faults" }}")
+    }
+    for l in table { say(l) }
+    for p in mixer.pairs_alike(clips) { if p.2 > mixer.ALIKE { say("alike ${hundredths(p.2)}: ${table[p.0].split("  ")[0]}, ${table[p.1].split("  ")[0]}") } }
+    let html = PAGE.replace("/*TITLE*/", std.json.encode<str>(title.clone()).replace("<", "\\u003c")).replace("/*LIST*/", std.text.join(items, ",\n").replace("<", "\\u003c"))
+    save(out, std.bytes.of_str(html))
+    say("${names.len()} sounds, $bad with faults: $out")
+    0
+}
+fn tenths(x: f32) -> str {
+    let n = (x.abs() * 10.0).round().to_u64()
+    "${if x < 0.0 && n > 0 { "-" } else { "" }}${n / 10}.${n % 10}"
+}
+const PAGE: str = r#"<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sounds</title>
+<style>
+:root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 18%, transparent); --soft: color-mix(in srgb, currentColor 65%, transparent); }
+* { box-sizing: border-box; }
+body { max-width: 760px; margin: 0 auto; padding: 24px 16px 96px; font: 16px/1.5 system-ui, sans-serif; }
+h1 { font-size: 24px; margin: 0 0 4px; overflow-wrap: anywhere; }
+p, li span { color: var(--soft); margin: 0; }
+ul { list-style: none; margin: 24px 0 0; padding: 0; }
+li { display: grid; grid-template-columns: 88px 1fr auto; gap: 4px 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+li span { display: block; font-size: 14px; }
+button { font: inherit; min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; cursor: pointer; }
+button[aria-pressed=true] { background: CanvasText; color: Canvas; }
+input[type=text] { grid-column: 2 / -1; font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; }
+footer { position: fixed; inset: auto 0 0; padding: 10px 16px; display: flex; gap: 16px; justify-content: center; align-items: center; background: Canvas; border-top: 1px solid var(--line); }
+</style>
+<h1></h1>
+<p>Press Dislike on what you do not want and say why. “Copy marks” gives a text to send back; the marks stay in this browser.</p>
+<ul></ul>
+<footer><label>Volume <input type="range" min="0" max="1" step="0.01" value="0.7"></label><button id="copy">Copy marks</button></footer>
+<script>
+const TITLE = /*TITLE*/, LIST = [/*LIST*/]
+const STEP = [1, 7, 21, 45, 84, 138, 211, 304, 421, 562, 731, 928, 1157, 1419, 1715, 2048]
+// QOA, as qoaformat.org describes it.
+function decode(text) {
+  const b = Uint8Array.from(atob(text), c => c.charCodeAt(0)), v = new DataView(b.buffer), n = v.getUint32(4), ch = b[8], out = Array.from({ length: ch }, () => new Float32Array(n))
+  for (let p = 8, at = 0; at < n;) {
+    const m = v.getUint16(p + 4), h = [], w = []; p += 8
+    for (let c = 0; c < ch; c++, p += 16) { h[c] = [0, 2, 4, 6].map(i => v.getInt16(p + i)); w[c] = [8, 10, 12, 14].map(i => v.getInt16(p + i)) }
+    for (let s = 0; s < m; s += 20) for (let c = 0; c < ch; c++, p += 8) {
+      const hi = v.getUint32(p), lo = v.getUint32(p + 4), f = STEP[hi >>> 28], H = h[c], W = w[c]
+      for (let i = 0; i < 20 && s + i < m; i++) {
+        const k = 57 - i * 3, q = (k >= 32 ? hi >>> k - 32 : k > 29 ? hi << 32 - k | lo >>> k : lo >>> k) & 7
+        const size = [f * 3 + 2 >> 2, f * 5 + 1 >> 1, f * 9 + 1 >> 1, f * 7][q >> 1], r = q & 1 ? -size : size
+        let guess = 0; for (let j = 0; j < 4; j++) guess = guess + Math.imul(H[j], W[j]) | 0
+        const x = Math.max(-32768, Math.min(32767, (guess >> 13) + r)), d = r >> 4
+        for (let j = 0; j < 4; j++) W[j] += H[j] < 0 ? -d : d
+        H.shift(); H.push(x); out[c][at + s + i] = x / 32768
+      }
+    }
+    at += m
+  }
+  return out
+}
+const key = 'bones sounds ' + TITLE, all = document.querySelector('ul'), volume = document.querySelector('input[type=range]'), copy = document.querySelector('#copy')
+let marks = {}, audio, gain, now; try { marks = JSON.parse(localStorage[key] ?? '{}') } catch {}
+const keep = () => { try { localStorage[key] = JSON.stringify(marks) } catch {} }
+const stop = () => { const n = now; now = null; if (n) { n.button.textContent = 'Play'; n.button.setAttribute('aria-pressed', false); n.node.onended = null; n.node.stop() } }
+function play(s, button) {
+  const same = now?.button === button; stop(); if (same) return
+  if (!audio) { audio = new AudioContext({ sampleRate: 48000 }); gain = audio.createGain(); gain.connect(audio.destination) }
+  audio.resume(); gain.gain.value = volume.value ** 2
+  s.next = (s.next ?? -1) + 1; const i = s.next % s.takes.length, sides = (s.made ??= [])[i] ??= decode(s.takes[i]), buffer = audio.createBuffer(sides.length, sides[0].length, 48000)
+  sides.forEach((x, c) => buffer.copyToChannel(x, c)); const node = audio.createBufferSource(); node.buffer = buffer; if (s.loop) { node.loop = true; [node.loopStart, node.loopEnd] = s.loop }
+  node.connect(gain); now = { node, button }; node.onended = stop; button.textContent = 'Stop'; button.setAttribute('aria-pressed', true); node.start()
+}
+document.querySelector('h1').textContent = document.title = TITLE
+for (const s of LIST) {
+  const row = document.createElement('li'), go = document.createElement('button'), text = document.createElement('div'), name = document.createElement('b'), what = document.createElement('span'), no = document.createElement('button'), why = document.createElement('input')
+  go.textContent = 'Play'; go.setAttribute('aria-pressed', false); go.setAttribute('aria-label', 'Play ' + s.name); go.onclick = () => play(s, go)
+  name.textContent = s.name.replaceAll('_', ' '); what.textContent = [s.what, s.loop && 'goes on until you stop it', s.takes.length > 1 && `${s.takes.length} versions, one after the other`].filter(Boolean).join(' · '); text.append(name, what)
+  no.textContent = 'Dislike'; why.type = 'text'; why.placeholder = 'Why? What should it be like?'; why.setAttribute('aria-label', 'Why not ' + s.name)
+  const show = () => { const on = s.name in marks; no.setAttribute('aria-pressed', on); why.hidden = !on; why.value = marks[s.name] ?? '' }
+  no.onclick = () => { if (s.name in marks) delete marks[s.name]; else marks[s.name] = ''; keep(); show(); if (!why.hidden) why.focus() }; why.oninput = () => { marks[s.name] = why.value; keep() }
+  show(); row.append(go, text, no, why); all.append(row)
+}
+volume.oninput = () => { if (gain) gain.gain.value = volume.value ** 2 }
+copy.onclick = async () => {
+  const bad = LIST.filter(s => s.name in marks), text = `${TITLE}: ${LIST.length} sounds, ${bad.length} disliked\n` + bad.map(s => `- ${s.name}${marks[s.name] ? ': ' + marks[s.name] : ''}\n`).join('')
+  try { await navigator.clipboard.writeText(text); copy.textContent = 'Copied' } catch { prompt('Copy this:', text) } setTimeout(() => { copy.textContent = 'Copy marks' }, 1500)
+}
+</script>
+</html>
+"#
