@@ -23,6 +23,8 @@ const WIN = process.platform === 'win32', ROOT = join(import.meta.dirname, '..')
 process.chdir(ROOT)
 // Blood keeps its cache under 10 GB by itself, and a full run needs more: it would delete libraries (`~/.cache/blood/v1/pkgs`) that the next job still reads. The next build outside a run tidies up.
 process.env.BLOOD_CACHE_MAX_GB ??= '0'
+// The name that an agent works under is not part of a test: kept passes would count for that agent alone, and two servers of one name stop each other's games.
+delete process.env.BONES_SESSION
 const stop = (why, code = 2) => { console.error(why); process.exit(code) }
 const flags = {}, names = []
 for (let i = 2; i < process.argv.length; i++) { const a = process.argv[i], m = /^--?([a-z-]+)(?:=(.+))?$/.exec(a); if (!m) names.push(a.replace(/\/$/, '')); else flags[m[1]] = m[2] ?? (/^(im|ex)port$/.test(m[1]) ? process.argv[++i] ?? stop(`--${m[1]} needs a file`) : true) }

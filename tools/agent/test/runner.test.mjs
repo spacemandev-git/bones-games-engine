@@ -41,6 +41,10 @@ test('what has passed is run again when something it depends on changes, and onl
   assert.deepEqual(run([], { BONES_GPU: 'low' }).ran, [...ALL, 'words']); assert.deepEqual(run([], { FAKE_VERSION: 'blood 9.9.10' }).ran, [...ALL, 'words']); assert.deepEqual(run([], { BONES_SLOTS: '2' }).ran, [])
   assert.deepEqual(run(['--fresh']).ran, [...ALL, 'words']); assert.deepEqual(run(['low']).ran, [])
 })
+test('who asks is not part of a pass: another session has it too, and no suite hears the name', () => {
+  run(); assert.deepEqual(run([], { BONES_SESSION: 'somebody' }).ran, []); put('tools/test/suites/words.mjs', readFileSync(join(at, 'tools/test/suites/words.mjs'), 'utf8').replace('echo words', 'echo words$BONES_SESSION'))
+  assert.ok(run([], { BONES_SESSION: 'somebody' }).ran.includes('words'))
+})
 test('a failure is never kept, and what passed beside it is', () => {
   put('engine/low/low.blood', readFileSync(join(at, 'engine/low/low.blood'), 'utf8') + '// two\n'); say('low.disk', 'fail'); let r = run(); assert.equal(r.code, 1); assert.match(r.out, /FAIL cpu1[^]*low\.disk\n +fail cases=1/); assert.match(r.out, /^FAILED \(1\)/m)
   r = run(); assert.equal(r.code, 1); assert.deepEqual(r.ran, ['low.disk']); quiet(); r = run(); assert.equal(r.code, 0); assert.deepEqual(r.ran, ['low.disk']); assert.deepEqual(run().ran, [])
