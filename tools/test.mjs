@@ -18,6 +18,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, openSync, closeSync } from 'node:fs'
 import { availableParallelism, freemem, totalmem } from 'node:os'
 import { join, resolve } from 'node:path'
+import { quiet } from './quiet.mjs'
 import * as rules from './test/rules.mjs'; import * as store from './test/store.mjs'; import { suites as every } from './test/suite.mjs'
 
 const WIN = process.platform === 'win32', ROOT = join(import.meta.dirname, '..'), OUT = join(ROOT, 'build/test'), t0 = Date.now(), GB = 2 ** 30, from = process.cwd(), { closure } = rules
@@ -185,19 +186,14 @@ function end(pids) {
 }
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { end([...running].map(j => j.pid)); process.exit(130) })
 let failed = 0, slots = width + 2
-/// A job that draws waits while somebody measures, before its own time begins: tools/card-free.sh. What it starts is not asked again.
-const run = j => {
-  if (!j.card || !process.env.BONES_CARD_LOCK) return work(j)
-  // It counts as running all the while: the queue is done when nothing runs.
-  const p = spawn('sh', ['tools/card-free.sh'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true }); j.pid = p.pid; running.add(j)
-  return new Promise(done => { p.on('error', done); p.on('close', done) }).then(() => work(j))
-}
+/// A job waits while somebody measures, before its own time begins. It counts as running meanwhile, for the queue is done when nothing runs. What it starts is not asked again.
+const run = async j => { running.add(j); await quiet(); return work(j) }
 /// A suite in parts has a colon in its names, which no file of Windows may have.
 const file = j => j.name.replace(/[^\w.-]+/g, '-').slice(0, 80)
 const GONE = /store_error: cannot read this file \(games\/(test_\w+_\d+|docs_\w+)\//
 const work = j => new Promise(done => {
   j.log = join(OUT, `${file(j)}.log`); const fd = openSync(j.log, 'w'), at = j.at = Date.now()
-  const p = spawn(j.run[0], j.run.slice(1), { env: { BONES_HEADLESS: '1', ...process.env, BONES_CARD_LOCK: undefined, BLOOD_DB: undefined, BONES_STORE: `test-${j.db ?? file(j)}`, BLOOD_NO_VERDICT_CACHE: '1' }, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); j.pid = p.pid; running.add(j)
+  const p = spawn(j.run[0], j.run.slice(1), { env: { BONES_HEADLESS: '1', ...process.env, BONES_MEASURING: '1', BLOOD_DB: undefined, BONES_STORE: `test-${j.db ?? file(j)}`, BLOOD_NO_VERDICT_CACHE: '1' }, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); j.pid = p.pid; running.add(j)
   const timer = setTimeout(() => { j.late = true; end([p.pid]) }, minutes(j) * 60000)
   p.on('error', e => { j.code = 127; writeFileSync(j.log, String(e)) })
   p.on('close', code => {
