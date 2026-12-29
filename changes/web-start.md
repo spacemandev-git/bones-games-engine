@@ -15,3 +15,4 @@
 
 ### Fixed
 - A browser takes the graphics card away from a page now and then, above all on phones, and Safari gives it no other. The game now gets one last frame in which it hears `app.EV_BLUR`, as when the player leaves, and can save; then the page loads itself again and comes back plainer. If that happens twice within ten minutes it says so instead.
+- In Firefox a game that talks to others showed about 25 pictures a second for its first half minute, and again for ten seconds whenever something new was drawn, until quality fell to the lowest. Firefox answers late when its graphics card is done; pictures that ran ahead now wait for no such answer, and the page asks for it, so that it comes after 3 ms instead of 100.
