@@ -25,6 +25,7 @@ import { PUPPET } from './puppet.mjs'
 import { VIDEO } from './video.mjs'
 import { judge, told } from '../videos.mjs'
 import { PHONE } from './phone.mjs'
+import { PACK } from './pack.mjs'
 import { preflight } from './preflight.mjs'
 import { isWorld, serverOf, crowd } from './world.mjs'
 import { guide, hasGuide, wholes } from './guide.mjs'
@@ -394,7 +395,7 @@ export const OPS = {
       const r = await exec('build/players', words, { signal: ctx.signal, timeout: 86400000 }); return { ok: r.code === 0, text: r.all.trim().split('\n').slice(-60).join('\n') }
     }
   },
-  ...MAKE, ...CHARACTER, ...LIBRARY, ...ORGAN, ...GRAFT, ...UI, ...PUPPET, ...VIDEO, ...FONT, ...WORDS, ...PHONE,
+  ...MAKE, ...CHARACTER, ...LIBRARY, ...ORGAN, ...GRAFT, ...UI, ...PUPPET, ...VIDEO, ...FONT, ...WORDS, ...PHONE, ...PACK,
   ...preflight({ session, target, complaints, shotFile }),
   guide
 }

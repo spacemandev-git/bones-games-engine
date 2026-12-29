@@ -1,5 +1,9 @@
 namespace realm
 
+/// A file of this name in the world's folder is read out to everybody in the world, and then removed: `realm-data say` leaves it there. At most so many bytes.
+pub const NOTICE: str = "say"
+pub const NOTICE_MAX: u64 = 400
+
 /// What a world needs to run. `serve` reads the same settings from the command line and the environment; those win.
 pub struct RealmDesc {
     /// Name and version. A player whose game has others is turned away.
@@ -72,6 +76,7 @@ const USAGE: str = "settings, on the command line or in the environment (--playe
   --proxy-from LIST  but only from these addresses and ranges, such as 10.0.0.2,172.16.0.0/12, or from any (127.0.0.1)
   --proxy-skip N    so many addresses at the end of that header are of further proxies
   --tcp-bind WHERE, --udp-bind WHERE  an address of this machine to listen on, or its name (as --lan says)
+  --site-keys LIST  public keys of the site whose players come in with its notes, with commas between them
   --address WHERE   where browsers reach the UDP port: an address or a name, stun:NAME:PORT to ask, none for WebSockets only
   --origins LIST    web pages that may connect, with commas between them (every page); native games always may
   --record FOLDER   write down what goes into the world, to play it again: data about people
@@ -87,7 +92,7 @@ const STATUS_NS: u64 = 10000000000
 /// Takes settings over `d`: first the environment, then the command line. Says what makes no sense.
 pub fn RealmDesc.settle(move d: RealmDesc, args: [str]) -> Result<RealmDesc, str> needs { std.sys.Env } {
     let set: Vec<(str, str)> = []
-    for name in ["port", "lan", "players", "per-address", "snapshot-every", "data", "stats", "json", "proxy", "proxy-from", "proxy-skip", "tcp-bind", "udp-bind", "origins", "address", "record", "record-words", "record-minutes", "record-mb", "record-days"] {
+    for name in ["port", "lan", "players", "per-address", "snapshot-every", "data", "stats", "json", "proxy", "proxy-from", "proxy-skip", "tcp-bind", "udp-bind", "site-keys", "origins", "address", "record", "record-words", "record-minutes", "record-mb", "record-days"] {
         if std.sys.Env.var("REALM_${std.text.ascii_upper_str(name.replace("-", "_"))}") is .Some(v) { if !v.is_empty() { set.push((name.clone(), v)) } }
     }
     let k: u64 = 0
@@ -104,9 +109,18 @@ pub fn RealmDesc.settle(move d: RealmDesc, args: [str]) -> Result<RealmDesc, str
         k += 1
     }
     for s in set {
+        if s.0 == "site-keys" {
+            // What stands there is not said again: somebody may have taken the private key.
+            let keys = [site_key(k) ?? return .Err("--site-keys: that is no public key. It has 32 bytes, as base64.") for k in s.1.split(",") if !k.trim().is_empty()]
+            let a = d.accounts.clone() ?? return .Err("--site-keys is for a realm with accounts (RealmDesc.accounts).")
+            a.site_keys = keys
+            d.accounts = .Some(a)
+            continue
+        }
         let n = std.num.parse_u64(s.1) ?? 0
         if s.0 == "lan" { d.lan = s.1 != "0" } else if s.0 == "json" { d.json = s.1 != "0" } else if s.0 == "data" { d.data = s.1.clone() } else if s.0 == "stats" { d.stats = s.1.clone() } else if s.0 == "record" { d.record.folder = s.1.clone() } else if s.0 == "record-words" { d.record.words = s.1 != "0" } else if s.0 == "replay" { d.replay.from = s.1.clone() } else if s.0 == "replay-near" { d.replay.near = true } else if s.0 == "replay-json" { d.replay.json = true } else if s.0 == "origins" { d.origins = [o.trim().clone() for o in s.1.split(",") if !o.trim().is_empty()] } else if s.0 == "address" { d.address = s.1.clone() } else if s.0 == "proxy" { d.proxy = std.text.ascii_lower_str(s.1) } else if s.0 == "proxy-from" && ws.ranges(s.1) is .Ok(_) { d.proxy_from = s.1.clone() } else if s.0 == "tcp-bind" { d.tcp_bind = s.1.clone() } else if s.0 == "udp-bind" { d.udp_bind = s.1.clone() } else if s.0 == "proxy-skip" && (n > 0 || s.1 == "0") { d.proxy_skip = n } else if n == 0 { return .Err("--${s.0} ${s.1} makes no sense.\n$USAGE") } else if s.0 == "port" && n < 65536 { d.port = n.to_u16() } else if s.0 == "players" && n <= 60000 { d.players = n } else if s.0 == "record-minutes" { d.record.minutes = n } else if s.0 == "record-mb" { d.record.megabytes = n } else if s.0 == "record-days" { d.record.days = n } else if s.0 == "replay-run" { d.replay.run = n } else if s.0 == "replay-to" && n < 4294967296 { d.replay.to = n.to_u32() } else if s.0 == "replay-thing" && n < 4294967296 { d.replay.thing = n.to_u32() } else if s.0 == "per-address" { d.per_address = n } else if s.0 == "snapshot-every" && n <= 10 { d.snapshot_every = n.to_u32() } else { return .Err("--${s.0} ${s.1} makes no sense.\n$USAGE") }
     }
+    if d.accounts is .Some(a) && a.site_keys.len() > SITE_KEYS { return .Err("A realm believes up to $SITE_KEYS keys of its site.") }
     if d.believes_any() && d.proxy.is_empty() { return .Err("--proxy-from any needs --proxy HEADER.") }
     if d.game.is_empty() || d.tick_rate == 0 || d.tick_rate > 60 { return .Err("A realm needs the name of its game, and 1 to 60 ticks a second.") }
     .Ok(d)
@@ -274,6 +288,8 @@ fn run<W: World>(move d: RealmDesc, mut w: W) needs { std.sys.Net, std.sys.Poll,
         say("${r.desc.game} ${r.desc.version} on port ${r.port()} of ${r.desc.where()}, ${r.desc.tick_rate} ticks a second, up to ${r.desc.players} players, ${store.len()} records\nkey ${r.key()}")
         say("realm: ${r.lines.words()}")
         if r.desc.believes_any() { say("realm: whoever connects is believed what ${r.desc.proxy} says about who is calling. See to it that only your proxy reaches the TCP port: anybody else can take any address, and gets round limits and bans") }
+        // One that lies there from before was meant for others.
+        let _ = notice_in(kept.folder)
         r.record(w, mut store, reels)
         while r.turn(mut w, mut store)? {
             if r.gate.accounts { r.logins(mut w, mut store, mut accounts, bell) }
@@ -281,6 +297,7 @@ fn run<W: World>(move d: RealmDesc, mut w: W) needs { std.sys.Net, std.sys.Poll,
             store.pump(desk, std.sys.Clock.now() / 1000000)
             for n in std.mem.take(mut store.news) { say("realm: $n") }
             r.saving(store.state)
+            r.read_out(kept.folder)
             while std.sys.Signals.try_recv(signals)? is .Some(sig) { if sig is .Usr1 { r.report(true) } else {
                 say("realm: closing the door")
                 r.close(mut w, mut store)
@@ -291,6 +308,20 @@ fn run<W: World>(move d: RealmDesc, mut w: W) needs { std.sys.Net, std.sys.Poll,
     }
     say("realm: saved, goodbye")
 }
+/// Once a second: tells everybody what `realm-data say` left in the world's folder.
+fn Realm.read_out(mut r: Realm, folder: str) needs { std.sys.Fs, std.sys.Stdio } { if r.gate.server.tick % r.desc.tick_rate == 0 && notice_in(folder) is .Some(text) { say("realm: told ${r.gate.notice(text)} players: $text") } }
+/// The note that lies in the world's folder, if there is one, and takes it away. Line feeds and the like become spaces, for the log.
+fn notice_in(folder: str) -> Option<str> needs { std.sys.Fs } {
+    let path = "$folder/$NOTICE"
+    let there = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => return .None }
+    if !there { return .None }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    // What cannot be taken away would be said every second.
+    if (try std.sys.Fs.remove(path)).is_err() { return .None }
+    let .Some(t) = text else { return .None }
+    let line = std.text.join(t.replace("\t", " ").lines(), " ")
+    if line.trim().is_empty() || line.len() > NOTICE_MAX { .None } else { .Some(line.trim()) }
+}
 /// The accounts that belong to this realm, by its settings and its key, for a loop of your own: `logins` wants them after every tick.
 pub fn Realm.accounts(r: Realm) -> Accounts needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } { Accounts.new(r.desc.accounts.clone() ?? AccountsDesc { workers: 0 }, secret_of(r.desc.data)?, r.desc.per_address) }
 /// After every tick of a realm with accounts: asks newcomers who they are, takes the answers that are there, and does what the world wishes.
@@ -298,7 +329,7 @@ pub fn Realm.accounts(r: Realm) -> Accounts needs { std.sys.Fs, std.sys.Random }
 pub fn Realm.logins<W: World>(mut r: Realm, mut w: W, mut store: Store, mut a: Accounts, bell: LoginDesk) needs { std.sys.Clock, std.sys.Stdio } {
     let began = std.sys.Clock.now()
     let now = began / 1000000
-    let wall = (std.num.max(std.sys.Clock.wall().ns, 0) / 1000000000).to_u64()
+    let wall = wall_now()
     a.at(now, wall)
     r.gate.ask(mut a, mut store, bell, now)
     r.gate.grant(mut w, mut store, now, wall)
@@ -383,6 +414,8 @@ pub fn Realm.players(r: Realm) -> u64 { r.gate.inside }
 pub fn Realm.turn<W: World>(mut r: Realm, mut w: W, mut store: Store) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
     if !r.begun {
         r.begun = true
+        // A recording has begun already, with the time that is in it.
+        if store.now == 0 { store.now = wall_now() }
         W.open(mut w, mut store)
         r.due = std.sys.Clock.now()
     }
@@ -396,6 +429,7 @@ pub fn Realm.turn<W: World>(mut r: Realm, mut w: W, mut store: Store) -> bool ne
     let late = now > r.due + LATE_NS
     r.due = if now >= r.due + period { now + period } else { r.due + period }
     let ms = now / 1000000
+    store.now = std.num.max(store.now, wall_now())
     r.gate.step(mut w, mut store, ms)
     r.answer_cards(ms)
     // The system keeps only so many packets for us, so a long tick must not leave them lying.
