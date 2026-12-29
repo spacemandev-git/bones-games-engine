@@ -2,7 +2,7 @@
 // Blood takes no package from outside the folder of its workspace, neither by a path nor through a link. So the game gets a workspace of its own in ~/.cache/bones/place: links to everything in the
 // engine, games/NAME for the game and build for its build/. All tools work there as they do in the engine's own folder, and tools/blood compiles for all such games in one copy of hard links (alone.mjs).
 // tools/bones loads this file before core.mjs, which asks BONES_PLACE where it stands. Without it everything is as it was: the game lies in games/ of the engine.
-import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'; import { homedir } from 'node:os'; import { basename, dirname, join, resolve, sep } from 'node:path'
 
 const ENGINE = realpathSync(join(import.meta.dirname, '../..')), CACHE = process.env.BONES_CACHE || join(homedir(), '.cache/bones'), NAME = /^[a-z][a-z0-9_]{0,40}$/
@@ -41,8 +41,8 @@ export function lay(d, name) {
   const target = f => { try { return readlinkSync(f).replace(/^\\\\\?\\|[\\/]$/g, '') } catch { return '' } }
   for (const f of [...readdirSync(to), ...readdirSync(join(to, 'games')).map(n => `games/${n}`)]) if (lstatSync(join(to, f), { throwIfNoEntry: false })?.isSymbolicLink() && target(join(to, f)) !== want.get(f)) rmSync(join(to, f), { force: true })
   for (const [f, from] of want) try {
-    // Windows lets everybody link folders, but not files.
-    if (process.platform === 'win32' && !statSync(from).isDirectory()) copyFileSync(from, join(to, f)); else symlinkSync(from, join(to, f), 'junction')
+    // Windows lets everybody link folders, but not files. A copy would take the write protection of the engine with it, and the next one could not go over it.
+    if (process.platform === 'win32' && !statSync(from).isDirectory()) { const at = join(to, f), is = readFileSync(from); if (!existsSync(at) || !is.equals(readFileSync(at))) { rmSync(at, { force: true }); writeFileSync(at, is) } } else symlinkSync(from, join(to, f), 'junction')
   } catch (e) { if (e.code !== 'EEXIST') throw e }
   return to
 }

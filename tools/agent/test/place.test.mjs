@@ -4,7 +4,7 @@ import '../../windows.mjs'; import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'; import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'; import { join } from 'node:path'
-import { ROOT, exec } from '../core.mjs'
+import { ROOT, exec } from '../core.mjs'; import { noHeaders } from '../build.mjs'
 
 const T = realpathSync(mkdtempSync(join(tmpdir(), 'bones-place-'))), engine = join(T, 'engine'), games = join(T, 'my games'), fox = join(games, 'fox'), crab = join(T, 'else', 'crab'), env = { BONES_CACHE: join(T, 'cache'), BONES_SESSION: 'place-test' }
 const all = d => readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? [join(d, e.name), ...all(join(d, e.name))] : [join(d, e.name)])
@@ -34,7 +34,8 @@ test('a new game in an empty folder is complete, and names that nobody could tel
 test('no path leads a verb out of the folder of the game', async () => {
   symlinkSync(T, join(fox, 'assets/out'), 'junction')
   for (const to of ['../evil.txt', join(T, 'evil.txt'), 'assets/out/evil.txt', join(engine, 'library/models/evil.txt'), 'library/models/evil.txt', 'games/starter/assets/evil.txt']) await no(/outside|belongs to the engine|use a path under/, fox, 'level', 'new', 'crypt', '--save', to.replace(/txt$/, 'level'))
-  await no(/belongs to the engine/, fox, 'assets', 'use', 'barrel', 'start_third'); await no(/belongs to the engine/, fox, 'ui', 'add', 'start_third', 'wardrobe'); await no(/belongs to the engine/, fox, 'feature', 'add', 'start_third', 'evil'); await no(/engine/, fox, 'organ', 'new', 'evil')
+  await no(/belongs to the engine/, fox, 'assets', 'use', 'barrel', 'start_third'); await no(/belongs to the engine/, fox, 'ui', 'add', 'start_third', 'wardrobe'); await no(/belongs to the engine/, fox, 'feature', 'add', 'start_third', 'evil')
+  if (!noHeaders()) await no(/engine/, fox, 'organ', 'new', 'evil') // its helper has to be linked
   rmSync(join(fox, 'assets/out')); assert.ok(![T, games, fox].some(d => readdirSync(d).some(n => /evil/.test(n)))); untouched()
 })
 test('from the folder of a game it is checked, tested, played by itself and shown, natively and in a browser', { timeout: 2400000 }, async () => {
