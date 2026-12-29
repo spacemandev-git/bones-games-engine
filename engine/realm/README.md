@@ -176,22 +176,10 @@ A name that is missing was never above 0. One login, one save and one change of 
 - **It never holds up the world.** A thread of its own carries the letters, one at a time, for at most 3 s each. When nobody takes them the log says so once, some wait, and what is too much is left out. The sums run on, so nothing is missing in them later. At its end the server waits up to half a second for the last letter.
 - In code it is `RealmDesc.tell`. A replay tells nothing.
 
-**A Collector that writes files.** One program, [`otelcol`](https://github.com/open-telemetry/opentelemetry-collector-releases/releases), beside the server and with a user of its own. Save this as `plaza.yaml` and start `otelcol --config plaza.yaml`:
-```yaml
-receivers:
-  otlp: { protocols: { http: { endpoint: "127.0.0.1:4318" } } }
-exporters:
-  file:
-    path: plaza.jsonl
-    rotation: { max_megabytes: 100, max_days: 30, max_backups: 10 }
-service:
-  telemetry: { metrics: { level: none } }
-  pipelines:
-    metrics: { receivers: [otlp], exporters: [file] }
-    logs: { receivers: [otlp], exporters: [file] }
-    traces: { receivers: [otlp], exporters: [file] }
-```
-Each line of `plaza.jsonl` is one letter. It listens on this machine only, so open no port for it. In a container the server reaches it by its name, `--tell http://collector:4318`; the Collector then listens on `0.0.0.0:4318`, and that port is not published.
+**A Collector that writes files** stands in [TELEMETRY.md](../../docs/TELEMETRY.md#a-place-for-the-letters), and `tools/bones telemetry read` sums up what it wrote. For a server alone it is simpler:
+- Put the name that stands in `RealmDesc.game` into its `filter/mine`. Leave out the line `cors`, for no browser calls, and the web server for HTTPS.
+- It listens on `127.0.0.1` only, so open no port for it, and give it a user of its own, not the server's.
+- In a container the server calls it by its name, `--tell http://collector:4318`. The Collector then listens on `0.0.0.0:4318`, and that port is not published.
 
 ### A recording, to find a fault
 "Yesterday evening everybody's gold was gone" cannot be found by trying. With `--record FOLDER` the server writes down what goes into the world, and the same program plays it again, without sockets and hundreds of times as fast:
