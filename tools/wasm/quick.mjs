@@ -12,7 +12,9 @@ import { packed, stamp, version } from '../web-version.mjs'
 
 const [g, , option] = process.argv.slice(2)
 if (!/^[a-z0-9_]+$/.test(g ?? '')) throw Error('expected a game name')
-const dir = 'build/try/' + g, mark = dir + '.json', assets = 'games/' + g + '/assets'
+// A session has previews of its own, or two that try one game write over each other's.
+if (!/^[\w-]{0,40}$/.test(process.env.BONES_SESSION ?? '')) throw Error('BONES_SESSION takes letters, digits, - and _')
+const dir = (process.env.BONES_SESSION ? `build/agent/${process.env.BONES_SESSION}/try/` : 'build/try/') + g, mark = dir + '.json', assets = 'games/' + g + '/assets'
 const files = d => existsSync(d) ? readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? files(join(d, e.name)) : [join(d, e.name)]) : []
 const hash = (...parts) => {
   const h = createHash('sha256')

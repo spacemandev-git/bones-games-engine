@@ -149,9 +149,9 @@ export async function build(ctx, g, web) {
   const tell = () => { if (!ctx.signal?.aborted) ctx.progress?.(`building ${g}${web ? ' for the browser' : ''}${Date.now() - t0 < 1000 ? '' : `: ${Math.round((Date.now() - t0) / 1000)} s${waits}`}`) }, timer = setInterval(tell, 10000)
   try { return await lock(`${ctx.session.name}-${g}-${web ? 'web' : 'native'}`, async () => {
     if (web && ctx.quick) {
-      const r = await turn(() => exec(join(ROOT, 'tools/build-web.sh'), [g, '--quick'], { ...ctx, heard }), ctx.signal)
+      const r = await turn(() => exec(join(ROOT, 'tools/build-web.sh'), [g, '--quick'], { ...ctx, heard, env: { ...ctx.env, BONES_SESSION: ctx.session.name } }), ctx.signal)
       if (r.code) throw unbuilt(g, ' for the web', r)
-      return join(ROOT, 'build/try', g)
+      return join(ctx.session.dir, 'try', g)
     }
     const mark = ctx.session.path('stamps', `${g}-${web ? 'web' : 'native'}`), now = stamp(g, false, web), was = existsSync(mark) ? readFileSync(mark, 'utf8').split('\n') : [], exe = ctx.session.path('bin', g), dir = ctx.session.path('web', g, 'game.wasm').slice(0, -10)
     const there = web ? ['index.html', 'host.js', 'game.wasm', 'wgsl.wasm'].every(f => existsSync(join(dir, f))) : existsSync(exe), done = () => web ? dir : home(ctx, g, exe)
