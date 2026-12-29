@@ -209,6 +209,17 @@ pub fn Shell.part(s: Shell, r: Rig, mut pose: [Xf], mut world: [Xf], free: [f32;
     }
     deepest
 }
+/// How far something turns, radians, until a point that goes `way` a radian has left a round limb `wide` thick. `off` is where it is from the middle of the
+/// limb and `way` is its way across it; `far` is all of its way. One that only grazes the limb needs little, wherever it touches: nothing here may jump
+/// from one moment to the next, or the trunk would.
+fn way_out(off: math.Vec3, way: math.Vec3, far: f32, wide: f32, soft: f32) -> f32 {
+    let deep = soft_plus(wide - off.length(), soft)
+    if deep <= 0.0 || far <= 0.0 { return 0.0 }
+    let (a, b) = (std.f32.max(way.length_sq(), 0.25 * far * far), off.dot(way))
+    let c = std.f32.max(wide * wide - off.length_sq(), 0.0)
+    let out = ((b * b + a * c).sqrt() - b) / a
+    std.f32.min(std.f32.max(out, deep / (far + soft)), 2.5 * deep / (far + soft))
+}
 /// Gives a lap room: where the belly would sink into a raised thigh, the trunk leans back about both hip joints until there is place for what is worn
 /// on either. Legs stay where they are, and so do hands near the ground. `share` is how much of it is done, 0..1.
 pub fn Shell.sit_back(s: Shell, r: Rig, mut pose: [Xf], mut world: [Xf], share: f32) {
@@ -217,11 +228,17 @@ pub fn Shell.sit_back(s: Shell, r: Rig, mut pose: [Xf], mut world: [Xf], share: 
     let (hips, chest) = (r.of(HIPS).to_u64(), if r.of(CHEST) >= 0 { r.of(CHEST).to_u64() } else { r.of(HIPS).to_u64() })
     let thigh = [r.of(THIGH).to_u64(), r.of(THIGH + RIGHT).to_u64()]
     let hands = [world[r.of(HAND).to_u64()].p, world[r.of(HAND + RIGHT).to_u64()].p]
+    let low = [smooth(0.55 * k, 0.15 * k, h.y) for h in hands]
+    // Only a trunk that is upright has a lap. The ground carries who lies, crawls or rolls, and the arms would only be torn along.
+    let up = world[chest].p.sub(world[hips].p).normalize_or_zero().y
+    let share = share * smooth(0.40, 0.72, up) * smooth(0.28, 0.42, world[hips].p.y / k)
+    if share <= 0.0 { return }
     let pivot = mix_v(world[thigh[0]].p, world[thigh[1]].p, 0.5)
     let axis = world[thigh[1]].p.sub(world[thigh[0]].p).normalize_or_zero()
     let (waist, moved) = (r.world[hips].p.y, 0.0f32)
     for _i in 0..3u32 {
         let (low, high) = (world[hips].mul(r.world[hips].inverse()), world[chest].mul(r.world[chest].inverse()))
+        let leg = [world[r.of(SHIN + side.to_u32() * RIGHT).to_u64()].p.sub(world[thigh[side]].p).normalize_or_zero() for side in 0..2u64]
         let lean: f32 = 0.0
         for row in 0..ROWS {
             let y = s.low + row.to_f32() * s.step
@@ -240,9 +257,7 @@ pub fn Shell.sit_back(s: Shell, r: Rig, mut pose: [Xf], mut world: [Xf], share: 
                     let i = std.num.min((u * 4.0).floor().to_u64(), 3)
                     // Right at the hip belly and thigh are one.
                     let wide = lerp(s.thigh[i], s.thigh[i + 1], u * 4.0 - i.to_f32()) * smooth(0.05, 0.30, u)
-                    let gain = way.dot(off.normalize_or_zero())
-                    let deep = soft_plus(if gain < 0.0 { wide + off.length() } else { wide - off.length() }, 0.010 * k)
-                    if deep > 0.0 && wide > 0.0 { lean = std.f32.max(lean, deep / std.f32.max(gain.abs(), 0.5 * way.length() + 0.01 * k)) }
+                    if wide > 0.0 { lean = std.f32.max(lean, way_out(off, way.sub(leg[side].scale(way.dot(leg[side]))), way.length(), wide, 0.010 * k)) }
                 }
             }
         }
@@ -257,7 +272,13 @@ pub fn Shell.sit_back(s: Shell, r: Rig, mut pose: [Xf], mut world: [Xf], share: 
         for side in 0..2u64 { pose[thigh[side]] = now.inverse().mul(legs[side]) }
         refresh(r, pose, mut world, hips)
     }
-    if moved > 0.0 { for side in 0..2u32 { reach(r, mut pose, mut world, r.of(ARM + side * RIGHT).to_u64(), r.of(FORE + side * RIGHT).to_u64(), r.of(HAND + side * RIGHT).to_u64(), hands[side.to_u64()], math.Vec3.ZERO, smooth(0.45 * k, 0.20 * k, hands[side.to_u64()].y)) } }
+    if moved <= 0.0 { return }
+    for side in 0..2u32 {
+        let (arm, fore, hand, to) = (r.of(ARM + side * RIGHT).to_u64(), r.of(FORE + side * RIGHT).to_u64(), r.of(HAND + side * RIGHT).to_u64(), hands[side.to_u64()])
+        // What an arm no longer reaches it lets go of, or it would snap straight.
+        let long = world[arm].p.distance(world[fore].p) + world[fore].p.distance(world[hand].p)
+        reach(r, mut pose, mut world, arm, fore, hand, to, math.Vec3.ZERO, low[side.to_u64()] * smooth(1.05, 0.85, world[arm].p.distance(to) / long))
+    }
 }
 /// A body that crouches, sits or lies rests on the ground and not in it: the trunk rises by as much as its thickness asks for, and
 /// hands and feet that were near the ground stay there, above it. `share` 0 leaves alone who stands or walks, whose feet others mind;
