@@ -6,7 +6,7 @@ node tools/web-shot.mjs my_game build/web.png 60   # 60 frames in headless Chrom
 tools/pack.sh my_game "My Game"                    # build/release/my_game: an app, web/, a zip of it, and size.txt
 ```
 
-**What a browser is sent**, brotli (gzip), measured on 27 December 2026 with Bones 0.8: everything a page with threads fetches until it plays. With 0.7 the first two were 1.73 MB (2.31) and 2.37 (3.21).
+**What a browser is sent**, brotli (gzip), measured with Bones 0.8: everything a page fetches until it plays. One `game.wasm` serves the first visit, on one thread, and later ones on several.
 
 | Page | Sent |
 | --- | --- |
@@ -29,13 +29,18 @@ A game begins on Low in a browser and climbs within seconds where the machine ha
 | --- | --- |
 | Threads | up to four where the page may share memory, else one, with the same results. Plan for one: move long generation to `init`, make it smaller, or bake it |
 | Files | fetched beside `index.html`; put them in `games/NAME/assets`. Saves go to the browser's local storage |
-| Settings | URL parameters instead of environment variables: `?SEED=4` for `app.env("SEED")` |
+| Settings | URL parameters instead of environment variables: `?SEED=4` for `app.env("SEED")`. For players a link counts only for the look, invitations and what the game names: [settings in a link](#settings-in-a-link) |
 | Sound | starts after the first key, click or touch, as browsers require |
 | Network | WebSocket through a relay, or WebRTC straight to the other player, instead of UDP |
 | Clock | `std.perf.now_ns()` is always 0; `plat.Plat.now_ms()` works in both, in steps of 0.1 ms. For measuring only, never in rules |
 | GPU | 8 storage buffers per stage, 4 bind groups, no 64-bit, no subgroups, no hardware ray tracing |
 
-A page that your own tool drives over `BONES_LINK` is built with `BONES_AGENT=1 tools/build-web.sh NAME`; a plain build leaves the package `agent` out, and the tools of `bones` make their own copy.
+## Settings in a link
+Anybody can write a link, so a build for players (`tools/build-web.sh`, `tools/pack.sh`) takes from its address only how the game looks and runs, such as `BONES_QUALITY`, `BONES_STYLE` and `LANG_CODE`, invitations to rooms, and what the game names in a remark of its `package.blood`:
+```text
+// web_settings: ["LEVEL", "SEED"]
+```
+All else is left out, and the console says so. Scripts, servers and keys cannot be named; the page brings them, and no link changes them: `<meta name="bones-set" content="REALM_URL=wss://play.example.org">`, a line for each. On `localhost` and in the builds of `tools/bones` every setting counts; `http://players.localhost:PORT` shows what players get.
 
 Rules give the same bits in both, so a replay recorded natively checks in the browser: `tools/play.sh NAME check FILE web`.
 
@@ -50,7 +55,7 @@ For a picture take `tools/bones screenshot NAME --web` or `node tools/web-shot.m
 
 Look at yours with `?gpu=webgl2` in the address, and with `?gpu=software` as on a machine without a graphics card.
 
-- **Particle effects** are there since 0.9, all presets, moved by the processor: at most 12,288 particles in the air for all effects together, so heavy `rain` and `snow` are thinner; `collide scene` meets only the ground the game has given; an effect played in the first second and a half may show late. `wgsl.wasm` belongs to the build: upload all its files together.
+- **Particle effects** are there, all presets, moved by the processor: at most 12,288 particles in the air for all effects together, so heavy `rain` and `snow` are thinner; `collide scene` meets only the ground the game has given; an effect played in the first second and a half may show late. `wgsl.wasm` belongs to the build: upload all its files together.
 - **Left out by itself**, with one line in the log that begins "without WebGPU": grass and flowers of `foliage` (what `cover` grows in a scene stays), spray, `fluid`, bounced light (`gi`).
 - **A game with compute shaders of its own** asks `rhi.caps().compute` first and does without them; if it draws what they would have made, it ends with "This game needs WebGPU".
 - **Without a graphics card** light, shadows, clouds, water, grass and distant models get plainer by themselves, and the picture is drawn as small as it must be for 30 a second. More: [engine/rhi](../../../engine/rhi/README.md#browsers-without-webgpu).
@@ -71,7 +76,7 @@ What a kind of game costs, in pictures a second (seconds to the first picture), 
 | two cameras | `start_split` | 138 (1.2) | 44 (1.7) | 1.9 (16) |
 
 - The first two ways at High and free of the screen's 60 beats; the last with automatic quality, which draws a quarter of the width there. The middle of two or three runs, of five for `start_third` by the processor; `start_boat` and `start_race` ran once by the processor. It swings by a third from run to run, `start_blocks` from 8.6 to 14, and is counted from the 6th to the 12th second of play: `start_third` comes to 4.3 after the 20th.
-- Measured on 26 December 2026, some hours before 0.7.0 was done. The grass of `foliage` is in the first column only. A game that takes under 60 through WebGL2 at High is given less by `app.Quality`.
+- Measured with 0.7. The grass of `foliage` is in the first column only. A game that takes under 60 through WebGL2 at High is given less by `app.Quality`.
 - If your players themselves have no graphics card: few models, few triangles, one camera, or 2D.
 - **Play it there without a script of your own**: `tools/bones playtest NAME --web` presses every control in the browser build, plays the best run and compares it with the native game; `tools/bones screenshot NAME --web --play "hold W 2s"` gives the picture and the errors.
 - `app.log(line)`, or `g.k.app.log(line)`, is a line of the page's console. One each ten pictures for a state is no load; a long one in every picture is. A tester of your own reads the game's state from there, where a game in a worker writes too. It should not decode pictures on the game's own page while it waits for the next line.
@@ -79,7 +84,7 @@ What a kind of game costs, in pictures a second (seconds to the first picture), 
 
 ## What comes late, and keys that come early
 
-A browser compiles each shader (a pipeline) when it is first needed, up to a third of a second for a large one, and keeps it for the next visit. `kit` and `stage` see to their own: the loading picture, hills in the hour and weather that the game names (`sky look=moonlit`), stays until the first picture can be drawn whole, the rest is made beside the game, on a Mac one at a time, and quality changes only when what it needs is there. **For late things of your own, a boss's shader or a portal**: make the pipeline in `init`, not when the boss comes, and draw with it from the frame in which `rhi.ready(p)` is true; asking puts it before the others. If the player may not miss it, or a whole new world comes, show `g.k.loading()` instead of the frame while it is false, or let the world be drawn unseen with `App.rehearse` and wait until `App.making` is 0. In a frame of your own `App.veiled = true` hides a picture that is not whole yet. A game with its own `app.Quality` says `quality.ready = false` before `tick` while something for another tier is missing (`gfx.Frame.tiers_ready`). `app.cost.built` is true in frames in which pipelines were made or a file brought something new.
+A browser compiles each shader (a pipeline) when it is first needed, up to a third of a second for a large one, and keeps it for the next visit. `kit` and `stage` see to their own: the loading picture, hills in the hour and weather that the game names (`sky look=moonlit`), stays until the first picture can be drawn whole, the rest is made beside the game, in Safari one at a time, and quality changes only when what it needs is there. What is new in the middle of play and drawn with a shader of its own appears when that is ready, a moment later, and stops nothing; `BONES_WHOLE=1` in the address waits for all, to compare. **For late things of your own, a boss's shader or a portal**: make the pipeline in `init`, not when the boss comes, and draw with it from the frame in which `rhi.ready(p)` is true; asking puts it before the others. If the player may not miss it, or a whole new world comes, show `g.k.loading()` instead of the frame while it is false, or let the world be drawn unseen with `App.rehearse` and wait until `App.making` is 0. In a frame of your own `App.veiled = true` hides a picture that is not whole yet. A game with its own `app.Quality` says `quality.ready = false` before `tick` while something for another tier is missing (`gfx.Frame.tiers_ready`). `app.cost.built` is true in frames in which pipelines were made or a file brought something new.
 
 What a player presses, clicks or touches while the page loads is not lost: a `kit` game hears it once, in order, with its first picture, and a key that was let go of meanwhile does not stick. So a test may press Enter as soon as the game has written that its title is there.
 
@@ -102,5 +107,5 @@ Every package adds to `game.wasm`. The game in [frame.md](frame.md) with physics
 
 1. `tools/bones screenshot NAME --web` beside the native picture: same light, same colours, same things in it.
 2. `gpuErrors` is 0.
-3. Load it once with an empty cache: how long is the first picture away? Browsers compile shaders on first use. Safari's engine is the slowest: `start_third` took 12 to 17 s on a Mac mini M4, and 1 s at later visits. Tell the user.
-4. This project has tried games most in Chromium, some in Firefox and in Safari on a Mac, none on a real phone. Say so, and ask the user to try them.
+3. Load it once with an empty cache: how long is the first picture away? Browsers compile shaders on first use. Safari is the slowest, for it makes shaders one by one: `start_third` takes 13 s on an iPhone 15 Pro Max, and under 1 s at later visits. Tell the user.
+4. Phones: [the page for them](../../../docs/GUIDES.md#phones), `tools/bones guide phones`. This project has tried two phones and most of all Chromium. Say so, and ask the user to try them.

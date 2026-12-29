@@ -52,6 +52,15 @@ if k.camera_image(map) is .Some(i) { k.ui.picture(i, 160.0, 160.0) }  // the sam
 | organs (`kit.Body`) | yes | they compute once a frame |
 | labels and recordings (`tools/bones record`) | **no** | only while the window has one view |
 
+## Things that can be pointed at, and a pause of your own
+With `KitDesc.right_button: true` a finger that rests for half a second is the right mouse button too.
+```
+g.k.spot(7, box)                                                       // every tick: thing 7 can be pointed at
+if g.k.right_clicked() { if g.k.under() is .Some(u) { g.k.offer(u.id, "Old door", ["Open", "Knock"]) } }   // a menu beside the pointer; the world goes on
+if g.k.offered() is .Some((thing, line)) { … }                         // once, before the ticks
+```
+`KitDesc.pause: .Runs` lets a world shared with others go on behind the pause page. With `.Own` Escape, Start and the pause button press the action `pause`, and the page is yours: `lay_aside(true)`, and `show_settings()` for the kit's settings from there. A camera of your own takes `kit.arm` for its ray: posts, wires and rails do not stop it.
+
 ## Films from files
 ```
 k.roll("intro.mp4")                                                                  // in `init`: the opening film; later: a cutscene
@@ -120,17 +129,3 @@ For [players who are programs](../../docs/PLAYERS.md) it also tells the camera, 
 | one further camera of 480x270 in every frame | 0.16 ms |
 | recording these views, CPU, median on a busy machine: 1, 2, 4 | 1.5, 3.3, 4.6 ms |
 | start_third in the browser | 6 MB with its files |
-
-How long the page of a start kit is busy at a stretch while its world is built, before and after the work on 0.5: Chromium, 1280x720, NVIDIA GB10
-(20 arm64 cores, Linux, shared with other work), median of three on four threads, the least on one:
-
-| | four threads | one thread |
-| --- | --- | --- |
-| start_side | 1736 → 1228 ms | 2107 → 2003 ms |
-| start_third | 1438 → 772 ms | 1666 → 1332 ms |
-| start_click | 1353 → 577 ms | 1419 → 1113 ms |
-| start_world | 1295 → 677 ms | 1372 → 1028 ms |
-| start_party | 1158 → 589 ms | 978 → 711 ms |
-| start_split | 1069 → 456 ms | 1194 → 852 ms |
-| start_top | 1062 → 430 ms | 1228 → 882 ms |
-| start_first | 764 → 610 ms | 1049 → 1025 ms |

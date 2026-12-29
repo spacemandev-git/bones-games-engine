@@ -70,6 +70,10 @@ session goes on and nobody in the world notices; when the server begins again it
 A browser gets a **direct line** beside its WebSocket by itself (see [below](#direct-lines-for-browsers)); `v.direct()` says whether it goes by UDP or such a line just now.
 Others are shown two snapshots and two ticks late, by what the server says about its snapshots; a `net.ClientDesc` as the last argument changes that. `v.leave(now)` says goodbye.
 The key belongs in your game: with it, nobody else can pose as your server.
+- **A sign when the server is silent**: `if v.silent() > 1000 { … }`, for `ping` stands still meanwhile. **A bad line at home**: `v.weather(net.Weather.parse(app.env("BONES_LAG") ?? ""))` before the first `pump`, then `BONES_LAG="120 20 5 1"` (ms there and back, jitter, % lost, % twice), over every kind of line.
+- `v.number` says beside the words why somebody is out, `NO_WRONG` and the others of `reasons.blood`, or a number of your world's own from 1000 on (`World.number`): for games in other languages.
+- **A no that will pass** is named in `later`, and the player's game tries again by itself: `fn later(w: Town, why: str) -> bool { why == FULL }`. A world with ids of its own says in `known` who somebody is, so that whoever takes over from themselves gets in when it is full: `fn known(w: Town, store: realm.Store, who: realm.Login) -> u32 { id_of(store, who) }`.
+- **The time of day** is `store.now`, seconds since 1970, never a clock: a recording has it and plays it again.
 
 ## Running it
 | Flag | Environment | |
@@ -80,15 +84,18 @@ The key belongs in your game: with it, nobody else can pose as your server.
 | `--per-address 32` | `REALM_PER_ADDRESS` | visitors from one address; raise it for a school or an event |
 | `--snapshot-every 1` | `REALM_SNAPSHOT_EVERY` | ticks from one snapshot to the next. 2 saves bytes and work, and others are seen up to a tick later |
 | `--data realm-data` | `REALM_DATA` | folder of the key and the world, readable by its owner only |
-| `--origins https://play.example.org` | `REALM_ORIGINS` | web pages that may connect, with commas between them. Keeps other people's pages away, not programs |
-| `--proxy X-Forwarded-For`, `--proxy-from 127.0.0.1` | `REALM_PROXY`, `REALM_PROXY_FROM` | believe this header about who is calling, from this address only |
+| `--origins https://play.example.org` | `REALM_ORIGINS` | web pages that may connect, with commas between them. Keeps other people's pages away, not native games or programs: for those `World.admit` |
+| `--proxy X-Forwarded-For`, `--proxy-from 172.16.0.0/12` | `REALM_PROXY`, `REALM_PROXY_FROM` | believe this header about who is calling, from these IPv4 addresses and ranges only, or from `any` when nobody but the proxy reaches the port |
+| `--proxy-skip 1` | `REALM_PROXY_SKIP` | so many addresses at the end of the header are further proxies of yours |
+| `--tcp-bind WHERE`, `--udp-bind WHERE` | `REALM_TCP_BIND`, `REALM_UDP_BIND` | an address or a name for each, for hosts that want UDP on one of its own |
+| `--site-keys KEY` | `REALM_SITE_KEYS` | the public key of the site whose accounts come in, see [below](#accounts-of-a-site) |
 | `--address WHERE` | `REALM_ADDRESS` | where browsers reach the UDP port: an address or a name (`:PORT` when it is another), `stun:NAME:PORT` to ask, `none` for WebSockets only. Without it: this machine's own public addresses |
 | `--record FOLDER`, `--record-words` | `REALM_RECORD`, `REALM_RECORD_WORDS=1` | write down what goes into the world, to find a fault later: [below](#a-recording-to-find-a-fault). Off by default |
 | `--stats FILE`, `--json` | `REALM_STATS`, `REALM_JSON=1` | numbers for machines, see below |
 
 The first start makes `realm-data/server.key` and prints its public part. **Keep a copy of that file:** with another key no game that is already out there gets in.
 Every 10 s the server writes a line about itself, on `SIGUSR1` one as JSON. `--stats` appends each second: `tick players late sent received | µs of each tick | µs summed: receive and open, World.tick, snapshots, seal and send | sums since the start`. Those are eleven: packets lost, of these wrongly thought so, silences waited out and messages left out, by UDP and then by WebSocket; UDP packets the system did not take, packets beyond what one may send, UDP packets the system took only when asked again. The saving thread writes the line, so a busy disk does not hold up the world. A last part has its reasons, `error number:times`;
-late are ticks that began more than 5 ms after their time. `SIGTERM` closes the door, lets everybody leave the world, saves, says goodbye and ends with 0.
+late are ticks that began more than 5 ms after their time. `SIGTERM` closes the door, lets everybody leave the world, saves, says goodbye and ends with 0. **What works on several threads before `serve`** (`par`, `nav`) goes into `realm.prepare() { … }`, or such a thread takes the signal and the program ends unsaved; `serve` warns of it on Linux, and from 0.11 on it will not start then.
 When it speaks of UDP packets that the system did not take, players see stutters: give the system larger buffers for sockets.
 While the disk refuses, or is a minute behind, nobody new is let in; the others play on.
 
@@ -120,17 +127,12 @@ CapabilityBoundingSet=
 [Install]
 WantedBy=multi-user.target
 ```
-A container (written down, **not tried**). The binary needs a glibc at least as new as that of the machine it was built on, and nothing of graphics. Use the host's network: behind Docker's own, visitors may all seem to come from one address, and browsers need `--address` for a direct line.
-```dockerfile
-FROM debian:stable-slim
-COPY build/plaza-server /usr/local/bin/plaza-server
-RUN useradd --system plaza && install -d -o plaza -m 0700 /data
-USER plaza
-VOLUME /data
-STOPSIGNAL SIGTERM
-ENTRYPOINT ["/usr/local/bin/plaza-server", "--lan", "--data", "/data"]
-# docker run --network host --stop-timeout 60 --ulimit nofile=65536 -v plaza:/data plaza
+**A container**: `tools/bones pack plaza --server` makes the server alone, without the renderer: one file of 3 to 4 MB that needs nothing of the machine, with `realm-data`, a Dockerfile and a README. A server that draws does not build so. Use the host's network: behind Docker's own, visitors may all seem to come from one address, and browsers need `--address` for a direct line.
+```sh
+tools/bones pack plaza --server && docker build -t plaza build/release/plaza-server
+docker run --network host --stop-timeout 60 --ulimit nofile=65536 -v plaza:/data plaza
 ```
+- **A word to everybody inside**: `build/realm-data say realm-data/world "Update in 5 minutes"`; the folder is the one with the file `about` in it, each zone has its own. Players see it for half a minute in `v.words()`, or alone in `v.notice`. All else about people wants the server stopped, some two seconds, and everybody comes back to their place.
 - **For browsers on `https://` pages** put a TLS proxy before it (the server speaks `ws://` only): `play.example.org { reverse_proxy 127.0.0.1:24700 }` in Caddy, and `--proxy X-Forwarded-For`.
   Leave UDP open past the proxy, for native games and for the direct lines of browsers: start it with `--lan` and let only UDP through the firewall to that port.
 - **On Linux with a firewall** raise `net.netfilter.nf_conntrack_max`: a flood of connections fills that table before the server sees any of it, and then the whole machine loses packets ([ws](../ws/README.md)).
@@ -198,7 +200,7 @@ at the same time. Times are mostly waiting for a core; bytes and errors do not s
 | shown something wrong, lost words or presses | none | none |
 
 A thousand browsers on direct lines took 0.35 of a core, on their WebSockets 0.34, on UDP 0.24. What the line does for them, on a way of 100 ms there and back with 5 % of the packets lost: half of their inputs count
-within 142 ms instead of 267, and nothing stands still ([all of it](../../notes/next/net/line.md)).
+within 142 ms instead of 267, and nothing stands still ([all of it](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/notes/next/net/line.md)).
 
 `--snapshot-every 2` saves traffic, not much work: it is not the way to more players. Saving is measured below: a power cut costs about a second, and 1,200 kills at random moments halved no trade.
 
@@ -260,7 +262,7 @@ let v = realm.Visit.open_as(url, key, "market", 1, .Password { name, password, f
 ```
 `World.admit` then hears of people who have shown who they are: `who.uid` is the same person's for ever, `who.role` says what they may do, `who.extra` is what your
 client sent beside the pass. `World.wishes()`, which may be left out, gives back what the world wants done about people: `.Away`, `.Ban`, `.Role`.
-Read somebody's record in `enter`, not in `admit`: when they take over from themselves, `leave` comes between the two and may write it.
+When somebody takes over from themselves, `leave` for the older connection comes before `admit` for the new one; if `admit` says no, the older one is asked for again. A world without `accounts` and without `known` learns who it is only from `admit`: read their record in `enter`.
 
 | `Pass` | |
 |---|---|
@@ -268,6 +270,7 @@ Read somebody's record in `enter`, not in `admit`: when they take over from them
 | `.Password { name, password, fresh }` | `fresh` makes the account |
 | `.Change { name, password, wish }` | comes in with another password from now on; everybody else who is logged in by ticket has to log in again |
 | `.Key { seed, name }` | 32 random bytes that the game keeps instead of a password; Ed25519, signed for this server and this connection only |
+| `.Signed { note }` | an account of your site: [below](#accounts-of-a-site) |
 | `.Ticket { ticket }` | `v.ticket` of the last login with a password: good for 30 days after each use, at most 180 after that login; four for an account |
 
 - `Visit` comes back by ticket on its own, so a password is sent once. A socket that breaks for less than 20 s needs neither: the session goes on.
@@ -277,8 +280,17 @@ Read somebody's record in `enter`, not in `admit`: when they take over from them
 - Names have 3 to 20 letters of one alphabet (Latin, Greek, Cyrillic, or Han, Kana and Hangul with 2), numbers, and single gaps. Names that look alike are one
   name: Alice, ALlCE, a1ice and Àlice. Invisible letters, combining signs and right to left marks are refused, and so are admin, moderator and the like.
 - Passwords are kept as Argon2id (19 MiB, 2 rounds) in the usual text form, tickets as hashes. None of them, and no hello, is ever written to the log.
-- While the server is stopped: `realm-data ban`, `unban`, `logout`, `role` (this is how the first admin is made) and `password` for somebody who forgot theirs.
+- While the server is stopped: `realm-data ban`, `unban`, `logout`, `role` (this is how the first admin is made) and `password` for somebody who forgot theirs. Who is meant: the name as the game shows it (`"Alice (7)"`), `account:7`, or `site:u-4711` as your site calls them.
 - Behind a proxy set `--proxy`, or everybody has the proxy's address, and with it one share of every limit below and one ban.
+
+### Accounts of a site
+Players who are logged in on your site come in with a note that the site signs for one call. The server knows only the site's public key (`AccountsDesc.site_keys`, `--site-keys`).
+```blood
+let v = realm.Visit.open_as(url, key, "market", 1, .Signed { note: "" }, extra)
+if v.wanted() is .Some(k) { q = plat.Ask.start("https://example.org/note?caller=$k") }     // once before each call; `q` begins as plat.Ask.none()
+if q.done() is .Some(a) { if a.status == 200 { let _ = v.answer(.Signed { note: a.text() }) } else { let _ = v.no_answer() } }
+```
+`Note` has the fields, the head of [note.blood](note.blood) how a site signs in Node and what is safe. Whoever has the site's private key can be anybody; another key needs a restart. A ban on the site counts from the next call on. A note makes nobody more than a player unless `AccountsDesc.site_role` says so.
 
 ### What a stranger can cost
 Every limit has a test that reaches it. "Address" is an IPv4 address or a /64 of IPv6; *n* is `--per-address` (32).
@@ -327,11 +339,17 @@ scope {
 - **What changes within one tick is one transaction.** After a crash, a kill or a power cut all of it is there or none of it.
   `set` says false when a key is longer than 200 bytes or a value than 1 MB, and changes nothing. For a trade use `set_all`, which sets all
   of its records or none: else a bag that has grown too long keeps on the disk what the other side was given.
+- `store.tell_safe(uid, SOLD, data)` tells somebody only when all that was set so far is on the disk: "sold", a prize.
 - `store.round` is the save that changes made now will be part of; `store.is_safe(round)` says when it is on the disk. Ask before you
   promise something that cannot be taken back.
 - `store.state` is `.Fine`, `.Late { ms }` or `.Failing { why }`. A full or slow disk stops nobody: the world goes on in memory, one entry
   per changed key waits however long it takes, and saving goes on by itself when there is room. A server should let nobody new in meanwhile.
-- `Store.in_memory()` is a store without a disk, for tests.
+- `Store.in_memory()` is a store without a disk, for tests; `realm.TestDisk` a disk that stands still until the test moves it on.
+- **Is anything made or lost?** `realm.trial` plays your world with people who come, leave, come in twice and do what the test wishes, some of it doubled, late or garbled, while the server stops or dies at any tick. After each, your count of what people own must be what it was. It does not see what breaks no sum. `trial_tests.blood` has a whole world with it:
+```blood
+let r = realm.trial(realm.TrialDesc { seed }, { => Market {} }, { w, uid, dice => w.whim(uid, mut dice) }, { w, store => w.owned(store) })?
+assert r.wrong.is_empty() else r.text()
+```
 
 The folder belongs to one server at a time; a second one is refused. It is readable by its owner only. Damage in the middle of the data is
 refused with a message and nothing is changed; what a crash cut off at the end is dropped with a line in the log, and a copy is kept.
