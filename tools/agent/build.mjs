@@ -152,14 +152,14 @@ const QUICK = ['--dev', '--opt', '2']
 /// With `ctx.quick` it makes what one looks at while working, in the session's folder `try`: after a changed line in seconds, not in half a minute or a whole one. The code plays the same, tick for tick, and
 /// is neither small nor fast. Those builds use what the compiler has kept of each function.
 export async function build(ctx, g, web) {
-  game(g); const t0 = Date.now(); let begun = false
-  const tell = () => { if (!ctx.signal?.aborted) ctx.progress?.(`building ${g}${web ? ' for the browser' : ''}${Date.now() - t0 < 1000 ? '' : `: ${Math.round((Date.now() - t0) / 1000)} s${begun ? '' : ', waiting for another build to end'}`}`) }, timer = setInterval(tell, 10000)
+  game(g); const t0 = Date.now(); let waits = ''; const heard = d => { if (d.includes('tools/blood: waiting')) { waits = ', had to wait for compilers of others'; tell() } }
+  const tell = () => { if (!ctx.signal?.aborted) ctx.progress?.(`building ${g}${web ? ' for the browser' : ''}${Date.now() - t0 < 1000 ? '' : `: ${Math.round((Date.now() - t0) / 1000)} s${waits}`}`) }, timer = setInterval(tell, 10000)
   const kind = web ? 'web' : ctx.quick ? 'try' : 'native'
   try { return await lock(`${ctx.session.name}-${g}-${kind}`, async () => {
     if (web && ctx.quick) {
-      const to = ctx.session.path('try', g, 'x').slice(0, -2), r = await turn(() => { begun = true; return exec(join(ROOT, 'tools/build-web.sh'), [g, '--quick'], { ...ctx, env: { ...ctx.env, BONES_SESSION: ctx.session.name } }) }, ctx.signal)
+      const r = await turn(() => exec(join(ROOT, 'tools/build-web.sh'), [g, '--quick'], { ...ctx, heard, env: { ...ctx.env, BONES_SESSION: ctx.session.name } }), ctx.signal)
       if (r.code) throw unbuilt(g, ' for the web', r)
-      return to
+      return join(ctx.session.dir, 'try', g)
     }
     const mark = ctx.session.path('stamps', `${g}-${kind}`), now = stamp(g, false, web), was = existsSync(mark) ? readFileSync(mark, 'utf8').split('\n') : [], exe = ctx.session.path(ctx.quick ? 'try/bin' : 'bin', g), dir = ctx.session.path('web', g, 'game.wasm').slice(0, -10)
     const there = web ? ['index.html', 'host.js', 'game.wasm', 'wgsl.wasm'].every(f => existsSync(join(dir, f))) : existsSync(exe), done = () => web ? dir : home(ctx, g, exe)
@@ -168,13 +168,13 @@ export async function build(ctx, g, web) {
     if (there && was[1] === held) return keep()
     rmSync(mark, { force: true }); tell()
     if (!web) {
-      const r = await turn(() => { begun = true; return compiler(ctx, ['build', `${g}.main`, ...(ctx.quick ? QUICK : []), '-o', exe]) }, ctx.signal)
+      const r = await turn(() => compiler({ ...ctx, heard }, ['build', `${g}.main`, ...(ctx.quick ? QUICK : []), '-o', exe]), ctx.signal)
       if (r.code) throw unbuilt(g, '', r)
       return keep()
     }
     // A removed asset must not survive in a session's delivery.
     rmSync(dir, { recursive: true, force: true })
-    const r = await turn(() => { begun = true; return exec(join(ROOT, 'tools/build-web.sh'), [g, dir], { ...ctx, env: { ...ctx.env, BONES_AGENT: '1' } }) }, ctx.signal)
+    const r = await turn(() => exec(join(ROOT, 'tools/build-web.sh'), [g, dir], { ...ctx, heard, env: { ...ctx.env, BONES_AGENT: '1' } }), ctx.signal)
     if (r.code) throw unbuilt(g, ' for the web', r)
     return keep()
   }, { signal: ctx.signal }) } finally { clearInterval(timer) }

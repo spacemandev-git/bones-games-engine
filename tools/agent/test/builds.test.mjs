@@ -115,7 +115,7 @@ test('a session is still there when the shell forgot its name, and two assistant
   const said = [], T = 1e12, as = (id, name, t = T) => { said.length = 0; return here({ CLAUDE_CODE_SESSION_ID: id, BONES_SESSION: name }, d, x => said.push(x), t) }
   assert.equal(as('a'), 'main'); assert.equal(as('a', 'lamps'), 'lamps'); assert.equal(as('a'), 'lamps'); assert.deepEqual(said, [])
   // Another one is not led into it, and both hear of it when they meet, by name or in main.
-  assert.equal(as('b'), 'main'); assert.match(said[0], /^note: another assistant works in session main of this checkout too \(1 min ago\)/); assert.equal(as('b', 'lamps', T + 6e5), 'lamps'); assert.match(said[0], /session lamps .*\(10 min ago\).*BONES_SESSION=NAME/)
+  assert.equal(as('b'), 'main'); assert.match(said[0], /^note: another assistant works in session main of this checkout too \(1 min ago\)/); as('b'); assert.deepEqual(said, [], 'said once'); assert.equal(as('b', 'lamps', T + 6e5), 'lamps'); assert.match(said[0], /session lamps .*\(10 min ago\).*BONES_SESSION=NAME/)
   // Who has several is not guessed for, and what was hours ago does not count.
   assert.equal(as('a', 'props'), 'props'); assert.deepEqual(said, []); assert.equal(as('a'), 'main'); assert.match(said[0], /^note: BONES_SESSION is not set, and you have used lamps, props here: this is session main/)
   assert.equal(as('a', '', T + 9e6), 'main'); assert.deepEqual(said, []); assert.equal(as('c', '../x'), '../x'); assert.ok(!existsSync(join(d, '../x'))); assert.ok(!readFileSync(join(d, 'main/by.json'), 'utf8').includes('"a"'))

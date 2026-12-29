@@ -3,7 +3,8 @@ import { test, before, after, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { connect } from 'node:net'
-import { statSync, existsSync, readdirSync, readFileSync } from 'node:fs'
+import { statSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ROOT, Session, alive, sleep, exec, lock } from '../core.mjs'
 import { OPS } from '../ops.mjs'
@@ -20,7 +21,7 @@ class Client {
   async init() { const r = await this.ask('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } }); this.raw('{"jsonrpc":"2.0","method":"notifications/initialized"}'); return r.result }
   async next(n = 1) { for (let i = 0; i < 100 && this.loose.length < n; i++) await sleep(20); return this.loose.splice(0) }
 }
-// The game is built before the clock of any test runs: sessions take turns with the compiler, and the first build is the long one.
+// The game is built before the clock of any test runs: the first build is the long one.
 let c; before(async () => { for (const web of [false, true]) await build({ session: new Session('test') }, 'agent_demo', web); c = new Client() }); after(() => { for (const x of all) x.p.kill('SIGTERM') })
 
 /// Processes of the program at `path`.
@@ -88,7 +89,7 @@ test('a game is built, filmed, driven and closed over the protocol', async () =>
 })
 test('busy servers still accept ping and cancellation', async () => {
   const d = new Client(); await d.init()
-  await lock('compiler', async () => {
+  await lock(`mcp-${d.p.pid}-agent_demo-native`, async () => {
     const ids = []
     for (let i = 0; i < 16; i++) {
       d.ask('tools/call', { name: 'playtest', arguments: { game: 'agent_demo' } })
@@ -101,15 +102,18 @@ test('busy servers still accept ping and cancellation', async () => {
     d.p.stdin.end(); await new Promise(ok => d.p.on('exit', ok))
   })
 })
-test('a call that waits for the compiler says so at once and keeps saying it', async () => {
-  // This test holds the compiler, as a build of another session does, so the server cannot get past the build.
-  const d = new Client(); await d.init(); const said = () => d.loose.filter(m => m.method === 'notifications/progress' && m.params.progressToken === 'w'), until = async (n, ms) => { for (const t = Date.now(); said().length < n && Date.now() - t < ms;) await sleep(50) }
-  await lock('compiler', async () => {
+test('a call that waits for the compiler says so at once and keeps saying it', { skip: process.platform === 'win32' }, async () => {
+  // Compilers of others hold every slot, here the only one, so the server cannot get past the build.
+  const tmp = mkdtempSync(join(tmpdir(), 'bones-slots-')), slots = join(tmp, `bones-slots-${process.getuid()}`); mkdirSync(slots); const tool = process.platform === 'darwin' ? ['lockf', '-k'] : ['flock']
+  const busy = spawn(tool[0], [...tool.slice(1), join(slots, '1'), 'sh', '-c', 'echo held; exec sleep 100'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] }); await new Promise(ok => busy.stdout.once('data', ok))
+  const was = { TMPDIR: process.env.TMPDIR, BONES_SLOTS: process.env.BONES_SLOTS }; Object.assign(process.env, { TMPDIR: tmp, BONES_SLOTS: '1' }); let d; try { d = new Client() } finally { for (const k in was) if (was[k] === undefined) delete process.env[k]; else process.env[k] = was[k] }
+  await d.init(); const said = () => d.loose.filter(m => m.method === 'notifications/progress' && m.params.progressToken === 'w'), until = async (n, ms) => { for (const t = Date.now(); said().length < n && Date.now() - t < ms;) await sleep(50) }
+  try {
     d.ask('tools/call', { name: 'playtest', arguments: { game: 'agent_demo' }, _meta: { progressToken: 'w' } }); const id = d.id; await until(2, 30000)
     // Cancelled, it leaves the queue and is silent.
     d.raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } })); await d.ask('ping'); const n = said().length; await sleep(11000); assert.equal(said().length, n)
-  })
-  assert.ok(said().length >= 2, `${said().length} messages while it waited`); assert.match(said()[0].params.message, /building agent_demo/); assert.match(said()[1].params.message, /waiting for another build/); d.p.stdin.end(); await new Promise(ok => d.p.on('exit', ok))
+  } finally { process.kill(-busy.pid, 'SIGKILL') }
+  assert.ok(said().length >= 2, `${said().length} messages while it waited`); assert.match(said()[0].params.message, /building agent_demo/); assert.match(said()[1].params.message, /had to wait for compilers of others/); d.p.stdin.end(); await new Promise(ok => d.p.on('exit', ok)); rmSync(tmp, { recursive: true, force: true })
 })
 test('a cancelled call stops, and a closed server leaves nothing behind', async () => {
   const d = new Client(); await d.init(); const id = d.id + 1; let answered = false; d.ask('tools/call', { name: 'playtest', arguments: { game: 'agent_demo' }, _meta: { progressToken: 'p' } }).then(() => { answered = true }); 

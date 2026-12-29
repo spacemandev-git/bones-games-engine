@@ -23,17 +23,18 @@ export function nearest(word, list) {
 
 /// The session of a command that names none: the one that this assistant has used in this checkout within two hours, else `main`, for a variable set in one shell is gone in the next. Whoever has used
 /// several (its helpers have theirs) gets `main` too, and is told; so is whoever shares a session with another assistant. Assistants are told apart by what their shells know of the conversation.
-/// Beside the builds of a session lies who used it and when (by.json).
+/// Beside the builds of a session lies who used it, when, and when that one was last told of it (by.json): a note comes once in half an hour, not with every command.
 export function here(env = process.env, base = join(ROOT, 'build/agent'), say = console.error, now = Date.now()) {
   const id = env.CLAUDE_CODE_SESSION_ID || env.CODEX_THREAD_ID || '', who = id ? createHash('sha256').update(id).digest('hex').slice(0, 12) : 'somebody', file = n => join(base, n, 'by.json')
-  const by = n => { try { return JSON.parse(readFileSync(file(n), 'utf8')) } catch { return {} } }, ago = t => `${Math.max(1, Math.round((now - t) / 60000))} min ago`
+  const by = n => { try { return JSON.parse(readFileSync(file(n), 'utf8')) } catch { return {} } }, lately = t => now - t < 7200000, notes = []
   let name = env.BONES_SESSION; if (name && !SESSION.test(name)) return name
   if (!name) {
-    const mine = (existsSync(base) ? readdirSync(base) : []).filter(n => n !== 'main' && now - by(n)[who] < 7200000).sort(); name = mine.length === 1 ? mine[0] : 'main'
-    if (mine.length > 1) say(`note: BONES_SESSION is not set, and you have used ${mine.slice(0, 4).join(', ')}${mine.length > 4 ? ` and ${mine.length - 4} more` : ''} here: this is session main, with builds, runs and pictures of its own`)
+    const mine = (existsSync(base) ? readdirSync(base) : []).filter(n => n !== 'main' && lately(by(n)[who]?.at)).sort(); name = mine.length === 1 ? mine[0] : 'main'
+    if (mine.length > 1) notes.push(`note: BONES_SESSION is not set, and you have used ${mine.slice(0, 4).join(', ')}${mine.length > 4 ? ` and ${mine.length - 4} more` : ''} here: this is session main, with builds, runs and pictures of its own`)
   }
-  const users = by(name), other = Math.max(0, ...Object.entries(users).filter(([w]) => w !== who).map(x => x[1])); if (now - other < 1800000) say(`note: another assistant works in session ${name} of this checkout too (${ago(other)}): you share builds, runs and pictures. BONES_SESSION=NAME gives you your own`)
-  const next = Object.fromEntries(Object.entries({ ...users, [who]: now }).filter(x => now - x[1] < 7200000)), f = file(name); mkdirSync(dirname(f), { recursive: true }); writeFileSync(`${f}.${process.pid}`, JSON.stringify(next)); renameSync(`${f}.${process.pid}`, f); return name
+  const users = by(name), other = Math.max(0, ...Object.entries(users).filter(([w]) => w !== who).map(x => x[1].at)); if (now - other < 1800000) notes.push(`note: another assistant works in session ${name} of this checkout too (${Math.max(1, Math.round((now - other) / 60000))} min ago): you share builds, runs and pictures. BONES_SESSION=NAME gives you your own`)
+  let told = users[who]?.told ?? 0; if (notes.length && now - told >= 1800000) { told = now; notes.forEach(n => say(n)) }
+  const next = Object.fromEntries(Object.entries({ ...users, [who]: { at: now, told } }).filter(x => lately(x[1].at))), f = file(name); mkdirSync(dirname(f), { recursive: true }); writeFileSync(`${f}.${process.pid}`, JSON.stringify(next)); renameSync(`${f}.${process.pid}`, f); return name
 }
 
 const SESSION = /^[A-Za-z0-9_-]{1,40}$/
@@ -140,13 +141,13 @@ export function killGroup(pid, sig = 'SIGTERM') {
   try { process.kill(-pid, sig) } catch { try { process.kill(pid, sig) } catch {} } }
 
 /// Runs a program without a shell. Resolves with its exit code and at most `limit` characters of output (the end is kept).
-export function exec(cmd, args, { env = {}, timeout = 600000, limit = 400000, signal, cwd = ROOT } = {}) {
+export function exec(cmd, args, { env = {}, timeout = 600000, limit = 400000, signal, cwd = ROOT, heard } = {}) {
   return new Promise((ok, no) => {
     if (signal?.aborted) return no(new Refusal('cancelled'))
     const p = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: true }); let out = '', err = '', late = false
     const stop = why => { late = why; killGroup(p.pid, 'SIGKILL') }, timer = setTimeout(() => stop(`${cmd.split('/').pop()} took longer than ${timeout / 1000} s and was stopped`), timeout), cancel = () => stop('cancelled')
     signal?.addEventListener('abort', cancel, { once: true })
-    p.stdout.setEncoding('utf8').on('data', d => { out = (out + d).slice(-limit) }); p.stderr.setEncoding('utf8').on('data', d => { err = (err + d).slice(-limit) })
+    p.stdout.setEncoding('utf8').on('data', d => { out = (out + d).slice(-limit) }); p.stderr.setEncoding('utf8').on('data', d => { err = (err + d).slice(-limit); heard?.(d) })
     p.on('error', e => { clearTimeout(timer); no(new Refusal(`cannot run ${cmd}: ${e.message}`)) })
     p.on('close', (code, sig) => { clearTimeout(timer); signal?.removeEventListener('abort', cancel); late ? no(new Refusal(late)) : ok({ code: code ?? 128, sig, out, err, all: out + err }) })
   })
