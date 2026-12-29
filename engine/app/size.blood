@@ -23,14 +23,18 @@ namespace app
     was: f32 = 0.0
     was_gpu: f32 = 0.0
     was_at: f32 = 0.0
-    /// When the size last changed; pictures since then and how many of them were late; the share of late ones before that.
+    /// The size of now held before a dear scene: coming back to it is no trial like others.
+    known: bool = false
+    /// When the size last changed; pictures since then and how many of them were late; the share of late ones at the last size that held.
     at: f32 = 0.0
     seen: f32 = 0.0
     missed: f32 = 0.0
     usual: f32 = 0.0
-    /// The size that is written down for the next visit, and that of an even 30 while 60 are on trial.
+    /// The size that is written down for the next visit, that of an even 30 when 60 were tried after it with the share of late pictures it had, and whether that try is still on.
     kept: f32 = 0.0
     evenly: f32 = 0.0
+    even: f32 = 0.0
+    tries: bool = false
 }
 /// Times as many pixels in one step: near a size that failed, where none has but the timers see no room, and where they do. And seconds that a step is on trial, near one that failed and before.
 const SMALL_STEP: f32 = 1.2
@@ -50,8 +54,14 @@ const SETTLES: f32 = 10.0
 
 /// More pictures are late than before the step up, and more than chance does.
 fn Size.worse(s: Size) -> bool { s.seen >= 60.0 && s.missed / s.seen > s.usual + 0.03 + 0.45 / s.seen.sqrt() }
-/// A try at 60 after an even 30 that leaves clearly more pictures late, if not so many that one look tells.
-fn Size.no_sixty(s: Size) -> bool { s.evenly > 0.0 && s.seen >= 900.0 && s.missed / s.seen > s.usual + 0.06 }
+/// So many pictures are late that an even 30 is better than 60, if not so many that one look tells: more than there were at an even 30, or, where that was not tried yet and nothing smaller is left, 6 in a hundred.
+fn Size.no_sixty(s: Size, smallest: bool) -> bool {
+    if s.seen < 60.0 { return false }
+    let (share, chance) = (s.missed / s.seen, 1.0 / s.seen.sqrt())
+    s.evenly > 0.0 && share > s.even + 0.03 + 0.45 * chance || smallest && share > 0.06 + 0.3 * chance
+}
+/// Pictures after which a try at 60 may have held: until then, or while it is in doubt, the size stays as it began, and going back is one change and not five.
+const HOLDS: f32 = 300.0
 /// What the card needs when its timers say `gpu`, by what they said when it was full.
 fn Size.truly(s: Size, gpu: f32) -> f32 { if s.says > 0.0 { gpu / s.says } else { gpu } }
 /// Nothing is learned from a card that says it did little: then something else held the pictures up, as shaders in the making do on a first visit, and what was learned from that kept a game at 30 pictures for good.
@@ -77,9 +87,10 @@ fn Quality.failed(mut q: Quality, gpu: f32, goal: f32) {
 /// The pixels for which the card needs `to` ms, when it needs `gpu` for those of now.
 fn Quality.sized_for(q: Quality, to: f32, gpu: f32) -> f32 { q.now() * (1.0 + (to / gpu - 1.0) / std.f32.max(q.m.share, 0.5)) }
 fn Quality.resize(mut q: Quality, drawn: f32, why: Why, l: Quarter, unsure: bool) {
-    let usual = if q.m.size.seen >= 60.0 { q.m.size.missed / q.m.size.seen } else { q.m.size.usual }
+    // A size that is left because it was too much says nothing about what is usual.
+    let usual = if drawn > q.now() && q.m.size.seen >= 60.0 { q.m.size.missed / q.m.size.seen } else { q.m.size.usual }
     q.change(0, drawn, why, l, unsure)
-    q.m.size = Size { at: q.m.t, seen: 0.0, missed: 0.0, usual, ..q.m.size }
+    q.m.size = Size { at: q.m.t, seen: 0.0, missed: 0.0, usual, known: false, ..q.m.size }
 }
 /// A step up, on trial.
 fn Quality.try_size(mut q: Quality, drawn: f32, l: Quarter) {
@@ -89,21 +100,30 @@ fn Quality.try_size(mut q: Quality, drawn: f32, l: Quarter) {
     q.m.dared = q.m.t
     q.m.before = b
 }
+/// After a dear scene, to the size that held before it: judged as it was then, not as one that nobody knows.
+fn Quality.go_back(mut q: Quality, drawn: f32, l: Quarter) {
+    let usual = q.m.size.usual
+    q.m.size.was = 0.0
+    q.try_size(drawn, l)
+    q.m.size.known = true
+    q.m.size.usual = usual
+}
 /// The step up was too much: back to what held, and nothing as large for a while.
-fn Quality.fall_back(mut q: Quality, why: Why, gpu: f32) {
+fn Quality.fall_back(mut q: Quality, why: Why, l: Quarter) {
     let b = q.m.before
-    let t = q.m.t
-    q.failed(gpu, q.goal())
+    // Only the smallest picture has 60: the even 30 there was, with more pixels, is the better one.
+    if q.m.size.evenly > b.drawn && b.drawn <= std.f32.min(q.fewest[0], q.px) * 1.04 { return q.size_for_thirty(l) }
+    q.failed(l.gpu, q.goal())
     // What the size costs that it goes back to is looked at anew.
     q.m.size.gpu = 0.0
-    if q.m.size.again == 0.0 && gpu >= q.goal() * 0.5 { q.m.size.learn(gpu, q.goal(), 0.0) }
-    q.m.fell = t
+    if q.m.size.again == 0.0 && l.gpu >= q.goal() * 0.5 { q.m.size.learn(l.gpu, q.goal(), l.gap) }
+    q.m.fell = q.m.t
     q.m.opening = false
     q.resize(b.drawn, why, Quarter { took: 0.0, gap: q.goal(), late: false, even: true, page: b.page, gpu: b.gpu }, false)
 }
-/// How many looks at late pictures it takes to leave this size. One that held is not given up for what holds up a few pictures while the card says that it has time.
+/// How many looks at late pictures it takes to leave this size. One that held, now or before a dear scene, is not given up for what holds up a few pictures while the card says that it has time.
 fn Quality.enough(q: Quality, l: Quarter, goal: f32) -> f32 {
-    if !q.lean || q.m.before.drawn > 0.0 || q.seeks() { 2.0 } else if l.gpu > 0.0 && l.gpu < goal * 0.95 && l.gap < goal * 1.4 { 5.0 } else { 3.0 }
+    if !q.lean || !q.m.size.known && (q.m.before.drawn > 0.0 || q.seeks()) { 2.0 } else if l.gpu > 0.0 && l.gpu < goal * 0.95 && l.gap < goal * 1.4 { 5.0 } else { 3.0 }
 }
 /// Pictures come late at a size that was no trial: as many pixels fewer as that says.
 fn Quality.size_down(mut q: Quality, l: Quarter, goal: f32, why: Why) {
@@ -118,6 +138,7 @@ fn Quality.size_down(mut q: Quality, l: Quarter, goal: f32, why: Why) {
         q.m.size.was = now
         q.m.size.was_gpu = s.gpu
         q.m.size.was_at = t
+        if s.seen >= 60.0 { q.m.size.usual = s.missed / s.seen }
     } else if !dear {
         q.failed(l.gpu, goal)
         if q.m.size.again == 0.0 && l.page < l.gap * 0.8 { q.m.size.learn(l.gpu, goal, l.gap) }
@@ -142,7 +163,7 @@ fn Quality.size_for_thirty(mut q: Quality, saw: Quarter) {
     q.m.size = Size { kept: q.m.size.kept, says: q.m.size.says }
     if saw.gap > goal * 1.03 && saw.page < saw.gap * 0.8 { q.m.size.learn(saw.gpu, goal, saw.gap) }
     // Pictures of a card that is behind are as far apart as it needs, rounded up to beats, whatever its timers say.
-    let gpu = if saw.gpu > 0.0 && saw.gap > saw.page * 1.2 { std.f32.max(saw.gpu, (saw.gpu + saw.gap) * 0.5) } else { saw.gpu }
+    let gpu = if saw.gap <= saw.page * 1.2 { saw.gpu } else if saw.gpu > 0.0 { std.f32.max(saw.gpu, (saw.gpu + saw.gap) * 0.5) } else { saw.gap }
     let l = Quarter { took: 0.0, gap: goal, late: false, even: true, page: 0.0, gpu }
     let top = std.f32.min(q.finest[0], q.px)
     let to = if back > 0.0 { back } else if gpu > 0.0 { q.sized_for(goal * 0.72, gpu).clamp(now * 0.5, now * 1.5) } else { now }
@@ -154,6 +175,10 @@ fn Quality.size_for_thirty(mut q: Quality, saw: Quarter) {
 fn Quality.size_up(mut q: Quality, goal: f32, l: Quarter, top: f32) {
     let (t, now) = (q.m.t, q.now())
     if q.m.used > 0.0 { return }
+    if q.m.size.tries {
+        if q.m.size.seen < HOLDS || q.m.size.missed / q.m.size.seen > q.m.size.even + 0.03 { return }
+        q.m.size.tries = false
+    }
     if q.m.before.drawn > 0.0 {
         if t - q.m.dared < (if q.free() { ON_FREE_TRIAL } else if q.seeks() { 2.0 } else { ON_TRIAL }) { return }
         q.m.before = Held {}
@@ -163,13 +188,12 @@ fn Quality.size_up(mut q: Quality, goal: f32, l: Quarter, top: f32) {
     if s.was > 0.0 {
         // The dear scene is over when things cost what they did.
         if l.gpu > 0.0 && q.there(0, s.was, l.gpu, 0.0).0 <= s.was_gpu * 1.12 || (l.gpu == 0.0 || s.was_gpu == 0.0) && q.m.calm > 8.0 {
-            q.m.size.was = 0.0
-            return q.try_size(std.f32.min(s.was, top), l)
+            return q.go_back(std.f32.min(s.was, top), l)
         }
         if t - s.was_at < 25.0 { return }
         q.m.size.was = 0.0
         // The timers of a card that runs slowly for want of work never say so: one try. Else it stays dear, as on a phone that has become warm.
-        if l.gpu < goal * 0.8 && s.was < top * 1.01 && l.gpu < s.was_gpu * 1.12 { return q.try_size(s.was, l) }
+        if l.gpu < goal * 0.8 && s.was < top * 1.01 && l.gpu < s.was_gpu * 1.12 { return q.go_back(s.was, l) }
         q.m.size.failed = s.was
         q.m.size.cost = q.there(0, s.was, l.gpu, 0.0).0
         q.m.size.until = t + s.wait
@@ -194,7 +218,8 @@ fn Quality.size_up(mut q: Quality, goal: f32, l: Quarter, top: f32) {
         if q.m.size.until == 0.0 { q.m.size.until = t + s.wait }
     }
     let waits = t < q.m.size.until
-    if waits && q.m.thirty && !q.seeks() { return }
+    // 60 after an even 30, and more pixels were too many for them: here it stays.
+    if waits && (q.m.thirty && !q.seeks() || q.m.size.failed > 0.0 && s.evenly > 0.0) { return }
     let cap = if waits && q.m.size.failed > 0.0 { std.f32.min(top, s.failed * 0.88) } else { top }
     let most: f32 = if q.m.thirty { FILLED_THIRTY } else { FILLED }
     let full = goal * if s.says > 0.0 { std.f32.min(most, s.says * 0.88) } else { most }
