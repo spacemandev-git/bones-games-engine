@@ -74,7 +74,7 @@ export const PARTS = {
   hits: /\bkit\.Hit\b|\.(hits|landing)\s*\(/,
   // Worlds and nebulae: a block of a scene, at the start of its line, with words behind it or nothing; in the code a text that begins with one and a field, for `"rings"` alone is any
   // word; the look of open space; or the calls.
-  space: /(^[ \t]*|"[ \t]+)(planet|moon|rings|asteroids|nebula|stars)(?=[ \t]+([\w-]+(=|[ \t]|["\r\n]|$)|[#"$])|[ \t]*["\r\n]|[ \t]*$)|"(planet|moon|rings|asteroids|nebula|stars)(?=[ \t]+([\w-]+=|#))|\blook=space\b|\blook:\s*"space"|\.space\s*\(\s*"|\bspace\.(Space|Planet|Belt|Rings|Backdrop)\b|\.cosmos\b|\bword:\s*"(planet|moon|rings|asteroids|nebula|stars)"/m,
+  space: /(^[ \t]*|"[ \t]+)(planet|moon|rings|asteroids|nebula|stars)(?=[ \t]+([\w-]+(=|[ \t]|["\r\n]|$)|[#"$])|[ \t]*["\r\n]|[ \t]*$)|"(planet|moon|rings|asteroids|nebula|stars)(?=[ \t]+([\w-]+=|#))|\blook=(space|airless)\b|\blook:\s*"space"|\.space\s*\(\s*"|\bspace\.(Space|Planet|Belt|Rings|Backdrop)\b|\.cosmos\b|\bword:\s*"(planet|moon|rings|asteroids|nebula|stars)"/m,
   scenes: /\.air\b|(?<!\bscreens)\.show\s*\(|\bopen_(scene|view)\b|\bgfx\b|(?<!\bapp)\.frame\b/ }
 /** These come as files when they are drawn all the same, so what is added later brings none of them. */
 const LETTERS = ['serif', 'heavy']
