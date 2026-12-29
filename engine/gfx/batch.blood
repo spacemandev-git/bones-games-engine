@@ -810,9 +810,14 @@ fn Batch.add_for(mut b: Batch, m: geo.Model, later: [u64]) -> u32 needs { rhi.Ho
         }
     }
     let parts: Vec<u32> = []
+    let (ready, software): (Vec<Reckoned>, bool) = ([Reckoned {} for _i in 0..m.meshes.len()], rhi.caps().software)
+    par.spread(mut ready, 1) { i, mut one =>
+        let q = std.num.min(m.meshes[i].material.to_u64(), mats.len() - 1)
+        one[0] = Reckoned.of(m.meshes[i], mats[q], shelves[q].1, shelves[q].0 != 0, software)
+    }
     if m.nodes.len() == 0 {
         for i in 0..m.meshes.len() {
-            parts.push(b.part(m.meshes[i], mats, shelves, base, math.Mat4.IDENTITY))
+            parts.push(b.part(m.meshes[i], ready[i], mats, shelves, base, math.Mat4.IDENTITY))
             b.parts[parts[i].to_u64()].mesh = i.to_u32()
         }
     } else {
@@ -823,7 +828,7 @@ fn Batch.add_for(mut b: Batch, m: geo.Model, later: [u64]) -> u32 needs { rhi.Ho
             world.push(w)
             if n.mesh >= 0 {
                 let g = m.meshes[n.mesh.to_u64()]
-                let p = b.part(g, mats, shelves, base, if g.joints.len() > 0 { math.Mat4.IDENTITY } else { w })
+                let p = b.part(g, ready[n.mesh.to_u64()], mats, shelves, base, if g.joints.len() > 0 { math.Mat4.IDENTITY } else { w })
                 parts.push(p)
                 b.parts[p.to_u64()].node = (world.len() - 1).to_u32()
                 b.parts[p.to_u64()].mesh = n.mesh.to_u32()
@@ -1240,35 +1245,23 @@ fn skin_from(m: geo.Mesh, first: u64) -> Vec<u32> {
     } }
     w
 }
-fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], shelves: [(u64, bool)], base: u32, local: math.Mat4) -> u32 needs { rhi.Host } {
+fn Batch.part(mut b: Batch, m: geo.Mesh, r: Reckoned, mats: [geo.Material], shelves: [(u64, bool)], base: u32, local: math.Mat4) -> u32 needs { rhi.Host } {
     let n = m.vertex_count()
-    let v = vertex_words(m)
     let leant = held.reliefs() && leans(m, mats[std.num.min(m.material.to_u64(), mats.len() - 1)], shelves[std.num.min(m.material.to_u64(), mats.len() - 1)].1)
-    if leant && held.reliefs() { lean(mut v, m.tangents()) }
     let skin = rhi.Buffer {}
-    let kind = if m.morphs.len() > 0 { BENT } else if m.joints.len() > 0 { SKINNED } else { RIGID }
-    let joints: Vec<u32> = if kind != RIGID { skin_from(m, 0) } else { [] }
+    let kind = kind_in(m)
     let short = n < 65536
     let which = std.num.min(m.material.to_u64(), mats.len() - 1)
     let k = mats[which]
-    let box = m.bounds()
-    let centre = if n == 0 { math.Vec3.ZERO } else { box.min.add(box.max).scale(0.5) }
-    let radius: f32 = 0.0
-    for i in 0..n { radius = std.f32.max(radius, m.at(i).distance(centre)) }
-    let look: u32 = if k.transmission > 0.0 { 3 } else if k.alpha is .Blend { 2 } else if k.alpha is .Mask { 1 } else { 0 }
-    // What bends has no fixed place, and what is seen through is drawn whole, in its order.
-    let heaped = kind == RIGID && look < 2 && m.triangle_count() >= DRAW_WORTH.to_u64() * 2
-    let (sorted, heaps): (Vec<u32>, Vec<geo.Heap>) = if heaped { m.heaps(DRAW_WORTH.to_u64()) } else { ([], []) }
-    // A mesh that may get levels is read back for that.
-    let level = kind != BENT && levels_suit(m.triangle_count(), n, k, look) && !rhi.caps().software
-    if kind != RIGID { skin = rhi.buffer_u32(joints, if level { rhi.BUF_VERTEX | rhi.BUF_COPY_SRC } else { rhi.BUF_VERTEX }) }
+    let (box, centre, radius, look, heaped, level) = (r.box, r.centre, r.radius, look_of(k), r.heaped, r.level)
+    if kind != RIGID { skin = rhi.buffer_u32(r.joints, if level { rhi.BUF_VERTEX | rhi.BUF_COPY_SRC } else { rhi.BUF_VERTEX }) }
     let paged = b.paged(m, kind, look)
     let living = k.paint is .Off && (k.skin != 0.0 || k.strands > 0.0)
     let pane = look == 3 && n > 0 && clear_pane(k, box.max.sub(box.min).mul(math.Vec3.new(local.x_axis.truncate().length(), local.y_axis.truncate().length(), local.z_axis.truncate().length())))
     let paint = look == 0 && !(k.paint is .Off)
     let rich = !living && !paint && is_rich(k)
     let bare = b.apart && !living && !rich && !paint && look != 1 && !shelves[which].1 && rhi.caps().compute && !rhi.caps().software
-    let flat = look == 2 && kind == RIGID && flat_sheet(m.idx, v)
+    let flat = look == 2 && kind == RIGID && flat_sheet(m.idx, r.v)
     let tone = (if living { LIVING } else if rich { COATED } else if bare { BARE } else { PLAIN }) + if leant { LEANT } else { 0 }
     b.prepare(look, kind, tone, pane || flat)
     let written = paint && k.paint is .Written
@@ -1276,38 +1269,37 @@ fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], shelves: [(u64, b
     let front = look == 0 && k.sides is .Front && !k.double_sided && local.determinant() > 0.0
     if front { b.prepare_front(kind, tone, paint, written) }
     let morph = if kind == BENT { b.keep_morphs(m) } else { NONE }
-    let first = if look == 0 && kind != BENT { geo.places_of(m.pos, joints) } else { [] }
-    let order: Vec<u32> = if look == 0 && k.casts && kind != BENT { outline_of(if heaped { sorted } else { m.idx }, first) ?? [] } else { [] }
-    let tight = look == 0 && kind == RIGID && local.determinant() > 0.0 && geo.seamless(m.idx, first)
+    let tight = r.seamless && local.determinant() > 0.0
     let (thin, more): (Vec<Thin>, Vec<u32>) = ([], [])
     if rhi.caps().software && look < 2 { for q in thinned(m, centre, shelves[which].0 != 0) {
         thin.push(Thin { first: (m.idx.len() + more.len()).to_u32(), count: q.0.len().to_u32(), pixel: q.1 / THIN_PIXELS, texel: q.1 / THIN_PIXELS * CASTING, shut: false })
         for i in q.0 { more.push(i) }
     } }
-    let whole = if look == 0 && kind != BENT { geo.outer_first(m.idx, m.pos) } else { m.idx.clone() }
-    for i in more { whole.push(i) }
-    if order.len() > 0 { for i in more { order.push(i) } }
+    let longer: (Vec<u32>, Vec<u32>) = if more.is_empty() { ([], []) } else { (r.whole.clone(), r.order.clone()) }
+    longer.0.append_copy(more)
+    if r.order.len() > 0 { longer.1.append_copy(more) }
+    let (whole, order): ([u32], [u32]) = if more.is_empty() { (r.whole, r.order) } else { (longer.0, longer.1) }
     let ib = if paged { rhi.Buffer {} } else { index_buffer(whole, short, level) }
     let outline = if order.len() > 0 && !paged { index_buffer(order, short, level) } else { rhi.Buffer {} }
     let scale = largest_scale(local)
     let glass = if n == 0 { 0 } else if k.alpha is .Blend { half2(0.03 * scale * std.f32.min(box.max.x - box.min.x, std.f32.min(box.max.y - box.min.y, box.max.z - box.min.z)) + 0.0001, 0.0) } else { glass_bits(box.max.sub(box.min).scale(scale)) }
-    let part = Part { vb: if paged { rhi.Buffer {} } else { rhi.buffer_u32(v, if level { rhi.BUF_VERTEX | rhi.BUF_COPY_SRC } else { rhi.BUF_VERTEX }) }, asked: !level, alike: if level { alike_of(v, m.idx, joints, shelves[which].0 != 0) } else { 0 }, words: v.len(), skin, ib, outline, count: m.idx.len().to_u32(), short, look, casts: k.casts, material: base + which.to_u32(), shelf: shelves[which].0, local, centre, radius, half: if n == 0 { math.Vec3.ZERO } else { box.max.sub(box.min).scale(0.5) }, glass, pane, flat, vertices: n.to_u32(), heaped, heap_ib: if heaped { index_buffer(sorted, short, level) } else { rhi.Buffer {} }, thin, each: thin.len() > 0, stamp: b.changed + 1, kind, morph, lit: k.emissive_tex < 0 && std.num.max(k.emissive.x, std.num.max(k.emissive.y, k.emissive.z)) >= 0.5, paint, ink: paint && k.contour > 0.0, living: living || written, rich, bare, leant, seamless: tight, front, home: is_identity(local) }
-    if paged { b.settle(mut part, v, whole, order) }
+    let part = Part { vb: if paged { rhi.Buffer {} } else { rhi.buffer_u32(r.v, if level { rhi.BUF_VERTEX | rhi.BUF_COPY_SRC } else { rhi.BUF_VERTEX }) }, asked: !level, alike: r.alike, words: r.v.len(), skin, ib, outline, count: m.idx.len().to_u32(), short, look, casts: k.casts, material: base + which.to_u32(), shelf: shelves[which].0, local, centre, radius, half: if n == 0 { math.Vec3.ZERO } else { box.max.sub(box.min).scale(0.5) }, glass, pane, flat, vertices: n.to_u32(), heaped, heap_ib: if heaped { index_buffer(r.sorted, short, level) } else { rhi.Buffer {} }, thin, each: thin.len() > 0, stamp: b.changed + 1, kind, morph, lit: k.emissive_tex < 0 && std.num.max(k.emissive.x, std.num.max(k.emissive.y, k.emissive.z)) >= 0.5, paint, ink: paint && k.contour > 0.0, living: living || written, rich, bare, leant, seamless: tight, front, home: is_identity(local) }
+    if paged { b.settle(mut part, r.v, whole, order) }
     let id = b.keep_part(part)
     // What shows its front only needs no verdict.
     if tight && !front {
-        b.parts[id.to_u64()].places = geo.sum_of(m.pos, [])
-        b.parts[id.to_u64()].order = geo.sum_of([], m.idx)
-        b.parts[id.to_u64()].shut = b.told(m) ?? b.learn(id, 0, m.idx, m.pos, first)
+        b.parts[id.to_u64()].places = r.places
+        b.parts[id.to_u64()].order = r.turns
+        b.parts[id.to_u64()].shut = b.told(m) ?? b.learn(id, 0, m.idx, m.pos, r.first)
         for i in 0..b.parts[id.to_u64()].thin.len() {
             let t = b.parts[id.to_u64()].thin[i]
             let from = t.first.to_u64() - m.idx.len()
-            b.parts[id.to_u64()].thin[i].shut = b.learn(id, i + 1, more[from..from + t.count.to_u64()], m.pos, first)
+            b.parts[id.to_u64()].thin[i].shut = b.learn(id, i + 1, more[from..from + t.count.to_u64()], m.pos, r.first)
         }
     }
     if heaped {
         while b.heaps.len() <= id.to_u64() { b.heaps.push([]) }
-        b.heaps[id.to_u64()] = heaps
+        b.heaps[id.to_u64()] = r.heaps.clone()
     }
     id
 }
