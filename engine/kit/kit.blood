@@ -296,6 +296,11 @@ pub struct Kit {
     click_of: str = ""
     ending: Ending = Ending {}
     fresh: bool = true
+    /// Set it when there is a round to go on with, such as one that `logic.load` brought back: the title then offers "Continue", which leaves the game as it stands, and "Restart" below it.
+    /// Until the player begins anew `starting()` is false and `ticks` never 1, and going on does not count in `restarts()`. The end of a round takes it back.
+    pub saved: bool = false
+    /// A round was begun since the game was opened.
+    anew: bool = false
     /// Rounds that the player began over in a menu.
     again: u32 = 0
     caught: bool = false
@@ -833,8 +838,9 @@ pub fn Kit.tick(mut k: Kit) -> bool {
 /// Without it `k.actions` never hears a key, and effects stand still.
 pub fn Kit.step(mut k: Kit) {
     k.signs.ticking = true
+    // Tick 1 is where a round begins anew, for games that ask `ticks == 1`.
+    k.ticks += if k.fresh && !k.starting() { 2 } else { 1 }
     k.fresh = false
-    k.ticks += 1
     k.actions.step()
     if (k.actions.list.any { a => k.actions.value(a.name).abs() > 0.2 }) || (k.app.input.button.any { b => b }) || !k.app.input.touches.is_empty() { k.stirred = k.ticks }
     for p in 0..k.seats.len() { if p != k.me { k.seats[p].actions.step() } }
@@ -855,13 +861,14 @@ pub fn Kit.ease(k: Kit) -> f32 { if k.reel is .Some(r) { r.between } else if k.a
 pub fn Kit.back(k: Kit) -> f32 { if k.reel is .Some(r) { r.back } else if k.app.live { k.pace.back() } else { 0.0 } }
 //# Rounds and menus
 pub fn Kit.playing(k: Kit) -> bool { k.menu == .Play }
-/// True until the first tick of a round: put everything back to the start then.
-pub fn Kit.starting(k: Kit) -> bool { k.fresh }
+/// True until the first tick of a round: put everything back to the start then. False when the player goes on with a round that is `saved`.
+pub fn Kit.starting(k: Kit) -> bool { k.fresh && (k.anew || !k.saved) }
 /// Begins a new round, from wherever the player is: `k.start()` once after `ready` leaves out the title. The game sees `starting()`, and `ticks` counts from 1. The title and the last screen call it by themselves for Enter and their main button.
 pub fn Kit.start(mut k: Kit) {
     k.frame.cut()
     for r in mut k.rooms { r.whose = .None }
     k.fresh = true
+    k.anew = true
     k.ticks = 0
     k.stirred = 0
     k.hush()
@@ -910,6 +917,7 @@ fn Kit.end_round(mut k: Kit, title: str, words: str, stars: Option<u32>, won: bo
     if k.menu != .Play { return }
     k.ending = Ending { title: title.clone(), words: words.clone(), stars, won, rows: [ui.Score { label: r.label.clone(), value: r.value.clone(), best: r.best } for r in rows], timed: rows.is_empty() }
     k.left = 0
+    k.saved = false
     // A tool plays on: a menu would only be in its way. It is told, so that the playtester knows when it has lost.
     if k.agent.on {
         k.rounds += 1
@@ -1487,16 +1495,18 @@ fn Kit.menus(mut k: Kit) needs { plat.Plat } {
             // A browser tells of a gamepad only after a press on it.
             if k.asks && !k.pad.on && !k.ui.touch && !k.app.headless { hint.push("${if hint.is_empty() { "" } else { "  ·  " }}${k.ui.strings.get("ui.pad_ask")}") }
             let more = k.desc.more.len()
-            let items: Vec<str> = ["@ui.play"]
+            let items: Vec<str> = if k.saved { ["@ui.continue", "@ui.restart"] } else { ["@ui.play"] }
+            // Those that lead into the game.
+            let ways = items.len()
             for m in k.desc.more { items.push(m.clone()) }
             if !k.page.title.is_empty() { items.push(k.page.title.clone()) }
             items.push("@ui.settings")
             let pick = k.ui.title_screen(k.desc.title, k.desc.tagline, items, hint)
             if k.desc.back_leaves && pick.is_none() && k.app.input.hit(app.KEY_ESCAPE) { k.app.leave() }
-            if pick is .Some(n) { if n == 0 {
+            if pick is .Some(n) { if n < ways {
                 k.seat_first()
-                k.start_over()
-            } else if n <= more { k.picked = .Some(n - 1) } else if n + 1 < items.len() { k.go(.Page) } else { k.open_settings(.Title) } }
+                if k.saved && n == 0 { k.go(.Play) } else { k.start_over() }
+            } else if n < ways + more { k.picked = .Some(n - ways) } else if n + 1 < items.len() { k.go(.Page) } else { k.open_settings(.Title) } }
         }
         .Page => if k.page_screen() { k.go(.Title) }
         .Pause => {

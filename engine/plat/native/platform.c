@@ -194,6 +194,7 @@ more:
 uint32_t bones_plat_edges(uint32_t *o, size_t n) { if (n < 4) return 0; memset(o, 0, 16); SDL_Rect r; int w, h; if (!PHONE || !win || !SDL_GetWindowSafeArea(win, &r) || !SDL_GetWindowSize(win, &w, &h)) return 0; float d = SDL_GetWindowPixelDensity(win); int e[] = { r.x, r.y, w - r.x - r.w, h - r.y - r.h }; for (int i = 0; i < 4; i++) o[i] = e[i] > 0 ? (uint32_t)((float)e[i] * d + 0.5f) : 0; return 1; }
 void bones_plat_size(uint32_t *o, size_t n) { if (n >= 2) card_size(o, o + 1); }
 double bones_plat_now_ms(void) { return (double)SDL_GetTicksNS() / 1e6; }
+double bones_plat_clock(uint32_t here) { SDL_Time t = 0; SDL_DateTime d; if (!SDL_GetCurrentTime(&t)) return 0; double ms = (double)t / 1e6; return here && SDL_TimeToDateTime(t, &d, true) ? ms + d.utc_offset * 1000.0 : ms; }
 double bones_plat_frame_ms(void) { return bones_plat_now_ms(); }
 void bones_plat_mark(uint32_t kind, float a, float b, const uint8_t *p, size_t n) { (void)kind; (void)a; (void)b; (void)p; (void)n; }
 static int built;

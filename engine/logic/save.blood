@@ -1,6 +1,7 @@
 namespace logic
 
 // A save is a small envelope around a `State`: magic, format, the game's version, the length and a checksum.
+// Behind the state `save` writes when that was.
 // Named fields make most changes to your types harmless; for the rest, look at the version that `load` reports.
 
 const MAGIC: u32 = 0x5641_5342
@@ -14,6 +15,11 @@ pub struct Loaded {
     pub version: u32 = 0
     /// Values that no longer fit their type and kept what they had.
     pub odd: u32 = 0
+    /// Seconds since it was saved, by the clock of the machine: how long the game was closed. 0 without a save, for one of an older Bones, and when the clock was put back.
+    /// For tools and tests 0, or what `--env AWAY=3600` says, with or without a save.
+    pub away: f64 = 0.0
+    /// `app.clock` at that time, 0 when nobody wrote it down.
+    then: f64 = 0.0
     count: u32 = 0
 }
 fn sum_of(bytes: [u8]) -> u64 {
@@ -25,30 +31,38 @@ fn word_at(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8)
 const HEAD: u64 = 28
 
 /// Wraps `x` for storing. `version` is yours: raise it when a field changes meaning.
-pub fn pack<T: State>(x: T, version: u32) -> Vec<u8> { pack_as(x, version, 0) }
-fn pack_as<T: State>(x: T, version: u32, count: u32) -> Vec<u8> {
+pub fn pack<T: State>(x: T, version: u32) -> Vec<u8> { pack_as(x, version, 0, 0.0) }
+fn pack_as<T: State>(x: T, version: u32, count: u32, then: f64) -> Vec<u8> {
     let body = to_bytes(x)
+    let n = body.len().to_u32()
+    if then > 0.0 {
+        let t = Out.bytes()
+        State.put((then * 1000.0).to_u64(), mut t)
+        body.append_move(move t.bytes)
+    }
     let o = Out.bytes()
-    for w in [MAGIC, FORMAT, version, count, body.len().to_u32()] { State.put(w, mut o) }
+    for w in [MAGIC, FORMAT, version, count, n] { State.put(w, mut o) }
     State.put(sum_of(body), mut o)
     let out = o.bytes
     out.append_move(move body)
     out
 }
-/// Checks an envelope and gives its header; the body follows at byte 28.
+/// Checks an envelope and gives its header; the body follows at byte 28, and behind it the 8 bytes of the time, if it was saved with one.
 fn open_pack(bytes: [u8]) -> Loaded {
     if bytes.len() < HEAD || word_at(bytes, 0) != MAGIC { return Loaded { problem: "this is not a Bones save" } }
     if word_at(bytes, 4) != FORMAT { return Loaded { problem: "the save uses format ${word_at(bytes, 4)}; this engine reads ${FORMAT}" } }
     let n = word_at(bytes, 16).to_u64()
-    if bytes.len() - HEAD != n { return Loaded { problem: "the save is cut short: ${bytes.len() - HEAD} of ${n} bytes" } }
+    let rest = bytes.len() - HEAD
+    if rest != n && rest != n + 8 { return Loaded { problem: "the save is cut short: ${rest} of ${n} bytes" } }
     let sum = word_at(bytes, 20).to_u64() | (word_at(bytes, 24).to_u64() << 32)
     if sum_of(bytes[HEAD..bytes.len()]) != sum { return Loaded { problem: "the save is damaged: its checksum does not match" } }
-    Loaded { version: word_at(bytes, 8), count: word_at(bytes, 12) }
+    let then = if rest == n { 0 } else { word_at(bytes, HEAD + n).to_u64() | (word_at(bytes, HEAD + n + 4).to_u64() << 32) }
+    Loaded { version: word_at(bytes, 8), count: word_at(bytes, 12), then: then.to_f64() / 1000.0 }
 }
 /// Reads what `pack` made into `x`. A field the save lacks keeps the value it has in `x`.
 pub fn unpack<T: State>(mut x: T, bytes: [u8]) -> Loaded {
     let r = open_pack(bytes)
-    if r.problem.is_empty() { r.odd = from_bytes(mut x, bytes[HEAD..bytes.len()].to_vec()) }
+    if r.problem.is_empty() { r.odd = from_bytes(mut x, bytes[HEAD..HEAD + word_at(bytes, 16).to_u64()].to_vec()) }
     r
 }
 
@@ -67,11 +81,16 @@ pub fn save<T: State>(slot: str, x: T, version: u32) -> str needs { plat.Plat } 
     let newer_a = a.problem.is_empty() && (!b.problem.is_empty() || a.count > b.count)
     let count = std.num.max(if a.problem.is_empty() { a.count } else { 0 }, if b.problem.is_empty() { b.count } else { 0 }) + 1
     let key = if newer_a { "${slot}-b" } else { "${slot}-a" }
-    if plat.Plat.store_set(key, pack_as(x, version, count)) != 0 { return "cannot write save '${slot}': no space, or the folder is not writable" }
+    if plat.Plat.store_set(key, pack_as(x, version, count, app.clock())) != 0 { return "cannot write save '${slot}': no space, or the folder is not writable" }
     ""
 }
-/// Loads the newest sound copy of a slot into `x`.
+/// Loads the newest sound copy of a slot into `x`. `away` of the answer says how many seconds ago it was saved.
 pub fn load<T: State>(slot: str, mut x: T) -> Loaded needs { plat.Plat } {
+    let r = newest(slot, mut x)
+    r.away = app.since(r.then)
+    r
+}
+fn newest<T: State>(slot: str, mut x: T) -> Loaded needs { plat.Plat } {
     let (ba, bb) = (stored("${slot}-a"), stored("${slot}-b"))
     if ba.len() == 0 && bb.len() == 0 { return Loaded { problem: "there is no save '${slot}'" } }
     let (a, b) = (open_pack(ba), open_pack(bb))
