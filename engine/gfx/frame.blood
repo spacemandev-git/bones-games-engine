@@ -103,6 +103,10 @@ pub const MAX_LIGHTS: u64 = 4096
     pub groups: u32 = 0
     /// Contact shadows, see `Environment.contact`: metres towards the lamp, 0 off.
     pub contact: f32 = 0.0
+    /// How much of the day reaches the place it lights, 0 in a room to 1 in the open; below 0 nobody knows. A lamp that sun and sky outshine throws no shadow, for nobody
+    /// would see it, and its shadow comes as the day goes. In a room it keeps it for whoever is within its reach. Where nobody knows, it always does.
+    /// A `kit.Level` finds it out for the lamps of its scene.
+    pub daylit: f32 = -1.0
     /// What is nearer than this many metres throws no shadow: the top of the lamp's own post, or it stands in a round black shadow of itself.
     pub near: f32 = 0.05
     /// Lights the mist around it too, with `engine/sky`. A plain point light may leave that out, so that nobody sees where it hangs.
@@ -166,6 +170,9 @@ pub struct Frame {
     /// Set it to false before the first `begin` when no sun shines in this game, or none that throws a shadow, as in a street at night: the four maps of the sun, 64 MB on High,
     /// are then never made, and `shadows` names lamps alone. Whatever asks for the shade of the sun finds itself in it.
     pub sun_casts: bool = true
+    /// Lamps that sun and sky outshine give no light either, not only no shadow: see `Light.daylit`. It saves every lit pixel the walk through them, and by day the walls beside a lamp
+    /// lose their faint glow. They come back by themselves as evening falls, and one in a room for whoever comes near.
+    pub lamps_yield: bool = false
     out_w: u32 = 0
     out_h: u32 = 0
     uni: rhi.Buffer
@@ -319,7 +326,7 @@ pub struct Frame {
     prints: Prints = Prints {}
 }
 /// What a shadow view needs to cull.
-@derive(Copy) struct Cast { vp: math.Mat4 = math.Mat4.IDENTITY, eye: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, least: f32 = 0.0 }
+@derive(Copy) struct Cast { vp: math.Mat4 = math.Mat4.IDENTITY, eye: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, least: f32 = 0.0, reach: f32 = 1.0e9 }
 /// A sun cascade as last drawn. `centre` is in light space.
 @derive(Copy) struct Cascade { vp: math.Mat4 = math.Mat4.IDENTITY, centre: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, sun: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, size: f32 = 1.0, depth: f32 = 1.0, drawn: u32 = 0 }
 
@@ -695,7 +702,7 @@ fn Frame.plan_lamps(mut f: Frame, lights: [Light], n: u64, fwd: math.Vec3, eye: 
     let eyes: Vec<View> = [eye]
     if looks.len() > 1 { for c in f.eyes { eyes.push(View.from(Camera { fov: if c.wide > 0.0 { c.fov } else { std.f32.min(c.fov * 1.3, 2.6) }, wide: c.wide * 1.3, shift: math.Vec2.ZERO, ..c }.lens(1.8).mul(c.view()), c.eye, 0.0, OF_CAMERA)) } }
     // Where no lamp has a place yet, nothing changes hands.
-    pick_slots(mut f.slots, lights, n, looks, f.lit, if f.slots.any({ s => s.used }) { step } else { 1.0 })
+    pick_slots(mut f.slots, lights, n, looks, f.lit, if f.slots.any({ s => s.used }) { step } else { 1.0 }, day_of(f.env))
     let now = f.moment + 1
     // All that light something on screen, in every picture: whoever moves would else stand in the shadow of where they were a picture or two ago, and flicker. `rest_maps`
     // takes out those in which nothing has moved.
@@ -742,7 +749,7 @@ fn Frame.draw_lamp(mut f: Frame, i: u64, v: u32, now: u32) {
     let l = f.slots[i].light
     let k = slot_layer(i) + v
     f.lamp_drawn[k.to_u64()] = now
-    f.casts[(CASCADES + k).to_u64()] = Cast { vp: lamp_view(l, v), eye: l.pos, least: 0.004 }
+    f.casts[(CASCADES + k).to_u64()] = Cast { vp: lamp_view(l, v), eye: l.pos, least: 0.004, reach: std.f32.max(l.range, 0.1) }
     f.due.push(CASCADES + k)
 }
 /// What shaders read as `bones.eye.w`. It starts over every 2.3 hours: an f32 that only grows makes wind and water stutter
@@ -835,6 +842,10 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, given: Camera, env: 
     let prev = if f.index == 0 { vp } else { f.prev }
     let sun = if env.sun_dir.length_sq() > 0.0 { env.sun_dir.normalize_or_zero() } else { math.Vec3.Y }
     let fwd = camera.target.sub(camera.eye).normalize_or_zero()
+    // Shaders are made for all lamps there are, or they would be made once more in the evening.
+    let (all, plain) = (lights, std.num.min(lights.len(), MAX_LIGHTS) - std.num.min([l for l in lights if l.shaped()].len(), MAX_SHAPED))
+    let left = if f.lamps_yield { outlasting(lights, day_of(env), f.looks_of(fwd)) } else { [] }
+    let lights: [Light] = if f.lamps_yield { left } else { all }
     let n = std.num.min(lights.len(), MAX_LIGHTS)
     let shaped = std.num.min([l for l in lights if l.shaped()].len(), MAX_SHAPED)
     // Up to FEW plain lamps the shader walks the list. Shaped lamps and decals make their own rows and the grid together.
@@ -843,7 +854,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, given: Camera, env: 
     f.chain.prepare(f.look(), f.looks_back, f.whole())
     // Each joins with the first frame that has it, and brings nothing else with it: together they take a driver twice as long as all the light of a plain surface.
     if !f.sunny { f.sunny = f.needs("sunlit", daylight(env, sun) > 0.0 && env.sun_color.length_sq() > 0.0) }
-    if !f.listed { f.listed = f.needs("lamplist", n - shaped > FEW) }
+    if !f.listed { f.listed = f.needs("lamplist", plain > FEW) }
     // Longer than a second no sky is held back.
     if f.dawn is .Some(_) && (rhi.part_there("ambient") || (time - f.dawned).abs() > 1.0) { if f.dawn.take() is .Some(s) { f.sky.set(f.layout, move s, f.lent.is_none()) } }
     if !f.skylit { f.skylit = f.needs("ambient", !f.sky.dark() || f.gi_input.is_some() || env.mirror > 0.0) }
@@ -900,7 +911,9 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, given: Camera, env: 
         near = end
     }
     let lit = f.plan_lamps(lights, n, fwd, View.from(vp, camera.eye, 0.0, OF_CAMERA), if goes_on { (time - f.time).to_f32().clamp(0.004, 0.1) / LAMP_FADE } else { 1.0 })
-    f.lamps_shade(lights, n, lit.any { i => !f.slots[i].light.shaped() }, time)
+    // The shaders have shadows of lamps as soon as there is a lamp that will throw one in the evening: else they would all be made once more then.
+    let dusk = f.managed && all.any { l => l.shadow && l.daylit >= 0.0 && !l.shaped() }
+    f.lamps_shade(lights, n, dusk || lit.any { i => !f.slots[i].light.shaped() }, time)
     f.plan_roof(fwd)
     if f.lamps.id == f.no_maps.id && (f.due.any { v => v >= CASCADES }) { f.make_lamps() }
     let marks = f.lay_decals(View.from(vp, camera.eye, (camera.fov * 0.5).tan() / rh.to_f32(), OF_CAMERA), time)
@@ -1158,6 +1171,7 @@ pub fn Frame.begin_shadow(f: Frame, mut c: rhi.Cmd, view: u32) {
     c.render([], .Some(rhi.Depth { view: f.shadow_views[i], clear: .Some(1.0f32) }), f.timer_of(view))
     c.group_at(0, f.cast_group, view * 256)
     record_view(mut c, f.casts[i].vp, f.casts[i].eye, f.casts[i].least, if view < CASCADES || view == ROOF_VIEW { OF_SUN } else { OF_LAMP })
+    if view >= CASCADES && view != ROOF_VIEW { c.view.push(f.casts[i].reach) }
 }
 /// The picture is as large as what shows it.
 fn Frame.whole(f: Frame) -> bool { f.chain.w == f.out_w && f.chain.h == f.out_h }
