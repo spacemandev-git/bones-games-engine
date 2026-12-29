@@ -200,6 +200,8 @@ pub struct Vfx {
     p: Pipes = Pipes {}
     /// `p` is made and the noise is baked, see `equip`.
     equipped: bool = false
+    /// In a browser no picture waits for the first particles: until their shaders are there nothing moves on the card. See `held_back`.
+    waits: bool = false
     g: Groups
     l: Layouts
     /// `p.late` for what is behind glass and before it. Made when first needed.
@@ -292,6 +294,7 @@ pub fn Vfx.bare(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
     let l = Layouts { scene: f.layout, casts: f.cast_layout, sim: sim_l, gather: gather_l, shade: shade_l, scan: scan_l, args: args_l, sort: sort_l, draw: draw_l, mesh: mesh_l, veil: veil_l, flash: flash_l }
     Vfx {
         can
+        waits: can && std.os.target() is .Wasm
         particles: n
         timer: d.timer
         blocks: Pool { free: [(0, n / BLOCK)] }
@@ -868,8 +871,27 @@ pub fn Vfx.load(v: Vfx) -> u32 {
     n
 }
 
+/// Whether an effect has not begun yet because its shaders are still to come: a burst would be over before anybody could see it, so it waits with its light and its flash. What burns on
+/// burns from the first picture on, and its particles come later.
+fn Vfx.held_back(v: Vfx, i: Instance) -> bool { v.waits && !i.lasts && !i.dying && !i.runs.is_empty() }
+/// Whether all is there that the effects playing now need, which is asked for with this.
+fn Vfx.may_begin(v: Vfx) -> bool needs { rhi.Host } {
+    let p = v.p
+    let all: Vec<rhi.Pipeline> = [p.sim, p.count, p.up, p.mid, p.down, p.args, p.write]
+    // Smoke, and what waits to be drawn. The rest is left out of a picture for as long as it is missing.
+    if (v.all.any { i => i.live && i.smoky }) { for x in [p.clear, p.extent, p.splat, p.resolve] { all.push(x) } }
+    let glows = p.glow.id != 0
+    for i in v.all { if i.live { for r in i.runs { glows = glows && !(v.known[i.known].effect.layers[r.layer].kind is .Sprites && !v.known[i.known].effect.layers[r.layer].adds()) } } }
+    for i in v.all { if i.live && v.held_back(i) { for r in i.runs {
+        all.push(match v.known[i.known].effect.layers[r.layer].kind { .Trails => p.late.trail, .Meshes => p.mesh, _ => if glows { p.glow } else { p.late.sprite } })
+    } } }
+    let there = true
+    for x in all { if !rhi.ready(x) { there = false } }
+    there
+}
 /// Advances every effect by 1/60 s. At most 8 ticks fit between two `upload`s: with more, as in frames that are not drawn, the particles miss the oldest, and it returns
-/// false. Lights, flashes, shaking and the end of an effect keep their time all the same.
+/// false. Lights, flashes, shaking and the end of an effect keep their time all the same. In a browser an effect that is no loop begins only when its shaders are there, which at the
+/// start of a game may be a moment after the first picture: so none is over before it could be seen.
 pub fn Vfx.tick(mut v: Vfx) -> bool {
     let fits = v.ticks.len() < MAX_TICKS.to_u64()
     if !fits {
@@ -879,7 +901,7 @@ pub fn Vfx.tick(mut v: Vfx) -> bool {
     // A newer list has taken the place of any older ones.
     if v.lists.len() > MAX_TICKS.to_u64() + 1 { v.lists = v.lists.slice(v.lists.len() - MAX_TICKS.to_u64() - 1, v.lists.len()) }
     for i in 0..v.all.len() {
-        if !v.all[i].live { continue }
+        if !v.all[i].live || v.held_back(v.all[i]) { continue }
         if v.all[i].runs.len() > 0 && v.all[i].runs[0].fresh && v.all[i].dying && v.all[i].ticks > 0 {
             v.release(i)
             continue
@@ -904,7 +926,7 @@ pub fn Vfx.tick(mut v: Vfx) -> bool {
     v.mixed = false
     let clouds: u32 = 0
     for i in v.all { if i.live && i.smoky { clouds += 1 } }
-    for i in 0..v.all.len() { if v.all[i].live {
+    for i in 0..v.all.len() { if v.all[i].live && !v.held_back(v.all[i]) {
         // Glow is added up only while another effect has smoke for it to fall on.
         v.all[i].shining = v.all[i].shade >= 0 && clouds > (if v.all[i].smoky { 1 } else { 0 }) && v.known[v.all[i].known].effect.shines()
         if v.all[i].once && v.all[i].lasts && v.all[i].stopped.is_none() && v.all[i].ticks.to_f64() * DT >= v.known[v.all[i].known].effect.duration.to_f64() { v.end(i, v.all[i].ticks) }
@@ -1087,6 +1109,14 @@ pub fn Vfx.upload(mut v: Vfx) needs { rhi.Host } {
         if v.calm == 0 { rhi.part_gently("lampshade") }
     }
     if v.land_stale { v.send_land() }
+    v.waits = v.waits && !v.may_begin()
+    if !v.waits { v.send_ticks() }
+    v.send_strips()
+    v.send_marks()
+    v.send_flash()
+}
+/// What the pending ticks need. While the shaders are still to come they stay, as many as fit.
+fn Vfx.send_ticks(mut v: Vfx) needs { rhi.Host } {
     for l in v.lists { if l.1.len() > 0 { rhi.write_u32(v.b.blocks, l.0.to_u64() * 4, l.1) } }
     v.lists.clear()
     let n = v.ticks.len()
@@ -1115,9 +1145,6 @@ pub fn Vfx.upload(mut v: Vfx) needs { rhi.Host } {
     rhi.write_u32(v.b.small, 0, [std.num.max(v.blocks.top, 1), room, 0, 0])
     rhi.write_u32(v.b.small, 512, [0, room, slots, v.back().to_bits()])
     v.records.clear()
-    v.send_strips()
-    v.send_marks()
-    v.send_flash()
 }
 fn Vfx.grids_used(mut v: Vfx) -> u32 {
     let slots: u32 = 0
@@ -1208,6 +1235,7 @@ pub fn Vfx.compute(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) needs {
     if v.wipe && v.equipped { c.clear_buffer(v.b.pool) }
     v.wipe = false
     v.parted = false
+    if v.waits { return }
     // No pass before there is something to move; a browser would also make the pipeline first, and the first picture would wait for it.
     let begun = false
     for i in 0..v.ticks.len() {
@@ -1312,6 +1340,7 @@ fn mesh_vertices() -> Vec<rhi.VertexBuffer> { [rhi.VertexBuffer { stride: 24, at
 fn Vfx.solids_of(v: Vfx, mut c: rhi.Cmd, p: rhi.Pipeline, told: bool) -> u64 {
     let bound = false
     let sum: u64 = 1
+    if v.waits { return sum }
     for it in v.all {
         if !it.live || it.ticks == 0 { continue }
         for r in it.runs {
@@ -1430,7 +1459,7 @@ fn Vfx.record(v: Vfx, mut c: rhi.Cmd, p: Late) {
     for it in v.all {
         if !it.live || it.ticks == 0 { continue }
         for r in it.runs {
-            if r.trail == 0xffffffffu32 || r.gone || p.trail.id == 0 { continue }
+            if r.trail == 0xffffffffu32 || r.gone || p.trail.id == 0 || v.waits { continue }
             if !bound {
                 c.pipeline(p.trail)
                 c.group(1, v.g.trail)
