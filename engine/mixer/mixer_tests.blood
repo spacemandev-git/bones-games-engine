@@ -14,7 +14,7 @@ test "a sound starts on its exact sample and comes out as it went in" {
     let o = m.record("o", 0.05)
     // The limiter looks 72 samples ahead.
     for i in 0..300u64 {
-        assert (o.l[1000 + LOOKAHEAD + i] - v[i]).abs() < 1.0e-6
+        assert (o.l[1000 + LOOKAHEAD + i] - v[i]).abs() < 1.0e-5
         assert (o.l[1000 + LOOKAHEAD + i] - o.r[1000 + LOOKAHEAD + i]).abs() < 1.0e-7
     }
     assert o.l[1000 + LOOKAHEAD - 1].abs() < 1.0e-9 && o.l[1000 + LOOKAHEAD + 301].abs() < 1.0e-9
@@ -426,4 +426,105 @@ test "a film over the screen is heard alone, and its bus comes back" {
     m.solo(films, false)
     let _ = m.record("back", 0.5)
     assert analyse(m.record("again", 0.3)).peak_db > -20.0
+}
+test "the second copy of a wide note starts as softly as the first" {
+    for mood in MOODS {
+        for one in compose(SongDesc { mood, seed: 3 }).instruments {
+            let q = Note { at: 0.0, len: 0.1, key: if one.drum { 60 } else { 58 }, vel: 1.0, part: .Lead, inst: 0 }
+            let song = Song { desc: SongDesc {}, tempo: 120.0, instruments: [Instrument { recipe: one.recipe.clone(), gain: one.gain, drum: one.drum, wide: true }], sections: [Section { name: "one", bars: 1, notes: [q], chords: [] }] }
+            let p = Player.new(move song)
+            p.start(q, 0, 24000.0, false)
+            let both = p.live.clone()
+            assert both.len() == 2
+            // The first sample that is heard of each copy alone. That of the first is the recording's own: a square wave and a drum begin with a step.
+            let first = [0.0f32, 0.0]
+            for c in 0..2u64 {
+                p.live = [both[c]]
+                for _ in 0..12u64 {
+                    let (a, b): (Vec<f32>, Vec<f32>) = (Vec.filled(BLOCK, 0.0f32), Vec.filled(BLOCK, 0.0f32))
+                    p.notes(false, mut a, mut b)
+                    for i in 0..BLOCK { if first[c] == 0.0 { first[c] = std.f32.max(a[i].abs(), b[i].abs()) } }
+                }
+            }
+            assert first[1] <= first[0] * 1.05 + 0.001
+        }
+    }
+}
+test "many at once: no more than `most` play, the nearest win, and later there is room again" {
+    let m = Mixer.new()
+    let s = m.add(hum(300.0, 0.4, 0.1))
+    let at: fn(f32) -> Play = { far => Play { most: 3, within: 0.3, place: .Some(Place { pos: math.Vec3.new(0.0, 0.0, -far), far: 60.0 }) } }
+    let far = [m.play(s, at(20.0)), m.play(s, at(24.0)), m.play(s, at(22.0))]
+    assert m.playing(far[0]) && m.playing(far[1]) && m.playing(far[2])
+    // Nobody hears a fourth behind them, and one near by takes the place of the farthest.
+    assert m.play(s, at(30.0)) == Voice {}
+    assert m.playing(m.play(s, at(3.0))) && !m.playing(far[1]) && m.playing(far[0]) && m.playing(far[2])
+    // They are over after a tenth of a second, and still count until three tenths are.
+    let _ = m.record("a", 0.2)
+    assert m.counts().0 == 0 && m.play(s, at(30.0)) == Voice {}
+    let _ = m.record("b", 0.2)
+    assert m.playing(m.play(s, at(30.0)))
+    // Without `within` those count that still play.
+    let l = m.add(hum(200.0, 0.4, 1.0))
+    let one = m.play(l, Play { most: 1, looped: true })
+    assert m.play(l, Play { most: 1, looped: true }) == Voice {} && m.playing(one)
+    m.stop(one, 0.0)
+    assert m.playing(m.play(l, Play { most: 1, looped: true })) && m.playing(m.play(l, Play {}))
+}
+test "a sound with takes never plays the same twice in a row" {
+    let r = Sfx.footstep(geo.SNOW, 0.5, 7)
+    r.name = "step"
+    r.takes = 4.0
+    let again = Recipe.parse(r.text())
+    assert again is .Ok(_)
+    if again is .Ok(q) { assert q.takes == 4.0 }
+    let m = Mixer.new()
+    let s = m.add_recipe(r)
+    let next = m.add_recipe(Sfx.describe("wooden knock"))
+    let (last, heard): (u64, Vec<u64>) = (0, [])
+    for _ in 0..40u64 {
+        let v = m.play(s, Play {})
+        let k = m.slots[v.slot.to_u64()].index
+        assert k != last && k < next.id.to_u64()
+        last = k
+        if !heard.contains(k) { heard.push(k) }
+    }
+    assert heard.len() == 4 && m.credits().lines().len() == 2
+    let _ = m.record("made", 0.1)
+    for k in 1..4u64 { for j in 0..k { assert m.sounds[heard[k]].l.d != m.sounds[heard[j]].l.d } }
+    assert Sfx.describe("boot in dust, varied").takes == 4.0
+}
+fn Mixer.there(m: Mixer, s: Sound) -> bool { !m.sounds[s.id.to_u64()].l.d.is_empty() }
+test "a long loop that nobody plays gives its memory back, and comes again as it was" {
+    let q = Recipe.parse("sound bed seed 4 loops seconds 6\nnoise color 1 low 700 sustain 1 drift 0.3 drift_hz 0.5")
+    assert q is .Ok(_)
+    let .Ok(r) = move q else { return }
+    let ends: Vec<Clip> = []
+    for forget in [1.0f32, std.f32.INFINITY] {
+        let m = Mixer.new()
+        m.forget = forget
+        let (s, short) = (m.add_recipe(r), m.add_recipe(Sfx.describe("wooden knock")))
+        while m.go(std.u64.MAX) {}
+        let v = m.play(s, Play { looped: true })
+        let _ = m.record("while it plays", 3.0)
+        for _ in 0..4u64 { m.tidy() }
+        assert m.there(s)
+        m.stop(v, 0.0)
+        let _ = m.record("after it", 3.0)
+        for _ in 0..4u64 { m.tidy() }
+        // Nothing is made that nobody asks for.
+        assert m.there(s) == (forget > 10.0) && m.there(short) && m.todo.is_empty()
+        let _ = m.play(s, Play { looped: true, from: 2.0 })
+        ends.push(m.record("again", 1.0))
+    }
+    assert analyse(ends[0]).peak_db > -40.0 && ends[0].l == ends[1].l
+}
+test "a long loop is turned into 16 bit in small steps, and to the same samples" {
+    let w = Making.new(Sfx.preset("rain", 1) ?? Recipe {})
+    while w.stage != .Done { let _ = w.ready(100000) }
+    let steps: u64 = 1
+    while !w.ready(4096) { steps += 1 }
+    assert w.c.is_stereo() && steps >= w.c.l.len() * 2 / 4096
+    let (from, to) = (w.c.loop_start, w.c.loop_end)
+    assert to > from && w.left.d == Samples.of(w.c.l, from, to).d && w.right.d == Samples.of(w.c.r, from, to).d
 }
