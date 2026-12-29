@@ -21,6 +21,10 @@ pub fn taken(mut a: Vec<str>, word: str) -> bool {
 pub struct How {
     /// `--light`: as a level would make it, in few bytes.
     pub light: bool = false
+    /// `--web`: in few bytes as `light`, but with all its shade, and its pictures as JPEG of the quality `WEB`, or PNG where that is smaller.
+    pub web: bool = false
+    /// `--bare`: no pictures, each material is one colour.
+    pub bare: bool = false
     /// `--joined`: parts that do not move in one mesh for each material, as `light` has it too, instead of a node for each.
     pub joined: bool = false
     /// `--parts=lid,door`: joined, but these parts and groups are nodes, each with all that rides on it.
@@ -34,9 +38,10 @@ pub struct How {
 }
 /// Takes these words out of the others.
 pub fn How.taken(mut a: Vec<str>) -> How {
-    let h = How { light: taken(mut a, "--light"), joined: taken(mut a, "--joined"), unturned: taken(mut a, "--unturned"), shade: after(mut a, "--shade="), most: (std.num.parse_u64(after(mut a, "--most=")) ?? 0).to_u32() }
+    let h = How { light: taken(mut a, "--light"), web: taken(mut a, "--web"), bare: taken(mut a, "--bare"), joined: taken(mut a, "--joined"), unturned: taken(mut a, "--unturned"), shade: after(mut a, "--shade="), most: (std.num.parse_u64(after(mut a, "--most=")) ?? 0).to_u32() }
     h.parts = [p.trim().clone() for p in after(mut a, "--parts=").split(",") if !p.trim().is_empty()]
     if h.parts.len() > 0 { h.joined = true }
+    if h.web { h.light = true }
     h
 }
 pub fn after(mut a: Vec<str>, key: str) -> str {
@@ -48,8 +53,10 @@ pub fn after(mut a: Vec<str>, key: str) -> str {
 /// Whether every part and group is a node of its own.
 pub fn How.apart(h: How) -> bool { !h.light && !h.joined }
 pub fn How.bake(h: How) -> model.Bake {
-    let b = if h.light { model.LEVEL_BAKE } else { model.Bake { apart: h.apart() } }
+    // For the web with all its shade: the quick one of a level has none between the corners of a face, and long planks go dark.
+    let b = if h.light && !h.web { model.LEVEL_BAKE } else { model.Bake { apart: h.apart() } }
     b.most = h.most
+    if h.bare { b.texture = 0 }
     if h.shade == "none" { b.ao_rays = 0 }
     if h.shade == "corners" { b.refine = false }
     b
@@ -70,6 +77,26 @@ pub fn How.part(h: How, mut k: model.Kit) -> str {
     }
     ""
 }
+/// Quality of a picture as JPEG in a file for the web: what is lost shows neither at arm's length nor farther off, and it takes a third of the bytes of a PNG.
+pub const WEB: u32 = 80
+/// Metres a texel may be wide in such a file: a person with maps of 1024 has 4 mm. What is as sharp with smaller ones gets smaller ones.
+pub const SHARP: f32 = 0.0045
+/// The side of the maps for a surface of so many square metres, three fifths of the map being used: the smallest of 1024, 512 and 256 that is sharp, or 1024.
+pub fn side_for(area: f32) -> u32 {
+    let side: u32 = 1024
+    while side > 256 && (area / 0.6).sqrt() / (side / 2).to_f32() <= SHARP { side /= 2 }
+    side
+}
+fn area_of(m: geo.Model) -> f32 {
+    let sum: f32 = 0.0
+    for g in gltf.baked(m) { for t in 0..g.triangle_count() {
+        let p = g.at(g.idx[t * 3].to_u64())
+        sum += g.at(g.idx[t * 3 + 1].to_u64()).sub(p).cross(g.at(g.idx[t * 3 + 2].to_u64()).sub(p)).length() * 0.5
+    } }
+    sum
+}
+/// The levels of a model with these shares of its triangles.
+pub fn thinned(m: geo.Model, shares: [f32], how: How) -> Vec<geo.Model> { if how.apart() { model.lods_apart(m, shares) } else { model.lods(m, shares) } }
 /// The style and what this kind of result holds of it, then what may be hard to read.
 pub fn style_said(a: style.Art, u: style.Use) -> str {
     let t = a.says(u)
@@ -79,29 +106,56 @@ pub fn style_said(a: style.Art, u: style.Use) -> str {
 /// A model as a .glb file, what was read back from it, and what there is to say about both. Without bytes it could not be written.
 pub struct Filed { pub bytes: Vec<u8> = [], pub text: str = "", pub good: bool = false, pub model: geo.Model, pub back: Vec<geo.Model> = [] }
 pub fn shares_in(ratios: str) -> Vec<f32> { [number(r.trim(), 1.0) for r in ratios.split(",") if !r.trim().is_empty()] }
-/// `how`: it was baked so. `ratios`: the share of triangles of each level, `atlas`: the side of one texture for all; both may be empty. `told`: the style, which the file then names.
+/// `how`: it was baked so. `ratios`: the share of triangles of each level, `atlas`: the side of one texture for all, or `fit` for what `side_for` says; both may be empty. `told`: the style, which the file then names.
 /// `shape`: the triangles of the recipe's shape, before any were cut for shade. `anew`: the levels of a style that builds them from the recipe; without them the model is thinned out.
 pub fn file_of(move m: geo.Model, ratios: str, atlas: str, told: Option<style.Art>, how: How = How {}, shape: u64 = 0, anew: Vec<geo.Model> = []) -> Filed needs { std.tasks.Tasks } {
     let light = how.light
-    let side = number(atlas, 0.0).to_u32()
+    let side = if atlas == "fit" { side_for(area_of(m)) } else { number(atlas, 0.0).to_u32() }
     let shares = shares_in(ratios)
+    let text: Vec<str> = []
     // Before it is thinned out: all levels then share their materials and pictures. An atlas has a picture for each level, and its own colours.
     let made = m.clone()
     if side == 0 { gltf.within_white(mut made) }
     // Each level that was built for itself has its own colours still to put within white.
-    let few: Vec<geo.Model> = if shares.is_empty() { [made] } else if anew.len() == shares.len() { [l.clone() for l in anew] } else if how.apart() { model.lods_apart(made, shares) } else { model.lods(made, shares) }
+    let few: Vec<geo.Model> = if shares.is_empty() { [made] } else if anew.len() == shares.len() { [l.clone() for l in anew] } else { thinned(made, shares, how) }
     if side == 0 && anew.len() > 0 { for l in mut few { gltf.within_white(mut l) } }
     let most = how.most.to_u64()
     if most > 0 && triangles(few[0]) > most {
         let n = triangles(few[0])
         return Filed { text: "no file: ${if shares.is_empty() { "the shape alone has" } else { "its first level still has" }} $n triangles, more than the $most of --most. Fewer sides are the best way: `style detail=0.7`, sides= on what is round, bevel=0 where nobody sees it. Or thin it out: --lods ${std.f64.floor(most.to_f64() / n.to_f64() * (if shares.is_empty() { 1.0 } else { shares[0].to_f64() }) * 95.0) / 100.0}", model: m }
     }
+    // A level that saves next to nothing is only bytes.
+    let left: Vec<geo.Model> = []
+    for i in 0..few.len() {
+        let n = triangles(few[i])
+        if left.len() > 0 && n * 8 > triangles(left[left.len() - 1]) * 7 {
+            text.push("the level of ${(shares[i] * 100.0).round().to_u32()} % is left out: it would still have $n triangles, and the one before it has ${triangles(left[left.len() - 1])}. Parts of few triangles and those with `keep` give none away")
+            continue
+        }
+        let gone = [g.name.clone() for g in few[i].meshes if g.idx.is_empty()]
+        if gone.len() > 0 { text.push("level ${left.len()} has nothing left of ${std.text.join(gone, ", ")}: `keep` on a part holds it") }
+        let l = few[i].clone()
+        gltf.drop_empty(mut l)
+        left.push(move l)
+    }
+    few = move left
     let sent: Vec<geo.Model> = []
     for i in 0..few.len() {
         let t = few[i].clone()
+        if how.bare {
+            t.textures = []
+            for k in mut t.materials { k.albedo_tex = -1; k.normal_tex = -1; k.orm_tex = -1; k.emissive_tex = -1 }
+        }
         // Each level is unwrapped after it was thinned out: a coarser one needs, and gets, a smaller texture.
         if side > 0 { t = model.atlas(t, std.num.max(std.num.clamp(side, 64, 4096) >> i.to_u32(), 64)) }
         if side > 0 { gltf.within_white(mut t) } else { gltf.prune(mut t) }
+        // The colours are all in the map now, and what has no map needs no place on one.
+        for i in 0..t.meshes.len() {
+            let white = side > 0
+            for c in t.meshes[i].color { white = white && c == 1.0 }
+            if white { t.meshes[i].color = [] }
+            if how.bare { t.meshes[i].uv = [] }
+        }
         if !how.unturned { gltf.turn(mut t) }
         // Bumps are read against tangents worked out from the mesh, and at a mirrored seam each side has its own.
         for g in mut t.meshes { if g.material.to_u64() < t.materials.len() && t.materials[g.material.to_u64()].normal_tex >= 0 { let _ = g.split_mirrored() } }
@@ -109,9 +163,9 @@ pub fn file_of(move m: geo.Model, ratios: str, atlas: str, told: Option<style.Ar
         t.settle()
         sent.push(t)
     }
-    let bytes = try { if sent.len() == 1 { gltf.write(sent[0], light, true)? } else { gltf.write_lods(sent, light, true)? } } catch { e => return Filed { text: "cannot be written: ${e.message}", model: m } }
+    let jpeg = if how.web { WEB } else { 0 }
+    let bytes = try { if sent.len() == 1 { gltf.write(sent[0], light, true, jpeg)? } else { gltf.write_lods(sent, light, true, jpeg)? } } catch { e => return Filed { text: "cannot be written: ${e.message}", model: m } }
     if told is .Some(q) { bytes = gltf.noted(bytes, "style", q.json(.File)) }
-    let text: Vec<str> = []
     let found = gltf.report(gltf.check(bytes, []))
     if !found.is_empty() { text.push(found) }
     let good = true
@@ -122,21 +176,23 @@ pub fn file_of(move m: geo.Model, ratios: str, atlas: str, told: Option<style.Ar
             return Filed { bytes, text: std.text.join(text, "\n"), model: m }
         } }
         let q = r.model
-        let why = differs(sent[i], q, light)
+        let why = differs(sent[i], q, light, how.web)
         if !how.unturned { gltf.turn(mut q) }
         let n: u64 = 0
         for g in q.meshes { n += g.triangle_count() }
-        text.push("${if few.len() > 1 { "level $i: " } else { "" }}$n triangles, ${q.meshes.len()} meshes, ${q.materials.len()} materials, ${q.textures.len()} textures, ${q.clips.len()} clips; ${if why.is_empty() { "reads back the same" } else { "CHANGED on the way: $why" }}")
+        text.push("${if few.len() > 1 { "level $i: " } else { "" }}$n triangles, ${q.meshes.len()} meshes, ${q.materials.len()} materials, ${q.textures.len()} textures, ${q.clips.len()} clips; ${if why.is_empty() { if how.web && q.textures.len() > 0 { "reads back the same, its pictures as near as JPEG is" } else { "reads back the same" } } else { "CHANGED on the way: $why" }}")
         if !why.is_empty() { good = false }
         back.push(q)
     }
     let cut = triangles(m)
     if shape > 0 && shares.is_empty() && cut > shape { text.push("${cut - shape} of the triangles are cuts for the baked shade, the shape has $shape: --shade corners cuts none, --most N keeps to a number") }
     text.push("${bytes.len() / 1024} KB; ${if how.unturned { "it faces -Z, as the recipe does, and not +Z as other glTF files do" } else { "it faces +Z as glTF wants it and the recipe -Z, so its top node is turned by 180 degrees around Y (--unturned leaves it)" }}")
+    text.push(gltf.weight(bytes) catch { e => e.message.clone() })
     Filed { bytes, text: std.text.join(text, "\n"), good, model: m, back }
 }
-/// The first thing that differs between a model and what its file gave back; empty when it is the same. A `light` file may round what `gltf.write` says it does.
-pub fn differs(a: geo.Model, b: geo.Model, light: bool = false) -> str {
+/// The first thing that differs between a model and what its file gave back; empty when it is the same. A `light` file may round what `gltf.write` says it does,
+/// and one with `photos` has its pictures as JPEG, which are the same from 25 decibels on. What differs is told with how much.
+pub fn differs(a: geo.Model, b: geo.Model, light: bool = false, photos: bool = false) -> str {
     if a.meshes.len() != b.meshes.len() || a.materials.len() != b.materials.len() || a.textures.len() != b.textures.len() || a.clips.len() != b.clips.len() { return "the number of meshes, materials, textures or clips" }
     // Files list top nodes first; names tell which is which.
     for n in a.nodes {
@@ -148,10 +204,12 @@ pub fn differs(a: geo.Model, b: geo.Model, light: bool = false) -> str {
         let p = a.meshes[i]
         let q = b.meshes[i]
         if p.name != q.name || p.material != q.material || a.material_name(p.material.to_u64()) != b.material_name(q.material.to_u64()) { return "mesh ${p.name}: name or material" }
-        if !same_corners(p, q, p.pos, q.pos, 3, 0.0) || !same_corners(p, q, p.uv, q.uv, 2, 0.00001) { return "mesh ${p.name}: triangles or texture coordinates" }
-        if !same_corners(p, q, p.nrm, q.nrm, 3, if light { 0.01 } else { 0.001 }) { return "mesh ${p.name}: normals" }
-        if !same_corners(p, q, p.color, q.color, 4, if light { 0.0021 } else { 0.0001 }) { return "mesh ${p.name}: vertex colours" }
-        if !same_corners(p, q, p.weights, q.weights, 4, 0.001) { return "mesh ${p.name}: skin weights" }
+        if p.idx.len() != q.idx.len() { return "mesh ${p.name}: ${p.idx.len() / 3} triangles became ${q.idx.len() / 3}" }
+        let why = [
+            off_by(p, q, "places of triangles, in metres,", p.pos, q.pos, 3, 0.0), off_by(p, q, "places of triangles on their texture", p.uv, q.uv, 2, 0.00001), off_by(p, q, "normals", p.nrm, q.nrm, 3, if light { 0.01 } else { 0.001 })
+            off_by(p, q, "vertex colours", p.color, q.color, 4, if light { 0.0021 } else { 0.0001 }), off_by(p, q, "skin weights", p.weights, q.weights, 4, if light { 0.004 } else { 0.001 })
+        ]
+        for w in why { if !w.is_empty() { return "mesh ${p.name}: $w" } }
     }
     for i in 0..a.materials.len() {
         let (p, q) = (a.materials[i], b.materials[i])
@@ -164,21 +222,31 @@ pub fn differs(a: geo.Model, b: geo.Model, light: bool = false) -> str {
             if t.0 >= 0 {
                 let s = a.textures[t.0.to_u64()]
                 let r = b.textures[t.1.to_u64()]
-                if s.w != r.w || s.h != r.h || s.srgb != r.srgb || s.pixels.view_of() != r.pixels.view_of() { return "material $i: the pixels of its ${t.2} texture" }
+                if s.w != r.w || s.h != r.h || s.srgb != r.srgb { return "material $i: the size of its ${t.2} texture" }
+                if photos { if closeness(s, r) < 25.0 { return "material $i: its ${t.2} texture is only ${closeness(s, r).round()} decibels close" } } else if s.pixels.view_of() != r.pixels.view_of() { return "material $i: the pixels of its ${t.2} texture" }
             }
         }
     }
     ""
 }
-/// Whether all corners of all triangles have the same `wide` numbers, `a` those of the vertices of `p` and `b` those of `q`, but for `slack`. Which vertex a corner takes
-/// is not asked: the reader gives a mirrored seam vertices of its own, and in a triangle smaller than the steps of a texture coordinate in the file it may see one more.
-fn same_corners(p: geo.Mesh, q: geo.Mesh, a: [f32], b: [f32], wide: u64, slack: f32) -> bool {
-    if p.idx.len() != q.idx.len() || a.is_empty() != b.is_empty() { return false }
-    if a.is_empty() { return true }
+/// By how much the `wide` numbers of the corners of all triangles are off, when it is more than `slack`: `a` those of the vertices of `p`, `b` those of `q`. Which vertex a
+/// corner takes is not asked: the reader gives a mirrored seam vertices of its own, and in a triangle smaller than the steps of a texture coordinate in the file it may see one more.
+fn off_by(p: geo.Mesh, q: geo.Mesh, what: str, a: [f32], b: [f32], wide: u64, slack: f32) -> str {
+    if a.is_empty() != b.is_empty() { return "$what are there only ${if a.is_empty() { "in the file" } else { "in the model" }}" }
+    if a.is_empty() { return "" }
+    let off: f32 = 0.0
     for i in 0..p.idx.len() { for k in 0..wide {
-        if !((a[p.idx[i].to_u64() * wide + k] - b[q.idx[i].to_u64() * wide + k]).abs() <= slack) { return false }
+        let d = (a[p.idx[i].to_u64() * wide + k] - b[q.idx[i].to_u64() * wide + k]).abs()
+        if !(d <= off) { off = if d.is_finite() { d } else { 1.0e30 } }
     } }
-    true
+    if off <= slack { "" } else { "$what are off by up to $off, $slack is allowed" }
+}
+/// How near two pictures of one size are, in decibels: 30 is hard to tell apart, 99 the same.
+fn closeness(a: geo.Image, b: geo.Image) -> f32 {
+    let sum: u64 = 0
+    for i in 0..a.pixels.len() { if i % 4 != 3 { let d = a.pixels[i].to_i64() - b.pixels[i].to_i64(); sum += (d * d).to_u64() } }
+    if sum == 0 { return 99.0 }
+    (10.0 * std.f64.log10(65025.0 * (a.pixels.len() * 3 / 4).to_f64() / sum.to_f64())).to_f32()
 }
 /// A thumbnail as PNG: 32 steps a channel, which halves the file and is hard to see at this size.
 pub fn small_png(i: geo.Image) -> Vec<u8> {
