@@ -24,6 +24,10 @@ if q.done() is .Some(a) { if a.good() { show(a.text()) } else { say(a.why()) } }
 ```
 Only `https://`, and `http://` to this machine. Certificates are checked, redirects are not followed, 16 at a time. The system's own TLS does it, on Linux the player's libcurl. In a browser the other site has to allow the page (CORS). Tried on Linux and in Chromium; macOS, iOS, Windows and an Android phone are not.
 
+`keep: true` is for a letter that may outlive the page or the program: 64 KB of all such together, more is refused with a sentence. At its end a program waits for them, half a second at most. `Plat.away()`
+says when to write it: 0 the player is here, 1 nobody sees the game, 2 it ends; a game that asks this gets a frame for it at once. `Answer.retry` is what the site says in `Retry-After`, in seconds, else 0
+(in a browser another site has to send `Access-Control-Expose-Headers: Retry-After`).
+
 ## The two sides
 `plat.blood` declares the calls. Natively `native/*.c` answers them with SDL3, in browsers [`host.js`](../rhi/web/host.js), which also holds the graphics and so stays with `rhi`; a call
 added to one is added to both. `tools/fetch-native.sh` gets SDL3, `tools/test-host.sh`, `tools/test/net.sh` and `tools/test-web-host.mjs` test the sides.
