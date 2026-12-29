@@ -1,0 +1,251 @@
+/// NAME: an empty game of moves, wired and running. Crates are pushed onto plates; nothing happens until the player moves.
+/// - Its name, its camera, its music: `init`. Title, pause and settings are there already.
+/// - The rules: `Field` is all that a move changes, `Field.play` the only way it changes. They draw nothing, so a test can play them. Quite others: `bones guide board`.
+/// - A thing on the field: a sign in the drawings of `LEVELS`, what it does in `Field.play`, how it looks in `Game.draw`.
+/// - A button: `k.bind` in `init`, then what it asks for in `Game.step`. A sound: `k.sound` from words, then `k.hear`.
+/// - What stands on the picture: `Game.hud`. The last screen: `k.over(title, stars, rows)`, or `k.ended(title, sentence, won, rows)`.
+/// - Something bigger, such as a shop: a file of its own, begun by `bones feature add NAME shop`.
+/// - Try it: `bones test NAME` plays the rules, `bones playtest NAME` the game, `bones screenshot NAME` shows it.
+namespace NAME
+
+/// `#` wall, `.` floor, `x` crate, `_` plate, `@` the player, `~` ice, `o` a hole that a crate fills. `way` solves it in the fewest moves, u d l r: the test and `bones playtest` play it.
+struct Level { map: str, way: str }
+const LEVELS: [Level; 4] = [
+    Level { way: "rr", map: """
+#######
+#.....#
+#.@x._#
+#.....#
+#######
+""" }
+    Level { way: "uuldrddllurdruu", map: """
+########
+#.._...#
+##x....#
+#..@~~~#
+#...~~##
+#..#~~~#
+########
+""" }
+    Level { way: "luurdldrrrdrruldluuu", map: """
+#########
+#..##_..#
+#...#...#
+#..x#.#.#
+#..@o.x.#
+#.###...#
+#########
+""" }
+    Level { way: "rulrurdrdlllululdrd", map: """
+########
+#..#..##
+#..x.x.#
+#_.@...#
+#._.##.#
+#....#.#
+########
+""" }
+]
+/// Key, letter in `Level.way`, step, and what else goes there: arrow and stick.
+const WAYS: [(str, u8, i32, i32, str); 4] = [("left", 'l', -1, 0, "Left -LX"), ("right", 'r', 1, 0, "Right LX"), ("forward", 'u', 0, -1, "Up -LY"), ("back", 'd', 0, 1, "Down LY")]
+
+@derive(Copy, Eq) pub enum End { Open, Won, Stuck }
+@derive(Copy, Eq) pub enum Did { Nothing, Step, Push, Fit }
+/// The field: all that a move changes, and that comes back when it is taken back.
+@derive(logic.State) pub struct Field { pub yard: rule.Yard, pub moves: u32 = 0 }
+pub fn Field.new(map: str) -> Field { Field { yard: rule.Yard.read(map) } }
+/// One move. `.Nothing` when it is not allowed: then nothing has changed. A foe that answers has its turn at the end of this.
+pub fn Field.play(mut f: Field, dx: i32, dy: i32) -> Did {
+    let push = f.yard.beside(f.yard.at, dx, dy) is .Some(c) && f.yard.crates[c]
+    let bare = f.bare()
+    if !f.yard.shove(dx, dy) { return .Nothing }
+    f.moves += 1
+    if f.bare() < bare { .Fit } else if push { .Push } else { .Step }
+}
+/// Plates on which nothing lies yet.
+fn Field.bare(f: Field) -> u64 { [c for c in 0..f.yard.crates.len() if f.yard.ground[c] is .Plate && !f.yard.crates[c]].len() }
+/// Stuck: too few crates are left that can still move. Moves can be taken back, so it ends nothing.
+pub fn Field.end(f: Field) -> End {
+    if f.yard.held() { return .Won }
+    let free = [c for c in 0..f.yard.crates.len() if f.yard.crates[c] && !(f.yard.ground[c] is .Plate) && !f.yard.stuck(c)].len()
+    if free < f.bare() { .Stuck } else { .Open }
+}
+/// What is kept between visits: the level to go on with, the moves so far, the fewest for all levels.
+@derive(Copy, logic.State) pub struct Kept { pub level: u64 = 0, pub moves: u32 = 0, pub best: u32 = 0 }
+@derive(Copy) enum Ask { Go(i32, i32), Undo, Again }
+
+pub struct Game {
+    pub k: kit.Kit
+    field: Field
+    past: rule.Past<Field>
+    kept: Kept
+    ask: Option<Ask> = .None
+    /// Of the last move: where player and crate came from, seconds since.
+    was: u64 = 0
+    slid: Option<(u64, u64)> = .None
+    since: f32 = 1.0
+    /// Seconds to the next level.
+    rest: f32 = 0.0
+    block: u32
+    ball: u32
+    lamp: u32
+    features: Features = Features {}
+}
+
+pub fn init() -> Game needs { rhi.Host, plat.Plat } {
+    let k = kit.Kit.open(kit.KitDesc {
+        title: "TITLE", tagline: "Push every crate onto a plate", assets: "games/NAME/assets"
+        camera: "top pitch -64 wide 9 lead 0", mouse_look: false, touch_controls: false
+        song: .Some(mixer.SongDesc { mood: .Calm })
+    })
+    k.bind("undo", "Take back", app.KEY_Z, kit.PAD_B)
+    k.bind("again", "Begin again", app.KEY_R, kit.PAD_Y)
+    k.ready()
+    for w in WAYS { let _ = k.actions.add("${w.0}_too", w.4) }
+    for s in [("step", "soft footstep on wood"), ("push", "short wooden slide"), ("fit", "soft bright bell"), ("no", "dull quiet knock"), ("won", "powerup")] { k.sound(s.0, s.1) }
+    let block = k.batch.add_mesh(vehicle.rounded_box(math.Vec3.ONE, 0.07), geo.Material { albedo: math.Vec3.ONE, rough: 0.7 })
+    let ball = k.batch.add_mesh(geo.sphere(0.5, 32), geo.Material { albedo: math.Vec3.ONE, rough: 0.4 })
+    let lamp = k.batch.add_mesh(vehicle.rounded_box(math.Vec3.ONE, 0.07), geo.Material { emissive: math.Vec3.new(0.2, 1.6, 0.7) })
+    let kept = Kept {}
+    let _ = logic.load("kept", mut kept)
+    let g = Game { k, kept, field: Field.new(LEVELS[0].map), past: rule.Past.of<Field>(1000), block, ball, lamp }
+    g.open()
+    g.run_features(.Open)
+    g
+}
+/// Lays out the level that `kept` names.
+fn Game.open(mut g: Game) {
+    if g.kept.level >= LEVELS.len() { g.kept.level = 0 }
+    g.field = Field.new(LEVELS[g.kept.level].map)
+    g.past.clear()
+    g.past.keep(g.field)
+    g.was = g.field.yard.at
+    g.slid = .None
+    g.rest = 0.0
+}
+/// A click or a finger beside the player: a step that way.
+fn Game.point(mut g: Game) {
+    let ray = g.k.pointer()
+    let to = ray.0.add(ray.1.scale(ray.0.y / (-ray.1.y).max(0.01))).sub(g.place(g.field.yard.at))
+    if to.x.abs().max(to.z.abs()) < 0.5 { return }
+    g.ask = .Some(if to.x.abs() > to.z.abs() { .Go(if to.x > 0.0 { 1 } else { -1 }, 0) } else { .Go(0, if to.z > 0.0 { 1 } else { -1 }) })
+}
+/// The turn: does what was asked for. A move that changed something can be taken back.
+fn Game.turn(mut g: Game, a: Ask) needs { plat.Plat } {
+    let old = g.field.clone()
+    match a {
+        .Go(dx, dy) => {
+            let did = g.field.play(dx, dy)
+            g.k.hear(match did { .Nothing => "no", .Step => "step", .Push => "push", .Fit => "fit" })
+            if did == .Nothing { return }
+            g.past.keep(g.field)
+        }
+        .Undo => g.k.hear(if g.past.back(mut g.field) { "step" } else { "no" })
+        .Again => g.open()
+    }
+    g.show(old)
+    if g.field.end() == .Won {
+        g.k.hear("won")
+        g.rest = 1.5
+    }
+}
+/// What stood elsewhere in `old`, for the picture.
+fn Game.show(mut g: Game, old: Field) {
+    g.was = old.yard.at
+    g.since = 0.0
+    let (from, to) = (0u64, 0u64)
+    for c in 0..old.yard.crates.len() { if old.yard.crates[c] != g.field.yard.crates[c] { if old.yard.crates[c] { from = c } else { to = c } } }
+    g.slid = if to > 0 && from > 0 { .Some((from, to)) } else { .None }
+}
+/// After a level the next one, after the last the closing screen.
+fn Game.next(mut g: Game) needs { plat.Plat } {
+    g.kept.level += 1
+    g.kept.moves += g.field.moves
+    let (all, mine, least) = (g.kept.level == LEVELS.len(), g.kept.moves, 0u32)
+    for l in LEVELS { least += l.way.len().to_u32() }
+    let top = all && (g.kept.best == 0 || mine < g.kept.best)
+    if all { g.kept = Kept { best: if top { mine } else { g.kept.best } } }
+    let _ = logic.save("kept", g.kept, 1)
+    if !all { return g.open() }
+    g.k.over("All solved", if mine <= least { 3 } else if mine * 4 <= least * 5 { 2 } else { 1 }, [ui.Score { label: "Moves", value: "$mine", best: top }, ui.Score { label: "Best", value: "${g.kept.best}" }, ui.Score { label: "Possible", value: "$least" }])
+}
+/// 60 times a second. Only an `ask` moves the field.
+fn Game.step(mut g: Game) needs { rhi.Host, plat.Plat } {
+    if g.k.ticks == 1 { g.open() }
+    g.since += kit.TICK
+    for w in WAYS { if g.k.actions.pressed(w.0) || g.k.actions.pressed("${w.0}_too") { g.ask = .Some(.Go(w.2, w.3)) } }
+    if g.k.actions.pressed("undo") { g.ask = .Some(.Undo) }
+    if g.k.actions.pressed("again") { g.ask = .Some(.Again) }
+    g.run_features(.Step)
+    if g.rest > 0.0 {
+        g.rest -= kit.TICK
+        if g.rest <= 0.0 { g.next() }
+    } else if g.ask is .Some(a) { g.turn(a) }
+    g.ask = .None
+    for n in 0..LEVELS.len() { g.k.agent.goal("level ${n + 1}", n < g.kept.level || n == g.kept.level && g.rest > 0.0) }
+    if g.k.ticks == 1 { g.tell() }
+}
+/// What `bones playtest` presses for each level: a note with the name of the goal and ` by`. It waits until the level is there.
+fn Game.tell(mut g: Game) {
+    for n in 0..LEVELS.len() {
+        let keys = "wait 2s, press again"
+        for c in std.bytes.of_str(LEVELS[n].way) { for w in WAYS { if w.1 == c { keys = "$keys, press ${w.0}" } } }
+        g.k.agent.note("level ${n + 1} by", keys)
+    }
+}
+/// The middle of a cell, a metre wide. The field lies around the origin.
+fn Game.place(g: Game, c: u64) -> math.Vec3 {
+    let (w, h) = (g.field.yard.wide, g.field.yard.ground.len() / g.field.yard.wide)
+    math.Vec3.new((c % w).to_f32() - (w - 1).to_f32() * 0.5, 0.0, (c / w).to_f32() - (h - 1).to_f32() * 0.5)
+}
+fn Game.put(mut g: Game, mesh: u32, at: math.Vec3, size: math.Vec3, color: u32) {
+    let c = ui.rgb(color)
+    g.k.batch.push_tinted(mesh, math.Mat4.from_scale_rotation_translation(size, math.Quat.IDENTITY, at.add(math.Vec3.new(0.0, size.y * 0.5, 0.0))), math.Vec4.new(c.r * c.r, c.g * c.g, c.b * c.b, 1.0))
+}
+fn Game.draw(mut g: Game) {
+    let t = (g.since / 0.13).min(1.0)
+    for c in 0..g.field.yard.ground.len() {
+        let (at, ground) = (g.place(c), g.field.yard.ground[c])
+        let (high, color): (f32, u32) = match ground { .Wall => (0.75, 0x56637a), .Hole => (0.02, 0x15181f), .Ice => (0.2, 0xa9e4ff), .Plate => (0.22, 0xb9ad97), _ => (0.2, 0xc9bda6) }
+        let low = at.sub(math.Vec3.new(0.0, 0.2, 0.0))
+        let side = if ground is .Plate { 0.78 } else { 0.97f32 }
+        g.put(g.block, low, math.Vec3.new(side, high, side), color)
+        if ground is .Plate { g.put(g.lamp, low, math.Vec3.new(0.97, 0.2, 0.97), 0xffffff) }
+        if g.field.yard.crates[c] {
+            if g.slid is .Some(s) && s.1 == c { at = g.place(s.0).lerp(at, t) }
+            g.put(g.block, at, math.Vec3.new(0.8, 0.7, 0.8), if ground is .Plate { 0x6fbf73 } else if g.field.yard.stuck(c) { 0xa8483c } else { 0xc98a45 })
+        }
+    }
+    let me = g.place(g.was).lerp(g.place(g.field.yard.at), t)
+    g.put(g.ball, me, math.Vec3.new(0.62, 0.7, 0.62), 0x2f7fd6)
+    g.put(g.ball, me.add(math.Vec3.new(0.0, 0.58, 0.0)), math.Vec3.new(0.42, 0.42, 0.42), 0xf0c39b)
+}
+fn Game.hud(mut g: Game) {
+    let n = g.kept.level
+    g.k.caption("Level ${n + 1} of ${LEVELS.len()}")
+    g.k.ui.open("moves", ui.Area { anchor: .TopLeft, dx: 22.0, dy: g.k.corner() + 48.0, gap: 4.0 })
+    g.k.ui.scene_text("${g.field.moves} moves", 24.0)
+    g.k.ui.close()
+    g.k.ui.open("foot", ui.Area { anchor: .Bottom, dy: 24.0, gap: 12.0, align: .Some(.Center) })
+    let end = g.field.end()
+    let say = if end == .Won { "Solved" } else if end == .Stuck { "The red crate can never move again: take a move back" } else if n == 0 { "Push the crate onto the green plate: click beside you, or keys" } else { "" }
+    if !say.is_empty() { g.k.ui.scene_text(say, 22.0) }
+    g.k.ui.row(12.0)
+    for b in [("undo", "Take back", Ask.Undo), ("again", "Begin again", Ask.Again)] {
+        if g.k.ui.button_as("${b.1}  ${g.k.keys(b.0)}", ui.Button { tone: if b.0 == "undo" && end == .Stuck { .Accent } else { .Normal } }) { g.ask = .Some(b.2) }
+    }
+    g.k.ui.close()
+    g.k.ui.close()
+}
+pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat } {
+    if !g.k.begin() { return }
+    g.k.pads_page()
+    if g.k.playing() && g.k.clicked() { g.point() }
+    while g.k.tick() { g.step() }
+    g.k.follow([seq.Subject { name: "field" }], { _from, _way, _far => .None })
+    if !g.k.drawing() { return }
+    g.draw()
+    g.run_features(.Draw)
+    if g.k.playing() { g.hud(); g.run_features(.Hud) }
+    g.k.show()
+}

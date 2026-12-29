@@ -1,0 +1,92 @@
+namespace sculpt
+
+// Eyes of a creature with bones of its own: `eye NAME MAT (x,y,z) r=0.03 of=head`. A pair of balls that turn, and an upper and a lower lid for each, bowls round
+// the ball that lie in the flesh until they close, and a ridge for a brow. The joints have the names of every face of Bones, so `anim.FaceRig` moves them, and a
+// joint `jaw` beside them. A further pair has joints of its own, `eye2_r` and so on, that do what those of the first do.
+
+/// Lids reach this far round the ball, degrees: behind that they lie deep in the head.
+const LID_ROUND: f32 = 115.0
+
+/// Lids lie in the flesh until they close: what is baked on them is what one sees then, not the dark in there.
+fn Recipe.comes_out(r: Recipe, k: u64) -> bool {
+    let n = r.parts[k].bone
+    n.starts_with("lid") && r.bones.any({ b => b.rides && b.name == "${n}_r" })
+}
+/// The words `eye`: joints, lids, ball and pupil, told in the words that make them.
+fn Recipe.eyed(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) fails { Bad } {
+    if r.body.is_some() { fail Bad { why: "`eye` is for a creature with `bone` lines of its own; the head of a `body` has eyes: `head … moves`" } }
+    let pair: u64 = 1
+    for b in r.bones { if b.name.starts_with("socket") && b.name.ends_with("_r") { pair += 1 } }
+    if pair > 4 { fail Bad { why: "a head has up to four pairs that move: further eyes are a `part` with `ball` and bone=head" } }
+    let nth = if pair > 1 { "$pair" } else { "" }
+    if r.parts.len() > 0 { r.layer() }
+    let (name, at, size) = (l.w[1].clone(), at3(l.points()?[0])?, l.num("r", 0.0)?)
+    if !(size > 0.001) { fail Bad { why: "`eye` needs r=, how large the ball is, metres" } }
+    if at.x < size * 0.5 { fail Bad { why: "`eye` is told at +x and has a twin at -x: one in the middle is a `part` with `ball` and bone=head" } }
+    let of = if l.text("of").is_empty() { "head" } else { l.text("of") }
+    let up: i32 = -1
+    for i in 0..r.bones.len() { if r.bones[i].name == of { up = i.to_i32() } }
+    if up < 0 { fail Bad { why: "`eye` hangs on of=$of, and there is no such bone before it${meant(of, [b.name.clone() for b in r.bones])}" } }
+    // Which way it looks. The joints turn with it, or lids of an eye at the side of a head would close from front to back.
+    let v = l.nums("look")?
+    let look = if v.len() == 3 { at3(v)?.normalize_or_zero() } else { v3(0.0, 0.0, -1.0) }
+    if look.length() < 0.5 || look.y.abs() > 0.95 { fail Bad { why: "`eye`: look= is the way that it looks, such as look=(1,0.1,-0.4), and neither straight up nor down" } }
+    let (yaw, pitch) = (std.f32.atan2(-look.x, -look.z) * 57.29578, look.y.asin() * 57.29578)
+    let wide = size * 1.6
+    for side in [1.0f32, -1.0] {
+        let (end, turn, p) = (if side > 0.0 { "_r" } else { "_l" }, turn_of([pitch, yaw * side, 0.0]), v3(at.x * side, at.y, at.z))
+        let tip = p.add(turn.mul_vec3(v3(0.0, 0.0, -size)))
+        r.bones.push(Bone { name: "socket$nth$end", at: p, tip, parent: up, wide, turn, rides: true })
+        let socket = r.bones.len().to_i32() - 1
+        for n in ["eye", "lid", "lid_fold", "lid_low"] { r.bones.push(Bone { name: "$n$nth$end", at: p, tip, parent: socket, wide, turn, rides: true }) }
+        // How far it lies from the ball tells `anim.FaceRig` how large the eye is.
+        r.bones.push(Bone { name: "brow$nth$end", at: p.add(turn.mul_vec3(v3(0.0, size * 1.35, -size * 0.7))), tip, parent: socket, wide, turn, rides: true })
+    }
+    let ball: Option<str> = .None
+    for w in l.w[2..l.w.len()] { if !w.contains("=") && !w.starts_with("(") && r.mat_named(w) >= 0 { ball = .Some(w.clone()) } }
+    let .Some(mat) = ball else { fail Bad { why: "`eye $name` names none of the materials" } }
+    let lid = if !l.text("lid").is_empty() { l.text("lid") } else if r.parts.len() > 0 { r.mats[r.parts[0].mat.to_u64()].name.clone() } else { fail Bad { why: "`eye` needs lid=, the material of its lids, or a part before it" } }
+    if r.mat_named(lid) < 0 { fail Bad { why: "`eye`: there is no material `$lid`${meant(lid, [m.name.clone() for m in r.mats])}" } }
+    let brow = if l.text("brow").is_empty() { lid.clone() } else { l.text("brow") }
+    if brow != "none" && r.mat_named(brow) < 0 { fail Bad { why: "`eye`: brow= is the material of the ridge over it, or none; there is no material `$brow`${meant(brow, [m.name.clone() for m in r.mats])}" } }
+    // Lids that turn together have to be open equally far, or one pair would not close.
+    if pair > 1 && !l.text("open").is_empty() { fail Bad { why: "`eye $name`: all eyes of a head open and close together, as far as open= of the first says" } }
+    let open = if pair > 1 { r.agape } else { l.num("open", 60.0)? }
+    r.agape = open
+    if !(open >= 10.0 && open <= 110.0) { fail Bad { why: "`eye`: open= is how wide it stands open, 10 to 110 degrees" } }
+    let c = "(${at.x},${at.y},${at.z})"
+    let far = size * 4.0
+    let shell: Vec<str> = ["  ball $c r=${size * 1.2} blend=0", "  ball $c r=${size * 1.05} cut blend=0"]
+    // A bowl between two planes through the middle of the ball: what lies below the first and above the second goes.
+    for (n, a, b) in [("lid", open * 0.55, open * 0.55 + LID_ROUND - 180.0), ("lid_low", -open * 0.45 - 180.0, -open * 0.45 - LID_ROUND)] {
+        let all: Vec<str> = ["part ${name}_$n $lid mirror whole bone=$n$nth"]
+        for s in shell { all.push(s.clone()) }
+        for e in [a, b] {
+            let m = at.add(turn_of([pitch + e, yaw, 0.0]).mul_vec3(v3(0.0, -far * 0.5, 0.0)))
+            all.push("  box (${m.x},${m.y},${m.z}) size=($far,$far,$far) rot=(${pitch + e},$yaw,0) cut bevel=0 blend=0")
+        }
+        for t in all { r.line(Line { w: words(t), no: l.no }, mut row, mut board)? }
+    }
+    if brow != "none" {
+        // An arch over the upper lid, the end at the snout the lower one.
+        let arch = std.text.join([{
+            let m = at.add(turn_of([pitch, yaw, 0.0]).mul_vec3(v3(q.0, q.1, -q.2).scale(size)))
+            "(${m.x},${m.y},${m.z})"
+        } for q in [(-1.70f32, 0.80f32, 0.10f32), (-0.85, 1.22, 0.62), (0.30, 1.42, 0.62), (1.45, 1.22, 0.05)]], " ")
+        r.line(Line { w: words("part ${name}_brow $brow mirror whole bone=brow$nth"), no: l.no }, mut row, mut board)?
+        r.line(Line { w: words("pipe $arch r=${size * 0.12},${size * 0.50},${size * 0.52},${size * 0.14}"), no: l.no }, mut row, mut board)?
+    }
+    r.line(Line { w: words("part $name $mat mirror whole bone=eye$nth"), no: l.no }, mut row, mut board)?
+    r.line(Line { w: words("ball $c r=$size blend=0"), no: l.no }, mut row, mut board)?
+    // What follows is painted on it as one sees it who looks into this eye, from its middle.
+    let turn = turn_of([pitch, yaw, 0.0])
+    board = Board { o: at, u: turn.mul_vec3(math.Vec3.X), v: turn.mul_vec3(math.Vec3.Y), w: turn.mul_vec3(v3(0.0, 0.0, -1.0)) }
+    let n = r.parts.len() - 1
+    r.parts[n].board = board
+    let hole = l.nums("pupil")?
+    if hole.len() == 0 { hole = [size * 0.36] }
+    if hole[0] <= 0.0 { return }
+    if r.mat_named("pupil") < 0 { r.mats.push(stock("pupil", "#050505")?); let k = r.mats.len() - 1; r.mats[k].rough = 0.1 }
+    let rim = ["(${hole[0] * 0.5 * (i.to_f32() * 0.5235988).cos()},${(if hole.len() > 1 { hole[1] } else { hole[0] }) * 0.5 * (i.to_f32() * 0.5235988).sin()})" for i in 0..12u32]
+    r.line(Line { w: words("paint mat=pupil soft=0.0006 ${std.text.join(rim, " ")}"), no: l.no }, mut row, mut board)?
+}

@@ -8,16 +8,25 @@ const BUILDS: [(str, str); 12] = [
     ("child of 5", "sex=female age=5"), ("child of 9", "sex=male age=9"), ("girl of 13", "sex=female age=13"), ("man of 75", "sex=male age=75")
 ]
 const TRIED: str = "idle,walk,run,jump,fall,land,sit_down,sit,stand_up,climb,pick_up,cheer"
+/// In every planted fault and taken-back repair that a build test told in detail so far, the heaviest or the smallest was among those that noticed: these two do
+/// every move, the others only the ones that lift cloth most. Replayed with 12 such
+/// faults (tools/test/faults.mjs): for each garment the short test noticed all that any part of the long one did.
+const HARDEST: str = "heavy,child of 5"
+const WORST: str = "run,stand_up,climb"
 /// What comes through what by more than `foot` metres of a person of 1.8 m on foot, or `limit` in moves, at a level: a line each. Deepest is always a
 /// lap over the thighs of somebody who gets up from a squat: there it lies in the groin and is not seen.
-fn comes_through(clothes: str, level: u64, foot: f32, limit: f32) -> str { try {
+/// `part` of `parts` of the builds, each in every move; with no parts all of them, but only the hardest in every move.
+fn comes_through(clothes: str, level: u64, foot: f32, limit: f32, part: u64, parts: u64) -> str { try {
     let told = ""
-    for q in BUILDS {
+    for i in 0..BUILDS.len() {
+        if parts > 0 && i % parts != part { continue }
+        let q = BUILDS[i]
+        let tried = if parts > 0 || HARDEST.split(",").contains(q.0) { TRIED } else { WORST }
         let c = build("clad", "look facet\nbody ${q.1}\nface\nhair crop\nhands\narms\n${clothes}", Options { whole: true })?
         let k = 1.8 / c.height
+        let p = Probe.of(c, level)
         for moves in [false, true] {
-            let p = Probe.of(c, level)
-            for w in p.tour(c, level, moves, 0, 1, TRIED)? {
+            for w in p.tour(c, level, moves, 0, 1, tried)? {
                 // A sleeve always begins inside the armpit.
                 // Plates of one harness slide under each other while somebody runs, steel under steel.
                 let slide: f32 = if w.by == "plates" && w.over == "plates" { 0.025 } else { 0.0 }
@@ -27,6 +36,7 @@ fn comes_through(clothes: str, level: u64, foot: f32, limit: f32) -> str { try {
     }
     told
 } catch { Bad { why } => why } }
+struct Limb { name: str, mesh: u64, ring: Vec<u64> }
 /// Which limbs show the open edge at their upper end: that ring has to stay inside the trunk, or somebody could look into the body.
 fn open_joints(line: str) -> str fails { Bad } {
     let c = build("bare", "look facet\nbody ${line}\nface\nhair crop\ntorso\narms\nlegs\nfeet\nhands", Options { whole: true })?
@@ -35,10 +45,11 @@ fn open_joints(line: str) -> str fails { Bad } {
         let m = c.models[level]
         let rest: Vec<Vec<math.Vec3>> = [[g.at(i) for i in 0..g.vertex_count()] for g in m.meshes]
         let trunk: Vec<Husk> = [husk_of(m, s, rest, c.height) for s in c.surfaces(level) if s.name == "torso"]
-        for part in [("arms", "arm", 0.115f32), ("legs", "thigh", 0.05)] { for s in 0..2u64 {
+        // The corners of the uppermost ring of each limb. All four are looked at in one walk: skinning the trunk is what costs.
+        let limbs: Vec<Limb> = []
+        for part in [("arms", "arm"), ("legs", "thigh")] { for s in 0..2u64 {
             let from = c.rig.world[c.rig.find("${part.1}_${["l", "r"][s]}").to_u64()].p
-            // The corners of its uppermost ring.
-            let ring: Vec<(u64, u64)> = []
+            let ring: Vec<u64> = []
             let top: f32 = -9.0
             let mesh: u64 = 0
             for f in c.surfaces(level) { if f.name == part.0 {
@@ -53,43 +64,68 @@ fn open_joints(line: str) -> str fails { Bad } {
                         ring = []
                         mesh = f.mesh
                     }
-                    if up > top - 0.004 { ring.push((f.mesh, v)) }
+                    if up > top - 0.004 && mesh == f.mesh { ring.push(v) }
                 }
             } }
-            for name in ["idle", "walk", "run", "climb", "sit", "cheer", "pick_up", "jump"] {
-                let a = Actor.on(c, [])
-                for _i in 0..30u32 { a.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 } }
-                let way = if name == "walk" { 1.4f32 } else if name == "run" { 4.2 } else { 0.0 }
-                if way == 0.0 && name != "idle" { a.play(name, false)? }
-                let worst: f32 = 0.0
-                for i in 0..90u32 {
-                    a.tick(Act { go: anim.Move { forward: way } }, 1.0 / 60.0) { _x, _z => 0.0 }
-                    if i % 15 != 5 { continue }
-                    let turns = [turn_of(t) for t in a.skin]
-                    let now: Vec<math.Vec3> = [skin_at(m.meshes[trunk[0].mesh], v, a.skin, turns) for v in 0..m.meshes[trunk[0].mesh].vertex_count()]
-                    for q in ring {
-                        let p = skin_at(m.meshes[mesh], q.1, a.skin, turns)
-                        let inside = false
-                        for t in trunk { if winding(t, now, p).abs() > 0.5 { inside = true } }
-                        if !inside { for t in trunk { worst = std.f32.max(worst, depth_of(t, now, p)) } }
-                    }
-                }
-                if worst * 1.8 / c.height > 0.015 { told = "${told}${line}, level ${level}, ${part.1} ${s}, ${name}: ${(worst * 1800.0 / c.height).round()} mm outside\n" }
-            }
+            limbs.push(Limb { name: "${part.1} ${s}", mesh, ring: move ring })
         } }
+        for name in ["idle", "walk", "run", "climb", "sit", "cheer", "pick_up", "jump"] {
+            let a = Actor.on(c, [])
+            for _i in 0..30u32 { a.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 } }
+            let way = if name == "walk" { 1.4f32 } else if name == "run" { 4.2 } else { 0.0 }
+            if way == 0.0 && name != "idle" { a.play(name, false)? }
+            let worst: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+            for i in 0..90u32 {
+                a.tick(Act { go: anim.Move { forward: way } }, 1.0 / 60.0) { _x, _z => 0.0 }
+                if i % 15 != 5 { continue }
+                let turns = [turn_of(t) for t in a.skin]
+                let now: Vec<math.Vec3> = [skin_at(m.meshes[trunk[0].mesh], v, a.skin, turns) for v in 0..m.meshes[trunk[0].mesh].vertex_count()]
+                for k in 0..limbs.len() { for v in limbs[k].ring {
+                    let p = skin_at(m.meshes[limbs[k].mesh], v, a.skin, turns)
+                    let inside = false
+                    for t in trunk { if winding(t, now, p).abs() > 0.5 { inside = true } }
+                    if !inside { for t in trunk { worst[k] = std.f32.max(worst[k], depth_of(t, now, p)) } }
+                } }
+            }
+            for k in 0..limbs.len() { if worst[k] * 1.8 / c.height > 0.015 { told = "${told}${line}, level ${level}, ${limbs[k].name}, ${name}: ${(worst[k] * 1800.0 / c.height).round()} mm outside\n" } }
+        }
     }
     told
 }
-test "shirt and trousers cover every build in every move, near by" { assert comes_through("wear trousers\nwear tshirt\nwear shoes", 0, 0.065, 0.105) == "" }
-test "shirt and trousers cover every build in every move, a dozen steps away" { assert comes_through("wear trousers\nwear tshirt\nwear shoes", 1, 0.065, 0.095) == "" }
-test "a dress covers every build in every move" { assert comes_through("wear dress\nwear shoes", 0, 0.025, 0.060) == "" }
-test "no thigh comes through short trousers" {
+test "shirt and trousers cover every build in its worst moves, near by" { assert comes_through("wear trousers\nwear tshirt\nwear shoes", 0, 0.065, 0.105, 0, 0) == "" }
+test "shirt and trousers cover every build in its worst moves, a dozen steps away" { assert comes_through("wear trousers\nwear tshirt\nwear shoes", 1, 0.065, 0.095, 0, 0) == "" }
+test "a dress covers every build in its worst moves" { assert comes_through("wear dress\nwear shoes", 0, 0.025, 0.060, 0, 0) == "" }
+test "armour covers every build in its worst moves" { assert comes_through("wear hose\nwear undershirt\nwear full_armour", 0, 0.065, 0.125, 0, 0) == "" }
+test "a coat covers every build in its worst moves" { assert comes_through("wear trousers\nwear tshirt\nwear coat\nwear shoes", 0, 0.065, 0.105, 0, 0) == "" }
+fn thighs_through(part: u64, parts: u64) -> str {
     let told = ""
-    for l in comes_through("legs\nwear shorts\nwear tanktop\nwear shoes", 0, 0.004, 0.010).split("\n") { if l.contains("legs through trousers") { told = "${told}${l}\n" } }
-    assert told == ""
+    for l in comes_through("legs\nwear shorts\nwear tanktop\nwear shoes", 0, 0.004, 0.010, part, parts).split("\n") { if l.contains("legs through trousers") { told = "${told}${l}\n" } }
+    told
 }
-test "armour covers every build in every move" { assert comes_through("wear hose\nwear undershirt\nwear full_armour", 0, 0.065, 0.125) == "" }
-test "a coat covers every build in every move" { assert comes_through("wear trousers\nwear tshirt\nwear coat\nwear shoes", 0, 0.065, 0.105) == "" }
+test "no thigh comes through short trousers" { assert thighs_through(0, 0) == "" }
+// Every build in every move: tools/test.sh leaves these to `--fresh`, `all` and to who names `figure` (`rare` in tools/test/rules.mjs).
+test "shirt and trousers cover every build in every move, near by, 1 of 2" { assert comes_through("wear trousers\nwear tshirt\nwear shoes", 0, 0.065, 0.105, 0, 2) == "" }
+test "shirt and trousers cover every build in every move, near by, 2 of 2" { assert comes_through("wear trousers\nwear tshirt\nwear shoes", 0, 0.065, 0.105, 1, 2) == "" }
+test "shirt and trousers cover every build in every move, a dozen steps away" { assert comes_through("wear trousers\nwear tshirt\nwear shoes", 1, 0.065, 0.095, 0, 1) == "" }
+test "a dress covers every build in every move, 1 of 4" { assert comes_through("wear dress\nwear shoes", 0, 0.025, 0.060, 0, 4) == "" }
+test "a dress covers every build in every move, 2 of 4" { assert comes_through("wear dress\nwear shoes", 0, 0.025, 0.060, 1, 4) == "" }
+test "a dress covers every build in every move, 3 of 4" { assert comes_through("wear dress\nwear shoes", 0, 0.025, 0.060, 2, 4) == "" }
+test "a dress covers every build in every move, 4 of 4" { assert comes_through("wear dress\nwear shoes", 0, 0.025, 0.060, 3, 4) == "" }
+test "armour covers every build in every move, 1 of 6" { assert comes_through("wear hose\nwear undershirt\nwear full_armour", 0, 0.065, 0.125, 0, 6) == "" }
+test "armour covers every build in every move, 2 of 6" { assert comes_through("wear hose\nwear undershirt\nwear full_armour", 0, 0.065, 0.125, 1, 6) == "" }
+test "armour covers every build in every move, 3 of 6" { assert comes_through("wear hose\nwear undershirt\nwear full_armour", 0, 0.065, 0.125, 2, 6) == "" }
+test "armour covers every build in every move, 4 of 6" { assert comes_through("wear hose\nwear undershirt\nwear full_armour", 0, 0.065, 0.125, 3, 6) == "" }
+test "armour covers every build in every move, 5 of 6" { assert comes_through("wear hose\nwear undershirt\nwear full_armour", 0, 0.065, 0.125, 4, 6) == "" }
+test "armour covers every build in every move, 6 of 6" { assert comes_through("wear hose\nwear undershirt\nwear full_armour", 0, 0.065, 0.125, 5, 6) == "" }
+test "a coat covers every build in every move, 1 of 6" { assert comes_through("wear trousers\nwear tshirt\nwear coat\nwear shoes", 0, 0.065, 0.105, 0, 6) == "" }
+test "a coat covers every build in every move, 2 of 6" { assert comes_through("wear trousers\nwear tshirt\nwear coat\nwear shoes", 0, 0.065, 0.105, 1, 6) == "" }
+test "a coat covers every build in every move, 3 of 6" { assert comes_through("wear trousers\nwear tshirt\nwear coat\nwear shoes", 0, 0.065, 0.105, 2, 6) == "" }
+test "a coat covers every build in every move, 4 of 6" { assert comes_through("wear trousers\nwear tshirt\nwear coat\nwear shoes", 0, 0.065, 0.105, 3, 6) == "" }
+test "a coat covers every build in every move, 5 of 6" { assert comes_through("wear trousers\nwear tshirt\nwear coat\nwear shoes", 0, 0.065, 0.105, 4, 6) == "" }
+test "a coat covers every build in every move, 6 of 6" { assert comes_through("wear trousers\nwear tshirt\nwear coat\nwear shoes", 0, 0.065, 0.105, 5, 6) == "" }
+test "no thigh comes through short trousers on every build in every move, 1 of 3" { assert thighs_through(0, 3) == "" }
+test "no thigh comes through short trousers on every build in every move, 2 of 3" { assert thighs_through(1, 3) == "" }
+test "no thigh comes through short trousers on every build in every move, 3 of 3" { assert thighs_through(2, 3) == "" }
 test "arms and legs stay in their joints on every build" {
     let told = ""
     for q in BUILDS { told = "${told}${open_joints(q.1)?}" }

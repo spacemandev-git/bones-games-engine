@@ -13,7 +13,7 @@ const KINDS = {
   split: { main: 'split', scene: 'hero' },
   coop: { main: 'together', scene: 'hero', files: ['together_rules', 'body'], tests: 'together_tests', net: true, what: 'two' }, party: { main: 'together', scene: 'hero', files: ['together_rules', 'body'], tests: 'together_tests', net: true, what: 'up to eight' },
   world: { main: 'world', scene: 'hero', files: ['world_rules', 'world_link', 'world_server', 'world_alone', 'body'], tests: 'world_tests', net: true, serves: true },
-  blocks: { main: 'blocks', works: ['voxel'] }, tiles: { main: 'tiles', tests: 'hero_tests', plain: ['sprite'] },
+  blocks: { main: 'blocks', works: ['voxel'] }, board: { main: 'board', tests: 'board_tests', plain: ['rule'] }, tiles: { main: 'tiles', tests: 'hero_tests', plain: ['sprite'] },
   rogue: { main: 'levels', level: 'rogue', tests: 'levels_tests', plain: LEVELS, reads: true }, platform: { main: 'levels', level: 'platform', tests: 'levels_tests', plain: LEVELS, reads: true },
 }
 const WORKS = ['kit', 'phys', 'anim', 'cast', 'figure', 'logic', 'par'], PLAIN = ['agent', 'app', 'geo', 'gfx', 'input', 'mixer', 'seq', 'sky', 'ui', 'vehicle', 'vfx'], OUTSIDE = ['plat', 'rhi']
@@ -49,6 +49,7 @@ export function empty(name, kind, walk = 'keys') {
 /// The scene of an empty game on a moon: no air, a sixth of the weight, grey ground on which nothing grows. A scene without a meadow stays as it is.
 export const MOON = 'sky look=airless weight=0.165'
 export const onMoon = scene => !/^  cover meadow$/m.test(scene) ? scene : scene
+  .replace(/^(scene world) .*$/m, '// Wider than the ground: who runs over its edge falls slowly and far, and is only put back once deep down.\n$1 min=-130,-40,-130 max=130,40,130')
   .replace(/^  \/\/ Hour and weather.*\n  sky look=fair$/m, `  // A world without air: black sky, hard shadows, slow falls. With \`sky look=fair\` instead of these three lines it lies on the Earth.\n  ${MOON}\n  sun azimuth=-60 height=24 color=#fff6ea power=6\n  stars`)
   .replace(/^  terrain .*$/m, l => '  // Craters come from a recipe: `craters many=0.7 smallest=4 largest=170 worn=0.85` in a text for `kit.land_from`, in place of this entity. games/show_moon has one.\n' + l.replace(/color=\S+ second=\S+/, 'color=#77736d second=#5d5a55'))
   .replace(/^  \/\/ What lies on it.*\n  cover meadow\n/m, '').replace(/^  \/\/ Trees and bushes.*\n  plants .*\n/m, '')

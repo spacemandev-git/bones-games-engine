@@ -11,6 +11,7 @@
 - `bones sculpt export knight --piece all --save "build/knight_{piece}.glb"`: every piece of a line `wear` into a file of its own; `--piece helmet,belt` some of them.
 
 ### Fixed
+- Models in levels, and those of `model export --light`, are no longer dark all along where only their ends lie in shade: the planks of a chest, the sides of a bookshelf. The quick bake asked for shade at corners alone; it now cuts long edges where shade changes, in 3 % more triangles over the library, for 6 % more rays. `model.Bake.coarse` is that way of cutting, and `--shade corners` the old one.
 - `model export` with levels no longer ends with `CHANGED on the way: normals` for a shape that had a sliver without width: thinned out, that got a normal of no length. Where something does change it says by how much.
 - A coarser level that has nothing left of a part says which one, and that `keep` holds it. Empty meshes no longer get into the file.
 - An atlas is solid everywhere. Between its pieces it was see-through, and programs that pack pictures lost the colour there.

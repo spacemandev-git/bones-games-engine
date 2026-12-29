@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, Session, alive, sleep } from '../core.mjs'
-import { build, create, kinds, test as play } from '../build.mjs'
+import { BARE, build, create, kinds, test as play } from '../build.mjs'
 import { OPS } from '../ops.mjs'
 import { Link, Runs, forget, start } from '../link.mjs'
 import { playtest } from '../playtest.mjs'
@@ -50,7 +50,7 @@ test('a key that is pressed while no picture is drawn is heard behind `drawing` 
 
 /// `--empty`: made here, for no folder of games/ has them. All goals are reached, their own tests pass, and the shared world lets a crowd in.
 describe('empty', { concurrency: 4 }, () => {
-  const all = Object.keys(kinds()), name = k => scratch(k)
+  const all = [...Object.keys(kinds()), ...Object.keys(BARE)], name = k => scratch(k)
   before(() => { sweep(); for (const k of all) create(name(k), k, [], [], true) }); after(() => sweep())
   for (const k of all) test(`an empty ${k} can be won`, async () => {
     const g = name(k), ctx = { session: new Session(`test-${g}`) }, exe = await build(ctx, g, false), r = await playtest(ctx, g, { exe, draw: false }); console.log(r.text.split('\n').slice(0, 2).join('\n')); assert.ok(r.ok, r.text); assert.deepEqual(r.missed, [])

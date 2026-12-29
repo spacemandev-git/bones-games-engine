@@ -259,7 +259,7 @@ test('a checkout without the fetched libraries is told so before anything is com
     // A program that is linked without them is not held up, one that reaches them through a package of a package is.
     for (const [p, deps] of [['engine/rhi', []], ['engine/app', ['rhi']], ['games/plain', []], ['games/drawn', ['app']]]) { mkdirSync(join(d, p), { recursive: true }); writeFileSync(join(d, p, 'package.blood'), `Package { deps: [${deps.map(n => `Dep { name: "${n}" }`)}] }`) }
     writeFileSync(join(d, 'workspace.blood'), 'Workspace { members: ["engine/*", "games/*"] }'); native('plain', d); assert.throws(() => native('drawn', d), /are missing/)
-    assert.throws(() => native(undefined, d), e => e.refusal && /are not in this checkout yet: engine\/rhi\/third_party\/wgpu\/[\w-]+ and engine\/plat\/third_party\/sdl3\/[\w-]+ are missing\nDo: sh tools\/fetch-native\.sh/.test(e.message))
+    assert.throws(() => native(undefined, d), e => e.refusal && /^the headers of the C library|are not in this checkout yet: engine\/rhi\/third_party\/wgpu\/[\w-]+ and engine\/plat\/third_party\/sdl3\/[\w-]+ are missing\nDo: sh tools\/fetch-native\.sh/.test(e.message))
     mkdirSync(join(d, lacking(d)[0]), { recursive: true }); assert.equal(lacking(d).length, 1); assert.throws(() => native(undefined, d), /sdl3\/[\w-]+ is missing/)
     mkdirSync(join(d, lacking(d)[0]), { recursive: true }); assert.deepEqual(lacking(d), []); native(undefined, d)
   } finally { rmSync(d, { recursive: true, force: true }) }
@@ -432,9 +432,11 @@ test('models need no graphics driver, and a program that does names the command 
   }
   take('model_demo'); assert.ok(all.has('gltf') && all.has('model')); for (const n of ['rhi', 'plat', 'app', 'gfx', 'kit']) assert.ok(!all.has(n), `model_demo needs ${n}, so nobody without the driver can export a model`)
   for (const t of ["engine/rhi/native/gpu.c:2:10: fatal error: 'webgpu/webgpu.h' file not found", 'clang: error: no such file or directory: \'engine/rhi/third_party/wgpu/linux/lib/libwgpu_native.a\'\nengine/plat/third_party/sdl3: not found', 'ld: cannot find -lSDL3']) {
-    const r = refusals(`error: native link failed for studio.main\n${t}`); assert.equal(r.length, 1); assert.match(r[0], /fix: sh tools\/fetch-native\.sh/)
+    const r = refusals(`error: native link failed for studio.main\n${t}`); assert.equal(r.length, 1); assert.match(r[0], process.platform === 'win32' ? /fetch-native|headers of the C library/ : /fix: sh tools\/fetch-native\.sh/)
   }
   assert.doesNotMatch(refusals("error: native link failed\nmy.c:2:10: fatal error: 'mine.h' file not found").join(), /fetch-native/)
+  // The library is there and asks for a header of the system: another cause, another cure.
+  for (const t of ["engine/plat/third_party/sdl3/include/SDL3/SDL_stdinc.h:35:10: fatal error: 'string.h' file not found", "lld-link: error: could not open 'libcmt.lib': no such file or directory"]) { const r = refusals(t); assert.equal(r.length, 1); assert.match(r[0], /headers of the C library/); assert.doesNotMatch(r[0], /fetch-native/) }
 })
 
 test('a package names what a link may say to a delivered game, and never a script, a server or a key', async () => {

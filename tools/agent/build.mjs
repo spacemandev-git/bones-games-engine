@@ -1,6 +1,6 @@
 // Compiler front end: check, test, lint, build, with answers cut down to file, line, reason and fix.
 import { existsSync, readFileSync, rmSync, writeFileSync, readdirSync, statSync, linkSync, renameSync, mkdirSync, mkdtempSync, symlinkSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'; import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { join, dirname, basename, relative } from 'node:path'
 import { ENGINE, HOME, ROOT, Refusal, exec, lock, game, games, real, rel, relink, sleep } from './core.mjs'; import { copy, files } from '../files.mjs'
@@ -48,11 +48,19 @@ export function lacking(root = ROOT) { const own = process.platform === 'win32' 
 /// The programs of ours that draw no window. On Windows they are built as WebAssembly and run by Node (tools/node): to link a program of Windows takes Microsoft's SDK, which few people have.
 const PLAIN = ['model_demo', 'studio', 'sprite_tool', 'style_tool', 'world_tool']
 export const inNode = g => process.platform === 'win32' && (PLAIN.includes(g) || !!g?.startsWith('survey_of_')) // see surveyed() in make.mjs
+/// The studio that draws figures needs a graphics card, so there it runs in the browser build, see paged() in make.mjs.
+export const inPage = g => process.platform === 'win32' && g === 'character'
+/// The headers of the C library, which every native program is made with, native tests too: on Windows they are Microsoft's, and few people have them.
+const HEADERS = ["the headers of the C library, string.h and others, are not on this machine, so no native program can be built", process.platform === 'win32' ? 'play it in a browser, which needs none of them: bones go NAME, bones build NAME --web. For native programs, Microsoft\'s headers and libraries: docs/WINDOWS.md, "Build on Windows itself"' : 'install them: docs/LINUX.md']
+let headers; const noHeaders = () => process.platform === 'win32' && !(headers ??= !spawnSync(process.env.BLOOD_CC || 'clang', ['--target=x86_64-pc-windows-msvc', '-fsyntax-only', '-x', 'c', '-include', 'string.h', 'NUL'], { stdio: 'ignore' }).status)
 /// Said before anything is compiled: the compiler finds it only after minutes, and in its own words. Not for a program `g` that is linked without them.
 export function native(g, root = ROOT) {
   const all = members(root), own = all.find(p => p.dir === `games/${g}`), l = inNode(g) || own && !needed(all, own).some(p => /^engine\/(rhi|plat)$/.test(p.dir)) ? [] : lacking(root);
+  if (l.length && noHeaders()) throw new Refusal(...HEADERS)
   if (l.length) throw new Refusal(`the graphics driver and the window library are not in this checkout yet: ${l.join(' and ')} ${l.length > 1 ? 'are' : 'is'} missing`, 'sh tools/fetch-native.sh   (once for a checkout; fetches and builds them), then the same command again') }
 export function refusals(text) {
+  // It says so of a file in third_party that asks for one, and that file is there.
+  if (/'(assert|ctype|errno|float|limits|locale|math|signal|stdarg|stdint|stdio|stdlib|string|time|wchar|windows)\.h' file not found|could not open '(libcmt|msvcrt|kernel32|oldnames)\.lib'/i.test(text) || /'(webgpu|SDL3)\/[^'\n]+' file not found/.test(text) && noHeaders()) return [HEADERS.join('\n    fix: ')]
   // Headers and libraries that are fetched, not kept in git: what a C compiler says of that helps nobody.
   if (/third_party[^\n]*(No such file|not found|does not exist)|(No such file|not found)[^\n]*third_party|'(webgpu|SDL3)\/[^'\n]+' file not found|(cannot find|unable to find|library not found for)[^\n]*(wgpu|SDL3)/i.test(text)) return ['the graphics driver and the window library are not in this checkout yet\n    fix: sh tools/fetch-native.sh   (once for a checkout; fetches and builds them)']
   const out = []; for (const l of text.split('\n')) if (/^(\[\w+\] )?(rejected|unsupported) /.test(l)) out.push(l); else if (out.length) out[out.length - 1] += '\n' + l
@@ -103,8 +111,12 @@ async function typed(ctx, dir) {
 const none = j => j?.refusals?.length > 0 && j.refusals.every(x => x.why === 'no matching tests')
 /// While other games are built at the same moment it may lose track of which tests belong to a game (Blood 0.0.25), and then asks for those of the whole workspace. A second question gets the right answer.
 export const lost = j => !!j?.refusals?.length && j.refusals.every(x => x.name === 'selection' && /^over \d+ tests; pass --all-reaching$|^incomplete .* dependency evidence$/.test(x.why))
+/// Where nothing can be linked the compiler runs tests itself, in a machine of its own. That one asks nothing of the system and gives up a test after some seconds of play: such a test is not judged, neither good nor bad.
+const unjudged = c => /require native execution/.test(c.refusal) ? 'they need the system' : /^(Gap|Timeout)$/.test(c.observation?.stop) ? 'they take too long there' : ''
 export async function test(ctx, pkg, name) {
-  const once = async more => { const r = await turn(() => compiler({ ...kept(ctx, pkg?.startsWith('games/') ? `tests-${pkg.slice(6)}` : 'tests'), timeout: 900000, limit: 8 << 20 }, ['--json', 'test', ...(pkg ? [pkg] : []), ...more]), ctx.signal); return [r, json(r.out)] }
+  const alone = process.platform === 'win32' && (noHeaders() ? 'the headers of the C library are not on this PC' : lacking().length ? 'the graphics driver and the window library are not in this checkout (sh tools/fetch-native.sh)' : '')
+  const once = async more => { const r = await turn(() => compiler({ ...kept(ctx, pkg?.startsWith('games/') ? `tests-${pkg.slice(6)}` : 'tests'), timeout: 900000, limit: 8 << 20 }, ['--json', 'test', ...(pkg ? [pkg] : []), ...(alone ? ['--engine', 'vm'] : []), ...more]), ctx.signal), j = json(r.out)
+    if (alone && j?.refusals) j.refusals = j.refusals.filter(x => !j.choices?.some(c => c.name === x.name && unjudged(c))); return [r, j] }
   const ask = async (...more) => { const a = await once(more); return pkg && lost(a[1]) ? once(more) : a }
   const where = pkg || 'the workspace', broken = j => { if (lost(j) && pkg) throw new Refusal(`the compiler could not tell which tests belong to ${where}, so none ran. Do it again when no other build runs`); if (j?.refusals?.length && !none(j)) { const list = refusals(j.refusals.map(x => x.why).join('\n')); throw new Refusal(`${where} does not compile, so no test ran\n${list.slice(0, 12).join('\n')}`) } }
   const [r, j] = await ask(...(name ? ['-k', name] : [])); broken(j)
@@ -117,7 +129,8 @@ export async function test(ctx, pkg, name) {
     const own = pkg?.split('/').at(-1); return `${where} compiles and has no tests yet${own ? `. A first one goes into ${pkg}/${own}_tests.blood:\n    namespace ${own}\n\n    test "two and two make four" { assert 2u32 + 2 == 4 }` : ''}`
   }
   if (!j?.choices?.length) throw new Refusal(refusals(j?.diagnostics?.join('\n') || r.all).slice(0, 12).join('\n'))
-  const bad = j.choices.filter(c => !c.cached && !c.replay_passed && c.observation?.stop !== 'Complete'), ok = j.choices.length - bad.length
+  const open = alone ? j.choices.filter(unjudged) : [], bad = j.choices.filter(c => !c.cached && !c.replay_passed && c.observation?.stop !== 'Complete' && !open.includes(c)), ok = j.choices.length - bad.length - open.length
+  if (alone && !bad.length) return `${open.length ? '' : 'ok: '}${ok} of ${j.choices.length} tests pass${pkg ? ` in ${pkg}` : ''}, run by the compiler itself, for ${alone}${Object.entries(Object.groupBy(open, unjudged)).map(([why, l]) => `\nnot judged, for ${why}: ${l.slice(0, 6).map(c => `"${c.name.slice(c.name.indexOf('.') + 1)}"`).join(', ')}${l.length > 6 ? ` and ${l.length - 6} more` : ''}`).join('')}`
   if (r.code === 0 && !bad.length) return `ok: ${j.choices.length} tests pass${pkg ? ` in ${pkg}` : ''}`
   throw new Refusal(`${bad.length} of ${j.choices.length} tests fail\n` + bad.slice(0, 10).map(c => {
     const d = c.refusal || c.observation?.detail || '', at = /\(?((?:engine|games)\/[^\s():]+:\d+)/.exec(d)?.[1] || '', why = d.split('\n').filter(l => l && !/^\s*#|backtrace/.test(l))
@@ -145,7 +158,7 @@ function stamp(g, whole, web) {
   if (!web && inNode(g)) for (const d of ['tools/node', 'tools/wasm']) walk(join(ROOT, d))
   if (web) {
     for (const d of ['tools/wasm', 'library/models', 'library/styles', 'games/wgsl_lab']) walk(join(ROOT, d))
-    for (const f of ['tools/bake.sh', 'tools/wgsl-wasm.sh', 'tools/web-fonts.mjs', 'tools/web-styles.mjs', 'tools/library-files.mjs', 'tools/web-version.mjs', 'tools/web-app.mjs', 'tools/wasm-ld-deep.sh']) add(join(ROOT, f))
+    for (const f of ['tools/bake.sh', 'tools/wgsl-wasm.sh', 'tools/web-fonts.mjs', 'tools/web-styles.mjs', 'tools/library-files.mjs', 'tools/web-version.mjs', 'tools/web-kept.mjs', 'tools/web-app.mjs', 'tools/wasm-ld-deep.sh']) add(join(ROOT, f))
     for (const f of sources(g)) if (!f.startsWith(join(ROOT, 'games', g) + '/')) add(f)
     h.update(JSON.stringify(['THREADS', 'FONTS', 'COMMENTS', 'WITHOUT', 'KEEP_NAMES', 'PACKED', 'BAKE', 'WASM_LD'].map(k => process.env['BONES_' + k])))
   }
@@ -194,7 +207,7 @@ export async function build(ctx, g, web) {
     }
     // A removed asset must not survive in a session's delivery.
     rmSync(dir, { recursive: true, force: true })
-    const r = await turn(() => exec(join(ROOT, 'tools/build-web.sh'), [g, dir], { ...ctx, heard, env: { ...ctx.env, BONES_AGENT: '1' } }), ctx.signal)
+    const r = await turn(() => exec(join(ROOT, 'tools/build-web.sh'), [g, dir], { ...ctx, heard, env: { ...ctx.env, BONES_AGENT: '1', BONES_KEEP_NAMES: '1' /* a trap says where */ } }), ctx.signal)
     if (r.code) throw unbuilt(g, ' for the web', r)
     return keep()
   }, { signal: ctx.signal }) } finally { clearInterval(timer) }
@@ -203,12 +216,14 @@ export async function build(ctx, g, web) {
 /// The complete small games to begin from: every folder games/start_KIND, with the line its package.blood begins with.
 export const kinds = () => Object.fromEntries(readdirSync(join(ROOT, 'games')).filter(g => /^start_[a-z0-9_]+$/.test(g) && existsSync(join(ROOT, 'games', g, 'package.blood')) && /^\s*entry:/m.test(readFileSync(join(ROOT, 'games', g, 'package.blood'), 'utf8'))).sort()
   .map(g => [g.slice(6), readFileSync(join(ROOT, 'games', g, 'package.blood'), 'utf8').split('\n')[0].replace(/^\/\/\/\s*(`\w+`:\s*)?/, '')]))
+/// Kinds of which there is only the empty game: nothing finished to copy.
+export const BARE = { board: 'moves on a field of cells, one after the other: crates, cards, chess, match three (an empty game, there is no other)' }
 /// Whether a game is made of sprites.
 export const flat = g => /name: "sprite"/.test(readFileSync(join(ROOT, 'games', g, 'package.blood'), 'utf8'))
 /// The kind somebody means by `first`, `first-person` or `First Person`.
 export function kindOf(words) {
-  const all = Object.keys(kinds()), w = String(words).toLowerCase().replace(/[^a-z0-9]/g, ''), hits = w ? all.filter(k => k === w || w.startsWith(k)) : []
-  if (!hits.length) throw new Refusal(`there is no kind "${words}"`, `pick one of:\n${Object.entries(kinds()).map(([k, t]) => `  ${k}: ${t}`).join('\n')}`)
+  const known = { ...kinds(), ...BARE }, all = Object.keys(known), w = String(words).toLowerCase().replace(/[^a-z0-9]/g, ''), hits = w ? all.filter(k => k === w || w.startsWith(k)) : []
+  if (!hits.length) throw new Refusal(`there is no kind "${words}"`, `pick one of:\n${Object.entries(known).map(([k, t]) => `  ${k}: ${t}`).join('\n')}`)
   return hits.sort((a, b) => b.length - a.length)[0]
 }
 /// The folder for a new game: games/NAME, or outside the engine the folder that is meant for it, which may hold a repository but no files yet.
@@ -224,7 +239,7 @@ export function room(name) {
 }
 /// Copies games/start_KIND, or without a kind games/starter with engine/agent wired in, under a new name. `empty`: a game of that kind with nothing in it yet; `walk`: 'click' for a shared world without keys; `moon`: that empty game lies on a moon.
 export function create(name, kind, settings = [], lighting = [], empty = false, walk, moon = false) {
-  if (kind !== undefined) kind = kindOf(kind)
+  if (kind !== undefined) kind = kindOf(kind); empty ||= kind in BARE
   const to = room(name), take = (from, but = /^$/) => { for (const f of files(from)) if (!but.test(basename(f)) && !/^assets[\\/]grafts[\\/]/.test(relative(from, f))) copy(f, join(to, relative(from, f))) } // grafts were made for that game, not for this one
   if (empty) { writeEmpty(to, name, kind ?? kindOf(kind), t => tuneScene(moon ? onMoon(t) : t, lighting), walk); return rel(to) }
   if (kind !== undefined) {

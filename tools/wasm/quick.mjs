@@ -1,7 +1,7 @@
 // tools/build-web.sh GAME --quick. This tree is never an input of pack.sh, the site, or a delivery build.
 import '../windows.mjs'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { spawn } from 'node:child_process'
 import { lock, ROOT } from '../agent/core.mjs'
@@ -43,7 +43,8 @@ async function quick() {
   if (!own) throw Error('no game ' + g)
   const threads = option === '--threads'
   const config = ['package.lock', 'workspace.blood', 'tools/blood', 'tools/linker.sh', 'tools/wasm/quick-ld.sh', 'tools/wasm/quick.mjs']
-  const engine = files('engine').filter(f => f.endsWith('.blood'))
+  // Each folder of the engine is a package of its own, and `files` stops before those.
+  const engine = readdirSync('engine').flatMap(d => files('engine/' + d)).filter(f => f.endsWith('.blood')); if (!engine.length) throw Error('no engine beside this tool')
   if (threads) config.push('tools/build-web.sh', 'tools/wasm-ld.sh', 'tools/wasm-ld-threads.sh', ...files('tools/wasm'))
   const code = hash(tree([...config, ...engine, ...own.filter(f => f.endsWith('.blood'))]), process.env.BONES_WASM_LD ?? '', process.env.BLOOD_TOOLCHAIN ?? '')
   const wgsl = tree([...config, ...files('engine/wgsl'), ...files('games/wgsl_lab'), 'tools/wasm-ld-deep.sh', 'tools/wgsl-wasm.sh'])

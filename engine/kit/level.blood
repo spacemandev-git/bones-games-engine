@@ -95,7 +95,7 @@ fn forms(m: geo.Model, mut known: model.Levels) -> Vec<gfx.Level> needs { std.ta
     out
 }
 /// Under this key lies what `forms` found out about the model of another.
-fn forms_key(k: kept.Key) -> kept.Key { k.text("simpler forms") }
+fn forms_key(k: kept.Key) -> kept.Key { k.text("simpler forms").number(model.LEVELS_MADE) }
 /// Nanoseconds that thinning out takes for each triangle of a model, about, as `Making` counts work: no clock.
 const THINNING: f32 = 6000.0
 
@@ -121,6 +121,8 @@ pub struct Level {
     pub ticks: u64 = 0
     /// Goes up whenever the scene has been built anew.
     pub builds: u64 = 0
+    /// For which of them, and for which camera, `tell_unseen` has looked.
+    searched: Option<(u64, seq.RigKind)> = Option.None
     path: str
     file: scene.Watch
     libs: Vec<scene.Watch> = []
@@ -331,7 +333,11 @@ fn Level.fetch(mut l: Level, mut k: Kit, d: scene.Doc) -> bool needs { rhi.Host,
     // The card needs long for the shader of the plants. Asked for now, it is made while the files come and the world is built, and not after both.
     if held.greens() && k.cover.is_empty() && sown(flat, l.schemas) { k.cover.push(Cover.new(k.frame)) }
     for i in flat.items { for b in i.blocks {
-        if (b.word == "model" || b.word == "building") && !want.contains(baked_file(l.path)) { want.push(baked_file(l.path)) }
+        if (b.word == "model" || b.word == "building") && !want.contains(baked_file(l.path)) {
+            want.push(baked_file(l.path))
+            let first = l.lib_text.len() - l.more.len()
+            for m in 0..l.more.len() { if l.lib_text[first + m].contains("model") || l.lib_text[first + m].contains("building") { want.push(baked_file(l.more[m])) } }
+        }
         if b.word == "model" || b.word == "sound" || b.word == "material" || b.word == "decal" || b.word == "effect" || b.word == "standee" {
             if !b.raw("file").is_empty() { want.push(b.raw("file").to_owned()) }
         }
@@ -342,8 +348,7 @@ fn Level.fetch(mut l: Level, mut k: Kit, d: scene.Doc) -> bool needs { rhi.Host,
         if b.word == "building" && l.schemas.num(b, "worn") > 0.0 { for w in town.WEAR { want.push("$w.mat") } }
     } }
     for w in want { if !l.has(w) {
-        let ours = w == baked_file(l.path)
-        l.assets.push(Asset { name: w.clone(), ticket: plat.Plat.file_open(if ours { w.clone() } else { k.path(w) }), quiet: ours })
+        l.assets.push(Asset { name: w.clone(), ticket: plat.Plat.file_open(if w == baked_file(l.path) { w.clone() } else { k.path(w) }), quiet: is_baked(w, l.path, l.more) })
     } }
     let all = true
     let sides: Vec<Asset> = []
@@ -365,11 +370,12 @@ fn Level.fetch(mut l: Level, mut k: Kit, d: scene.Doc) -> bool needs { rhi.Host,
             continue
         }
         a.state = if n < 0 { 2 } else { 1 }
-        if n > 0 && a.name == baked_file(l.path) {
-            l.shelf = kept.Shelf.read(a.bytes)
+        if n > 0 && is_baked(a.name, l.path, l.more) {
+            let shelf = kept.Shelf.read(a.bytes)
             // Files made before 0.8 have none.
-            let known = kept.read<Vec<u64>>(l.shelf.find(sides_key())) ?? []
+            let known = kept.read<Vec<u64>>(shelf.find(sides_key())) ?? []
             k.batch.know(known)
+            l.shelf.join(shelf)
             a.bytes = []
         }
         if n == 0 { app.mistake("level: ${a.name} cannot be read: it is empty; fetch or export it again") }
@@ -392,7 +398,7 @@ fn Level.fetch(mut l: Level, mut k: Kit, d: scene.Doc) -> bool needs { rhi.Host,
 /// A game made for others has what it takes from the library among its own files (tools/library-files.mjs); one that runs in the checkout finds it where it lies.
 fn from_library(name: str) -> Vec<str> { if name.starts_with("library/") && !(std.os.target() is .Wasm) { ["../../../$name"] } else { [] } }
 /// Everything has come, or is known to be missing, that could name another file.
-fn Level.all_named(l: Level) -> bool { !l.assets.any { a => a.state == 0 && a.name != baked_file(l.path) } }
+fn Level.all_named(l: Level) -> bool { !l.assets.any { a => a.state == 0 && !is_baked(a.name, l.path, l.more) } }
 /// The recipe that a block names, with all that it uses and prints. What has not come yet has no bytes.
 fn Level.recipe_files(l: Level, b: scene.Block) -> Vec<model.File> { recipe_files(b) { n => l.bytes(n) } }
 fn recipe_files(b: scene.Block, read: |str| -> Vec<u8> from {}) -> Vec<model.File> {
@@ -415,6 +421,8 @@ fn cannot_build(file: str, why: str) -> str {
 }
 /// Where a level looks for what its recipes had worked out when the game was built, beside the scene.
 fn baked_file(scene: str) -> str { "$scene.baked" }
+/// The scene of the level has such a file, and so has each scene of `also`.
+fn is_baked(name: str, path: str, more: [str]) -> bool { name == baked_file(path) || more.any { m => name == baked_file(m) } }
 /// Nanoseconds that a byte has to save to be worth its way: at 50 Mbit/s it is under way for 160, and half of the work may be done on other
 /// threads meanwhile or by a processor twice as fast.
 pub const PRICE: f32 = 320.0
@@ -432,7 +440,7 @@ pub fn bake(text: str, libs: [str], price: f32, read: |str| -> Vec<u8> from {}) 
     for i in d.flatten(s).items { for b in i.blocks {
         if b.word == "building" {
             let h = house_of(b, s)
-            let key = "house ${h.kind}, ${h.style}, ${h.seed}, ${h.name}, ${h.storeys}, ${h.ruined}"
+            let key = "house ${h.kind}, ${h.style}, ${h.plan}, ${h.seed}, ${h.name}, ${h.storeys}, ${h.ruined}"
             if seen.contains(key) || !h.problem().is_empty() { continue }
             seen.push(key)
             for m in levels_in(built(h)) { for f in m { sides.note(f.model) } }
@@ -825,7 +833,7 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block, mut woven: model.We
         if l.shade_later(mut k, b, file, key) { return }
         let files = l.recipe_files(b)
         let styles = l.style_files(files)
-        let kept_as = model.key_of(file, files, b.raw("with"), BAKE, HULL, model.choice_of(styles) ?? style.Choice {}).text("ready with levels")
+        let kept_as = model.key_of(file, files, b.raw("with"), BAKE, HULL, model.choice_of(styles) ?? style.Choice {}).text("ready with levels").number(model.LEVELS_MADE)
         let t = plat.Plat.now_ms()
         let took: f64 = -1.0
         let made = recall_dyed(kept_as, mut woven) ?? {
@@ -1135,7 +1143,7 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
             for x in k.bursts { if x.name == name { known = true } }
             if !known { if g.has("file") { k.add_effect(name, l.recipe(g.raw("file"))) } else { k.effect(name, if say.is_empty() { name } else { say }) } }
             let scale = s.num(g, "scale")
-            if s.yes(g, "play") { t.effects.push((k.burst_as(name, vfx.Place { pos: i.pos(), scale, seed: n }), scale)) }
+            if s.yes(g, "play") { t.effects.push((k.emit(name, vfx.Place { pos: i.pos(), scale, seed: n }), scale)) }
         }
         "sound" => {
             let file = g.raw("file").to_owned()
@@ -1183,7 +1191,7 @@ fn Level.learn(l: Level, mut k: Kit, name: str, file: str, words: str) needs { p
         app.mistake("level: $file: ${held.missing("recordings")}")
     } else if !l.bytes(file).is_empty() {
         match mixer.decode(file, l.bytes(file)) {
-            .Ok(c) => { k.sounds.push(Known { name: name.clone(), sound: k.mix.add(c) }) }
+            .Ok(c) => { k.teach_sound(name, k.mix.add(c)) }
             .Err(why) => app.mistake("level: $file cannot be heard: $why")
         }
     }
@@ -1634,26 +1642,12 @@ fn Level.people(mut l: Level, who: math.Vec3) needs { std.tasks.Tasks } {
 }
 
 fn Npc.pace(mut n: Npc, want: anim.Move) {
-    let y = n.pos.y
-    n.walker.steer(want, TICK) { _x, _z => y }
-    n.walker.at = n.pos
     for c in mut n.look.dressed { c.at_ease(want.forward > 0.2) }
-    n.look.tread(n.pos, n.walker.yaw)
+    n.look.walk(mut n.walker, want, n.pos, .None)
 }
-/// Nobody asks where its hands are in a tick, so that the whole pose is made here, once a picture.
 fn Npc.show(mut n: Npc, mut k: Kit) {
-    let dt = n.look.due(mut k, n.pos)
-    let s = n.look.spot()
-    if anim.passes(dt) {
-        let w = n.walker
-        w.at = s.pos
-        w.yaw = s.yaw
-        w.stride(n.look.rig, dt.min(STRIDE), mut n.look.pose, mut n.look.world, { _x, _z => s.pos.y })
-        w.at = n.walker.at
-        w.yaw = n.walker.yaw
-        n.walker = w
-    }
-    n.look.put(mut k, math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(s.yaw), s.pos), dt)
+    let _ = n.look.stride(mut k, mut n.walker)
+    n.look.show(mut k, n.look.place())
 }
 
 /// Draws everything, and puts lamps, sounds and effects where they are now.
@@ -1733,6 +1727,7 @@ fn Level.tell(mut l: Level, mut k: Kit, who: math.Vec3) {
         k.agent.goal(b.flat.items[i].name, l.things[i].gone)
     } } }
     if l.built is .Some(b) { k.agent.bounds(b.lo.sub(math.Vec3.splat(2.0)), b.hi.add(math.Vec3.splat(8.0))) }
+    if std.os.target() is .Wasm {} else { if k.menu == .Play { l.tell_unseen(mut k, who) } }
     // The thing between the camera's own place and whom it follows, so that a finding of a camera that jumped names it.
     if std.os.target() is .Wasm {} else { if l.built is .Some(b) {
         let (d, v) = (k.rig.desc, k.rig.view)

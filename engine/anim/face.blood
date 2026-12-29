@@ -160,13 +160,22 @@ pub struct FaceRig {
     /// Degrees that close the upper and the lower lid.
     pub shut: f32 = 62.0
     pub shut_low: f32 = 0.0
+    /// Metres that the ball of an eye sinks in a blink, so that the bulge of its iris stays under a thin lid.
+    pub sink: f32 = 0.0013
     /// How this face smiles: how far the corners of the mouth go outwards, how far up, and how much the upper lip bares, against the usual 1.
     pub smile: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
     /// How far brows and lids go for a frown, a scowl or a wonder, against the usual 1. A carved head has few planes there and must move them farther to be read.
     pub bold: f32 = 1.0
     /// Size of the face against an adult's, whose eyes are 65 mm apart.
     pub size: f32 = 1.0
+    /// Whether it has lids that were measured, so that it can blink.
+    blinks: bool = false
+    /// Eyes of a creature, each in a socket that is turned to where it looks: `eye` in a text of `sculpt`. They may stand at the sides of its head, and what it
+    /// feels is told by a stiff ridge over each and by its lids, for it has no lips.
+    wild: bool = false
     at: [i32; 26] = [-1; 26]
+    /// Further pairs of eyes: which joint of the first each goes with, itself, and its size against that one.
+    also: Vec<(u64, u64, f32)> = []
 }
 const PARTS: [str; 15] = ["jaw", "lip_up", "lip_down", "tongue", "eye", "lid", "lid_fold", "lid_low", "brow", "brow_tail", "cheek", "nose", "lip", "lip_high", "lip_deep"]
 /// Finds the joints of a face. Changes nothing in the rig.
@@ -174,12 +183,29 @@ pub fn FaceRig.new(r: Rig) -> FaceRig {
     let f = FaceRig {}
     for i in 0..4u64 { f.at[i] = r.find(PARTS[i]) }
     for i in 4..PARTS.len() { for s in 0..2u64 { f.at[i * 2 - 4 + s] = r.find("${PARTS[i]}_${["l", "r"][s]}") } }
-    if f.at[4] >= 0 && f.at[5] >= 0 { f.size = (r.world[f.at[5].to_u64()].p.x - r.world[f.at[4].to_u64()].p.x) / 0.065 }
+    if f.at[4] >= 0 && f.at[5] >= 0 { f.size = (r.world[f.at[5].to_u64()].p.x - r.world[f.at[4].to_u64()].p.x).abs() / 0.065 }
     if f.at[10] >= 0 {
         f.shut = 34.0
         f.shut_low = 9.0
     }
+    f.wild = r.find("socket_r") >= 0 && f.at[13] >= 0
+    if f.wild {
+        // The ridge lies one and a half radii from the middle of the ball, and that of a person is 12 mm.
+        let far = r.rest[f.at[13].to_u64()].p.length()
+        f.size = far / 0.01825
+        for n in 2..5u32 { for i in 4..9u64 { for s in 0..2u64 {
+            let (j, k) = (r.find("${PARTS[i]}${n}_${["l", "r"][s]}"), i * 2 - 4 + s)
+            if j >= 0 && f.at[k] >= 0 { f.also.push((k, j.to_u64(), if i == 8 { r.rest[j.to_u64()].p.length() / far } else { 1.0 })) }
+        } } }
+    }
     f
+}
+/// Whether there is anything to move: a jaw, or eyes with lids. `eye_l` alone is a common name for something else.
+fn FaceRig.any(f: FaceRig) -> bool { f.at[0] >= 0 || (f.at[4] >= 0 && f.at[6] >= 0) }
+fn FaceRig.joints(f: FaceRig) -> Vec<u64> {
+    let o = [i.to_u64() for i in f.at if i >= 0]
+    for q in f.also { o.push(q.1) }
+    o
 }
 fn FaceRig.put(f: FaceRig, r: Rig, mut pose: [Xf], k: u64, by: math.Vec3, q: math.Quat) {
     if f.at[k] < 0 { return }
@@ -230,8 +256,12 @@ pub fn FaceRig.pose(f: FaceRig, r: Rig, face: Face, gaze: math.Vec2, mut pose: [
         }
         inner *= f.bold
         outer *= f.bold
-        f.put(r, mut pose, 12 + s, v3(-o * f.bold * (0.0034 * w[BROW_ANGRY] + 0.0006 * w[BROW_SAD]), inner, -0.0010 * w[BROW_ANGRY]), rz(o * (10.0 * w[BROW_ANGRY] - 9.0 * w[BROW_SAD])))
-        f.put(r, mut pose, 14 + s, v3(-o * 0.0010 * w[BROW_ANGRY], outer, 0.0), rz(o * (4.0 * w[BROW_ANGRY] - 5.0 * w[BROW_SAD])))
+        if f.wild {
+            f.ridge(r, mut pose, s, w, up)
+        } else {
+            f.put(r, mut pose, 12 + s, v3(-o * f.bold * (0.0034 * w[BROW_ANGRY] + 0.0006 * w[BROW_SAD]), inner, -0.0010 * w[BROW_ANGRY]), rz(o * (10.0 * w[BROW_ANGRY] - 9.0 * w[BROW_SAD])))
+            f.put(r, mut pose, 14 + s, v3(-o * 0.0010 * w[BROW_ANGRY], outer, 0.0), rz(o * (4.0 * w[BROW_ANGRY] - 5.0 * w[BROW_SAD])))
+        }
         if flat {
             f.slide(r, mut pose, s, w, at, mine)
             continue
@@ -243,7 +273,8 @@ pub fn FaceRig.pose(f: FaceRig, r: Rig, face: Face, gaze: math.Vec2, mut pose: [
         let top = lerp(rest, -f.shut, blink)
         let low = lerp((at.y * 20.0).clamp(-6.0, 3.0) - 2.0 * w[STARE] + 4.0 * mine + 7.5 * w[SQUINT] + 2.0 * w[BROW_ANGRY], f.shut_low, blink).min(f.shut_low + 3.0)
         // A bold lid scowls, and its inner end goes down with it or up in grief.
-        let more = (f.bold - 1.0) * (1.0 - blink)
+        let more = (if f.wild { 1.2 } else { f.bold - 1.0 }) * (1.0 - blink)
+        if f.wild { low = (low + (9.0 * mine + 4.0 * w[SQUINT]) * (1.0 - blink)).min(f.shut_low + 8.0) }
         top -= more * 9.0 * w[BROW_ANGRY]
         low += more * 5.0 * w[BROW_ANGRY]
         let tilt = rz(o * more * (14.0 * w[BROW_ANGRY] - 12.0 * std.f32.max(w[BROW_SAD], w[BROW_IN])))
@@ -252,8 +283,19 @@ pub fn FaceRig.pose(f: FaceRig, r: Rig, face: Face, gaze: math.Vec2, mut pose: [
         f.put(r, mut pose, 6 + s, math.Vec3.ZERO, tilt.mul(rx(top)))
         f.put(r, mut pose, 8 + s, math.Vec3.ZERO, rx(top * 0.5))
         f.put(r, mut pose, 10 + s, math.Vec3.ZERO, rx(low))
-        f.put(r, mut pose, 4 + s, math.Vec3.ZERO, math.Quat.from_rotation_y(-at.x * 0.85).mul(math.Quat.from_rotation_x(at.y * 0.8)))
+        f.put(r, mut pose, 4 + s, v3(0.0, 0.0, f.sink * blink), math.Quat.from_rotation_y(-at.x * 0.85).mul(math.Quat.from_rotation_x(at.y * 0.8)))
     }
+    for q in f.also {
+        let i = f.at[q.0].to_u64()
+        pose[q.1] = Xf { p: r.rest[q.1].p.add(pose[i].p.sub(r.rest[i].p).scale(q.2)), q: pose[i].q, s: r.rest[q.1].s }
+    }
+}
+/// The ridge over a creature's eye. It goes farther than a brow of skin: the end at the snout down in anger and up in grief, all of it up in joy and wonder.
+fn FaceRig.ridge(f: FaceRig, r: Rig, mut pose: [Xf], s: u64, w: [f32], glad: f32) {
+    let o: f32 = if s == 0 { -1.0 } else { 1.0 }
+    let sad = std.f32.max(w[BROW_SAD], w[BROW_IN])
+    let high = 0.0050 * w[BROW_UP] - 0.0026 * w[BROW_ANGRY] + 0.0010 * sad + 0.0030 * glad + 0.0020 * w[BROW_OUT] - 0.0008 * w[SQUINT]
+    f.put(r, mut pose, 12 + s, v3(-o * 0.0014 * w[BROW_ANGRY], high, 0.0), rz(o * (24.0 * w[BROW_ANGRY] - 24.0 * sad + 6.0 * w[BROW_OUT])))
 }
 
 /// Eyes and lids of flat marks.

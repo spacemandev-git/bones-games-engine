@@ -2,12 +2,14 @@
 // bones TOOL ACTION WHAT, with --say for words, --save for the file to keep and --out for the picture.
 import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync, copyFileSync, renameSync, statSync, realpathSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { join, dirname, basename } from 'node:path'
-import { ROOT, Refusal, exec, inside, ours, output, rel, game, slashed, bare, lock } from './core.mjs'
-import { build, native, inNode } from './build.mjs'
+import { join, dirname, basename, relative } from 'node:path'
+import { ROOT, Refusal, exec, sleep, inside, ours, output, rel, game, slashed, bare, lock } from './core.mjs'
+import { build, native, inNode, inPage } from './build.mjs'
 import { blocksOf } from './organ.mjs'
 import { STYLE, choiceFile } from './style.mjs'
 import { doubts, shapes, sizes } from './scale.mjs'
+import { start, forget, wholeLog, reason } from './link.mjs'
+import { driver, NO_DRIVER } from '../browser.mjs'; import { files } from '../files.mjs'
 
 const LIB = { model: ['models', '.txt'], sculpt: ['sculpts', '.txt'], vfx: ['effects', '.vfx'], mat: ['materials', '.mat'], sound: ['sounds', '.sfx'], tune: ['tunes', '.tune'] }
 const act = (choices, about) => ({ type: 'string', pos: 0, required: true, choices, about })
@@ -33,6 +35,7 @@ export function source(kind, w) {
 /// Runs a program of ours in a fresh folder of the session, so that sessions never share files. Returns { code, text, made }. The one that draws screens writes only where it is told,
 /// and stands in the workspace: from there it finds the letters of the themes, engine/ui/packs, as a game does.
 export async function program(ctx, g, args = [], env = {}, timeout = 300000) {
+  if (inPage(g)) return paged(ctx, g, env, timeout)
   native(g)
   const exe = await build(ctx, g, false), dir = join(ctx.session.dir, 'work', `${g}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`); mkdirSync(join(dir, 'build'), { recursive: true })
   const clean = Object.fromEntries(Object.keys(process.env).filter(k => /^(BONES_|VFX)/.test(k)).map(k => [k, undefined])), assets = join(ROOT, 'games', g, 'assets')
@@ -42,6 +45,30 @@ export async function program(ctx, g, args = [], env = {}, timeout = 300000) {
   // Pictures move to where all pictures of a session are; the rest of the folder goes.
   const kept = made.map(f => { const to = ctx.session.path('shots', `${basename(dir)}-${basename(f)}`); copyFileSync(f, to); return to }); rmSync(dir, { recursive: true, force: true })
   return { code: r.code, text: bare(r.all.trim()), made: kept, sig: r.sig }
+}
+/// The settings of `character` that name files: what it reads, where several stand with | between them, and what it writes.
+const READS = ['RECIPE', 'FILE', 'MAP', 'LEARN', 'LEARN_MAP'], WRITES = ['OUT', 'EXPORT', 'KEEP']
+/// The same for a program that draws, on Windows: in the browser build, as all that is played there. What it reads is laid down for the page, with what lies near a model and is named in it.
+export async function paged(ctx, g, env, timeout) {
+  if (!driver()) throw new Refusal(...NO_DRIVER)
+  const web = await build({ ...ctx, quick: true }, g, true), at = join(ctx.session.dir, 'work', `${g}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`), given = [], set = { ...env }; let run
+  const lay = (from, to) => { const f = join(at, to); mkdirSync(dirname(f), { recursive: true }); copyFileSync(from, f); given.push(`given/${to}`); return `given/${to}` }
+  try {
+    for (const k of READS) if (set[k]) set[k] = set[k].split('|').map((f, i) => {
+      if (!f || !existsSync(f)) return f; const here = k + i, bytes = /\.(gltf|glb|fbx)$/i.test(f) && readFileSync(f)
+      if (bytes) for (const n of files(dirname(f))) if (n !== f && bytes.includes(basename(n))) lay(n, `${here}/${relative(dirname(f), n).replaceAll('\\', '/')}`)
+      return lay(f, `${here}/${basename(f)}`) }).join('|')
+    for (const k of WRITES) if (set[k]) set[k] = basename(set[k])
+    delete set.BONES_SIZE; run = start(ctx.session, g, { web, size: env.BONES_SIZE, given: at, env: { ...set, GIVEN: given.join('|') } })
+    const until = Date.now() + timeout, wants = WRITES.filter(k => env[k]), over = () => /^done$/m.test(wholeLog(run.r)), wrong = () => /^wrong\t/m.test(wholeLog(run.r)), broken = () => /^page error|^blood (trap|failure)/m.test(wholeLog(run.r)), there = k => existsSync(join(run.r.save, set[k]))
+    while (!wrong() && !(over() && wants.every(there))) {
+      if (ctx.signal?.aborted) break
+      if (broken() || run.code !== undefined || Date.now() > until) throw new Refusal(`${g} stopped in the browser${!broken() && run.code === undefined ? ` after ${timeout / 1000} s without an answer` : ''}`, `it said:\n${reason(run.r)}`)
+      await sleep(50)
+    }
+    for (const k of wants) if (there(k)) copyFileSync(join(run.r.save, set[k]), env[k])
+    return { code: 0, text: bare(wholeLog(run.r).replace(/^done$\n?/m, '').trim()), made: [], sig: null }
+  } finally { if (run) forget(run.r); rmSync(at, { recursive: true, force: true }) }
 }
 const shot = (ctx, name, out) => out ? output(out, '.png') : ctx.session.path('shots', `${name}-${Date.now().toString(36)}-${process.pid.toString(36)}.png`)
 const pngs = l => l.filter(f => f.endsWith('.png') && existsSync(f))
@@ -66,7 +93,7 @@ const BLOCK_NOTES = {
   vehicle: 'name: city car, sports car, rally car, truck, off-road, bus, motorcycle.',
   plants: 'kinds: oak birch pine spruce palm willow cherry dead_tree bush fern reeds flowers maple acacia baobab cypress kapok banana bamboo cactus agave tussock heather mushroom, each with how often it comes.',
   decal: 'file: a .png of the game, or a ready one: bones assets use poster GAME. lies=front is upright, as a poster; floor lies flat.',
-  building: 'kind: house inn smithy chapel tower castle. style: timber stone alpine mediterranean temple adobe sky nordic colonial brick. People walk in.',
+  building: 'kind: house inn smithy chapel tower castle. style: timber stone alpine mediterranean temple adobe sky nordic colonial brick. plan, of a castle: court ring wall gate double spur rotunda. People walk in.',
   npc: 'who: ranger explorer knight witch robot fox giant keeper · wayfarer wanderer rambler · baker-1 smith-7 child-3 folk-20 (any number).',
   script: 'The game moves a slide: level.slide(NAME, 0..1).'
 }
@@ -286,8 +313,8 @@ export const MAKE = {
       view: { type: 'string', about: 'look: the finished thing as a reference picture sees it, without a search for faults: yaw:pitch in degrees, "35:30;0:45", or front, top; yaw 0 is the front, 90 its right side' },
       fov: { type: 'number', about: 'look: the lens of the reference, degrees from lower to upper edge, default 22; a phone has 40 to 55' }, beside: { type: 'string', about: 'look: the reference picture to draw beside it, or one for each view, with commas' },
       fit: { type: 'string', choices: ['all', 'each'], about: 'look: several things: all (default): on one scale; each: as large as it fits' }, size: { type: 'string', about: 'look --view: pixels of one picture, 640 or 960x540' },
-      with: { type: 'string', about: 'a state of the text, or numbers for its `param` lines: "wreck tilt=4"; look --view: several with ; between them, a row each' }, at: { type: 'string', about: 'look: one part, close' }, clip: { type: 'string', about: 'look: the stance to show, or a moment of a clip, "attack 0.5"' }, fine: { type: 'boolean', about: 'look: as exported; slower' },
-      piece: { type: 'string', about: 'export: only the piece of a line `wear`; several with commas or `all`: a file each, with {piece} in the name of --save' }, for: { type: 'string', choices: ['web'], about: 'export: for a page: one mesh, maps packed harder and no larger than is sharp; says what it weighs and takes on the graphics card' }, exact: { type: 'boolean', about: 'export: maps as PNG, to paint on; else JPEG' }, map: { type: 'number', about: 'texels a side, 256 to 4096; export 2048, with --for web 1024 or less; look 1024, with 512 in half the time' },
+      with: { type: 'string', about: 'a state of the text, or numbers for its `param` lines: "wreck tilt=4"; look --view: several with ; between them, a row each' }, at: { type: 'string', about: 'look: one part, close' }, clip: { type: 'string', about: 'look: the stance to show, or a moment of a clip, "attack 0.5"' }, face: { type: 'string', about: 'look: the face of a head that moves, also of a .glb: a feeling or a sound (happy, angry, laugh, blink, talk, ah …), several with commas, or all; one alone comes from three sides' }, near: { type: 'number', about: 'look --face: how near, 1 the whole head, 2 half of it' }, fine: { type: 'boolean', about: 'look: as exported; slower' },
+      piece: { type: 'string', about: 'export: only the piece of a line `wear`; several with commas or `all`: a file each, with {piece} in the name of --save' }, for: { type: 'string', choices: ['web'], about: 'export: for a page: one mesh, maps packed harder and no larger than is sharp; says what it weighs and takes on the graphics card' }, shapes: { type: 'boolean', about: 'export: the face also as shapes under the usual names (jawOpen, eyeBlinkLeft …) for other programs; 1 to 3 MB more. Bones needs none' }, exact: { type: 'boolean', about: 'export: maps as PNG, to paint on; else JPEG' }, map: { type: 'number', about: 'texels a side, 256 to 4096; export 2048, with --for web 1024 or less; look 1024, with 512 in half the time' },
       most: { type: 'number', about: 'triangles at most, default 20000' }, save: { ...SAVE, about: 'export: a .glb under build/, library/ or games/NAME/assets/' }, out: OUT
     },
     run: async (ctx, a) => {
@@ -296,16 +323,23 @@ export const MAKE = {
       const one = w => { const f = source('sculpt', w); if (!f) throw new Refusal(`there is no text ${w}`, `write one (bones sculpt guide), or begin from one of: ${list('sculpt').join(', ')}`); return f }
       const all = need(a, 'what', 'a text file or an example').split(',').map(w => w.trim()).filter(Boolean).map(one), f = all[0]
       if (a.do === 'export' && (all.length > 1 || f.endsWith('.glb'))) throw new Refusal('export takes one text', 'bones sculpt export FILE --save build/x.glb')
-      for (const k of ['at', 'clip', 'fine', 'view', 'fov', 'beside', 'fit', 'size']) if (a[k] !== undefined && a.do !== 'look') throw new Refusal(`"${a.do}" takes no --${k}`, 'bones sculpt look FILE --at PART')
-      for (const k of ['save', 'piece', 'exact', 'for']) if (a[k] !== undefined && a.do !== 'export') throw new Refusal(`"${a.do}" takes no --${k}`, k === 'piece' ? 'bones sculpt export FILE --piece helmet --save build/helmet.glb' : 'bones sculpt export FILE --save build/x.glb')
+      for (const k of ['at', 'clip', 'face', 'near', 'fine', 'view', 'fov', 'beside', 'fit', 'size']) if (a[k] !== undefined && a.do !== 'look') throw new Refusal(`"${a.do}" takes no --${k}`, 'bones sculpt look FILE --at PART')
+      for (const k of ['save', 'piece', 'exact', 'for', 'shapes']) if (a[k] !== undefined && a.do !== 'export') throw new Refusal(`"${a.do}" takes no --${k}`, k === 'piece' ? 'bones sculpt export FILE --piece helmet --save build/helmet.glb' : 'bones sculpt export FILE --save build/x.glb')
       if (a.map !== undefined && !SIDES.includes(a.map)) throw new Refusal(`--map ${a.map} is no size for a map`, `one of ${SIDES.join(', ')}`)
       if (a.for && a.exact) throw new Refusal('--exact and --for web are opposites', 'maps to paint on are PNG, those for a page are packed')
       if (a.most !== undefined && !(Number.isInteger(a.most) && a.most >= 100 && a.most <= 200000)) throw new Refusal(`--most ${a.most} is no number of triangles`, 'a whole number from 100 to 200000')
       const most = String(a.most ?? 20000)
-      if (a.do === 'export') { const to = saving(need(a, 'save', 'the file to write, such as build/x.glb'), '.glb'); const r = await program(ctx, 'studio', ['sculpt', 'make', f, to, String(a.map ?? (a.for ? 0 : 2048)), most, a.piece ?? '', a.exact ? 'exact' : a.for ?? '', a.with ?? ''], home(), 1200000); r.text = r.text.replace(/^== (\S+)$/gm, (_, p) => `== ${p}: ${rel(to.replace('{piece}', p))}`); return answer(r, [], to) }
+      if (a.do === 'export') { const to = saving(need(a, 'save', 'the file to write, such as build/x.glb'), '.glb'); const r = await program(ctx, 'studio', ['sculpt', 'make', f, to, String(a.map ?? (a.for ? 0 : 2048)), most, a.piece ?? '', a.exact ? 'exact' : a.for ?? '', a.with ?? '', a.shapes ? 'shapes' : ''], home(), 1200000); r.text = r.text.replace(/^== (\S+)$/gm, (_, p) => `== ${p}: ${rel(to.replace('{piece}', p))}`); return answer(r, [], to) }
       if (a.fov !== undefined && !(a.fov >= 1 && a.fov <= 120)) throw new Refusal(`--fov ${a.fov} is no lens`, 'degrees from 1 to 120; a photo from some way off has 20 to 30')
       if (a.size !== undefined && !/^\d{2,4}(x\d{2,4})?$/.test(a.size)) throw new Refusal(`--size ${a.size} is no size of a picture`, '640 or 960x540')
       const out = shot(ctx, 'sculpt', a.out), map = String(a.map ?? (a.fine ? 2048 : 1024)), seen = ['view', 'fov', 'beside', 'fit', 'size'].some(k => a[k] !== undefined) || all.length > 1 || f.endsWith('.glb') || a.with?.includes(';')
+      if (a.face !== undefined) {
+        const other = ['at', 'view', 'fov', 'beside', 'fit', 'size'].find(k => a[k] !== undefined)
+        if (other || all.length > 1) throw new Refusal(other ? `--face and --${other} do not go together` : '--face shows one thing', 'bones sculpt look FILE --face happy,talk,blink')
+        if (a.near !== undefined && !(a.near >= 0.2 && a.near <= 6)) throw new Refusal(`--near ${a.near} is no distance`, '1 shows the whole head, 2 half of it')
+        return answer(await program(ctx, 'studio', ['sculpt', 'face', f, out, map, most, a.clip ?? '', a.face.trim() || 'all', String(a.near ?? 1), a.with ?? ''], home(), 1200000), [out])
+      }
+      if (a.near !== undefined) throw new Refusal('--near goes with --face', 'bones sculpt look FILE --face happy --near 2')
       if (!seen) return answer(await program(ctx, 'studio', ['sculpt', 'look', f, out, map, most, a.clip ?? '', a.at ?? '', a.with ?? ''], home(), 1200000), [out])
       const refs = (a.beside ?? '').split(',').map(p => p.trim()).filter(Boolean).map(p => { const r = inside(p, ROOT, 'beside'); if (!existsSync(r)) throw new Refusal(`there is no picture ${p}`, 'its path counts from the workspace'); return r })
       return answer(await program(ctx, 'studio', ['sculpt', 'view', all.join(','), out, map, most, a.clip ?? '', a.at ?? '', a.view ?? '35:15;215:15', String(a.fov ?? 22), refs.join(','), a.fit ?? 'all', a.size ?? '', a.with ?? ''], home(), 1200000), [out])

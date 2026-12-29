@@ -21,7 +21,7 @@ for (const line of readFileSync('site/demos.txt', 'utf8').split('\n')) {
   const n = bytes(build) - part('small.webp') - film - part('film.webp'), to = join(out, 'demo', id)
   if (film > 2.5e6) throw Error(`the film of ${id} is over 2.5 MB`)
   // Every file of the demo is asked for with the mark of its build. An import map takes a name only as it is written, so it holds the two that lie beside the demos both ways.
-  const v = version([...['host.js', 'game.wasm.gzip'].map(f => join(build, f)), 'site/demo/webgl.js', 'site/demo/wgsl.wasm.gzip', 'engine/rhi/web/perf.js', 'engine/rhi/web/perf-overlay.js'])
+  const v = version([...['host.js', 'game.wasm.gzip', 'game.kept'].map(f => join(build, f)), 'site/demo/webgl.js', 'site/demo/wgsl.wasm.gzip', 'engine/rhi/web/perf.js', 'engine/rhi/web/perf-overlay.js'])
   const map = JSON.stringify({ imports: Object.fromEntries(['webgl.js', 'perf.js'].flatMap(f => ['', v].map(q => [`./${f}${q}`, `../${f}${v}`]))) }), player = readFileSync('site/player.html', 'utf8')
   if (!/<script type="importmap">.*<\/script>/.test(player)) throw Error('site/player.html has no import map')
   // What the player must know of its files: how much of each is sent.

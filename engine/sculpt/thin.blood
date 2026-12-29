@@ -8,6 +8,7 @@ namespace sculpt
 /// Points `u` and `v` may fall together. `age` tells whether something has changed there since that was asked.
 @derive(Copy) struct Step { cost: f32, u: u32, v: u32, age: u32 }
 /// Triangles on their way to fewer.
+@derive(std.Default)
 struct Thin {
     p: Vec<math.Vec3> = []
     /// Three points a triangle; NONE where one is gone.
@@ -51,6 +52,8 @@ struct Thin {
     cap: f32 = 0.0
     /// Rims keep their place also where the best place of a point would fold the mesh: for a part that came out folded without that.
     strict: bool = false
+    /// No point ever moves: of two that fall together one stays where it was. For a mesh whose corners know their joints.
+    ends: bool = false
 }
 /// What a step would do: where the point goes, which end of the edge kept its place, and what it costs.
 @derive(Copy) struct Deed { cost: f32, at: math.Vec3 }
@@ -290,6 +293,9 @@ fn Thin.weigh(mut t: Thin, u: u32, v: u32, cap: f32) -> Deed {
             more += long * 0.5
         }
     }
+    if t.ends && one != a && one != b { one = a; two = .Some(b) }
+    // A point of a seam that cannot slide along it leaves a gap in the map beside it: such edges go last.
+    if t.ends && t.uv.len() > 0 && lu > 0 && lv > 0 { more += long * 0.25 }
     let first = t.cost_at(u, v, one, cap, more)
     if two is .Some(w) {
         let second = t.cost_at(u, v, w, cap, more)
@@ -350,6 +356,8 @@ fn Thin.cost_at(mut t: Thin, u: u32, v: u32, at: math.Vec3, cap: f32, more: f32)
 fn Thin.cost_with(mut t: Thin, u: u32, v: u32, at: math.Vec3, cap: f32, more: f32, mut new: Vec<Fan>) -> Deed {
     let no = Deed { cost: NEVER, at }
     let thin = 0.0f32
+    // Seen from near by a face forgives no crease; far levels, which have a map already, may have some.
+    let close = t.ends && t.uv.len() == 0
     for i in t.round {
         let c = i.to_u64()
         let (j, k) = (near(c, 1), near(c, 2))
@@ -360,8 +368,10 @@ fn Thin.cost_with(mut t: Thin, u: u32, v: u32, at: math.Vec3, cap: f32, more: f3
         let side = ab.length_sq().max(ac.length_sq()).max(b.distance_sq(d))
         // No triangle turns over, none becomes a needle that was none.
         if l1 < side * 0.0005 && l1 < l0 { return no }
-        if l1 > 1.0e-12 && l0 > 1.0e-12 && now.dot(old) < 0.35 * l0 * l1 { return no }
+        if l1 > 1.0e-12 && l0 > 1.0e-12 && now.dot(old) < (if close { 0.80f32 } else { 0.35 }) * l0 * l1 { return no }
         let shape = l1 / side.max(1.0e-18)
+        // Where points cannot give way needles would be many, and stand as creases in the light.
+        if close && shape < 0.10 && shape * o.distance_sq(b).max(o.distance_sq(d)).max(b.distance_sq(d)) < l0 { return no }
         if shape < 0.06 { thin = thin.max((1.0 - shape / 0.06) * side.sqrt()) }
         if t.uv.len() == 0 { new.push(Fan.of(i, ab, ac, now, math.Vec2.ZERO, math.Vec2.ZERO, math.Vec2.ZERO)); continue }
         let w = t.moved(c, u, v, at)
@@ -399,7 +409,7 @@ fn Thin.cost_with(mut t: Thin, u: u32, v: u32, at: math.Vec3, cap: f32, more: f3
                 }
                 if sum < least { least = sum; far = sum; who = x.to_u32(); if sum < 1.0e-14 { break } }
             }
-            if new[who.to_u64()].n.dot(t.look[i]) < AWAY { return no }
+            if new[who.to_u64()].n.dot(t.look[i]) < (if close { 0.6f32 } else { AWAY }) { return no }
             let l = far.sqrt() / t.lax[i]
             if l + more > cap { return no }
             if l + more > cost { cost = l + more }
@@ -527,7 +537,7 @@ fn Thin.turned(mut t: Thin, cap: f32) {
             let a = t.tri[c]
             if a == NONE { continue }
             let (b, d) = (t.tri[near(c, 1)], t.tri[near(c, 2)])
-            if a > b { continue }
+            if a > b || (t.ends && t.held.len() > 0 && t.held[a.to_u64()] && t.held[b.to_u64()]) { continue }
             let o = t.across(c)
             if o == NONE || t.seam(c, o.to_u64()) { continue }
             let e = t.tri[near(o.to_u64(), 2)]

@@ -480,9 +480,12 @@ const KEEP_PART: f32 = 0.35
 const SPECK: f32 = 0.07
 /// A coarser copy of a finished mesh with about `ratio` of its triangles. UVs, colours, skin weights and fitting normals stay.
 /// Pieces marked `keep`, and thin ones that `limit` would ruin, are thinned out by themselves. What they keep beyond `ratio` comes on top.
+/// The colours of what is left are such that each piece is on average as bright as it was, and of the same colour, see `light_of`.
 pub fn reduce_mesh(m: geo.Mesh, ratio: f32, limit: f32) -> geo.Mesh {
     let (wedge, piece) = left_of(m, ratio, limit)
-    mesh_of(m, wedge, piece, [])
+    if m.color.is_empty() { return mesh_of(m, wedge, piece, [], []) }
+    let l = light_of(m, wedge, piece)
+    mesh_of(m, wedge, piece, light_at(wedge, l.light, m.vertex_count()) ?? [], [gain(b) for b in l.tone])
 }
 /// What `reduce_mesh` leaves: three vertices of the mesh for each triangle, and the number of the piece it is of.
 fn left_of(m: geo.Mesh, ratio: f32, limit: f32) -> (Vec<u32>, Vec<u32>) {
@@ -519,11 +522,14 @@ fn left_of(m: geo.Mesh, ratio: f32, limit: f32) -> (Vec<u32>, Vec<u32>) {
     }
     (n.wedge.clone(), n.piece.clone())
 }
-/// The mesh with the triangles alone that `left_of` left. `light`: how much brighter each vertex of the mesh becomes, or nothing.
-fn mesh_of(m: geo.Mesh, wedge: [u32], piece: [u32], light: [f32]) -> geo.Mesh {
+/// The mesh with the triangles alone that `left_of` left. `light`: how much brighter each vertex of the mesh becomes, and `tone`: how much more red, green and blue each piece
+/// that is left, in their order; or nothing.
+fn mesh_of(m: geo.Mesh, wedge: [u32], piece: [u32], light: [f32], tone: [f32]) -> geo.Mesh {
     let o = geo.Mesh { name: m.name.clone(), material: m.material }
     let used: Vec<u32> = Vec.filled(m.vertex_count(), NONE)
+    let run: u64 = 0
     for c in 0..wedge.len() {
+        if c > 0 && piece[c / 3] != piece[(c - 1) / 3] { run += 1 }
         let i = wedge[c].to_u64()
         let (p0, p1, p2) = (m.at(wedge[c - c % 3].to_u64()), m.at(wedge[c - c % 3 + 1].to_u64()), m.at(wedge[c - c % 3 + 2].to_u64()))
         let face = p1.sub(p0).cross(p2.sub(p0)).normalize_or_zero()
@@ -536,7 +542,7 @@ fn mesh_of(m: geo.Mesh, wedge: [u32], piece: [u32], light: [f32]) -> geo.Mesh {
             for k in 0..3u64 { o.pos.push(m.pos[i * 3 + k]) }
             for k in 0..3u32 { o.nrm.push(axis_of(q, k)) }
             if m.uv.len() > 0 { for k in 0..2u64 { o.uv.push(m.uv[i * 2 + k]) } }
-            if m.color.len() > 0 { for k in 0..4u64 { o.color.push(m.color[i * 4 + k] * if k < 3 && light.len() > 0 { light[i] } else { 1.0f32 }) } }
+            if m.color.len() > 0 { for k in 0..4u64 { o.color.push(m.color[i * 4 + k] * if k < 3 && light.len() > 0 { light[i] * tone[run * 3 + k] } else { 1.0f32 }) } }
             if m.joints.len() > 0 { for k in 0..4u64 {
                 o.joints.push(m.joints[i * 4 + k])
                 o.weights.push(m.weights[i * 4 + k])
@@ -577,17 +583,18 @@ fn size_of(m: geo.Model) -> f32 {
 /// the `error` of such a level for `gfx.Batch.add_levels`.
 pub fn astray(size: f32, ratio: f32) -> f32 { size * 0.004 / fmax(ratio, 0.01) }
 
+/// Which way levels are made: goes up when those of the same model come out otherwise. Whoever keeps `Levels` puts it into the key.
+pub const LEVELS_MADE: u64 = 2
 /// What `lods` worked out for a model, without the model: small enough to be brought along, and the levels come back from it in no time.
 @derive(kept.Data) pub struct Levels { ratios: Vec<f32> = [], size: f32 = 0.0, left: Vec<Vec<Left>> = [] }
 /// Which triangles of a mesh are left: its vertices as steps from one to the next, and where in them each piece begins. `of` tells which mesh.
-/// `light`: how much brighter each vertex becomes that is left, in the order in which they come, 64 steps for twice as much. `far`: how far off what is left is in the eye, in metres, and `shape` how far its surface alone lies.
-@derive(kept.Data) struct Left { of: u64, steps: Vec<u8>, pieces: Vec<u8>, light: Vec<u8>, far: f32, shape: f32 }
-/// Works out the levels of `lods(m, ratios)`, all ratios below 1, and how bright they have to be: the shade that a model is baked with lies in its corners and edges, and those are
-/// what is left. The thinning of all meshes runs side by side where the game has threads.
+/// `light`: how much brighter each vertex becomes that is left, in the order in which they come, see `gain`, and `tone` how much more red, green and blue each piece. `far`: how far off what is left is in the eye, in metres, and `shape` how far its surface alone lies.
+@derive(kept.Data) struct Left { of: u64, steps: Vec<u8>, pieces: Vec<u8>, light: Vec<u8>, tone: Vec<u8>, far: f32, shape: f32 }
+/// Works out the levels of `lods(m, ratios)`, all ratios below 1. The thinning of all meshes runs side by side where the game has threads.
 pub fn Levels.of(m: geo.Model, ratios: [f32]) -> Levels needs { std.tasks.Tasks } {
     let size = size_of(m)
     let n = m.meshes.len()
-    let all: Vec<Left> = [Left { of: 0, steps: [], pieces: [], light: [], far: 0.0, shape: 0.0 } for _i in 0..n * ratios.len()]
+    let all: Vec<Left> = [Left { of: 0, steps: [], pieces: [], light: [], tone: [], far: 0.0, shape: 0.0 } for _i in 0..n * ratios.len()]
     par.chunks(mut all, 1) { i, mut one => {
         let r = ratios[i / n]
         let (wedge, piece) = left_of(m.meshes[i % n], r, astray(size, r))
@@ -601,10 +608,11 @@ pub fn Levels.of(m: geo.Model, ratios: [f32]) -> Levels needs { std.tasks.Tasks 
             put_step(mut runs, 0, t.to_u32())
         } }
         one[0].pieces = move runs
-        let (light, far, shape) = light_of(m.meshes[i % n], wedge, piece)
-        one[0].light = move light
-        one[0].far = far
-        one[0].shape = shape
+        let l = light_of(m.meshes[i % n], wedge, piece)
+        one[0].light = l.light.clone()
+        one[0].tone = l.tone.clone()
+        one[0].far = l.far
+        one[0].shape = l.shape
         one[0].of = mark_of(m.meshes[i % n])
     } }
     Levels { ratios: ratios.to_vec(), size, left: [[all[k * n + i].clone() for i in 0..n] for k in 0..ratios.len()] }
@@ -655,17 +663,22 @@ fn Left.mesh(l: Left, g: geo.Mesh) -> Option<geo.Mesh> {
         while piece.len() < end { piece.push(runs[r].0) }
     }
     if wedge.len() != piece.len() * 3 { return .None }
-    let light: Vec<f32> = []
-    if l.light.len() > 0 {
-        light = Vec.filled(g.vertex_count(), 0.0f32)
-        let next: u64 = 0
-        for i in wedge { if light[i.to_u64()] == 0.0 {
-            if next == l.light.len() { return .None }
-            light[i.to_u64()] = ((l.light[next].to_f32() - 128.0) / 64.0).exp2()
-            next += 1
-        } }
-    }
-    .Some(mesh_of(g, wedge, piece, light))
+    if l.light.len() > 0 && l.tone.len() != runs.len() * 3 { return .None }
+    .Some(mesh_of(g, wedge, piece, light_at(wedge, l.light, g.vertex_count())?, [gain(b) for b in l.tone]))
+}
+/// A factor in a byte: 64 steps for twice as much, and 128 for once.
+fn gain(b: u8) -> f32 { ((b.to_f32() - 128.0) / 64.0).exp2() }
+fn gained(x: f32) -> u8 { (x.clamp(0.251, 3.9).log2() * 64.0 + 128.0).round().to_u8() }
+/// How much brighter each of the `n` vertices of a mesh becomes, from the bytes of those that are left.
+fn light_at(wedge: [u32], light: [u8], n: u64) -> Option<Vec<f32>> {
+    if light.is_empty() { return .Some([]) }
+    let (out, next): (Vec<f32>, u64) = (Vec.filled(n, 0.0f32), 0)
+    for i in wedge { if out[i.to_u64()] == 0.0 {
+        if next == light.len() { return .None }
+        out[i.to_u64()] = gain(light[next])
+        next += 1
+    } }
+    .Some(out)
 }
 /// A level counts as at least this share of `astray` away: what is lost besides the surface, a fine line of shade or a turn of it, has no distance.
 const LEAST_FAR: f32 = 0.2
@@ -674,14 +687,19 @@ const FAR_LEFT: f32 = 0.02
 /// How often `light_of` corrects itself, and how many pairs of triangles it looks at in one piece at most: of a larger one it asks every second triangle, or every third.
 const LIGHT_ROUNDS: u64 = 4
 const LIGHT_PAIRS: u64 = 4000000
-/// How much brighter the vertices that are left have to be, for the surface to be as bright as that which they stand for. Each triangle of the mesh asks the nearest of its piece
+/// What `light_of` found out, as `Left` keeps it.
+struct Lit { light: Vec<u8> = [], tone: Vec<u8> = [], far: f32, shape: f32 }
+/// How much brighter the vertices that are left have to be: the shade that a model is baked with is deepest in its corners and gaps, a collapse keeps corners and gives up what lies
+/// light between them, and what is left would be too dark, or too light where the dark places went. They have to be so bright for the surface to be as bright as that which they stand for. Each triangle of the mesh asks the nearest of its piece
 /// that is left and looks the same way; what the corners of that one lack or have too much, they share as they lie to it. Nothing for a mesh without colours. With it comes how far off
 /// the level is, and how far its surface alone lies, for all but the worst hundredths of the surface: how far away that nearest place is, or, where it is turned or shaded otherwise, how small the triangle has to be seen
 /// for that to be lost. `gfx` judges the levels that it makes itself by the same rule.
-fn light_of(m: geo.Mesh, wedge: [u32], piece: [u32]) -> (Vec<u8>, f32, f32) {
+fn light_of(m: geo.Mesh, wedge: [u32], piece: [u32]) -> Lit {
     let plain = m.color.len() == 0
     let bright: Vec<f32> = if plain { Vec.filled(m.vertex_count(), 1.0f32) } else { [m.color[i * 4] * 0.2126 + m.color[i * 4 + 1] * 0.7152 + m.color[i * 4 + 2] * 0.0722 for i in 0..m.vertex_count()] }
     let light: Vec<f32> = Vec.filled(m.vertex_count(), 1.0f32)
+    // No corner gets brighter than the brightest of its piece: it would glow, and a file would cut it off at white. Its neighbours make up for it.
+    let most: Vec<f32> = Vec.filled(m.vertex_count(), 3.9f32)
     // What a triangle of the mesh asks for: whom, how that one's corners lie to it, how large it is and how bright.
     let asks: Vec<(u64, math.Vec3, f32, f32)> = []
     // How far off each is, squared, and how large. The first belong to `asks`, one each; the others found nobody.
@@ -694,6 +712,11 @@ fn light_of(m: geo.Mesh, wedge: [u32], piece: [u32]) -> (Vec<u8>, f32, f32) {
         let corners = [(m.at(wedge[t * 3].to_u64()), m.at(wedge[t * 3 + 1].to_u64()), m.at(wedge[t * 3 + 2].to_u64())) for t in from..to]
         let up = [c.1.sub(c.0).cross(c.2.sub(c.0)).normalize_or_zero() for c in corners]
         let (first, end) = (runs[r].from.to_u64(), if r + 1 < runs.len() { runs[r + 1].from.to_u64() } else { m.triangle_count() })
+        if !plain {
+            let top: f32 = 0.0
+            for i in m.idx[first * 3..end * 3] { top = fmax(top, bright[i.to_u64()]) }
+            for i in wedge[from * 3..to * 3] { most[i.to_u64()] = (top / fmax(bright[i.to_u64()], 0.001)).clamp(1.0, 3.9) }
+        }
         let by = (end - first) * (to - from) / LIGHT_PAIRS + 1
         let t = first
         while t < end {
@@ -726,7 +749,7 @@ fn light_of(m: geo.Mesh, wedge: [u32], piece: [u32]) -> (Vec<u8>, f32, f32) {
     }
     if plain {
         gaps.append_copy(none)
-        return ([], farthest(mut gaps), farthest(mut bare))
+        return Lit { far: farthest(mut gaps), shape: farthest(mut bare) }
     }
     for _ in 0..LIGHT_ROUNDS {
         let (want, have): (Vec<f32>, Vec<f32>) = (Vec.filled(light.len(), 0.0f32), Vec.filled(light.len(), 0.0f32))
@@ -739,7 +762,7 @@ fn light_of(m: geo.Mesh, wedge: [u32], piece: [u32]) -> (Vec<u8>, f32, f32) {
                 have[at[k]] += area * share[k] * now
             }
         }
-        for i in 0..light.len() { if have[i] > 0.0 && want[i] > 0.0 { light[i] = (light[i] * want[i] / have[i]).clamp(0.25, 3.9) } }
+        for i in 0..light.len() { if have[i] > 0.0 && want[i] > 0.0 { light[i] = (light[i] * want[i] / have[i]).clamp(0.25, most[i]) } }
     }
     for i in 0..asks.len() {
         let (t, w, area, b) = asks[i]
@@ -751,9 +774,35 @@ fn light_of(m: geo.Mesh, wedge: [u32], piece: [u32]) -> (Vec<u8>, f32, f32) {
     let seen = Vec.filled(light.len(), false)
     for i in wedge { if !seen[i.to_u64()] {
         seen[i.to_u64()] = true
-        out.push((light[i.to_u64()].log2() * 64.0 + 128.0).round().to_u8())
+        out.push(gained(light[i.to_u64()]))
     } }
-    (out, farthest(mut gaps), farthest(mut bare))
+    let tone = tones_of(m, wedge, piece, light_at(wedge, out, light.len()) ?? [])
+    Lit { light: move out, tone: move tone, far: farthest(mut gaps), shape: farthest(mut bare) }
+}
+/// How much more red, green and blue each piece that is left has to be, to have the colour on average that it had: corners pass on how bright a place was, but not its hue, and
+/// where few triangles are left they stand for more or less of the surface than `light_of` thinks.
+fn tones_of(m: geo.Mesh, wedge: [u32], piece: [u32], light: [f32]) -> Vec<u8> {
+    let (runs, out): (Vec<geo.Piece>, Vec<u8>) = (runs_of(m), [])
+    let to: u64 = 0
+    while to < piece.len() {
+        let (from, r) = (to, piece[to].to_u64())
+        while to < piece.len() && piece[to].to_u64() == r { to += 1 }
+        let end = if r + 1 < runs.len() { runs[r + 1].from.to_u64() } else { m.triangle_count() }
+        let (was, now) = (mean_colour(m, m.idx[runs[r].from.to_u64() * 3..end * 3], []), mean_colour(m, wedge[from * 3..to * 3], light))
+        for k in 0..3u32 { out.push(gained(if axis_of(now, k) > 0.0 { axis_of(was, k) / axis_of(now, k) } else { 1.0 })) }
+    }
+    out
+}
+/// The mean colour of triangles of a mesh by their area, each vertex `light` times as bright.
+fn mean_colour(m: geo.Mesh, idx: [u32], light: [f32]) -> math.Vec3 {
+    let (sum, all) = (math.Vec3.ZERO, 0.0f32)
+    for t in 0..idx.len() / 3 {
+        let v = [idx[t * 3].to_u64(), idx[t * 3 + 1].to_u64(), idx[t * 3 + 2].to_u64()]
+        let area = m.at(v[1]).sub(m.at(v[0])).cross(m.at(v[2]).sub(m.at(v[0]))).length()
+        all += area
+        for i in v { sum = sum.add(v3(m.color[i * 4], m.color[i * 4 + 1], m.color[i * 4 + 2]).scale(area * if light.len() > 0 { light[i] } else { 1.0f32 })) }
+    }
+    if all > 0.0 { sum.scale(1.0 / (all * 3.0)) } else { math.Vec3.ZERO }
 }
 /// How far off the surface is where all but `FAR_LEFT` of it is nearer: of each piece the distance squared, and its area.
 fn farthest(mut gaps: Vec<(f32, f32)>) -> f32 {
