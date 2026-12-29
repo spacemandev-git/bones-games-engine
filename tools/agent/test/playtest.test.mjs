@@ -11,7 +11,7 @@ import { start, ahead, loaded, unwanted, Link, forget } from '../link.mjs'
 import { Lab } from '../lab.mjs'
 import { load } from '../png.mjs'
 import { fromFile } from '../script.mjs'
-import { playtest, judged, signature, keepsAhead, bendSpeed, Pilot, helping, placing, hop, between } from '../playtest.mjs'
+import { playtest, judged, signature, keepsAhead, bendSpeed, Pilot, helping, placing, unled, hop, between } from '../playtest.mjs'
 
 let exe; before(async () => { exe = await build({ session: new Session('test-play') }, 'agent_demo', false) })
 /// Frame times are judged where they are what is tested, at `spike` and `late`. Everywhere else a slow frame says something about the programs beside this one, and is only told.
@@ -139,6 +139,7 @@ test('a pipeline first drawn with in the middle of play is no slow frame: player
 test('without copies of the game the same is found', async () => { const r = await playtest(ctx, 'agent_demo', { exe, copies: false, env: { BUG: 'unreachable' }, ...UNTIMED }); assert.deepEqual(r.findings.map(f => f.kind), ['goal not reached'], r.text); assert.equal(r.done.length, 1) })
 // "All coins" beside the coins: a goal that has no place waits until those that have one are played, and is then found done.
 test('a goal that is the sum of the others and is told first is reached after them', async () => { const r = await playtest(own('sum'), 'agent_demo', { exe, draw: false, env: { SUM: '1' } }); assert.ok(r.ok, r.text); assert.deepEqual(r.done.map(d => d[0]), ['lever', 'finish', 'all of it'], r.text) })
+test('who has a marker and is not reached for want of a player is told so', () => { assert.match(unled('fed', true, { player: null }), /^it has a marker, but the game does not tell where the player is/); assert.match(unled('fed', true, { player: [0, 0, 0] }), /no key moves the player/); assert.match(unled('fed', false, {}), /^it has no marker and no value named "fed distance"/) })
 test('a goal without a place is told how to give it one', () => { assert.match(placing('all coins') + helping('g', 'all coins', false, false), /^say where it is, every tick: agent\.marker\("all coins", PLACE\), for things to gather the nearest one that is left .*; or open the way/) })
 test('paths are written for every run', async () => { const r = await playtest(own('paths'), 'agent_demo', { exe, draw: false, paths: true }), t = readFileSync(own('paths').session.path('playtest', 'agent_demo-paths.txt'), 'utf8'); assert.match(r.text, /\npaths: /); assert.ok(t.split('\n').filter(l => /^run /.test(l)).length > 10); assert.equal(t.split('\n').filter(l => /^reached /.test(l)).length, 2) })
 test('without drawing goals and controls are still judged', async () => { const r = await playtest(ctx, 'agent_demo', { exe, draw: false, env: { BUG: 'dead' } }); assert.deepEqual(r.findings.map(f => f.kind), ['dead control'], r.text); assert.deepEqual(r.images, []); assert.match(r.text, /nothing was drawn/) })
