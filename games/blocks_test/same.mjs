@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process'
 
 if (process.argv[2] === 'wasm') {
   const m = new WebAssembly.Module(readFileSync('build/web/blocks_test/game.wasm')), none = {}
-  for (const i of WebAssembly.Module.imports(m)) (none[i.module] ??= {})[i.name] = () => { throw new Error(`${i.name} is not there`) }
+  for (const i of WebAssembly.Module.imports(m)) (none[i.module] ??= {})[i.name] = i.kind === 'memory' ? new WebAssembly.Memory({ initial: 512, maximum: 65536, shared: true }) : () => { throw new Error(`${i.name} is not there`) }
   const e = new WebAssembly.Instance(m, none).exports
   for (let id = 0n; id < 128n; id++) console.log(`${BigInt.asUintN(64, e.blocks_run(id))}`)
   process.exit(0)
