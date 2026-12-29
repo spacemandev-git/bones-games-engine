@@ -371,7 +371,7 @@ function full(x, most = FULL) {
   if (x.kind === 'fn') out.push(x.sig.replace(/^pub /, ''))
   else if (x.kind === 'const') out.push(x.sig.length > 2500 ? x.sig.slice(4, 2500) + ' …' : x.sig.slice(4))
   else {
-    const shown = x.fields.filter(f => f.pub), every = groups(p.items).find(g => g.items[0] === x)?.items.filter(y => y.kind === 'fn' && !y.inside) ?? [], fns = every.filter(y => !onPage(y)).sort((a, b) => b.games - a.games || b.use - a.use)
+    const shown = x.fields.filter(f => f.pub), every = groups(p.items).find(g => g.items[0] === x)?.items.filter(y => y.kind === 'fn') ?? [], fns = every.filter(y => !onPage(y)).sort((a, b) => b.games - a.games || b.use - a.use)
     paged = every.filter(onPage); if (most === FULL && every.length && every.length <= FEW) most = ROOMY
     const whole = f => f.text ?? `${f.name}: ${f.type}${f.def === undefined ? '' : ' = ' + f.def}`, wide = shown.reduce((n, f) => n + whole(f).length + (f.doc ? f.doc.length + 14 : 2), 0) + fns.reduce((n, y) => n + row(y, 3).length + 3, 0)
     // In full when it fits. Else what games use most keeps its comment, in the order of the source, and the rest is told shortly: fields a third, calls the rest.
