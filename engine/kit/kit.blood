@@ -284,6 +284,7 @@ pub struct Kit {
     again: u32 = 0
     caught: bool = false
     sounds: Vec<Known> = []
+    voices: Voices = Voices {}
     bursts: Vec<Burst> = []
     awaited: Vec<Awaited> = []
     /// For chance in the rules: `logic.Rng.new(k.seed, "loot")`. Another number at every start, and always 1 for tools, tests and pictures: two playtests of one game are the same game.
@@ -301,6 +302,8 @@ pub struct Kit {
     spots: Marks = Marks {}
     offers: Offers = Offers {}
     song: Option<mixer.Voice> = Option.None
+    /// The name of the tune that plays, if one does.
+    tuned: str = ""
     /// Characters made so far: what was asked for, and the models.
     casts: Vec<(str, cast.Cast, Vec<u32>)> = []
     /// Pictures of cloth and hair that they share.
@@ -600,6 +603,7 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
     if !k.drawn && !k.agent.recording() && !k.agent.senses() { k.drawn = k.has_screens && k.aside || k.offers.open || k.pad.hit.any({ h => h }) || pressed_in(k.app.input) }
     if unseen { for h in mut k.pad.hit { h = false } }
     if held.videos() { k.play_videos() }
+    if held.streams() && !k.voices.says.is_empty() { k.go_on_saying() }
     if !k.seats.is_empty() { k.gather() }
     let playing = k.menu == .Play
     if playing && k.desc.stick_points && !k.aside {
@@ -622,6 +626,7 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
         for b in k.settings.bindings.list { if b.pad < 15 { k.agent.pad(b.action, b.pad) } }
         k.agent.heading(k.rig.heading())
         if k.desc.mouse_look { k.agent.mouse_look(LOOK) }
+        if k.spots.list.len() > 0 { k.tell_spots() }
         k.agent.note("menu", match k.menu { .Title => "title", .Play => "play", .Pause => "pause", .Settings => "settings", .Over => "over", .Page => "page" })
         if k.agent.command("restart") { k.start() }
         for m in [("title", Menu.Title), ("pause", Menu.Pause), ("settings", Menu.Settings), ("over", Menu.Over), ("page", Menu.Page), ("play", Menu.Play)] { if k.agent.command("menu ${m.0}") {
@@ -824,6 +829,7 @@ pub fn Kit.start(mut k: Kit) {
     for r in mut k.rooms { r.whose = .None }
     k.fresh = true
     k.ticks = 0
+    k.hush()
     k.go(.Play)
 }
 /// Whether time goes on behind the page that is open.
@@ -1053,6 +1059,7 @@ fn Kit.lens(mut k: Kit) -> gfx.Camera {
 /// Text in every language, see `ui.Canvas.speak`: call it each drawn frame when the interface is complete, right before `show`
 /// (or `open_scene`, or `show_flat`). Games that only write Latin, Greek and Cyrillic leave it out and stay smaller.
 pub fn Kit.speak(mut k: Kit) needs { rhi.Host, plat.Plat } {
+    if held.streams() { k.show_words() }
     if held.signs() { k.put_signs() }
     if k.reel.is_some() { k.show_offer() } else if !k.app.veiled { k.menus() }
     k.ui.finish()
@@ -1147,6 +1154,14 @@ fn Kit.weather_for(mut k: Kit, w: u32, h: u32, cam: gfx.Camera) -> gfx.Environme
         e.open = true
         e.fog_density = 0.0
         e.fog_hues = false
+        if k.cosmos[0].airless {
+            e.skylight = AIRLESS_FILL
+            // Effects read these three, surfaces the sky.
+            e.zenith = AIRLESS_SHADE
+            e.horizon = AIRLESS_SHADE
+            e.ground = AIRLESS_SHADE
+            if k.scene_width.is_none() { e.sun_width = AIRLESS_SUN }
+        }
     }
     if k.air_now is .Some(a) { e.wetness = std.f32.max(e.wetness, a.wet) }
     if k.worn_look is .Some(q) {
@@ -1274,6 +1289,7 @@ pub fn Kit.close_scene(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, plat.Plat }
 /// `sprite.Painter`: call it instead of `show`.
 pub fn Kit.show_flat(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, plat.Plat } {
     k.ui.whole()
+    if held.streams() && !k.spoke { k.show_words() }
     if held.signs() { if !k.spoke { k.put_signs() } }
     k.renew_images()
     if k.reel is .Some(r) {
@@ -1344,6 +1360,27 @@ fn Kit.listen(mut k: Kit) needs { rhi.Host, plat.Plat } {
 //# Music, texts and files
 /// Turns the music up or down in energy, 0..1.
 pub fn Kit.intensity(mut k: Kit, x: f32) { if k.song is .Some(v) { k.mix.intensity(v, x) } }
+/// Plays a tune that is written as text, such as those of `library/tunes`; `bones sound render FILE.tune` tells what is in it. What played before gives way within four bars, in time, and hands
+/// on its intensity and layers. With the name of the tune that plays already nothing happens, so a game may say it every tick.
+pub fn Kit.tune(mut k: Kit, name: str, text: str) {
+    if k.tuned == name { return }
+    k.tuned = name.clone()
+    match mixer.Song.parse(text) {
+        .Ok(s) => {
+            if k.agent.on { return }
+            let p = mixer.Player.new(s.clone())
+            k.song = .Some(if k.song is .Some(v) { k.mix.change_music(v, move p, mixer.Change { how: .Fade }) } else { k.mix.play_music(move p) })
+        }
+        .Err(why) => k.app.mistake("tune $name: ${why.replace("\n", "; ")}")
+    }
+}
+/// Turns a layer of the tune on or off, from the next bar on: the voices `with danger` and `without danger`.
+pub fn Kit.layer(mut k: Kit, name: str, on: bool) {
+    let .Some(v) = k.song else { return }
+    if k.mix.layer(v, name, on) || k.missed.contains("layer $name") { return }
+    k.missed.push("layer $name")
+    k.app.mistake("the tune ${k.tuned} has no layer $name; a voice of it says 'with $name' or 'without $name'")
+}
 fn ear_at(v: seq.View, boom: f32, ears: Ears) -> mixer.Listener { mixer.Listener { pos: if ears == .Subject { v.eye.add(v.forward().scale(boom)) } else { v.eye }, forward: v.forward(), up: v.up() } }
 /// How often the player began a round over in a menu: "Restart" in a match means more than that, see `lobby`.
 pub fn Kit.restarts(k: Kit) -> u32 { k.again }
@@ -1386,7 +1423,10 @@ fn Kit.menus(mut k: Kit) needs { plat.Plat } {
                 .Resume => k.go(.Play)
                 .Restart => k.start_over()
                 .Settings => k.open_settings(.Pause)
-                .Quit => k.go(.Title)
+                .Quit => {
+                    k.hush()
+                    k.go(.Title)
+                }
             }
         }
         .Settings => {
@@ -1469,8 +1509,10 @@ pub fn Kit.controls(mut k: Kit) -> str {
 pub fn Kit.keys(mut k: Kit, name: str) -> str { if k.ui.touch && !k.desc.touch_controls { "" } else if k.shares > 1 { k.own_key(name) } else { k.ui.control(k.settings.bindings, name) } }
 /// Where a file of the game is, natively and in the browser.
 pub fn Kit.path(k: Kit, file: str) -> str needs { plat.Plat } {
-    if file.starts_with("/") || plat.Plat.is_web() != 0 || k.desc.assets.is_empty() || (app.env("BONES_ASSETS").is_some() && !k.desc.assets.starts_with("/")) { file.clone() } else { "${k.desc.assets}/$file" }
+    if full_path(file) || plat.Plat.is_web() != 0 || k.desc.assets.is_empty() || (app.env("BONES_ASSETS").is_some() && !full_path(k.desc.assets)) { file.clone() } else { "${k.desc.assets}/$file" }
 }
+/// Whether a path begins at the top of a disk: with a slash, or as Windows writes it, `C:/` or `C:\`.
+fn full_path(path: str) -> bool { path.starts_with("/") || path.len() > 2 && std.text.is_ascii_alpha(path.byte(0)) && path.byte(1) == ':' && (path.byte(2) == '/' || path.byte(2) == '\\') }
 /// Loads what the player chose last time. Call once, after the last `bind`.
 pub fn Kit.ready(mut k: Kit) needs { plat.Plat } {
     let v: Vec<u8> = Vec.filled(32768, 0u8)

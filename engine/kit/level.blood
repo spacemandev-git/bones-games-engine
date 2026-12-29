@@ -105,6 +105,8 @@ const THINNING: f32 = 6000.0
 /// It follows its file while the game runs and rebuilds only what an edit changed.
 pub struct Level {
     pub world: phys.World
+    /// Air and weight, as the block `sky` says.
+    nature: geo.Nature = geo.Nature {}
     pub schemas: scene.Schemas
     /// Heights of the ground, or none when the scene has no `terrain`.
     pub ground: Option<geo.Heights> = Option.None
@@ -1159,6 +1161,8 @@ fn Level.hull_for(mut l: Level, part: str, m: geo.Mesh, size: math.Vec3, by: f32
 fn Level.learn(l: Level, mut k: Kit, name: str, file: str, words: str) needs { plat.Plat } {
     if file.is_empty() {
         k.sound(name, words)
+    } else if file.ends_with(".tune") {
+        k.tune(name, l.text_of(file))
     } else if file.ends_with(".sfx") {
         match mixer.Recipe.parse(l.text_of(file)) {
             .Ok(r) => k.add_sound(name, r)
@@ -1421,6 +1425,10 @@ fn Level.waters(l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host } {
     }
     k.pools.set(all)
 }
+/// Air and weight of the world under this block `sky`.
+fn nature_of(s: scene.Schemas, b: scene.Block) -> geo.Nature {
+    geo.Nature { air: if b.has("air") { s.num(b, "air") } else if b.raw("look") == "airless" { 0.0 } else { 1.0 }, weight: s.num(b, "weight") }
+}
 /// The scene's `sun` and `sky` blocks set the kit's; without them the kit keeps its own.
 fn Level.weather(mut l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host, plat.Plat } {
     let path = ""
@@ -1432,11 +1440,12 @@ fn Level.weather(mut l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host, plat
     let s = l.schemas
     if held.drawn() { k.dress.scene = style_of(f) }
     let look = ""
-    for i in f.items { if i.block("sky") is .Some(b) { look = if b.raw("look") == "none" || (held.space() && b.raw("look") == "space") { "" } else { b.raw("look").to_owned() } } }
+    for i in f.items { if i.block("sky") is .Some(b) { look = if b.raw("look") == "none" || (held.space() && (b.raw("look") == "space" || b.raw("look") == "airless")) { "" } else { b.raw("look").to_owned() } } }
     if !look.is_empty() { k.wear_named(look) } else if !l.look_was.is_empty() { k.wear_named(if k.desc.look.is_empty() { "fair" } else { k.desc.look.clone() }) }
     l.look_was = look.clone()
     k.scene_width = .None
     k.scene_black = .None
+    let nature = geo.Nature {}
     for i in f.items {
         if i.block("sun") is .Some(b) {
             let (a, h) = (s.num(b, "azimuth"), s.num(b, "height"))
@@ -1451,6 +1460,7 @@ fn Level.weather(mut l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host, plat
             if b.has("width") { k.scene_width = .Some(k.env.sun_width) }
         }
         if i.block("sky") is .Some(b) {
+            nature = nature_of(s, b)
             k.env.zenith = s.color(b, "zenith")
             k.env.horizon = s.color(b, "horizon")
             k.env.ground = s.color(b, "ground")
@@ -1473,6 +1483,10 @@ fn Level.weather(mut l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host, plat
             strength = s.num(b, "bounce")
         }
     }
+    // A game that never says it may set the pull of its world itself.
+    if nature.weight != l.nature.weight { l.world.gravity = nature.gravity() }
+    l.nature = nature
+    k.fx.live_in(nature)
     if !l.baking { l.lighting(mut k, path, strength) }
 }
 /// The first bake of a level, or what an earlier visit made of the very same places.
@@ -1542,6 +1556,8 @@ pub fn Level.step(mut l: Level, mut k: Kit, who: math.Vec3) needs { std.tasks.Ta
             l.world.move_to(d.body, pos.add(rot.mul_vec3(s.pos)), rot.mul(s.rot))
         }
     }
+    // Whoever of them says a recording, see `Kit.say`, moves the lips.
+    if held.people() && held.streams() { for x in mut l.things { for n in mut x.folk { n.look.face = k.speaker(n.name, n.pos.add(math.Vec3.new(0.0, n.look.height() + 0.12, 0.0))) } } }
     l.people(who)
     for x in mut l.things { if x.loose != NONE { x.loose_was = .Some(l.world.transform(x.loose)) } }
     if !held.wrecks() || l.wrecks.is_empty() { l.world.step() } else {
@@ -1563,7 +1579,9 @@ fn Level.people(mut l: Level, who: math.Vec3) needs { std.tasks.Tasks } {
     if !held.people() { return }
     let .Some(mesh) = l.mesh else { return }
     let walking = false
+    let weight = geo.weight_of(l.world.gravity)
     for x in mut l.things { for n in mut x.folk {
+        n.walker.weight = weight
         let want = anim.Move { forward: 0.0 }
         let close = n.pos.distance(who) < 2.4
         if n.agent != NONE {

@@ -85,7 +85,7 @@ fill('<!-- @PLAY@ -->', cards.length ? `<ul class="demos${cards.length > 2 ? ' l
 {
   const packages = readdirSync('engine').filter(d => existsSync(`engine/${d}/package.blood`)), bones = [...html.matchAll(/<li data-img[^>]*>.*?<h4><a [^>]*>(\w+)<\/a>/g)].map(m => m[1]), odd = [...packages.filter(p => !bones.includes(p)), ...bones.filter(b => !packages.includes(b))]
   if (odd.length) throw Error(`site/index.html: the spine and engine/ do not agree about ${odd.join(', ')}`)
-  const { entries } = JSON.parse(readFileSync('library/index.json', 'utf8')), n = k => entries.filter(e => e.kind === k).length
+  const entries = JSON.parse(readFileSync('library/index.json', 'utf8')).entries.filter(e => e.kind !== 'tunes'), n = k => entries.filter(e => e.kind === k).length
   for (const [mark, v] of [['PACKAGES', packages.length], ['THINGS', entries.length], ['MODELS', n('models')], ['MATERIALS', n('materials')], ['DECALS', n('decals')], ['EFFECTS', n('effects')], ['SOUNDS', n('sounds')]]) html = html.replaceAll(`@${mark}@`, v)
 }
 fill('@VERSION@', JSON.parse(readFileSync('package.json', 'utf8')).version)

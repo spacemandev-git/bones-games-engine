@@ -79,7 +79,7 @@ export function unsaid(symbols, told = {}, privacy = PRIVACY) {
 }
 
 const FRAMES = ['UIKit', 'Foundation', 'CoreFoundation', 'CoreGraphics', 'CoreText', 'QuartzCore', 'Metal', 'AVFoundation', 'AudioToolbox', 'CoreAudio', 'CoreMedia', 'CoreVideo', 'GameController', 'CoreHaptics', 'ImageIO', 'UniformTypeIdentifiers', 'OpenGLES']
-const SOURCES = ['tools/ios/main.c', ...['platform.c', 'pads.c', 'link.c', 'net.c', 'ios.m'].map(f => `engine/plat/native/${f}`), 'engine/rhi/native/gpu.c', 'engine/rhi/native/film.c', 'engine/rhi/native/film_apple.m']
+const SOURCES = ['tools/ios/main.c', ...['platform.c', 'pads.c', 'link.c', 'net.c', 'ask.c', 'ask.m', 'ios.m'].map(f => `engine/plat/native/${f}`), 'engine/rhi/native/gpu.c', 'engine/rhi/native/film.c', 'engine/rhi/native/film_apple.m']
 /// The project of Xcode, whole: one target, whose library lies in lib-iphoneos and lib-iphonesimulator beside it.
 export function project(a, signer) {
   let n = 0; const objects = {}, add = o => { const id = (++n).toString(16).toUpperCase().padStart(24, '0'); objects[id] = o; return id }, say = v => Array.isArray(v) ? `(${v.map(say).join(', ')})` : typeof v === 'object' ? `{${Object.entries(v).map(([k, x]) => `${say(k)} = ${say(x)};`).join(' ')}}` : /^[A-Za-z0-9_./]+$/.test(v) ? String(v) : `"${String(v).replace(/[\\"]/g, '\\$&').replaceAll('\n', '\\n')}"`

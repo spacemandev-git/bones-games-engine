@@ -6,5 +6,3 @@
 ### Changed
 - `realm`: `AccountsDesc.workers: 0` counts as 1. Before, nobody could log in to such a realm, and whoever tried waited without an answer.
 - `realm`: recordings have version 2, for the time of day is in them. Those of before still play; a server from before does not read the new ones.
-### Known limits
-- `realm.Pass.Signed`: a native game has no way in Bones to ask a site over HTTPS; it needs its own. In a browser `plat.Plat.file_start("/note?caller=…")` asks the page's own site.

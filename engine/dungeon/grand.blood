@@ -1,0 +1,272 @@
+/// Halls that are round, courts under the open sky, galleries: the forms and plans of a `grand` level.
+namespace dungeon
+
+/// The form of a room. `Old` is what `Dig.carve` makes of a size.
+@derive(Copy, Eq) enum Form { Old, Plain, Round, Eight, Cross, Ell, Apse, Piers, Chapels, Nave, Court, Sanctum, Cave }
+/// The plans of a grand level: the goal's hall alone in the middle, a walk round it; a court with the rooms round it and the goal's hall behind; a long hall with
+/// aisles and rooms beside it; a round hall where all ways meet.
+const GRAND: [str; 4] = ["citadel", "cloister", "nave", "rotunda"]
+fn Recipe.is_grand(r: Recipe) -> bool { r.grand || known(GRAND, r.plan) }
+/// Rock that stands lower than the ceiling, in metres over the floor: the kerb round a bed, a pier under a gallery.
+@derive(Copy) pub struct Block { pub area: u32, pub storey: u32, pub x0: i32, pub z0: i32, pub x1: i32, pub z1: i32, pub high: f32 }
+/// How high the kerb of a bed is.
+const KERB: f32 = 0.5
+
+/// Rooms of so many forms before one comes again: those one remembers, and small ones between them.
+struct Forms { marks: Vec<Form>, small: Vec<Form>, i: u64 = 0, j: u64 = 0 }
+fn Dig.forms(mut d: Dig) -> Forms {
+    let f = Forms { marks: [Form.Round, Form.Court, Form.Chapels, Form.Piers, Form.Cross], small: [Form.Eight, Form.Plain, Form.Round, Form.Ell, Form.Apse] }
+    d.dice.shuffle(mut f.marks)
+    d.dice.shuffle(mut f.small)
+    f
+}
+fn Forms.next(mut f: Forms, mark: bool) -> Form {
+    if mark { f.i += 1; f.marks[(f.i - 1) % f.marks.len()] } else { f.j += 1; f.small[(f.j - 1) % f.small.len()] }
+}
+/// Across and along, for a form. What is round is as long as wide, or nearly so, and odd, so that it has a middle.
+fn Dig.sides_of(mut d: Dig, form: Form, mark: bool) -> (i32, i32) {
+    let (p, small) = (d.plan, d.plan.least)
+    let k = d.dice.between(0, 1)
+    match form {
+        .Round => if mark { let w = 11 + 2 * k; (w, w) } else { let w = 7 + 2 * k; (w, w) }
+        .Court => { let w = 11 + 2 * k; (w, w) }
+        .Chapels => { let q = (p.way + 5, 15 + 4 * k); if d.dice.chance(0.5) { q } else { (q.1, q.0) } }
+        .Piers => { let q = (9i32, 9 + 3 * k); if d.dice.chance(0.5) { q } else { (q.1, q.0) } }
+        .Cross => (11 + k, 11 + d.dice.between(0, 1))
+        .Ell => (d.dice.between(small + 2, small + 4), d.dice.between(small + 2, small + 4))
+        .Apse => { let q = (7i32, 9 + k); if d.dice.chance(0.5) { q } else { (q.1, q.0) } }
+        _ => (d.dice.between(small - 1, small + 2), d.dice.between(small - 1, small + 2))
+    }
+}
+fn odd(x: i32) -> i32 { x / 2 * 2 + 1 }
+/// The goal's hall: as large as the level is.
+fn Dig.sanctum(mut d: Dig, all: u64) -> i32 { odd(std.num.clamp(10 + (all / 4).to_i32() + d.dice.between(0, 2), 11, 17)) }
+fn Frame.formed(f: Frame, size: Size, form: Form, a: i32, l: i32, u: f32, v: f32) -> Slot { Slot { form, ..f.slot(size, a, l, u, v) } }
+
+/// The plan of a grand storey: what the level is known by first, then rooms along the rim, then what is over.
+fn Dig.grand(mut d: Dig, mut q: Scheme, f: Frame, plan: str, mut left: u64, all: u64, drawn: bool) {
+    let bag = d.forms()
+    let top = q.slots[0].w.to_f32() * 0.5
+    let mid = -1i32
+    if plan == "citadel" && !drawn {
+        let at = f.at(f.w * 0.5, f.h * 0.5)
+        q.slots[0].x = at.0
+        q.slots[0].z = at.1
+        q.court = true
+    } else {
+        mid = 1
+        let v = (f.h - 2.0 - top * 2.0) * 0.5
+        if plan == "nave" {
+            let l = std.num.clamp((f.h * 0.56).to_i32() / 4 * 4 + 1, 21, 33)
+            // Beside the middle: the hall of the goal looks along the other side.
+            q.slots.push(f.formed(.Hall, .Nave, 13, l, f.w * 0.36, f.h * 0.44))
+        } else {
+            let w = if plan == "cloister" { 17 + 2 * d.dice.between(0, 1) } else { 17i32 }
+            if all < 11 { w -= 2 }
+            q.slots.push(f.formed(.Hub, if plan == "cloister" { .Court } else { .Round }, w, w, f.w * 0.5, v.max(w.to_f32() * 0.5 + 10.0)))
+        }
+        left -= 1
+    }
+    // Two or three rooms lie aside, off the way round.
+    let aside: u64 = if left > 8 { 3 } else if left > 5 { 2 } else { 1 }
+    let ring = d.along_rim(mut q, f, mut left, aside, mut bag, mid >= 0 || drawn)
+    let n = ring.len()
+    if n == 0 { return }
+    q.tour.push(0)
+    for i in ring { q.tour.push(i) }
+    if mid >= 0 {
+        // The middle is come to from the rooms at its sides and from the one across from the goal, never from the goal itself.
+        if plan == "nave" { q.links.push((1, ring[n / 2])); q.links.push((1, ring[n - 1])); if n > 4 { q.links.push((1, ring[n / 4])) } } else {
+            q.links.push((1, ring[n / 2]))
+            if n > 3 { q.links.push((1, ring[n / 4])); q.links.push((1, ring[n - 1 - n / 4])) }
+        }
+        q.rim = ring.clone()
+    }
+    for _i in 0..left {
+        let form = bag.next(false)
+        let e = d.sides_of(form, false)
+        let k = q.slots.len()
+        q.slots.push(f.formed(if form == .Plain { .Cell } else { .Room }, form, e.0, e.1, d.dice.span(0.1, 0.9) * f.w, d.dice.span(0.1, 0.9) * f.h))
+        q.slots[k].gap = 3
+    }
+}
+/// Rooms round the rim, all but `keep`, beginning beside the goal's hall. Every other one or so is one to remember. With `top` a part of the rim is the goal's own.
+fn Dig.along_rim(mut d: Dig, mut q: Scheme, f: Frame, mut left: u64, keep: u64, mut bag: Forms, top: bool) -> Vec<u64> {
+    let m: f32 = 7.5
+    let around = 2.0 * (f.w + f.h - 4.0 * m)
+    let own = if top { q.slots[0].w.to_f32() + 5.0 } else { 0.0 }
+    let made: Vec<(Form, i32, i32)> = []
+    let sum: f32 = own
+    let turn = d.dice.below(2)
+    while left > keep {
+        let mark = (made.len().to_u32() + turn) % 2 == 0 || (made.len() % 5 == 3)
+        let form = bag.next(mark)
+        let e = d.sides_of(form, mark)
+        let long = (e.0 + e.1).to_f32() * 0.5 + 4.0
+        if made.len() >= 3 && sum + long > around { break }
+        made.push((form, e.0, e.1))
+        sum += long
+        left -= 1
+    }
+    let spare = ((around - sum) / made.len().to_f32()).max(0.0)
+    let (t, out): (f32, Vec<u64>) = (own * 0.5, [])
+    for e in made {
+        let long = (e.1 + e.2).to_f32() * 0.5 + 4.0 + spare
+        let at = f.on_rim(m, (t + long * 0.5).clamp(0.0, around))
+        t += long
+        out.push(q.slots.len())
+        q.slots.push(f.formed(if e.0 == .Plain { .Cell } else if e.1 * e.2 > 90 { .Large } else { .Room }, e.0, e.1, e.2, at.0, at.1))
+    }
+    out
+}
+
+/// Whether a tile lies in the round that fills w by l tiles.
+fn in_round(i: i32, j: i32, w: i32, l: i32) -> bool {
+    let (a, b) = ((2 * i + 1 - w).to_f32() / w.to_f32(), (2 * j + 1 - l).to_f32() / l.to_f32())
+    a * a + b * b <= 1.0
+}
+/// Takes rock back into a room that was dug as a rectangle, until it has its form.
+fn Dig.shape_room(mut d: Dig, form_: Form, id: u32, s: u32, x: i32, z: i32, w: i32, l: i32) {
+    let (least, mine) = (std.num.min(w, l), d.plan.cut == 1.0)
+    let form = if mine && form_ != .Court && form_ != .Nave && form_ != .Plain && form_ != .Sanctum { Form.Cave } else { form_ }
+    let (large, arm) = (least >= 13, d.plan.way + 2)
+    let gone: Vec<(i32, i32)> = []
+    match form {
+        .Round | .Sanctum => {
+            if least < 7 { return }
+            for j in 0..l { for i in 0..w { if !in_round(i, j, w, l) { gone.push((i, j)) } } }
+            d.areas[id.to_u64()].round = true
+            if form == .Sanctum {
+                // Four piers of two by two, or of one where that is too much.
+                let t: i32 = if least >= 15 { 2 } else { 1 }
+                let (a, b) = ((w.to_f32() * 0.22).round().to_i32(), (l.to_f32() * 0.22).round().to_i32())
+                // Not cornerwise at the wall, whose outline would take them in.
+                while !in_round(a - 1, b - 1, w, l) { a += 1; b += 1 }
+                for j in 0..t { for i in 0..t { for q in [(a + i, b + j), (w - 1 - a - i, b + j), (a + i, l - 1 - b - j), (w - 1 - a - i, l - 1 - b - j)] { d.pier(id, s, x, z, q, false) } } }
+            } else if large {
+                // Four in a ring or eight, four metres from the wall.
+                let r = least.to_f32() * 0.5 - 3.5
+                let (far, near) = if least >= 17 { (0.92f32, 0.38f32) } else { (0.71f32, 0.71f32) }
+                let (a, b) = ((w.to_f32() * 0.5 - 0.5 - r * far).round().to_i32(), (w.to_f32() * 0.5 - 0.5 - r * near).round().to_i32())
+                for q in [(a, b), (b, a), (w - 1 - a, b), (w - 1 - b, a), (a, l - 1 - b), (b, l - 1 - a), (w - 1 - a, l - 1 - b), (w - 1 - b, l - 1 - a)] { if d.at(s, x + q.0, z + q.1) != 0 { d.pier(id, s, x, z, q, true) } }
+            }
+        }
+        .Eight => { let c = std.num.max((least * 3 + 5) / 10, 1); if least - 2 * c >= d.plan.way { for j in 0..l { for i in 0..w { if std.num.min(i, w - 1 - i) + std.num.min(j, l - 1 - j) < c { gone.push((i, j)) } } } } }
+        .Cross => {
+            let (cw, cl) = (std.num.min((w - arm) / 2, w * 3 / 10), std.num.min((l - arm) / 2, l * 3 / 10))
+            d.cut_corners(s, x, z, w, l, cw, cl, 15)
+        }
+        .Ell => if w > arm + 1 && l > arm + 1 { d.cut_corners(s, x, z, w, l, w - arm - 1, l - arm - 1, 1u32 << d.dice.below(4)) }
+        .Apse => {
+            // One end of the longer way is half a round.
+            let far = d.dice.chance(0.5)
+            for j in 0..l { for i in 0..w {
+                let (u, v, r) = if w >= l { (if far { w - 1 - i } else { i }, j, l) } else { (if far { l - 1 - j } else { j }, i, w) }
+                if u < r / 2 && !in_round(u, v, r, r) { gone.push((i, j)) }
+            } }
+        }
+        .Piers => for j in 0..l { for i in 0..w {
+            let (a, b) = (std.num.min(i, w - 1 - i), std.num.min(j, l - 1 - j))
+            if (a == 2 && b % 3 == 2) || (b == 2 && a % 3 == 2) { d.pier(id, s, x, z, (i, j), false) }
+        } }
+        .Chapels | .Nave => {
+            let along = w >= l
+            let (long, short) = if along { (w, l) } else { (l, w) }
+            // Bays along both walls, three metres each, with a metre of wall between them; the same from both ends.
+            let first = (long - 3) % 4 / 2
+            for i in 0..long {
+                if (i - first + 4) % 4 != 3 || i < 3 || i > long - 4 { continue }
+                for j in [0i32, short - 1] { gone.push(if along { (i, j) } else { (j, i) }) }
+                if form == .Nave { for j in [3i32, short - 4] { d.pier(id, s, x, z, if along { (i, j) } else { (j, i) }, true) } }
+            }
+        }
+        .Court => {
+            // A walk all round, and a bed in the middle; round a large court piers between the two.
+            let walk = d.plan.way + 1
+            let bed: (i32, i32) = if large { (std.num.clamp(w - 14, 3, 5), std.num.clamp(l - 14, 3, 5)) } else { (w - 2 * walk, l - 2 * walk) }
+            if large { for j in 3..l - 3 { for i in 3..w - 3 {
+                let (a, b) = (std.num.min(i, w - 1 - i), std.num.min(j, l - 1 - j))
+                if (a == 3 && (b - 3) % 3 == 0 && b != l / 2) || (b == 3 && (a - 3) % 3 == 0 && a != w / 2) { d.pier(id, s, x, z, (i, j), true) }
+            } } }
+            if bed.0 >= 2 && bed.1 >= 2 {
+                let (i, j) = ((w - bed.0) / 2, (l - bed.1) / 2)
+                for b in 0..bed.1 { for a in 0..bed.0 { d.set(s, x + i + a, z + j + b, 0) } }
+                d.blocks.push(Block { area: id, storey: s, x0: x + i, z0: z + j, x1: x + i + bed.0, z1: z + j + bed.1, high: KERB })
+            }
+            d.areas[id.to_u64()].open = true
+            d.areas[id.to_u64()].role = "court"
+        }
+        .Cave => {
+            let p = [d.dice.unit() * 6.283, d.dice.unit() * 6.283, d.dice.unit() * 6.283]
+            for j in 0..l { for i in 0..w {
+                let (a, b) = ((2 * i + 1 - w).to_f32() / w.to_f32(), (2 * j + 1 - l).to_f32() / l.to_f32())
+                let t = std.f32.atan2(b, a)
+                // Ways to all four sides stay open.
+                if (2 * i + 1 - w).abs() <= arm || (2 * j + 1 - l).abs() <= arm { continue }
+                if a.hypot(b) > 0.88 + 0.12 * (2.0 * t + p[0]).sin() + 0.10 * (3.0 * t + p[1]).sin() + 0.06 * (5.0 * t + p[2]).sin() { gone.push((i, j)) }
+            } }
+            if large {
+                let (a, b) = ((w.to_f32() * 0.22).round().to_i32(), (l.to_f32() * 0.22).round().to_i32())
+                let shy = d.dice.below(4)
+                for k in 0..4u32 {
+                    if k == shy { continue }
+                    let (i0, j0) = (if k % 2 == 0 { a } else { w - 2 - a } + d.dice.between(-1, 0), if k < 2 { b } else { l - 2 - b } + d.dice.between(-1, 0))
+                    for j in 0..2i32 { for i in 0..2i32 { d.pier(id, s, x, z, (i0 + i, j0 + j), false) } }
+                }
+            }
+        }
+        _ => {}
+    }
+    for q in gone { d.set(s, x + q.0, z + q.1, 0) }
+    d.whole_room(id, s, x, z, w, l)
+}
+/// Fills what rock has cut off from the largest part of a room.
+fn Dig.whole_room(mut d: Dig, id: u32, s: u32, x: i32, z: i32, w: i32, l: i32) {
+    let me = (id + 1).to_u16()
+    let seen: Vec<bool> = Vec.filled((w * l).to_u64(), false)
+    let parts: Vec<Vec<(i32, i32)>> = []
+    for j in 0..l { for i in 0..w {
+        if seen[(j * w + i).to_u64()] || d.at(s, x + i, z + j) != me { continue }
+        seen[(j * w + i).to_u64()] = true
+        let part: Vec<(i32, i32)> = [(i, j)]
+        let k: u64 = 0
+        while k < part.len() {
+            for e in 0..4u32 {
+                let (p, q) = (part[k].0 + way_of(e).0, part[k].1 + way_of(e).1)
+                if p < 0 || q < 0 || p >= w || q >= l || seen[(q * w + p).to_u64()] || d.at(s, x + p, z + q) != me { continue }
+                seen[(q * w + p).to_u64()] = true
+                part.push((p, q))
+            }
+            k += 1
+        }
+        parts.push(part)
+    } }
+    let most: u64 = 0
+    for i in 1..parts.len() { if parts[i].len() > parts[most].len() { most = i } }
+    for i in 0..parts.len() { if i != most { for q in parts[i] { d.set(s, x + q.0, z + q.1, 0) } } }
+}
+/// A tile of rock left standing in a room. `edge`: under the edge of a gallery, if one is built there.
+fn Dig.pier(mut d: Dig, id: u32, s: u32, x: i32, z: i32, q: (i32, i32), edge: bool) {
+    d.set(s, x + q.0, z + q.1, 0)
+    if edge { d.blocks.push(Block { area: id, storey: s, x0: x + q.0, z0: z + q.1, x1: x + q.0 + 1, z1: z + q.1 + 1, high: 0.0 }) }
+}
+/// The corridor round a round hall, two metres of rock from it. Without ways round it stays open on one side.
+fn Dig.walk_about(mut d: Dig, node: u64, round: bool) -> bool {
+    let (q, w) = (d.nodes[node], d.plan.way + 1)
+    let (cx, cz) = ((q.x0 + q.x1).to_f32() * 0.5, (q.z0 + q.z1).to_f32() * 0.5)
+    let r = (q.x1 - q.x0).to_f32() * 0.5
+    let far = w + 2
+    let (x0, z0, x1, z1) = (q.x0 - far, q.z0 - far, q.x1 + far, q.z1 + far)
+    if x0 < 2 || z0 < 2 || x1 > d.n - 2 || z1 > d.n - 2 || !d.behind(q.storey, x0, z0, x1, z1, d.front.0) { return false }
+    let ring: Vec<(i32, i32)> = []
+    for z in z0..z1 { for x in x0..x1 {
+        let e = (x.to_f32() + 0.5 - cx).hypot(z.to_f32() + 0.5 - cz)
+        if e <= r + 2.15 || e > r + 2.0 + w.to_f32() { continue }
+        if !round && z < q.z0 && (x.to_f32() + 0.5 - cx).abs() < 2.0 { continue }
+        // A metre of rock stays between it and what is there: stairs would lie open to it.
+        for k in 0..9i32 { let t = d.at(q.storey, x + k % 3 - 1, z + k / 3 - 1); if t != 0 && t.to_u32() != q.area + 1 { return false } }
+        ring.push((x, z))
+    } }
+    for t in ring { d.set(q.storey, t.0, t.1, HALL) }
+    true
+}
