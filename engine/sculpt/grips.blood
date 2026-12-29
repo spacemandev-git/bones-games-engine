@@ -1,0 +1,95 @@
+namespace sculpt
+
+// Where a game takes hold of a finished thing: materials that are its own in the file, to look through (`clear=`) or to give another colour (`dye`), and places
+// with a name (`point`). All of it still lies on the one square of maps.
+
+/// What is dyed is painted nearly white, and its colour stands in the material: the game sets another one there.
+const PALE: f32 = 0.92
+/// Takes the colour out of the paint. What age does to it stays, and is dyed with the rest.
+fn Mat.paled(mut m: Mat) {
+    if !m.dye { return }
+    m.dyed = m.color.scale(1.0 / PALE).clamp(math.Vec3.splat(0.01), math.Vec3.ONE)
+    m.second = v3(m.second.x / m.dyed.x, m.second.y / m.dyed.y, m.second.z / m.dyed.z).min(math.Vec3.ONE)
+    m.color = math.Vec3.splat(PALE)
+}
+fn Mat.apart(m: Mat) -> bool { m.dye || m.clear > 0.0 }
+/// Only a part or plate of its own can have a material of its own; a mark is paint among other paint.
+fn Recipe.apart_whole(mut r: Recipe) fails { Bad } {
+    for p in mut r.parts { p.clear = r.mats[p.mat.to_u64()].clear > 0.0 }
+    for p in r.parts {
+        if p.flush && p.over >= 0 && r.mats[p.mat.to_u64()].apart() { fail Bad { why: "line ${p.line}: `${p.name}` is flush, a raised place of what is below it: only a plate of its own can be seen through or dyed. Leave `flush` away" } }
+        for t in p.stamps { if t.mat >= 0 && r.mats[t.mat.to_u64()].apart() { fail Bad { why: "line ${t.line}: `${t.word}` is a mark, and only a whole part or plate can be seen through or dyed: lay a thin `plate` of `${r.mats[t.mat.to_u64()].name}` there" } } }
+    }
+    for h in r.hands { if h.nails >= 0 && r.mats[h.nails.to_u64()].apart() { fail Bad { why: "nails= cannot be a material that is seen through or dyed" } } }
+}
+/// The materials of the file: the first for all that is only painted, then one for each material of the text that `own` parts have and that stands apart.
+/// `near`: for the model itself. Far away glass is closed, and as dark as it is painted: there the first one does.
+fn Recipe.looks(r: Recipe, mut m: geo.Model, own: [u64], look: geo.Material, near: bool) {
+    m.materials = [look]
+    m.material_names = [r.name.clone()]
+    for g in mut m.meshes { g.material = 0 }
+    for i in 0..r.mats.len() {
+        let k = r.mats[i]
+        if !k.apart() || !own.any({ j => r.parts[j].mat.to_u64() == i }) { continue }
+        let mine = look
+        if k.dye { mine.albedo = k.dyed; mine.emissive = v3(look.emissive.x * k.dyed.x, look.emissive.y * k.dyed.y, look.emissive.z * k.dyed.z) }
+        if k.clear > 0.0 { mine.alpha = .Blend; mine.opacity = 1.0 - k.clear }
+        if near || k.dye { for j in 0..own.len() { if r.parts[own[j]].mat.to_u64() == i { m.meshes[j].material = m.materials.len().to_u32() } } }
+        m.materials.push(mine)
+        m.material_names.push(k.name.clone())
+    }
+}
+
+/// A place with a name, an empty node in the file that looks towards `to`: a muzzle, a grip, where a lamp hangs. `on`: the joint or module it goes with.
+struct Mount { name: str, at: math.Vec3, to: math.Vec3, on: str = "", line: u64 = 0 }
+/// `point muzzle at=(0,1.2,-0.8) to=(0,1.2,-2) bone=hand`; with `pair` also on the other side.
+fn Recipe.mounted(mut r: Recipe, l: Line) fails { Bad } {
+    let at = l.nums("at")?
+    if at.len() != 3 { fail Bad { why: "`point ${l.w[1]}` needs at=(x,y,z), or under a pose two places: where the fingers point, and where the palm looks" } }
+    let a = at3(at)?
+    let to = if l.text("to").is_empty() { a.add(v3(0.0, 0.0, -1.0)) } else { at3(l.nums("to")?)? }
+    if to.distance(a) < 0.0001 { fail Bad { why: "`point ${l.w[1]}`: to= is a place it looks at, and not the one where it is" } }
+    let sides: Vec<f32> = if l.has("pair") { [1.0, -1.0] } else { [0.0] }
+    for side in sides {
+        let x = if side < 0.0 { v3(-1.0, 1.0, 1.0) } else { math.Vec3.ONE }
+        let name = "${l.w[1]}${if side == 0.0 { "" } else if side > 0.0 { "_r" } else { "_l" }}"
+        if r.mounts.any({ q => q.name == name }) { fail Bad { why: "there is a point `$name` already" } }
+        r.mounts.push(Mount { name, at: a.mul(x), to: to.mul(x), on: l.text("bone"), line: l.no })
+    }
+}
+/// Whether node or joint `name` is the one that `bone=` says, on the side where the point is.
+fn Mount.hangs(g: Mount, name: str) -> bool { name == g.on || name == "${g.on}${if g.at.x >= 0.0 { "_r" } else { "_l" }}" }
+fn Recipe.mounts_whole(r: Recipe) fails { Bad } {
+    let known = if r.body is .Some(b) { b.names.clone() } else if r.bones.len() > 0 { [b.name.clone() for b in r.bones] } else { r.module_names() }
+    for g in r.mounts { if !g.on.is_empty() && !known.any({ n => g.hangs(n) }) { fail Bad { why: "line ${g.line}: `point ${g.name}`: there is no joint or module `${g.on}`${meant(g.on, known)}" } } }
+}
+/// Puts the points into a model that is otherwise finished, but for its size.
+fn Recipe.pointed(r: Recipe, mut m: geo.Model) {
+    if r.mounts.is_empty() { return }
+    let (world, turns): (Vec<math.Mat4>, Vec<math.Quat>) = (model.pose(m, "", 0.0), [])
+    for n in m.nodes { let q = turn_in(n.local); turns.push(if n.parent >= 0 { turns[n.parent.to_u64()].mul(q) } else { q }) }
+    // Parts may be called as a joint is.
+    let hooks: Vec<u64> = if m.skeletons.len() > 0 { [j.to_u64() for j in m.skeletons[0].joints] } else { [i for i in 0..m.nodes.len() if m.nodes[i].parent < 0] }
+    for g in r.mounts {
+        let (up, turn, from) = (-1i32, math.Quat.IDENTITY, math.Vec3.ZERO)
+        if !g.on.is_empty() { for i in hooks { if up < 0 && g.hangs(m.nodes[i].name) { up = i.to_i32(); turn = turns[i].conjugate(); from = world[i].transform_point3(math.Vec3.ZERO) } } }
+        m.nodes.push(geo.Node { name: g.name.clone(), parent: up, local: math.Transform.from_rotation_translation(turn.mul(framed(v3(0.0, 0.0, -1.0), math.Vec3.Y, g.to.sub(g.at), math.Vec3.Y)), turn.mul_vec3(g.at.sub(from))) })
+    }
+}
+/// A red thorn at every point, its tip where it looks to: for pictures only.
+fn arrows(mut m: geo.Model, at: [(math.Vec3, math.Vec3)], long: f32) {
+    if at.is_empty() { return }
+    let g = geo.Mesh { name: "points", material: m.materials.len().to_u32() }
+    m.materials.push(geo.Material { albedo: v3(0.8, 0.03, 0.02), rough: 0.6, emissive: v3(0.5, 0.01, 0.01), double_sided: true })
+    for q in at {
+        let u = q.1.cross(if q.1.y.abs() < 0.9 { math.Vec3.Y } else { math.Vec3.X }).normalize_or_zero()
+        let v = q.1.cross(u)
+        let foot = [q.0.add(u.scale(long * 0.12)), q.0.add(v.scale(long * 0.12)), q.0.sub(u.scale(long * 0.12)), q.0.sub(v.scale(long * 0.12))]
+        for i in 0..4u64 {
+            let (a, b, c) = (foot[i], foot[(i + 1) % 4], q.0.add(q.1.scale(long)))
+            let n = b.sub(a).cross(c.sub(a)).normalize_or_zero()
+            for p in [a, b, c] { g.idx.push(g.vertex_count().to_u32()); let _ = g.add(p, n, 0.0, 0.0) }
+        }
+    }
+    m.meshes.push(move g)
+}

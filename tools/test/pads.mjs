@@ -17,7 +17,7 @@ const standIn = () => {
     // Until the game has drawn `n` more pictures: enough for the page to tell the worker, and for the worker to look.
     seen: async (n = 5) => { const to = bones.frames + n; while (bones.frames < to) await new Promise(r => setTimeout(r, 10)) },
     press: async (i, b) => { pads.set(i, b, 1); await pads.seen(); pads.set(i, b, 0); await pads.seen() },
-    lean: async (i, a, v) => { pads.list[i].axes[a] = v; await pads.seen(); pads.list[i].axes[a] = 0; await pads.seen() } }
+    lean: async (i, a, v, n = 5) => { pads.list[i].axes[a] = v; await pads.seen(n); pads.list[i].axes[a] = 0; await pads.seen() } }
   navigator.getGamepads = () => { seen++; return list }
 }
 const b = await launch(false); let bad = 0, count = 0
@@ -33,6 +33,15 @@ const see = async (p, name) => check(`${name}: there is a picture`, await shoot(
 const end = async (p, name) => { await see(p, name); check(`${name}: no GPU errors`, await p.evaluate(() => bones.errors()) === 0); await p.close() }
 // What stands on the page now, by the tree that BONES_DUMP=2 prints again and again.
 const shows = async (p, log, what, ...words) => { let t = ''; for (const t0 = Date.now(); Date.now() - t0 < 60000;) { log.length = 0; await p.evaluate(() => pads.seen(2)); t = log.filter(l => l.startsWith('ui ')).at(-1) ?? t; if (t && words.every(w => w[0] === '!' ? !t.includes(w.slice(1)) : t.includes(w))) return check(what, true) } check(what, false, words.join(', ') + ' in ' + t.slice(0, 1500)) }
+/** Leans up or down until the row that begins with `what` has the focus. The tree is printed at every tenth picture. */
+const row = async (p, log, what, lean) => {
+  for (let k = 0; k < 24; k++) {
+    let t; log.length = 0; for (const t0 = Date.now(); !(t = log.filter(l => l.startsWith('ui ')).at(-1)) && Date.now() - t0 < 60000;) await p.evaluate(() => pads.seen(2))
+    const l = (t ?? '').split('\n').map(l => l.trim()), to = l.findIndex(l => l.startsWith(what)), at = l.findIndex(l => / focus\b/.test(l)); if (to >= 0 && at === to) return true
+    await lean(at < to ? 1 : -1, [5, 3, 2, 4][k % 4])
+  }
+  return false
+}
 const press = (p, ...k) => p.evaluate(async k => { for (const b of k) await pads.press(0, b) }, k)
 
 async function signs(name, id, plain, words) {
@@ -62,9 +71,10 @@ async function shakes() {
 async function learn() {
   // Twelve buttons in an order of its own, a stick on axes 0 and 1, and a throttle that rests at -1.
   const { p, log } = await open('UI_PAGE=settings&BONES_TAB=5&BONES_DUMP=2', "pads.plug(0, 'Arcade Stick (Vendor: 0f0d Product: 0011)', '', 12, 3); pads.list[0].axes[2] = -1"); await until(p, 30)
-  // The last two rows are the set-up and the reset: up from Back, twice.
-  const lean = (a, v) => p.evaluate(([a, v]) => pads.lean(0, a, v), [a, v]), pictures = n => p.evaluate(n => pads.seen(n), n)
-  for (let k = 0; k < 16; k++) await lean(1, 1); await lean(1, -1); await lean(1, -1); await see(p, 'learn-before'); await press(p, 0); await pictures(40)
+  // A stick that is held for 0.42 s goes on to the next row by itself, and a slow machine draws fewer than five pictures in that time. So nobody counts pushes here:
+  // the page says which row has the focus. The push gets shorter where it went too far, and longer where nobody saw it.
+  const lean = (a, v, n) => p.evaluate(([a, v, n]) => pads.lean(0, a, v, n), [a, v, n]), pictures = n => p.evaluate(n => pads.seen(n), n)
+  for (let k = 0; k < 16; k++) await lean(1, 1); check('the stick reaches the row of the set-up', await row(p, log, 'button "Set up the buttons"', (v, n) => lean(1, v, n)), 'the focus never stood there'); await see(p, 'learn-before'); await press(p, 0); await pictures(40)
   await shows(p, log, 'the page that asks opens', 'Press what blinks'); await see(p, 'learn-first')
   // Its lower button is number 5, the right one 3, and so on.
   await press(p, 5, 3, 4, 2, 6, 7); await pictures(10)

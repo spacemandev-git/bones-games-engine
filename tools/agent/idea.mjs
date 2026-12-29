@@ -64,12 +64,14 @@ function from(words, i, parts) {
 }
 /// Whether the words at `i` of a clause mean what the list means: its neighbours decide, two before and three after.
 const meant = (e, c, i, hit) => !e.not || !c.some((x, k) => k >= i - 2 && k < i + hit.length + 3 && !hit.includes(x) && e.not.has(x.s))
+// The words of a clause as a list may begin with them: most entries of most lists begin with none, and are passed over at once.
+const begun = new WeakMap(), begins = c => { if (!begun.has(c)) begun.set(c, new Set(c.flatMap(x => [x.s, '=' + x.w]))); return begun.get(c) }
 /// Where the words of a list stand in the clauses: [{ text, weight, words }]. A phrase that lies in a longer one of the same list counts once.
 export function heard(list, clauses, whole = clauses) {
   const out = []
   for (const e of made(list)) {
     if (e.only && !whole.some(c => c.some(x => e.only.has(x.s)))) continue
-    for (const c of e.denies ? whole : clauses) { let hit = null; for (let i = 0; i < c.length && !hit; i++) { hit = from(c, i, e.parts); if (hit && !meant(e, c, i, hit)) hit = null } if (hit) { out.push({ text: e.text, weight: e.weight, words: hit, clause: c }); break } }
+    for (const c of e.denies ? whole : clauses) { if (e.parts[0] && !begins(c).has(e.parts[0])) continue; let hit = null; for (let i = 0; i < c.length && !hit; i++) { hit = from(c, i, e.parts); if (hit && !meant(e, c, i, hit)) hit = null } if (hit) { out.push({ text: e.text, weight: e.weight, words: hit, clause: c }); break } }
   }
   return out.filter(a => !out.some(b => b !== a && b.words.length > a.words.length && a.words.every(x => b.words.includes(x))))
 }
@@ -131,11 +133,13 @@ export function understand(idea) {
   return { said, kinds, kind: kinds[0]?.kind, who, needs: needs.filter(n => !gone.has(n.id)), out, mood, wild: heard(WILD, said.yes).map(h => h.text), unbuilt: heard(UNBUILT, said.yes).map(h => h.text), left }
 }
 
+// Asked thousands of times by a test and a few times by a plan, and the folders of the engine do not come and go meanwhile.
+const there = new Map(), isPackage = p => { if (!there.has(p)) there.set(p, existsSync(join(ROOT, 'engine', p, 'package.blood'))); return there.get(p) }
 /// Which packages the calls of a text come from, and the game's package.blood does not name yet, as lines to write there.
 const DEPS = { math: 'source: .Blood', plat: 'allow_ffi: true', rhi: 'allow_ffi: true', net: 'allow_ffi: true', asset: 'allow_ffi: true', art: 'allow_ffi: true' }, THREADS = new Set('kit phys cast figure anim nav foliage terrain voxel ruin model draw organ par city dungeon'.split(' '))
 export function missing(text, kind, empty = false) {
   const file = join(ROOT, 'games/start_' + kind, 'package.blood'), has = empty ? blank('my_game', kind)[0][1] : existsSync(file) ? readFileSync(file, 'utf8') : ''
-  const names = new Set([...text.matchAll(/`[^`]*`/g)].flatMap(m => [...m[0].replace(/"[^"]*"/g, '').matchAll(/(?<![.\w])([a-z]+)\.[A-Za-z]/g)].map(x => x[1])).filter(p => existsSync(join(ROOT, 'engine', p, 'package.blood'))))
+  const names = new Set([...text.matchAll(/`[^`]*`/g)].flatMap(m => [...m[0].replace(/"[^"]*"/g, '').matchAll(/(?<![.\w])([a-z]+)\.[A-Za-z]/g)].map(x => x[1])).filter(isPackage))
   return [...names].filter(p => !has.includes(`name: "${p}"`)).map(p => `Dep { name: "${p}"${DEPS[p] ? ', ' + DEPS[p] : ''}${THREADS.has(p) ? ', caps: [.Scheduler]' : ''} }`)
 }
 // What is played with a hand and no figure.
@@ -174,8 +178,8 @@ export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {
   const line = n => { const at = n.in?.[kind]; return `${n.name}: ${textOf(n, kind)}${at ? ` (${empty ? 'see games/start_' + kind : 'in the starter'}: ${at})` : ''}` }
   const short = n => `${n.name} (${moreOf(n, kind) ? command(moreOf(n, kind)) : `bones api ${/`((?:[a-z]+\.)?[A-Z]\w+)/.exec(textOf(n, kind))?.[1] ?? 'kit'}`})`
   const dir = join(ROOT, 'games/start_' + kind, 'assets'), scene = existsSync(dir) ? (readdirSync(dir).find(f => f.endsWith('.scene')) ?? 'NAME.scene').slice(0, -6) : 'my_game'
-  const order = (first, tight) => tight ? ['Order of work', `bones new my_game --kind ${kind}${empty ? ' --empty' : ''}; the place; one rule alone, as a struct and a function with a test, then the next; what is seen and heard; winning and losing. After each: bones check, bones playtest my_game; last bones screenshot my_game --web, bones preflight my_game`] : ['Order of work', `1. bones new my_game --kind ${kind}${empty ? ' --empty' : ''}, bones screenshot my_game: it runs before you change it${empty ? '; without --empty you get the whole small game to learn from' : ''}`, `2. The place: ${(empty ? s.place.replace('SCENE', 'world') : s.place).replaceAll('NAME', 'my_game').replace('SCENE', scene)}`,
-    `3. The rule played most, alone${first ? `: ${first}` : ''}. In \`step\`, 60 times a second; then bones check, bones playtest my_game`, `4. ${u.needs.length > 2 ? 'The others, one at a time' : 'What makes it hard'}; then winning, losing, the counter in \`hud\`, sounds`, '5. bones screenshot my_game --web, bones preflight my_game']
+  const order = (first, tight) => tight ? ['Order of work', `bones new my_game --kind ${kind}${empty ? ' --empty' : ''}; the place; one rule alone, as a struct and a function with a test, then the next; what is seen and heard; winning and losing (bones guide play). After each: bones check, bones playtest my_game; last bones screenshot my_game --web, bones preflight my_game`] : ['Order of work', `1. bones new my_game --kind ${kind}${empty ? ' --empty' : ''}, bones screenshot my_game: it runs before you change it${empty ? '; without --empty you get the whole small game to learn from' : ''}`, `2. The place: ${(empty ? s.place.replace('SCENE', 'world') : s.place).replaceAll('NAME', 'my_game').replace('SCENE', scene)}`,
+    `3. The rule played most, alone${first ? `: ${first}` : ''}. In \`step\`, 60 times a second; then bones check, bones playtest my_game`, `4. ${u.needs.length > 2 ? 'The others, one at a time' : 'What makes it hard'}; then winning, losing, the counter in \`hud\`, sounds. Before it counts as done: bones guide play`, '5. bones screenshot my_game --web, bones preflight my_game']
   // A way of feeling that is only named comes with the name to set or call: the writer asked for it, and `bones api` goes on from there.
   const named = t => { const m = /`([a-z]\w*(?:\.\w+)+)`/.exec(t.how); return m ? `${t.name} (\`${m[1]}\`)` : t.name }
   const build = (full, rows, room = 0, most = Infinity) => {
@@ -205,6 +209,8 @@ export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {
 }
 /// The starter an idea asks for clearly enough to begin with it unasked.
 export const clearly = idea => starters(read(idea)).find(s => s.score >= 5)?.kind
+/// Whether an idea says who the player is, in a sentence of its own and as somebody we know: "you are a mailman", not "as a ghost". Then it is a game and no single rule.
+export const played = idea => { const own = /\b(?:you are|you're|youre|you play(?: as)?|i am|i'm) (?:an?|the) [^.;!?]*/i.exec(idea)?.[0], f = own && figure(own, read(own)); return !!f && !!(f.beast || f.wild || f.ready || f.told) }
 const ASKS = /^(how (do|can|to|does|would|should)|what is|what are|where (is|do|are)|can i|can bones|can it|could it|does it|is there|does bones)\b/i
 /// A question, or a bare word that is no kind of game, wants the calls for one need and no plan: that answer, or null.
 export function brief(idea) {
