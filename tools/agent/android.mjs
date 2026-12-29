@@ -184,15 +184,22 @@ async function wake(ctx, k, name) {
   throw new Refusal(`the emulator ${name} did not start`, `its log:\n${readFileSync(log, 'utf8').trim().split('\n').slice(-6).join('\n')}`)
 }
 /// Puts the game on the phone. Where the app is there already and only its program or some of its files changed, just these are laid beside it: nothing is packed, signed or installed, and what the phone has compiled of its
-/// shaders stays. `anew`: the whole app all the same.
+/// shaders stays. `anew`: the whole app all the same. With --full nothing is ever laid beside it.
 async function put(ctx, a, args, anew) {
   const k = need(), d = await step(ctx, 'phone', () => device(ctx, args)), note = noted('android', a.game, d.serial); return whole(ctx, a, async () => {
-    const p = await parts(ctx, k, a, { full: args.full }), now = { shell: digest(...p.meta.flatMap(e => [e.name, e.data]), p.dex, p.libs[0][1]), program: digest(p.libs[1][1]), files: p.files }, was = !anew && note.get(), where = () => d.sh(`pm path ${a.id}`), less = was && lacks(was, now), kind = args.full ? '' : QUICK
-    if (less && await where() === was.there && await step(ctx, 'send', () => beside(ctx, d, a, p, less, was, now))) { note.set({ ...now, there: was.there, base: was.base }); const l = [less.program && 'its program', ...less.files].filter(Boolean); return { d, laid: now.program !== was.base.program, text: `${a.name} is on ${d.name}; ${l.length ? `sent only ${l.slice(0, 5).join(', ')}${l.length > 5 ? ` and ${l.length - 5} more` : ''}` : 'nothing had changed'}${kind}` } }
+    const p = await parts(ctx, k, a, { full: args.full }), now = { shell: digest(...p.meta.flatMap(e => [e.name, e.data]), p.dex, p.libs[0][1]), program: digest(p.libs[1][1]), files: p.files }, was = !anew && note.get(), less = was && lacks(was, now), more = args.full && less && (less.program || less.files.length || laidOf(was)), kind = args.full ? '' : QUICK
+    if (less && !more && await intact(d, a, was) && await step(ctx, 'send', () => beside(ctx, d, a, p, less, was, now))) { note.set({ ...now, there: was.there, base: was.base }); const l = [less.program && 'its program', ...less.files].filter(Boolean); return { d, laid: now.program !== was.base.program, text: `${a.name} is on ${d.name}; ${l.length ? `sent only ${l.slice(0, 5).join(', ')}${l.length > 5 ? ` and ${l.length - 5} more` : ''}` : 'nothing had changed'}${kind}` } }
     const b = await apk(ctx, k, a, p, args.full), r = await step(ctx, 'install', () => d.adb(['install', '-r', '-d', b.file], { timeout: 300000, signal: ctx.signal })); note.set(null)
     if (/INSTALL_FAILED_UPDATE_INCOMPATIBLE/.test(r.all)) throw new Refusal(`${a.id} is on ${d.name} already, signed with another key: by another computer, or by a checkout from before all shared one`, `take it off, with all it has saved: adb ${d.name === 'the phone' ? '-d' : `-s ${emulated(d.serial) ? d.serial : 'ITS_NUMBER'}`} uninstall ${a.id}. Or put the key it was signed with, build/phone/android/shared/debug.keystore of that checkout, in the place of ${KEY.replace(homedir(), '~')}`)
-    if (r.code || /Failure/.test(r.all)) throw new Refusal(`${d.name} did not take the app\n${r.all.trim().split('\n').slice(-3).join('\n')}`); note.set({ ...now, there: await where(), base: { program: now.program, files: now.files } }); return { d, text: b.text }
+    if (r.code || /Failure/.test(r.all)) throw new Refusal(`${d.name} did not take the app\n${r.all.trim().split('\n').slice(-3).join('\n')}`); note.set({ ...now, there: await d.sh(`pm path ${a.id}`), base: { program: now.program, files: now.files } }); return { d, text: b.text }
   })
+}
+// What lies beside an app that was installed as `was.base` and is `was` by now, as `ls` names it.
+const laidOf = was => [Object.keys(was.files).some(f => was.files[f] !== was.base.files[f]) && 'code_cache/fresh', was.program !== was.base.program && 'code_cache/libmain.so'].filter(Boolean).join('\n')
+/// Whether the phone still has what our note says: the same install, and what was laid beside it. That goes when somebody clears the app's data, and the app is as it was installed again.
+export async function intact(d, a, was) {
+  const l = await d.sh(`pm path ${a.id}; run-as ${a.id} ls -d code_cache/fresh code_cache/libmain.so 2>/dev/null`), of = (t, w) => t.split('\n').map(s => s.trim()).filter(s => s.startsWith(w)).sort().join('\n')
+  return of(l, 'package:') === of(was.there, 'package:') && of(l, 'code_cache/') === laidOf(was)
 }
 /// Lays a new program and changed files beside the app (GameActivity.java looks there), as the app's own user. The system empties that folder at every install. False when the phone does not allow it.
 export async function beside(ctx, d, a, p, less, was, now) {
