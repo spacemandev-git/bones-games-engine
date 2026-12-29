@@ -86,11 +86,13 @@ export function meetings(list) {
 const join1 = l => l.join(' ')
 /// One rule in two lines: how it is built, and what to settle first with what we would take.
 export const brief = e => `- ${e.title} (${e.name}): ${join1(e.build)}\n  Settle: ${e.decide.join(' ')}`
+/// The same in one line: how it begins, and the first sentence after that which holds a call.
+const calls = e => `- ${e.title} (${e.name}): ${join1(e.build).split(/(?<=[.;]) (?=[A-Z`])/).filter((x, i) => !i || /`[^`]*[.(][^`]*`/.test(x)).slice(0, 2).join(' ')}`
 /// Rules and what they ask of each other, as a part of a plan. `room` letters at most: questions go before the second line of a rule.
 export function section(list, room) {
   if (!list.length) return ''
   const asks = meetings(list).map(m => `- ${m.names.join(' + ')}: ${m.ask}`), names = list.map(e => e.name).join(' ')
-  const write = (full, some) => ['Rules you described', ...list.map((e, i) => i < full ? brief(e) : `- ${e.title} (${e.name}): ${join1(e.build).split(/(?<=[.;]) /)[0]}`), ...(some ? ['Together, settle first', ...asks.slice(0, some)] : []), `Each with a tested example: bones guide mechanic ${names}`].join('\n')
+  const write = (full, some) => ['Rules you described', ...list.map((e, i) => i < full ? brief(e) : calls(e)), ...(some ? ['Together, settle first', ...asks.slice(0, some)] : []), `Each with a tested example: bones guide mechanic ${names}`].join('\n')
   for (const some of [asks.length, 3, 2, 1].filter((n, i, l) => n <= asks.length && l.indexOf(n) === i)) for (let full = list.length; full >= 0; full--) { const t = write(full, some); if (t.length <= room) return t }
   return write(0, Math.min(1, asks.length))
 }
