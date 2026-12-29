@@ -261,7 +261,7 @@ fn bones_shadow_veiled(world: vec3f, n: vec3f) -> f32 {
 }
 //#end if
 //#short
-/// The same with one look, which the card filters, in the finest map that holds the point. The four look the same way, so where it lies in the first tells for all.
+/// The same with two looks side by side, which the card filters, in the finest map that holds the point. The four look the same way, so where it lies in the first tells for all.
 /// `e` is below 0 where a map holds it, in metres from the rim; behind the far side a map knows nothing of what stands there.
 fn bones_shadow_short(world: vec3f, n: vec3f) -> f32 {
   let m = bones.cascade_vp[0]; let s = bones.cascade_size; let deep = bones.cascade_depth;
@@ -270,7 +270,8 @@ fn bones_shadow_short(world: vec3f, n: vec3f) -> f32 {
   let z = dot(vec3f(m[0].z, m[1].z, m[2].z), world) * deep.x + (vec4f(m[3].z, bones.cascade_vp[1][3].z, bones.cascade_vp[2][3].z, bones.cascade_vp[3][3].z) - 1.0) * deep;
   let e = max(max(abs(x), abs(y)) - s * 0.97, z + s * 0.015); if (e.w >= 0.0) { return 1.0; } let c = select(select(select(3u, 2u, e.z < 0.0), 1u, e.y < 0.0), 0u, e.x < 0.0);
   let texel = s[c] / f32(textureDimensions(bones_shadow_map).x); let p = bones.cascade_vp[c] * vec4f(world + n * texel * 1.5, 1.0);
-  let lit = textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, p.xy * vec2f(0.5, -0.5) + 0.5, c, p.z - texel * 0.8 / deep[c]);
+  let uv = p.xy * vec2f(0.5, -0.5) + 0.5; let z1 = p.z - texel * 0.8 / deep[c]; let aside = vec2f(0.7, 0.4) * texel / s[c];
+  let lit = (textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, uv + aside, c, z1) + textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, uv - aside, c, z1)) * 0.5;
   return select(lit, mix(lit, 1.0, saturate(max(abs(p.x), abs(p.y)) * 10.0 - 8.7)), c == 3u);
 }
 //#end
@@ -391,14 +392,18 @@ fn bones_in_room(g: BonesLight, world: vec3f) -> bool {
 /// `bones_lamp` for the short light: what arrives, its angle counted in, and in w how much of it a mirror of no colour would send to the eye.
 fn bones_lamp_short(i: u32, n: vec3f, m: BonesLit, through: f32, world: vec3f) -> vec4f {
   let d = bones_lights[i].pos - world; let reach = bones_lights[i].range; let r2 = max(dot(d, d), 1e-6); let q = r2 / (reach * reach); if (q >= 1.0) { return vec4f(0); }
-  let l = d * inverseSqrt(r2); let nl = dot(n, l); let front = max(nl, 0.0); let lit = max(front, -nl * through); if (lit <= 0.0) { return vec4f(0); }
+  let l = d * inverseSqrt(r2); let nl = dot(n, l); let front = max(nl, 0.0);
+  // Through a leaf, most of all where the lamp stands behind it. No early end for those that are turned away: it costs a phone more than it saves.
+  let g = max(-dot(m.v, l), 0.0); let g3 = g * g * g; let lit = select((g3 * g3 - nl * 0.75) * through, nl, nl > 0.0);
   let w = 1.0 - q * q; var k = w * w / max(r2, 0.01) * lit; if (bones_lights[i].kind > 0.5) { k *= bones_rim(bones_lights[i].kind, bones_lights[i].cone, -dot(l, bones_lights[i].dir)); } else if (bones_lights[i].cone > 4.0 && !bones_in_room(bones_lights[i], world)) { return vec4f(0); }
-  let up = front + m.nv; let a2 = m.a * m.a; let e = 1.0 - min(up * up / max(2.0 + 2.0 * dot(m.v, l), 1e-4), 1.0) * (1.0 - a2);
+  // `edge`: how much stronger a lamp shines at a flat angle, as on the ground between it and the eye. Green stands for all three colours.
+  let hh = max(2.0 + 2.0 * dot(m.v, l), 1e-4); let b = max(1.0 - 0.5 * sqrt(hh), 0.0); let b2 = b * b; let edge = 1.0 + (1.0 / max(m.f0.y, 0.01) - 1.0) * b2 * b2 * b;
+  let up = front + m.nv; let a2 = m.a * m.a; let e = 1.0 - min(up * up / hh, 1.0) * (1.0 - a2);
 //#lampshade
   // Where the processor draws. On a phone no lamp has a map, and to look for one takes three times as long as all the rest.
   if (SOFTWARE && i < bones.counts.z) { k *= mix(1.0, bones_lamp_shadow(i, world, n, d), bones.lamp_shadow[i].w); }
 //#end
-  return vec4f(bones_lights[i].color * k, select(0.0, a2 / (6.2831853 * e * e * mix(2.0 * front * m.nv, up, m.a) + 1e-5), nl > 0.0));
+  return vec4f(bones_lights[i].color * k, select(0.0, a2 * edge / (6.2831853 * e * e * mix(2.0 * front * m.nv, up, m.a) + 1e-5), nl > 0.0));
 }
 fn bones_lamp(i: u32, s: BonesSurface, m: BonesLit, world: vec3f) -> vec3f {
   // Most lights in a cell do not reach this point, so read no more than it takes to find that out.
@@ -446,7 +451,7 @@ fn bones_cell(world: vec3f, n: u32) -> vec4i {
 fn bones_lamps_short(s: BonesSurface, v: vec3f, world: vec3f) -> vec3f {
   var n = bones.counts.x; let m = bones_lit(s, v); var even = vec3f(0); var shine = vec3f(0); var gain = 1.0; var through = 0.0;
 //#if .translucency BonesSurface( <BonesSurface
-  through = s.translucency * 0.75;
+  through = s.translucency * sqrt(dot(s.albedo, vec3f(0.3333)));
 //#end if
 //#lamplist
   let cell = bones_cell(world, n); n = u32(cell.z); gain = bitcast<f32>(cell.w);
@@ -537,7 +542,7 @@ fn bones_coated(s: BonesSurface, v: vec3f, world: vec3f, amb0: vec3f, around: ve
 //#end if
   return amb;
 }
-/// The short light, for the cards of phones and for the processor: sun with one look at its shadow, lamps, sky light and one look at the sky's reflection. Nothing looks
+/// The short light, for the cards of phones and for the processor: sun with two looks at its shadow, lamps, sky light and one look at the sky's reflection. Nothing looks
 /// at the picture before, so occlusion, contact shadows and mirrors are left out. Lamps come last: what all the rest needs is used up by then, and the loop runs without
 /// putting a number aside. The other way round a phone does that 60 times for each pixel, by Mesa's compiler for Mali.
 fn bones_light_short(s: BonesSurface, world: vec3f) -> vec3f {
