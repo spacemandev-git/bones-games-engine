@@ -25,12 +25,14 @@ fn Stance.of(r: Recipe, m: geo.Model, clip: str) -> Stance {
     let world = model.pose(m, clip, 0.0)
     let bones = model.skin_matrices(m, world)
     let s = Stance { name: clip.clone(), m: geo.Model { name: m.name.clone(), materials: m.materials.clone(), textures: m.textures.clone() } }
+    let thorns: Vec<(math.Vec3, math.Vec3)> = []
     for i in 0..m.nodes.len() {
+        if m.nodes[i].mesh < 0 && r.mounts.any({ q => q.name == m.nodes[i].name }) { thorns.push((world[i].transform_point3(math.Vec3.ZERO), world[i].transform_vector3(v3(0.0, 0.0, -1.0)))) }
         s.joints.push((m.nodes[i].name.clone(), world[i].transform_point3(math.Vec3.ZERO)))
         if m.nodes[i].mesh < 0 { continue }
         let g = m.meshes[m.nodes[i].mesh.to_u64()].clone()
         let k: i32 = -1
-        for j in 0..r.parts.len() { if k < 0 && r.parts[j].name == g.name && g.material == 0 { k = j.to_i32() } }
+        for j in 0..r.parts.len() { if k < 0 && r.parts[j].name == g.name && m.material_name(g.material.to_u64()) != "held" { k = j.to_i32() } }
         for v in 0..g.vertex_count() {
             let (p, n) = (g.at(v), g.normal_at(v))
             let (a, b) = (world[i].transform_point3(p), world[i].transform_vector3(n))
@@ -62,6 +64,7 @@ fn Stance.of(r: Recipe, m: geo.Model, clip: str) -> Stance {
     }
     if s.p.len() > 0 { s.lo = s.p[0]; s.hi = s.p[0] }
     for q in s.p { s.lo = s.lo.min(q); s.hi = s.hi.max(q) }
+    arrows(mut s.m, thorns, s.hi.sub(s.lo).length() * 0.06)
     s
 }
 /// Left and right exchanged: drawn from the mirrored side and turned back, the picture is lit from the other hand.
@@ -85,6 +88,8 @@ fn Stance.seen(s: Stance, at: (f32, f32)) -> Sight {
     let o = Sight { n, px, a, face: Vec.filled(n * n, 0u32), deep: Vec.filled(n * n, -1.0e9f32), u: Vec.filled(n * n, 0.0f32), v: Vec.filled(n * n, 0.0f32) }
     let half = n.to_f32() * 0.5
     for f in 0..s.p.len() / 3 {
+        // Glass shows what is behind it.
+        if s.part[f] >= 0 && s.m.materials[s.mat[f].to_u64()].alpha is .Blend { continue }
         let (p, q, r) = (a.flat(s.p[f * 3].sub(mid), px, half), a.flat(s.p[f * 3 + 1].sub(mid), px, half), a.flat(s.p[f * 3 + 2].sub(mid), px, half))
         let area = (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
         if area.abs() < 1.0e-6 { continue }
@@ -176,7 +181,8 @@ pub fn Recipe.look(r: Recipe, o: Made, how: Show) -> Look needs { std.tasks.Task
             if k < 0 { continue }
             if e.face[i] & 0x80000000 != 0 { back[k.to_u64()] += 1; continue }
             front[k.to_u64()] += 1
-            if w.0 > 0 || w.1 >= 8 { continue }
+            // What the game colours has none yet.
+            if w.0 > 0 || w.1 >= 8 || s.mat[f] != 0 { continue }
             let t = s.uv[f * 3].scale(e.u[i]).add(s.uv[f * 3 + 1].scale(e.v[i])).add(s.uv[f * 3 + 2].scale(1.0 - e.u[i] - e.v[i]))
             let c = paint_at(o.model.textures[0], t)
             let (hi, lo) = (c.x.max(c.y).max(c.z), c.x.min(c.y).min(c.z))
@@ -194,7 +200,7 @@ pub fn Recipe.look(r: Recipe, o: Made, how: Show) -> Look needs { std.tasks.Task
     for k in 0..n {
         let p = r.parts[k]
         // A tile is open at its border and lies among others: into that nobody looks.
-        if p.flush || (r.tile.x > 0.0 && p.lo.x <= r.tile.x * -0.5) { continue }
+        if p.flush || p.clear || (r.tile.x > 0.0 && p.lo.x <= r.tile.x * -0.5) { continue }
         if front[k] == 0 && back[k] == 0 {
             // What has no mesh at all is told already.
             if !o.model.meshes.any({ g => g.name == p.name }) { continue }
@@ -255,6 +261,7 @@ pub fn Recipe.look(r: Recipe, o: Made, how: Show) -> Look needs { std.tasks.Task
     let lines: Vec<str> = [q.1.clone() for q in found[0..std.num.min(found.len(), 7)]]
     if found.len() > 7 { lines.push("And ${found.len() - 7} smaller things of the same kind; look again when these are mended.") }
     if lost.len() + later.len() > 0 { lines.push("Seen by nobody: ${if lost.len() > 0 { "${std.text.join(lost, ", ")} ${if lost.len() == 1 { "lies" } else { "lie" }} wholly inside: a plate wants more gap=, all else can go" } else { "" }}${if lost.len() * later.len() > 0 { "; " } else { "" }}${if later.len() > 0 { "open only from below: ${std.text.join(later, ", ")}" } else { "" }}.") }
+    if r.mounts.len() > 0 { lines.push("Points for the game, the red thorns: ${std.text.join([g.name.clone() for g in r.mounts], ", ")}.") }
     let better = found.len() - mend.to_u64()
     lines.push("${if mend == 0 { if better == 0 { "No fault that can be counted: ready to be judged beside others." } else { "Nothing is broken; ${if better == 1 { "one thing" } else { "$better things" }} above would make it look finished." } } else if mend == 1 { "One thing to mend first: the uppermost line." } else { "${if mend < 7 { "$mend" } else { "More than six" }} things to mend first, from the top." }} Not looked at: whether it is what you meant, faces, how hands lie on what they hold, what happens between two stances, and patterns that repeat${if k > 1.0 { "; this was a coarse look with a smaller map" } else { "" }}. Look at the picture.")
     Look { sheet: move sheet.0, lines, mend }
