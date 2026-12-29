@@ -527,7 +527,7 @@ function inBrowser(w, best, model, buttons, report) {
 }
 
 export async function playtest(ctx, g, o = {}) {
-  const w = { session: ctx.session, signal: ctx.signal, game: g, exe: o.exe, env: o.env || {}, runs: new Set(), ticks: 0, cues: {}, findings: [], falls: 0, jams: 0, closest: { d: Infinity }, look: 0, copies: o.copies, blind: o.draw === false, brief: ctx.quick, web: o.web, starts: [] }, t0 = Date.now(), limit = (o.seconds || 60) * 60, laps = []
+  const w = { session: ctx.session, signal: ctx.signal, game: g, exe: o.exe, webDir: o.exe ? undefined : o.web, env: o.env || {}, runs: new Set(), ticks: 0, cues: {}, findings: [], falls: 0, jams: 0, closest: { d: Infinity }, look: 0, copies: o.copies, blind: o.draw === false, brief: ctx.quick, web: o.web, starts: [] }, t0 = Date.now(), limit = (o.seconds || 60) * 60, laps = []
   if (o.paths) w.paths = []; const say = t => { w.lap = t; laps.push([t, Date.now() - t0]); ctx.progress?.(t) }; let crowded = o.crowded ?? gpuBusy(); w.say = say; w.lab = new Lab(w, o.jobs ?? Lab.room())
   w.report = (kind, text, h, hint, state, web) => { const same = w.findings.find(f => f.kind === kind && (kind !== 'goal not reached' || f.text === text)); if (same) { same.more = (same.more || 0) + 1; return } w.findings.push({ kind, text, hint, web, proof: state && proof(state), history: { events: [...h.events].filter(e => e.t < h.t), t: h.t } }) }
   // The same moment is met again whenever a run goes back to before it. Of several jumps the widest is shown.
@@ -540,7 +540,8 @@ export async function playtest(ctx, g, o = {}) {
   const helped = () => w.env.CALM === undefined && reads(g, 'CALM'); w.losses = helped() ? 2 : 8
   const strategies = new Set(o.strategy && o.strategy !== 'all' ? [o.strategy] : ['seek', 'climb', 'monkey']), facts = o.calmed ? [`played with CALM=1, because without it ${o.calmed}`] : []
   // The pages load while the way is looked for. Where all may be played once more with CALM=1 they wait until that is settled, for their settings are another then.
-  let soon = () => { soon = () => {}; if (w.web) { pages(w); ctx.soon?.(w.env) } }
+  // Not where the tester itself plays in pages: a browser each, and those would stand beside them all the time.
+  let soon = () => { soon = () => {}; if (w.web && w.exe) { pages(w); ctx.soon?.(w.env) } }
   try {
     say('starting'); w.lab.fill(!w.blind); if (!helped()) soon(); let base = { events: [], t: 30 }; const first = await Run.open(w, base), zero = await first.link.ask('state'); first.close()
     w.bounds = zero.bounds; w.look = zero.look; const names = Object.keys(zero.goals), declared = Object.keys(zero.controls).length > 0, controls = Object.entries(declared ? zero.controls : DEFAULT).map(([name, key]) => ({ name, key })); w.start = zero.player; w.floor = Math.min(zero.player?.[1] ?? 0, ...Object.values(zero.markers).map(m => m[1])) - 15
@@ -636,7 +637,7 @@ export async function playtest(ctx, g, o = {}) {
     say(w.findings.length ? 'proving findings' : 'done'); const images = [], env = Object.entries(w.env).map(([k, v]) => ` --env ${k}=${v}`).join('')
     const slight = [], prove = async (f, i) => {
       const n = `${g}-${i + 1}-${f.kind.replace(/\W+/g, '-').toLowerCase()}`; f.script = ctx.session.path('playtest', n + '.txt'); writeFileSync(f.script, toFile(f.history.events, `${f.kind}: ${f.text}`))
-      if (w.signal?.aborted) throw new Refusal('cancelled'); const p = start(w.session, g, { exe: w.exe, web: f.web && w.web, size: '960x540', env: w.env, paused: true, idle: 60, blind: w.blind }); w.runs.add(p.r); try { const l = await Link.open(p.r, { dead: () => p.code !== undefined }), file = ctx.session.path('playtest', n + '.png'), { t } = f.history, jump = f.camera?.[0] === 'jumps' && t > 1, first = file.replace(/png$/, 'before.png')
+      if (w.signal?.aborted) throw new Refusal('cancelled'); const p = start(w.session, g, { exe: w.exe, web: f.web ? w.web : w.webDir, size: '960x540', env: w.env, paused: true, idle: 60, blind: w.blind }); w.runs.add(p.r); try { const l = await Link.open(p.r, { dead: () => p.code !== undefined }), file = ctx.session.path('playtest', n + '.png'), { t } = f.history, jump = f.camera?.[0] === 'jumps' && t > 1, first = file.replace(/png$/, 'before.png')
         // A jump shows in two pictures, the frame before it and its own.
         let was; if (jump) { was = await l.play(f.history.events, t - 1); if (!w.blind) await l.ask('shot ' + first) }
         const s = await l.play(f.history.events, Math.max(1, t), { draw: w.blind ? 'none' : 'settle', from: jump ? t - 1 : 0 }); f.gone = sure && (f.proof ? proof(s) !== f.proof : f.camera && !s.camera?.faults?.some(c => c[0] === f.camera[0] && c[1] === f.camera[1])); const how = jump && hop(was, s, f.history.events.filter(e => e.t >= t - 2 && e.t < t)); if (!f.gone && how?.slight) { slight.push(t); f.gone = f.slight = true; rmSync(first, { force: true }); return } if (how) f.text += `, ${how.text}`; if (how?.met) { const b = between(how.met, g); f.text += `: ${b.text}`; f.hint = b.hint } if (w.blind) return; await l.ask('shot ' + file); l.close(); if (jump) { save(file, sheet([load(first), load(file)], [`FRAME ${t - 1}`, `FRAME ${t}`], 960)); rmSync(first, { force: true }) } f.picture = file; const odd = suspicious(load(file)); if (odd) f.text += `; ${odd}`; images[i] = file } catch (e) { if (!e.refusal) throw e } finally { w.runs.delete(p.r); w.leave(p.r) }
