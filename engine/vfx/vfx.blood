@@ -187,6 +187,9 @@ pub struct Vfx {
     mute: u64 = 0
     /// Shots that have reached their goal, see `arrivals`.
     arrived: Vec<Arrival> = []
+    /// Loops that `once` has ended lately, and one of them that somebody still wanted to move or stop, see `outlived`.
+    faded: Vec<(u32, u32)> = []
+    wanted: Option<Known> = .None
     /// Something hangs on what is drawn, see `carry`; and the records of the last tick then.
     holds: bool = false
     last: Vec<f32> = []
@@ -528,6 +531,7 @@ pub fn Vfx.recast(mut v: Vfx, k: Known, e: Effect) {
             // What is left of the way of a shot begins where it is.
             v.all[j].flight = if old.flight is .Some(f) { .Some(Flight { from: old.place.pos, ..f }) } else { .None }
             v.all[j].held = old.held
+            v.all[j].once = old.once
             let next = v.all[j].clone()
             v.all[i] = Instance { age: old.age, ..next }
             v.all[j] = Instance { age: h.age, dying: true, ..old }
@@ -553,6 +557,7 @@ pub fn Vfx.clear(mut v: Vfx) {
     v.records.clear()
     v.lists.clear()
     v.arrived.clear()
+    v.faded.clear()
     v.last.clear()
     v.wipe = true
 }
@@ -696,6 +701,12 @@ fn scatter(m: geo.Mesh) -> Vec<f32> {
 
 /// Starts an effect. One-shot effects end by themselves; loops run until `stop`.
 pub fn Vfx.play(mut v: Vfx, k: Known, place: Place) -> Playing { if k.id.to_u64() < v.known.len() { v.begin(k, place, v.known[k.id.to_u64()].effect.looping) } else { Playing {} } }
+/// The same for one event: a loop, too, ends by itself. It emits for its own `duration` and what is in the air lives out its life.
+pub fn Vfx.once(mut v: Vfx, k: Known, place: Place) -> Playing {
+    let h = v.play(k, place)
+    if v.at(h) is .Some(i) { v.all[i].once = true }
+    h
+}
 /// Sends an effect off to fly from `from` straight to `to`, at `speed` metres per second or, with 0, as fast as its text says with `shot`. Its +Y points along the way, it emits
 /// until it is there, and then `arrivals` tells. What shall be seen of the shot itself has `life 1000` and `ride 1`: it leaves whole and is gone where it hits. The way takes as many
 /// ticks as it takes, whether they are drawn or not. `stop` or `kill` end a shot on its way, and it never arrives.
@@ -812,8 +823,11 @@ pub fn Vfx.move_to(mut v: Vfx, h: Playing, p: Place) {
     if v.at(h) is .Some(i) {
         v.all[i].place = Place { seed: v.all[i].place.seed, ..p }
         v.all[i].held = false
-    }
+    } else { v.miss_faded(h) }
 }
+/// A loop that was played `once`, had ended, and that somebody then moved or stopped, as if it still went on. Told once.
+pub fn Vfx.outlived(mut v: Vfx) -> Option<Known> { std.mem.take(mut v.wanted) }
+fn Vfx.miss_faded(mut v: Vfx, h: Playing) { for f in v.faded { if f.0 == h.age && h.slot != 0 { v.wanted = .Some(Known { id: f.1 }) } } }
 /// The same for what hangs on a thing that is drawn, as the flame on a torch in somebody's hand: `p` is where that is in the picture that comes next. Call it before `upload` in every
 /// picture, and particles with `ride 1` keep to the thing, however fast it moves; with `move_to` they are a tick or two behind.
 pub fn Vfx.carry(mut v: Vfx, h: Playing, p: Place) {
@@ -824,7 +838,7 @@ pub fn Vfx.carry(mut v: Vfx, h: Playing, p: Place) {
 }
 /// Ends emission; what is in the air lives out its life.
 pub fn Vfx.stop(mut v: Vfx, h: Playing) {
-    if v.at(h) is .Some(i) && v.all[i].stopped.is_none() { v.end(i, v.all[i].ticks) }
+    if v.at(h) is .Some(i) { if v.all[i].stopped.is_none() { v.end(i, v.all[i].ticks) } } else { v.miss_faded(h) }
 }
 fn Vfx.end(mut v: Vfx, i: u64, tick: u64) {
     let e = v.known[v.all[i].known].effect.clone()
@@ -869,6 +883,10 @@ pub fn Vfx.tick(mut v: Vfx) -> bool {
             continue
         }
         if v.all[i].ticks.to_f64() * DT > v.all[i].ends {
+            if v.all[i].once && v.all[i].lasts {
+                if v.faded.len() >= 32 { let _ = v.faded.remove(0) catch { _ => (0u32, 0u32) } }
+                v.faded.push((v.all[i].age, v.all[i].known.to_u32()))
+            }
             v.release(i)
         } else if v.all[i].dying {
             if v.all[i].runs.len() == 0 { v.release(i) }
@@ -886,6 +904,7 @@ pub fn Vfx.tick(mut v: Vfx) -> bool {
     for i in 0..v.all.len() { if v.all[i].live {
         // Glow is added up only while another effect has smoke for it to fall on.
         v.all[i].shining = v.all[i].shade >= 0 && clouds > (if v.all[i].smoky { 1 } else { 0 }) && v.known[v.all[i].known].effect.shines()
+        if v.all[i].once && v.all[i].lasts && v.all[i].stopped.is_none() && v.all[i].ticks.to_f64() * DT >= v.known[v.all[i].known].effect.duration.to_f64() { v.end(i, v.all[i].ticks) }
         v.fly(i)
         v.emit(i, mut words)
     } }
