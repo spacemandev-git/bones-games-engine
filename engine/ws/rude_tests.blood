@@ -104,6 +104,83 @@ test "the header of a proxy is believed only from the proxy, and nobody hides be
         }
     }
 }
+/// Forty players behind two proxies, each from an address of their own; `skip`: what the server was told about the second. How many get in, and as how many.
+fn forty(skip: u64) -> (u64, u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
+    let s = Server.open(ServerDesc { per_address: 32, proxy: "x-forwarded-for", proxy_from: 0, proxy_ranges: ranges("10.0.0.0/8, 127.0.0.0/8").ok() ?? [], proxy_skip: skip })?
+    let (events, socks, who): (Vec<Event>, Vec<std.os.Fd>, Vec<u64>) = ([], [], [])
+    for k in 1..41u64 {
+        let f = caller_fd(s) catch { std.sys.IoError { .. } => break }
+        // What they claim themselves, what the first proxy saw, and what the second did.
+        let ask = "GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nX-Forwarded-For: 1.1.1.1, 203.0.113.$k\r\nX-Forwarded-For: 198.51.100.7\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        let _ = std.sys.Net.send(f, std.bytes.of_str(ask)) ?? ()
+        socks.push(move f)
+    }
+    let by = now_ms() + 5000
+    let answers: u64 = 0
+    while answers < 40 && now_ms() < by {
+        s.wait(5, mut events) ?? ()
+        for e in events { if e is .Opened(id) { who.push(s.address_of(id)) } }
+        answers = who.len() + s.crowded
+    }
+    for f in move socks { std.sys.Net.close_quiet(move f) }
+    s.stop()
+    let n = who.len()
+    who.sort()
+    who.dedup()
+    (n, who.len())
+}
+test "forty players behind two proxies are forty, and one address when nobody said that there are two" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        assert forty(1)? == (40u64, 40u64)
+        assert forty(0)? == (32u64, 1u64)
+        // More to skip than there is: nobody is let in as somebody else.
+        assert forty(3)?.0 == 0
+    }
+}
+test "the addresses of a proxy: one, several, ranges and any" {
+    let far = [of_v4(0x0a000002), of_v4(0xac1f0001), of_v4(0xac200001), address("2001:db8::1") ?? 0, 0]
+    for (text, which) in [("10.0.0.2", [true, false, false, false, false]), ("10.0.0.9/8,172.16.0.0/12", [true, true, false, false, false]), ("10.0.0.0/31", [false, false, false, false, false]), ("any", [true, true, true, false, false]), ("1.2.3.4/0", [true, true, true, false, false])] {
+        let all = ranges(text).ok() ?? []
+        assert !all.is_empty()
+        for i in 0..5u64 { assert all.any({ r => r.has(far[i]) }) == which[i] }
+    }
+    for bad in ["", "nowhere", "10.0.0.0/33", "10.0.0.0/x", "10.0.0.0/8/8", "10.0.0.1,", "2001:db8::1"] { assert ranges(bad) is .Err(_) }
+    assert last_address("6.6.6.6, 1.2.3.4, 9.9.9.9", 1) == .Some(of_v4(0x01020304)) && last_address("1.2.3.4", 1) is .None
+}
+test "names of this machine, as a host gives one for UDP" {
+    let list = "127.0.0.1 localhost # not.this 9.9.9.9\n\n172.19.0.3\tfly-udp  other\n::1 six"
+    assert in_hosts(list, "Other") == .Some(0xac130003) && in_hosts(list, "fly-udp") == .Some(0xac130003)
+    for none in ["not.this", "six", "", "172.19.0.3"] { assert in_hosts(list, none) is .None }
+}
+fn listens(ip: u32, port: u16) -> bool needs { std.sys.Net } {
+    let f = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(ip), port), .None) catch { std.sys.IoError { .. } => return false }
+    std.sys.Net.close_quiet(move f)
+    true
+}
+test "UDP and TCP listen on addresses of their own, and answers come from there" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        assert listen_on("127.0.0.1") is .Ok(a) && a == 0x7f000001 && listen_on("1.2.3.4:5") is .Err(_)
+        // Only Linux has the whole of 127.0.0.0/8 without being told.
+        if !(std.os.target() is .Linux) { return }
+        let s = Server.open(ServerDesc { tcp_bind: .Some(0x7f000003), udp_bind: .Some(0x7f000002) })?
+        let f = std.sys.bind_udp(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0))?
+        defer std.sys.Net.close_quiet(move f)
+        assert !listens(0x7f000001, s.port()) && listens(0x7f000003, s.port())
+        let _ = std.sys.Net.send_to(f, socket_of(place(0x7f000002, s.port())), b"hello")?
+        let (events, from): (Vec<Event>, u64) = ([], 0)
+        let by = now_ms() + 5000
+        while from == 0 && now_ms() < by {
+            s.wait(20, mut events)?
+            for e in events { if e is .Datagram { from: who, .. } { from = who } }
+        }
+        assert s.udp_send(from, b"back")
+        s.flush()
+        let got = std.bytes.Bytes.new()
+        let r = std.sys.Net.recv_from(f, mut got, 64)?
+        assert place_of(r.addr) == place(0x7f000002, s.port()) && got.view_of() == b"back"
+        s.stop()
+    }
+}
 test "a server outlives those who vanish while it writes to them" {
     provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
         let t = stage(ServerDesc {}, 8)?
