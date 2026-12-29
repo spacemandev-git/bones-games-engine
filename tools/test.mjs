@@ -6,7 +6,7 @@
 //   --export FILE, --import FILE  hand kept passes to another machine: writes what has passed of this content, or takes such a file in. Alone they run nothing
 //   --no-gpu   leaves out what opens a graphics card or a browser          --jobs=N  compilers at once; without it as many as cores and memory allow
 //   --list     says what would run; with -v also when it is stopped        -v        one line for every job, and the slowest tests
-// Exit 0 when everything passed, 1 when something failed, 2 when it could not start. The whole output of every job is in build/test.
+// Exit 0 when everything passed, 1 when something failed, 2 when it could not start. The whole output of every job is in build/test, and in jobs.json there when each began and ended.
 // `blood test engine/geo` runs geo's tests and those of everything that uses geo; here `geo` means its own, and every test runs once.
 // Tests are built with optimisation: they then take a sixth of the time, which more than pays for the building, and still trap on overflow and bounds.
 // The packages are dealt to a few compilers. Each has its own store (BONES_STORE), for two builds in one store cancel each other.
@@ -33,9 +33,11 @@ if (flags['no-gpu']) for (const p of pkgs.values()) p.tests = p.tests.filter(t =
 for (const p of pkgs.values()) p.gpu = p.tests.some(t => drawing.has(t))
 const users = n => [...pkgs.values()].filter(p => p.deps.includes(n)).map(p => p.name)
 // The other suites, each in a file of its own: tools/test/suite.mjs says what stands in them.
-const suites = Object.fromEntries(await Promise.all(readdirSync('tools/test/suites').filter(f => f.endsWith('.mjs')).sort().map(async f => [f.slice(0, -4), (await import(`./test/suites/${f}`)).default])))
+// One that has `parts` is a job for each of them, `docs:pages`, and `docs` means them all.
+const suites = Object.fromEntries((await Promise.all(readdirSync('tools/test/suites').filter(f => f.endsWith('.mjs')).sort().map(async f => { const file = f.slice(0, -4), { parts, ...s } = (await import(`./test/suites/${f}`)).default
+  return parts ? Object.entries(parts).map(([p, own]) => [`${file}:${p}`, { ...s, ...own, file }]) : [[file, { ...s, file }]] }))).flat()), named = n => Object.keys(suites).filter(s => s === n || suites[s].file === n)
 // What Windows cannot run, and why (docs/WINDOWS.md). There these run only by name, and the last line says that they did not run.
-const UNIX = WIN ? { 'they steer a native game through a Unix socket': ['bare', 'hot-art', 'kinds', 'library', 'make', 'mcp', 'playtest', 'record', 'tiers', 'world'], 'the realm server needs the signals of Unix': ['line', 'realm', 'zones'], 'its test is made of fork and signals': ['net'] } : {}, here = s => !Object.values(UNIX).flat().includes(s)
+const UNIX = WIN ? { 'they steer a native game through a Unix socket': ['bare', 'hot-art', 'kinds', 'library', 'make', 'mcp', 'playtest', 'record', 'tiers', 'world'], 'the realm server needs the signals of Unix': ['line', 'realm', 'zones'], 'its test is made of fork and signals': ['net'] } : {}, here = s => !Object.values(UNIX).flat().includes(suites[s].file)
 // Single tests: the realm server wants a folder that nobody else can read (`chmod 700`), and these open one; and what somebody said right before a connection was reset is still heard on Unix, while Windows throws it away.
 const CLOSED = { 'realm (its folder needs the rights of Unix)': /^realm\.(a first start makes its folder|a server ends in the middle of a game|a player logs out everywhere|a visitor (comes in over UDP|whose WebSocket breaks)|a world (on its saving thread|with ids of its own)|an account comes in, is still|notes are written beside|somebody turned away is told|the same account twice|what (a world wishes|is saved counts)|when the server stops and begins again)/, 'ws (Windows forgets the last words before a reset)': /^ws\.(last words are heard behind|what somebody said before they went)/,
   'realm_data (it opens the folder of the realm server)': /^realm_data\.an account is kept out/, 'record (it plays through a program of somebody else, started as on Unix)': /^record\.a program that plays and never reads/,
@@ -50,7 +52,7 @@ const alone = !names.length && !flags.changed && !flags.fresh && !flags.list
 /// Writes for --export what has passed of the content that is here now.
 function hand() {
   const parts = [...pkgs.values()].filter(p => p.tests.length).map(p => ({ ...depends(p), what: p.dir, pure })); parts.push({ key: rules.ofShapes(co, pkgs, host).key, what: 'every case of engine/cast' })
-  for (const s of Object.keys(suites)) if (!suites[s].never) parts.push({ key: rules.ofSuite(co, pkgs, host, s, suites[s]).key, what: `suite ${s}` })
+  for (const s of Object.keys(suites)) if (!suites[s].never) parts.push({ key: rules.ofSuite(co, pkgs, host, suites[s].file, suites[s]).key, what: `suite ${s}` })
   const n = store.bundle(resolve(from, flags.export), host.name, parts); console.log(`${n} passes written to ${flags.export}`)
 }
 const deps = new Map(), depends = p => deps.get(p.name) ?? deps.set(p.name, rules.ofPackage(co, pkgs, host, p)).get(p.name)
@@ -59,9 +61,9 @@ if (alone && (flags.import || flags.export)) { if (flags.export) hand(); process
 // What to run.
 let some = [...pkgs.values()].filter(p => p.tests.length), others = Object.keys(suites).filter(s => !suites[s].extra && here(s))
 if (names.length && !names.includes('all')) {
-  const known = n => suites[n] || pkgs.has(n.split('/').pop()) && (!n.includes('/') || pkgs.get(n.split('/').pop()).dir === n), odd = names.filter(n => !known(n))
+  const known = n => named(n).length || pkgs.has(n.split('/').pop()) && (!n.includes('/') || pkgs.get(n.split('/').pop()).dir === n), odd = names.filter(n => !known(n))
   if (odd.length) stop(`no package or suite "${odd.join('", "')}". Suites: ${Object.keys(suites).join(', ')}, all`)
-  others = names.filter(n => suites[n]); some = names.filter(n => pkgs.get(n.split('/').pop())?.tests.length || !suites[n]).map(n => pkgs.get(n.split('/').pop())); some = [...new Set(some)]   // a package and a suite may share a name
+  others = names.flatMap(named); some = names.filter(n => pkgs.get(n.split('/').pop())?.tests.length || !named(n).length).map(n => pkgs.get(n.split('/').pop())); some = [...new Set(some)]   // a package and a suite may share a name
   const empty = some.filter(p => !p.tests.length); if (empty.length && !flags['no-gpu']) stop(`no tests in ${empty.map(p => p.dir).join(', ')}`); some = some.filter(p => p.tests.length)
 } else if (names.includes('all')) others = Object.keys(suites).filter(here)
 let whole = !names.length || names.includes('all')
@@ -71,16 +73,16 @@ if (flags.changed) {
   if (!base) stop(`cannot compare with ${flags.changed === true ? 'main' : flags.changed}`)
   const moved = [...git('diff', '--name-only', base), ...git('ls-files', '-o', '--exclude-standard')], all = moved.some(f => /^(package\.lock|workspace\.blood|tools\/(blood|test\.(sh|mjs)|test\/(rules|store|suite)\.mjs))$/.test(f))
   const near = closure([...pkgs.values()].filter(p => moved.some(f => f.startsWith(p.dir + '/') && !f.endsWith('.md'))).map(p => p.name), users)
-  if (!all) { whole = false; some = some.filter(p => near.has(p.name)); others = others.filter(s => suites[s].of.some(o => o === '*' ? near.size || moved.some(f => f.startsWith('tools/')) : near.has(o) || moved.some(f => f.startsWith(o))) || moved.includes(`tools/test/suites/${s}.mjs`)) }
+  if (!all) { whole = false; some = some.filter(p => near.has(p.name)); others = others.filter(s => suites[s].of.some(o => o === '*' ? near.size || moved.some(f => f.startsWith('tools/')) : near.has(o) || moved.some(f => f.startsWith(o))) || moved.includes(`tools/test/suites/${suites[s].file}.mjs`)) }
 }
 if (flags['no-gpu']) { others = others.filter(s => !suites[s].card || suites[s].bare); for (const s of others) if (suites[s].bare) Object.assign(suites[s], { run: suites[s].bare, card: false }) }
 if (!some.length && !others.length) { console.log('nothing to test'); process.exit(0) }
 
 // What has passed before with the same content is not run again. `kept`: those passes. `spared`: the cases of `cast` that a normal run leaves to `--fresh` and to the next change of a character.
 const kept = new Map(), left = Object.fromEntries(others.map(s => [s, suites[s]])); let spared = 0
-if (some.length) left.list = { run: ['tools/blood', 'test', '--list'], of: ['*.blood'], db: 'check', reads: [], guess: 5, judge: listed }
+if (some.length) left.list = { run: ['tools/blood', 'test', '--list'], of: ['*.blood'], db: 'check', reads: [], guess: 5, judge: listed, file: 'list' }
 if (co.files) {
-  for (const [n, s] of Object.entries(left)) if (!s.never) { s.dep = rules.ofSuite(co, pkgs, host, n, s); const p = !flags.fresh && store.get(s.dep.key).get(n); if (p) { kept.set(`suite ${n}`, p); delete left[n] } }
+  for (const [n, s] of Object.entries(left)) if (!s.never) { s.dep = rules.ofSuite(co, pkgs, host, s.file, s); const p = !flags.fresh && store.get(s.dep.key).get(n); if (p) { kept.set(`suite ${n}`, p); delete left[n] } }
   for (const p of some) {
     p.dep = depends(p); const cast = p.tests.some(rules.spare); if (cast) p.dep.shapes = rules.ofShapes(co, pkgs, host).key; if (flags.fresh) continue
     const own = store.get(p.dep.key), free = store.get(p.dep.free), short = cast && !names.length ? store.get(p.dep.shapes) : new Map()
@@ -96,7 +98,8 @@ const width = flags.jobs ? +flags.jobs : room; if (!(width >= 1)) stop('--jobs n
 
 // Deals the packages to `n` compilers by the time their tests take: longest first, to whoever has least. A package's tests run beside each other.
 // A time is only replaced when it is far off, so that packages stay with the compiler that has built them before.
-const timesFile = join(OUT, 'times.json'); let times = {}; try { times = JSON.parse(readFileSync(timesFile, 'utf8')) } catch { }
+// What tests and suites took is kept for all checkouts of the machine, so that a new one deals as well as an old one.
+const times = store.times()
 const cost = p => { const t = p.todo.map(n => times[n] ?? (drawing.has(n) ? 2000 : 300)); return 500 + Math.max(...t, t.reduce((a, b) => a + b, 0) / 6) }
 const blood = (how, tests) => ({ how, tests, run: ['tools/blood', ...how, ...tests.flatMap(t => ['-k', t])], judge: judged })
 function deal(list, n, label) {
@@ -109,7 +112,7 @@ function deal(list, n, label) {
     ...blood(rules.RELEASE, tests), card: l.list.some(p => p.todo.some(t => drawing.has(t))) } })
 }
 const opens = p => p.todo.some(t => drawing.has(t)), drawn = some.filter(opens), plain = some.filter(p => !opens(p)), lanes = width < 4 ? 1 : 2
-const jobs = [...(width === 1 ? deal(some, 1, 'cpu') : [...deal(drawn, lanes, 'gpu'), ...deal(plain, drawn.length ? width - lanes : width, 'cpu')]), ...Object.entries(left).map(([name, s]) => ({ name, says: '', ...s }))].sort((a, b) => b.guess - a.guess)
+const jobs = [...(width === 1 ? deal(some, 1, 'cpu') : [...deal(drawn, lanes, 'gpu'), ...deal(plain, drawn.length ? width - lanes : width, 'cpu')]), ...Object.entries(left).map(([name, s]) => ({ name, says: '', ...s, guess: (times[`suite ${name}`] ?? s.guess * 1000) / 1000 }))].sort((a, b) => b.guess - a.guess)
 /// After how many minutes a job is stopped. Others may hold the graphics card.
 const minutes = j => Math.max(j.limit ?? (j.tests ? 30 : 15), j.extra || j.card ? 40 : 0) * (WIN ? 2 : 1)  // with an empty store `size` and `styles` need over 15 minutes on Windows
 /// What Windows left out, and why.
@@ -180,9 +183,11 @@ const run = j => {
   const p = spawn('sh', ['tools/card-free.sh'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true }); j.pid = p.pid; running.add(j)
   return new Promise(done => { p.on('error', done); p.on('close', done) }).then(() => work(j))
 }
+/// A suite in parts has a colon in its names, which no file of Windows may have.
+const file = j => j.name.replace(':', '-')
 const work = j => new Promise(done => {
-  j.log = join(OUT, `${j.name}.log`); const fd = openSync(j.log, 'w'), at = Date.now()
-  const p = spawn(j.run[0], j.run.slice(1), { env: { BONES_HEADLESS: '1', ...process.env, BONES_CARD_LOCK: undefined, BLOOD_DB: undefined, BONES_STORE: `test-${j.db ?? j.name}`, BLOOD_NO_VERDICT_CACHE: '1' }, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); j.pid = p.pid; running.add(j)
+  j.log = join(OUT, `${file(j)}.log`); const fd = openSync(j.log, 'w'), at = j.at = Date.now()
+  const p = spawn(j.run[0], j.run.slice(1), { env: { BONES_HEADLESS: '1', ...process.env, BONES_CARD_LOCK: undefined, BLOOD_DB: undefined, BONES_STORE: `test-${j.db ?? file(j)}`, BLOOD_NO_VERDICT_CACHE: '1' }, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); j.pid = p.pid; running.add(j)
   const timer = setTimeout(() => { j.late = true; end([p.pid]) }, minutes(j) * 60000)
   p.on('error', e => { j.code = 127; writeFileSync(j.log, String(e)) })
   p.on('close', code => {
@@ -190,7 +195,7 @@ const work = j => new Promise(done => {
     // 75: only what measures time was at fault. So is whoever was stopped.
     const slow = (j.late || j.code === 75 && !j.tests) && !j.second, why = j.late ? `stopped after ${Math.round(j.s)} s\n${tail(read(j), 12)}` : j.judge ? j.judge(j, read(j)) : j.code ? tail(read(j), 25) || silent(j) : ''
     if (slow) { again.push({ ...j, name: `${j.name}-again`, db: j.db ?? j.name, of: j.name, second: true, late: undefined, code: undefined }); if (flags.v) console.log(`slow ${j.name} ${j.s.toFixed(0)} s, once more at the end`) }
-    else if (why) { failed++; console.log(`FAIL ${j.name}${j.second ? ', also alone' : ''} (all of it in build/test/${j.name}.log)\n${why}`) }
+    else if (why) { failed++; console.log(`FAIL ${j.name}${j.second ? ', also alone' : ''} (all of it in build/test/${file(j)}.log)\n${why}`) }
     else {
       if (j.second) late.push(j.tests ? j.says : j.of)
       if (!j.tests && j.dep) keep(j.dep, `suite ${j.second ? j.of : j.name}`, [[j.second ? j.of : j.name, { when: new Date().toISOString().slice(0, 16), where: 'here', ms: Math.round(j.s * 1000) }]])
@@ -217,8 +222,9 @@ await new Promise(done => {
 for (const j of jobs.filter(j => j.alone)) await run(j)
 for (let j; (j = queue.shift() ?? again.shift());) { jobs.push(j); await run(j) }
 
+for (const j of jobs) if (!j.tests && !j.second && !j.late && !j.code) { const n = `suite ${j.name}`; times[n] = Math.round(times[n] ? (times[n] * 2 + j.s * 1000) / 3 : j.s * 1000) }
+store.times(times); writeFileSync(join(OUT, 'jobs.json'), jobs.map(j => JSON.stringify({ job: j.name, from: j.at - t0, to: j.at - t0 + j.s * 1000, code: j.code, tests: j.tests?.length })).join('\n') + '\n')
 if (some.length) {
-  writeFileSync(timesFile, JSON.stringify(times))
   if (flags.v) console.log(`slowest: ${some.flatMap(p => p.todo).filter(n => times[n]).sort((a, b) => times[b] - times[a]).slice(0, 10).map(n => `${n} ${(times[n] / 1000).toFixed(1)} s`).join('; ')}`)
 }
 if (flags.export) hand()
