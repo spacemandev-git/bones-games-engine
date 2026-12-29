@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 const m = new WebAssembly.Module(readFileSync('build/web/phys_bench/game.wasm'))
 const none = {}
-for (const i of WebAssembly.Module.imports(m)) (none[i.module] ??= {})[i.name] = () => { throw new Error(`${i.name} is not there`) }
+for (const i of WebAssembly.Module.imports(m)) (none[i.module] ??= {})[i.name] = i.kind === 'memory' ? new WebAssembly.Memory({ initial: 512, maximum: 65536, shared: true }) : () => { throw new Error(`${i.name} is not there`) }
 const e = new WebAssembly.Instance(m, none).exports
 const n = BigInt(process.argv[2] ?? 600)
 const t = performance.now()
