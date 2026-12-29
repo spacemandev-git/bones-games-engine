@@ -2,113 +2,47 @@ namespace sculpt
 
 // From the shape to a light mesh for each part: a net with sharp corners, less what nobody can see, thinned out.
 
-/// An edge of the grid that goes through the surface: its corner, its axis, and there, once it is known, a point of the surface and how it leans.
-@derive(Copy) struct Cut { i: u32, ax: u32, p: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, m: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
 /// A net over the surface of a part, one point a cell, drawn onto the surface.
 fn Recipe.net(r: Recipe, k: u64, cell: f32, least: f32) -> model.Solid needs { std.tasks.Tasks } {
     let (lo, hi, half) = r.filled(k, cell, least)
-    let g = Grid.of(lo, hi, cell)
-    fill(mut g, r, k.to_i32(), least)
+    let g = Cells.of(lo, hi, cell)
+    g.fill(r, k, least)
     // Lumps that melt together in one plane swell out of the box that each of them fills.
     if g.cut_off() {
         let room: f32 = cell * 2.0
         for l in r.parts[k].lumps { if !l.carve { room = room.max(l.blend * 0.5 + cell) } }
-        g = Grid.of(lo.sub(math.Vec3.splat(room)), hi.add(math.Vec3.splat(room)), cell)
-        fill(mut g, r, k.to_i32(), least)
+        g = Cells.of(lo.sub(math.Vec3.splat(room)), hi.add(math.Vec3.splat(room)), cell)
+        g.fill(r, k, least)
     }
+    let all: Vec<Slice> = [Slice {} for _z in 0..g.nz]
+    par.chunks(mut all, 1) { z, mut out => { out[0] = r.crossed(k, g, z, least) } }
+    let spots: Vec<Slice> = [Slice {} for _z in 0..g.nz]
+    par.chunks(mut spots, 1) { z, mut out => { out[0] = g.points(all, z) } }
+    all = []
     let s = model.Solid {}
-    let (nx, ny, nz) = (g.nx, g.ny, g.nz)
-    let step = [1u64, nx, nx * ny]
-    // All such edges, those of one corner side by side from `first` on.
-    let (cuts, first): (Vec<Cut>, Vec<u32>) = ([], Vec.filled(nx * ny * nz, 0u32))
-    for z in 0..nz { for y in 0..ny { for x in 0..nx {
-        let i = (z * ny + y) * nx + x
-        first[i] = cuts.len().to_u32()
-        let a = g.d[i] < 0.0
-        if x + 1 < nx && (g.d[i + 1] < 0.0) != a { cuts.push(Cut { i: i.to_u32(), ax: 0 }) }
-        if y + 1 < ny && (g.d[i + nx] < 0.0) != a { cuts.push(Cut { i: i.to_u32(), ax: 1 }) }
-        if z + 1 < nz && (g.d[i + nx * ny] < 0.0) != a { cuts.push(Cut { i: i.to_u32(), ax: 2 }) }
-    } } }
-    par.chunks(mut cuts, 512) { _b, mut out => for e in mut out {
-        // Along the edge to where it meets the surface: distances do not run evenly, least of all at the steep walls of a mark.
-        let i = e.i.to_u64()
-        let a = g.place(i % nx, i / nx % ny, i / (nx * ny))
-        let b = with_part(a, e.ax, part_of(a, e.ax) + cell)
-        let (da, db) = (g.d[i], g.d[i + step[e.ax.to_u64()]])
-        if da >= 0.0 { let w = a; a = b; b = w; let q = da; da = db; db = q }
-        let (t0, t1, d0, d1, t) = (0.0f32, 1.0f32, da, db, da / (da - db))
-        for _k in 0..4u32 {
-            let d = r.distance(k, a.mix(b, t), least)
-            if d.abs() < cell * 0.002 { break }
-            if d < 0.0 { t0 = t; d0 = d } else { t1 = t; d1 = d }
-            t = mixf(t0, t1, (d0 / (d0 - d1)).clamp(0.15, 0.85))
-        }
-        e.p = a.mix(b, t)
-        e.m = r.lean(k, e.p, least, cell * 0.08)
-    } }
-    let id: Vec<u32> = Vec.filled(nx * ny * nz, NONE)
-    // Per point how the surface leans in its cell; nought where it bends there.
-    let flat: Vec<math.Vec3> = []
-    let mean: Vec<math.Vec3> = []
-    for z in 0..nz - 1 { for y in 0..ny - 1 { for x in 0..nx - 1 {
-        let i = (z * ny + y) * nx + x
-        let low = g.d[i] < 0.0
-        if low == (g.d[i + 1] < 0.0) && low == (g.d[i + nx] < 0.0) && low == (g.d[i + nx + 1] < 0.0) && low == (g.d[i + nx * ny] < 0.0) && low == (g.d[i + nx * ny + 1] < 0.0) && low == (g.d[i + nx * ny + nx] < 0.0) && low == (g.d[i + nx * ny + nx + 1] < 0.0) { continue }
-        let few: [u32; 12] = [NONE; 12]
-        let (n, c) = (0u64, math.Vec3.ZERO)
-        for ax in 0..3u64 { for e in 0..4u64 {
-            let j = i + if e & 1 != 0 { step[(ax + 1) % 3] } else { 0 } + if e & 2 != 0 { step[(ax + 2) % 3] } else { 0 }
-            let w = first[j].to_u64()
-            while w < cuts.len() && cuts[w].i.to_u64() == j {
-                if cuts[w].ax.to_u64() == ax { few[n] = w.to_u32(); n += 1; c = c.add(cuts[w].p) }
-                w += 1
-            }
-        } }
-        c = c.scale(1.0 / n.to_f32())
-        mean.push(c)
-        // Where the sides of a cell lean differently its point goes to where they meet: corners and rims come out straight and sharp.
-        let (xx, xy, xz, yy, yz, zz) = (0.04f32, 0.0f32, 0.0f32, 0.04f32, 0.0f32, 0.04f32)
-        let q = math.Vec3.ZERO
-        let (sum, even) = (math.Vec3.ZERO, true)
-        for w in 0..n {
-            sum = sum.add(cuts[few[w].to_u64()].m)
-            if cuts[few[w].to_u64()].m.dot(cuts[few[0].to_u64()].m) < 0.998 { even = false }
-            let (p, m) = (cuts[few[w].to_u64()].p, cuts[few[w].to_u64()].m)
-            xx += m.x * m.x; xy += m.x * m.y; xz += m.x * m.z; yy += m.y * m.y; yz += m.y * m.z; zz += m.z * m.z
-            q = q.add(m.scale(m.dot(p.sub(c))))
-        }
-        let (a, e, f) = (yy * zz - yz * yz, xz * yz - xy * zz, xy * yz - xz * yy)
-        let det = xx * a + xy * e + xz * f
-        if det.abs() >= 1.0e-9 {
-            let v = v3(a * q.x + e * q.y + f * q.z, e * q.x + (xx * zz - xz * xz) * q.y + (xy * xz - xx * yz) * q.z, f * q.x + (xy * xz - xx * yz) * q.y + (xx * yy - xy * xy) * q.z).scale(1.0 / det)
-            let l = v.length()
-            c = c.add(if l > cell * 0.9 { v.scale(cell * 0.9 / l) } else { v })
-        }
-        id[i] = s.point(c)
-        flat.push(if even { sum.normalize_or_zero() } else { math.Vec3.ZERO })
-    } } }
+    let (flat, mean): (Vec<math.Vec3>, Vec<math.Vec3>) = ([], [])
+    for q in mut spots {
+        q.first = s.p.len().to_u32()
+        for i in 0..q.p.len() { s.p.push(q.p[i]); flat.push(q.flat[i]); mean.push(q.mean[i]) }
+        q.p = []
+        q.flat = []
+        q.mean = []
+    }
+    let faces: Vec<Slice> = [Slice {} for _z in 0..g.nz]
+    par.chunks(mut faces, 1) { z, mut out => { out[0] = g.faces(spots, z) } }
     // A point that left its cell for a corner or a rim may have crossed another one: then it goes back into the middle of what it stands for.
-    let axis: Vec<u32> = []
-    for z in 1..nz - 1 { for y in 1..ny - 1 { for x in 1..nx - 1 {
-        let i = (z * ny + y) * nx + x
-        let a = g.d[i] < 0.0
-        for ax in 0..3u64 {
-            if (g.d[i + step[ax]] < 0.0) == a { continue }
-            let (u, w) = (step[(ax + 1) % 3], step[(ax + 2) % 3])
-            let c = [id[i], id[i - u], id[i - u - w], id[i - w]]
-            if a { s.quad(c[0], c[1], c[2], c[3], 0) } else { s.quad(c[3], c[2], c[1], c[0], 0) }
-            axis.push(ax.to_u32() * 2 + if a { 1 } else { 0 })
-        }
-    } } }
     let wrong: Vec<bool> = Vec.filled(s.p.len(), false)
-    for f in 0..s.faces() {
-        let (c, m) = (s.face(f), with_part(math.Vec3.ZERO, axis[f] / 2, if axis[f] & 1 != 0 { 1.0 } else { -1.0 }))
+    for o in faces { for f in 0..o.quads.len() {
+        let c = o.quads[f]
+        s.quad(c[0], c[1], c[2], c[3], 0)
+        let m = with_part(math.Vec3.ZERO, o.axis[f] / 2, if o.axis[f] & 1 != 0 { 1.0 } else { -1.0 })
         let q = [s.p[i.to_u64()] for i in c]
         let fits = [q[(i + 1) % 4].sub(q[i]).cross(q[(i + 2) % 4].sub(q[i])).dot(m) >= 0.0 for i in 0..4u64]
         if !(fits[0] && fits[2]) && !(fits[1] && fits[3]) { for i in c { wrong[i.to_u64()] = true } }
-    }
+    } }
+    faces = []
     for i in 0..wrong.len() { if wrong[i] { s.p[i] = mean[i]; flat[i] = math.Vec3.ZERO } }
-    let to = gathered(s.p, flat, id, nx, ny, nz, START * r.coarse * r.coarse * 0.25)
+    let to = g.gathered(spots, s.p, flat, START * r.coarse * r.coarse * 0.25)
     unfolded(s, mut to)
     for i in mut s.idx { i = to[i.to_u64()] }
     s.clean()
@@ -119,50 +53,31 @@ fn Recipe.net(r: Recipe, k: u64, cell: f32, least: f32) -> model.Solid needs { s
     }
     s
 }
-/// For each point of a net the one that stands for it. In a block of cells through which the surface runs flat, but for `off` metres, one does for all: first in blocks of
-/// two cells, then of four and eight. `flat` is how each point leans, nought where it must stay.
-fn gathered(p: [math.Vec3], flat: [math.Vec3], id: [u32], nx: u64, ny: u64, nz: u64, off: f32) -> Vec<u32> {
-    let to = [i.to_u32() for i in 0..p.len()]
-    let whole: Vec<bool> = Vec.filled(p.len(), true)
-    let all: Vec<u32> = []
-    for b in [2u64, 4, 8] { for z in 0..(nz + b - 1) / b { for y in 0..(ny + b - 1) / b { for x in 0..(nx + b - 1) / b {
-        all.clear()
-        for k in z * b..std.num.min(z * b + b, nz) { for j in y * b..std.num.min(y * b + b, ny) { for i in x * b..std.num.min(x * b + b, nx) {
-            let v = id[(k * ny + j) * nx + i]
-            if v != NONE { all.push(v) }
-        } } }
-        if all.len() < 2 { continue }
-        let (mid, lean, ok) = (math.Vec3.ZERO, math.Vec3.ZERO, true)
-        for v in all { mid = mid.add(p[v.to_u64()]); lean = lean.add(flat[v.to_u64()]); if !whole[v.to_u64()] || flat[v.to_u64()] == math.Vec3.ZERO { ok = false } }
-        lean = lean.normalize_or_zero()
-        mid = mid.scale(1.0 / all.len().to_f32())
-        let (best, least) = (all[0], 1.0e30f32)
-        for v in all {
-            let d = p[v.to_u64()].sub(mid)
-            if flat[v.to_u64()].dot(lean) < 0.996 || d.dot(lean).abs() > off { ok = false; break }
-            if d.length_sq() < least { least = d.length_sq(); best = v }
-        }
-        for v in all { if ok { to[v.to_u64()] = best } else { whole[v.to_u64()] = false } }
-    } } } }
-    to
-}
 /// Gives the points back that `gathered` took where a face would turn over by it: a large block beside a small one pulls its rim across that one.
-fn unfolded(s: model.Solid, mut to: Vec<u32>) {
-    let back: Vec<bool> = Vec.filled(s.p.len(), false)
+fn unfolded(s: model.Solid, mut to: Vec<u32>) needs { std.tasks.Tasks } {
+    let (many, last): (u64, Vec<bool>) = (20000, Vec.filled(s.p.len(), true))
     for _k in 0..8u32 {
-        let any = false
-        for f in 0..s.faces() {
+        // Each hand looks through some faces for points that have to come back; after the first time only at faces where something has changed.
+        let found: Vec<Vec<u32>> = [[] for _i in 0..(s.faces() + many - 1) / many]
+        par.chunks(mut found, 1) { b, mut out => { for f in b * many..std.num.min(b * many + many, s.faces()) {
             let c = s.face(f)
+            if c.all({ i => to[i.to_u64()] == i }) || !c.any({ i => last[i.to_u64()] }) { continue }
             let q = [s.p[to[i.to_u64()].to_u64()] for i in c]
-            if c.all({ i => to[i.to_u64()] == i }) { continue }
             let n = s.area_normal(f)
             for i in 0..4u64 {
                 let (a, b) = (q[(i + 1) % 4].sub(q[i]), q[(i + 3) % 4].sub(q[i]))
-                if a.cross(b).dot(n) < -0.02 * n.length() * a.length() * b.length() { for v in c { let w = to[v.to_u64()]; if !back[w.to_u64()] { back[w.to_u64()] = true; any = true } }; break }
+                if a.cross(b).dot(n) < -0.02 * n.length() * a.length() * b.length() { for v in c { out[0].push(to[v.to_u64()]) }; break }
             }
+        } } }
+        let (back, any): (Vec<bool>, bool) = (Vec.filled(s.p.len(), false), false)
+        for l in found { for w in l { back[w.to_u64()] = true; any = true } }
+        if !any { return }
+        any = false
+        for v in 0..to.len() {
+            last[v] = back[to[v].to_u64()] && to[v] != v.to_u32()
+            if last[v] { to[v] = v.to_u32(); any = true }
         }
         if !any { return }
-        for v in 0..to.len() { if back[to[v].to_u64()] { to[v] = v.to_u32() } }
     }
 }
 /// Turns the edges of a fine net that cut across a ridge or a furrow, so that every ridge runs along edges: there the middle of an edge lies on the surface.
@@ -215,23 +130,25 @@ fn Recipe.ridged(r: Recipe, k: u64, mut s: model.Solid, cell: f32, least: f32) {
 /// What nobody can see goes: places under another part that no look from outside reaches, but for a rim that shows when plates move.
 /// `far` holds all parts on a grid. So a plate that stands far off has an inside as deep as one can see, and one that lies close stays open.
 /// The points of the rim may lie several times as far off as others: how many times, for each point.
-fn Recipe.bared(r: Recipe, k: u64, s: model.Solid, cell: f32, far: Grid) -> (model.Solid, Vec<f32>) {
+fn Recipe.bared(r: Recipe, k: u64, s: model.Solid, cell: f32, far: Grid) -> (model.Solid, Vec<f32>) needs { std.tasks.Tasks } {
     let n = s.p.len()
     let lean: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
     for f in 0..s.faces() { let (c, m) = (s.face(f), s.normal(f)); for i in c { lean[i.to_u64()] = lean[i.to_u64()].add(m) } }
     // What is hidden is cut back by 16 mm below, so one of all points that lie within 5 mm and look the same way speaks for them.
-    let (hid, told): (Vec<bool>, Map<u64, bool>) = ([], Map.new())
+    let (whose, asks, told): (Vec<u32>, Vec<(math.Vec3, math.Vec3, u64, bool)>, Map<u64, u32>) = ([], [], Map.new())
     for i in 0..n {
         let (p, m) = (s.p[i], lean[i].normalize_or_zero())
         let e = m.abs()
         let side: u64 = if e.x >= e.y && e.x >= e.z { if m.x > 0.0 { 0 } else { 1 } } else if e.y >= e.z { if m.y > 0.0 { 2 } else { 3 } } else if m.z > 0.0 { 4 } else { 5 }
         let q = p.sub(r.parts[k].lo).scale(200.0)
         let key = (((q.x + 64.0).max(0.0).to_u64() & 0xfffff) << 43) | (((q.y + 64.0).max(0.0).to_u64() & 0xfffff) << 23) | (((q.z + 64.0).max(0.0).to_u64() & 0xfffff) << 3) | side
-        if told.lookup(key) is .Some(h) { hid.push(h); continue }
-        let h = r.hidden(k, p, m, i.to_f32(), far)
-        told.insert(key, h)
-        hid.push(h)
+        if told.lookup(key) is .Some(h) { whose.push(h); continue }
+        told.insert(key, asks.len().to_u32())
+        whose.push(asks.len().to_u32())
+        asks.push((p, m, i, false))
     }
+    par.chunks(mut asks, 256) { _i, mut out => { for a in mut out { a.3 = r.hidden(k, a.0, a.1, a.2.to_f32(), far) } } }
+    let hid = [asks[i.to_u64()].3 for i in whose]
     let dark = hid.clone()
     for _ring in 0..(0.016 / cell).to_u32() + 1 {
         let next = hid.clone()
@@ -358,9 +275,9 @@ fn Recipe.box_of(r: Recipe) -> (math.Vec3, math.Vec3) {
     (lo, hi)
 }
 /// How wide the cells of the net of a part are: small enough for its rims, and as few as do.
-fn Recipe.cell(r: Recipe, k: u64) -> f32 {
+fn Recipe.cell(r: Recipe, k: u64) -> f32 { if r.parts[k].is_hand() { r.hand_cell() } else { r.finest(k) * r.parts[k].wider } }
+fn Recipe.finest(r: Recipe, k: u64) -> f32 {
     let s = r.parts[k]
-    if s.is_hand() { return r.hand_cell() }
     let b = s.hi.sub(s.lo)
     let cell = (b.x.max(b.y).max(b.z) / 150.0).clamp(0.0012, 0.006)
     // A shell needs cells much thinner than itself, or its rim comes out ragged.
@@ -373,6 +290,26 @@ fn Recipe.cell(r: Recipe, k: u64) -> f32 {
     for l in s.lumps { if !l.carve { for t in l.thick { if l.form != .Hull && t > 0.003 { least = least.min((t * 0.4).max(cell)) } } } }
     least
 }
+/// A net has so many points at most: three million take about a gigabyte while they are worked on.
+const MOST_POINTS: f32 = 3000000.0
+/// Lays wider cells in parts whose net would have more points than that, however large they are and however fine their rims, and says so.
+fn Recipe.widened(mut r: Recipe) -> Vec<str> needs { std.tasks.Tasks } {
+    let o: Vec<str> = []
+    for k in r.whole() {
+        let (e, cell) = (r.parts[k].hi.sub(r.parts[k].lo), r.cell(k))
+        // So small a box holds no such net.
+        if e.x * e.y * e.z < 100000000.0 * cell * cell * cell { continue }
+        let c = (cell * 4.0).max(e.x.max(e.y).max(e.z) / 400.0)
+        let g = Cells.of(r.parts[k].lo, r.parts[k].hi, c)
+        g.fill(r, k, 0.007)
+        let many = g.many().to_f32() * (c / cell) * (c / cell)
+        if many <= MOST_POINTS { continue }
+        r.parts[k].wider = (many / MOST_POINTS).sqrt()
+        o.push("part `${r.parts[k].name}` is large for its finest rims: its net would have ${(many / 1000000.0).round()} million points. It is laid in cells of ${(cell * r.parts[k].wider * 10000.0).round() / 10.0} mm instead of ${(cell * 10000.0).round() / 10.0}, and what is narrower than two of them comes out ragged. Make two parts of it, or give its slabs a larger round=")
+    }
+    if o.len() > 0 { r.weighed() }
+    o
+}
 /// Whether the net of a part has over a million cells.
 fn Recipe.large(r: Recipe, k: u64) -> bool { let s = r.parts[k].hi.sub(r.parts[k].lo).scale(1.0 / r.cell(k)); s.x * s.y * s.z > 1000000.0 }
 /// All parts on one grid with room round them: how open a place lies, and what nobody sees.
@@ -381,7 +318,7 @@ fn Recipe.around(r: Recipe) -> Grid needs { std.tasks.Tasks } {
     // A tile is looked at from its neighbours too, an eighth beyond its border.
     let more = v3(0.05 + r.tile.x * 0.125, 0.05, 0.05 + r.tile.y * 0.125)
     let far = Grid.of(lo.sub(more), hi.add(more), (hi.sub(lo).length() / 420.0).max(0.002))
-    fill(mut far, r, -1, 0.002)
+    fill(mut far, r, 0.002)
     far
 }
 /// A light solid for each of `whole`, all of them together at most `most` triangles, and how far they may be off, metres.
@@ -390,21 +327,14 @@ fn Recipe.light(r: Recipe, whole: [u64], most: u64, far: Grid) -> (Vec<model.Sol
     let nets = [if r.large(k) { r.net(k, r.cell(k), 0.007) } else { model.Solid {} } for k in whole]
     par.chunks(mut nets, 1) { i, mut out => { if !r.large(whole[i]) { provide { par.Web } { out[0] = r.net(whole[i], r.cell(whole[i]), 0.007) } } } }
     let thin: Vec<Thin> = [Thin {} for _k in whole]
-    par.chunks(mut thin, 1) { i, mut out => { out[0] = r.thinnable(whole[i], nets[i], far) } }
-    let (limit, last) = (START * r.coarse * r.coarse, r.loosest(whole))
-    // Large nets are thinned in zones first, those of all parts side by side.
-    let cuts: Vec<Vec<Vec<u32>>> = [[] for _k in whole]
-    par.chunks(mut cuts, 1) { i, mut out => { if thin[i].left >= SHARE * 2 { out[0] = thin[i].zones() } } }
-    let borders = [if cuts[i].len() > 1 { thin[i].borders(cuts[i]) } else { [] } for i in 0..thin.len()]
-    let which: Vec<(u64, u64)> = []
-    for i in 0..cuts.len() { if cuts[i].len() > 1 { for z in 0..cuts[i].len() { which.push((i, z)) } } }
-    let zones: Vec<Zone> = [Zone {} for _w in which]
-    par.chunks(mut zones, 1) { b, mut out => {
-        let (i, z) = which[b]
-        out[0] = thin[i].cut(i, cuts[i][z], borders[i])
-        out[0].t.run(limit, 4)
-    } }
-    par.chunks(mut thin, 1) { i, mut out => { if cuts[i].len() > 1 { out[0].joined(i, zones) } } }
+    for i in 0..whole.len() { if r.large(whole[i]) { thin[i] = r.thinnable(whole[i], nets[i], far) } }
+    par.chunks(mut thin, 1) { i, mut out => { if !r.large(whole[i]) { provide { par.Web } { out[0] = r.thinnable(whole[i], nets[i], far) } } } }
+    let (wide, last) = (r.coarse, r.loosest(whole))
+    for k in whole { wide = wide.max(r.coarse * r.parts[k].wider) }
+    let limit = START * wide * wide
+    let fresh: Vec<Thin> = if r.coarse <= 1.0 { thin.clone() } else { [] }
+    nets = []
+    zoned(mut thin, [true for _k in whole], limit, false)
     let limits: Vec<f32> = []
     for _k in 0..60u32 {
         par.chunks(mut thin, 1) { _i, mut out => { out[0].run(limit, 4); out[0].turned(limit) } }
@@ -416,20 +346,43 @@ fn Recipe.light(r: Recipe, whole: [u64], most: u64, far: Grid) -> (Vec<model.Sol
     }
     // A part that came out folded is thinned once more from its net, with rims that keep their place. The coarse net of a first look has rags that this does not mend.
     let done = [t.solid() for t in thin]
-    if r.coarse <= 1.0 { par.chunks(mut done, 1) { i, mut out => {
-        let was = r.folded(whole[i], out[0])
-        if was.0 > was.1 * FOLDED {
-            let t = r.thinnable(whole[i], nets[i], far)
-            t.strict = true
-            for l in limits { t.run(l, 4); t.turned(l) }
-            let s = t.solid()
-            if r.folded(whole[i], s).0 < was.0 * 0.5 && s.faces() < out[0].faces() * 5 / 4 + 40 { out[0] = move s }
-        }
-    } } }
+    if r.coarse <= 1.0 {
+        let was: Vec<(f32, f32, math.Vec3)> = [(0.0f32, 0.0f32, math.Vec3.ZERO) for _k in whole]
+        par.chunks(mut was, 1) { i, mut out => { out[0] = r.folded(whole[i], done[i]) } }
+        for i in 0..whole.len() { thin[i] = if was[i].0 > was[i].1 * FOLDED { std.mem.take(mut fresh[i]) } else { Thin {} } }
+        fresh = []
+        // Ordinary parts are thinned whole here, as they always were.
+        zoned(mut thin, [r.parts[k].wider > 1.0 for k in whole], limits[0], true)
+        par.chunks(mut done, 1) { i, mut out => {
+            if was[i].0 > was[i].1 * FOLDED {
+                let t = thin[i].clone()
+                t.strict = true
+                for l in limits { t.run(l, 4); t.turned(l) }
+                let s = t.solid()
+                if r.folded(whole[i], s).0 < was[i].0 * 0.5 && s.faces() < out[0].faces() * 5 / 4 + 40 { out[0] = move s }
+            }
+        } }
+    }
     (move done, limit)
 }
+/// Large nets, of those that `may`, are thinned in zones first, those of all parts side by side.
+fn zoned(mut thin: Vec<Thin>, may: [bool], limit: f32, strict: bool) needs { std.tasks.Tasks } {
+    let cuts: Vec<Vec<Vec<u32>>> = [[] for _t in thin]
+    par.chunks(mut cuts, 1) { i, mut out => { if may[i] && thin[i].left >= SHARE * 2 { out[0] = thin[i].zones() } } }
+    let borders = [if cuts[i].len() > 1 { thin[i].borders(cuts[i]) } else { [] } for i in 0..thin.len()]
+    let which: Vec<(u64, u64)> = []
+    for i in 0..cuts.len() { if cuts[i].len() > 1 { for z in 0..cuts[i].len() { which.push((i, z)) } } }
+    let zones: Vec<Zone> = [Zone {} for _w in which]
+    par.chunks(mut zones, 1) { b, mut out => {
+        let (i, z) = which[b]
+        out[0] = thin[i].cut(i, cuts[i][z], borders[i])
+        out[0].t.strict = strict
+        out[0].t.run(limit, 4)
+    } }
+    par.chunks(mut thin, 1) { i, mut out => { if cuts[i].len() > 1 { out[0].joined(i, zones) } } }
+}
 /// The net `s` of part `k` without what nobody sees, ready to be made of fewer triangles.
-fn Recipe.thinnable(r: Recipe, k: u64, s0: model.Solid, far: Grid) -> Thin {
+fn Recipe.thinnable(r: Recipe, k: u64, s0: model.Solid, far: Grid) -> Thin needs { std.tasks.Tasks } {
     let (s, cell) = (s0.clone(), r.cell(k))
     r.ridged(k, mut s, cell, 0.007)
     let (o, lax) = r.bared(k, s, cell, far)
