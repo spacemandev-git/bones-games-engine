@@ -10,26 +10,31 @@ namespace gfx
 const HOLES: u64 = 4
 const OPENING: str = """
 const OPENS = true;
-/// How far a point is open, 0 to 1. Up to the head the cone begins at the chest, so the wall beside or behind somebody stays; what lies higher, a roof, opens as wide as it may.
-fn hole(h: vec4f, w: vec3f) -> f32 {
-  let chest = h.xyz + vec3f(0, 1, 0); let e = bones_to_eye(chest); let d = w - chest; let s = dot(d, e); let r = min(h.w, max(s, 0.0) * 0.9 + h.w * smoothstep(1.8, 2.4, w.y - h.y));
+/// How far a point is open, 0 to 1. The cone begins at the chest, so the wall beside or behind somebody stays; with `wide` 1, in a room, all over their head opens as far as it may.
+fn hole(h: vec4f, wide: f32, w: vec3f) -> f32 {
+  let chest = h.xyz + vec3f(0, 1, 0); let e = bones_to_eye(chest); let d = w - chest; let s = dot(d, e); let r = min(h.w, max(s, 0.0) * 0.9 + h.w * wide * smoothstep(1.8, 2.4, w.y - h.y));
   if (r <= 0.0) { return 0.0; }
   return (1.0 - smoothstep(0.86, 1.0, length(d - e * s) / r)) * smoothstep(0.4, 0.6, w.y - h.y);
 }
 fn opened(w: vec3f, px: vec2f) -> bool {
-  let m = materials[OPENING]; return max(max(hole(m.a, w), hole(m.b, w)), max(hole(m.e, w), hole(m.f, w))) > bones_noise(px);
+  let m = materials[OPENING]; return max(max(hole(m.a, m.t.x, w), hole(m.b, m.t.y, w)), max(hole(m.e, m.t.z, w), hole(m.f, m.t.w, w))) > bones_noise(px);
 }
 """
 
-/// `row` is that of the materials. `parts` says from which radius on copies of a part open, 0 never, and how high over the feet they must reach, as of the change `seen` of the batch. `pipes` go by `open_key`.
-struct Opening { holes: Vec<math.Vec4> = [], row: u32 = NONE, models: Vec<(u32, f32, f32)> = [], parts: Vec<(f32, f32)> = [], seen: Option<u32> = Option.None, pipes: Vec<(u64, rhi.Pipeline)> = [], shaders: Vec<(u64, rhi.Shader)> = [] }
+/// `wide` goes with `holes`. `row` is that of the materials. `parts` says from which radius on copies of a part open, 0 never, and how high over the feet they must reach, as of the change `seen` of the batch. `pipes` go by `open_key`.
+struct Opening { holes: Vec<math.Vec4> = [], wide: [f32; 4] = [0.0, 0.0, 0.0, 0.0], row: u32 = NONE, models: Vec<(u32, f32, f32)> = [], parts: Vec<(f32, f32)> = [], seen: Option<u32> = Option.None, pipes: Vec<(u64, rhi.Pipeline)> = [], shaders: Vec<(u64, rhi.Shader)> = [] }
 
 /// Opens what hides somebody whose feet are at `at` from the camera, up to `radius` metres round them, in this picture: say it in every one, before `upload`, for up to four of them. Only models
 /// open that `may_open` has named.
 pub fn Batch.open(mut b: Batch, at: math.Vec3, radius: f32) {
     if radius <= 0.0 || b.opening.holes.len() >= HOLES { return }
     if b.opening.row == NONE { b.opening.row = b.rows_for(1) }
+    b.opening.wide[b.opening.holes.len()] = 0.0
     b.opening.holes.push(at.extend(radius))
+}
+/// Opens the holes of this picture wide over the heads of those who are in a room: `inside` says how far somebody at a place is, 0 to 1.
+pub fn Batch.open_wide(mut b: Batch, inside: |math.Vec3| -> f32) {
+    for i in 0..b.opening.holes.len() { b.opening.wide[i] = inside(b.opening.holes[i].truncate()) }
 }
 /// Whether this picture has a hole.
 pub fn Batch.opens(b: Batch) -> bool { !b.opening.holes.is_empty() }
@@ -39,11 +44,11 @@ pub fn Batch.may_open(mut b: Batch, move models: Vec<(u32, f32, f32)>) {
     b.opening.models = models
     b.opening.seen = .None
 }
-/// How far a hole for somebody at `at` opens the point `w`, 0 to 1, seen from a camera that lies `way` from them, one metre long. The same as `hole` in the shader.
-pub fn open_at(at: math.Vec3, radius: f32, way: math.Vec3, w: math.Vec3) -> f32 {
+/// How far a hole for somebody at `at`, who is in a room or not, opens the point `w`, 0 to 1, seen from a camera that lies `way` from them, one metre long. The same as `hole` in the shader.
+pub fn open_at(at: math.Vec3, radius: f32, wide: f32, way: math.Vec3, w: math.Vec3) -> f32 {
     let d = w.sub(at.add(math.Vec3.Y))
     let s = d.dot(way)
-    let r = radius.min(s.max(0.0) * 0.9 + radius * std.f32.smoothstep(1.8, 2.4, w.y - at.y))
+    let r = radius.min(s.max(0.0) * 0.9 + radius * wide * std.f32.smoothstep(1.8, 2.4, w.y - at.y))
     if r <= 0.0 { return 0.0 }
     std.f32.smoothstep(0.0, 1.0, (1.0 - d.sub(way.scale(s)).length() / r) / 0.14) * std.f32.smoothstep(0.4, 0.6, w.y - at.y)
 }
@@ -60,9 +65,13 @@ fn Batch.near_hole(b: Batch, v: View, part: u32, q: Ball, most: f32) -> bool {
     if v.lamp || v.ortho || !b.may_be_open(part) || most < b.opening.parts[part.to_u64()].0 { return false }
     let half = b.parts[part.to_u64()].half
     let up = if half.length() > 0.0 { (half.y / half.length() * q.radius).min(q.radius) } else { q.radius }
+    b.under_hole(v, q, q.at.y + up - b.opening.parts[part.to_u64()].1)
+}
+/// Whether a ball lies in the way of a hole for somebody whose feet are no higher than `top`.
+fn Batch.under_hole(b: Batch, v: View, q: Ball, top: f32) -> bool {
     for h in b.opening.holes {
         let at = h.truncate()
-        if q.at.y + up < at.y + b.opening.parts[part.to_u64()].1 { continue }
+        if top < at.y { continue }
         let (way, long) = v.back_from(at)
         let chest = at.add(math.Vec3.Y)
         let on = chest.add(way.scale(q.at.sub(chest).dot(way).clamp(-h.w, long.max(0.0))))
@@ -70,11 +79,25 @@ fn Batch.near_hole(b: Batch, v: View, part: u32, q: Ball, most: f32) -> bool {
     }
     false
 }
+/// What lies in the way of a hole is shown as fine as it is: the rooms of a house get simple early, for they were only seen through windows.
+fn Batch.fine_in_holes(b: Batch, v: Option<View>, mut chosen: Vec<Vec<Vec<u8>>>) {
+    let .Some(v) = v else { return }
+    if v.lamp || v.ortho { return }
+    for l in 0..b.lots.len() { for h in 0..b.lots[l].herds.len() {
+        let herd = b.lots[l].herds[h]
+        if herd.count == 0 || !b.ladders[herd.ladder.to_u64()].steps[0].parts.any({ p => b.may_be_open(p) }) { continue }
+        for i in 0..herd.count.to_u64() { if chosen[l][h][i] != UNSEEN && b.under_hole(v, b.lots[l].balls[herd.ball + i], 1.0e9) { chosen[l][h][i] = 0 } }
+    } }
+}
 /// Whether the middle of a pane lies in a hole. Glass goes as a whole.
 fn Batch.in_hole(b: Batch, v: Option<View>, g: Pane) -> bool {
     let .Some(v) = v else { return false }
     if !b.near_hole(v, g.part, g.ball, g.ball.radius) { return false }
-    b.opening.holes.any { h => open_at(h.truncate(), h.w, v.back_from(h.truncate()).0, g.ball.at) > 0.5 }
+    for i in 0..b.opening.holes.len() {
+        let h = b.opening.holes[i]
+        if open_at(h.truncate(), h.w, b.opening.wide[i], v.back_from(h.truncate()).0, g.ball.at) > 0.5 { return true }
+    }
+    false
 }
 fn open_key(p: Part, pipe: u64) -> u64 { p.tone() + TONES * (if p.paint { 1 } else { 0 } + if pipe == SHAPE || pipe == INK { 2 } else { 0 } + if p.front { 4 } else { 0 }) }
 /// What draws a part near a hole where another has `pipe`. Without a pipeline of its own for that it is `plain`.
@@ -102,6 +125,7 @@ fn Batch.send_holes(mut b: Batch) needs { rhi.Host } {
         let h = if i < b.opening.holes.len() { b.opening.holes[i] } else { math.Vec4.ZERO }
         for x in [h.x, h.y, h.z, h.w] { row.push(x) }
     }
+    for x in b.opening.wide { row.push(x) }
     rhi.write_f32(b.mat_buf, b.opening.row.to_u64() * 80, row)
 }
 @cold fn Batch.prepare_open(mut b: Batch, p: Part) needs { rhi.Host } {
@@ -142,8 +166,10 @@ test "a hole opens the roof over somebody and the wall before them, not the one 
     let at = math.Vec3.new(4.0, 0.0, 2.0)
     // From above and from the south.
     let way = math.Vec3.new(0.0, 0.8, 0.6)
-    for x in [(0.0f32, 3.0f32, 0.5f32), (0.0, 2.4, 1.5), (0.0, 3.4, -1.0)] { assert open_at(at, 3.0, way, at.add(math.Vec3.new(x.0, x.1, x.2))) > 0.9 }
-    for x in [(0.0f32, 1.7f32, -0.6f32), (0.0, 0.0, 1.0), (0.0, 0.3, 1.0), (6.0, 3.0, 1.0)] { assert open_at(at, 3.0, way, at.add(math.Vec3.new(x.0, x.1, x.2))) == 0.0 }
-    let edge = open_at(at, 3.0, way, at.add(math.Vec3.new(2.8, 3.0, 1.5)))
+    for x in [(0.0f32, 3.0f32, 0.5f32), (0.0, 2.4, 1.5), (0.0, 3.4, -1.0)] { assert open_at(at, 3.0, 1.0, way, at.add(math.Vec3.new(x.0, x.1, x.2))) > 0.9 }
+    // Whoever stands outside, before the house, leaves its roof shut.
+    assert open_at(at, 3.0, 0.0, way, at.add(math.Vec3.new(0.0, 3.0, -1.5))) == 0.0
+    for x in [(0.0f32, 1.7f32, -0.6f32), (0.0, 0.0, 1.0), (0.0, 0.3, 1.0), (6.0, 3.0, 1.0)] { assert open_at(at, 3.0, 1.0, way, at.add(math.Vec3.new(x.0, x.1, x.2))) == 0.0 }
+    let edge = open_at(at, 3.0, 1.0, way, at.add(math.Vec3.new(2.8, 3.0, 1.5)))
     assert edge > 0.0 && edge < 1.0
 }
