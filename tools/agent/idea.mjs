@@ -36,7 +36,7 @@ export function read(idea) {
     all.push(words); let now = [], bad = false; const put = () => { if (now.length) (bad ? no : yes).push(now); now = [] }
     for (const [i, x] of words.entries()) {
       // "never the same" and "not only" take nothing away; what one must not do, or does without waking somebody, is in the game all the same.
-      if (NO.test(x.w) && !/^(must|should|may)$/.test(words[i - 1]?.w) && !(x.w === 'without' && /ing$/.test(words[i + 1]?.w) && !/^(fight|shoot|kill|jump|rac|hurry|driv|talk|dy)/.test(words[i + 1].w)) && !/^(only|same|just)$/.test(words[i + 1]?.w)) { put(); bad = true } else if (bad && GO_ON.test(x.w)) { put(); bad = false } else now.push(x)
+      if ((NO.test(x.w) || /^(cannot|cant)$/.test(x.w) && !words.slice(i).some(y => LATER.test(y.w))) && !/^(must|should|may)$/.test(words[i - 1]?.w) && !(x.w === 'without' && /ing$/.test(words[i + 1]?.w) && !/^(fight|shoot|kill|jump|rac|hurry|driv|talk|dy)/.test(words[i + 1].w)) && !/^(only|same|just)$/.test(words[i + 1]?.w)) { put(); bad = true } else if (bad && GO_ON.test(x.w)) { put(); bad = false } else now.push(x)
     }
     put()
   }
