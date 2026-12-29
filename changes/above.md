@@ -7,3 +7,6 @@
 - `gfx.Batch.open`, `may_open` and `open_wide`: the same for games that draw without the kit.
 - Scenes: `behind=outline` in an `npc` block shows that person as an outline behind walls and roofs.
 - `start_top` and `start_click`: the hero, foes and the keeper show as outlines behind things, and each has a small house to walk into whose roof opens; a heart that heals lies in one, an ember in the other.
+### Fixed
+- `kit.Level.hides` and `Level.sees` count the shut door of a house, as they always said.
+- `start_top` and `start_click`: no bite and no blow goes through a wall or a shut door.
