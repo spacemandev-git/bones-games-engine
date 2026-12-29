@@ -143,8 +143,39 @@ fn key_of(raw: [u8]) -> [u8; 32] {
     k
 }
 
+/// For a server that uses `par`, `nav` or threads of its own before `serve`, around all of it. A thread that is there before the realm watches for SIGTERM
+/// takes that signal itself, and the program ends at once: nobody leaves the world and nothing is saved.
+///
+///   realm.prepare() {
+///       let land = baked()                       // on all cores
+///       realm.serve(desc, mut Town { land })
+///   }
+pub fn prepare(run: || -> u8) -> u8 needs { std.sys.Signals, std.sys.Stdio } {
+    let signals = std.sys.Signals.open(STOPS.to_vec()) catch { std.sys.IoError { kind, .. } => {
+        say("realm: cannot watch for signals: ${kind.message()}")
+        return 1
+    } }
+    defer std.sys.Signals.close(move signals) catch { std.sys.IoError { .. } => say("realm: signals are still watched") }
+    run()
+}
+const STOPS: [std.sys.Signal; 3] = [.Term, .Int, .Usr1]
+/// Threads that would take a SIGTERM themselves. Only Linux says so; on macOS and Windows the watch holds for all threads.
+fn unwatched() -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for t in std.sys.Fs.list("/proc/self/task") ?? [] {
+        // The blocked signals in hexadecimal digits, the lowest last: SIGTERM is the third bit of the fourth.
+        for l in (std.sys.Fs.read_text("/proc/self/task/${t.name}/status") ?? "").split("\n") { if l.starts_with("SigBlk:") && !"4567cdef".contains(l[l.len() - 4..l.len() - 3]) { n += 1 } }
+    }
+    n
+}
+fn warn_unwatched() needs { std.sys.Fs, std.sys.Stdio } {
+    let n = unwatched()
+    if n > 0 { say("realm: WARNING: $n threads began before the realm. SIGTERM will end this server WITHOUT SAVING. Put all that comes before `serve` into `realm.prepare() { .. }`") }
+}
+
 /// Runs the world until told to stop (SIGTERM or Ctrl-C): then the door closes, everybody leaves the world, and they are told.
 /// Gives the program's exit status. What the world set in its store is on the disk when it comes back with 0.
+/// Whatever starts threads before it, such as `par` or `nav`, belongs into `prepare`.
 pub fn serve<W: World>(move d: RealmDesc, mut w: W) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Signals, std.os.Libc, std.tasks.Tasks } {
     let settled = d.settle(std.os.args())
     let ready = match move settled {
@@ -178,8 +209,9 @@ pub fn serve_as<W: World>(move ready: RealmDesc, mut w: W) -> u8 needs { std.sys
     }
 }
 fn run<W: World>(move d: RealmDesc, mut w: W) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Signals, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno, Trouble } {
-    let signals = std.sys.Signals.open([.Term, .Int, .Usr1])?
+    let signals = std.sys.Signals.open(STOPS.to_vec())?
     defer std.sys.Signals.close(move signals) catch { std.sys.IoError { .. } => say("realm: signals are still watched") }
+    warn_unwatched()
     let kept = StoreDesc { folder: "${d.data}/world" }
     let film = d.record.clone()
     // Makes the folder too, readable by nobody else.
