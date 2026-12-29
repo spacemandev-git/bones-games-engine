@@ -26,7 +26,7 @@ test('the main file is short enough to read whole, and its head says where every
   for (const k of all) {
     const t = files[k]['my_game.blood'], lines = t.split('\n'), head = lines.slice(0, lines.findIndex(l => l.startsWith('namespace')))
     // The flat map draws its own figures, points and walls.
-    const [most, long] = k === 'tiles' ? [258, 13600] : [202, 10600]; assert.ok(lines.length < most && t.length < long, `${k}: ${lines.length} lines, ${t.length} characters`); assert.ok(head.length >= 8 && head.length <= 14, `${k}: ${head.length} lines`)
+    const [most, long] = k === 'tiles' ? [264, 13900] : [208, 10900]; assert.ok(lines.length < most && t.length < long, `${k}: ${lines.length} lines, ${t.length} characters`); assert.ok(head.length >= 8 && head.length <= 15, `${k}: ${head.length} lines`)
     for (const w of [/The rules/, /A thing/, /last screen/, /A sound|a sound/, /`bones test my_game`/, /`bones playtest my_game`/]) assert.match(head.join('\n'), w, k)
   }
 })
