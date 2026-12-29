@@ -15,8 +15,6 @@ let _ = plat.Plat.store_set("best", std.bytes.of_str("42"))
 
 A function that uses one says `needs { plat.Plat }`; `main`, tests and the exports of a web build `provide` it. In `package.blood`: `Dep { name: "plat", allow_ffi: true }`.
 
-**Older games** write `rhi.Plat` and `rhi.Net`. Both still work, for whoever needs `rhi` anyway: they are other names for these.
-
 ## The two sides
 `plat.blood` declares the calls. Natively `native/*.c` answers them with SDL3, in browsers [`host.js`](../rhi/web/host.js), which also holds the graphics and so stays with `rhi`; a call
 added to one is added to both. `tools/fetch-native.sh` gets SDL3, `tools/test-host.sh`, `tools/test/net.sh` and `tools/test-web-host.mjs` test the sides.

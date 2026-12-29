@@ -97,8 +97,6 @@ trousers and boots of the knee. `ease` is the distance from the skin: write `eas
 **Collars, buttons, pockets.** Any shirt or coat in `painted` and `real` takes `collar=crew|collar|stand|lapels`, `front=buttons|zip`, `pockets=chest|hips|both|pouch`,
 `rib=0.05` (knitted ends), `hang=1` (falls straight, not to the waist) and `tuck=yes`: `wear longsleeve collar=collar front=buttons pockets=chest` is a work shirt.
 
-**An earlier look**: `drawn as=0.7` keeps the broad, level shoulders, narrow cloaks and wide arms people had before 0.8. `drawn as=0.8` keeps the face, the hair and the body of low-poly people before 0.9, and gives `seed` and `person:N` the very people they had.
-
 **By chance**: `seed 12` fills in whatever the recipe does not mention. `look real`, `seed 12` is already somebody. In `look facet` the age and the sex you write rule what is dealt:
 `body age=70 sex=female`, `seed 12` has the face, the grey and the cut of an old woman.
 
@@ -361,7 +359,7 @@ What there is not (`snake`, `shark`, `gorilla`, an unknown word alone) is refuse
 Views of an animal are `three side front back other behind top portrait face profile nape feet`. A name that is a person too, as `fox`, gives the person: `"a fox"` is the animal.
 
 Since 0.9 legs and heads are larger, a fox, a cat and an eagle have bodies of their own, and ruffs, manes and tails are masses of hair with a torn hem. Animals of older games get this by themselves;
-`drawn as=0.8` in the recipe keeps what was. If `check` says that a leg is under two pixels when the animal is small, `legs thick=1.2` is the cure.
+If `check` says that a leg is under two pixels when the animal is small, `legs thick=1.2` is the cure.
 
 Bodies with another skeleton have recipes of their own kind, and their own walk: `thornback` (four to twelve legs, armoured), `gustling` (a feathered young beast), `grumm` (a brute on its knuckles).
 Change one by its lines, or begin with its text: `cast.creature_recipe("thornback")`.
