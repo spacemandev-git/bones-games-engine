@@ -218,7 +218,13 @@ fn swing_path(go: Move, home: math.Vec2, w: f32, stance: f32, air: f32, ease: f3
 }
 
 /// Lean into curves as far as the turn's sideways pull asks, radians to the right.
-fn Move.bank(go: Move, weight: f32) -> f32 { std.f32.atan(-go.forward * go.turn / (9.81 * weight)).clamp(-0.5, 0.5) }
+fn Move.bank(go: Move, weight: f32) -> f32 { std.f32.atan(-go.forward * go.turn / pull(weight)).clamp(-0.5, 0.5) }
+/// The pull that people act by, metres per second squared: they give way to less weight by half, as they change to a run later than it alone would have it
+/// (Kram, Domingo and Ferris, 1997).
+fn pull(weight: f32) -> f32 {
+    let light = lightness(weight)
+    9.81 * weight * (light * light)
+}
 /// How much farther and longer a step carries where things weigh `weight` of what they do on the Earth: 1 there, 1.6 on the Moon.
 fn lightness(weight: f32) -> f32 { if weight == 1.0 { 1.0 } else { weight.pow(-0.25) } }
 /// Weights a gait is planned for. Below that nobody walks.
@@ -230,13 +236,11 @@ pub fn Stride.plan(r: Rig, go: Move, weight: f32 = 1.0) -> Stride {
     let g = walkable(weight)
     plan_as(r, go, g, running(r, go, g), 0.0, go.bank(g), 0.0)
 }
-/// How much of a run this speed calls for, 0 to 1. People change over at about 2.1 metres per second, on the Moon at 1.3
-/// (later than their weight alone would have it: Kram, Domingo and Ferris, 1997).
+/// How much of a run this speed calls for, 0 to 1. People change over at about 2.1 metres per second, on the Moon at 1.3.
 fn running(r: Rig, go: Move, weight: f32) -> f32 {
     let k = r.hip_height / 0.93
     let v = std.f32.max(std.f32.hypot(go.forward, go.right) + go.turn.abs() * 0.12 * k, 0.25)
-    let light = lightness(weight)
-    smooth(0.50, 0.66, v * v / (9.81 * weight * (light * light) * 0.9 * k))
+    smooth(0.50, 0.66, v * v / (pull(weight) * 0.9 * k))
 }
 /// The same with the share of running given, for a body that is still changing over, on ground that rises by `slope` metres a metre ahead,
 /// leaning into its curve by `bank` radians, its feet `ahead` of where they land at a steady speed, reference metres. Where things weigh little
@@ -258,11 +262,14 @@ fn plan_as(r: Rig, go: Move, weight: f32, run: f32, slope: f32, bank: f32, ahead
     let haste = smooth(2.0, 4.0, v / k.sqrt())
     // An easy jog has short, quick steps.
     let length = lerp(2.34, 2.42, run) * froude.pow(0.3) * l * st.stride * (1.0 - 0.18 * st.limp.abs()) * (1.0 - 0.07 * run * (1.0 - haste)) * (1.0 - 0.58 * sideways) * (1.0 - 0.2 * back) * heavy * lope
+    // A leg reaches no further on the Moon: walking, one foot is down before the other goes, so a step has an end; the rest of a lope is flight.
+    if light > 1.0 { length = lerp(std.f32.min(length, 1.55 * k), std.f32.min(length, 5.0 * k), run) }
     // Turning round on the spot is done in short steps, or the feet would point at each other.
     let period = std.f32.min(lerp(lerp(1.7, std.f32.max(1.5 / std.f32.max(go.turn.abs(), 0.1), 0.42), smooth(0.4, 1.5, go.turn.abs())), 1.7 * lope, smooth(0.3, 1.2, std.f32.hypot(go.forward, go.right))), (length / v).clamp(0.38, 1.7 * lope))
     let sprint = smooth(4.0, 8.0, v / k.sqrt())
     let quick = v / k.sqrt() * light
     let duty = lerp(lerp(0.640, 0.585, smooth(0.05, 0.35, froude)), lerp(lerp(0.40, 0.285, smooth(2.0, 4.0, quick)), 0.215, smooth(4.0, 8.0, quick)), run)
+    if light > 1.0 { duty = lerp(duty, std.f32.min(duty, 0.80 * k / length), run) }
     let s = Stride { go, weight, period, duty, run, haste, sprint, speed, ahead: lerp(1.0, go.forward / std.f32.max(speed, 0.001), smooth(0.0, 0.3, speed)), base: 0.0, rise_c: 0.0, rise_s: 0.0, k, bank, fore: (slope * 0.50).clamp(-0.13, 0.15) + ahead, home: [math.Vec2 { x: 0.0, y: 0.0 }; 2], room: [0.0; 3], leg: Legs.of(r), push: [0.0; 2], rate: [0.0; 2], landing: [0.0; 2], peak: Hump.at(lerp(0.42, 0.30, run), RISE) }
     s.ride(slope)
     s
@@ -287,8 +294,9 @@ fn Stride.ride(mut s: Stride, slope: f32) {
     let high = 0.5 * std.f32.min(0.030 * pace, 0.052)
     // Running is a bounce: lowest in the middle of each step, with the rise its flight asks for: at the Earth's weight and quick steps never more than 3 cm either way.
     let omega = 2.0 * std.f32.TAU / s.period
+    // Up and down a slope a leg has no room for a lope's deep bounce.
     let light = lightness(s.weight)
-    let most = light * light
+    let most = 1.0 + (light * light - 1.0) * (1.0 - smooth(0.0, 0.30, slope.abs()))
     let air = std.f32.min(9.81 * s.weight / (omega * omega), 0.0325 * most) * lerp(1.0, st.bounce, 0.6) * lerp(0.6, 1.0, s.haste) / s.k * (1.0 - std.f32.min(slope.abs(), 0.4))
     let (sn, cs) = std.f32.sin_cos(s.duty * 0.5 * 2.0 * std.f32.TAU)
     let free: Vec<f32> = Vec.filled(48, 9.0f32)
