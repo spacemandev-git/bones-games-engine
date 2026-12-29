@@ -40,6 +40,8 @@ struct Gen {
     /// Storage textures that a compute shader paints, and the runs of `textureStore` that stand together.
     paints: Vec<str> = []
     runs: Vec<str> = []
+    /// What is being written stands outside of all functions, where GLSL wants constants and calls no function.
+    fixed: bool = false
     /// The block that is being written has surely returned: what follows is left out.
     ended: bool = false
     /// How deep types, values and calls are inside each other: a type that holds itself has no end.
@@ -174,7 +176,9 @@ fn Gen.constant(mut g: Gen, name: str, line: u32) -> Option<Known> fails { Refus
     let ty = g.p.globals[i].ty.clone()
     let init = g.p.globals[i].init ?? 0
     g.enter(line)?
+    let was = std.mem.replace(mut g.fixed, true)
     let v = g.val(init)?
+    g.fixed = was
     g.deep -= 1
     let k = Known { name: name.clone(), ty: v.ty.clone(), code: "c_$name", num: v.num }
     // The one constant with a meaning of its own: a shader says `const WEBGL2 = false;` and learns here that it is true.
@@ -234,7 +238,7 @@ fn Gen.load(mut g: Gen, a: Place, t: str, line: u32) -> str fails { Refused } {
         return if s == "f32" { "uintBitsToFloat($get)" } else if s == "i32" { "${plain_name(t)}($get)" } else { get }
     }
     let name = g.named(t, line)?
-    let f = "l_${t.replace("<", "_").replace(">", "_").replace(",", "_")}"
+    let f = "l_${flat(t)}"
     if g.fresh("load $t") {
         g.enter(line)?
         let parts: Vec<str> = []
@@ -260,12 +264,30 @@ fn Gen.load(mut g: Gen, a: Place, t: str, line: u32) -> str fails { Refused } {
                 at += s
             }
         }
-        g.funcs.push("$name $f(highp usampler2D b, uint at) { return $name(${std.text.join(parts, ", ")}); }\n")
+        g.funcs.push("$name $f(highp usampler2D b, uint at) { ${if is_array(t) { filled(name, parts) } else { "return $name(${std.text.join(parts, ", ")});" }} }\n")
         g.deep -= 1
     }
     "$f(${a.buf}, $at)"
 }
 
+/// Statements that give back an array. Only so, value by value: Mali's driver refuses `vec3[2](a, b)` when a value is no constant, for ANGLE leaves out the shader's
+/// default precision and gives each name one of its own, and an array in the middle of a line has no name.
+fn filled(name: str, parts: Vec<str>) -> str { "$name r; ${std.text.join(["r[$i] = ${parts[i]};" for i in 0..parts.len()], " ")} return r;" }
+/// The text of an array with these values, by a function of its own for each type.
+fn Gen.row(mut g: Gen, t: str, args: Vec<str>, line: u32) -> str fails { Refused } {
+    let name = g.named(t, line)?
+    let all = std.text.join(args, ", ")
+    if g.fixed { return "$name($all)" }
+    let f = "m_${flat(t)}"
+    if g.fresh("row $t") {
+        let of = g.named(array_parts(t).0, line)?
+        let into = ["$of p$i" for i in 0..args.len()]
+        g.funcs.push("$name $f(${std.text.join(into, ", ")}) { ${filled(name, ["p$i" for i in 0..args.len()])} }\n")
+    }
+    "$f($all)"
+}
+/// A type as part of a name.
+fn flat(t: str) -> str { t.replace("<", "_").replace(">", "_").replace(",", "_") }
 fn Gen.look_up(g: Gen, name: str) -> Option<Known> {
     let i = g.scopes.len()
     while i > 0 {
@@ -307,7 +329,9 @@ fn Gen.name(mut g: Gen, name: str, line: u32) -> Val fails { Refused } {
             if g.fresh("global $name") {
                 let t = g.named(ty, line)?
                 let init = if g.p.globals[i].init is .Some(n) {
+                    let was = std.mem.replace(mut g.fixed, true)
                     let v = g.val(n)?
+                    g.fixed = was
                     g.firm(v, ty, line)?
                 } else { g.zero(ty, line)? }
                 g.defs.push("$t g_$name = $init;\n")

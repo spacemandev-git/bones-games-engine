@@ -28,9 +28,12 @@ const bare = s => s.replace(/\/\/.*/g, '').replace(/\s+/g, ' ')
 const enc = new TextEncoder(), dec = new TextDecoder()
 /// The translator, called as engine/rhi/web/webgl.js calls it, which leaves `@diagnostic` out: what is wrong with `entry` of `code`, or ''.
 const G = (await WebAssembly.instantiate(readFileSync(join(DIR, 'wgsl.wasm')), {})).instance.exports; G.__wasm_call_ctors?.()
+/// An array written with its values in one go, of which one is no constant: Mali's driver refuses the whole shader. The first in `t`, or ''.
+const atOnce = t => { for (const m of t.matchAll(/\w+\[\d+\]\(/g)) { let n = m.index + m[0].length, deep = 1; const from = n; while (deep) deep += { '(': 1, ')': -1 }[t[n++]] ?? 0
+  if (/[a-z_]/i.test(t.slice(from, n).replace(/\b(?:[biu]?vec\d|mat\d(?:x\d)?|float|u?int|bool|true|false|[Sc]_\w+|0x[\da-f]+u?|\d[\d.]*(?:e[-+]?\d+)?[uf]?)(?!\w)/gi, ''))) return `an array is written in one go, ${t.slice(m.index, n).slice(0, 120)}` } return '' }
 const wrong = (code, entry) => { code = code.replace(/@diagnostic\([^)]*\)/g, ''); const s = enc.encode(entry + '\n' + code), at = G.blood_alloc(s.length, 16) >>> 0; new Uint8Array(G.memory.buffer, at, s.length).set(s)
   const h = G.wgsl_run(at, s.length), n = Number(G.wgsl_len(h)), to = G.blood_alloc(n, 16) >>> 0; G.wgsl_take(h, to, n); const t = dec.decode(new Uint8Array(G.memory.buffer, to, n)); G.blood_free(at, s.length, 16); G.blood_free(to, n, 16)
-  if (t.startsWith('ok')) return ''; const [, line, why] = /^no (\d+) ([^]*)$/.exec(t); return `${why}: ${code.split('\n')[line - 1]?.trim().slice(0, 160) ?? ''}` }
+  if (t.startsWith('ok')) return atOnce(t.slice(t.indexOf('\n\n'))); const [, line, why] = /^no (\d+) ([^]*)$/.exec(t); return `${why}: ${code.split('\n')[line - 1]?.trim().slice(0, 160) ?? ''}` }
 
 // A page keeps one translator for as long as it is open, and every level, look and window size asks it for more.
 const bad = []; try { for (let i = 0; i < 5000; i++) wrong('@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0); }', 'fs') } catch (e) { console.error(`the translator ends when it is asked again and again: ${e.message}`); process.exit(1) }
