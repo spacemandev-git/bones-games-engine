@@ -1,12 +1,12 @@
 // node --test tools/agent/test/place.test.mjs: games in folders of their own, beside an engine that nobody may write to (tools/agent/place.mjs). Every verb is called from there, as somebody would who made
 // such a game; at the end the engine is as it was. It builds the engine once in a store of its own: five minutes on a quiet machine. And the taking away of worktrees, which needs no compiler.
-import { test, before, after } from 'node:test'
+import '../../windows.mjs'; import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'; import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'; import { join } from 'node:path'
 import { ROOT, exec } from '../core.mjs'
 
-const T = realpathSync(mkdtempSync(join(tmpdir(), 'bones-place-'))), engine = join(T, 'engine'), games = join(T, 'games'), fox = join(games, 'fox'), crab = join(T, 'else', 'crab'), env = { BONES_CACHE: join(T, 'cache'), BONES_SESSION: 'place-test' }
+const T = realpathSync(mkdtempSync(join(tmpdir(), 'bones-place-'))), engine = join(T, 'engine'), games = join(T, 'my games'), fox = join(games, 'fox'), crab = join(T, 'else', 'crab'), env = { BONES_CACHE: join(T, 'cache'), BONES_SESSION: 'place-test' }
 const all = d => readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? [join(d, e.name), ...all(join(d, e.name))] : [join(d, e.name)])
 const access = how => { for (const f of [engine, ...all(engine)]) { const s = lstatSync(f); if (!s.isSymbolicLink()) chmodSync(f, how ? s.mode | 0o200 : s.mode & 0o555) } }
 const state = () => all(engine).map(f => `${f} ${lstatSync(f).mtimeMs}`).join('\n'), bones = (cwd, ...a) => exec(join(engine, 'tools/bones'), a, { cwd, env, timeout: 1200000 })
@@ -35,7 +35,7 @@ test('no path leads a verb out of the folder of the game', async () => {
 })
 test('from the folder of a game it is checked, tested, played by itself and shown, natively and in a browser', { timeout: 2400000 }, async () => {
   assert.match(await ok(fox, 'go'), /^PASS fox/m); assert.match(await ok(fox, 'go', '--web'), /^PASS fox/m)
-  await Promise.all([ok(fox, 'test'), ok(fox, 'lint'), ok(games, 'check', 'fox'), ok(T, 'check', './games/fox'), ok(fox, 'screenshot'), ok(fox, 'playtest')])
+  await Promise.all([ok(fox, 'test'), ok(fox, 'lint'), ok(games, 'check', 'fox'), ok(T, 'check', './my games/fox'), ok(fox, 'screenshot'), ok(fox, 'playtest')])
 })
 test('a game is played there, takes models and figures, and is packed; what is written lies in it', { timeout: 1800000 }, async () => {
   await ok(fox, 'run'); assert.match(await ok(fox, 'play', 'fox', 'hold W 1s'), /^tick \d+ \(1\.0 s\)/); await ok(fox, 'look'); await ok(fox, 'state'); await ok(fox, 'stop')

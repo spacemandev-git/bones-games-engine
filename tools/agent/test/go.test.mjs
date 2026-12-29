@@ -21,6 +21,16 @@ test('a quick build is made only where no full one is true to the sources', { sk
     put('games/tiny/tiny.blood', 'let k = kit.Kit.open(y)\n'); const quick = await build(ctx, 'tiny', false); assert.notEqual(quick, full); assert.equal(tried, 1); assert.match(asked()[1], /--dev --opt 2 -o \S+\/try\/bin\/tiny$/); put('games/tiny/assets/world.scene', 'dawn'); assert.equal(await build(ctx, 'tiny', false), quick); assert.equal(asked().length, 2, 'a scene is no part of the program')
   } finally { rmSync(at, { recursive: true, force: true }) }
 })
+test('on Windows without the headers of the C library the compiler runs the tests itself, and what it could not judge has neither passed nor failed', { skip: process.platform !== 'win32' && 'elsewhere they are linked' }, async () => {
+  const at_ = (name, more) => ({ name: 'tiny.' + name, depth: 0, refusal: '', observation: { stop: 'Complete', detail: '' }, ...more }), told = (...choices) => JSON.stringify({ choices, refusals: choices.filter(c => c.refusal || c.observation?.stop !== 'Complete').map(c => ({ name: c.name, why: c.refusal || c.observation.detail })) })
+  const run = async (...choices) => { checkout(`cat <<'END'\n${told(...choices)}\nEND\nexit ${choices.length > 1 ? 2 : 0}`); return await exec(process.execPath, [join(at, 'tools/bones'), 'test', 'tiny'], { cwd: at, env: { BLOOD_CC: join(at, 'no-clang'), BONES_SESSION: 'one', BONES_STORE: '' } }) }
+  const long = at_('a long one', { observation: { stop: 'Gap', detail: 'the VM stopped without a verdict (step_budget_exceeded)' } }), system = at_('a file', { refusal: 'host effects require native execution', observation: null }), wrong = at_('a wrong one', { observation: { stop: 'Failed', detail: 'assert failed' } })
+  try {
+    let r = await run(at_('a short one')); assert.equal(r.code, 0, r.all); assert.match(r.out, /^ok: 1 of 1 tests pass in games\/tiny/); assert.match(asked()[0], / --engine vm$/); rmSync(at, { recursive: true, force: true })
+    r = await run(at_('a short one'), long, system); assert.equal(r.code, 0, r.all); assert.match(r.out, /^1 of 3 tests pass/); assert.match(r.out, /not judged, for they take too long there: "a long one"/); assert.match(r.out, /not judged, for they need the system: "a file"/); rmSync(at, { recursive: true, force: true })
+    r = await run(at_('a short one'), long, wrong); assert.equal(r.code, 1, r.all); assert.match(r.all, /1 of 3 tests fail/)
+  } finally { rmSync(at, { recursive: true, force: true }) }
+})
 test('go asks for all at once, each in the store that knows it, and the first fault ends the rest', { skip: process.platform === 'win32' || !driver(), timeout: 60000 }, async () => {
   try {
     // The check fails as soon as the others have begun; those would go on for a minute.
