@@ -136,6 +136,11 @@ export function ofSuite(co, pkgs, m, name, s) {
  */
 const SHAPES = ['cast', 'figure', 'anim', 'held', 'geo', 'par'], LONG = /^cast\.(\w+) (?:stays in bounds|keeps inside the clothes|stays under the clothes|keeps the steel under the cloth|wears nothing inside the shoulders)/
 export const spare = test => { const who = LONG.exec(test)?.[1]; return !!who && who !== 'ranger' && (who !== 'witch' && who !== 'fox' || / near the camera | more moves$/.test(test)) }
+/// Only `--fresh`, `all` or a package asked for by name runs these: planted faults (tools/test/faults.mjs) that they noticed were all noticed by others too. Clothes on every build in every move
+/// (a short form `in its worst moves` runs always), people on foot, whose walk is among the moves as well, the second half of the moves inside clothes, the knight's steel, and most of the 1000 dungeons.
+const RARE = [/^cast\..* every build in every move/, /^cast\.\w+ (?:stays in bounds|stays under the clothes|keeps inside the clothes(?: near the camera)?) on foot$/, /^cast\.\w+ keeps inside the clothes(?: near the camera)? in more moves$/,
+  /^cast\.knight keeps the steel under the cloth /, /^dungeon\.keys come before their doors in 1000 levels with gates and drawn rooms, (?:[5-9]|1\d)$/]
+export const rare = test => RARE.some(r => r.test(test))
 export function ofShapes(co, pkgs, m) { const dirs = SHAPES.filter(n => pkgs.has(n)).map(n => pkgs.get(n).dir + '/'), files = co.files.filter(f => !f.endsWith('.md') && dirs.some(d => f.startsWith(d)) || LOCK.includes(f)); return { files, key: sha(['shapes', SELF, RELEASE.join(' '), co.digest(files), m.settings(), m.base()].join('\n')) } }
 
 /**

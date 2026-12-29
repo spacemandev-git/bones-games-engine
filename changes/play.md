@@ -6,5 +6,6 @@
 - Games that exist already stay as they are.
 
 ### Added
-- `bones guide play`: seven rules of play before a game counts as done (a goal in the first ten seconds, somebody against the player, a choice, a rise, an answer to every press, chance, a reason to play again), with the call for each. They also end the answer of `bones new --idea` and every page of a kind of game.
+- `bones guide play`: seven rules of play before a game counts as done (a goal in the first ten seconds, somebody against the player, a choice, a rise, an answer to every press, chance, a reason to play again), with the call for each. Every page of a kind of game names them in one line.
 - `bones playtest` names what makes a game dull, after a pass and never as a fault: who stands still is never in danger, only the clock can be lost to, the first try wins at once, half a minute without anything heard, a key without any answer, one sound for everything, no number kept, no chance.
+- Pages for agents are shorter: `bones guide third` (also `first`, `side`, `top`, `tiles`) shows of the empty game what one changes first, and names the rest by its line; the answer of `bones new --empty --idea` says the rules of an idea once, not twice.

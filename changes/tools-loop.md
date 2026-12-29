@@ -2,6 +2,7 @@
 - `tools/bones go`: plays QUICK builds, natively and for the browser, and says so in its last line. They play the same, tick for tick, but are neither small nor fast. `bones go GAME --full` takes the builds that players get: do that before you hand a game in or publish it.
 
 - `tools/bones screenshot`, `sheet`, `play` and `run` without a window take the quick build, too: the picture is the same. `--full` on `screenshot` and `sheet` asks for the build that players get. A full build that is still true to the sources is taken as it is.
+- The list of commands that an assistant reads at its start is 4,900 letters shorter, with every command and argument still in it.
 
 ### Faster
 - An edit of a scene, a screen, a move, a sound or an effect builds no program any more: the next picture natively begins at once, the browser build takes over the file in 0.2 s.
@@ -11,4 +12,5 @@
 - `tools/bones playtest --web`, `go --web` and every picture of a browser build after a longer play: ticks that nobody sees are played as fast as the browser can, not one for each picture of the screen. A minute of play takes three seconds.
 
 ### Fixed
+- `tools/bones check` is quick after an edit also in a checkout beside others: 0.2 s of the processor in place of 15. Its store of the compiler began as a copy of a neighbour's, and a copied one looks at everything again each time.
 - `tools/bones go`: where the playtest had to play with `CALM=1`, the picture shows that run and no longer the same keys without it.

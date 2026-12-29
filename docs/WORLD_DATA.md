@@ -10,7 +10,7 @@ What happens depends on what is done. Four recordings of a street at night begin
 
 ![Four rows of five pictures: the first of each row is the same, the others show four ways through the same street](world_data_futures.webp)
 
-If you drive a browser game yourself over `BONES_LINK`, build the page with `BONES_AGENT=1 tools/build-web.sh GAME`. The [tool link](../engine/agent/README.md#the-link) comes with the copy that `tools/bones` builds for itself.
+To drive the page of a game yourself: [the tool link](../engine/agent/README.md#the-link).
 
 ## From a game to a data set
 ```

@@ -19,7 +19,7 @@ out(bench.table(task, game, build, engine, scores).text())
 | `tally.blood` | what a run is worth, from goals, probes, rewards and the end the game declares |
 | `table.blood` | averages, spreads, ties, as text and as JSON |
 
-`tools/bench` plays: it starts the games, the recorder's players, the roles of `tools/players` and outside programs, and lets a clean build count. `tools/bones bench proof` tries all of that in a minute or two: the same runs twice, a lie, tricks, broken programs. `tools/bench/solver` is an outside player that knows `start_tiles` by heart: a bench that does not put it first is broken.
+`tools/bench` plays: it starts the games, the recorder's players, the roles of `tools/players` and outside programs, and lets a clean build count. `tools/bones bench proof` tries all of that in a minute or two: the same runs twice, a lie, tricks, broken programs. `tools/bench_solver` is an outside player that knows `start_tiles` by heart: a bench that does not put it first is broken.
 
 ## Rules
 - **Only the clean build counts.** A score comes from a game built out of this folder that was given the episode's line from the task and the inputs of the run, and nothing else. It is built anew each time, and its checksum is taken before and after every count; when it differs once, the whole table is dropped.

@@ -99,17 +99,7 @@ followed into; `GrassDesc.fine` gives blades and petals shapes of their own and 
 
 ## Numbers
 
-M4 Max, 1920x1080, release: GPU ms, the fastest tenth of about 120 frames, before and after the work on speed. Other
-programs still used the GPU now and then, which moves single numbers by up to a third.
-
-| | edge, on terrain | meadow, 162k plants | forest, 161k | aerial, 1.14M | nursery |
-|---|---|---|---|---|---|
-| whole opaque pass (timer 1) | 5.8 -> 3.2 | 6.9 -> 2.0 | 8.7 -> 3.5 | 10.7 -> 3.6 | 3.1 -> 2.0 |
-| four shadow passes, as an average frame pays them | 2.5 -> 0.3 | 2.8 -> 0.4 | 4.7 -> 3.5 | 3.0 -> 0.4 | 0.1 |
-| cull (`TIMER_FOREST`) / grass growth (`TIMER_GRASS`) | 0.15 / 0.19 | 0.19 / 0.17 | 0.12 / 0.15 | 0.16 / - | 0.08 / 0.16 |
-
-Shadow passes overlap on Apple chips, so their sum overstates: drawn one at a time, those of the forest take about 1.9 ms.
-Earlier in the work, on a busy plain M4, the opaque pass of the edge went from about 24 ms to 8.3.
+On an M4 Max at 1920x1080 the opaque pass takes 3.2 ms at the edge of a wood, 2.0 over a meadow of 162,000 plants, 3.5 in a forest, 3.6 over 1.14 million from the air; four shadow passes 0.3 to 0.4 ms in an average frame, 3.5 in the forest; cull and grass 0.2 each. [The table](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/engine/foliage/README.md#numbers).
 
 How it gets there: leaves and impostors are drawn twice, first only their outline, then light where they are in front.
 Impostors go from near to far, and whatever last frame's depth hides is not drawn (off while `Post.ao` is 0, so also in
@@ -119,7 +109,7 @@ sun's shadow map once or twice instead of 16 times or more. Trees whose shadow c
 Scattering takes 72 ms of CPU for 162k plants and 435 ms for 1.14M; growing and baking 7 species 0.2 s; the ground mask
 0.3 s. Blades use 20 MB of GPU memory.
 
-The scenario `foliage` of `games/same`, before and after the work on 0.5: 330 → 293 ms (as wasm on one thread, NVIDIA GB10 (20 arm64 cores, Linux, shared with other work), Node 24, median of five). In a browser with threads
+In a browser with threads
 `Turf.from_mask` with `mask_row` shares the asking for what grows where; `Turf.new` stays on one.
 
 **`Woods` in play** (NVIDIA GB10, Linux, 75 to 95 % busy with other work, on one thread; a land with 7 rules, trees to 900 m, 65,000 plants that stand). In wasm, Node 24, the shortest time of

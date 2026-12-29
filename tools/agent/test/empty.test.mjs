@@ -50,11 +50,11 @@ test('the command says what to read, tells of itself in one line, and takes ligh
   const lit = bones('new', name, '--empty', '--idea', 'a first person game with soft shadows and forgiving jumps'); assert.equal(lit.status, 0, lit.stderr); assert.match(lit.stdout, /kind first/); assert.doesNotMatch(lit.stdout, /Applied.*[A-Z]{3}/)
   assert.match(readFileSync(join(dir, 'assets/world.scene'), 'utf8'), /^ +sun .*width=3/m); assert.ok(existsSync(join(dir, name + '_tests.blood')))
   // An idea for an empty game of a kind that has a short page: one answer with the files as they were written and the parts its words name.
-  for (const f of [name + '.blood', 'assets/world.scene', name + '_tests.blood']) assert.ok(lit.stdout.includes(readFileSync(join(dir, f), 'utf8').trimEnd()), 'the answer prints ' + f)
+  assert.match(lit.stdout, new RegExp('`' + name + '_tests\\.blood` plays the rules: ')); for (const f of [name + '.blood', 'assets/world.scene']) assert.ok(lit.stdout.includes(readFileSync(join(dir, f), 'utf8').trimEnd()), 'the answer prints ' + f)
   assert.match(lit.stdout, /^# First person · a game of your own$/m); assert.match(lit.stdout, new RegExp(`^# games/${name} is made`, 'm')); assert.match(lit.stdout, /Coyote time/); assert.doesNotMatch(lit.stdout, /see games\//)
   const again = bones('new', name, '--empty'); assert.equal(again.status, 1); assert.match(again.stderr, /taken/); rmSync(dir, { recursive: true })
   const fox = bones('new', name, '--empty', '--idea', 'a fox gathers berries behind a locked gate before night falls'); assert.equal(fox.status, 0, fox.stderr); assert.match(fox.stdout, /kind third; your words do not say from where it is seen/)
-  assert.match(fox.stdout, /\n## door: [^]*\n## animal: /); assert.match(fox.stdout, /\(also: tools\/bones guide third [a-z ]+\)/); assert.ok(fox.stdout.length < 28500, `the answer has ${fox.stdout.length} letters`)
+  assert.match(fox.stdout, /\n## door: [^]*\n## animal: /); assert.match(fox.stdout, /\(also: tools\/bones guide third [a-z ]+\)/); assert.ok(fox.stdout.length < 24000, `the answer has ${fox.stdout.length} letters`)
 })
 test('the games a test makes are its own: another run that is still going keeps its games', t => {
   const at = mkdtempSync(join(tmpdir(), 'bones-scratch-')); t.after(() => rmSync(at, { recursive: true, force: true }))
@@ -72,7 +72,7 @@ test('an empty game on a moon has no air, no meadow and no trees, and only an id
   for (const t of ['a walk on the moon', 'lunar lander with little fuel', 'you explore a small moon', 'moon base survival']) assert.ok(idea.onMoon(t), t)
   for (const t of ['a wolf howls at the moon', 'not on the moon but in a forest', 'a farm under the full moon', 'lunar new year parade']) assert.ok(!idea.onMoon(t), t)
   const plain = files.third['assets/world.scene'], there = onMoon(plain)
-  assert.match(there, /^  sky look=airless weight=0\.165$/m); assert.match(there, /^  stars$/m); assert.match(there, /craters many=/); assert.doesNotMatch(there, /^  (cover|plants|sky look=fair)/m); assert.match(there, /^entity ground\n[^]*?^  terrain size=130 .*\n  vary$/m)
+  assert.match(there, /^  sky look=airless weight=0\.165$/m); assert.match(there, /^  stars$/m); assert.match(there, /craters many=/); assert.doesNotMatch(there, /^  (cover|plants|sky look=fair)/m); assert.match(there, /^entity ground\n[^]*?^  terrain size=130 .*\n  vary$/m); assert.match(there, /^scene world min=-130,-40,-130 max=130,40,130$/m)
   assert.equal(onMoon(files.race['assets/world.scene']), files.race['assets/world.scene'])
   assert.match(idea.answer('you explore a small moon and collect crystals').text, /look=airless weight=0\.165[^]*craters many=/)
 })

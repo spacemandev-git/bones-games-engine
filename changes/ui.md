@@ -25,6 +25,8 @@
 - `.ui`: `field focus`, and `ui.Ui.focus_new` in code: the field has the cursor when it comes up.
 
 ### Fixed
+- `start_blocks` keeps the settings that a player saved: sound, size of the text, theme and keys. It was the only starter that never called `k.ready()`.
+- `ui`: with larger text the word on a button with an icon, such as "Resume" in the pause menu, no longer runs into the key shown beside it.
 - `ui`: letters and a click or Tab that come in one picture go each to the field the player was in. Up to now a slow picture put them into the wrong one, or into both.
 - `bones ui look` and `check` show and measure the letters of the themes. The three ready screens `shop`, `wardrobe` and `bag` are in order in every theme at 150 %, and `shop` and `wardrobe` in the theme Arcade also at 100 %.
 - `ui.Ui.check` measures faces made of points as they were drawn.

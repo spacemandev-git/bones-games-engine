@@ -3,7 +3,7 @@ import { exec, game, lock, Refusal } from './core.mjs'
 
 export const PACK = {
   pack: {
-    about: 'Packs a game to hand out: a program for this machine and a zip of its page, or for Windows, or (server) only the server of a shared world, without the renderer, for any Linux container.',
+    about: 'Packs a game to hand out: a program for this machine and a zip of its page, or for Windows, or (server) only the server of a shared world, for any Linux container.',
     args: {
       game: { type: 'string', pos: 0, required: true, about: 'a game in games/' },
       title: { type: 'string', pos: 1, about: 'what stands on it; default the name of the game' },

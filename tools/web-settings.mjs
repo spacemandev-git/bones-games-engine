@@ -12,4 +12,4 @@ export const named = text => { const m = /\bweb_settings\s*:\s*\[([^\]]*)\]/.exe
   return [...new Set(all)] }
 export const write = (host, names) => { const mark = "const NAMED = ''"; if (host.split(mark).length !== 2) throw Error('host.js has no place for web_settings any more'); return host.replace(mark, () => `const NAMED = '${names.join(' ')}'`) }
 if (process.argv[1] === import.meta.filename) { const [, , game, file] = process.argv // without a file it only looks whether the names can be
-  try { const names = named(readFileSync(join(import.meta.dirname, '../games', game, 'package.blood'), 'utf8')); if (file) writeFileSync(file, write(readFileSync(file, 'utf8'), names)) } catch (e) { console.error(`games/${game}/package.blood: ${e.message}`); process.exit(1) } }
+  try { const names = named(readFileSync(join(process.env.BONES_PLACE || join(import.meta.dirname, '..'), 'games', game, 'package.blood'), 'utf8')); if (file) writeFileSync(file, write(readFileSync(file, 'utf8'), names)) } catch (e) { console.error(`games/${game}/package.blood: ${e.message}`); process.exit(1) } }

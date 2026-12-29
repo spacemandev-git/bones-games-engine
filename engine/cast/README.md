@@ -21,6 +21,9 @@ hero.play("death", false)?      // stays down; play("get_up_back", false) starts
 hero.hold("NAME", cast.Zone.ArmR, 0.9)?   // a pose for one part of the body, until hero.release(cast.Zone.ArmR)
 hero.walker.at, hero.walker.yaw // where it stands: set them to place it
 hero.joint("hand_r")            // a joint in the world
+hero.both = .Some(cast.BothHands { … })   // something long in both hands, whoever it is; `hero.lead(path)` takes it along while a move lasts
+hero.moves()                    // every move to be seen just now and how far it is, for a sound or a spark at the right moment
+hero.tint("coat", red)?         // one material of this one alone; all share one model
 hero.draw(mut batch, eye)       // between batch.clear() and batch.upload(); picks the level by distance
 ```
 
@@ -402,7 +405,7 @@ what a picture of it shows: "seen" at the distance of a film, "close up only", o
 
 The largest that is seen: when the keeper gets up from the back, a whole thigh lies bare above the lap of the coat, 6.5 cm through it.
 The same shows less on the courier, the ferryman, the ranger, the smith, the giant and the knight; on the middle level most of it lies within the old limits, so only the list for near the camera names it.
-The moves `roll` to `cower`, new in 0.4, started with numbers of their own: seen are the witch's arms in her robe for a few ticks of `roll` (12 cm), the giant's hands (12 cm) and in `crawl` his feet (20 cm) under the floor, and thighs through the lap in `crawl` and `cower` near the camera (8 cm).
+In the moves `roll` to `cower` are seen the witch's arms in her robe for a few ticks of `roll` (12 cm), the giant's hands (12 cm) and in `crawl` his feet (20 cm) under the floor, and thighs through the lap in `crawl` and `cower` near the camera (8 cm).
 The largest that is not seen: when the giant stands up from a seat, the belt lies up to 11 cm inside the kilt, hidden in the lap.
 Others that are seen: when the knight falls on the back, the breastplate comes 3 cm through the cloak, over a patch of 45 square centimetres; a boot of the witch comes through the hem of the robe in getting up; the heels of the keeper come through the hem of the coat in a run that turns.
 One is seen that no test measures yet: in the first steps from standing, a boot of the first townswoman comes 2.6 cm through the back of the long skirt.
@@ -419,7 +422,7 @@ A whole tick takes 47 µs for the ranger, 66 µs for the knight and 74 µs for t
 
 **From elsewhere.** `cast.adopt(model, name, cast.Adopt { map })` hangs the skin of any rigged person on this skeleton (`adopt.blood`, `mapping.blood`, `hide.blood`, `robe.blood`, `stiff.blood`): it finds the joints by a table, by
 name and by shape, turns limbs, palms and feet into the bind stance, adds the joints that are missing and shares the skin out to them, measures sockets, limbs and fists on the skin, drives the file's face shapes, and
-brings its clips along. `Adopted.map` is the table it used, `Adopted.notes` says what was missing. `Cast.export(moves)` is the way back. A closed robe down to the knees gets a ring of joints (`robe_ring_…`) that lies over the legs; stiff parts that hang on each other become joints. Its limits: one level of detail, short skirts and capes on springs only, two arms and two legs.
+brings its clips along. `Adopted.map` is the table it used, `Adopted.notes` says what was missing. `Cast.export(moves)` is the way back. A closed robe down to the knees gets a ring of joints (`robe_ring_…`) that lies over the legs; stiff parts that hang on each other become joints. `cast.adopt_lods` takes up to three levels of detail, finest first, as `gltf.read_lods` gives them. `tools/bones character keep hero.glb` puts all of it, with moves, into one `.cast` file that opens a picture a step: `store.load("hero.cast")`, then `cast.from_store`. Its limits: short skirts and capes on springs only, two arms and two legs.
 The [guide](../../docs/CHARACTERS.md#a-model-from-elsewhere) shows both with the tool.
 A line `skin = auto`, or `skin`, `hair` and `eyes` with names of materials, makes those look alive (`geo.Model.enliven`); without one they stay as the file has them, and a note names those that are probably meant. `Adopted.map` then holds all three lines, `none` included, so it gives the same figure again.
 `c.learn(model, map)` takes only the moves of such a file, with or without a skin in it: `got.moves` are `anim.Anim` on the skeleton of `c`, for `Actor.play_clip` and `hold_clip`. Feet that stand in the file stand still here (`anim.Anim.grounded`), on level ground. Limits: shapes of the face in a clip stay behind,

@@ -45,6 +45,9 @@ paint.draw(mut u.canvas, mut cmd, .None)                       // after gfx.Fram
 - **Strings**: `[en]` tables, `{name}`, plurals ` | ` for every language of Unicode's list (Arabic has six forms, Japanese one), `number(1234567)`, `choose(app.languages())` for the player's language and `language()` for the one in use. `pseudo` and `pseudo_rtl` find what is not translated or does not fit.
 - **Every language**: see below. One call, `speak`, and a game that leaves it out carries nothing of it.
 - **Touch**: `stick`, `touch_button`, `Swiper`; hidden until a finger is used.
+- **A part drawn by you**: `u.look_last(.Px(64.0), .Px(64.0)) { c, own => … }` right after a button, field, cell, window or other box replaces what the theme draws. `own` says how it stands: pointer, press, focus, chosen, off, its words. Keys, touch and gamepad stay. In a `.ui` file `look=NAME`.
+- **Screen readers** hear headings, buttons, sliders, fields and lists in browsers by themselves, and an open dialog keeps the focus. `u.announce("Goal! 2 to 1")` says something more, to them alone; `u.heard()` lists what they get. Without `kit`: `app.tell(u.tells())` after `finish`. A picture as a button needs a name: the check finds those without.
+- **Passwords**: `u.secret(label, mut text, placeholder)`. **Arrow keys** for a camera: `u.arrows = false`, and they walk through buttons only in a window over the game.
 - **Check**: `ui.check_screen(mut u, ui.check_sizes()) { v => my_screen(mut v) }` returns clipped, overlapping, off-screen, unsafe, too small, low-contrast, untranslated and glyph-less items as sentences. Put it in a test, as `games/ui_demo/pages_tests.blood` does. `u.dump()` prints the tree with rectangles;
   `u.shows()` gives the words on the screen and what can be chosen, as a person reads them.
 
@@ -80,10 +83,8 @@ u.canvas.speak()                           // each frame, before `paint.draw`; w
 |---|---|---|---|---|
 | title | 177 | 7 us | 0.36 ms | 2.5 ms |
 | hud | 156 | 10 us | 0.12 ms | 0.37 ms |
-| settings over blur | 307 | 12 us | 0.69 + 0.06 blur (1) | 11 + 5 blur (1, noisy) |
+| settings over blur | 307 | 12 us | 0.69 + 0.06 blur | 11 + 5 blur (noisy) |
 | canvas + 20 000 boxes | 20 529 | 0.3 ms | 0.46 ms | |
-
-1. The blur was then up to ten passes that draw. It is one that computes now, where the card can compute; on an NVIDIA GB10 that made no difference. Since 0.7 it works only where glass is: with the three panels of `show_players` it costs a seventh of what it did, 0.12 ms a picture less on an M4 in a browser. This table was not measured again.
 
 One draw per layer; a dialog adds a blur and a second draw. The blur works only on what lies behind the panels and a little around them, in up to four boxes, so small panels cost little and one over the whole screen costs all of it. A glyph costs about 0.05 ms the first time it is seen. Timer slots 61 (shapes) and 62 (blur). Buffers grow as needed.
 
@@ -94,6 +95,7 @@ One draw per layer; a dialog adds a blur and a second draw. The blur works only 
 - No vertical text, no small letters over Japanese signs, no hyphenation, no justified lines, no dates by language. Thai lines end by a list of words, Lao, Khmer and Burmese by syllables: [lines](../lines/README.md) has the numbers.
 - Packs have one weight; bold is that one with thicker lines.
 - Fonts with overlapping contours show faint seams; flatten them first as `fonts/make.py` does.
+- `minimap` has no marks of its own. Screen readers hear nothing in native games.
 - A field is one line. Under a finger a `field` opens the phone's own keyboard when the game passes `Ui.wants_keyboard` to `App.keyboard` (`kit` does), and a `code_field` a pad with its letters. For a gamepad a keyboard comes up, with Latin letters and accents only. Blur shows the scene and lower layers, not the same layer.
 
 Fonts: subsets of Inter, Overpass and STIX, renamed, SIL OFL 1.1 (`fonts/OFL.txt`); the packs are subsets of Noto Sans, renamed, SIL OFL 1.1 (`packs/OFL.txt`).

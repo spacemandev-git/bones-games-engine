@@ -27,7 +27,7 @@ export function lacks(found, ready, lang) {
 const read = (d, out = {}) => { for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) { const f = join(d, e.name); if (e.isDirectory()) read(f, out); else if (/\.(blood|txt)$/.test(e.name)) tables(readFileSync(f, 'utf8'), out) } return out }
 export const WORDS = {
   words: {
-    about: 'The languages of a game: how many texts each has. With lang, the texts it lacks, those of the ready screens (ui.*) too, with the English ones, ready to be translated by somebody who knows the language.',
+    about: 'The languages of a game: how many texts each has. With lang, the texts it lacks, those of the ready screens (ui.*) too, with the English ones, ready to be translated.',
     args: { game: { type: 'string', pos: 0, required: true, about: 'game name' }, lang: { type: 'string', about: 'one language, such as ar or pt-BR; also one that the game does not have yet' } },
     run: (ctx, a) => {
       game(a.game); const found = read(join(ROOT, 'games', a.game)), ready = Object.fromEntries([...readFileSync(join(ROOT, 'engine/ui/words.blood'), 'utf8').matchAll(/^(ui\.\w+) = (.+)$/gm)].map(m => m.slice(1)))

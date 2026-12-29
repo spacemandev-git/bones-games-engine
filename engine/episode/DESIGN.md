@@ -3,7 +3,7 @@
 Whoever makes a game with Bones can turn it into as much training data as they like: pictures, the actions that led to them,
 exact labels, and the state behind them; every episode can be made again from a few hundred bytes. For anyone, for any game, with
 standard file formats and no service in between. What people record is theirs.
-This file is the agreement between those who build the parts. It becomes README.md when they stand. Games named here that are not in `games/` are in [v0.4.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games).
+Games named here that are not in `games/` are in [v0.4.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games).
 
 ```
 tools/bones record my_game --hours 10 --size 256x256 --fps 20 --players explore,goals,random --out data/my_game
@@ -34,7 +34,7 @@ tools/bones record --check data/my_game
 `E000123-000456.rgb.png  .labels.npz (depth float16, metres, inf for sky; ids uint32; classes uint16; normals; flow float16, 3: x, y, seen; marks)  .json (action, camera, state, reward)`.
 Everything opens without our tools. *Not made yet*: `--video`, which would store rgb per episode as lossless FFV1; PNG is lossless too, and takes about 135 kB at 256x256.
 
-## What the data must keep to (added by `proof`: what spoils a data set, and the rule that prevents it)
+## What the data must keep to (what spoils a data set, and the rule that prevents it)
 Two published interfaces are followed where they apply: **WebDataset** (files of one sample share the name up to the first dot and stand next to each other in the tar) and
 **Gymnasium** (`terminated` is not `truncated`). Array files are NumPy's NPY 1.0. Everything marked *needed* is checked by `tools/record check`.
 
@@ -92,7 +92,7 @@ means nothing happens.
 - Labels are **one `E…-000456.labels.npz` a frame**, packed with deflate at its fastest; `numpy.load` opens it and reads only the arrays that are asked for. Measured in `start_third` at 256x256, 61 and 201 frames:
   raw arrays 1,115 kB a frame, packed 254 and 267 kB (flow 183 to 198, normals 29 to 32, depth 28 to 31, ids 6 to 7, classes and marks 2); the picture as PNG 132 to 135 kB. zlib's level 6 saves another 7 % and takes 3.7 times as long.
   Its arrays: `depth ids classes normals flow`, and with `ids` also `marks` (`uint8`: 1 where something one can see through, such as glass, smoke or a spark, changed the picture in front of what the labels
-  show, 2 where what is there has no label, 4 at an edge, where the smoothed pixel holds another surface too). *settled by `recorder`*
+  show, 2 where what is there has no label, 4 at an edge, where the smoothed pixel holds another surface too).
 - No machine name, user name or absolute path in any file. `dataset.json` has `license` (empty until the maker fills it) and `assets` with their licences.
 - `hash` says what it covers. It covers the state of the simulation, not the picture.
 
@@ -110,15 +110,7 @@ E…-000456.json  {"tick": 1392, "camera": {…}, "state": {"player": [x, y, z, 
 `frames` counts pictures; `ticks` is `(frames - 1) * every`, the rows of `E….actions.npy`; `hash` has one entry for `t0` and one for every 60 ticks after it. `moment` names the saved moment a branch
 starts from. `E….actions.npy`, `E….objects.json` and `E….wav` stand in the tar before the frames of their episode.
 
-## Parts and owners
-| Part | Files | Owner |
-|---|---|---|
-| layers: ids, classes, depth, normals, flow; small pictures quickly back from the graphics card | `engine/gfx/labels.blood` and hooks in the packages that draw | layers |
-| recorder, files, playing again, hashes, live stepping | `engine/episode/*.blood`, verbs in `engine/agent` | recorder |
-| players, variety, the program that runs many games: `tools/record/` in Blood, reached as `tools/bones record` | `tools/record/` | players |
-| proof: checks, example data, reading guide, three games made ready, measured numbers | `tools/record_check/` (a program of its own that shares no code with the recorder; `tools/bones record --check DIR` runs it), `docs/WORLD_DATA.md`, `games/start_third`, and `rally` and `show_neon` of [`v0.4.0`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games) | proof |
-
-## Layers: how they are made (owner `layers`)
+## Layers: how they are made
 1. `Frame.finish` draws the scene once more: it walks through the commands recorded for the opaque and the late pass and repeats every draw whose pipeline has a *twin*, a pipeline with the same
    vertex stage that writes number, class, normal, depth and the former place in the world instead of light. A game changes nothing; a package with shaders of its own adds one call, `gfx.twin`, after `c.pipeline`.
 2. The second drawing has one sample a pixel at its middle and a depth buffer of its own: no smoothing, no jitter, no post effect can reach it. It may have another size than the picture; `rgb` is then averaged down.
@@ -187,4 +179,3 @@ if s.agent.begins() { s.sky.renew() }               // forget what the graphics 
 - With recording off, a game pays nothing: same pictures, same speed, no larger web build worth speaking of.
 - Labels are exact or absent. Where a package cannot say which object a pixel shows (glass, smoke, particles), the rule is written down.
 - Numbers are measured, with machine load; frames per second is counted after files are written.
-- Each owner works on a branch `episode-PART` from `episode`; `recorder` joins them in `episode`. Change a signature here first and tell the others.

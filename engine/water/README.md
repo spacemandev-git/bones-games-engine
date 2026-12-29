@@ -60,8 +60,8 @@ On a plain M4 a coast with cliffs and a ship took 4.6 ms in the late pass, 1.5 o
 
 CPU: `tick` 0.45 ms, `height` 0.7 us, `surface` 1 us (2.7 us near a shore), `push` 80 us for 54 cells, `set_weather` 3 ms,
 `set_ground` 0.1 s for 513 x 513.
-In a browser the six transforms of a `tick` are shared: in `games/dogfight` water takes 0.33 ms of a frame on four threads, 0.69 before (Chromium, 1280x720,
-NVIDIA GB10). 60 ticks of `water` in `games/same`: 209 → 189 ms (as wasm on one thread, NVIDIA GB10 (20 arm64 cores, Linux, shared with other work), Node 24, median of five).
+In a browser the six transforms of a `tick` are shared: in `games/dogfight` water takes 0.33 ms of a frame on four threads (Chromium, NVIDIA GB10).
+`Water.spread` halves the work of the sea by turns, for weak cards; `kit.Country` sets it with the step below Low.
 
 ## Limits
 - Without WebGPU waves, foam and wakes are drawn instead of computed; spray is left out.
