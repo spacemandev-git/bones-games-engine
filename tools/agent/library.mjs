@@ -1,4 +1,4 @@
-// The shared library: models, materials, decals, effects and sounds as small text files under library/, found by words, looked at and copied into games.
+// The shared library: models, materials, decals, effects, sounds and tunes as small text files under library/, found by words, looked at and copied into games.
 // library/words/KIND.txt holds what people say about each ("name | words | one line"); library/index.json and the pictures are made from it and the files.
 import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync, rmSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -27,7 +27,7 @@ const facts = e => [e.size && (Array.isArray(e.size) ? `${e.size.join(' x ')} m`
 const line = e => `${KINDS[e.kind].one} ${e.name}: ${e.about} (${facts(e)})`
 /// The entry of that name; `sound blast_small` where two kinds share one.
 function named(text) {
-  const all = index(), w = text.trim().split(/[\s/]+/), kind = w.length > 1 ? kindOf(w[0].toLowerCase()) : undefined, name = w.at(-1).replace(/\.(txt|mat|vfx|sfx)$/, ''), l = all.filter(e => e.name === name && (!kind || e.kind === kind))
+  const all = index(), w = text.trim().split(/[\s/]+/), kind = w.length > 1 ? kindOf(w[0].toLowerCase()) : undefined, name = w.at(-1).replace(/\.(txt|mat|vfx|sfx|tune)$/, ''), l = all.filter(e => e.name === name && (!kind || e.kind === kind))
   if (!l.length) { const near = find(all, name).slice(0, 5).map(h => h.entry.name); throw new Refusal(`the library has no "${text}"`, near.length ? `did you mean ${near.join(', ')}? Or search: bones assets search WORDS` : 'search with: bones assets search WORDS') }
   if (l.length > 1) throw new Refusal(`"${name}" is ${l.map(e => `${e.kind === 'effects' ? 'an' : 'a'} ${KINDS[e.kind].one}`).join(' and ')}`, `say which: "${KINDS[l[0].kind].one} ${name}"`); return l[0]
 }
@@ -46,7 +46,8 @@ const advice = e => { const f = e.name + KINDS[e.kind].end; return {
   materials: `scene file, on an entity with a mesh or terrain:\n    material file=${f}\nin code: paint.material(baker.bake(mat.compile(text, [], 1)?, 1024, .Fine, 0), false)`,
   decals: `scene file:\n  entity ${e.name} at=0,0,0\n    decal file=${f}\nin code: let d = baker.decal(mut frame, mat.compile(text, [], 1)?, 512), then frame.decals.add(gfx.Decal { at: place, facing: away_from_the_surface, ..d })`,
   effects: e.loops ? `scene file:\n    effect name=${e.name} file=${f}` : `scene file, so that the game knows it:\n    effect name=${e.name} file=${f} play=no\nthen in code: k.burst("${e.name}", pos)`,
-  sounds: e.loops ? `scene file:\n    sound file=${f} range=20` : `scene file, so that the game knows it:\n    sound name=${e.name} file=${f} loop=no\nthen in code: k.hear("${e.name}") or k.hear_at("${e.name}", pos)`
+  sounds: e.loops ? `scene file:\n    sound file=${f} range=20` : `scene file, so that the game knows it:\n    sound name=${e.name} file=${f} loop=no\nthen in code: k.hear("${e.name}") or k.hear_at("${e.name}", pos)`,
+  tunes: `scene file, and it plays:\n    sound name=${e.name} file=${f} loop=no\nthen in code: k.layer("NAME", true) for a layer it has, k.intensity(0.8); its text says which`
 }[e.kind] }
 
 /// The art style that a model names, so that its picture follows a change there.
@@ -64,7 +65,8 @@ const DRAW = {
   sounds: async (ctx, name, to) => {
     const r = await program(ctx, 'studio', ['sound', 'render', file('sounds', name), to, '', '', '192']), text = readFileSync(file('sounds', name), 'utf8'), loops = /^sound .*\bloops\b/.test(text), bad = /^ *((?:CLICKS|CLIPPING|SILENT):.*)$/m.exec(r.text)
     if (bad) throw new Refusal(`sound ${name}: ${bad[1]}`, `mend library/sounds/${name}.sfx`); return { seconds: loops ? +number(/ seconds ([\d.]+)/, text, name)[1] : +number(/: ([\d.]+) s,/, r.text, name)[1], ...(loops ? { loops } : {}) }
-  }
+  },
+  tunes: async (ctx, name, to) => { const r = await program(ctx, 'studio', ['sound', 'render', file('tunes', name), to, '', '', '192']), m = number(/ bpm, (?:([\d.]+) s once, then )?([\d.]+) s( a round)?/, r.text, name); return { seconds: Math.round(+(m[1] ?? 0) + +m[2]), ...(m[3] ? { loops: true } : {}) } }
 }
 /// The third frame and four moments of up to four effects come as one picture: the most telling square of each is cut out.
 async function effects(ctx, names) {
@@ -115,10 +117,10 @@ const there = (p, what) => { const f = inside(p, ROOT, what); if (!existsSync(f)
 
 export const LIBRARY = {
   assets: {
-    about: 'The shared library of ready models, materials, decals (marks laid onto surfaces), effects and sounds: search it with plain words before you make something new, show one, use one in a game, sheet of a whole kind, index (after adding files). Also for model files: check (file and shape: holes, inside out, flicker, size), info, convert, texture (compress), pack.',
+    about: 'The shared library of ready models, materials, decals (marks laid onto surfaces), effects, sounds and tunes: search it with plain words before you make something new, show one, use one in a game, sheet of a whole kind, index (after adding files). Also for model files: check (file and shape: holes, inside out, flicker, size), info, convert, texture (compress), pack.',
     args: {
       do: { type: 'string', pos: 0, required: true, choices: ['search', 'show', 'use', 'sheet', 'index', 'check', 'info', 'convert', 'texture', 'pack'], about: 'what to do' },
-      what: { type: 'string', pos: 1, rest: true, about: 'search: words such as "something to sit on" or "rain sound"; show: a name; use: a name and a game; sheet and index: models, materials, decals, effects or sounds; check, info, convert: a model file (.fbx, .glb, .gltf, .obj, .stl, .ply) or motion capture (.bvh); pack: a folder; texture: a model or picture, then bc (desktops), astc (phones, Apple) or etc2 (older phones), and for a picture that is no colour its kind: normal, data or mask, for a model the largest side of its maps: 2048, 1024 or 512' },
+      what: { type: 'string', pos: 1, rest: true, about: 'search: words such as "something to sit on" or "rain sound"; show: a name; use: a name and a game; sheet and index: models, materials, decals, effects, sounds or tunes; check, info, convert: a model file (.fbx, .glb, .gltf, .obj, .stl, .ply) or motion capture (.bvh); pack: a folder; texture: a model or picture, then bc (desktops), astc (phones, Apple) or etc2 (older phones), and for a picture that is no colour its kind: normal, data or mask, for a model the largest side of its maps: 2048, 1024 or 512' },
       say: { type: 'string', about: 'for search: the words, instead of what' }, save: { type: 'string', about: 'for convert (.glb .fbx .obj .stl .ply), texture (.ktx2 for a picture, .glb for a model) and pack (.pack): the file to write, under games/NAME/assets/, library/ or build/' }, out: { type: 'string', about: 'PNG file under build/ for the picture of search' }
     },
     run: async (ctx, a) => {

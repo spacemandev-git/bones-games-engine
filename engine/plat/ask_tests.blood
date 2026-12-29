@@ -1,0 +1,110 @@
+namespace plat
+
+/// A site of one question: hands out what it was asked and says what it is told to, byte for byte.
+fn heard(l: std.os.Fd, answer: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let c = std.sys.Net.accept(l)?
+    defer std.sys.Net.close_quiet(move c)
+    let got = std.bytes.Bytes.new()
+    loop {
+        if std.sys.Net.recv_upto(c, mut got, 65536)? == 0 { break }
+        let t = std.text.from_utf8_lossy(got.view_of())
+        let end = t.find("\r\n\r\n") ?? continue
+        let at = (t.find("Content-Length: ") ?? break) + 16
+        if t.len() >= end + 4 + (std.num.parse_u64(t[at..(t.find_from("\r\n", at) ?? break)]) ?? 0) { break }
+    }
+    std.sys.Net.send(c, std.bytes.of_str(answer)) ?? ()
+    std.text.from_utf8_lossy(got.view_of())
+}
+fn listen() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } { std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})? }
+/// Until there is an answer. The question's own limit ends it.
+fn Ask.wait(mut a: Ask) -> Answer needs { Net } {
+    loop {
+        if a.done() is .Some(x) { break x }
+        Net.wait(1)
+    }
+}
+
+test "a question reaches the site as it was asked, and the answer comes back whole" {
+    provide { std.sys.Host, Net } {
+        let l = listen()?
+        defer std.sys.Net.close_quiet(move l)
+        let at = "http://127.0.0.1:${std.sys.Net.local_port(l)?}"
+        let q = Ask.start("$at/note?for=1", AskDesc { method: "POST", headers: ["Authorization: Bearer abc", "Content-Type: application/json"], body: std.bytes.of_str("{\"a\":1}") })
+        let got = heard(l, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")?
+        let a = q.wait()
+        assert got.starts_with("POST /note?for=1 HTTP/1.1\r\n") && got.ends_with("\r\n\r\n{\"a\":1}")
+        assert got.contains("Authorization: Bearer abc\r\n") && got.contains("Content-Type: application/json\r\n")
+        assert a.good() && a.text() == "hello" && a.why() == "" && q.done() is .None
+        // What a site says beside a no is worth reading, too; and an address may end without a path.
+        let q = Ask.start("$at?x")
+        let got = heard(l, "HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno")?
+        let a = q.wait()
+        assert got.starts_with("GET /?x HTTP/1.1\r\n") && a.status == 403 && !a.good() && a.text() == "no" && a.why() == "The site answered with 403."
+    }
+}
+test "an answer that is too large, sends elsewhere, breaks off or never comes is none, and says which" {
+    provide { std.sys.Host, Net } {
+        let l = listen()?
+        defer std.sys.Net.close_quiet(move l)
+        let at = "http://localhost:${std.sys.Net.local_port(l)?}/"
+        for (says, most, is) in [
+            ("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello", 4u32, -6i32)
+            ("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello", 5, 200)
+            ("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", 100, -7)
+            ("HTTP/1.1 200 OK\r\nContent-Length: 50\r\nConnection: close\r\n\r\nhello", 100, -3)
+            ("good day", 100, -3)
+        ] {
+            let q = Ask.start(at, most: most)
+            let _ = heard(l, says)?
+            let a = q.wait()
+            assert a.status == is && (a.good() || a.body.is_empty())
+        }
+        // Nobody answers: the time is up.
+        let q = Ask.start(at, ms: 100)
+        assert q.wait().status == -5
+    }
+}
+test "nothing but https, and http to this machine; no header that would say something else" {
+    provide { Net } {
+        for url in [
+            "", "https://", "http://example.org/", "HTTPS://example.org/", "ftp://localhost/", "file:///etc/hosts", "example.org", "/note", "http://localhost.example.org/", "http://localhost@example.org/"
+            "https://a@example.org/", "https://example.org:0/", "https://example.org:65536/", "https://example.org:/", "https://example.org\\@localhost/", "https://exa mple.org/", "https://example.org/\r\nX: y"
+            "https://example.org/#part", "http://127.0.0.1.example.org/", "http://[::2]/", "https://ex%61mple.org/"
+        ] {
+            let q = Ask.start(url)
+            assert q.wait().status == -1
+        }
+        for line in ["Host: example.org", "content-length: 5", "Transfer-Encoding: chunked", "no colon", ": empty", "X:", "X y: z", "X: a\r", "X: é"] {
+            let q = Ask.start("http://localhost:1/", headers: [line.clone()])
+            assert q.wait().status == -1
+        }
+        let q = Ask.start("http://localhost:1/", method: "BREW")
+        assert q.wait().status == -1
+        let q = Ask.start("http://localhost:1/", body: [1u8])
+        assert q.wait().status == -1
+    }
+}
+test "sixteen questions at once, and a place is free again after an answer or a stop" {
+    provide { std.sys.Host, Net } {
+        let l = listen()?
+        defer std.sys.Net.close_quiet(move l)
+        let at = "http://127.0.0.1:${std.sys.Net.local_port(l)?}/"
+        let all: Vec<Ask> = []
+        for _ in 0..16u32 { all.push(Ask.start(at)) }
+        let more = Ask.start(at)
+        assert more.wait().status == -8
+        all[3].stop()
+        all[3].stop()
+        assert all[3].done() is .None
+        let again = Ask.start("nonsense")
+        assert again.wait().status == -1
+        for q in mut all { q.stop() }
+    }
+}
+test "a place for a question that nobody asked stays silent" {
+    provide { Net } {
+        let q = Ask.none()
+        assert q.done() is .None
+        q.stop()
+    }
+}

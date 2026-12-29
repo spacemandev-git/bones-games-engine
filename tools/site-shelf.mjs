@@ -1,8 +1,8 @@
 // node tools/site-shelf.mjs [--check]: makes site/shelf, the shared library as the page shows it: one picture per kind from
 // library/thumbs, a sound for the ear from every .sfx, and index.json. The page searches it with the tool's own tools/agent/search.mjs.
-// Needs ffmpeg and cwebp. --check makes nothing and fails when the library is newer than the copy.
+// Tunes are not on it: the page has nothing yet that plays them. Needs ffmpeg and cwebp. --check makes nothing and fails when the library is newer than the copy.
 import { createHash } from 'node:crypto'; import { execFileSync, execFile } from 'node:child_process'; import { mkdirSync, readFileSync, readdirSync, existsSync, rmSync, writeFileSync } from 'node:fs'
-const SIDE = 144, WIDE = 10, dir = 'site/shelf', work = 'build/shelf', { entries } = JSON.parse(readFileSync('library/index.json', 'utf8')), sum = createHash('sha256').update(JSON.stringify(entries)).digest('hex').slice(0, 16)
+const SIDE = 144, WIDE = 10, dir = 'site/shelf', work = 'build/shelf', entries = JSON.parse(readFileSync('library/index.json', 'utf8')).entries.filter(e => e.kind !== 'tunes'), sum = createHash('sha256').update(JSON.stringify(entries)).digest('hex').slice(0, 16)
 const old = existsSync(dir + '/index.json') ? JSON.parse(readFileSync(dir + '/index.json', 'utf8')) : {}
 if (old.sum === sum) { if (!process.argv.includes('--check')) console.log(`${dir} is up to date`); process.exit(0) }
 if (process.argv.includes('--check')) { console.error(`${dir} is behind library/index.json. Run node tools/site-shelf.mjs`); process.exit(1) }
