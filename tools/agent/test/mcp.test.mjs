@@ -49,10 +49,10 @@ test('the handshake', async () => {
 // The list is read by every session before its first word, so it is held to a size: it was 62,286 letters, then 59,300; `phone` and `go` came after that (2,300).
 // `world` and three options of `vfx` (2,100) were paid for by shorter texts: what many tools say alike, the arguments of `model`, no empty `required`.
 // 0.10 brought it to 65,600; shorter texts to 60,700. A new command finds its room there: the line about a command says what it does and an argument says how, neither says both,
-// an argument for some of the verbs begins with them (`look, view: …`), and an example stands without "such as".
+// an argument for some of the verbs begins with them (`look, view: …`), and an example stands without "such as". `team` and `join` then brought it to 62,500.
 test('the list names every command and argument, and says a shared text once', async () => {
   const { tools } = (await c.ask('tools/list')).result, size = JSON.stringify(tools).length
-  assert.deepEqual(tools.map(t => t.name), Object.keys(OPS)); assert.ok(size < 62000, `the list has ${size} letters`)
+  assert.deepEqual(tools.map(t => t.name), Object.keys(OPS)); assert.ok(size < 62600, `the list has ${size} letters`)
   for (const t of tools) { assert.deepEqual(Object.keys(t.inputSchema.properties), Object.keys(OPS[t.name].args), t.name); for (const [k, v] of Object.entries(t.inputSchema.properties)) assert.ok(v.description.length > 2, `${t.name}.${k}`) }
   // The steps of an input stand whole at `play`, the settings at `run`; the others say what it is, show one line and name that tool.
   const at = (n, k) => tools.find(t => t.name === n).inputSchema.properties[k].description
