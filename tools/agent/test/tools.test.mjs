@@ -368,7 +368,7 @@ test('a build that fails leaves no old program and no old page', { skip: WIN }, 
       stand('exit 0'); assert.equal((await sh(blood, args, env)).code, 0); assert.ok(existsSync(out))
       stand('exit 1'); await sh(blood, ['check', '-o', out], env); assert.ok(existsSync(out))
     }
-    for (const f of ['game.wasm', 'game.threads.wasm']) writeFileSync(join(web, f), 'old')
+    for (const f of ['game.wasm', 'game.threads.wasm']) writeFileSync(join(web, f), 'old') // the second: of a build by 0.9
     stand('echo refused; exit 1'); assert.notEqual((await sh(join(ROOT, 'tools/build-web.sh'), ['starter', web])).code, 0); for (const f of ['game.wasm', 'game.threads.wasm']) assert.ok(!existsSync(join(web, f)), f)
     // The compiler is content with the game, and a later step fails: `cp` finds a folder where the page should go, and nobody makes the shader translator of this checkout.
     stand('case " $* " in *" wgsl_lab "*) exit 1 ;; esac; while [ "$1" != -o ]; do shift; done; echo new > "$2"'); mkdirSync(join(web, 'host.js/host.js'), { recursive: true }); assert.notEqual((await sh(join(ROOT, 'tools/build-web.sh'), ['starter', web])).code, 0); assert.ok(!existsSync(join(web, 'game.wasm')))
@@ -420,6 +420,14 @@ test('models need no graphics driver, and a program that does names the command 
   assert.doesNotMatch(refusals("error: native link failed\nmy.c:2:10: fatal error: 'mine.h' file not found").join(), /fetch-native/)
 })
 
+test('a page for the Home Screen has the game\'s own title, and its icon where there is one', async () => {
+  const { app, title } = await import('../../web-app.mjs'), dir = mkdtempSync(join(tmpdir(), 'bones-app-'))
+  try { writeFileSync(join(dir, 'a_tests.blood'), 'kit.KitDesc { title: "Of a test" }'); assert.equal(title(dir, 'moon_base_2'), 'Moon Base 2')
+    writeFileSync(join(dir, 'moon.blood'), 'kit.Page { title: "Mods" }\nkit.Kit.open(kit.KitDesc {\n  sky: false, title: "Moon Garden", tagline: "x" })'); assert.equal(title(dir, 'moon'), 'Moon Garden') } finally { rmSync(dir, { recursive: true, force: true }) }
+  const [html, json] = app('<title>Bones</title>', 'Moon "9"', [512, 512]), told = JSON.parse(json)
+  assert.match(html, /<link rel="manifest" href="\.\/web-app\.json">.*apple-touch-icon.*<title>Bones<\/title>/); assert.equal(told.name, 'Moon "9"'); assert.equal(told.display, 'fullscreen'); assert.equal(told.icons[0].sizes, '512x512')
+  const bare = app('<title>Bones</title>', 'Moon'); assert.ok(!bare[0].includes('icon')); assert.equal(JSON.parse(bare[1]).icons, undefined)
+})
 test('the picture while a page loads has the hour of the game, and every look of the sky has one', async () => {
   const { HOURS, hour, look, paint } = await import('../../wasm/evening.mjs'), dir = mkdtempSync(join(tmpdir(), 'bones-evening-'))
   const names = [...readFileSync(join(ROOT, 'engine/sky/look.blood'), 'utf8').matchAll(/^ {4}\("(\w+)", "/gm)].map(m => m[1]); assert.ok(names.length > 15)
