@@ -11,7 +11,7 @@ Games run on 64-bit Windows through Vulkan (wgpu-native) and SDL3. This is new. 
 Windows 11 26H2, Ryzen 7 9800X3D, 32 GB, RTX 5080 with driver 610.88, a screen of 144 Hz, Blood 0.0.23. `starter` gave the same picture twice, bit for bit, and a small game of their own ran smoothly in a window.
 3044 of 3045 tests of packages and 18 of 20 suites passed. The three tests that failed were mended after 0.8, see [below](#screens-faster-than-60-hz-and-the-shell-of-git); nobody has run them again on that PC yet.
 
-There is no Bones for Windows to install yet: games are built for it on Linux. Bones can also be built and tested on Windows itself, by hand: see below. Live editing and the tools that play a game do not work there; those that make pictures, sprites and models do, since 0.6.0.
+There is no Bones for Windows to install yet: games are built for it on Linux. Bones can also be built and tested on Windows itself, by hand: see below. Live editing does not work there. The tools do: those that play a game or look at one take its browser build there, see [the next part](#make-a-game-on-windows).
 
 ## What a player needs
 
@@ -24,6 +24,20 @@ There is no Bones for Windows to install yet: games are built for it on Linux. B
 
 Games are not signed, so Windows may say that it protected the PC: "More info", then "Run anyway", and only
 for a game that came from its own page; the README in the zip says so to players. Saves are in `%APPDATA%\bones`.
+
+## Make a game on Windows
+
+This needs neither Microsoft's headers nor administrator rights: Blood, Clang with LLD, Portable Git and Node, as in the list [below](#build-on-windows-itself), and `npm ci` once in the clone. Edge, which every Windows has, is the browser. In PowerShell:
+
+    node tools/bones new fox --kind tiles       # in the clone, or in any folder of your own, by the full path of tools/bones; the path may hold blanks
+    node tools/bones go fox                     # check, tests, playtest and a picture; --web asks for nothing more here
+    node tools/bones screenshot fox --play "hold D 2s"
+
+Tools cannot play a program for Windows, for games open their link to tools as a Unix socket. So `go`, `playtest`, `screenshot`, `sheet`, `run`, `play`, `review` and `profile` take the browser build, and the tester plays in up to six pages at once, each with a browser
+of its own and 0.7 GB for a small game: a playtest takes minutes where a native one takes seconds. The way that won last time is played first, so the next ones are shorter. `run NAME --window` asks for a program for Windows.
+
+Without Microsoft's headers no test can be linked. `bones test` then lets the compiler run the tests itself. That is slower and stops a long test, for instance one that plays whole rounds. The answer names each test that it could not judge: such a test has not passed.
+Where the headers are, all tests run as elsewhere.
 
 ## Build a game for Windows
 
@@ -48,7 +62,8 @@ Tried on a PC without Visual Studio and without administrator rights. Everything
 
 - Blood 0.0.26, the Windows archive of its [release](https://github.com/anomalyco/blood/releases). Blood calls its Windows version experimental.
 - Clang, `lld-link` and `wasm-ld`: `clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz` from [LLVM](https://github.com/llvm/llvm-project/releases). The `tar` of Windows 10 cannot open it; we unpacked it on Linux. That of Windows 11 can, the user of issue 7 reports: 47 s.
-- Microsoft's headers and libraries, the `SDK` folder of xwin from above. We copied the one made on Linux. xwin has a program for Windows too, and the same user reports that `xwin --accept-license splat --output SDK` makes the folder there in 25 s (xwin 0.10.0).
+- For browser builds and the modelling tools (`tools/bones model`, `sculpt`, `sound` …), Clang and LLD 23.1.8 or newer: versions 23.1.0 to 23.1.7 can make wrong code of a loop, and these builds refuse them. LLVM has no archive of 23.1.8 for x64 Windows (29 December 2026), but [MSYS2](https://www.msys2.org) has both: `pacman -S mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-lld` in its window. `start_tiles` and `model_demo` were built with them.
+- For programs for Windows only: Microsoft's headers and libraries, the `SDK` folder of xwin from above. We copied the one made on Linux. xwin has a program for Windows too, and the same user reports that `xwin --accept-license splat --output SDK` makes the folder there in 25 s (xwin 0.10.0).
 - [Portable Git](https://git-scm.com/download/win), which brings `sh`, and [Node](https://nodejs.org).
 
 In PowerShell, in a clone made with `git clone --depth 1 -c core.autocrlf=false`:
@@ -61,7 +76,9 @@ In PowerShell, in a clone made with `git clone --depth 1 -c core.autocrlf=false`
     blood pkg fetch
     blood check starter.main
     blood build starter.main --release -o build/starter.exe
+    $env:BLOOD_CC = "MSYS2/ucrt64/bin/clang.exe"; $env:BONES_WASM_LD = "MSYS2/ucrt64/bin/wasm-ld.exe"      # for browsers and the modelling tools; MSYS2 is C:/msys64
     sh tools/build-web.sh starter                                                         # the same game for browsers
+    Remove-Item Env:BLOOD_CC, Env:BONES_WASM_LD                                           # programs for Windows are built with LLVM's own Clang
     sh tools/test.sh                                                                      # the tests, see below
 
 | On the PC above, with 10 of its 16 threads and Blood 0.0.22 | |
@@ -85,7 +102,7 @@ Left out, and why:
 
 | Suites | Why Windows cannot run them |
 | --- | --- |
-| `bare` `hot-art` `kinds` `library` `make` `mcp` `playtest` `record` `tiers` `world` | They steer a native game through a Unix socket. Games for Windows do not have that door, so `tools/bones` cannot play, watch or test them |
+| `bare` `hot-art` `kinds` `library` `make` `mcp` `playtest` `record` `tiers` `world` | They steer a native game through a Unix socket. Games for Windows do not have that door. `tools/bones` plays the browser build there; these suites ask for the native one |
 | `realm` `zones`, and 14 tests of the package `realm` | The realm server does not run on Windows, see below |
 | 2 tests of the package `ws` | When the other side resets a connection, Windows throws away what arrived and was not read yet; Unix still hands it out. A server on Windows (`tools/relay`) reads before it writes, so whoever hangs up is heard to the end. Whoever is reset is not always: of 300 members who broke off right behind their last word, about 220 were heard, and about 120 when words for them still lay unread on their side |
 | 1 test of `realm_data` | It opens the folder of the realm server |

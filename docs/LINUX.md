@@ -12,7 +12,7 @@ In headless Chromium those 30 ran on the RTX 5090 and 28 of them on the GB10; th
 
 ## From a fresh clone
 
-1. Tools: `git`, `curl`, `unzip`, `zip`, `xz`, `ar` (binutils), `cmake`, `make`, Node 20.14 or newer with `npm` (from [nodejs.org](https://nodejs.org) or conda-forge if your system's is older), Clang and LLD. Clang and LLD 23.1 from conda-forge are what we test with.
+1. Tools: `git`, `curl`, `unzip`, `zip`, `xz`, `ar` (binutils), `cmake`, `make`, Node 20.14 or newer with `npm` (from [nodejs.org](https://nodejs.org) or conda-forge if your system's is older), Clang and LLD. Browser builds want Clang and LLD 23.1.8 or newer, from [LLVM's release](https://github.com/llvm/llvm-project/releases) while conda-forge has none (29 December 2026): 23.1.0 to 23.1.7 can make wrong code of a loop and are refused.
    LLD 20 could not link browser builds on aarch64 (`undefined symbol: __truncsfhf2`); 23 can.
 2. Headers that decide what SDL can do. Without the first line there is no window, without the second no sound.
 

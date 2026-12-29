@@ -5,7 +5,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'; import { dirname, join } from 'node:path'
 import { ROOT } from '../core.mjs'
-import { results, spare } from '../../test/rules.mjs'; import { suites } from '../../test/suite.mjs'
+import { rare, results, spare } from '../../test/rules.mjs'; import { suites } from '../../test/suite.mjs'
 
 const at = mkdtempSync(join(tmpdir(), 'bones-runner-')), put = (f, text, mode = 0o644) => { mkdirSync(dirname(join(at, f)), { recursive: true }); writeFileSync(join(at, f), text, { mode }) }
 // The stand-in answers as Blood 0.0.22 does. `say/TEST` holds what happens to a test: fail, timeout, or edit, which changes a file while it runs. `slow` heals after one timeout.
@@ -129,6 +129,13 @@ test('a pass counts only when Blood counted as many failures as were found in it
 test('the sample of cast: a ranger in everything, a witch and a fox without the closest look', () => {
   const out = ['knight stays in bounds on foot', 'witch keeps inside the clothes near the camera in moves', 'fox stays under the clothes in more moves', 'knight keeps the steel under the cloth in moves'], sample = ['ranger keeps inside the clothes near the camera in more moves', 'witch stays in bounds in moves', 'fox keeps inside the clothes on foot', 'dragon stays in shape', 'the same recipe gives the same bits']
   for (const t of out) assert.ok(spare('cast.' + t), t); for (const t of sample) assert.ok(!spare('cast.' + t), t); assert.ok(!spare('kit.knight stays in bounds on foot'))
+})
+// By their titles, so a new title would bring a case back into every run without a word, or take one away that has to stay.
+test('what only --fresh runs: so many cases, and none of those that alone noticed a planted fault', () => {
+  const titles = [['figure', 'cast'], ['dungeon', 'dungeon'], ['kit', 'kit']].flatMap(([d, n]) => readdirSync(join(ROOT, 'engine', d)).filter(f => f.endsWith('_tests.blood')).flatMap(f => [...readFileSync(join(ROOT, 'engine', d, f), 'utf8').matchAll(/^test "([^"]+)"/gm)].map(m => `${n}.${m[1]}`))), left = titles.filter(rare), n = r => left.filter(t => r.test(t)).length
+  assert.deepEqual([n(/on every build in every move|covers? every build in every move/), n(/(?<!the cloth) on foot$/), n(/clothes.* in more moves$/), n(/steel under the cloth/), n(/1000 levels/), left.length], [22, 56, 30, 3, 12, 123]); assert.ok(!left.some(t => t.startsWith('kit.')))
+  for (const t of ['witch stays under the clothes in more moves', 'knight stays under the clothes in moves', 'a dress covers every build in its worst moves', 'arms and legs stay in their joints on every build', 'knight wears nothing inside the shoulders']) { assert.ok(titles.includes('cast.' + t), t); assert.ok(!rare('cast.' + t), t) }
+  assert.ok(!rare('dungeon.keys come before their doors in 1000 levels with gates and drawn rooms, 4')); assert.ok(!rare('kit.knight stays in bounds on foot'))
 })
 test('a package whose libraries were never fetched is not begun, and one that needs none is', () => {
   const own = { darwin: 'macos-arm64', win32: 'windows' }[process.platform] ?? 'linux', lib = `engine/low/third_party/glass/${own}`, was = readFileSync(join(at, 'engine/low/package.blood'), 'utf8')

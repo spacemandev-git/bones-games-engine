@@ -1,0 +1,85 @@
+namespace gfx
+
+// The outline of a figure where something stands before it, so that nobody loses the hero behind a wall. The figure is drawn twice more in one colour with the depth test turned round, so the
+// card keeps only what lies behind something: first as it is, faintly, then a line's width larger. Both write the depth of one upright plane through the figure, so that each pixel is coloured
+// once, however many limbs and plates lie over each other there, and of the larger one only the rim is left. No picture of its own, no pass of its own, nothing of the lit shader; so it is the
+// same with every light and also without WebGPU.
+
+/// `RIM` is 0 for the figure as it is and 1 for the larger one.
+const OUTLINE: str = """
+/// The exposure of the last picture first: `bones` has it only while the scene is weighed, which it is not in WebGL2.
+@group(3) @binding(0) var<storage, read> meter: vec4f;
+/// Metres that something has to stand before the plane to count: the figure's own arm, held out to the camera, does not.
+const BEFORE = 0.6;
+struct L { @builtin(position) p: vec4f, @location(0) @interpolate(flat) root: vec3f, @location(1) @interpolate(flat) c: u32 };
+struct Lined { @location(0) c: vec4f, @builtin(frag_depth) z: f32 };
+fn unfold_line(e: vec2f) -> vec3f { var n = vec3f(e, 1.0 - abs(e.x) - abs(e.y)); let t = max(-n.z, 0.0); n.x += select(t, -t, n.x >= 0.0); n.y += select(t, -t, n.y >= 0.0); return normalize(n); }
+fn line_of(t: BonesItem, p: vec3f, n: vec3f, near: f32) -> L {
+  let w = place(t, p); var q = bones.vp * vec4f(w, 1);
+  if (RIM > 0.0) {
+    let up = vec3f(dot(cross(t.y.xyz, t.z.xyz), n), dot(cross(t.z.xyz, t.x.xyz), n), dot(cross(t.x.xyz, t.y.xyz), n)); let side = (bones.vp * vec4f(up, 0)).xy * bones.screen.xy;
+    q = vec4f(q.xy + side / max(length(side), 1e-9) * max(bones.screen.y / 270.0, 3.0) * bones.screen.zw * q.w, q.zw);
+  }
+  let root = vec3f(t.x.w, t.y.w, t.z.w); return L(q, root + near * bones_to_eye(root), t.k.y >> 16u);
+}
+// What is held or worn and moves as a whole has a place of its own: a little nearer, or it would be drawn over the body.
+@vertex fn vs(v: V) -> L { return line_of(items[v.i], v.p, unfold_line(v.n), 0.5); }
+@vertex fn vs_skin(v: V, s: Skin) -> L { let t = items[v.i]; let m = skin_of(t, s); return line_of(t, vec4f(v.p, 1) * m, vec4f(unfold_line(v.n), 0) * m, 0.0); }
+@vertex fn vs_bent(v: V, s: Skin) -> L { let t = items[v.i]; let q = bent(t, v.at, v.p, unfold_line(v.n)); let m = skin_at(q.joints, s); return line_of(t, vec4f(q.p, 1) * m, vec4f(q.n, 0) * m, 0.0); }
+@fragment fn fs(i: L) -> Lined {
+  // The plane stands upright and faces the eye; only from straight above it lies down, at the height of a chest.
+  let mid = i.root + vec3f(0, 1.2, 0); let e = bones_to_eye(mid); let n = vec3f(e.x, 0.1 * e.y, e.z);
+  let there = bones_world_from_depth(i.p.xy * bones.screen.zw, 0.5); let eye = bones_eye_of(there); let d = normalize(there - eye);
+  let q = bones.vp * vec4f(eye + d * max(dot(mid - eye, n) / min(dot(d, n), -1e-4) - BEFORE, 0.2), 1);
+  let light = vec3f(vec3u(i.c >> 11u, i.c >> 5u, i.c) & vec3u(31, 63, 31)) / vec3f(31, 63, 31) / max(meter.x, 1e-4);
+  let cover = select(0.22, 1.0, RIM > 0.0); let w = bones_weigh(light); return Lined(vec4f(w.rgb / max(w.a, 1e-6) * cover, cover), q.z / q.w);
+}
+"""
+
+/// How many copies were pushed since the last `clear`.
+pub fn Batch.pushed(b: Batch) -> u64 { b.count }
+/// Shows all that was pushed after the first `from` copies as an outline of this colour, 0..1, wherever something stands before it: `let n = b.pushed()`, push a figure and what it wears, then
+/// `b.outline(n, colour)`. An `Outline` draws them. Glass and what is blended has none.
+pub fn Batch.outline(mut b: Batch, from: u64, colour: math.Vec3) {
+    let c = colour.max(math.Vec3.ZERO).min(math.Vec3.ONE)
+    // It travels in the item, above the number of the material, where only glass has something to say. 0 is no outline.
+    let word = std.num.max((c.x * 31.0 + 0.5).to_u32() << 11 | (c.y * 63.0 + 0.5).to_u32() << 5 | (c.z * 31.0 + 0.5).to_u32(), 1) << 16
+    // A long row of the same thing is no figure, and its words are not written yet.
+    let first = if b.rough.len() > 0 { std.num.max(from, b.rough[b.rough.len() - 1].to) } else { from }
+    for i in first..b.count { if b.parts[b.part_of[i].to_u64()].look < 2 { b.words[i * 16 + 13] = b.words[i * 16 + 13] & 0xffff | word } }
+}
+
+fn lined(w: [u32], i: u32) -> bool { w[i.to_u64() * 16 + 13] >> 16 != 0 }
+fn marked(w: [u32], r: Run) -> bool {
+    for i in r.first..r.first + r.count { if lined(w, i) { return true } }
+    false
+}
+
+/// Draws the outlines that `Batch.outline` asks for. Costs nothing before the first of them.
+pub struct Outline { pipes: Vec<rhi.Pipeline> = [], meter: rhi.Group = rhi.Group {} }
+/// Inside the late pass, before glass: what is behind a pane keeps its line.
+pub fn Outline.draw(mut o: Outline, mut c: rhi.Cmd, f: Frame, b: Batch) needs { rhi.Host } {
+    let w = b.sent().view_of()
+    // Every figure has something that moves with joints. Without one that is marked nobody looks through all the rest.
+    if !b.lots[0].runs.any({ r => b.parts[r.part.to_u64()].kind != RIGID && b.parts[r.part.to_u64()].look < 2 && marked(w, r) }) { return }
+    if o.pipes.is_empty() {
+        let own = rhi.layout([rhi.Slot.read(0, rhi.FRAGMENT)])
+        o.meter = rhi.group(own, [rhi.Bind.buffer(0, f.chain.meter)])
+        for rim in ["0.0", "1.0"] {
+            let s = rhi.shader("${PRELUDE}${BATCH_IO}const RIM = $rim;${OUTLINE}")
+            for i in 0..3u64 { o.pipes.push(rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: ["vs", "vs_skin", "vs_bent"][i].clone(), layouts: [b.scene[0], b.scene[1], b.scene[2], own], cull: .None, depth_format: DEPTH, depth_cmp: .Less, samples: SAMPLES, targets: [rhi.Target { format: HDR, blend: .Premul }], buffers: batch_vertices(i != RIGID) })) }
+        }
+    }
+    c.group(1, b.lots[0].group)
+    c.group(3, o.meter)
+    // What moves with joints goes first: things in its hands lie nearer and leave it as it is.
+    for rim in 0..2u64 { for rigid in [false, true] { for r in b.lots[0].runs {
+        let p = b.parts[r.part.to_u64()]
+        if p.look >= 2 || p.hidden || (p.kind == RIGID) != rigid || !marked(w, r) { continue }
+        c.pipeline(o.pipes[rim * 3 + p.kind])
+        b.bind(mut c, p, false)
+        // The coarsest mesh has the same edge.
+        let (first, base) = p.place(p.thin.len())
+        for i in r.first..r.first + r.count { if lined(w, i) { c.draw_indexed(p.corners(p.thin.len()), 1, first, base, i) } }
+    } } }
+}

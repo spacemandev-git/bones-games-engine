@@ -27,6 +27,7 @@ export function judge(info, frames) {
         add('cut', 96, msg, at, /does not fit|needs height/.test(msg) ? 'wrap the line with u.text(words)' : 'move the ui.Area inside with anchor: .Center, dx: 0.0, dy: 0.0')
       if (/:1, needs/.test(msg)) add('words', 95, msg, at, 'use u.scene_text(words, 22.0) for outlined text over the scene')
     }
+    if (f.unseen) add('unseen', 90, 'the camera never shows ' + f.unseen, camera, 'move it out from behind that, turn it to the camera, or take a steeper pitch')
     if (!study && !dark && f.black > limit('black') && f.centreBlack > limit('black') && (!ui || f.black > 0.96)) add('black', 80 + f.black * 12, pct(f.black) + ' of the view is nearly black', code,
       info.kit ? 'after Kit.open try k.frame.post.auto_exposure = 1.0' : 'before drawing try frame.post.auto_exposure = 1.0')
     if (!study && !plain && f.white > limit('white')) add('white', 80 + f.white * 12, pct(f.white) + ' of the view is nearly white', code,

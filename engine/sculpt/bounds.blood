@@ -129,6 +129,66 @@ fn Stamp.listed(mut s: Stamp, lo: math.Vec3, hi: math.Vec3) {
     let t = unit(p.sub(g[k - 1]).dot(e) / (l * l))
     (p.distance_sq(g[k - 1].add(e.scale(t))), t, l)
 }
+/// Lump `i` of a part counts in a cell; NONE: the head of its list. Those between it and the next one of the list count only where the distance so far is `out`
+/// or more, or `deep` or more below 0: then all are asked.
+@derive(Copy) struct Counts { i: u32, out: f32 = 1.0e18, deep: f32 = 1.0e18 }
+/// Which lumps of part `i` count where: of eighty cuts in a wall each place meets one or two.
+fn Recipe.sorted(mut r: Recipe, i: u64) {
+    let s = r.parts[i]
+    if s.over >= 0 || s.lumps.len() < 8 || s.lumps.any({ l => l.form == .Body || l.form == .Hand }) { return }
+    let e = math.Vec3.splat(0.03)
+    let f = Few.over(if s.mirror { v3(-0.03, s.lo.y - 0.03, s.lo.z - 0.03) } else { s.lo.sub(e) }, s.hi.add(e), if s.lumps.len() > 30 { 60.0 } else { 30.0 })
+    let some: Vec<Counts> = []
+    for c in 0..f.nx * f.ny * f.nz {
+        f.from.push(some.len().to_u32())
+        let (p, w, d) = (f.mid(c), f.wide() + f.cell * 0.01, 1.0e9f32)
+        let now = Counts { i: NONE }
+        for j in 0..s.lumps.len() {
+            let l = s.lumps[j]
+            // How far off it is at least, less the width in which it would melt: see `with_lump`.
+            let far = box_away(p, l.lo, l.hi) - w
+            let free = far - l.blend.max(0.0005) * if l.form == .Ball { 2.0 } else { 1.0 }
+            if far > 0.0 && d < 1.0e8 && free > if l.carve { -d } else { d } + w * 1.2 {
+                now.out = now.out.min(if l.carve { 1.0e8 } else { free })
+                if l.carve { now.deep = now.deep.min(free) }
+                continue
+            }
+            some.push(now)
+            now = Counts { i: j.to_u32() }
+            d = r.with_lump(l, p, d, false)
+        }
+        some.push(now)
+    }
+    f.from.push(some.len().to_u32())
+    r.parts[i].few = move f
+    r.parts[i].some = move some
+}
+/// Whether a mark can do anything at a place that is `r` from `p` at most.
+fn Stamp.touches(t: Stamp, p: math.Vec3, r: f32) -> bool {
+    if t.everywhere() || t.mark == .Folds || t.board.ball || (t.board.r > 0.0 && t.path.turn <= 0.0) { return true }
+    let ((q, z), way) = (t.board.on(p), r * 1.01 + 0.00001)
+    if z < -way { return false }
+    if t.board.r > 0.0 {
+        // Near the axis a small way is a wide turn.
+        let far = t.board.r * 1.6 + 0.02 + t.board.high - z
+        if far < way * 2.0 { return true }
+        way *= v2(1.0, 1.5708 * t.board.r / far).length()
+    }
+    t.path.away(q) <= way + t.wide * 2.0 + 0.004 + if t.mark == .Crease { t.step.abs() * t.stretch } else { 0.0 }
+}
+/// Which marks of part `i` count where in a box.
+fn Recipe.dabbed(mut r: Recipe, i: u64, lo: math.Vec3, hi: math.Vec3) {
+    r.parts[i].dabs = Few {}
+    if r.parts[i].stamps.len() < 3 { return }
+    let f = Few.over(lo, hi, 24.0)
+    for c in 0..f.nx * f.ny * f.nz {
+        f.from.push(f.which.len().to_u32())
+        let (p, w) = (f.mid(c), f.wide())
+        for j in 0..r.parts[i].stamps.len() { if r.parts[i].stamps[j].touches(p, w) { f.which.push(j.to_u16()) } }
+    }
+    f.from.push(f.which.len().to_u32())
+    r.parts[i].dabs = move f
+}
 fn Lump.bounded(l: Lump) -> Lump {
     let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
     if l.form == .Hull || l.form == .Loft { return l.clone() }
@@ -262,10 +322,13 @@ fn Recipe.bound(mut r: Recipe, i: u64) {
     r.parts[i].lo = lo
     r.parts[i].hi = hi
     for l in mut r.parts[i].lumps { l.listed() }
+    r.parts[i].few = Few {}
+    r.sorted(i)
     // A mirrored part is asked on its right side only.
     let (a, z) = (lo.sub(math.Vec3.splat(0.02)), hi.add(math.Vec3.splat(0.02)))
     if r.parts[i].mirror { a.x = -0.02 }
     for t in mut r.parts[i].stamps { t.listed(a, z) }
+    r.dabbed(i, a, z)
     // What reaches the last eighth of a tile comes in again on the other side. The net goes on a little beyond the border, where it is cut.
     let (x, y) = (r.tile.x * 0.5, r.tile.y * 0.5)
     if x > 0.0 && (lo.x < x * -0.75 || hi.x > x * 0.75) { r.parts[i].lo.x = -x - PAST; r.parts[i].hi.x = x + PAST }

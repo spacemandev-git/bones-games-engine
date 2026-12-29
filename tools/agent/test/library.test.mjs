@@ -20,7 +20,7 @@ before(async () => {
 after(() => { p.stdin.end(); rmSync(dir, { recursive: true, force: true }); if (!had) rmSync(assets, { recursive: true, force: true }) })
 
 test('the index is up to date, and every entry has a file, words and a picture', () => {
-  const all = index(), least = { models: 60, materials: 60, decals: 20, effects: 25, sounds: 80 }
+  const all = index(), least = { models: 60, materials: 60, decals: 20, effects: 25, sounds: 80, tunes: 6 }
   for (const [kind, { end }] of Object.entries(KINDS)) {
     const l = all.filter(e => e.kind === kind), names = readdirSync(join(ROOT, 'library', kind)).filter(f => f.endsWith(end)).map(f => f.slice(0, -end.length)).sort(), w = written(kind); assert.ok(l.length >= least[kind], kind); assert.deepEqual(l.map(e => e.name), names)
     for (const e of l) {
@@ -42,7 +42,7 @@ test('search and show answer with words and a picture over the protocol', async 
   const r = await assetsOp('search', { say: 'something to sit on' }); assert.ok(!r.bad, r.text); assert.match(r.text, /model stool: .* triangles\)/); assert.equal(r.pictures, 1)
   const none = await assetsOp('search', { what: 'qqqq' }); assert.ok(none.bad); assert.match(none.text, /Do: try other words/)
   const s = await assetsOp('show', { what: 'crate' }); assert.match(s.text, /model file=crate\.txt/); assert.equal(s.pictures, 1); assert.match((await assetsOp('show', { what: 'crat' })).text, /did you mean crate/); assert.match((await assetsOp('show', { what: 'blast_small' })).text, /say which: "effect blast_small"/); assert.match((await assetsOp('show', { what: 'sound blast_small' })).text, /k\.hear\("blast_small"\)/)
-  assert.equal((await assetsOp('sheet', { what: 'sounds' })).pictures, 1); assert.ok((await assetsOp('sheet', { what: 'songs' })).bad); assert.ok((await assetsOp('show', {})).bad)
+  assert.equal((await assetsOp('sheet', { what: 'sounds' })).pictures, 1); assert.equal((await assetsOp('sheet', { what: 'songs' })).pictures, 1); assert.ok((await assetsOp('sheet', { what: 'poems' })).bad); assert.ok((await assetsOp('show', {})).bad)
 })
 test('use copies into a game once and never over changes', async () => {
   const f = join(assets, 'barrel.txt'); rmSync(f, { force: true }); const a = await assetsOp('use', { what: 'barrel agent_demo' }); assert.ok(!a.bad, a.text); assert.match(a.text, /copied: games\/agent_demo\/assets\/barrel\.txt[\s\S]*model file=barrel\.txt/); assert.deepEqual(readFileSync(f), readFileSync(join(ROOT, 'library/models/barrel.txt')))
