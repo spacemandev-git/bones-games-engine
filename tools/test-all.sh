@@ -21,7 +21,7 @@ out=$PWD/build/test; rm -rf "$out"; mkdir -p "$out/claim"
 trap 'rm -rf "$out"/copy* "$out/claim"' EXIT; trap 'kill $(jobs -p) 2>/dev/null; exit 130' INT TERM
 
 # `blood test PACKAGE` also runs tests of packages that depend on it. So list all tests once and ask for each package's own by their full names.
-BONES_CARD_LOCK= tools/blood test --list > "$out/list.txt" 2> "$out/list.err" || { cat "$out/list.txt" "$out/list.err"; exit 1; }
+BONES_MEASURING=1 tools/blood test --list > "$out/list.txt" 2> "$out/list.err" || { cat "$out/list.txt" "$out/list.err"; exit 1; }
 sed -n 's/ (depth [0-9]*, [A-Za-z]*)[ a-z]*$//p' "$out/list.txt" > "$out/names.txt"
 if [ $gpu = 0 ]; then
   for f in $draws; do
@@ -46,8 +46,8 @@ one() { # one PACKAGE: its own tests, in the current folder
   local args=() t log="$out/$1.log" start=$SECONDS r
   while IFS= read -r t; do args+=(-k "$t"); done < <(grep "^$1\." "$out/names.txt")
   local n=$((${#args[@]} / 2)); [[ $long == *" $1 "* ]] && args+=(--release)
-  case "$gpu $draws" in "1 "*"games/$1/"*) tools/card-free.sh ;; esac  # while somebody measures
-  BONES_CARD_LOCK= tools/blood test --exact "${args[@]}" > "$log" 2>&1 < /dev/null; r=$?
+  case "$gpu $draws" in "1 "*"games/$1/"*) node tools/quiet.mjs ;; esac  # while somebody measures
+  BONES_MEASURING=1 tools/blood test --exact "${args[@]}" > "$log" 2>&1 < /dev/null; r=$?
   # Fewer tests than asked for is a failure too.
   if [ $r -eq 0 ] && grep -qE "^ok .*picked=$n .* failed=0 skipped=0 refused=0" "$log"; then echo "ok   $1: $n tests, $((SECONDS - start)) s"
   else touch "$out/failed"; printf '%s\n%s\n' "FAIL $1 (exit $r), all of it in build/test/$1.log" "$(tail -15 "$log" | cut -c1-400)"; fi
