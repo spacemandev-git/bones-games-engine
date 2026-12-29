@@ -216,6 +216,11 @@ test('a hint about goals is written in the words of the game at hand', () => {
   assert.match(declaring('start_third'), /^no goals declared, so nothing was played towards\. Every tick, in games\/start_third\/start_third\.blood:\d+: g\.k\.agent\.goal\("won", DONE\) .* g\.k\.agent\.marker\("won", g\.level\.find\("NAME"\) \?\? math\.Vec3\.ZERO\) \(NAME: an entity of your scene, such as \w+.*First this, then that/)
   assert.match(helping('start_third', 'lever', true), /^say in `frame` what completes it: g\.k\.agent\.note\("lever by", "hold use 3s"\)/)
 })
+test('packages that nobody declared are told at once, each with the line that the compiler takes', () => {
+  const said = (what, pack, line) => `[check] rejected undeclared_dep: \`${what}\` belongs to package \`${pack}\`, which package \`my_game\`'s \`package.blood\` does not list in \`deps\`: add \`Dep { name: "${pack}" }\` (my_game.f) (in games/my_game/my_game.blood:${line}:1)`
+  const r = refusals([said('app.Touch', 'input', 4), said('cast.Wardrobe', 'figure', 5), said('cast.Wardrobe', 'figure', 9), said('math.Vec3', 'math', 7), 'error: 4 definition(s) refused'].join('\n')); assert.equal(r.length, 1, r.join('\n'))
+  assert.equal(r[0], 'the package.blood of my_game does not name input (used at games/my_game/my_game.blood:4), figure (used at games/my_game/my_game.blood:5), math (used at games/my_game/my_game.blood:7)\n    fix: add to its deps: Dep { name: "input" }, Dep { name: "figure", caps: [.Scheduler] }, Dep { name: "math", source: .Blood }')
+})
 test('a picture can wait for a moment: the end of a round, a value, a note, a goal, a time', () => {
   const was = { tick: 10, values: { lives: 3, Score: 0 }, notes: { phase: 'day' }, goals: { door: false } }, now = { tick: 12, values: { lives: 2, Score: 0 }, notes: { phase: 'Night', 'last round': '1: Lost in the dark, 0 stars' }, goals: { door: true } }
   const met = t => moment(t).met(now, was)
