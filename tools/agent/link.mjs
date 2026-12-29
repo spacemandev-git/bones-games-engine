@@ -58,13 +58,19 @@ const mine = new Set(); process.on('exit', () => { for (const r of mine) forget(
 /// The record it returns is plain data: any process that can read it can connect.
 /// Where a native run leaves its shaders when it is started with `shaders`.
 export const shaderFile = r => join(r.dir, 'shaders')
-export function start(session, game, o) {
-  const early = shelf.get(wordsOf(session, game, o))?.shift(); return early && early.code === undefined ? early : begin(session, game, o)
+/// `first`: something is pressed in the first tick, so one that has played it already is of no use.
+export function start(session, game, o, first) {
+  const early = shelf.get(wordsOf(session, game, o))?.shift(), good = early && early.code === undefined && !(first && early.up); if (early && !good) forget(early.r); return good ? early : begin(session, game, o)
 }
 // Runs that were begun before anybody wanted them.
 const shelf = new Map(), wordsOf = (session, game, o) => JSON.stringify([session.dir, game, o])
 /// Begins a run that will be wanted soon and takes its time to load: `start` with the same words hands it out. End with `unwanted`, which ends what nobody took.
-export function ahead(session, game, o) { const k = wordsOf(session, game, o); if (!shelf.has(k)) shelf.set(k, []); shelf.get(k).push(begin(session, game, o)) }
+/// With `load` it also plays the first tick, in which a game loads: `loaded` then says from which tick on it is to be played.
+export function ahead(session, game, o, load) {
+  const k = wordsOf(session, game, o), p = begin(session, game, o); if (!shelf.has(k)) shelf.set(k, []); shelf.get(k).push(p)
+  if (load) { p.up = Link.open(p.r, { dead: () => p.code !== undefined }).then(async l => { try { await l.ask('step 1 none'); return 1 } finally { l.close() } }); p.up.catch(() => {}) }
+}
+export const loaded = p => p.up ?? 0
 export function unwanted(session) { for (const [k, l] of shelf) if (JSON.parse(k)[0] === session.dir) { shelf.delete(k); for (const p of l) forget(p.r) } }
 /// The quality that was set for all games, as `tools/bones measure` does.
 export const tier = () => process.env.BONES_QUALITY ? { BONES_QUALITY: process.env.BONES_QUALITY } : {}
