@@ -30,9 +30,9 @@ const needs = (adapter, mode) => {
 const byHand = () => { try { const gl = (globalThis.OffscreenCanvas ? new OffscreenCanvas(1, 1) : document.createElement('canvas')).getContext('webgl2'), of = k => String(gl.getParameter(k)); let n = of(gl.RENDERER); if (/^WebKit/.test(n)) { const e = gl.getExtension('WEBGL_debug_renderer_info'); if (e) n = of(e.UNMASKED_RENDERER_WEBGL) } gl.getExtension('WEBGL_lose_context')?.loseContext(); return /swiftshader|llvmpipe|softpipe|basic render/i.test(n) } catch { return false } }
 // WebKit makes the pipelines of a page one after the other, but every frame of the page has a line of its own to its graphics process, and the system keeps finished shaders for all. So hidden frames, each
 // with a card of its own, can make them side by side, and the page's card then has them at once: 40 in 5.9 s and not in 11.5 on an iPhone (iOS 26.5), and 86 ms for the page to make all again. The frames are
-// empty and the page's script does all: they need no file from the site, wherever it lies, and nothing its content policy could forbid. `go` takes frame and card away.
-const aide = async mode => { const f = document.createElement('iframe'); let D; f.style.display = 'none'; const go = () => { D?.destroy(); f.remove() }
-  try { document.body.append(f); const a = await within(f.contentWindow.navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }), 4000); D = await within(a.requestDevice(needs(a, mode)), 4000); D.addEventListener('uncapturederror', e => e.preventDefault()); return { D, go } } catch (e) { go(); throw e } }
+// empty and the page's script does all: they need no file from the site, wherever it lies, and nothing its content policy could forbid. `go` takes frame and card away; `prime` is told in `play`.
+const aide = async (mode, prime) => { const f = document.createElement('iframe'); let D; f.style.display = 'none'; const go = () => { D?.destroy(); f.remove() }
+  try { document.body.append(f); const a = await within(f.contentWindow.navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }), 4000); D = prime(await within(a.requestDevice(needs(a, mode)), 4000), a); D.addEventListener('uncapturederror', e => e.preventDefault()); return { D, go } } catch (e) { go(); throw e } }
 // `page.tried` when that is known: nobody asks for WebGPU any more.
 const BARE = 99
 // Told where somebody tests, for no player reads it: agents have tuned games for half an hour for a browser that no player has.
@@ -535,7 +535,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   if (plainly && page.tried === undefined) try { was = page.kept(EARLY) ?? ''; const [b, card, start, pipes] = was.split(' '); if (b !== BUILD) was = ''; early = !was ? gives : card !== 'plain' && (gives || !(+start > +card && +pipes > +card)) } catch { }
   // A phone's first visit (told at `forward`): its list and its frames come while the page's own card is still being opened.
   const newcomer = !old && !mode && apple() && handheld() && !page.kept('~drawn') && [...params.keys()].every(k => !/^(BONES|KIT)_/.test(k) || /^BONES_(WORKER|THREADS|PROFILE|OVERLAY|SIZE|KEPT)$/.test(k)), listed = FIRST && newcomer ? page.fetch('game.first?v=' + FIRST).then(async r => { if (!r.ok) throw Error('it is not there'); return JSON.parse(await new Response(new Blob([await r.arrayBuffer()]).stream().pipeThrough(new DecompressionStream('gzip'))).text()) }) : null
-  const aides = Array.from({ length: listed && typeof document !== 'undefined' ? AIDES : 0 }, () => aide(mode)), dismiss = () => { for (const a of aides) a.then(h => h.go(), () => {}) }; for (const a of aides) a.catch(() => {}) // without them the page makes all itself
+  const aides = Array.from({ length: listed && typeof document !== 'undefined' ? AIDES : 0 }, () => aide(mode, prime)), dismiss = () => { for (const a of aides) a.then(h => h.go(), () => {}) }; for (const a of aides) a.catch(() => {}) // without them the page makes all itself
   // What wants the card at once waits here when there is none yet.
   const needy = [], card = f => { if (D) f(); else needy.push(f) }, opened = early ? open() : null; opened?.catch(() => {}); if (!early) D = await open().catch(e => { dismiss(); throw e })
   let Q; card(() => { timed.at = performance.now(); Q = D.queue; step('device'); page.limit(D.limits.maxTextureDimension2D) })
