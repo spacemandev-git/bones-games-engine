@@ -1,0 +1,135 @@
+namespace kit
+
+// What a camera that the player cannot turn never shows: a bench behind a hall, a chest under a roof. Nobody sees it, and nobody can click it.
+
+/// Something players look for that the camera hides from nearly every place where they can stand: what it is called, where it is, what is in the way most often, and from how many `of` the places
+/// round it that would have it in the picture.
+pub struct Lost { pub name: str, pub at: math.Vec3, pub by: str, pub places: u64, pub of: u64 }
+pub fn Lost.text(u: Lost) -> str { "${u.name} at ${meters(u.at.x)}, ${meters(u.at.y)}, ${meters(u.at.z)} hidden by ${u.by} from ${u.places} of ${u.of} places" }
+fn meters(x: f32) -> str { "${(x * 10.0).round() / 10.0}" }
+
+/// Words in the name of an entity or of its model for things that are used where they stand. The tag `use` says it of any other.
+const USED: [str; 20] = ["bench", "chest", "door", "gate", "lever", "switch", "button", "sign", "stall", "shop", "desk", "anvil", "forge", "altar", "shrine", "portal", "ladder", "bed", "well", "board"]
+/// Whether a name has one of them as a word: `bench_2`, `old_chest`, `doors`, but not `doorstep`.
+fn used(name: str) -> bool {
+    for p in name.replace(".", "_").replace("-", "_").split("_") { for w in USED {
+        if !p.starts_with(w) { continue }
+        // The whole word, or several of them, or one with a number.
+        let rest = p[w.len()..p.len()]
+        if rest.is_empty() || rest == "s" || rest == "es" || rest.byte(0) <= '9' { return true }
+    } }
+    false
+}
+
+/// What players look for and a camera like `d` does not show from where they can stand: people, doors, benches, chests, whatever is picked up or is a goal, and what has the tag `use`. Each is
+/// looked at from places up to 6 m round it to which one can walk from `start`, with the camera above, behind or beside whoever stands there; it is named if fewer than a quarter of them see it. The
+/// thing itself and the parts of its entity hide nothing, the house round a door does. For cameras that players turn themselves the answer is empty: they look round the corner.
+/// `aspect` is the width of the picture by its height. In a level: `for u in l.unseen(k.rig.desc, 1.78, start) { std.io.println(u.text()) }`.
+pub fn Level.unseen(mut l: Level, d: seq.RigDesc, aspect: f32, start: math.Vec3) -> Vec<Lost> {
+    let out: Vec<Lost> = []
+    if d.kind != .Top && d.kind != .Iso && d.kind != .Side { return out }
+    // The camera of somebody who stands at 0, 0, 0; elsewhere it is as far from them.
+    let rig = seq.Rig.new(d)
+    rig.aspect = aspect
+    let view = rig.tick([seq.Subject {}], seq.RigInput {}, 0.0) { _from, _dir, _max => .None }
+    let solid: Vec<u32> = l.trunks.clone()
+    let folk: Vec<u32> = []
+    for t in l.things {
+        for f in t.fixed { solid.push(f.0) }
+        solid.push(t.loose)
+        for n in t.folk { folk.push(n.body) }
+    }
+    for s in l.sought() {
+        let own = folk.clone()
+        for i in s.parts { for f in l.things[i].fixed { own.push(f.0) }; own.push(l.things[i].loose) }
+        let (of, hidden, walked) = (0u64, 0u64, false)
+        let by: Vec<(u32, u64)> = []
+        for k in 0..24u64 {
+            let (a, far) = (k.to_f32() * std.f32.TAU / 8.0 + 0.2, [1.2f32, 3.0, 6.0][k / 8])
+            let .Some(p) = l.footing(s.at.add(math.Vec3.new(a.sin() * far, 0.0, a.cos() * far))) else { continue }
+            // One way there is enough: the places round a thing hang together.
+            if !walked { if l.mesh is .Some(m) { if !m.reachable(mut l.search, start, p, nav.Filter {}) { continue } } }
+            walked = true
+            let v = seq.View { eye: view.eye.add(p), ..view }
+            let (shown, seen, first) = (false, false, NONE)
+            for up in s.heights {
+                let q = s.at.add(math.Vec3.new(0.0, up, 0.0))
+                let c = v.project(q, aspect)
+                if c.z <= 0.0 || c.x.abs() > 0.95 || c.y.abs() > 0.95 { continue }
+                shown = true
+                // Without a lens each line of sight has a beginning of its own.
+                let eye = if v.wide > 0.0 { q.sub(v.forward().scale(c.z.max(30.0))) } else { v.eye }
+                let way = q.sub(eye)
+                let long = way.length()
+                let met = l.world.ray_if(eye, way.scale(1.0 / long), long - 0.3, phys.Filter {}) { id => !own.contains(id) && (l.world.kind_of(id) == .Static || solid.contains(id)) }
+                if met is .Some(h) {
+                    if first == NONE { first = h.id }
+                } else {
+                    seen = true
+                    break
+                }
+            }
+            if !shown { continue }
+            of += 1
+            if seen { continue }
+            hidden += 1
+            let known = false
+            for b in mut by { if b.0 == first { b.1 += 1; known = true } }
+            if !known { by.push((first, 1)) }
+        }
+        if of == 0 || (of - hidden) * 4 >= of { continue }
+        let most = by[0]
+        for b in by { if b.1 > most.1 { most = b } }
+        out.push(Lost { name: s.name.clone(), at: s.at, by: l.name_of(most.0), places: hidden, of })
+    }
+    out
+}
+/// Something players look for: its feet, how far above them one looks at it, and the entities whose bodies are its own.
+struct Sought { name: str, at: math.Vec3, heights: Vec<f32>, parts: Vec<u64> = [] }
+fn Level.sought(l: Level) -> Vec<Sought> {
+    let out: Vec<Sought> = []
+    let .Some(b) = l.built else { return out }
+    for n in 0..std.num.min(l.things.len(), b.flat.items.len()) {
+        let i = b.flat.items[n]
+        let t = l.things[n]
+        if t.gone || b.flat.tagged(n.to_u32(), "stock") { continue }
+        for p in t.folk { out.push(Sought { name: p.name.clone(), at: p.pos, heights: [0.3, 0.9, 1.4] }) }
+        for d in t.leaves {
+            let s = d.door.solid(0.0)
+            out.push(Sought { name: "a door of ${i.name}", at: d.place.transform_point3(s.pos.sub(math.Vec3.new(0.0, s.half.y, 0.0))), heights: [0.3, 0.9, 1.4] })
+        }
+        let file = if i.block("model") is .Some(m) { stem(l.schemas.value(m, "file")) } else { "" }
+        if !(i.block("pickup").is_some() || i.block("goal").is_some() || i.block("gear").is_some() || b.flat.tagged(n.to_u32(), "use") || used(i.name) || used(file)) { continue }
+        // The parts of one thing are looked for once.
+        if out.any({ o => o.parts.contains(n) }) { continue }
+        out.push(Sought { name: i.name.clone(), at: i.pos(), heights: [0.3, 0.9], parts: [k for k in 0..l.things.len() if b.flat.items[k].unit == i.unit] })
+    }
+    out
+}
+/// Where somebody can stand at a place or right beside it.
+fn Level.footing(l: Level, p: math.Vec3) -> Option<math.Vec3> {
+    if l.mesh is .Some(m) {
+        let s = m.nearest(p, 0.5)
+        return if s.found() && (s.pos.y - p.y).abs() < 1.5 { .Some(s.pos) } else { .None }
+    }
+    let q = math.Vec3.new(p.x, l.height(p.x, p.z), p.z)
+    let free = (q.y - p.y).abs() < 1.5 && l.world.overlap(phys.Convex.ball(0.3), q.add(math.Vec3.new(0.0, 0.9, 0.0)), math.Quat.IDENTITY, phys.Filter { skip: l.ground_body }).is_empty()
+    if free { .Some(q) } else { .None }
+}
+/// The entity that a body belongs to.
+fn Level.name_of(l: Level, id: u32) -> str {
+    if id == l.ground_body { return "the ground" }
+    if l.trunks.contains(id) { return "a tree" }
+    if l.built is .Some(b) { for n in 0..std.num.min(l.things.len(), b.flat.items.len()) {
+        if l.things[n].loose == id || l.things[n].fixed.any({ f => f.0 == id }) { return b.flat.items[n].name.clone() }
+    } }
+    "something solid"
+}
+/// Tells `bones look` and `bones playtest` once for each kind of camera and each building of the scene.
+fn Level.tell_unseen(mut l: Level, mut k: Kit, who: math.Vec3) {
+    let now = (l.builds, k.rig.desc.kind)
+    if l.searched == .Some(now) { return }
+    l.searched = .Some(now)
+    let lost = l.unseen(k.rig.desc, k.app.w.to_f32() / k.app.h.to_f32().max(1.0), who)
+    if !lost.is_empty() { k.agent.note("unseen", std.text.join([u.text() for u in lost], "; ")) }
+}
