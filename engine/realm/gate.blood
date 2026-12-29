@@ -82,8 +82,11 @@ pub trait World {
     /// Someone wants in. Give the id under which the world knows them, or say why not, in words for them. Believe nothing in `who.extra`.
     /// As a rule that is `who.uid`. It may be another number, not 0, as long as it is one person's alone: whoever comes in under an id that is
     /// in the world already takes its place, and the older connection is ended.
+    /// If their account is in the world, it got `leave` before this, so what is in the store is all they have; if you then say no, the older connection
+    /// is asked for and let in once more. In a realm without accounts nobody knows who they are before you say so, and an older one leaves only
+    /// after this: there, read what somebody has in `enter`.
     fn admit(mut w: Self, mut store: Store, who: Login) -> Result<u32, str>;
-    /// They are in. An older connection with their account or world id got `leave` first.
+    /// They are in, and nobody else is under this id.
     fn enter(mut w: Self, mut s: net.Server, mut store: Store, uid: u32);
     fn leave(mut w: Self, mut s: net.Server, mut store: Store, uid: u32);
     /// A message of theirs, as sent with `Visit.tell`. Believe nothing in it. `RealmDesc.words` rations them, 20 a second for each visitor;
@@ -140,6 +143,10 @@ struct Guest {
     /// Of a realm with accounts: they were asked who they are; and who they are, with a ticket for coming back.
     asked: bool = false
     login: Option<Login> = .None
+    /// As whom the world let them in.
+    who: Login = Login {}
+    /// Counts all visitors: of two, the one with the larger number came later.
+    came: u64 = 0
     ticket: Vec<u8> = []
     inbox: Vec<Parcel> = []
     inbox_bytes: u64 = 0
@@ -188,6 +195,7 @@ struct Gate {
     door_left: u64
     shaken: u64 = 0
     welcomes: u64 = 0
+    came: u64 = 0
     out: Vec<(u64, Vec<u8>)> = []
     hang_up: Vec<(u64, str)> = []
     /// Sessions that ended: their lines can go.
@@ -299,7 +307,8 @@ fn Gate.welcome(mut g: Gate, now: u64, share: u64, from: u64, move session: net.
     g.places.insert(share, had + 1)
     g.welcomes += 1
     g.where.insert(session.id.to_u64(), g.guests.len())
-    g.guests.push(Guest { from, share, session, hello: hello.to_vec() })
+    g.came += 1
+    g.guests.push(Guest { from, share, session, hello: hello.to_vec(), came: g.came })
 }
 /// A visitor whose WebSocket broke may come back through another. Visit each guest once per poll.
 fn Gate.lost(mut g: Gate, ways: [u64]) needs { std.tasks.Tasks } {
@@ -368,47 +377,69 @@ fn Gate.admit<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u6
         g.send_off(i, now, GATE_LATER, g.shut.clone())
         return
     }
-    g.journal.admit(w, who)
-    match W.admit(mut w, mut store, who) {
-        .Err(why) => {
-            g.refused.by_world += 1
-            g.send_off(i, now, GATE_NO, why)
+    // Whoever has this account in the world leaves it first, so that what they have is saved before anybody reads it.
+    let older = if who.uid == 0 { Option<u64>.None } else { g.guests.find_index({ v => v.uid != 0 && v.account == who.uid }) }
+    if older is .Some(k) {
+        // Logins are answered in any order, and a login that is older than whoever is inside was given up.
+        if g.guests[k].came > g.guests[i].came {
+            g.send_off(i, now, GATE_TWICE, TWICE)
+            return
         }
-        .Ok(uid) => {
-            if uid == 0 {
-                g.refused.by_world += 1
-                g.send_off(i, now, GATE_NO, "The world gave you no id.")
-                return
-            }
-            for k in 0..g.guests.len() {
-                if k == i || g.guests[k].uid == 0 { continue }
-                if g.guests[k].uid != uid && (who.uid == 0 || g.guests[k].account != who.uid) { continue }
-                g.out_of_world(mut w, mut store, k)
-                g.send_off(k, now, GATE_TWICE, "You came in from somewhere else.")
-            }
-            g.guests[i].uid = uid
-            g.guests[i].account = if who.uid != 0 { who.uid } else { uid }
-            g.guests[i].words = 2 * g.words * g.rate.to_u64()
-            g.guests[i].word_bytes = (g.word_bytes * g.rate.to_u64()).to_i64()
-            g.inside += 1
-            let note = std.bytes.Bytes.new()
-            note.push_byte(GATE_IN)
-            note.push_u32_le(uid)
-            note.push_byte(g.rate)
-            note.push_byte(std.num.min(g.snapshot_every, 255).to_u8())
-            if g.accounts {
-                let ticket = std.mem.take(mut g.guests[i].ticket)
-                note.push_byte(ticket.len().to_u8())
-                note.push_bytes(ticket)
-                note.push_str(who.name)
-            }
-            let _ = g.guests[i].session.tell(CALL_GATE, note, true)
-            // From here on the server knows them, so that `enter` can already tell them something.
-            g.server.look(uid, 0.0, 0.0)
-            g.journal.person(REC_ENTER, uid)
-            W.enter(mut w, mut g.server, mut store, uid)
-        }
+        g.out_of_world(mut w, mut store, k)
     }
+    let why = g.let_in(mut w, mut store, i, now, who)
+    if why.is_empty() {
+        if older is .Some(k) { g.send_off(k, now, GATE_TWICE, TWICE) }
+        return
+    }
+    g.refuse(i, now, why)
+    // They stay who they were.
+    if older is .Some(k) {
+        let back = g.let_in(mut w, mut store, k, now, g.guests[k].who.clone())
+        if !back.is_empty() { g.refuse(k, now, back) }
+    }
+}
+const TWICE: str = "You came in from somewhere else."
+fn Gate.refuse(mut g: Gate, i: u64, now: u64, why: str) {
+    g.refused.by_world += 1
+    g.send_off(i, now, GATE_NO, why)
+}
+/// Asks the world, and brings them in. Empty, or why not.
+fn Gate.let_in<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u64, who: Login) -> str {
+    g.journal.admit(w, who)
+    let uid = match W.admit(mut w, mut store, who) {
+        .Err(why) => return if why.is_empty() { "You may not come in." } else { why }
+        .Ok(uid) => uid
+    }
+    if uid == 0 { return "The world gave you no id." }
+    for k in 0..g.guests.len() { if k != i && g.guests[k].uid == uid {
+        g.out_of_world(mut w, mut store, k)
+        g.send_off(k, now, GATE_TWICE, TWICE)
+    } }
+    g.guests[i].uid = uid
+    g.guests[i].account = if who.uid != 0 { who.uid } else { uid }
+    g.guests[i].words = 2 * g.words * g.rate.to_u64()
+    g.guests[i].word_bytes = (g.word_bytes * g.rate.to_u64()).to_i64()
+    g.inside += 1
+    let note = std.bytes.Bytes.new()
+    note.push_byte(GATE_IN)
+    note.push_u32_le(uid)
+    note.push_byte(g.rate)
+    note.push_byte(std.num.min(g.snapshot_every, 255).to_u8())
+    if g.accounts {
+        let ticket = std.mem.take(mut g.guests[i].ticket)
+        note.push_byte(ticket.len().to_u8())
+        note.push_bytes(ticket)
+        note.push_str(who.name)
+    }
+    let _ = g.guests[i].session.tell(CALL_GATE, note, true)
+    // Should they have to come in once more, the account is no new one.
+    g.guests[i].who = Login { fresh: false, ..who.clone() }
+    // From here on the server knows them, so that `enter` can already tell them something.
+    g.server.look(uid, 0.0, 0.0)
+    g.journal.person(REC_ENTER, uid)
+    W.enter(mut w, mut g.server, mut store, uid)
+    ""
 }
 /// Asks everybody new who they are, and takes the answers that are there: those come in with the next tick.
 fn Gate.ask(mut g: Gate, mut a: Accounts, mut store: Store, desk: LoginDesk, now: u64) {
