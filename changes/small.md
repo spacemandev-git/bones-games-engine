@@ -8,3 +8,4 @@
 - `theme: "auto"` waits in a browser for the light of the first scene when a tool looks on, as it does for a player.
 - Starter `world`: a player stands at the gate from the first picture on, no longer in the middle of the hill until the server answers.
 - `tools/bench/solver` is a package of its own in `tools/bench_solver`, so its test runs under its own name.
+- A car with the handbrake pulled no longer drives backwards against it when the brake pedal is pressed too. In the starter `race` the speedometer showed 3 km/h on the grid.
