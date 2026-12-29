@@ -194,7 +194,7 @@ export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {
   for (let f = feel.length; f >= 0; f--) for (let n = most; n >= least; n--) sizes.push([n, f])
   for (let n = least - 1; n >= 0; n--) sizes.push([n, 0])
   // The rules that were described get what room they need, before needs in full and techniques; then as much of the others as fits.
-  let text; for (const room of rules.hits.length ? [1300, 1000, 750, 500, 300] : [0]) { for (const [n, f] of sizes) { text = build(n, f, room); if (text.length <= LIMIT) break } if (text.length <= LIMIT) break }
+  let text; for (const room of rules.hits.length ? [1300, 1000, 750, 500, 300, 0] : [0]) { for (const [n, f] of sizes) { text = build(n, f, room); if (text.length <= LIMIT) break } if (text.length <= LIMIT) break }
   return { text, kind, needs: u.needs.map(x => x.id), rules: rules.hits.map(r => r.name), lacks, left: u.left }
 }
 /// The starter an idea asks for clearly enough to begin with it unasked.

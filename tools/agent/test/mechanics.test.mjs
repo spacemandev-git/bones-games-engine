@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { answerRules, brief, example, find, LIMIT, meetings, parse, pattern, vocabulary, whole } from '../mechanics.mjs'
+import { answer } from '../idea.mjs'
 import { STARTERS } from '../needs.mjs'
 import { items } from '../docs.mjs'
 import { ROOT } from '../core.mjs'
@@ -54,4 +55,9 @@ test('two rules in one sentence raise what they ask of each other, within the le
 test('what an idea rules out is no rule of it, and a faulty text says where', () => {
   assert.deepEqual(find('a puzzle with no undo').hits.map(h => h.name), []); assert.deepEqual(find('a puzzle with no undo').out, ['rewind'])
   assert.throws(() => parse('rooms', 'x.txt'), /x\.txt: the first line/); assert.throws(() => parse('# a: b\nsays  x\nfoo  y', 'x.txt'), /x\.txt:3: "foo  y"/)
+})
+test('a plan with rules in it keeps to its length and names their calls', () => {
+  const { text, rules } = answer('A little platform game where I can turn back time after I die, gravity can be turned upside down, and each room remembers what I broke')
+  assert.deepEqual(rules, ['rewind', 'flip', 'rooms']); assert.ok(text.length <= LIMIT, `${text.length} letters`); assert.match(text, /rule\.Past\.of/); assert.match(text, /rule\.Rooms/); assert.match(text, /name: "rule"/)
+  for (let i = 0; i < all.length; i++) { const said = [0, 1, 2].map(k => all[(i + k * 5) % all.length].hear[0]).join('. '), t = answer(`A third person game in a forest. ${said}`).text; assert.ok(t.length <= LIMIT, `${t.length} letters: ${said}`) }
 })
