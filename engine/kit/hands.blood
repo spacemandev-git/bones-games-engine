@@ -1,0 +1,842 @@
+namespace kit
+
+//# Moving things in the running game, in builds for trying
+/// What the pointer does at the moment.
+@derive(Copy, Eq) enum Grip { None, Look, Move, Turn, Lift, Size }
+/// How a thing keeps its place while it is dragged: upon what is below it, on a wall, or in the air.
+@derive(Copy, Eq) enum Hold { Stands, Hangs, Floats }
+/// Where a thing is that nobody sees, such as a lamp or a starting point, and how far it reaches.
+@derive(Copy) struct Token { item: u32, at: math.Vec3, icon: ui.Icon, reach: f32 = 0.0 }
+/// What the scene file says about the thing that is picked.
+struct About {
+    /// The first of its items, and the entity in the file. `key` goes before `at` where the copy has a line of its own: `spot#3.`.
+    root: u64
+    name: str
+    key: str = ""
+    line: u32 = 0
+    words: str = ""
+    /// Why it cannot be moved by itself.
+    why: str = ""
+    rule: str = ""
+}
+struct Hand {
+    on: bool = false
+    /// The file as it is written, without what the running game worked out, with what can be undone, and the same as last read, for the numbers of the lines.
+    desk: Vec<scene.Editor> = []
+    now: scene.Doc = scene.Doc {}
+    text: str = ""
+    sent: Vec<str> = []
+    /// Whether the file has it, too.
+    kept: bool = true
+    eye: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    yaw: f32 = 0.0
+    pitch: f32 = 0.0
+    fov: f32 = 0.7
+    signs: Vec<Token> = []
+    built: u64 = 0
+    /// The ids of what is picked and of what the pointer is over, and which items go along.
+    pick: str = ""
+    over: str = ""
+    along: Vec<bool> = []
+    grip: Grip = Grip.None
+    /// The pointer in this picture, where it came down, and what was there.
+    at: Option<(f32, f32)> = Option.None
+    from: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+    went: bool = false
+    tap: str = ""
+    pinch: Option<(f32, f32, f32)> = Option.None
+    pills: Vec<ui.Rect> = []
+    /// What has been done to it since the file was written.
+    shift: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    turn: f32 = 0.0
+    size: f32 = 1.0
+    foot: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    hold: Hold = Hold.Floats
+    gap: f32 = 0.0
+    wall: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    off: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+    /// Seconds until what the wheel did is written.
+    rest: f32 = 0.0
+    snap: bool = false
+    adding: bool = false
+    word: str = ""
+    /// What can be added: a name, and its lines.
+    names: Vec<(str, str)> = []
+    shelf: u32 = 0
+    /// What a button asked for in the last picture, and what there is to say.
+    todo: str = ""
+    told: str = ""
+    /// Seconds that two fingers have rested.
+    two: f32 = 0.0
+}
+/// Metres to which signs are shown.
+const MARKED: f32 = 70.0
+/// Black and white, whatever the game wears.
+fn plain_look() -> ui.Theme {
+    ui.Theme {
+        name: "Plain", surface: ui.rgba(0x0c0c0e, 0.9), raised: ui.rgb(0x1f2023), well: ui.rgb(0x050506), border: ui.rgba(0xffffff, 0.12), text: ui.rgb(0xf2f2f3), dim: ui.rgb(0xa6a8ad), accent: ui.rgb(0xf2f2f3)
+        accent2: ui.rgb(0xf2f2f3), on_accent: ui.rgb(0x0c0c0e), radius: 8.0, shadow_blur: 10.0, shadow_drop: 2.0, button: .Flat
+    }
+}
+fn Hand.view(h: Hand) -> seq.View { seq.View { eye: h.eye, rot: math.Quat.from_rotation_y(h.yaw).mul(math.Quat.from_rotation_x(h.pitch)), fov: h.fov } }
+/// What moves the things that go along.
+fn Hand.delta(h: Hand) -> math.Mat4 {
+    let to = math.Mat4.from_scale_rotation_translation(math.Vec3.splat(h.size), math.Quat.from_rotation_y(h.turn * std.f32.PI / 180.0), h.foot.add(h.shift))
+    to.mul(math.Mat4.from_translation(h.foot.neg()))
+}
+fn Hand.changed(h: Hand) -> bool { h.shift != math.Vec3.ZERO || h.turn != 0.0 || h.size != 1.0 }
+fn Hand.still(mut h: Hand) {
+    h.shift = math.Vec3.ZERO
+    h.turn = 0.0
+    h.size = 1.0
+    h.rest = 0.0
+    h.grip = .None
+}
+fn to_step(x: f32, step: f32) -> f32 { (x / step).round() * step }
+
+fn rule_of(l: scene.Line) -> scene.Rule { scene.parse_rule(l).ok() ?? scene.Rule {} }
+/// A rule without one of its phrases: `on ground`, `on top of table`, `facing away from door`, `offset 1,0`.
+fn rule_without(rule: str, phrase: str) -> str {
+    let w = [x.clone() for x in rule.split(" ") if !x.is_empty()]
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < w.len() {
+        if w[i] != phrase {
+            out.push(w[i].clone())
+            i += 1
+            continue
+        }
+        i += 1
+        if i < w.len() && (w[i] == "top" || w[i] == "away") { i += 2 }
+        i += 1
+        if phrase == "on" && i < w.len() && w[i] == "here" { i += 1 }
+    }
+    std.text.join(out, " ")
+}
+fn About.set(a: About, key: str, value: str) -> scene.Op { scene.Op { act: .Set, target: a.name.clone(), key: key.clone(), value: value.clone() } }
+/// The edits that write a moved thing into its file. `at` is where it now is, seen from its parent; `yaw` and `scale` as they were; `ground`: it stands on the ground now, or on the `same` thing as before.
+fn moved_ops(d: scene.Doc, a: About, h: Hand, at: math.Vec3, yaw: f32, ground: bool, same: bool) -> Vec<scene.Op> {
+    let ops: Vec<scene.Op> = []
+    let .Some(i) = d.find(a.name) else { return ops }
+    let n = d.nodes[i.to_u64()]
+    let rule = a.rule.clone()
+    if h.shift != math.Vec3.ZERO {
+        let to = at
+        if !rule.is_empty() {
+            let r = rule_of(scene.Line { word: "place", args: [scene.Arg { key: "", value: w.clone(), bare: true } for w in rule.split(" ")] })
+            rule = rule_without(rule, "offset")
+            if !r.on.is_empty() {
+                let stays = h.grip != .Lift && (if r.on == "ground" { ground } else { same })
+                // The rule finds the height by itself.
+                if stays { to.y = n.pos.y }
+                if !stays { rule = rule_without(rule, "on") } else if r.on != "ground" && !r.here { rule = "${rule_without(rule, "on")} on ${r.on} here".trim() }
+            }
+        }
+        ops.push(a.set("${a.key}at", scene.vec3_text(to)))
+    }
+    if h.turn != 0.0 {
+        rule = rule_without(rule_without(rule, "facing"), "turn")
+        let y = to_step(yaw + h.turn, 0.1)
+        y -= ((y + 180.0) / 360.0).floor() * 360.0
+        if a.key.is_empty() && n.head.has("rot") { ops.push(a.set("rot", scene.vec3_text(math.Vec3.new(n.rot.x, y, n.rot.z)))) } else { ops.push(a.set("${a.key}yaw", scene.number_text(y))) }
+    }
+    if h.size != 1.0 {
+        let lamp = n.line_of("light").is_some() && n.line_of("model").is_none() && n.line_of("mesh").is_none() && a.key.is_empty()
+        if lamp { ops.push(a.set("light.range", scene.number_text(to_step((std.num.parse_f64((n.line_of("light") ?? n.head).get("range")) ?? 10.0).to_f32() * h.size, 0.1).clamp(0.1, 200.0)))) } else {
+            let s = n.scale
+            if !a.key.is_empty() { s = math.Vec3.splat((std.num.parse_f64(spot_of(n, a.key).get("scale")) ?? 1.0).to_f32()) }
+            s = s.scale(h.size)
+            ops.push(a.set("${a.key}scale", if s.x == s.y && s.y == s.z { scene.number_text(to_step(s.x, 0.01).max(0.01)) } else { scene.vec3_text(s) }))
+        }
+    }
+    if rule != a.rule { ops.push(a.set("place", rule)) }
+    ops
+}
+/// The line `spot` that the key `spot#3.` means.
+fn spot_of(n: scene.Node, key: str) -> scene.Line {
+    let k = std.num.parse_u64(key[5..key.len() - 1]) ?? 1
+    let all = [l.clone() for l in n.lines if l.word == "spot"]
+    if k >= 1 && k <= all.len() { all[k - 1].clone() } else { scene.Line {} }
+}
+/// What stands in the file for the thing `item` of the running scene.
+fn about(d: scene.Doc, name: str, root: u64, copy: u32) -> About {
+    let a = About { root, name: name.clone() }
+    let .Some(i) = d.find(name) else {
+        a.why = "$name is not in this file: a file that it includes makes it, or the game itself"
+        return a
+    }
+    let n = d.nodes[i.to_u64()]
+    a.line = n.head.line
+    a.words = "${n.head.word} ${n.head.args_text()}"
+    if n.line_of("place") is .Some(p) {
+        a.rule = p.args_text()
+        let r = rule_of(p)
+        if copy > 0 || !(r.pattern is .One) || !r.beside.is_empty() {
+            a.line = p.line
+            a.words = "place ${a.rule}"
+            a.why = if r.beside.is_empty() { "The rule in line ${p.line} places all of $name" } else { "The rule in line ${p.line} keeps $name beside ${r.beside}" }
+        }
+    } else if copy > 0 {
+        a.key = "spot#$copy."
+        let l = spot_of(n, a.key)
+        a.line = l.line
+        a.words = "spot ${l.args_text()}"
+    }
+    a
+}
+/// A name that nothing has: `crate_2` for `crate`.
+fn free_name(d: scene.Doc, run: scene.Doc, name: str) -> str {
+    let end = name.len()
+    while end > 1 && std.text.is_ascii_digit(name.byte(end - 1)) { end -= 1 }
+    let stem = if end < name.len() && name.byte(end - 1) == '_' { name[0..end - 1].clone() } else { name.clone() }
+    if stem == name && d.find(name).is_none() && run.find(name).is_none() { return name.clone() }
+    let k: u64 = 2
+    while d.find("${stem}_$k").is_some() || run.find("${stem}_$k").is_some() { k += 1 }
+    "${stem}_$k"
+}
+/// Whether two fingers rest beside each other, too near for two thumbs on their sticks. True once, after 0.8 s.
+fn Hand.called(mut h: Hand, i: app.Input, unit: f32) -> bool {
+    let near = i.touches.len() == 2 && math.Vec2.new(i.touches[0].x - i.touches[1].x, i.touches[0].y - i.touches[1].y).length() < 170.0 * unit
+    let was = h.two
+    h.two = if near { was + 1.0 / 60.0 } else { 0.0 }
+    i.hit(app.KEY_F2) || was < 0.8 && h.two >= 0.8
+}
+
+//# The editor
+/// Before a level reads its file: opens and leads the editing.
+fn Level.hands(mut l: Level, mut k: Kit) needs { rhi.Host, plat.Plat } {
+    if l.hand == 0 { l.hand = std.hot.box_new(Hand {}) }
+    let h: Hand = std.hot.box_take(l.hand)
+    if h.on { l.lead(mut h, mut k) } else if h.called(k.app.input, k.ui.scale) && k.menu == .Play && !k.aside && l.ready { l.take_up(mut h, mut k) }
+    std.hot.box_put(l.hand, move h)
+}
+fn Level.take_up(mut l: Level, mut h: Hand, mut k: Kit) needs { rhi.Host, plat.Plat } {
+    // A game that was delivered as a program has all of this in it, and keeps it shut.
+    if !(std.os.target() is .Wasm) && !k.edited && !k.agent.on && app.env("BONES_EDIT").is_none() { return }
+    if k.seats.len() > 0 || k.desc.pause == .Runs || !k.desc.pause_away {
+        k.ui.toast("Others are in this world, so nothing in it can be moved. Play alone, then press F2", .Info, .Normal)
+        return
+    }
+    let f = k.view.forward()
+    h = Hand { on: true, eye: k.view.eye, yaw: (-f.x).atan2(-f.z), pitch: f.y.clamp(-1.0, 1.0).asin(), fov: if k.view.wide > 0.0 { 0.8 } else { k.view.fov }, snap: h.snap }
+    h.takes(l.on_disk(), l.schemas)
+    k.lay_aside(true)
+    k.left = 0
+    l.send_home()
+    k.ui.set_look(plain_look(), k.settings.access)
+    k.frame.cut()
+    h.shelf = plat.Plat.file_open("library/models/")
+    let have: Vec<(str, str)> = [("light", "light point power=20 range=8"), ("box", "mesh box"), ("person", "npc does=stand"), ("start", "spawn who=player"), ("goal", "goal name=goal")]
+    for n in h.now.nodes { if n.kind == .Prefab { have.push((n.name.clone(), "of=")) } else { for b in n.lines { if b.word == "model" && !have.any({ q => q.1 == "model file=${b.get("file")}" }) { have.push((b.get("file").to_owned(), "model file=${b.get("file")}")) } } } }
+    if !(std.os.target() is .Wasm) {
+        let v: Vec<u8> = Vec.filled(65536, 0u8)
+        let n = plat.Plat.dir_list(k.path("../../../library/models"), mut v)
+        if n > 0 && n <= 65536 { stock(mut have, std.text.from_utf8_slice(v[0..n.to_u64()]) ?? "") }
+    }
+    h.names = have
+}
+/// Adds the models of the library, by their files.
+fn stock(mut names: Vec<(str, str)>, files: str) { for f in files.lines() { if f.ends_with(".txt") && f.len() < 60 { names.push((f[0..f.len() - 4].clone(), "model file=library/models/$f")) } } }
+/// Begins with this text of the file. What was undoable is over.
+fn Hand.takes(mut h: Hand, text: str, s: scene.Schemas) {
+    h.text = text.clone()
+    h.now = scene.parse(text, s)
+    h.desk = [scene.Editor.new(h.now.clone(), s.clone())]
+}
+/// The text of the file as it is now. A browser has it from its last look.
+fn Level.on_disk(l: Level) -> str needs { plat.Plat } {
+    if std.os.target() is .Wasm { return l.text.clone() }
+    if app.load_now(l.path) is .Some(v) { std.text.from_utf8_slice(v) ?? l.text } else { l.text.clone() }
+}
+/// Does the edits, all or none, in the file and in the running game.
+fn Level.does(mut l: Level, mut h: Hand, ops: [scene.Op]) -> bool needs { plat.Plat } {
+    // Somebody else has written meanwhile: their words count.
+    let t = l.on_disk()
+    if t != h.text && !h.sent.contains(t) { h.takes(t, l.schemas) }
+    let o = h.desk[0].apply("hand", h.desk[0].rev, ops)
+    h.told = if o.ok { "" } else { o.text.clone() }
+    if o.ok { l.put_down(mut h) }
+    o.ok
+}
+fn Level.put_down(mut l: Level, mut h: Hand) needs { plat.Plat } {
+    h.text = h.desk[0].doc.text()
+    h.now = scene.parse(h.text, l.schemas)
+    l.text = h.text.clone()
+    l.waiting = true
+    if std.os.target() is .Wasm {
+        let none: [u8; 0] = []
+        h.kept = plat.Plat.link_recv(0, mut none) >= 0
+        h.sent.push(h.text.clone())
+        if h.sent.len() > 9 { let _ = try h.sent.remove(0) }
+        // The tool that opened this page writes the file.
+        if h.kept { plat.Plat.link_send("scene ${l.path}\n${h.text}") }
+    } else {
+        let at = if app.env("BONES_ASSETS") is .Some(r) && !full_path(l.path) { "$r/${l.path}" } else { l.path.clone() }
+        h.kept = plat.Plat.file_write(at, h.text) == 0
+        l.file.wrote(h.text)
+    }
+    if !h.kept && h.told.is_empty() { h.told = "This stands in the running game only. Copy the text into ${l.path}" }
+}
+/// What has no body and yet a place.
+fn Level.signs_of(l: Level, b: scene.Built) -> Vec<Token> {
+    let out: Vec<Token> = []
+    for n in 0..b.flat.items.len() {
+        let i = b.flat.items[n]
+        let at = i.pos()
+        let sign = Token { item: n.to_u32(), at, icon: .Star }
+        // The lamps in a house are the house's.
+        if i.block("building").is_none() { for x in l.things[n].lamps { out.push(Token { item: n.to_u32(), at: x.light.pos, icon: .Flame, reach: x.light.range }) } }
+        for q in i.blocks {
+            match q.word {
+                "spawn" => { out.push(Token { icon: .User, ..sign }) }
+                "goal" => { out.push(Token { icon: .Flag, ..sign }) }
+                "trigger" => { out.push(Token { icon: .Target, ..sign }) }
+                "camera" => { out.push(Token { icon: .Eye, ..sign }) }
+                "sound" => { out.push(Token { reach: l.schemas.num(q, "range"), icon: .Sound, ..sign }) }
+                "effect" => { out.push(sign) }
+                "path" => { if way_of(i, q) is .Some(w) && w.len() > 0 { out.push(Token { at: w[0], icon: .Map, ..sign }) } }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+fn way_of(i: scene.Item, b: scene.Block) -> Option<Vec<math.Vec3>> {
+    let v = scene.parse_points(b.raw("points").to_owned()) ?? { return .None }
+    .Some([i.world.transform_point3(p) for p in v])
+}
+/// The first item of the thing with this id.
+fn item_with(b: scene.Built, id: str) -> Option<u64> {
+    if id.is_empty() { return .None }
+    b.flat.items.find_index { i => i.id == id }
+}
+fn Level.told_of(l: Level, h: Hand, b: scene.Built, id: str) -> Option<About> {
+    let n = item_with(b, id) ?? { return .None }
+    let i = b.flat.items[n]
+    if l.editor is .Some(e) { .Some(about(h.now, e.doc.nodes[i.node.to_u64()].name, n, i.copy)) } else { .None }
+}
+/// The thing under a pixel, by its id: signs first, then what is nearest. Of a tree of `plants` the line that grows it.
+fn Level.at_pixel(l: Level, h: Hand, k: Kit, b: scene.Built, x: f32, y: f32) -> (str, str) {
+    let best: Option<u64> = .None
+    let near = (if k.ui.touch { 26.0 } else { 16.0 }) * k.ui.scale
+    for g in h.signs { if k.pixel_of(g.at) is .Some(p) {
+        let d = p.sub(math.Vec2.new(x, y)).length()
+        if d < near && g.at.distance(h.eye) < MARKED {
+            near = d
+            best = .Some(g.item.to_u64())
+        }
+    } }
+    if best.is_none() {
+        let ray = k.sight(x, y)
+        // What has a body is met where it is; the rest by its box.
+        let hit = l.world.ray_if(ray.0, ray.1, 1000.0, phys.Filter {}) { _id => true }
+        let far = if hit is .Some(g) { g.t } else { 1000.0 }
+        if hit is .Some(g) {
+            best = l.owner(g.id)
+            if l.trunks.contains(g.id) { for n in h.now.nodes { if n.line_of("plants") is .Some(p) { return ("", "The rule in line ${p.line} grows all of these: plants ${p.args_text()}. A tree of its own is added with F") } } }
+        }
+        for s in b.solids.all {
+            let t = l.things[s.item.to_u64()]
+            if !t.fixed.is_empty() || !(meets(math.Aabb { min: s.lo, max: s.hi }, ray) is .Some(t0)) || t0 >= far + 0.2 { continue }
+            let back = s.unit.try_inverse() ?? { continue }
+            let local = (back.transform_point3(ray.0), back.transform_vector3(ray.1))
+            // What the eye is in the middle of is not what it looks at.
+            if meets(math.Aabb { min: math.Vec3.new(-0.5, 0.0, -0.5), max: math.Vec3.new(0.5, 1.0, 0.5) }, local) is .Some(t1) && t1 > 0.0 && t1 < far + 0.2 {
+                far = t1
+                best = .Some(s.item.to_u64())
+            }
+        }
+    }
+    let .Some(n) = best else { return ("", "") }
+    (b.flat.items[b.flat.unit_items(b.flat.items[n].unit).0].id.clone(), "")
+}
+/// The item whose body this is.
+fn Level.owner(l: Level, id: u32) -> Option<u64> { l.things.find_index { t => t.loose == id || t.fixed.any({ f => f.0 == id }) || t.folk.any({ p => p.body == id }) } }
+/// Picks a thing: what goes along with it, and what it stands on or hangs on.
+fn Level.grasp(l: Level, mut h: Hand, b: scene.Built, id: str) {
+    h.pick = id.clone()
+    h.along = Vec.filled(b.flat.items.len(), false)
+    h.still()
+    let n = item_with(b, id) ?? {
+        h.pick = ""
+        return
+    }
+    let (from, to) = b.flat.unit_items(b.flat.items[n].unit)
+    for i in 0..b.flat.items.len() {
+        let up = b.flat.items[i].parent
+        // Parents come before their children.
+        h.along[i] = i >= from && i < to || up >= 0 && h.along[up.to_u64()]
+    }
+    h.foot = b.flat.items[n].pos()
+    for s in h.signs { if s.item.to_u64() == n && s.icon == .Map { h.foot = s.at } }
+    h.hold = .Floats
+    h.gap = 0.0
+    if l.cast(h, h.foot.add(math.Vec3.new(0.0, 0.5, 0.0)), math.Vec3.NEG_Y, 1.0) is .Some(g) && g.nrm.y > 0.5 {
+        h.hold = .Stands
+        h.gap = h.foot.y - g.pos.y
+        return
+    }
+    let reach: f32 = 0.6
+    for i in 0..8u64 {
+        let way = math.Quat.from_rotation_y(i.to_f32() * std.f32.PI * 0.25).mul_vec3(math.Vec3.NEG_Z)
+        if l.cast(h, h.foot, way, reach) is .Some(g) && g.nrm.y.abs() < 0.5 {
+            reach = g.t
+            h.hold = .Hangs
+            h.wall = g.nrm
+            h.gap = h.foot.sub(g.pos).dot(g.nrm)
+        }
+    }
+}
+/// What a line meets that is not a part of the picked thing.
+fn Level.cast(l: Level, h: Hand, from: math.Vec3, dir: math.Vec3, far: f32) -> Option<geo.Hit> {
+    let own: Vec<u32> = []
+    for i in 0..h.along.len() { if h.along[i] && i < l.things.len() {
+        for f in l.things[i].fixed { own.push(f.0) }
+        for p in l.things[i].folk { own.push(p.body) }
+        if l.things[i].loose != NONE { own.push(l.things[i].loose) }
+    } }
+    l.world.ray_if(from, dir, far, phys.Filter {}) { id => !own.contains(id) }
+}
+/// Takes the picked thing to where the pointer is.
+fn Level.drag(l: Level, mut h: Hand, k: Kit, x: f32, y: f32) {
+    let (from, dir) = k.sight(x + h.off.x, y + h.off.y)
+    let hit = l.cast(h, from, dir, 400.0)
+    let to = h.foot.add(h.shift)
+    let step = if h.snap { 0.25f32 } else { 0.01 }
+    if h.hold == .Hangs {
+        if hit is .Some(g) && g.nrm.y.abs() < 0.5 {
+            to = g.pos.add(g.nrm.scale(h.gap))
+            h.turn = to_step((g.nrm.x.atan2(g.nrm.z) - h.wall.x.atan2(h.wall.z)) * 180.0 / std.f32.PI, 0.1)
+            if h.snap { to.y = to_step(to.y, step) }
+        }
+    } else if h.hold == .Stands && hit.is_some() {
+        let g = hit ?? { return }
+        // Against a wall it stands at its foot.
+        let p = if g.nrm.y > 0.5 { g.pos } else { g.pos.add(g.nrm.scale(0.2)) }
+        to = math.Vec3.new(to_step(p.x, step), p.y, to_step(p.z, step))
+        if l.cast(h, to.add(math.Vec3.new(0.0, 0.6, 0.0)), math.Vec3.NEG_Y, 100.0) is .Some(low) { to.y = low.pos.y + h.gap }
+    } else if dir.y.abs() > 0.02 {
+        let t = (to.y - from.y) / dir.y
+        if t > 0.0 && t < 400.0 { to = math.Vec3.new(to_step(from.x + dir.x * t, step), to.y, to_step(from.z + dir.z * t, step)) }
+    }
+    h.shift = to.sub(h.foot)
+}
+/// Writes down what was done to the picked thing.
+fn Level.write_moves(mut l: Level, mut h: Hand, b: scene.Built) needs { plat.Plat } {
+    if !h.changed() { return h.still() }
+    let a = l.told_of(h, b, h.pick) ?? { return h.still() }
+    let i = b.flat.items[a.root]
+    let back = if i.parent >= 0 { b.flat.items[i.parent.to_u64()].world.try_inverse() ?? math.Mat4.IDENTITY } else { math.Mat4.IDENTITY }
+    let at = back.transform_point3(axis(h.delta().mul(i.world).w_axis))
+    let to = h.foot.add(h.shift)
+    let ground = (to.y - h.gap - height_of(l.ground, l.land, to.x, to.z)).abs() < 0.08
+    let below = l.cast(h, to.add(math.Vec3.new(0.0, 0.3, 0.0)), math.Vec3.NEG_Y, 1.0)
+    let on = ""
+    if below is .Some(g) { if l.owner(g.id) is .Some(n) { on = b.flat.items[b.flat.unit_items(b.flat.items[n].unit).0].name.clone() } }
+    let yaw: f32 = 0.0
+    if l.editor is .Some(e) {
+        let n = e.doc.nodes[i.node.to_u64()]
+        yaw = if a.key.is_empty() { n.rot.y } else { (std.num.parse_f64(spot_of(n, a.key).get("yaw")) ?? n.rot.y.to_f64()).to_f32() }
+    }
+    let was = a.rule.contains("on $on ") || a.rule.contains("on top of $on ") || a.rule.ends_with(" $on")
+    let _ = l.does(mut h, moved_ops(h.now, a, h, at, yaw, ground, !on.is_empty() && was))
+    h.still()
+}
+/// One picture of editing.
+fn Level.lead(mut l: Level, mut h: Hand, mut k: Kit) needs { rhi.Host, plat.Plat } {
+    k.left = 0
+    k.view = h.view()
+    let b = (l.built.take() ?? { return })
+    if l.text != h.text {
+        // A browser may hear of its own last edit but one.
+        if h.sent.contains(l.text) {
+            l.text = h.text.clone()
+            l.waiting = true
+        } else { h.takes(l.text, l.schemas) }
+    }
+    if h.built != l.builds {
+        h.built = l.builds
+        h.signs = l.signs_of(b)
+        let id = h.pick.clone()
+        l.grasp(mut h, b, id)
+    }
+    if h.shelf != 0 {
+        let n = plat.Plat.file_size(h.shelf)
+        if n != -1 {
+            let v: Vec<u8> = Vec.filled(if n < 0 { 0 } else { n.to_u64() }, 0u8)
+            let _ = plat.Plat.file_read(h.shelf, mut v)
+            h.shelf = 0
+            stock(mut h.names, std.text.from_utf8_slice(v) ?? "")
+        }
+    }
+    let i = k.app.input.clone()
+    let q = k.ui.scale
+    let todo = std.mem.replace(mut h.todo, "")
+    let alt = i.held(app.KEY_LALT) || i.held(app.KEY_RALT)
+    let shift = i.held(app.KEY_LSHIFT) || i.held(app.KEY_RSHIFT)
+    if !k.ui.writing() {
+        for w in [(app.KEY_Z, "undo"), (app.KEY_Y, "redo"), (app.KEY_C, "copy"), (app.KEY_DELETE, "delete"), (app.KEY_BACKSPACE, "delete"), (app.KEY_F, "add"), (app.KEY_X, "snap"), (app.KEY_F2, "done")] { if i.hit(w.0) { todo = w.1.clone() } }
+        let v = h.view()
+        let way = v.right().scale(i.axis(app.KEY_A, app.KEY_D)).add(v.forward().scale(i.axis(app.KEY_S, app.KEY_W))).add(math.Vec3.Y.scale(i.axis(app.KEY_Q, app.KEY_E)))
+        h.eye = h.eye.add(way.scale(k.app.dt.min(0.1) * (if shift { 30.0 } else { 8.0 })))
+    }
+    if i.hit(app.KEY_ESCAPE) { if h.adding { h.adding = false } else if !h.pick.is_empty() { l.grasp(mut h, b, "") } else { todo = "done" } }
+    let free = [t for t in i.touches if !k.ui.grabbed.contains(t.id)]
+    let now: Option<(f32, f32)> = .None
+    let mouse = false
+    if free.len() >= 2 {
+        // Two fingers carry the camera: along with them, and ahead as they part.
+        let (a, c) = (free[0], free[1])
+        let p = ((a.x + c.x) * 0.5, (a.y + c.y) * 0.5, math.Vec2.new(a.x - c.x, a.y - c.y).length())
+        if h.pinch is .Some(o) {
+            let v = h.view()
+            h.eye = h.eye.add(v.right().scale((o.0 - p.0) * 0.02 / q)).add(v.up().scale((p.1 - o.1) * 0.02 / q)).add(v.forward().scale((p.2 - o.2) * 0.04 / q))
+        }
+        h.pinch = .Some(p)
+        h.still()
+    } else if h.pinch.is_some() {
+        // The finger that is left means nothing.
+        if free.is_empty() { h.pinch = .None }
+    } else if free.len() == 1 { now = .Some((free[0].x, free[0].y)) } else if i.button[1] || i.button_pressed[1] || i.button[3] {
+        now = .Some((i.mouse_x, i.mouse_y))
+        mouse = true
+    } else { for e in i.events { if e.kind == app.EV_TOUCH_DOWN && !k.ui.grabbed.contains(e.code) { now = .Some((e.x, e.y)) } } }
+    let (mx, my) = now ?? (i.mouse_x, i.mouse_y)
+    let covered = ["edit_head", "edit_bar", "edit_add"].any { n => k.ui.rect_of(n) is .Some(r) && r.has(mx / q, my / q) }
+    h.over = ""
+    if now.is_none() && !k.ui.touch && !covered { h.over = l.at_pixel(h, k, b, mx, my).0 }
+    let a = l.told_of(h, b, h.pick)
+    let bound = if a is .Some(t) { t.why.clone() } else { "" }
+    if now is .Some(p) {
+        if h.at.is_none() {
+            if h.rest > 0.0 { l.write_moves(mut h, b) }
+            h.from = math.Vec2.new(p.0, p.1)
+            h.went = false
+            h.told = ""
+            h.grip = .Look
+            h.tap = h.pick.clone()
+            if covered { h.grip = .None } else {
+                let pill = h.pills.find_index { r => r.has(p.0 / q, p.1 / q) }
+                if pill is .Some(n) { h.grip = [Grip.Turn, Grip.Lift, Grip.Size][n] } else {
+                    let (id, grown) = l.at_pixel(h, k, b, p.0, p.1)
+                    h.told = grown
+                    h.tap = id.clone()
+                    // A finger first picks and then drags, for it also turns the camera; and nobody drags a floor by mistake.
+                    if !id.is_empty() && !i.button[3] && (id == h.pick || mouse && breadth(b, id) < 14.0) {
+                        if id != h.pick { l.grasp(mut h, b, id) }
+                        h.grip = .Move
+                        let o = k.pixel_of(h.foot) ?? math.Vec2.new(p.0, p.1)
+                        h.off = math.Vec2.new(o.x - p.0, o.y - p.1)
+                    }
+                }
+            }
+        } else if h.at is .Some(o) {
+            let (dx, dy) = ((p.0 - h.from.x) / q, (p.1 - h.from.y) / q)
+            h.went = h.went || dx.abs() + dy.abs() > 6.0
+            if h.went && !bound.is_empty() && !(h.grip is .Look | .None) {
+                h.told = bound.clone()
+                h.grip = .None
+            }
+            if h.went { match h.grip {
+                .Look => {
+                    // A mouse turns the head, a finger pulls the picture along.
+                    let by = (if mouse { 0.005 } else { -0.004 }) / q
+                    h.yaw -= (p.0 - o.0) * by
+                    h.pitch = (h.pitch - (p.1 - o.1) * by).clamp(-1.5, 1.5)
+                }
+                .Move => { l.drag(mut h, k, p.0, p.1) }
+                .Turn => { h.turn = to_step(dx * 0.5, if h.snap || shift { 15.0 } else { 1.0 }) }
+                .Lift => { h.shift.y = to_step(-dy * h.foot.distance(h.eye) * 0.0014, if h.snap { 0.25 } else { 0.01 }) }
+                .Size => { h.size = to_step((dx * 0.005).exp(), 0.01).clamp(0.05, 20.0) }
+                .None => {}
+            } }
+        }
+    } else if h.at.is_some() {
+        if h.grip == .None || h.grip == .Look {
+            if !h.went && h.grip == .Look { l.grasp(mut h, b, h.tap.clone()) }
+            h.grip = .None
+        } else { l.write_moves(mut h, b) }
+    }
+    h.at = now
+    if i.wheel != 0.0 && !covered && now.is_none() {
+        if h.pick.is_empty() { h.eye = h.eye.add(h.view().forward().scale(i.wheel * 1.5)) } else if !bound.is_empty() { h.told = bound.clone() } else {
+            if shift { h.shift.y += i.wheel * (if h.snap { 0.25 } else { 0.05 }) } else if alt { h.size = (h.size * (1.0 + 0.05 * i.wheel)).clamp(0.05, 20.0) } else { h.turn += i.wheel * (if h.snap { 15.0 } else { 5.0 }) }
+            if shift { h.grip = .Lift }
+            h.rest = 0.5
+        }
+    } else if h.rest > 0.0 {
+        h.rest -= k.app.dt
+        if h.rest <= 0.0 { l.write_moves(mut h, b) }
+    }
+    let d = h.delta()
+    for n in 0..std.num.min(h.along.len(), l.things.len()) { if h.along[n] { for p in mut l.things[n].folk {
+        p.pos = d.transform_point3(p.home)
+        p.walker.at = p.pos
+        p.walker.yaw = p.faces + h.turn * std.f32.PI / 180.0
+    } } }
+    if !todo.is_empty() { l.order(mut h, k, b, todo) }
+    if todo == "done" || k.menu != .Pause {
+        h.on = false
+        k.lay_aside(false)
+        k.look_again()
+        k.frame.cut()
+    }
+    l.built = .Some(b)
+}
+/// How far a thing reaches over the ground.
+fn breadth(b: scene.Built, id: str) -> f32 { if item_with(b, id) is .Some(n) { if b.flat.bounds(b.solids, n.to_u32()) is .Some(r) { std.f32.max(r.max.x - r.min.x, r.max.z - r.min.z) } else { 0.0 } } else { 0.0 } }
+/// What the keys and buttons ask for.
+fn Level.order(mut l: Level, mut h: Hand, k: Kit, b: scene.Built, todo: str) needs { plat.Plat } {
+    h.told = ""
+    if h.changed() { l.write_moves(mut h, b) }
+    match todo {
+        "undo" | "redo" => {
+            let t = if todo == "undo" { h.desk[0].undo() } else { h.desk[0].redo() }
+            if t.is_empty() { h.told = "Nothing is left to $todo" } else { l.put_down(mut h) }
+        }
+        "snap" => { h.snap = !h.snap }
+        "add" => {
+            h.adding = !h.adding
+            h.word = ""
+        }
+        _ => {}
+    }
+    let run = if l.editor is .Some(e) { e.doc.clone() } else { scene.Doc {} }
+    if todo.starts_with("add ") {
+        let pick = h.names[std.num.parse_u64(todo[4..]) ?? 0].clone()
+        let f = h.view().forward()
+        let g = l.world.ray_if(h.eye, f, 60.0, phys.Filter {}) { _id => true }
+        let at = if g is .Some(q) { q.pos } else { h.eye.add(f.scale(6.0)) }
+        at = math.Vec3.new(to_step(at.x, 0.25), to_step(at.y, 0.01), to_step(at.z, 0.25))
+        if pick.0 == "light" { at.y += 2.0 }
+        let file = pick.0.split("/")
+        let word = file[file.len() - 1].clone()
+        let name = free_name(h.now, run, word[0..word.find(".") ?? word.len()].clone())
+        let text = if pick.1 == "of=" { "entity $name of=${pick.0} at=${scene.vec3_text(at)}" } else { "entity $name at=${scene.vec3_text(at)}\n  ${pick.1}" }
+        h.adding = false
+        if l.does(mut h, [scene.Op { act: .Add, target: "", value: text }]) { h.pick = name }
+        return
+    }
+    let a = l.told_of(h, b, h.pick) ?? { return }
+    let i = b.flat.items[a.root]
+    match todo {
+        "free" => {
+            // Each copy gets a line of its own, where it stands.
+            let n = if run.find(a.name) is .Some(x) { run.nodes[x.to_u64()].clone() } else { return }
+            let ops: Vec<scene.Op> = [a.set("place", "")]
+            let spots = [s.args_text() for s in n.lines if s.word == "spot"]
+            if spots.is_empty() {
+                ops.push(a.set("at", scene.vec3_text(n.pos)))
+                if n.rot.y != 0.0 && !n.head.has("rot") { ops.push(a.set("yaw", scene.number_text(n.rot.y))) }
+            } else { ops.push(a.set("spots", std.text.join(spots, " | "))) }
+            let _ = l.does(mut h, ops)
+        }
+        "delete" => {
+            if !a.why.is_empty() && i.copy > 0 { h.told = "${a.why}. Set them free first, or change the line" } else if l.does(mut h, [if a.key.is_empty() { scene.Op { act: .Remove, target: a.name.clone() } } else { a.set(a.key[0..a.key.len() - 1].clone(), "") }]) { h.pick = "" }
+        }
+        "copy" => {
+            let n = h.now.nodes[(h.now.find(a.name) ?? { return }).to_u64()].clone()
+            let name = free_name(h.now, run, a.name)
+            let c = n.head.clone()
+            let side = h.view().right()
+            let to = i.pos().add(math.Vec3.new(side.x, 0.0, side.z).normalize_or_zero().scale(to_step(breadth(b, h.pick).clamp(0.5, 20.0) + 0.3, 0.25)))
+            if i.parent >= 0 { to = (b.flat.items[i.parent.to_u64()].world.try_inverse() ?? math.Mat4.IDENTITY).transform_point3(to) }
+            let ground = a.rule.contains("on ground")
+            if ground && n.pos.y == 0.0 { to.y = 0.0 }
+            c.set("name", name)
+            c.unset("id")
+            c.set("at", scene.vec3_text(math.Vec3.new(to_step(to.x, 0.01), to_step(to.y, 0.01), to_step(to.z, 0.01))))
+            let text = "entity ${c.args_text()}"
+            for q in n.lines { if q.word != "place" && q.word != "spot" { text.push("\n  ${q.word} ${q.args_text()}") } }
+            if ground { text.push("\n  place on ground") }
+            if l.does(mut h, [scene.Op { act: .Add, target: "", value: text }]) { h.pick = name }
+        }
+        _ => {}
+    }
+}
+
+//# Its picture
+/// A line of the world on the screen, in units, and how bright.
+@derive(Copy) struct Stroke { a: math.Vec2, b: math.Vec2, light: f32 }
+fn Kit.stroke(k: Kit, mut out: Vec<Stroke>, a: math.Vec3, b: math.Vec3, light: f32) {
+    let q = 1.0 / k.ui.scale
+    if k.pixel_of(a) is .Some(p) { if k.pixel_of(b) is .Some(r) { out.push(Stroke { a: p.scale(q), b: r.scale(q), light }) } }
+}
+/// A box that turns with the thing: around all its solids, or the size of a person.
+fn Level.box_round(l: Level, b: scene.Built, id: str) -> Vec<math.Vec3> {
+    let n = item_with(b, id) ?? { return [] }
+    let world = b.flat.items[n].world
+    let back = world.try_inverse() ?? { return [] }
+    let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+    let (from, to) = b.flat.unit_items(b.flat.items[n].unit)
+    for i in from..to {
+        let (s0, s1) = b.solids.range(i.to_u32())
+        for s in s0..s1 { for c in 0..8u64 {
+            let p = back.transform_point3(b.solids.all[s].unit.transform_point3(corner(c, math.Vec3.new(-0.5, 0.0, -0.5), math.Vec3.new(0.5, 1.0, 0.5))))
+            lo = lo.min(p)
+            hi = hi.max(p)
+        } }
+        if b.flat.items[i].block("trigger") is .Some(t) {
+            let r = l.schemas.vec(t, "size").scale(0.5)
+            lo = lo.min(r.neg())
+            hi = hi.max(r)
+        }
+        if !l.things[i].folk.is_empty() {
+            lo = lo.min(math.Vec3.new(-0.35, 0.0, -0.35))
+            hi = hi.max(math.Vec3.new(0.35, 1.8, 0.35))
+        }
+    }
+    if lo.x > hi.x { return [] }
+    [world.transform_point3(corner(c, lo, hi)) for c in 0..8u64]
+}
+fn corner(c: u64, lo: math.Vec3, hi: math.Vec3) -> math.Vec3 { math.Vec3.new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z }) }
+/// Whether the world stands still to be edited. Then it is seen with the eye of whoever does.
+fn Level.edits(l: Level, mut k: Kit) -> bool {
+    if l.hand == 0 { return false }
+    let h: Hand = std.hot.box_take(l.hand)
+    if h.on { k.view = h.view() }
+    let on = h.on
+    std.hot.box_put(l.hand, move h)
+    on
+}
+/// Where the item `n` is taken while it is dragged.
+fn Level.carries(l: Level, n: u64) -> math.Mat4 {
+    let h: Hand = std.hot.box_take(l.hand)
+    let m = if n < h.along.len() && h.along[n] { h.delta() } else { math.Mat4.IDENTITY }
+    std.hot.box_put(l.hand, move h)
+    m
+}
+/// Everything that is drawn over the game while it is edited.
+fn Level.show_hand(mut l: Level, mut k: Kit) needs { rhi.Host } {
+    let b = l.built.take() ?? { return }
+    let h: Hand = std.hot.box_take(l.hand)
+    l.paint(mut h, mut k, b)
+    std.hot.box_put(l.hand, move h)
+    l.built = .Some(b)
+}
+fn Level.paint(l: Level, mut h: Hand, mut k: Kit, b: scene.Built) needs { rhi.Host } {
+    let (q, d) = (1.0 / k.ui.scale, h.delta())
+    let lines: Vec<Stroke> = []
+    for id in [h.over.clone(), h.pick.clone()] {
+        let mine = id == h.pick
+        if id.is_empty() { continue }
+        let c = l.box_round(b, id)
+        if mine { for p in mut c { p = d.transform_point3(p) } }
+        if c.len() == 8 { for i in 0..8u64 { for e in [1u64, 2, 4] { if i & e == 0 { k.stroke(mut lines, c[i], c[i + e], if mine { 1.0 } else { 0.5 }) } } } }
+        if mine { h.pills = h.pills_at(k, c) }
+    }
+    if h.pick.is_empty() { h.pills = [] }
+    let marks: Vec<(math.Vec2, ui.Icon, bool)> = []
+    for g in h.signs {
+        let mine = h.along.len() > g.item.to_u64() && h.along[g.item.to_u64()]
+        let at = if mine { d.transform_point3(g.at) } else { g.at }
+        if at.distance(h.eye) > MARKED { continue }
+        let light = if mine { 0.9 } else { 0.22 }
+        if k.pixel_of(at) is .Some(p) { marks.push((p.scale(q), g.icon, mine)) }
+        // How far it reaches: a ring on its height, and for the picked one two more that stand.
+        if g.reach > 0.0 && (mine || b.flat.items[g.item.to_u64()].id == h.over) { for r in 0..3u64 {
+            let reach = g.reach * (if mine { h.size } else { 1.0 })
+            let was = ring(r, 0.0)
+            for i in 1..=40u64 {
+                let next = ring(r, i.to_f32() / 40.0)
+                k.stroke(mut lines, at.add(was.scale(reach)), at.add(next.scale(reach)), light)
+                was = next
+            }
+        } }
+        let i = b.flat.items[g.item.to_u64()]
+        if g.icon == .Map { if i.block("path") is .Some(w) { if way_of(i, w) is .Some(v) { for j in 1..v.len() {
+            let up = math.Vec3.new(0.0, 0.1, 0.0)
+            let (s, e) = (v[j - 1].add(up), v[j].add(up))
+            if mine { k.stroke(mut lines, d.transform_point3(s), d.transform_point3(e), light) } else { k.stroke(mut lines, s, e, 0.4) }
+        } } } }
+        // Which way it looks.
+        if g.icon is .User | .Eye { k.stroke(mut lines, at, at.add(i.forward().scale(1.2)), 0.8) }
+    }
+    let a = l.told_of(h, b, if h.pick.is_empty() { h.over } else { h.pick })
+    let bound = a is .Some(t) && !t.why.is_empty()
+    let pills = if bound { [] } else { h.pills.clone() }
+    h.pills = pills.clone()
+    let to = h.foot.add(h.shift)
+    let numbers = if !h.changed() { "" } else if h.size != 1.0 { "x ${ui.number(h.size, 2)}" } else if h.turn != 0.0 && h.grip != .Move { "${ui.number(h.turn, 0)} degrees" } else { "${ui.number(to.x, 2)},  ${ui.number(to.y, 2)},  ${ui.number(to.z, 2)}" }
+    let (theme, dragged) = (plain_look(), h.grip == .Move && h.went)
+    let u = k.ui
+    let wide = u.w
+    u.under() { c =>
+        for s in lines { c.line(s.a.x, s.a.y, s.b.x, s.b.y, 3.6, ui.rgba(0x000000, s.light * 0.5), ui.rgba(0x000000, s.light * 0.5)) }
+        for s in lines { c.line(s.a.x, s.a.y, s.b.x, s.b.y, 1.6, ui.rgba(0xffffff, s.light), ui.rgba(0xffffff, s.light)) }
+        for m in marks {
+            c.circle(m.0.x, m.0.y, 13.0, ui.Paint { fill: if m.2 { theme.text } else { theme.surface }, border: 1.0, border_color: theme.border })
+            c.icon(m.1, ui.rect(m.0.x - 8.0, m.0.y - 8.0, 16.0, 16.0), if m.2 { theme.on_accent } else { theme.text })
+        }
+        for i in 0..(if dragged { 0 } else { pills.len() }) {
+            let r = pills[i]
+            c.rect(r, ui.Paint { fill: theme.surface, border: 1.0, border_color: theme.border, radius: 8.0 })
+            c.text(["Turn", "Height", "Size"][i], r.x, r.y + 12.0, ui.TextStyle { size: 15.0, color: theme.text, align: .Center }, r.w)
+        }
+        if !numbers.is_empty() && pills.len() > 0 {
+            let y = pills[0].y - 34.0
+            let x = std.f32.min(pills[0].x, wide - 190.0)
+            c.rect(ui.rect(x, y, 182.0, 28.0), ui.Paint { fill: theme.surface, radius: 6.0 })
+            c.text(numbers, x, y + 5.0, ui.TextStyle { size: 15.0, color: theme.text, align: .Center }, 182.0)
+        }
+    }
+    let small = u.narrow()
+    let parts = l.path.split("/")
+    let file = parts[parts.len() - 1].clone()
+    u.panel("edit_head", ui.Area { anchor: .TopLeft, dx: 12.0, dy: 12.0, pad: 12.0, gap: 4.0, w: .Px(if small { u.w - 24.0 } else { 440.0 }) })
+    if a is .Some(t) {
+        u.label(if b.flat.items[t.root].name.is_empty() { t.name } else { b.flat.items[t.root].name })
+        if t.line > 0 { u.small("$file:${t.line}  ${if t.words.len() > 90 { "${t.words[0..t.words.floor_char_boundary(86)]} ..." } else { t.words.clone() }}") }
+        if bound { u.small(t.why) }
+        if bound && !t.rule.is_empty() && u.button_as("Set free", ui.Button { as_written: true }) { h.todo = "free" }
+    } else {
+        u.label("Editing $file")
+        u.small(if u.touch { "Tap a thing, then drag it. One finger looks, two move." } else { "Drag a thing. W A S D, Q and E fly, the right button looks. F2 plays on." })
+    }
+    if !h.pick.is_empty() && !u.touch && !bound { u.small("Wheel turns, with Shift height, with Alt size. X snaps.") }
+    if !h.told.is_empty() { u.text(h.told) }
+    u.close()
+    if h.adding {
+        u.panel("edit_add", ui.Area { anchor: .Bottom, dy: if small { 150.0 } else { 84.0 }, pad: 12.0, gap: 6.0, w: .Px(300.0) })
+        let done = u.field("add", mut h.word, "What? barrel, lamp, light ...")
+        u.focus_new()
+        let want = ui.lower(h.word.trim())
+        let found = [i for i in 0..h.names.len() if h.names[i].0.starts_with(want)]
+        for i in 0..h.names.len() { if !h.names[i].0.starts_with(want) && h.names[i].0.contains(want) { found.push(i) } }
+        for j in 0..std.num.min(found.len(), 6) { if u.option(h.names[found[j]].0, "", .None, false) || done && j == 0 { h.todo = "add ${found[j]}" } }
+        if found.is_empty() { u.small("Nothing here has this name") }
+        u.close()
+    }
+    u.panel("edit_bar", ui.Area { anchor: .Bottom, dy: 12.0, pad: 8.0, gap: 6.0, columns: if small { 4 } else { 0 }, dir: .Row })
+    for w in [("Undo", "undo"), ("Redo", "redo"), ("Copy", "copy"), ("Delete", "delete"), ("Add", "add"), ("Snap", "snap"), ("Done", "done")] {
+        let off = (w.1 == "copy" || w.1 == "delete") && h.pick.is_empty()
+        if u.button_as(w.0, ui.Button { as_written: true, off, tone: if w.1 == "snap" && h.snap { .Accent } else { .Normal } }) { h.todo = w.1.clone() }
+    }
+    if !h.kept && u.button_as("Copy text", ui.Button { as_written: true }) {
+        rhi.Host.clip_set(h.text)
+        h.told = "The text of the scene is in the clipboard"
+    }
+    u.close()
+    k.ui = u
+}
+/// Three handles of a finger's size, beside the thing and within the picture.
+fn Hand.pills_at(h: Hand, k: Kit, box: [math.Vec3]) -> Vec<ui.Rect> {
+    let q = 1.0 / k.ui.scale
+    let (x, x0, y, n) = (-1.0e9f32, 1.0e9f32, 0.0f32, 0.0f32)
+    let around: Vec<math.Vec3> = if box.is_empty() { [h.foot.add(h.shift)] } else { [c for c in box] }
+    for p in around { if k.pixel_of(p) is .Some(s) {
+        x = x.max(s.x * q)
+        x0 = x0.min(s.x * q)
+        y += s.y * q
+        n += 1.0
+    } }
+    if n == 0.0 { return [] }
+    // Left of it where the right has no room.
+    let left = (if x + 112.0 > k.ui.w { x0 - 100.0 } else { x + 16.0 }).clamp(12.0, k.ui.w - 96.0)
+    let top = (y / n - 72.0).clamp(150.0, std.f32.max(k.ui.h - 320.0, 150.0))
+    [ui.rect(left, top + i.to_f32() * 50.0, 84.0, 44.0) for i in 0..3u64]
+}
+fn ring(way: u64, t: f32) -> math.Vec3 {
+    let (s, c) = ((t * std.f32.PI * 2.0).sin(), (t * std.f32.PI * 2.0).cos())
+    if way == 0 { math.Vec3.new(c, 0.0, s) } else if way == 1 { math.Vec3.new(c, s, 0.0) } else { math.Vec3.new(0.0, c, s) }
+}

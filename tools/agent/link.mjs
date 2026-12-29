@@ -5,9 +5,9 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { connect as dial } from 'node:net'
 import { randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { join, basename, dirname, relative } from 'node:path'
+import { join, basename, dirname } from 'node:path'
 import { existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, statSync, writeFileSync, rmSync, readdirSync, lstatSync, realpathSync } from 'node:fs'
-import { ROOT, Refusal, sleep, alive, killGroup, hasAgent, mute } from './core.mjs'
+import { ROOT, Refusal, sleep, alive, killGroup, hasAgent, mute, rel } from './core.mjs'
 import { chunks, shown } from './script.mjs'
 
 // On Linux `ps` counts the start back from the clock on the wall, and says another second when that clock is set. The kernel's own count since the start of the machine stays.
@@ -30,7 +30,7 @@ export class Heard {
 export function logged(lines, r, keep, n = 6) {
   if (!lines.length) return ''; let file = ''; if (keep) try { writeFileSync(keep, wholeLog(r)); file = keep } catch {}
   const t = k => `${(k / 60).toFixed(1)} s`.padStart(7), cut = l => l.length > 160 ? l.slice(0, 157) + '…' : l
-  return `\nlogged by the game${lines.length > n ? `, the last ${n} of ${lines.length} lines` : ""}, with the time of the game:\n${lines.slice(-n).map(([k, l]) => `${t(k)}  ${cut(l)}`).join('\n')}${file ? `\nthe whole log: ${relative(ROOT, file)}` : keep === null ? `\nall of it: bones log ${r.game}` : ''}`
+  return `\nlogged by the game${lines.length > n ? `, the last ${n} of ${lines.length} lines` : ""}, with the time of the game:\n${lines.slice(-n).map(([k, l]) => `${t(k)}  ${cut(l)}`).join('\n')}${file ? `\nthe whole log: ${rel(file)}` : keep === null ? `\nall of it: bones log ${r.game}` : ''}`
 }
 /// The same from the console of a page, whose lines are "+812ms log text".
 export function loggedOnPage(text, file, n = 6) {
@@ -76,7 +76,7 @@ function begin(session, game, o) {
   env.BONES_MEASURING = '1'  // whoever starts it has waited
   if (o.web || !o.plain) Object.assign(env, { BONES_LINK: sock, BONES_LINK_TOKEN: token })
   let cmd = o.exe, args = o.args ?? []
-  if (o.web) { cmd = process.execPath; args = [join(ROOT, 'tools/agent/web-host.mjs')]; env.BONES_WEB = JSON.stringify({ dir: o.web, set: { ...set, ...(hasAgent(game) && !o.plain ? { BONES_LINK: '1', BONES_LINK_IDLE: '0' } : {}) }, size: o.size || '1280x720', script: o.script }) }
+  if (o.web) { cmd = process.execPath; args = [join(ROOT, 'tools/agent/web-host.mjs')]; env.BONES_WEB = JSON.stringify({ dir: o.web, set: { ...set, ...(hasAgent(game) && !o.plain ? { BONES_LINK: '1', BONES_LINK_IDLE: '0' } : {}) }, size: o.size || '1280x720', script: o.script, assets, library: realpathSync(join(ROOT, 'library')) }) }
   else { Object.assign(env, set, { BONES_SAVE: save, BONES_LINK_IDLE: String(o.idle ?? 900) }); if (existsSync(assets)) env.BONES_ASSETS = assets; if (o.shaders) env.BONES_SHADERS = shaderFile({ dir }); if (o.script) env.BONES_SCRIPT = o.script; if (o.shot) env.BONES_SHOT = o.shot }
   // In a simulator the game is no child of ours: its own files, saves and size stay, and settings reach it under the name that simctl hands on.
   if (o.child) { cmd = o.child.cmd; args = o.child.args; for (const k of ['BONES_ASSETS', 'BONES_SAVE']) delete env[k]; for (const k of Object.keys(env)) if (/^BONES_/.test(k)) env['SIMCTL_CHILD_' + k] = env[k]; Object.assign(env, o.child.env) }

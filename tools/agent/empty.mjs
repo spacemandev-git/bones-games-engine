@@ -1,8 +1,8 @@
 // The empty games of `bones new NAME --kind KIND --empty`: one text for kinds that are alike, in tools/agent/empty.
 // A line `//? first third` opens a part for those kinds only, the next `//?` closes it. NAME is the game, TITLE what stands on its title.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
-import { ROOT } from './core.mjs'
+import { ENGINE, ROOT } from './core.mjs'
 
 const HERE = join(ROOT, 'tools/agent/empty')
 const LEVELS = ['gen', 'scene', 'seed', 'sprite']
@@ -44,7 +44,7 @@ Package {
 export function empty(name, kind, walk = 'keys') {
   const k = { ...KINDS[kind], ...walk === 'click' ? CLICK : {} }, marks = [kind, `${kind}_${walk}`], title = name.split('_').filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ')
   const text = f => pick(readFileSync(join(HERE, f), 'utf8'), ...marks).replace(/\bNAME(?=\b|_)/g, name).replaceAll('TITLE', title).replaceAll('KIND', kind).replaceAll('VEHICLE', k.what).replaceAll('TOGETHER', k.what).replaceAll('NETstd', k.net ? 'plat.Net, std' : 'std').replaceAll('NETpar', k.net ? 'plat.Net, par' : 'par')
-  return [['package.blood', manifest(name, k)], [name + '.blood', text(k.main + '.blood')], ['start.blood', text('start.blood')], ...(k.files ?? []).map(f => [f.replace(/^.*_/, '') + '.blood', text(f + '.blood')]), [name + '_tests.blood', text((k.tests ?? 'tests') + '.blood')], ...k.scene ? [['assets/world.scene', text(k.scene + '.scene')]] : [], ...k.level ? [['assets/world.level', text(k.level + '.level')]] : []]
+  return [['package.blood', manifest(name, k)], [name + '.blood', text(k.main + '.blood')], ...k.net ? [] : [['features.blood', text('features.blood')], ['.gitattributes', '# Two branches that add features keep the lines of both.\nfeatures.blood merge=union\n']], ['start.blood', text('start.blood')], ...(k.files ?? []).map(f => [f.replace(/^.*_/, '') + '.blood', text(f + '.blood')]), [name + '_tests.blood', text((k.tests ?? 'tests') + '.blood')], ...k.scene ? [['assets/world.scene', text(k.scene + '.scene')]] : [], ...k.level ? [['assets/world.level', text(k.level + '.level')]] : []]
 }
 /// The scene of an empty game on a moon: no air, a sixth of the weight, grey ground on which nothing grows. A scene without a meadow stays as it is.
 export const MOON = 'sky look=airless weight=0.165'
@@ -54,3 +54,6 @@ export const onMoon = scene => !/^  cover meadow$/m.test(scene) ? scene : scene
   .replace(/^  \/\/ What lies on it.*\n  cover meadow\n/m, '').replace(/^  \/\/ Trees and bushes.*\n  plants .*\n/m, '')
 /// Writes them. `scene` may change the text of a scene on its way.
 export function writeEmpty(to, name, kind, scene = t => t, walk) { for (const [f, t] of empty(name, kind, walk)) { mkdirSync(dirname(join(to, f)), { recursive: true }); writeFileSync(join(to, f), f.endsWith('.scene') ? scene(t) : t) } }
+/// What a game in a folder of its own has besides: the files of tools/agent/outside, by the names they get. What is there already stays.
+const OUTSIDE_FILES = { 'workspace.blood': 'workspace.blood', 'AGENTS.md': 'AGENTS.md', gitignore: '.gitignore' }
+export function writeOutside(to, name) { for (const [f, as] of Object.entries(OUTSIDE_FILES)) if (!existsSync(join(to, as))) writeFileSync(join(to, as), readFileSync(join(ROOT, 'tools/agent/outside', f), 'utf8').replaceAll('ENGINE', ENGINE).replace(/\bNAME\b/g, name)) }

@@ -2,14 +2,13 @@
 // art=comic-ink` reads library/styles/comic-ink.style. Whoever plays has no checkout, so without these the scene could not build the recipe there.
 // `k.effect("clang", "the sword hits metal")` leads to library/effects/hit_impact.vfx, which is laid at effects/hit_impact.vfx.
 //   node tools/library-files.mjs ASSETS OUT   writes OUT/library/… and says how many. tools/build-web.sh and tools/pack-assets.sh call it.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { plain, sources } from './wasm/held.mjs'
+import { plain, sources } from './wasm/held.mjs'; import { copy, files as below } from './files.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const STYLE = /^[ \t]*style\b[^#\n]*?\bart[ \t]*=[ \t]*(["']?)([a-z0-9-]+)(@\d+)?/gm
-const below = d => existsSync(d) ? readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? below(join(d, e.name)) : [join(d, e.name)]) : []
 /** The files of the library that the recipes below `assets` name, by their path from the root of the checkout. Only a game with scenes: code that builds recipes reads its files itself. */
 export function named(assets, root = ROOT) {
   const all = below(assets), out = new Set(); if (!all.some(f => f.endsWith('.scene'))) return []
@@ -61,12 +60,12 @@ export function worded(assets) {
   }
   return out
 }
-export const twin = (assets, to) => { for (const [from, f] of twins(assets)) { mkdirSync(join(to, dirname(f)), { recursive: true }); copyFileSync(from, join(to, f)) } }
+export const twin = (assets, to) => { for (const [from, f] of twins(assets)) copy(from, join(to, f)) }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [assets, to] = process.argv.slice(2); if (!to) { console.error('usage: node tools/library-files.mjs ASSETS OUT'); process.exit(2) }
-  const list = named(assets); for (const f of list) { mkdirSync(join(to, dirname(f)), { recursive: true }); copyFileSync(join(ROOT, f), join(to, f)) }
+  const list = named(assets); for (const f of list) copy(join(ROOT, f), join(to, f))
   twin(assets, to)
   // The game's own file of that name counts first.
-  const effects = shelved(worded(assets)).filter(n => !existsSync(join(assets, `effects/${n}.vfx`))); for (const n of effects) { mkdirSync(join(to, 'effects'), { recursive: true }); copyFileSync(join(ROOT, `library/effects/${n}.vfx`), join(to, `effects/${n}.vfx`)); list.push(`effects/${n}.vfx`) }
+  const effects = shelved(worded(assets)).filter(n => !existsSync(join(assets, `effects/${n}.vfx`))); for (const n of effects) { copy(join(ROOT, `library/effects/${n}.vfx`), join(to, `effects/${n}.vfx`)); list.push(`effects/${n}.vfx`) }
   if (list.length) console.log(`from the library: ${list.join(', ')}`)
 }

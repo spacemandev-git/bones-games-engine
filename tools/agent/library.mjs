@@ -1,9 +1,9 @@
 // The shared library: models, materials, decals, effects, sounds and tunes as small text files under library/, found by words, looked at and copied into games.
 // library/words/KIND.txt holds what people say about each ("name | words | one line"); library/index.json and the pictures are made from it and the files.
-import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join, basename, dirname, relative } from 'node:path'
-import { ROOT, Refusal, exec, inside, output, rel, game } from './core.mjs'
+import { ROOT, Refusal, bare, exec, inside, ours, output, rel, game } from './core.mjs'; import { copy } from '../files.mjs'
 import { build } from './build.mjs'
 import { program, saving } from './make.mjs'
 import { choiceFile } from './style.mjs'
@@ -111,7 +111,7 @@ async function reindex(ctx, only) {
 }
 /// Model files in and out, by the program behind tools/assets.sh. Runs in the workspace, where its cache is.
 async function shelf(ctx, args, to) {
-  const r = await exec(await build(ctx, 'assets_tool', false), args, ctx); return { ok: r.code === 0, text: [r.all.trim().replaceAll(ROOT + '/', '').slice(0, 16000), r.code === 0 && to && `saved ${rel(to)}`].filter(Boolean).join('\n') }
+  const r = await exec(await build(ctx, 'assets_tool', false), args, ctx); return { ok: r.code === 0, text: [bare(r.all.trim()).slice(0, 16000), r.code === 0 && to && `saved ${rel(to)}`].filter(Boolean).join('\n') }
 }
 const there = (p, what) => { const f = inside(p, ROOT, what); if (!existsSync(f)) throw new Refusal(`there is no ${what} ${p}`, 'check the path; it counts from the workspace'); return f }
 
@@ -135,13 +135,13 @@ export const LIBRARY = {
         case 'use': {
           must('a name from the library and a game, such as "barrel my_game"'); const l = w.split(/\s+/); if (l.length < 2) throw new Refusal('"use" needs a name and a game', `write: bones assets use ${w} GAME`); const g = game(l.pop()), e = named(l.join(' '))
           // What a recipe uses comes along, to the same places beside it.
-          const from = file(e.kind, e.name), all = (e.kind === 'models' ? usedBy(from) : [from]).map(f => { const to = join(ROOT, 'games', g, 'assets', e.kind === 'models' ? relative(dirname(from), f) : basename(f)), have = existsSync(to); inside(to, join(ROOT, 'games', g, 'assets'), 'file to copy'); return { f, to, have, same: have && readFileSync(to).equals(readFileSync(f)) } })
+          const from = file(e.kind, e.name), all = (e.kind === 'models' ? usedBy(from) : [from]).map(f => { const to = join(ROOT, 'games', g, 'assets', e.kind === 'models' ? relative(dirname(from), f) : basename(f)), have = existsSync(to); ours(inside(to, join(ROOT, 'games', g, 'assets'), 'file to copy')); return { f, to, have, same: have && readFileSync(to).equals(readFileSync(f)) } })
           for (const { to, have, same } of all) if (have && !same) throw new Refusal(`${rel(to)} exists and differs from the library's`, 'it was changed for this game: keep it, or delete it first')
-          for (const { f, to, same } of all) { mkdirSync(dirname(to), { recursive: true }); if (!same) copyFileSync(f, to) }
+          for (const { f, to, same } of all) if (!same) copy(f, to)
           return { text: `${all.map(({ to, same }) => `${same ? 'already there' : 'copied'}: ${rel(to)}`).join('\n')}\n${advice(e)}` }
         }
         case 'sheet': { const k = kindOf(w.toLowerCase()); if (!k) throw new Refusal(`"${w}" is not a kind`, `pick one of: ${Object.keys(KINDS).join(', ')}`); const f = join(HOME, 'thumbs', k + '.png'); if (!existsSync(f)) throw new Refusal(`there is no ${rel(f)} yet`, 'make it with: bones assets index'); return { text: `${index().filter(e => e.kind === k).map(e => e.name).join(', ')}\n${rel(f)}`, images: [f] } }
-        case 'index': { const k = w ? kindOf(w.toLowerCase()) : undefined; if (w && !k) throw new Refusal(`"${w}" is not a kind`, `pick one of: ${Object.keys(KINDS).join(', ')}, or none for all`); return reindex(ctx, k) }
+        case 'index': { ours(HOME); const k = w ? kindOf(w.toLowerCase()) : undefined; if (w && !k) throw new Refusal(`"${w}" is not a kind`, `pick one of: ${Object.keys(KINDS).join(', ')}, or none for all`); return reindex(ctx, k) }
         case 'check': must('model files'); return shelf(ctx, ['check', ...w.split(/\s+/).map(f => there(f, 'file'))])
         case 'info': must('a model file'); return shelf(ctx, ['info', there(w, 'file')])
         case 'convert': { must('a model file'); if (!a.save) throw new Refusal('"convert" needs save: the file to write'); const f = there(w, 'file'), to = saving(a.save, '.glb', '.fbx', '.obj', '.stl', '.ply'); return shelf(ctx, ['convert', f, to], to) }
