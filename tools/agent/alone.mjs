@@ -1,11 +1,13 @@
 // The compiler reads every package of a checkout before it builds one. A package whose files do not parse, whose package.blood is broken, or that names a game with a `main` in its deps, so stops
 // the builds of everybody. tools/blood asks here when a command about one package failed: when all that was named lies in packages which that one does not need, it is run again in a copy of the
 // checkout that holds only what it needs. There is one such copy, build/agent/alone, so that the compiler's store for it is used again; it begins with what the checkout has built already.
+// For a game outside the engine every command runs in such a copy (place.mjs says why): `node tools/agent/alone.mjs --place ARGS…` brings it up to date and prints where it is.
 //   node tools/agent/alone.mjs FOLDER ARGS…   FOLDER/out and FOLDER/err are what `blood ARGS` said. FOLDER/again is there when it was run again, and the exit code is that run's;
 // without it the fault is its own, or nobody can tell, and what was said holds
 import '../windows.mjs'
-import { spawn } from 'node:child_process'; import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'; import { join, resolve } from 'node:path'
-import { ROOT, lock } from './core.mjs'
+import { spawn } from 'node:child_process'; import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'; import { dirname, join, resolve, sep } from 'node:path'
+import { createHash } from 'node:crypto'
+import { ENGINE, HOME, ROOT, lock, real } from './core.mjs'
 
 export const ALONE = 'build/agent/alone'
 const text = f => { try { return readFileSync(f, 'utf8') } catch { return '' } }
@@ -34,24 +36,37 @@ export function others(all, own, said, root = ROOT) {
 }
 /// Brings that copy to what the checkout is at this moment: these packages of `all`, as hard links. A file that was deleted is gone from it, and one that an editor replaced is the new one. The
 /// folder itself stays, for the compiler empties its store for one that was made again. It only reads there; what it may write (the lock of packages) is a copy of its own. Gives the number of files.
-export function linked(own, all, root = ROOT) {
-  const to = join(root, ALONE), stat = f => lstatSync(f, { throwIfNoEntry: false }), keep = new Set(own.flatMap(p => p.dir.split('/').map((_, i, l) => l.slice(0, i + 1).join('/')))); mkdirSync(to, { recursive: true }); let n = 0
-  const sweep = d => { for (const e of readdirSync(join(to, d), { withFileTypes: true })) { const f = d + e.name; if (!keep.has(f)) rmSync(join(to, f), { recursive: true, force: true }); else if (!own.some(p => p.dir === f)) sweep(f + '/') } }; sweep('')
+/// On another disk, or for files of another user, copies stand for the links. `beside`: other files and folders of the checkout that tests may read, as links; the compiler does not look there.
+export function linked(own, all, root = ROOT, to = join(root, ALONE), beside = []) {
+  const stat = f => lstatSync(f, { throwIfNoEntry: false }), keep = new Set([...own.flatMap(p => p.dir.split('/').map((_, i, l) => l.slice(0, i + 1).join('/'))), ...beside, 'package.lock', 'workspace.blood']), write = (f, t) => { if (text(join(to, f)) !== t) writeFileSync(join(to, f), t) }; mkdirSync(to, { recursive: true }); let n = 0
+  const sweep = d => { for (const e of readdirSync(join(to, d), { withFileTypes: true })) { const f = d + e.name; if (!keep.has(f)) rmSync(join(to, f), { recursive: true, force: true }); else if (e.isDirectory() && !own.some(p => p.dir === f)) sweep(f + '/') } }; sweep('')
   const walk = (from, into) => { mkdirSync(into, { recursive: true }); const left = new Set(readdirSync(into))
-    for (const e of readdirSync(from, { withFileTypes: true })) { const a = join(from, e.name), b = join(into, e.name), dir = e.isDirectory(); if (dir ? /^(node_modules|build|\.git)$/.test(e.name) : !e.isFile()) continue
+    for (const e of readdirSync(from, { withFileTypes: true })) { const a = join(from, e.name), b = join(into, e.name), dir = e.isDirectory(); if (dir ? /^(node_modules|build|\.git|\.blood)$/.test(e.name) || existsSync(join(a, 'package.blood')) : !e.isFile() || HOME && e.name === 'workspace.blood') continue
       const was = left.delete(e.name) && stat(b); if (dir) { if (was && !was.isDirectory()) rmSync(b); walk(a, b); continue }
-      n++; const is = stat(a); if (was && was.ino === is?.ino && was.dev === is.dev) continue
-      if (was) rmSync(b, { recursive: true }); try { linkSync(a, b) } catch { copyFileSync(a, b) } }
+      n++; const is = stat(a); if (was && (was.ino === is?.ino && was.dev === is.dev || was.size === is?.size && was.mtimeMs === is.mtimeMs)) continue
+      if (was) rmSync(b, { recursive: true }); try { linkSync(a, b) } catch { copyFileSync(a, b); utimesSync(b, is.atimeMs / 1000, is.mtimeMs / 1000) } }
     for (const f of left) rmSync(join(into, f), { recursive: true, force: true }) }
   for (const { dir } of own) walk(join(root, dir), join(to, dir))
   // The compiler refuses a lock with a library that nobody here asks for. One that no package of the checkout names is needed by another library, and stays.
   const names = ps => new Set(ps.flatMap(p => p.deps)), here = names(own), any = names(all)
-  if (existsSync(join(root, 'package.lock'))) writeFileSync(join(to, 'package.lock'), text(join(root, 'package.lock')).replace(/^ *LockedDep \{\n[^]*?\n *\}\n/gm, b => { const n = /name: "([^"]+)"/.exec(b)?.[1]; return here.has(n) || !any.has(n) ? b : '' }))
+  if (existsSync(join(root, 'package.lock'))) write('package.lock', text(join(root, 'package.lock')).replace(/^ *LockedDep \{\n[^]*?\n *\}\n/gm, b => { const n = /name: "([^"]+)"/.exec(b)?.[1]; return here.has(n) || !any.has(n) ? b : '' }))
   const toolchain = /toolchain: "[^"]+", /.exec(text(join(root, 'workspace.blood')))?.[0] ?? ''
-  writeFileSync(join(to, 'workspace.blood'), `Workspace { ${toolchain}members: [${own.map(p => `"${p.dir}"`).join(', ')}] }\n`); return n
+  for (const f of beside) if (!stat(join(to, f))) symlinkSync(real(join(root, f)), join(to, f), 'junction')
+  write('workspace.blood', `Workspace { ${toolchain}members: [${own.map(p => `"${p.dir}"`).join(', ')}] }\n`); return n
 }
 
-if (import.meta.main) {
+/// The copy in which a command about a game outside the engine runs. There is one for each such folder, with the whole engine and the games in it, so that they do not wait for each other, and one for all
+/// of them for the programs of the engine (studio …), which then are built once. What was asked for once stays in it: a command that runs there meanwhile must not lose a package.
+export async function place(args, all = members()) {
+  const theirs = p => /^games\//.test(p.dir) && !real(join(ROOT, p.dir)).startsWith(ENGINE + sep), asked = about(all, args), shared = asked && /^(games|tools)\//.test(asked.dir) && !needed(all, asked).some(theirs)
+  const to = shared ? join(dirname(ROOT), `engine-${createHash('sha256').update(ENGINE).digest('hex').slice(0, 16)}`) : join(ROOT, 'blood'); mkdirSync(to, { recursive: true })
+  return lock(`${to}.lock`, () => {
+    const own = new Set([...all.filter(p => /^(engine|organs)\//.test(p.dir) || existsSync(join(to, p.dir, 'package.blood')) || !shared && theirs(p)), ...asked ? [asked] : []]); for (const p of [...own]) for (const q of needed(all, p)) own.add(q)
+    linked([...own].sort((a, b) => a.dir < b.dir ? -1 : 1), all, ROOT, to, ['library', 'docs']); return to
+  })
+}
+if (import.meta.main && process.argv[2] === '--place') { const args = process.argv.slice(3); console.log(await place(args[0] === '--slot' ? args.slice(2) : args)) }
+else if (import.meta.main) {
   const [told, ...args] = process.argv.slice(2); if (args[0] === '--slot') args.splice(0, 2)  // tools/blood puts it there and does so again
   const all = members(), own = resolve('.') === ROOT ? about(all, args) : null, why = own && others(all, own, text(join(told, 'out')) + '\n' + text(join(told, 'err')))
   if (!why) process.exit(0)

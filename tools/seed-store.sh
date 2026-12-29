@@ -9,16 +9,18 @@ slot=${1:-}; name=null; [ -z "$slot" ] || name="\"$slot\""; ws=${BLOOD_CACHE_DIR
 id=$(ls -di . | awk '{ print $1 }'); own() { grep -lsE "\"slot\":$name,\"physical_path\":\"$here\",.*\"low\":$id[,}]" "$ws"/*/origin; }
 ! own >/dev/null || exit 0
 if command -v lockf >/dev/null; then lock="lockf -k -s -t 0"; elif command -v flock >/dev/null; then lock="flock -n"; else exit 0; fi
-mine=$(git rev-parse HEAD:engine 2>/dev/null) || exit 0
+# The copy for games outside the engine (tools/agent/alone.mjs) is no checkout: it is as near as the engine it was made from.
+of() { if [ -L "$1/library" ]; then dirname "$(readlink -f "$1/library")"; else echo "$1"; fi; }; e=$(of .)
+mine=$(git -C "$e" rev-parse HEAD:engine 2>/dev/null) || exit 0
 free=$(df -Pk "$ws" | awk 'NR == 2 { print $4 }')  # KB
 blood ${slot:+--slot "$slot"} load --stage-only . >/dev/null 2>&1 || exit 0
 new=$(own) && new=$(ls -d "${new%/origin}"/f*/ | tail -1) && new=${new%/} || exit 0
-t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; git ls-tree -r HEAD:engine | sort > "$t/mine"
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; git -C "$e" ls-tree -r HEAD:engine | sort > "$t/mine"
 # Nearest first, by 25 files of the engine that differ; then one of the same name, which has built the same kind of thing; then one in which everything was checked, for that carries over best,
 # also after changes (it leaves a memo of about 200 MB, one game under 100); then the largest, which has built the most.
 for o in "$ws"/*/origin; do
   from=${o%/origin}/${new##*/}; [ "$from" != "$new" ] && [ -d "$from" ] || continue
-  p=$(sed 's/.*"physical_path":"\([^"]*\)".*/\1/' "$o"); its=$(git -C "$p" rev-parse HEAD:engine 2>/dev/null) || continue
+  p=$(sed 's/.*"physical_path":"\([^"]*\)".*/\1/' "$o"); p=$(of "$p"); its=$(git -C "$p" rev-parse HEAD:engine 2>/dev/null) || continue
   # A store for the tests of one game (tools/agent/build.mjs) goes on only from the same: what others knew first would stay in its way.
   case $slot in *tests*) grep -q "\"slot\":$name," "$o" || continue ;; esac
   far=0; [ "$its" = "$mine" ] || { git -C "$p" ls-tree -r HEAD:engine | sort > "$t/its"; far=$(comm -13 "$t/mine" "$t/its" | wc -l); }

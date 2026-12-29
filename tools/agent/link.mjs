@@ -5,9 +5,9 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { connect as dial } from 'node:net'
 import { randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { join, basename, dirname, relative } from 'node:path'
+import { join, basename, dirname } from 'node:path'
 import { existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, statSync, writeFileSync, rmSync, readdirSync, lstatSync, realpathSync } from 'node:fs'
-import { ROOT, Refusal, sleep, alive, killGroup, hasAgent, mute } from './core.mjs'
+import { ROOT, Refusal, sleep, alive, killGroup, hasAgent, mute, rel } from './core.mjs'
 import { chunks, shown } from './script.mjs'
 
 // On Linux `ps` counts the start back from the clock on the wall, and says another second when that clock is set. The kernel's own count since the start of the machine stays.
@@ -30,7 +30,7 @@ export class Heard {
 export function logged(lines, r, keep, n = 6) {
   if (!lines.length) return ''; let file = ''; if (keep) try { writeFileSync(keep, wholeLog(r)); file = keep } catch {}
   const t = k => `${(k / 60).toFixed(1)} s`.padStart(7), cut = l => l.length > 160 ? l.slice(0, 157) + '…' : l
-  return `\nlogged by the game${lines.length > n ? `, the last ${n} of ${lines.length} lines` : ""}, with the time of the game:\n${lines.slice(-n).map(([k, l]) => `${t(k)}  ${cut(l)}`).join('\n')}${file ? `\nthe whole log: ${relative(ROOT, file)}` : keep === null ? `\nall of it: bones log ${r.game}` : ''}`
+  return `\nlogged by the game${lines.length > n ? `, the last ${n} of ${lines.length} lines` : ""}, with the time of the game:\n${lines.slice(-n).map(([k, l]) => `${t(k)}  ${cut(l)}`).join('\n')}${file ? `\nthe whole log: ${rel(file)}` : keep === null ? `\nall of it: bones log ${r.game}` : ''}`
 }
 /// The same from the console of a page, whose lines are "+812ms log text".
 export function loggedOnPage(text, file, n = 6) {

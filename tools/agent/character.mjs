@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync
 import { join, dirname } from 'node:path'
 import { ROOT, Refusal, inside, output, rel, games, game } from './core.mjs'
 import { program, saving } from './make.mjs'
+import { room } from './build.mjs'
 import { load, save, sheet, shrink } from './png.mjs'
 import { brief } from './told.mjs'
 import { advised, elsewhere, lookOf, told as wearing } from './wear.mjs'
@@ -312,11 +313,10 @@ export const CHARACTER = {
       switch (a.do) {
         case 'new': {
           const n = a.what ?? ''; if (!/^[a-z][a-z0-9_]{1,30}$/.test(n)) throw new Refusal(`"${n}" cannot be a game name`, 'use small letters, digits and _, starting with a letter: bones character new hero')
-          if (existsSync(join(ROOT, 'games', n)) || existsSync(join(ROOT, 'engine', n)) || ['math', 'image', 'std', 'main'].includes(n)) throw new Refusal(`the name "${n}" is taken`, 'pick another')
           const text = a.say ? a.say.split(/[;\n]/).map(l => l.trim()).filter(Boolean).join('\n') : FIRST[a.look ?? 'real']
           if (WILD.test(text)) throw new Refusal('new makes a game with a person in it', 'an animal is looked at without a game (bones character sheet "red fox"), and docs/CHARACTERS.md#creatures shows the lines that put it into yours')
           if (text.includes('"""') || /[\\$]/.test(text)) throw new Refusal('a recipe holds no quotes, $ or \\'); const out = shot(ctx, n, a.out); await draw(ctx, [{ name: n, text }], ['three', 'back', 'portrait'].map(v => cell(v, 0)), out, 420, 560, 3)
-          const d = join(ROOT, 'games', n); mkdirSync(d, { recursive: true }); writeFileSync(join(d, 'hero.blood'), HERO(n, text)); writeFileSync(join(d, n + '.blood'), GAME(n)); writeFileSync(join(d, 'package.blood'), PACKAGE(n))
+          const d = room(n); writeFileSync(join(d, 'hero.blood'), HERO(n, text)); writeFileSync(join(d, n + '.blood'), GAME(n)); writeFileSync(join(d, 'package.blood'), PACKAGE(n))
           writeFileSync(join(d, 'README.md'), `# ${n}\n\nOne character, made from the text in hero.blood. \`tools/bones character sheet ${n}\` shows it from all sides, \`tools/bones run ${n} --window\` opens it.\n`)
           return { text: `made games/${n}: the character is the text in games/${n}/hero.blood\nnext: change a line, then: bones character sheet ${n}; when it looks right: bones character check ${n}\nwords: bones character words, names: bones character list, guide: docs/CHARACTERS.md\n${rel(out)}`, images: [out] }
         }

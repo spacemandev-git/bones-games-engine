@@ -1,11 +1,20 @@
 // Shared ground: the workspace, refusals, sessions, locks, child processes.
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { mkdirSync, lstatSync, readdirSync, readFileSync, existsSync, realpathSync, writeFileSync, openSync, closeSync, rmSync, statSync, renameSync, linkSync } from 'node:fs'
-import { join, resolve, dirname, relative, isAbsolute, sep } from 'node:path'
+import { join, resolve, dirname, relative, isAbsolute, normalize, sep } from 'node:path'
 import { createHash } from 'node:crypto'; import { fileURLToPath } from 'node:url'
-import { loadavg, availableParallelism } from 'node:os'
+import { loadavg, availableParallelism } from 'node:os'; import { files } from '../files.mjs'
 
-export const ROOT = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '../..'))
+/** The folder of the engine these tools belong to. */
+export const ENGINE = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '../..'))
+/** Where everything lies as it does in the engine: its own folder, or for a game elsewhere the workspace that place.mjs made for it. */
+export const ROOT = process.env.BONES_PLACE || ENGINE
+/** The folder of such a game, or of the workspace it is in; '' for games of the engine. */
+export const HOME = process.env.BONES_PLACE ? readFileSync(join(ROOT, 'place'), 'utf8') : ''
+const under = (f, d) => f === d || f.startsWith(d + sep), build = join(HOME || ROOT, 'build')
+/// Folders that such a workspace only links to, and what they are called in it; the longest first.
+let known; export const relink = () => { known = undefined }
+const links = () => known ??= [[build, 'build'], ...readdirSync(join(ROOT, 'games')).map(n => [real(join(ROOT, 'games', n)), `games/${n}`]).filter(([d]) => under(d, HOME) && !under(d, ENGINE)).sort((a, b) => b[0].length - a[0].length), [ENGINE, '']]
 /** The version of the engine this copy holds. */
 export const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version
 export const sleep = ms => new Promise(r => setTimeout(r, ms))
@@ -24,7 +33,7 @@ export function nearest(word, list) {
 /// The session of a command that names none: the one that this assistant has used in this checkout within two hours, else `main`, for a variable set in one shell is gone in the next. Whoever has used
 /// several (its helpers have theirs) gets `main` too, and is told; so is whoever shares a session with another assistant. Assistants are told apart by what their shells know of the conversation.
 /// Beside the builds of a session lies who used it, when, and when that one was last told of it (by.json): a note comes once in half an hour, not with every command.
-export function here(env = process.env, base = join(ROOT, 'build/agent'), say = console.error, now = Date.now()) {
+export function here(env = process.env, base = join(build, 'agent'), say = console.error, now = Date.now()) {
   const id = env.CLAUDE_CODE_SESSION_ID || env.CODEX_THREAD_ID || '', who = id ? createHash('sha256').update(id).digest('hex').slice(0, 12) : 'somebody', file = n => join(base, n, 'by.json')
   const by = n => { try { return JSON.parse(readFileSync(file(n), 'utf8')) } catch { return {} } }, lately = t => now - t < 7200000, notes = []
   let name = env.BONES_SESSION; if (name && !SESSION.test(name)) return name
@@ -42,28 +51,37 @@ const SESSION = /^[A-Za-z0-9_-]{1,40}$/
 export class Session {
   constructor(name = here()) {
     if (!SESSION.test(name)) throw new Refusal(`"${name}" is not a session name`, 'use letters, digits, - and _ in BONES_SESSION')
-    this.name = name; this.dir = join(ROOT, 'build/agent', name)
+    this.name = name; this.dir = join(build, 'agent', name)
   }
   path(...p) { const f = join(this.dir, ...p); mkdirSync(dirname(f), { recursive: true }); return f }
 }
 /** A path as it is written in messages and compared with patterns: from the workspace, with slashes on Windows too. */
-export const rel = p => relative(ROOT, p).replaceAll(sep, '/')
+export const rel = p => { const [d, as] = HOME && links().find(x => under(p, x[0])) || [ROOT, '']; return [as, relative(d, p)].filter(Boolean).join('/').replaceAll(sep, '/') }
 /** An argument for a program of ours, which takes the name of a file from behind the last slash: paths of the workspace have slashes on Windows too. */
 export const slashed = a => sep === '\\' && a.includes(ROOT) ? a.replaceAll(sep, '/') : a
 /** What such a program said, with paths from the workspace. */
-export const bare = text => text.replaceAll(ROOT + sep, '').replaceAll(ROOT.replaceAll(sep, '/') + '/', '')
+export const bare = text => [[ROOT, ''], ...HOME ? links() : []].reduce((t, [d, as]) => [d + sep, d.replaceAll(sep, '/') + '/'].reduce((t, x) => t.replaceAll(x, as && as + '/'), t), text)
+/** The game whose folder this is; undefined for the engine and for a folder with several. */
+export const theOne = () => HOME ? links().find(x => x[0] === HOME)?.[1].slice(6) : undefined
+/** An answer for somebody who stands in the folder of the game: its files by their names there. */
+export const said = text => HOME ? links().filter(x => x[1].startsWith('games/')).reduce((t, [d, as]) => t.replace(new RegExp(`(?<![\\w./-])${as}/`, 'g'), under(d, HOME) && d !== HOME ? relative(HOME, d).replaceAll(sep, '/') + '/' : ''), text) : text
 
-/// Resolves a path from an argument and refuses anything outside `base`, also through symbolic links.
+/// Where a path leads, through all links, also when the end of it is not there yet.
+export function real(p) { const f = resolve(p); try { return realpathSync(f) } catch { return dirname(f) === f ? f : join(real(dirname(f)), relative(dirname(f), f)) } }
+/// What somebody means who stands in the folder of a game elsewhere: a file there, else one of the engine or of build/, else one that is to be made there.
+function meant(p) { if (!HOME || existsSync(resolve(HOME, p))) return resolve(HOME || ROOT, p); const top = normalize(p).split(sep)[0]; return top !== '..' && existsSync(join(ROOT, top)) ? resolve(ROOT, p) : resolve(HOME, p) }
+/// Refuses a file or folder of the engine to those who want to write there for a game elsewhere.
+export function ours(f, p = rel(f)) { if (HOME && under(real(f), ENGINE)) throw new Refusal(`"${p}" belongs to the engine, which is only read from here`, `write into ${HOME}, for instance under assets/ or build/`); return f }
+/// Resolves a path from an argument and refuses anything outside `base`, also through symbolic links. For a game elsewhere the workspace is its folder, and the engine to read from.
 export function inside(p, base = ROOT, what = 'path') {
   if (typeof p !== 'string' || !p || p.includes('\0')) throw new Refusal(`${what} is empty or malformed`, 'give a path inside the workspace')
-  const full = resolve(ROOT, p), there = f => { try { lstatSync(f); return true } catch { return false } }; let top = full; const tail = [], out = () => { throw new Refusal(`${what} "${p}" is outside ${rel(base) || 'the workspace'}`, `use a path under ${rel(base) || ROOT}`) }
+  const full = meant(p), there = f => { try { lstatSync(f); return true } catch { return false } }; let top = full; const tail = [], out = () => { throw new Refusal(`${what} "${p}" is outside ${rel(base) || 'the workspace'}`, `use a path under ${rel(base) || HOME || ROOT}`) }
   // On Windows a path may begin with a drive that is not there: nothing is above it.
   while (!there(top)) { if (dirname(top) === top) out(); tail.unshift(top.slice(dirname(top).length).replace(/^[/\\]/, '')); top = dirname(top) }
   // A link to something that does not exist yet would be followed by whoever writes it.
   if (!existsSync(top)) throw new Refusal(`${what} "${p}" goes through a link that leads nowhere`, `remove ${rel(top)}`)
-  const real = join(realpathSync(top), ...tail), r = relative(existsSync(base) ? realpathSync(base) : base, real)
-  if (r === '..' || r.startsWith('..' + sep) || isAbsolute(r)) out()
-  return real
+  const at = join(realpathSync(top), ...tail); if (![real(base), ...HOME && base === ROOT ? [HOME, ENGINE] : []].some(b => under(at, b))) out()
+  return at
 }
 /// Where a tool may write a file an assistant names: under build/, with the right ending.
 export function output(p, ext) {
@@ -106,15 +124,15 @@ export function mute(g, seen = new Set()) {
 /// The file names a value may hold: all of it, and its parts, since a game may split a list where it likes ("a.vfx,b.vfx").
 const names = s => [s, ...s.replaceAll(ROOT + sep, '').replaceAll(ROOT + '/', '').split(/[\s,;|=]+|:(?!\/\/)/).filter(p => p && !/^[/\\]+$/.test(p))]
 /// Does a file of the game itself ask for this setting?
-export const reads = (g, name) => readdirSync(join(ROOT, 'games', g), { recursive: true }).some(f => f.endsWith('.blood') && readFileSync(join(ROOT, 'games', g, f), 'utf8').includes(`env("${name}")`))
+export const reads = (g, name) => files(join(ROOT, 'games', g)).some(f => f.endsWith('.blood') && readFileSync(f, 'utf8').includes(`env("${name}")`))
 /// Does it ask for the action of this name, as `actions.pressed("use")`?
-export const asks = (g, name) => readdirSync(join(ROOT, 'games', g), { recursive: true }).some(f => f.endsWith('.blood') && [...readFileSync(join(ROOT, 'games', g, f), 'utf8').matchAll(/\.(?:pressed|held|released|buffered|value)\("([^"]+)"/g)].some(m => m[1] === name))
+export const asks = (g, name) => files(join(ROOT, 'games', g)).some(f => f.endsWith('.blood') && [...readFileSync(f, 'utf8').matchAll(/\.(?:pressed|held|released|buffered|value)\("([^"]+)"/g)].some(m => m[1] === name))
 /// Settings a caller may pass to a game: only names some source file asks for, so a typo is caught and nothing else gets through.
 const OURS = /^(BONES_LINK|BONES_LINK_TOKEN|BONES_LINK_IDLE|BONES_PAUSED|BONES_SHOT|BONES_SCRIPT|BONES_FRAMES|BONES_HEADLESS|BONES_SAVE|BONES_ASSETS|BONES_LAZY|BONES_DRAW)$/
 export function settings(g, env = {}) {
   if (typeof env !== 'object' || env === null || Array.isArray(env)) throw new Refusal('env must be an object of names and texts')
   const known = new Set(['BONES_SIZE', 'BONES_GPU'])
-  const scan = d => { for (const e of readdirSync(d, { withFileTypes: true })) if (e.isDirectory()) scan(join(d, e.name)); else if (e.name.endsWith('.blood')) for (const m of readFileSync(join(d, e.name), 'utf8').matchAll(/\benv\("([A-Z][A-Z0-9_]*)"/g)) known.add(m[1]) }
+  const scan = d => { for (const f of files(d)) if (f.endsWith('.blood')) for (const m of readFileSync(f, 'utf8').matchAll(/\benv\("([A-Z][A-Z0-9_]*)"/g)) known.add(m[1]) }
   scan(join(ROOT, 'games', g)); if (Object.keys(env).length) for (const p of packages()) if (!p.startsWith('games/')) scan(join(ROOT, p))
   const out = {}
   for (const [k, v] of Object.entries(env)) {
@@ -122,7 +140,8 @@ export function settings(g, env = {}) {
     if (!known.has(k)) throw new Refusal(`${g} reads no setting named ${k}`, `it reads: ${[...known].filter(x => !OURS.test(x)).join(', ')}`)
     const s = String(v); if (s.length > 1000 || s.includes('\0')) throw new Refusal(`the value of ${k} is too long`)
     // Many settings name a file to read or write, such as BONES_RECORD; which ones, only the game knows.
-    if (s) for (const p of names(s)) inside(p, ROOT, `the value of ${k}`); out[k] = s
+    if (s) for (const p of names(s)) { const f = inside(p, ROOT, `the value of ${k}`); if (!existsSync(f)) ours(f, p) }
+    out[k] = HOME && s && existsSync(resolve(HOME, s)) ? resolve(HOME, s) : s
   }
   return out
 }
@@ -153,9 +172,9 @@ export function exec(cmd, args, { env = {}, timeout = 600000, limit = 400000, si
   })
 }
 
-/// Holds build/agent/locks/NAME while `f` runs. Waits for another live holder, until `signal` cancels; takes over from a dead one.
+/// Holds build/agent/locks/NAME, or a file of that whole path, while `f` runs. Waits for another live holder, until `signal` cancels; takes over from a dead one.
 export async function lock(name, f, { wait = 600000, signal } = {}) {
-  const file = join(ROOT, 'build/agent/locks', name.replace(/[^A-Za-z0-9_.-]/g, '_')); mkdirSync(dirname(file), { recursive: true })
+  const file = isAbsolute(name) ? name : join(build, 'agent/locks', name.replace(/[^A-Za-z0-9_.-]/g, '_')); mkdirSync(dirname(file), { recursive: true })
   for (const t0 = Date.now(); ;) {
     if (signal?.aborted) throw new Refusal('cancelled')
     try { const fd = openSync(file, 'wx'); writeFileSync(fd, String(process.pid)); closeSync(fd); break } catch (e) { if (!/^(EEXIST|EPERM|EBUSY)$/.test(e.code)) throw e }

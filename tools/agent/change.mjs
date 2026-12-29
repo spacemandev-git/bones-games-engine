@@ -3,13 +3,13 @@
 // It reads and builds nothing but text; what it cannot tell it leaves out.
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { files as walk } from '../files.mjs'
 import { ROOT, Refusal, game as gameOf } from './core.mjs'
 import { all, found, told } from './api.mjs'
 import { SMALL, stem } from './search.mjs'
 import { answer } from './idea.mjs'
 import { meant, listed } from './names.mjs'
 
-const walk = d => { try { return readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]) } catch { return [] } }
 /// Words that say nothing about where to look.
 const DULL = new Set('change make add game want need very little bit should would could please when then than that this with into from have has better give gets let also and but for the its his her their second first one two new now can may must not only too play plays playing background feel feels put set get turn show way much some there right wrong really just instead different other another while during always never still'.split(' '))
 /// Words of degree and direction. Alone they name nothing: they turn into the setting they mean for the thing beside them.

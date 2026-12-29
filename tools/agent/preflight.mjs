@@ -1,6 +1,6 @@
 // `bones preflight GAME`: everything that should be true before somebody else plays a game, in one report.
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { join } from 'node:path'; import { files as walk } from '../files.mjs'
 import { ROOT, Refusal, game, hasAgent, rel, busy } from './core.mjs'
 import * as blood from './build.mjs'
 import { program, scenesOf } from './make.mjs'
@@ -11,7 +11,6 @@ import { load, save, sheet, suspicious, shrink } from './png.mjs'
 
 const SIZES = [['1280x720', 'window'], ['3440x1440', 'ultrawide'], ['1024x768', '4:3'], ['844x390', 'phone'], ['390x844', 'phone, upright']]
 const PARTS = ['code', 'scenes', 'assets', 'sounds', 'native', 'browser', 'interface', 'weight']
-const walk = d => existsSync(d) ? readdirSync(d, { recursive: true }).map(f => join(d, f)).filter(f => statSync(f).isFile()) : []
 /// Runs `f` over a list, at most `n` at once: the machine is shared.
 async function some(list, n, f) { const out = []; let i = 0; await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length) { const k = i++; out[k] = await f(list[k]) } })); return out }
 /// The files and sounds a game names, read from its scenes and its source.
