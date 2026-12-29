@@ -170,7 +170,7 @@ build/plaza-server --lan --tell http://127.0.0.1:4318
 | `realm.journey`, `realm.roads` | with [zones](ZONES.md): how long until the other zone has somebody for sure; neighbours that can be reached |
 | `realm.trouble` | an error, once when it begins, with its `kind`: `disk`, `disk_slow`, `unsaved` (at the end), `clock` (went back), `road` (closed), `network` |
 
-One login, one save and one change of zone in 100 also comes as a trace.
+A name that is missing was never above 0. One login, one save and one change of zone in 100 also comes as a trace.
 - **Nothing about players**: no names, numbers of accounts or players, chat, addresses or paths, and no sentence of the log, for that can hold any of them. What does go along is the name and version of your game and a number for this run of the server.
 - **Only near**: this machine or a network of your own (`10.…`, `172.16.…` to `172.31.…`, `192.168.…`, `100.64.…` to `100.127.…`), by address or name, in plain HTTP. Any other address is refused at the start. To send it further, let the Collector do that: it has TLS and passwords.
 - **It never holds up the world.** A thread of its own carries the letters, one at a time, for at most 3 s each. When nobody takes them the log says so once, some wait, and what is too much is left out. The sums run on, so nothing is missing in them later. At its end the server waits up to half a second for the last letter.
