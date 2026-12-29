@@ -1,0 +1,279 @@
+namespace sculpt
+
+// The grid under the net of one part. A part of three metres with cells of 2.5 mm has 800 million of them, and its surface runs through a few in a hundred: so cells
+// lie in blocks of 16 a side, and only blocks near the surface hold numbers. Blocks and slices are worked out side by side and read in one order,
+// so that the net is the same whatever the number of threads.
+
+const IN_BLOCK: u64 = 16
+/// `d`: the distances at its cells; empty where all of it lies on one side, which `all` then tells. `mixed`: the surface runs through it. `busy`: or beside it.
+@derive(std.Default)
+struct Block { d: Vec<f32> = [], all: f32 = 0.0, mixed: bool = false, busy: bool = false }
+struct Cells { o: math.Vec3, cell: f32, nx: u64, ny: u64, nz: u64, bx: u64, by: u64, bz: u64, b: Vec<Block> = [] }
+fn Cells.of(lo: math.Vec3, hi: math.Vec3, cell: f32) -> Cells {
+    let s = hi.sub(lo).scale(1.0 / cell)
+    let (nx, ny, nz) = (s.x.ceil().to_u64() + 5, s.y.ceil().to_u64() + 5, s.z.ceil().to_u64() + 5)
+    Cells { o: lo.sub(math.Vec3.splat(cell * 2.0)), cell, nx, ny, nz, bx: (nx + IN_BLOCK - 1) / IN_BLOCK, by: (ny + IN_BLOCK - 1) / IN_BLOCK, bz: (nz + IN_BLOCK - 1) / IN_BLOCK }
+}
+fn Cells.place(g: Cells, x: u64, y: u64, z: u64) -> math.Vec3 { g.o.add(v3(x.to_f32(), y.to_f32(), z.to_f32()).scale(g.cell)) }
+@inline fn Cells.at(g: Cells, x: u64, y: u64, z: u64) -> f32 {
+    let b = g.b[((z >> 4) * g.by + (y >> 4)) * g.bx + (x >> 4)]
+    if b.d.is_empty() { b.all } else { b.d[(z & 15) << 8 | (y & 15) << 4 | (x & 15)] }
+}
+/// The distances of block `i` of a grid. Places far from the surface take the distance of a neighbour: only the side counts there.
+fn Recipe.block(r: Recipe, k: u64, g: Cells, i: u64, least: f32, all: f32) -> Block {
+    let (x0, y0, z0, cell) = (i % g.bx * IN_BLOCK, i / g.bx % g.by * IN_BLOCK, i / (g.bx * g.by) * IN_BLOCK, g.cell)
+    let mid = g.o.add(v3(x0.to_f32() + 7.5, y0.to_f32() + 7.5, z0.to_f32() + 7.5).scale(cell))
+    let (m, most) = (r.distance(k, mid, least), r.slack_near(k, least, mid, cell * 16.0, all))
+    if m.abs() > cell * 21.0 + most { return Block { all: m } }
+    let o = Block { d: Vec.filled(IN_BLOCK * IN_BLOCK * IN_BLOCK, m) }
+    let (some, whole) = (false, true)
+    for c in 0..64u64 {
+        let (x, y, z) = (x0 + (c & 3) * 4, y0 + (c >> 2 & 3) * 4, z0 + (c >> 4) * 4)
+        if x >= g.nx || y >= g.ny || z >= g.nz { continue }
+        let mid = g.o.add(v3(x.to_f32() + 1.5, y.to_f32() + 1.5, z.to_f32() + 1.5).scale(cell))
+        let (m, slack) = (r.distance(k, mid, least), r.slack_near(k, least, mid, cell * 5.0, most))
+        let far = m.abs() > cell * 5.2 + slack
+        for e in 0..8u64 {
+            let (i0, j0, k0) = (x + (e & 1) * 2, y + (e >> 1 & 1) * 2, z + (e >> 2) * 2)
+            if i0 >= g.nx || j0 >= g.ny || k0 >= g.nz { continue }
+            // Halves once more.
+            let (d, off) = (m, far)
+            if !far { d = r.distance(k, g.o.add(v3(i0.to_f32() + 0.5, j0.to_f32() + 0.5, k0.to_f32() + 0.5).scale(cell)), least); off = d.abs() > cell * 2.6 + slack }
+            for w in k0..std.num.min(k0 + 2, g.nz) { for v in j0..std.num.min(j0 + 2, g.ny) { for u in i0..std.num.min(i0 + 2, g.nx) {
+                let q = if off { d } else { r.distance(k, g.place(u, v, w), least) }
+                o.d[(w & 15) << 8 | (v & 15) << 4 | (u & 15)] = q
+                if q < 0.0 { some = true } else { whole = false }
+            } } }
+        }
+    }
+    o.mixed = some && !whole
+    o.all = if some { -1.0 } else { 1.0 }
+    o
+}
+/// Whether the surface runs just between two blocks, of which the first lies on one side: `b` comes behind it along `ax`, or before it.
+fn Block.meets(a: Block, b: Block, ax: u32, behind: bool) -> bool {
+    if !b.mixed { return (a.all < 0.0) != (b.all < 0.0) }
+    let at: u64 = if behind { 0 } else { 15 }
+    for v in 0..IN_BLOCK { for u in 0..IN_BLOCK {
+        let i = if ax == 0 { v << 8 | u << 4 | at } else if ax == 1 { v << 8 | at << 4 | u } else { at << 8 | v << 4 | u }
+        if (b.d[i] < 0.0) != (a.all < 0.0) { return true }
+    } }
+    false
+}
+/// Lets go of the numbers in layer `z` of blocks that nobody will ask for: those of blocks on one side that no edge through the surface leaves.
+fn Cells.slim(mut g: Cells, z: u64) {
+    for y in 0..g.by { for x in 0..g.bx {
+        let i = (z * g.by + y) * g.bx + x
+        if g.b[i].mixed || g.b[i].d.is_empty() { continue }
+        let any = false
+        for q in [(x, g.bx, 1u64, 0u32), (y, g.by, g.bx, 1), (z, g.bz, g.bx * g.by, 2)] {
+            if q.0 + 1 < q.1 && g.b[i].meets(g.b[i + q.2], q.3, true) { any = true }
+            if q.0 > 0 && g.b[i].meets(g.b[i - q.2], q.3, false) { any = true }
+        }
+        if !any { g.b[i].d = [] }
+    } }
+}
+/// Asks the shape: one layer of blocks after the other, so that no more than two hold what is not needed.
+fn Cells.fill(mut g: Cells, r: Recipe, k: u64, least: f32) needs { std.tasks.Tasks } {
+    let (slack, layer) = (r.slack(k, least, math.Vec3.ZERO, 1.0e9), g.bx * g.by)
+    g.b = []
+    for z in 0..g.bz {
+        let new: Vec<Block> = [Block {} for _i in 0..layer]
+        par.chunks(mut new, 1) { i, mut out => { out[0] = r.block(k, g, z * layer + i, least, slack) } }
+        for b in mut new { g.b.push(std.mem.take(mut b)) }
+        if z > 0 { g.slim(z - 1) }
+    }
+    if g.bz > 0 { g.slim(g.bz - 1) }
+    // A cell looks at the next one each way, so a block is busy also when only one behind it is not all on its side.
+    for i in 0..g.b.len() {
+        let (x, y, z) = (i % g.bx, i / g.bx % g.by, i / layer)
+        let any = g.b[i].mixed
+        for c in 1..8u64 {
+            let (u, v, w) = (x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))
+            if any || u >= g.bx || v >= g.by || w >= g.bz { continue }
+            let o = g.b[(w * g.by + v) * g.bx + u]
+            any = o.mixed || (o.all < 0.0) != (g.b[i].all < 0.0)
+        }
+        g.b[i].busy = any
+    }
+}
+/// About how many points a net on this grid has: cells that differ from one behind them.
+fn Cells.many(g: Cells) -> u64 {
+    let n: u64 = 0
+    for z in 0..g.nz - 1 { for y in 0..g.ny - 1 { for x in 0..g.nx - 1 {
+        let low = g.at(x, y, z) < 0.0
+        if low != (g.at(x + 1, y, z) < 0.0) || low != (g.at(x, y + 1, z) < 0.0) || low != (g.at(x, y, z + 1) < 0.0) { n += 1 }
+    } } }
+    n
+}
+/// Whether the shape reaches the rim of the grid, or so near to it that no face could be laid there: on the lower sides that takes two rows.
+fn Cells.cut_off(g: Cells) -> bool {
+    for z in 0..g.nz { for y in 0..g.ny {
+        if g.at(0, y, z) < 0.0 || g.at(1, y, z) < 0.0 || g.at(g.nx - 1, y, z) < 0.0 { return true }
+        if z < 2 || y < 2 || z + 1 == g.nz || y + 1 == g.ny { for x in 0..g.nx { if g.at(x, y, z) < 0.0 { return true } } }
+    } }
+    false
+}
+/// An edge of the grid that goes through the surface: its corner in its slice, its axis, a point of the surface there and how that leans.
+@derive(Copy) struct Cut { i: u32, ax: u32, p: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, m: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+/// What lies in one slice of the grid, in the order of its cells: such edges and the points of the net, and for each row where it begins in both lists.
+struct Slice { cuts: Vec<Cut> = [], cut_row: Vec<u32> = [], cell: Vec<u32> = [], row: Vec<u32> = [], p: Vec<math.Vec3> = [], mean: Vec<math.Vec3> = [], flat: Vec<math.Vec3> = [], first: u32 = 0, quads: Vec<[u32; 4]> = [], axis: Vec<u32> = [] }
+/// The point of a net in cell `x`, `y` of the slice, or NONE.
+fn Slice.point(s: Slice, x: u64, y: u64, nx: u64) -> u32 {
+    let (a, b, i) = (s.row[y].to_u64(), s.row[y + 1].to_u64(), (y * nx + x).to_u32())
+    while a < b { let m = (a + b) / 2; if s.cell[m] < i { a = m + 1 } else { b = m } }
+    if a < s.row[y + 1].to_u64() && s.cell[a] == i { s.first + a.to_u32() } else { NONE }
+}
+/// The edge along `ax` from corner `x`, `y` of the slice.
+fn Slice.cut(s: Slice, x: u64, y: u64, nx: u64, ax: u32) -> u64 {
+    let (a, b, i) = (s.cut_row[y].to_u64(), s.cut_row[y + 1].to_u64(), (y * nx + x).to_u32())
+    while a < b { let m = (a + b) / 2; if s.cuts[m].i < i || (s.cuts[m].i == i && s.cuts[m].ax < ax) { a = m + 1 } else { b = m } }
+    a
+}
+/// All edges through the surface in slice `z`, each followed to where it meets it.
+fn Recipe.crossed(r: Recipe, k: u64, g: Cells, z: u64, least: f32) -> Slice {
+    let (o, cell) = (Slice {}, g.cell)
+    for y in 0..g.ny {
+        o.cut_row.push(o.cuts.len().to_u32())
+        for bx in 0..g.bx {
+            if !g.b[((z >> 4) * g.by + (y >> 4)) * g.bx + bx].busy { continue }
+            for x in bx * IN_BLOCK..std.num.min(bx * IN_BLOCK + IN_BLOCK, g.nx) {
+                let d = g.at(x, y, z)
+                for ax in 0..3u32 {
+                    let (u, v, w) = (if ax == 0 { x + 1 } else { x }, if ax == 1 { y + 1 } else { y }, if ax == 2 { z + 1 } else { z })
+                    if u >= g.nx || v >= g.ny || w >= g.nz { continue }
+                    let (da, db) = (d, g.at(u, v, w))
+                    if (da < 0.0) == (db < 0.0) { continue }
+                    // Along the edge to where it meets the surface: distances do not run evenly, least of all at the steep walls of a mark.
+                    let a = g.place(x, y, z)
+                    let b = with_part(a, ax, part_of(a, ax) + cell)
+                    if da >= 0.0 { let w = a; a = b; b = w; let q = da; da = db; db = q }
+                    let (t0, t1, d0, d1, t) = (0.0f32, 1.0f32, da, db, da / (da - db))
+                    for _k in 0..4u32 {
+                        let d = r.distance(k, a.mix(b, t), least)
+                        if d.abs() < cell * 0.002 { break }
+                        if d < 0.0 { t0 = t; d0 = d } else { t1 = t; d1 = d }
+                        t = mixf(t0, t1, (d0 / (d0 - d1)).clamp(0.15, 0.85))
+                    }
+                    let p = a.mix(b, t)
+                    o.cuts.push(Cut { i: (y * g.nx + x).to_u32(), ax, p, m: r.lean(k, p, least, cell * 0.08) })
+                }
+            }
+        }
+    }
+    o.cut_row.push(o.cuts.len().to_u32())
+    o
+}
+/// The points of the net in slice `z`: where the surface runs through a cell.
+fn Cells.points(g: Cells, all: [Slice], z: u64) -> Slice {
+    let (o, cell) = (Slice {}, g.cell)
+    for y in 0..g.ny {
+        o.row.push(o.cell.len().to_u32())
+        if y + 1 == g.ny || z + 1 == g.nz { continue }
+        for bx in 0..g.bx {
+            if !g.b[((z >> 4) * g.by + (y >> 4)) * g.bx + bx].busy { continue }
+            for x in bx * IN_BLOCK..std.num.min(bx * IN_BLOCK + IN_BLOCK, g.nx - 1) {
+                let low = g.at(x, y, z) < 0.0
+                if low == (g.at(x + 1, y, z) < 0.0) && low == (g.at(x, y + 1, z) < 0.0) && low == (g.at(x + 1, y + 1, z) < 0.0) && low == (g.at(x, y, z + 1) < 0.0) && low == (g.at(x + 1, y, z + 1) < 0.0) && low == (g.at(x, y + 1, z + 1) < 0.0) && low == (g.at(x + 1, y + 1, z + 1) < 0.0) { continue }
+                let few: [Cut; 12] = [Cut { i: 0, ax: 0 }; 12]
+                let (n, c) = (0u64, math.Vec3.ZERO)
+                for ax in 0..3u32 { for e in 0..4u32 {
+                    // The four edges along `ax`: beside each other along the next axis and the one after it.
+                    let (s1, s2) = (e & 1, e >> 1)
+                    let by = [0u32, 0, 0]
+                    by[((ax + 1) % 3).to_u64()] = s1
+                    by[((ax + 2) % 3).to_u64()] = s2
+                    let (u, v) = (x + by[0].to_u64(), y + by[1].to_u64())
+                    let s = all[z + by[2].to_u64()]
+                    let w = s.cut(u, v, g.nx, ax)
+                    if w < s.cuts.len() && s.cuts[w].i.to_u64() == v * g.nx + u && s.cuts[w].ax == ax { few[n] = s.cuts[w]; n += 1; c = c.add(s.cuts[w].p) }
+                } }
+                c = c.scale(1.0 / n.to_f32())
+                o.mean.push(c)
+                // Where the sides of a cell lean differently its point goes to where they meet: corners and rims come out straight and sharp.
+                let (xx, xy, xz, yy, yz, zz) = (0.04f32, 0.0f32, 0.0f32, 0.04f32, 0.0f32, 0.04f32)
+                let q = math.Vec3.ZERO
+                let (sum, even) = (math.Vec3.ZERO, true)
+                for w in 0..n {
+                    let (p, m) = (few[w].p, few[w].m)
+                    sum = sum.add(m)
+                    if m.dot(few[0].m) < 0.998 { even = false }
+                    xx += m.x * m.x; xy += m.x * m.y; xz += m.x * m.z; yy += m.y * m.y; yz += m.y * m.z; zz += m.z * m.z
+                    q = q.add(m.scale(m.dot(p.sub(c))))
+                }
+                let (a, e, f) = (yy * zz - yz * yz, xz * yz - xy * zz, xy * yz - xz * yy)
+                let det = xx * a + xy * e + xz * f
+                if det.abs() >= 1.0e-9 {
+                    let v = v3(a * q.x + e * q.y + f * q.z, e * q.x + (xx * zz - xz * xz) * q.y + (xy * xz - xx * yz) * q.z, f * q.x + (xy * xz - xx * yz) * q.y + (xx * yy - xy * xy) * q.z).scale(1.0 / det)
+                    let l = v.length()
+                    c = c.add(if l > cell * 0.9 { v.scale(cell * 0.9 / l) } else { v })
+                }
+                o.cell.push((y * g.nx + x).to_u32())
+                o.p.push(c)
+                // How the surface leans in the cell; nought where it bends there.
+                o.flat.push(if even { sum.normalize_or_zero() } else { math.Vec3.ZERO })
+            }
+        }
+    }
+    o.row.push(o.cell.len().to_u32())
+    o
+}
+/// The faces round the edges that begin in slice `z`, and which way each looks: twice its axis, and one more for upwards.
+fn Cells.faces(g: Cells, all: [Slice], z: u64) -> Slice {
+    let o = Slice {}
+    if z == 0 || z + 1 >= g.nz { return o }
+    for y in 1..g.ny - 1 { for bx in 0..g.bx {
+        if !g.b[((z >> 4) * g.by + (y >> 4)) * g.bx + bx].busy { continue }
+        for x in std.num.max(bx * IN_BLOCK, 1)..std.num.min(bx * IN_BLOCK + IN_BLOCK, g.nx - 1) {
+            let a = g.at(x, y, z) < 0.0
+            for ax in 0..3u32 {
+                let b = if ax == 0 { g.at(x + 1, y, z) } else if ax == 1 { g.at(x, y + 1, z) } else { g.at(x, y, z + 1) }
+                if (b < 0.0) == a { continue }
+                // The cells round the edge: this one, the one before it along the next axis, that and along the one after, and along that alone.
+                let c = if ax == 0 { [all[z].point(x, y, g.nx), all[z].point(x, y - 1, g.nx), all[z - 1].point(x, y - 1, g.nx), all[z - 1].point(x, y, g.nx)] } else if ax == 1 { [all[z].point(x, y, g.nx), all[z - 1].point(x, y, g.nx), all[z - 1].point(x - 1, y, g.nx), all[z].point(x - 1, y, g.nx)] } else { [all[z].point(x, y, g.nx), all[z].point(x - 1, y, g.nx), all[z].point(x - 1, y - 1, g.nx), all[z].point(x, y - 1, g.nx)] }
+                o.quads.push(if a { c } else { [c[3], c[2], c[1], c[0]] })
+                o.axis.push(ax * 2 + if a { 1 } else { 0 })
+            }
+        }
+    } }
+    o
+}
+/// For each point of a net the one that stands for it. In a block of cells through which the surface runs flat, but for `off` metres, one does for all: first in blocks of
+/// two cells, then of four and eight. `flat` is how each point leans, nought where it must stay.
+fn Cells.gathered(g: Cells, all: [Slice], p: [math.Vec3], flat: [math.Vec3], off: f32) -> Vec<u32> {
+    let to = [i.to_u32() for i in 0..p.len()]
+    let whole: Vec<bool> = Vec.filled(p.len(), true)
+    let id: Vec<u32> = Vec.filled(IN_BLOCK * IN_BLOCK * IN_BLOCK, NONE)
+    let some: Vec<u32> = []
+    for i in 0..g.b.len() {
+        if !g.b[i].busy { continue }
+        let (x0, y0, z0) = (i % g.bx * IN_BLOCK, i / g.bx % g.by * IN_BLOCK, i / (g.bx * g.by) * IN_BLOCK)
+        for c in mut id { c = NONE }
+        let many: u64 = 0
+        for z in 0..std.num.min(IN_BLOCK, g.nz - z0) { for y in 0..std.num.min(IN_BLOCK, g.ny - y0) {
+            let s = all[z0 + z]
+            let row = ((y0 + y) * g.nx + x0).to_u32()
+            let (a, b, end) = (s.row[y0 + y].to_u64(), s.row[y0 + y + 1].to_u64(), s.row[y0 + y + 1].to_u64())
+            while a < b { let m = (a + b) / 2; if s.cell[m] < row { a = m + 1 } else { b = m } }
+            while a < end && s.cell[a] - row < 16 { id[z << 8 | y << 4 | (s.cell[a] - row).to_u64()] = s.first + a.to_u32(); a += 1; many += 1 }
+        } }
+        if many < 2 { continue }
+        for b in [2u64, 4, 8] { for z in 0..IN_BLOCK / b { for y in 0..IN_BLOCK / b { for x in 0..IN_BLOCK / b {
+            some.clear()
+            for k in z * b..z * b + b { for j in y * b..y * b + b { for i in x * b..x * b + b { let v = id[k << 8 | j << 4 | i]; if v != NONE { some.push(v) } } } }
+            if some.len() < 2 { continue }
+            let (mid, lean, ok) = (math.Vec3.ZERO, math.Vec3.ZERO, true)
+            for v in some { mid = mid.add(p[v.to_u64()]); lean = lean.add(flat[v.to_u64()]); if !whole[v.to_u64()] || flat[v.to_u64()] == math.Vec3.ZERO { ok = false } }
+            lean = lean.normalize_or_zero()
+            mid = mid.scale(1.0 / some.len().to_f32())
+            let (best, least) = (some[0], 1.0e30f32)
+            for v in some {
+                let d = p[v.to_u64()].sub(mid)
+                if flat[v.to_u64()].dot(lean) < 0.996 || d.dot(lean).abs() > off { ok = false; break }
+                if d.length_sq() < least { least = d.length_sq(); best = v }
+            }
+            for v in some { if ok { to[v.to_u64()] = best } else { whole[v.to_u64()] = false } }
+        } } } }
+    }
+    to
+}
