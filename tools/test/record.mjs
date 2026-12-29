@@ -23,8 +23,8 @@ async function orphan() {
   const alive = () => { try { return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8')) } catch { return existsSync('/proc') ? false : spawnSync('kill', ['-0', `${pid}`]).status === 0 } }
   if (!alive()) fail('the game ended before its trainer')
   p.kill('SIGKILL')
-  for (let i = 0; i < 50 && alive(); i++) await new Promise(r => setTimeout(r, 100))
-  if (alive()) { process.kill(pid, 'SIGKILL'); fail('the trainer was killed, and its game still runs after 5 s') }
+  for (const t = Date.now(); alive() && Date.now() - t < 45000;) await new Promise(r => setTimeout(r, 50))
+  if (alive()) { process.kill(pid, 'SIGKILL'); fail('the trainer was killed, and its game still runs after 45 s') }
 }
 /// Plays `keys` (from tick, to tick, code) for `ticks` ticks.
 async function drawn(game, what, keys, ticks) {

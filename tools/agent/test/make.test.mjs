@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { ROOT, Session } from '../core.mjs'
+import { scratch } from './scratch.mjs'
 import { build } from '../build.mjs'
 import { OPS } from '../ops.mjs'
 import { named, flickering, faulty } from '../preflight.mjs'
@@ -110,13 +111,15 @@ test('recording is a tool, and says what it needs', async () => {
   assert.ok((await tool('record', { game: 'no_such_game' })).bad); assert.ok((await tool('record', { check: '/etc' })).bad)
 })
 test('a file with another time and the same content builds no program again', async () => {
-  const ctx = { session: new Session('test-stamp') }, f = join(ROOT, 'games/model_demo/package.blood'), was = statSync(f); let said = 0; ctx.progress = () => said++
+  const ctx = { session: new Session('test-stamp') }, f = join(ROOT, 'games/model_demo/package.blood'), was = statSync(f), more = join(ROOT, 'engine/realm', `stamp-${process.pid}.txt`); let said = 0; ctx.progress = () => said++
   try {
     const exe = await build(ctx, 'model_demo', false), made = statSync(exe).mtimeMs; said = 0
     utimesSync(f, new Date(), new Date()); assert.equal(await build(ctx, 'model_demo', false), exe); assert.equal(statSync(exe).mtimeMs, made); assert.equal(said, 0)
+    // Nor does an edit in a package that the game is not made of.
+    writeFileSync(more, 'x'); assert.equal(await build(ctx, 'model_demo', false), exe); assert.equal(said, 0)
     // What it was built from is not what is there: it is built.
     writeFileSync(ctx.session.path('stamps', 'model_demo-native'), 'older\nother'); await build(ctx, 'model_demo', false); assert.ok(said > 0)
-  } finally { utimesSync(f, was.atime, was.mtime); rmSync(ctx.session.dir, { recursive: true, force: true }) }
+  } finally { rmSync(more, { force: true }); utimesSync(f, was.atime, was.mtime); rmSync(ctx.session.dir, { recursive: true, force: true }) }
 })
 test('look tells what every part costs only when it is asked, and draws small, as a draft, or large', async () => {
   const f = 'games/start_third/assets/crate.txt', look = more => tool('model', { do: 'look', what: f, ...more }), plain = await look({}), asked = await look({ lods: '0.4' }), draft = await look({ draft: true }), large = await look({ large: true })
@@ -315,7 +318,7 @@ test('a character leaves as a file and is taken in again under other names', asy
   const wrong = await c({ do: 'sheet', what: glb, view: 'three' }); assert.ok(wrong.bad); assert.match(wrong.text, /line 1 of the table.*did you mean "rig:LeftArm"/)
 })
 test('a new character is a game that compiles', async () => {
-  const g = 'make_test_hero', d = join(ROOT, 'games', g); assert.ok(!existsSync(d)); try {
+  const g = scratch('hero'), d = join(ROOT, 'games', g); assert.ok(!existsSync(d)); try {
     const n = await tool('character', { do: 'new', what: g, look: 'painted' }); assert.ok(!n.bad, n.text); assert.match(readFileSync(join(d, 'hero.blood'), 'utf8'), /look painted/); assert.ok(!(await tool('check', {})).bad)
     assert.ok((await tool('character', { do: 'new', what: g })).bad)
   } finally { rmSync(d, { recursive: true, force: true }) }
