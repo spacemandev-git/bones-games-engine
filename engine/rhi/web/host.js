@@ -180,6 +180,7 @@ const face = canvas => {
   // A relay that gives out the game says so in the page (`relay --serve`), and what friends open to get here. Behind such an address `#CODE` is a room:
   // whoever comes first opens it, everybody else joins. The number of this tab keeps their place when the page is loaded anew.
   const said = n => document.querySelector(`meta[name=bones-${n}]`)?.content, relay = said('relay'), code = relay && /^#([A-Za-z0-9-]{4,24})$/.exec(location.hash)?.[1], home = { BONES_PAGE: said('page') || location.origin + location.pathname }
+  if (handheld()) home.BONES_HANDHELD = '1' // no word of an address: how the quality climbs there, see `Quality.highest`
   // The first picture on a phone is one of the step below Low, whose shaders are made sooner; what the phone can do beyond that shows within seconds.
   try { if (handheld() && localStorage.getItem(`bones:${location.pathname}:quality`) === null) home.BONES_LIGHT = '1' } catch { }
   try { if (sessionStorage[LOST + location.pathname]) home.BONES_LIGHT = matchMedia('(pointer: coarse)').matches ? '0' : '1' } catch { } // see `anew`
