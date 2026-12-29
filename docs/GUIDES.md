@@ -227,7 +227,7 @@ bones character film hero --move wave                 a move from start to end
 bones character list haircuts --look facet            what there is, with pictures: wardrobe, gear, poses, moods, moves
 bones character words face                            looks a word up
 ```
-Not only people: "frog man in a cloak" has the head of an animal (`animal_head kind=`), "stone golem with moss on its shoulders" is built from boulders (`golem`), "small and round" has large eyes (`body proportions=round`); `headwear kind=` has nineteen hats and helmets. A cloak or a long skirt hangs and swings by itself. Low-poly people (`look facet`) have new heads and hair since 0.9, and a `seed` deals other people: `drawn as=0.8` keeps the earlier face, hair and the very person, `drawn as=0.7` the figures of 0.7. Hair also `bald`, `balding`, `choppy`; `hair crop grey=0.4 thin=0.6` greys and recedes. Figures of pixel art in a 3D world: `standee coat=#a03840 hat=#708090 clip=walk high=1.8` in a scene.
+Not only people: "frog man in a cloak" has the head of an animal (`animal_head kind=`), "stone golem with moss on its shoulders" is built from boulders (`golem`), "small and round" has large eyes (`body proportions=round`); `headwear kind=` has nineteen hats and helmets. A cloak or a long skirt hangs and swings by itself. Low-poly people (`look facet`) have new heads and hair since 0.9, and a `seed` deals other people than before. Hair also `bald`, `balding`, `choppy`; `hair crop grey=0.4 thin=0.6` greys and recedes. Figures of pixel art in a 3D world: `standee coat=#a03840 hat=#708090 clip=walk high=1.8` in a scene.
 Change a line of the recipe and draw again: nothing is built. A slip is answered with its line and the nearest word.
 The player: `kit.Hero.cast(mut k, mut world, "knight", cast.Options { height: 1.75, without: ["sword"] }, at, yaw)`. Your own text goes through `cast.from_text`. In code without kit: `cast.make`, then `cast.Actor`. All moves of `anim` work on all of them.
 From the first figure to a hero, step by step: `docs/CHARACTERS.md`; every word with its range: `docs/CHARACTER_WORDS.md`.
@@ -523,7 +523,7 @@ packages: ui
 about: widgets that fit every screen
 `k.ui` draws widgets by name, sized in units that fit every screen. `bones state` shows a note `interface` with clipped, overlapping, off-screen, too small or
 low-contrast widgets of the present frame; `bones preflight GAME --only interface` looks at every screen at five sizes.
-**One look for title, menus, counters and end**: `KitDesc.theme: "Timber"`, or Midnight, Parchment, Redline, Meadow, Relay, Lagoon, Brass, Neon, Chalk, Blocks, Comic, Arcade, Plain; each brings its letters, frames, buttons, movements and sounds. Without a name the game gets one that suits it, and a line of the console says which. `"old"` is the look of Bones 0.7. Your own is a few lines of text in the same field. Letters set free, turned, bent or dancing: `Canvas.free`, `Canvas.letters`.
+**One look for title, menus, counters and end**: `KitDesc.theme: "Timber"`, or Midnight, Parchment, Redline, Meadow, Relay, Lagoon, Brass, Neon, Chalk, Blocks, Comic, Arcade, Plain; each brings its letters, frames, buttons, movements and sounds. Without a name the game gets one that suits it, and a line of the console says which. Your own is a few lines of text in the same field. Letters set free, turned, bent or dancing: `Canvas.free`, `Canvas.letters`.
 **Marks in the world**, one line each, in `step`. Each player of a split screen sees them in their part:
 ```blood
 if g.k.prompt_at(feet, chest, "use", "Open") { .. }   // the key and "Open" over the nearest; hold: 0.8 for a long press; every tick
@@ -664,7 +664,7 @@ entity giant at=4000,300,-9000
 2. Try seeds first: each is another world, and one of five is usually the one. Then the kind (`earthlike ocean desert rock ice lava gas toxic`, or `mars`, `saturn` …), then single numbers.
 3. The sun makes the picture: `azimuth` to the side of the planet gives a line between day and night, behind it a glowing rim.
 4. Something small in front gives the size: a ship, a moon, a belt.
-`games/show_space` is a whole game of it with a ship to copy; the recipes `homeworld`, `ringed`, `rocks` and `nebula` do the same from code and tell what a ship hits.
+[`show_space`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.9.0/games/show_space) of 0.9.0 is a whole game of it with a ship to copy; the recipes `homeworld`, `ringed`, `rocks` and `nebula` do the same from code and tell what a ship hits.
 
 ## dungeon
 packages: dungeon

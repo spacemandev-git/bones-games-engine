@@ -1,6 +1,6 @@
 # rhi: the graphics card
 
-The only package that talks to a graphics card. Games use it through `gfx`. Window, input, sound, files and sockets are in [plat](../plat/README.md), and `rhi.Plat` and `rhi.Net` are older names for what is there.
+The only package that talks to a graphics card. Games use it through `gfx`. Window, input, sound, files and sockets are in [plat](../plat/README.md).
 `host.blood` declares the calls. `native/gpu.c` answers them with wgpu-native, `web/host.js` with WebGPU, and there for `plat` too; a call added
 to one is added to both. In a browser the game runs in a worker where that can be done ([how](../../docs/WEB_THREADS.md)): in `host.js` what touches
 the document, the window or the canvas's element belongs into `face`, on the page; `play` runs in either place and reaches the page only through `page`,
