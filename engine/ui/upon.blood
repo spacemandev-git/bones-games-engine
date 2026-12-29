@@ -12,6 +12,8 @@ priv struct Sheet {
     y: f32 = 0.0
     /// The drawing of a part itself, not one upon or under the parts of a box.
     own: bool = false
+    /// The corners of the ring that shows the focus round it, where that is left to us.
+    ring: Option<f32> = Option.None
 }
 /// What the canvas had before a sheet was begun.
 @derive(Copy) priv struct Begun { n: u64, holes: u64, panes: u64, clip: Clip, grain: f32, deep: u32, x: f32, y: f32 }
@@ -22,12 +24,38 @@ priv struct Sheet {
 ///     let (a, b) = (u.rect_of("one"), u.rect_of("two"))
 ///     u.under { c => if a is .Some(p) { if b is .Some(q) { c.line(p.cx(), p.bottom(), q.cx(), q.y, 3.0, ink, ink) } } }
 pub fn Ui.under(mut u: Ui, draw: |mut Canvas| -> ()) { u.sheet("under", u.top(), u.layer, draw) }
-/// Draws upon all widgets. Inside an open box it lies upon that box's window, and a menu that opens over the window covers it; outside of any box it lies upon everything.
-/// `c` counts in interface units.
+/// Draws upon all widgets. Inside an open box it lies upon all that is in that box's window or corner of the screen, and what lies over the window covers it too; outside of any box it
+/// lies upon everything. `c` counts in interface units.
 pub fn Ui.over(mut u: Ui, draw: |mut Canvas| -> ()) {
     let k = u.top()
-    u.sheet("over", k, if k == 0 { ABOVE } else { u.nodes[k.to_u64()].layer + 1 }, draw)
+    u.sheet("over", k, if k == 0 { ABOVE } else { u.layer }, draw)
+    let i = u.nodes.len() - 1
+    u.nodes[i].on = true
 }
+/// The nodes of the layer `l` as they are painted: in the order they were made, but what was drawn with `over` after all of its window.
+fn Ui.painted(u: Ui, l: u32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let late: Vec<(u64, u64)> = []
+    for i in 0..u.nodes.len() {
+        if depth(u.nodes[i]) != l { continue }
+        if late.len() > 0 {
+            let rest: Vec<(u64, u64)> = []
+            for q in late { if u.inside(i, q.1) { rest.push(q) } else { out.push(q.0) } }
+            late = rest
+        }
+        if !(u.nodes[i].kind is .Space && u.nodes[i].on) {
+            out.push(i)
+            continue
+        }
+        // Its window: the outermost box, but for the part of one of several players.
+        let w = u.nodes[i].parent.to_u64()
+        while u.nodes[w].parent != 0 && !is_pane(u.nodes[u.nodes[w].parent.to_u64()]) { w = u.nodes[w].parent.to_u64() }
+        late.push((i, w))
+    }
+    for q in late { out.push(q.0) }
+    out
+}
+fn is_pane(n: Node) -> bool { n.part && n.layer == 0 && n.kind is .Group }
 /// Above every window, below the short messages at the top.
 const ABOVE: u32 = 75
 fn Ui.sheet(mut u: Ui, name: str, parent: u32, layer: u32, draw: |mut Canvas| -> ()) {
@@ -43,11 +71,73 @@ fn Ui.sheet(mut u: Ui, name: str, parent: u32, layer: u32, draw: |mut Canvas| ->
 /// only where it is made, and a game that does not make it does not carry the painter.
 fn Ui.drawn(mut u: Ui, i: u64, about: u64, at: Rect, paint: |mut Ui, u64| -> ()) {
     u.nodes[i].r = at
-    let b = u.begin_sheet(u.nodes[i].parent, .Some(at))
+    // A box comes up and fades by itself, a widget with what it is in.
+    let b = u.begin_sheet(if u.nodes[i].kind is .Group { i.to_u32() } else { u.nodes[i].parent }, .Some(at))
     if u.rtl && !u.nodes[i].part { u.canvas.mirror = .Some(at.x * 2.0 + at.w) }
     paint(mut u, i)
     u.canvas.mirror = .None
     u.end_sheet(b, i, about, true)
+}
+/// A widget or a box that the game draws itself, as it stands in this picture.
+pub struct Own {
+    pub r: Rect
+    /// What it says or is called, and its sign: a label, the name of the thing in a place of a grid.
+    pub words: str
+    pub icon: Icon
+    pub image: Image
+    /// Of a part in the list of a screen: its row, from 0. Of tabs: which of them.
+    pub row: u64 = 0
+    /// Each glides from 0 to 1: the pointer is on it, it is held down, keys or the gamepad are on it, it is switched on or chosen or has the cursor.
+    pub hover: f32
+    pub press: f32
+    pub focus: f32
+    pub on: f32
+    pub off: bool
+    /// Yours to change. The corners of the ring that shows where the keys are, `.None` when you show `focus` yourself.
+    pub ring: Option<f32>
+    /// For a box or a field: the colour that your drawing has behind the words, by which their own is chosen and checked.
+    pub paper: Color
+    /// Letters as large as the player wants them, for what you write. A field writes with them, as you leave them, in `room`.
+    pub letters: TextStyle
+    pub room: Rect
+}
+/// Draws the widget made last yourself, or the box opened last, in place of the theme. All else stays: how mouse, finger, keys and gamepad press it, its focus, and what `shows` tells of it.
+/// A field goes on writing its letters, with cursor and selection, and a box holds what is in it. `w` and `h` are its size, `.Fit` for what it would have; `c` counts in interface units.
+///
+///     let hit = u.button("Cast")
+///     u.look_last(.Px(64.0), .Px(64.0)) { c, own => c.circle(own.r.cx(), own.r.cy(), 32.0 - own.press * 3.0, Paint { fill: blue.mix(gold, own.hover) }) }
+///
+/// After `window` it is the window, after `button` in it that button. In a screen from a file `look=NAME` marks such parts, see `Screens.look`.
+pub fn Ui.look_last(mut u: Ui, w: Size, h: Size, draw: |mut Canvas, mut Own| -> ()) {
+    let i = u.last()
+    if u.nodes[i].name == "window body" { i = u.nodes[i].parent.to_u64() }
+    if !(w is .Fit) { u.nodes[i].area.w = w }
+    if !(h is .Fit) { u.nodes[i].area.h = h }
+    u.look_at(i, 0, draw)
+}
+fn Ui.look_at(mut u: Ui, i: u64, row: u64, draw: |mut Canvas, mut Own| -> ()) {
+    let (s, field) = (u.states[u.nodes[i].state], u.nodes[i].kind is .Field)
+    // What is drawn there takes the pointer, and words on it are no words on the bare picture.
+    if u.nodes[i].kind is .Group && (u.nodes[i].area.look is .None) { u.nodes[i].area.look = .Panel }
+    // Nobody knows yet where a new one will stand: it is moved there.
+    let a = u.nodes[i].area
+    let at = if s.r.w > 0.0 { s.r } else { rect(0.0, 0.0, fixed(a.w, u.nodes[i].nw, u.nodes[i].nw), fixed(a.h, u.nodes[i].nh, u.nodes[i].nh)) }
+    let own = Own {
+        r: at, words: if !u.nodes[i].told.is_empty() { u.nodes[i].told.clone() } else if u.nodes[i].text.is_empty() { u.shown(u.nodes[i].name.clone()) } else { u.nodes[i].text.clone() }
+        icon: u.nodes[i].icon, image: u.nodes[i].image, row, hover: s.hover, press: s.press, focus: s.focus, on: s.on, off: u.nodes[i].off
+        ring: .Some(u.theme.radius * 0.6), paper: (if field { u.theme.well } else { u.theme.surface }).alpha(1.0)
+        letters: u.style(16.0, u.theme.body, u.theme.text), room: rect(at.x + 14.0, at.y, at.w - 28.0, at.h)
+    }
+    u.drawn(i, i, at) { u, _ => draw(mut u.canvas, mut own) }
+    let k = u.sheets.len() - 1
+    u.sheets[k].ring = own.ring
+    if field || u.nodes[i].kind is .Group { u.nodes[i].color = own.paper }
+    if field {
+        u.nodes[i].style = own.letters
+        u.nodes[i].a = own.room.x - at.x
+        u.nodes[i].b = at.right() - own.room.right()
+        u.nodes[i].c = own.room.cy() - at.cy()
+    }
 }
 fn Ui.begin_sheet(mut u: Ui, parent: u32, at: Option<Rect>) -> Begun {
     let c = Begun { n: u.canvas.n, holes: u.canvas.holes.len(), panes: u.canvas.panes.len(), clip: u.canvas.clip, grain: u.canvas.grain, deep: 1, x: 0.0, y: 0.0 }
@@ -116,6 +206,7 @@ fn Ui.paint_sheet(mut u: Ui, i: u64) {
     }
     for h in s.holes { u.canvas.holes.push(Hole { n: h.n + n, marks, clip: Clip { r: h.clip.r.shift(dx, dy).cut(clip), radius: h.clip.radius }, form: Xform { x: h.form.x + dx, y: h.form.y + dy, ..h.form }, ..h.clone() }) }
     for p in s.panes { u.canvas.panes.push((marks, p.shift(dx, dy).cut(clip))) }
+    if s.ring is .Some(q) { u.ring(u.nodes[k].r, q, u.states[u.nodes[k].state].focus) }
 }
 /// Moves one shape by whole pixels.
 fn Canvas.move_item(mut c: Canvas, o: u64, dx: f32, dy: f32) {

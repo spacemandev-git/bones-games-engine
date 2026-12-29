@@ -272,3 +272,151 @@ test "a sign from a sheet, and a picture in a tone" {
     assert seen[0].color == CLEAR && seen[1].color == rgb(0xff8800) && s.wanted() == ["things:mud"]
     assert form_faults("p", "left\n  icon things:mud\n  text \"a\" size=9\nsample\n  a 1\n", Names { pictures: ["things:ice"] }).len() == 1
 }
+
+test "a window that comes later covers what was drawn over the one before, and nothing in that one does" {
+    let h = Player.new()
+    let (lime, chip, plate) = (rgb(0x01ff02), rgb(0x654321), rgb(0x123456))
+    for _ in 0..3u32 { h.show([]) { u =>
+        u.theme.stuff = .Plain
+        u.open("chat", Area { anchor: .TopLeft })
+        u.row(4.0)
+        u.over { c => c.rect(rect(10.0, 10.0, 30.0, 20.0), Paint { fill: lime }) }
+        u.close()
+        let _ = u.swatch("chip", chip, false, 40.0)
+        u.close()
+        u.theme.surface = plate
+        u.panel("bag", Area { anchor: .TopLeft, w: .Px(300.0), h: .Px(200.0) })
+        u.close()
+    } }
+    let (.Some(a), .Some(b), .Some(c)) = (inked(h.u, chip.lighter(0.1)), inked(h.u, lime), inked(h.u, plate)) else { assert false; return }
+    assert a.0 < b.0 && b.0 < c.0
+}
+fn Player.two(mut h: Player, mut a: str, mut b: str, events: [app.Event]) { h.show(events) { u =>
+    u.panel("page", Area { anchor: .Center, w: .Px(400.0) })
+    let _ = u.field("Name", mut a, "")
+    let _ = u.field("Word", mut b, "")
+    u.close()
+} }
+/// Two fields: a click into `from`, then in one picture x, a click into `to` or Tab, and y.
+fn hurried(from: str, to: str) -> str {
+    let (h, a, b) = (Player.new(), "", "")
+    for _ in 0..3u32 { h.two(mut a, mut b, []) }
+    let r = h.box_of(from)
+    h.two(mut a, mut b, click(1, r.cx(), r.cy()))
+    h.two(mut a, mut b, [])
+    let e: Vec<app.Event> = [app.Event { kind: app.EV_TEXT, code: 'x' }]
+    if to == "Tab" { e.push(app.Event { kind: app.EV_KEY_DOWN, code: app.KEY_TAB }) } else { for q in click(1, h.box_of(to).cx(), h.box_of(to).cy()) { e.push(q) } }
+    e.push(app.Event { kind: app.EV_TEXT, code: 'y' })
+    h.two(mut a, mut b, e)
+    "$a|$b"
+}
+test "letters and a click in one picture each go to the field the player was in" {
+    assert hurried("Name", "Word") == "x|y" && hurried("Word", "Name") == "y|x" && hurried("Name", "Tab") == "x|y" && hurried("Word", "Tab") == "y|x"
+}
+test "a field of a screen hides a password, and another has the cursor when the page comes up" {
+    let page = "window \"Enter\"\n  field name focus \"Name\" sets=name\n  field secret \"Password\" sets=word does=enter\n"
+    let (h, s) = formed(page)
+    assert h.u.typing && h.u.wants_keyboard()
+    h.form(mut s, 1, [app.Event { kind: app.EV_TEXT, code: 'a' }])
+    // The first field has the cursor once, not again and again.
+    let r = h.box_of("word")
+    h.form(mut s, 2, click(1, r.cx(), r.cy()))
+    h.form(mut s, 1, [app.Event { kind: app.EV_TEXT, code: 'b' }, app.Event { kind: app.EV_TEXT, code: 'c' }])
+    h.form(mut s, 2, [])
+    let (words, all) = h.u.shows()
+    assert s.text("p", "name") == "a" && s.text("p", "word") == "bc" && !(words.any { w => w.contains("bc") }) && all.any { c => c.0 == "word" } && !(all.any { c => c.0.contains("*") })
+    assert h.u.nodes.any { n => n.name == "word" && n.text == "**" }
+    assert form_faults("p", page, Names { actions: ["enter"] }).is_empty()
+    assert form_faults("p", "left\n  button secret does=go\n", Names { actions: ["go"] }).len() == 1
+}
+const PLATE: Color = Color { r: 0.1, g: 0.2, b: 0.3, a: 1.0 }
+const LINE: Color = Color { r: 0.3, g: 0.2, b: 0.1, a: 1.0 }
+const ORB: Color = Color { r: 0.0, g: 1.0, b: 0.1, a: 1.0 }
+fn Player.own(mut h: Player, mut s: Screens, mut seen: Vec<(str, u64, bool)>, events: [app.Event]) { h.show(events) { u =>
+    seen.clear()
+    s.show_sample(mut u, "p")
+    s.look(mut u, "plate") { c, own => {
+        own.paper = PLATE
+        c.rect(own.r, Paint { fill: PLATE })
+    } }
+    s.look(mut u, "line") { c, own => {
+        own.room = own.r
+        own.letters.size = 13.0
+        c.rect(own.r, Paint { fill: LINE })
+    } }
+    s.look(mut u, "orb") { c, own => {
+        seen.push((own.words.clone(), own.row, own.on > 0.5))
+        c.rect(own.r, Paint { fill: ORB })
+    } }
+} }
+test "what the game draws itself is pressed, chosen and told like any other" {
+    let (h, s) = (Player.new(), Screens {})
+    s.put("p", "window \"Bag\" look=plate\n  field \"Find\" sets=find look=line h=30\n  row\n    button \"Eat\" does=eat look=orb w=60 h=60\n    list goods\n      option \"{name}\" picks=it look=orb\nsample\n  goods name: bread, salt\n")
+    s.open("p")
+    let seen: Vec<(str, u64, bool)> = []
+    for _ in 0..20u32 { h.own(mut s, mut seen, []) }
+    assert h.clean() && seen.len() == 3 && seen[1].0 == "bread" && seen[2] == ("salt", 1, false)
+    let (.Some(a), .Some(b), .Some(c)) = (inked(h.u, PLATE), inked(h.u, LINE), inked(h.u, ORB)) else { assert false; return }
+    let r = h.box_of("Eat")
+    assert a.0 < b.0 && b.0 < c.0 && (r.w, r.h) == (60.0, 60.0) && (c.1.cx() - r.cx() * h.u.scale).abs() < 1.5 && h.box_of("find").h == 30.0
+    h.own(mut s, mut seen, click(1, r.cx(), r.cy()))
+    assert s.did("eat").is_some()
+    let q = h.box_of("salt")
+    h.own(mut s, mut seen, click(1, q.cx(), q.cy()))
+    for _ in 0..30u32 { h.own(mut s, mut seen, []) }
+    assert seen[2].2 && h.u.shows().1.any { c => c.0 == "Eat" }
+    let f = h.box_of("find")
+    h.own(mut s, mut seen, click(1, f.cx(), f.cy()))
+    h.own(mut s, mut seen, [app.Event { kind: app.EV_TEXT, code: 'a' }])
+    assert s.text("p", "find") == "a"
+}
+test "a look that nobody draws is told" {
+    let page = "left\n  button \"Eat\" does=eat look=orb\n  card look=well\n    text \"a\"\n"
+    let known = Names.parse("Bag coins:num\nlooks orb")
+    assert form_faults("p", page, known).is_empty() && form_faults("p", page, Names.parse("Bag coins:num")).len() == 1 && form_faults("p", page, Names {}).is_empty()
+    assert form_faults("p", "left\n  card look=wall\n    text \"a\"\n", Names {})[0].contains("did you mean `well`")
+}
+test "tabs share their row so that every word fits, and are of one width where all have room" {
+    for (w, even) in [(330u32, false), (700, true)] {
+        let h = Player.new()
+        let k: u64 = 0
+        for _ in 0..2u32 { h.show([]) { u =>
+            u.open("page", Area { anchor: .TopLeft, w: .Px(w.to_f32()) })
+            let _ = u.tabs(["All", "Weapons of old", "Potions and herbs"], mut k)
+            u.close()
+        } }
+        let all = [n.clone() for n in h.u.nodes if n.kind is .Tab]
+        assert all.len() == 3 && !(all.any { n => n.r.w + 0.5 < n.nw || n.cut }) && ((all[0].r.w - all[1].r.w).abs() < 1.0) == even
+    }
+}
+test "larger text grows only as far as its words have room, and no less than it was" {
+    let sizes: Vec<f32> = []
+    for (scale, wide) in [(1.0f32, 110.0f32), (1.5, 110.0), (1.5, 400.0)] {
+        let h = Player.new()
+        h.u.set_look(Theme {}, Access { text_scale: scale })
+        for _ in 0..2u32 { h.show([]) { u =>
+            u.panel("page", Area { anchor: .TopLeft, w: .Px(wide + 48.0) })
+            u.text("Breastplates")
+            let _ = u.button_as("Breastplate", Button { w: .Grow(1.0) })
+            u.close()
+        } }
+        assert h.clean() && !(h.u.nodes.any { n => n.cut })
+        for n in h.u.nodes { if n.kind is .Text { sizes.push(n.style.size) } }
+    }
+    assert sizes[1] >= sizes[0] && sizes[1] < sizes[2] && sizes[2] == 24.0
+}
+test "arrow keys that turn a camera walk through no buttons, but through those of a window" {
+    for (own, window, walks) in [(true, false, true), (false, false, false), (false, true, true)] {
+        let h = Player.new()
+        h.u.arrows = own
+        let none: [app.Event] = []
+        let down: [app.Event] = [app.Event { kind: app.EV_KEY_DOWN, code: app.KEY_DOWN }, app.Event { kind: app.EV_KEY_UP, code: app.KEY_DOWN }]
+        for k in 0..6u32 { h.show(if k > 2 { down } else { none }) { u =>
+            if window { u.dialog("page", Area {}) } else { u.open("page", Area { anchor: .TopLeft }) }
+            let _ = u.button("One")
+            let _ = u.button("Two")
+            u.close()
+        } }
+        assert (h.u.focus != 0 && h.u.nav) == walks
+    }
+}

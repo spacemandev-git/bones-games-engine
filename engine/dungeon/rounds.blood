@@ -1,0 +1,377 @@
+/// Walls that follow a round or a slant where the plan has steps, and the galleries that run round high halls.
+namespace dungeon
+
+/// Where the wall of a round room stands, as seen from its middle past `p`: on a circle that is flat where it touches its box, for there the gates are.
+fn on_round(a: Extent, p: math.Vec2) -> math.Vec2 {
+    let (c, h) = (v2((a.x0 + a.x1).to_f32() * 0.5, (a.z0 + a.z1).to_f32() * 0.5), v2((a.x1 - a.x0).to_f32() * 0.5, (a.z1 - a.z0).to_f32() * 0.5))
+    let d = p.sub(c)
+    let n = (d.x / (h.x + 0.35)).hypot(d.y / (h.y + 0.35)).max(0.001)
+    v2(c.x + (d.x / n).clamp(-h.x, h.x), c.y + (d.y / n).clamp(-h.y, h.y))
+}
+/// A piece of wall that faces the room on its right hand.
+fn facing(a: math.Vec2, b: math.Vec2, round: bool) -> Rim { let d = b.sub(a).normalize_or_zero(); Rim { a, b, n: v2(-d.y, d.x), lo: 0.0, hi: 0.0, round } }
+priv fn is_open(r: Rim) -> bool { r.hi > r.lo }
+/// A rim whose short steps are slants, and of a round room a circle. What is open stays as it is, and so do small piers.
+fn Build.eased(b: Build, z: Zone, move r: Vec<Rim>) -> Vec<Rim> {
+    let n = r.len()
+    if n <= 12 || z.gate || z.flight { return r }
+    // How many metres each wall goes straight on.
+    let run: Vec<u32> = Vec.filled(n, 1u32)
+    for i in 0..n {
+        let k: u64 = 1
+        while k < 3 && r[(i + k) % n].n.dot(r[i].n) > 0.9 { k += 1 }
+        let j: u64 = 1
+        while j < 3 && r[(i + n - j) % n].n.dot(r[i].n) > 0.9 { j += 1 }
+        run[i] = (k + j - 1).to_u32()
+    }
+    let steps = [r[i].n.dot(r[(i + 1) % n].n) < 0.5 && std.num.min(run[i], run[(i + 1) % n]) <= 2 for i in 0..n]
+    let out: Vec<Rim> = []
+    for i in 0..n {
+        let (j, before) = ((i + 1) % n, (i + n - 1) % n)
+        let mid = r[i].a.add(r[i].b).scale(0.5)
+        let (a, e) = (if steps[before] && !is_open(r[i]) { mid } else { r[i].a }, if steps[i] && !is_open(r[i]) { mid } else { r[i].b })
+        if e.distance(a) > 0.01 { out.push(Rim { a, b: e, ..r[i] }) }
+        let next = if steps[i] && !is_open(r[j]) { r[j].a.add(r[j].b).scale(0.5) } else { r[j].a }
+        if next.distance(e) > 0.01 { out.push(facing(e, next, false)) }
+    }
+    let a = b.d.extent(z.area.to_u64())
+    let rim = b.d.areas[z.area.to_u64()].round && r.any { q => q.a.x == a.x0.to_f32() && q.b.x == q.a.x }
+    if !rim { return if b.rough { out } else { drawn_out(out) } }
+    // On the circle, in pieces of a metre or so; the corners of gates stay.
+    let m = out.len()
+    let first: u64 = 0
+    for i in 0..m { if is_open(out[i]) { first = i } }
+    let round: Vec<Rim> = []
+    let from = if is_open(out[first]) { out[first].a } else { on_round(a, out[first].a) }
+    let start = from
+    for k in 0..m {
+        let q = out[(first + k) % m]
+        if is_open(q) { round.push(q); from = q.b; continue }
+        let next = is_open(out[(first + k + 1) % m])
+        let to = if next { q.b } else { on_round(a, q.b) }
+        if k + 1 == m { to = start }
+        if to.distance(from) < 0.8 && !next && k + 1 < m { continue }
+        if to.distance(from) > 0.01 { round.push(facing(from, to, true)) }
+        from = to
+    }
+    round
+}
+/// Joins pieces that go straight on, up to six metres.
+fn drawn_out(r: Vec<Rim>) -> Vec<Rim> {
+    let n = r.len()
+    let first: u64 = 0
+    for i in 0..n { if !same_way(r[(i + n - 1) % n], r[i]) { first = i } }
+    let out: Vec<Rim> = []
+    for i in 0..n {
+        let q = r[(first + i) % n]
+        let last = out.len()
+        if i > 0 && last > 0 && same_way(out[last - 1], q) && out[last - 1].a.distance(q.b) < 6.01 { out[last - 1].b = q.b } else { out.push(q) }
+    }
+    out
+}
+priv fn same_way(a: Rim, b: Rim) -> bool { a.n.dot(b.n) > 0.999 && a.lo == b.lo && a.hi == b.hi }
+/// The part of a tile of rock that a wall which cuts a corner leaves open: all that is less than `d` along `n`.
+@derive(Copy) struct Half { x: i32, z: i32, n: math.Vec2, d: f32 }
+/// The tiles whose rock is half taken away: they need a floor and a ceiling, too.
+fn Build.half_open(b: Build, i: u64) -> Vec<Half> {
+    let z = b.zones[i]
+    let out: Vec<Half> = []
+    if !b.d.grand || z.gate || z.flight { return out }
+    let (a, me) = (b.d.extent(z.area.to_u64()), i.to_i32())
+    let (c, r) = (v2((a.x0 + a.x1).to_f32() * 0.5, (a.z0 + a.z1).to_f32() * 0.5), v2(a.wide().to_f32() * 0.5 + 0.35, a.long().to_f32() * 0.5 + 0.35))
+    for x in a.x0..a.x1 { for k in a.z0..a.z1 {
+        if b.zone(z.storey, x, k) >= 0 || b.low_at(z.storey, x, k) > 0.0 { continue }
+        let (e, w, n, s) = (b.zone(z.storey, x + 1, k) == me, b.zone(z.storey, x - 1, k) == me, b.zone(z.storey, x, k - 1) == me, b.zone(z.storey, x, k + 1) == me)
+        let (x0, z0) = (x.to_f32(), k.to_f32())
+        if b.d.areas[z.area.to_u64()].round {
+            let near = v2(c.x.clamp(x0, x0 + 1.0), c.y.clamp(z0, z0 + 1.0)).sub(c)
+            if (near.x / r.x).hypot(near.y / r.y) >= 1.0 { continue }
+            let at = v2(x0 + 0.5, z0 + 0.5).sub(c)
+            let t = 1.0 / (at.x / r.x).hypot(at.y / r.y)
+            // Not the piers inside: past those there is hall again.
+            let (dx, dz, past) = (if at.x < 0.0 { -1i32 } else { 1i32 }, if at.y < 0.0 { -1i32 } else { 1i32 }, (false, false))
+            for j in 1..a.wide() { if b.zone(z.storey, x + dx * j, k) == me { past.0 = true } }
+            for j in 1..a.long() { if b.zone(z.storey, x, k + dz * j) == me { past.1 = true } }
+            if past.0 && past.1 { continue }
+            let m = v2(at.x / (r.x * r.x), at.y / (r.y * r.y)).normalize_or_zero()
+            let d = m.dot(c.add(at.scale(t)))
+            // Beside a gate the wall begins at the gate's own corner, not on the circle.
+            for j in [(x, k), (x + 1, k), (x, k + 1), (x + 1, k + 1)] {
+                let (gate, room) = (false, false)
+                for q in [(j.0 - 1, j.1 - 1), (j.0, j.1 - 1), (j.0 - 1, j.1), (j.0, j.1)] { let o = b.zone(z.storey, q.0, q.1); if o == me { room = true } else if o >= 0 && b.zones[o.to_u64()].gate { gate = true } }
+                if gate && room { d = d.max(m.dot(v2(j.0.to_f32(), j.1.to_f32()))) }
+            }
+            out.push(Half { x, z: k, n: m, d: d + 0.04 })
+        } else {
+            // A nose of rock one tile long loses two corners.
+            for q in [(e, -1.0f32), (w, 1.0)] { for t in [(s, -1.0f32), (n, 1.0)] { if q.0 && t.0 {
+                let m = v2(q.1 * 0.7071, t.1 * 0.7071)
+                out.push(Half { x, z: k, n: m, d: m.dot(v2(if q.1 < 0.0 { x0 + 1.0 } else { x0 }, if t.1 < 0.0 { z0 + 1.0 } else { z0 })) + 0.39 })
+            } } }
+        }
+    } }
+    out
+}
+/// The rock that stands in a hall. Over it goes ceiling, too: some of it ends under a gallery, and by day the sun would shine past the rest.
+fn Build.piers(b: Build, i: u64, halves: Vec<Half>) -> Vec<(i32, i32)> {
+    let z = b.zones[i]
+    if !b.d.grand || !z.ceil || z.gate || z.hall || z.flight { return [] }
+    let (a, me) = (b.d.extent(z.area.to_u64()), i.to_i32())
+    let out: Vec<(i32, i32)> = []
+    for x in a.x0..a.x1 { for k in a.z0..a.z1 {
+        if b.zone(z.storey, x, k) >= 0 || halves.any({ h => h.x == x && h.z == k }) { continue }
+        if b.low_at(z.storey, x, k) > 0.0 { out.push((x, k)); continue }
+        for e in 0..4u32 { let (dx, dz) = way_of(e); if b.zone(z.storey, x + dx, k + dz) == me { out.push((x, k)); break } }
+    } }
+    out
+}
+/// A tile, walked so that it faces up.
+fn tile_at(x: i32, z: i32) -> Vec<math.Vec2> { let (p, q) = (x.to_f32(), z.to_f32()); [v2(p, q + 1.0), v2(p + 1.0, q + 1.0), v2(p + 1.0, q), v2(p, q)] }
+/// What of a piece of the tile is open, or with `rock` what is not.
+fn Half.piece(h: Half, c: Vec<math.Vec2>, rock: bool) -> Vec<math.Vec2> {
+    let turn: f32 = if rock { -1.0 } else { 1.0 }
+    let out: Vec<math.Vec2> = []
+    for i in 0..c.len() {
+        let (p, q) = (c[i], c[(i + 1) % c.len()])
+        let (s, t) = ((h.d - h.n.dot(p)) * turn, (h.d - h.n.dot(q)) * turn)
+        if s >= 0.0 { out.push(p) }
+        if (s >= 0.0) != (t >= 0.0) { out.push(p.add(q.sub(p).scale(s / (s - t)))) }
+    }
+    out
+}
+/// Lays pieces of tiles level at `y`: a floor, or the cut through the rock.
+fn Build.lay(mut b: Build, s: u32, k: u32, p: Vec<math.Vec2>, y: f32, c: math.Vec3) {
+    if p.len() < 3 { return }
+    let m = b.mesh_at(s, p[0].x, p[0].y, k)
+    let ids: Vec<u32> = []
+    let own: Vec<u32> = []
+    for q in p {
+        ids.push(b.meshes[m].add(up_at(q, y), math.Vec3.Y, q.x * 0.5, q.y * 0.5))
+        for f in [c.x, c.y, c.z, 1.0] { b.meshes[m].color.push(f) }
+        own.push(b.solid.add(up_at(q, y), math.Vec3.Y, 0.0, 0.0))
+    }
+    for j in 2..p.len() { b.meshes[m].tri(ids[0], ids[j - 1], ids[j]); b.solid.tri(own[0], own[j - 1], own[j]) }
+}
+/// Whether the cut through the rock covers a whole tile.
+fn Build.capped(b: Build, s: u32, x: i32, z: i32, taken: Vec<bool>) -> bool { b.zone(s, x, z) < 0 && (x < 0 || z < 0 || x >= b.d.n || z >= b.d.n || !taken[(z * b.d.n + x).to_u64()]) }
+/// How high the rock on a tile stands where it does not reach the ceiling, else 0.
+fn Build.low_at(b: Build, s: u32, x: i32, z: i32) -> f32 { if b.low.len() == 0 || x < 0 || z < 0 || x >= b.d.n || z >= b.d.n { 0.0 } else { b.low[s.to_u64()][(z * b.d.n + x).to_u64()] } }
+fn Build.find_low(mut b: Build) {
+    if b.d.blocks.len() == 0 { return }
+    b.low = [Vec.filled(t.len(), 0.0f32) for t in b.d.tiles]
+    let n = b.d.n
+    for q in b.d.blocks { for z in q.z0..q.z1 { for x in q.x0..q.x1 { b.low[q.storey.to_u64()][(z * n + x).to_u64()] = q.high } } }
+}
+/// The walls of a court: no vault, and stones along their top.
+fn Build.sky_line(b: Build, h: f32) -> Vec<Bend> {
+    let out: Vec<Bend> = []
+    if !b.rough { for q in [(0.10f32, 0.0f32, TRIM, 0.55f32), (0.10, 0.36, TRIM, 1.0), (0.0, 0.44, WALL, 0.8), (0.0, 1.0, WALL, 1.0), (0.0, h - 0.5, TRIM, 0.8), (0.12, h - 0.4, TRIM, 1.0), (0.12, h, TRIM, 1.0)] { out.push(Bend { d: q.0, v: q.1, k: q.2, c: q.3 }) } } else {
+        for v in [0.0f32, 0.35, 0.9, 1.6, 2.6, 3.8, 5.0, h] { out.push(Bend { d: 0.0, v, k: WALL, c: if v == 0.0 { 0.5 } else if v < 0.5 { 0.85 } else { 1.0 } }) }
+    }
+    out
+}
+
+/// A gallery that runs round a high hall or a court, `HIGH` over its floor, and the stair up to it. Each pair is a place at the wall and one at the edge.
+pub struct Deck { pub area: u32, pub y: f32, pub ring: Vec<(math.Vec2, math.Vec2)>, pub stair: Vec<(math.Vec2, math.Vec2)> }
+const HIGH: f32 = 3.0
+const THICK: f32 = 0.3
+/// How far a gallery reaches into the hall, how long its stair is, and how wide.
+const REACH: i32 = 4
+const CLIMB: i32 = 5
+const BROAD: i32 = 2
+/// Puts a gallery over the walk of every hall that has piers for it and is high enough, where its stair bars no way. What finds none keeps piers up to the ceiling.
+fn Dungeon.raise_decks(mut d: Dungeon, mut f: Floor) {
+    for i in 0..d.areas.len() {
+        if !(d.blocks.any { q => q.area == i.to_u32() && q.high == 0.0 }) || d.areas[i].high < HIGH + 2.4 { continue }
+        let a = d.extent(i)
+        let first = f.dice.below(16)
+        let y = floor_of(a.storey) + HIGH
+        let made: Option<Deck> = .None
+        for t in 0..16u32 {
+            if made is .Some(_) { break }
+            let turn = (first + t * 5) % 16
+            let (stair, foot) = if d.areas[i].round { d.round_stair(i, turn) } else { d.straight_stair(i, turn / 2) }
+            if stair.len() == 0 || stair.any({ q => f.of(d, a.storey, q.0, q.1) != 0 }) || foot.any({ q => f.of(d, a.storey, q.0, q.1) == 2 }) { continue }
+            let k = a.storey.to_u64()
+            for q in stair { f.used[k][(q.1 * d.n + q.0).to_u64()] = 2 }
+            if d.together(f, i, -9, -9, 0, 0, 1) {
+                for q in foot { f.set(d, a.storey, q.0, q.1, 1) }
+                made = .Some(if d.areas[i].round { round_deck(i.to_u32(), a, turn, y) } else { straight_deck(i.to_u32(), a, turn / 2, y) })
+            } else { for q in stair { f.used[k][(q.1 * d.n + q.0).to_u64()] = 0 } }
+        }
+        let .Some(e) = made else { continue }
+        for q in mut d.blocks { if q.area == i.to_u32() && q.high == 0.0 { q.high = HIGH - THICK } }
+        d.decks.push(e)
+    }
+    d.blocks = [q for q in d.blocks if q.high > 0.0]
+}
+/// A point `s` metres along side `turn / 2` of a room, from one of its corners, and `t` metres into it.
+fn along_side(a: Extent, turn: u32, s: f32, t: f32) -> math.Vec2 {
+    let (x0, z0, x1, z1) = (a.x0.to_f32(), a.z0.to_f32(), a.x1.to_f32(), a.z1.to_f32())
+    let back = turn % 2 == 1
+    match turn / 2 {
+        0 => v2(if back { x1 - s } else { x0 + s }, z0 + t)
+        1 => v2(x1 - t, if back { z1 - s } else { z0 + s })
+        2 => v2(if back { x0 + s } else { x1 - s }, z1 - t)
+        _ => v2(x0 + t, if back { z0 + s } else { z1 - s })
+    }
+}
+/// The tiles under a stair along a wall, and those before its foot. None where the wall is too short.
+fn Dungeon.straight_stair(d: Dungeon, area: u64, turn: u32) -> (Vec<(i32, i32)>, Vec<(i32, i32)>) {
+    let a = d.extent(area)
+    let (long, out, foot): (i32, Vec<(i32, i32)>, Vec<(i32, i32)>) = (if turn / 2 % 2 == 0 { a.wide() } else { a.long() }, [], [])
+    if long < REACH * 2 + CLIMB { return (out, foot) }
+    for s in REACH..REACH + CLIMB + 2 { for t in 0..BROAD {
+        let p = along_side(a, turn, s.to_f32() + 0.5, t.to_f32() + 0.5)
+        let q = (p.x.floor().to_i32(), p.y.floor().to_i32())
+        // Bays in the wall are no hindrance, piers of it are.
+        if s < REACH + CLIMB { if d.area_of(a.storey, q.0, q.1) == area.to_i32() { out.push(q) } else if t > 0 { return ([], []) } } else { foot.push(q) }
+    } }
+    (out, foot)
+}
+fn straight_deck(area: u32, a: Extent, turn: u32, y: f32) -> Deck {
+    let (r, c, w) = (REACH.to_f32(), CLIMB.to_f32(), BROAD.to_f32())
+    let ring: Vec<(math.Vec2, math.Vec2)> = [(along_side(a, turn, r, 0.0), along_side(a, turn, r, r))]
+    let side = turn / 2
+    for k in 0..4u32 {
+        // The corners, from the one behind the head of the stair on.
+        let at = if turn % 2 == 0 { (side + 4 - k) % 4 } else { (side + 1 + k) % 4 }
+        ring.push((along_side(a, at * 2, 0.0, 0.0), along_side(a, at * 2, r, r)))
+    }
+    ring.push((along_side(a, turn, r + c, 0.0), along_side(a, turn, r + c, r)))
+    Deck { area, y, ring, stair: [(along_side(a, turn, r, 0.0), along_side(a, turn, r, w)), (along_side(a, turn, r + c, 0.0), along_side(a, turn, r + c, w))] }
+}
+/// Where the head of a round stair is, which way it goes down from there and how far.
+priv fn round_way(a: Extent, turn: u32) -> (f32, f32) {
+    let r = a.wide().to_f32() * 0.5
+    ((turn / 2).to_f32() * std.f32.PI * 0.25 + 0.39, (if turn % 2 == 0 { 1.0f32 } else { -1.0f32 }) * (CLIMB.to_f32() + 0.4) / (r - 1.0))
+}
+fn Dungeon.round_stair(d: Dungeon, area: u64, turn: u32) -> (Vec<(i32, i32)>, Vec<(i32, i32)>) {
+    let a = d.extent(area)
+    let (r, (from, arc)) = (a.wide().to_f32() * 0.5, round_way(a, turn))
+    let (out, foot): (Vec<(i32, i32)>, Vec<(i32, i32)>) = ([], [])
+    for z in a.z0..a.z1 { for x in a.x0..a.x1 {
+        if d.area_of(a.storey, x, z) != area.to_i32() { continue }
+        let (px, pz) = (x.to_f32() + 0.5 - a.x0.to_f32() - r, z.to_f32() + 0.5 - a.z0.to_f32() - r)
+        if px.hypot(pz) < r - BROAD.to_f32() - 0.45 { continue }
+        // How far down the stair the tile is: 0 at its head, 1 at its foot.
+        let t = (((std.f32.atan2(px, pz) - from) * arc.signum() + 2.0 * std.f32.TAU) % std.f32.TAU) / arc.abs()
+        let edge = 0.45 / (r * arc.abs())
+        if t < 1.0 + edge || t > std.f32.TAU / arc.abs() - edge { out.push((x, z)) } else if t < 1.0 + 4.0 * edge { foot.push((x, z)) }
+    } }
+    (out, foot)
+}
+fn round_deck(area: u32, a: Extent, turn: u32, y: f32) -> Deck {
+    let (r, (from, arc)) = (a.wide().to_f32() * 0.5, round_way(a, turn))
+    let c = v2(a.x0.to_f32() + r, a.z0.to_f32() + r)
+    let at = { let q = Deck { area, y, ring: [], stair: [] }; q }
+    let left = std.f32.TAU - arc.abs()
+    let n = (left * r * 0.55).ceil().to_u32()
+    for i in 0..=n { let t = from - arc.signum() * left * i.to_f32() / n.to_f32(); let e = v2(t.sin(), t.cos()); at.ring.push((c.add(e.scale(r + 0.35)), c.add(e.scale(r - REACH.to_f32())))) }
+    for i in 0..5u32 { let t = from + arc * i.to_f32() / 4.0; let e = v2(t.sin(), t.cos()); at.stair.push((c.add(e.scale(r + 0.35)), c.add(e.scale(r - BROAD.to_f32())))) }
+    at
+}
+/// The two ends of the step `t` of the way down.
+fn Deck.on_stair(e: Deck, t: f32) -> (math.Vec2, math.Vec2) {
+    let n = e.stair.len() - 1
+    let k = std.num.min((t * n.to_f32()).to_u64(), n - 1)
+    let r = t * n.to_f32() - k.to_f32()
+    let (p, q) = (e.stair[k], e.stair[k + 1])
+    (p.0.add(q.0.sub(p.0).scale(r)), p.1.add(q.1.sub(p.1).scale(r)))
+}
+/// A level rectangle.
+fn level(a: f32, c: f32, e: f32, g: f32, h: f32) -> [math.Vec3; 4] { [v3(a, h, g), v3(e, h, g), v3(e, h, c), v3(a, h, c)] }
+fn up_at(p: math.Vec2, y: f32) -> math.Vec3 { v3(p.x, y, p.y) }
+/// Four corners in either order, drawn and solid so that they face `to`.
+fn Build.panel(mut b: Build, s: u32, k: u32, q: [math.Vec3; 4], to: math.Vec3, c: f32) {
+    let n = q[2].sub(q[0]).cross(q[3].sub(q[1])).normalize_or_zero()
+    if n.length() < 0.5 { return }
+    let e = if n.dot(to) < 0.0 { [q[3], q[2], q[1], q[0]] } else { q }
+    let g = grey(c)
+    b.flat(s, k, e, if n.dot(to) < 0.0 { n.neg() } else { n }, [g, g, g, g])
+    hard(mut b.solid, e[0], e[1], e[2], e[3])
+}
+/// A gallery with its breast wall, the stair and what is under that.
+fn Build.deck(mut b: Build, e: Deck) {
+    let s = b.d.areas[e.area.to_u64()].storey
+    let (y, low, floor) = (e.y, e.y - THICK, e.y - HIGH)
+    let walk = match b.d.style { "mine" => WOOD, "bunker" | "station" => FLOOR, _ => TRIM }
+    let (up, down) = (math.Vec3.Y, math.Vec3.NEG_Y)
+    for i in 1..e.ring.len() {
+        let ((o0, i0), (o1, i1)) = (e.ring[i - 1], e.ring[i])
+        b.panel(s, walk, [up_at(o0, y), up_at(o1, y), up_at(i1, y), up_at(i0, y)], up, 0.9)
+        b.panel(s, walk, [up_at(o0, low), up_at(o1, low), up_at(i1, low), up_at(i0, low)], down, 0.55)
+        b.breast(s, i0, i1, o0.add(o1).scale(0.5), low, y, low, y, (turning(e.ring, i - 1), turning(e.ring, i)))
+    }
+    // Across the end, and beside the head of the stair where the gallery is the wider.
+    let (last, head, foot) = (e.ring[e.ring.len() - 1], e.stair[0], e.stair[e.stair.len() - 1])
+    let back = e.ring[e.ring.len() - 2]
+    b.breast(s, last.0, last.1, back.0.add(back.1).scale(0.5), low, y, low, y, (0.0, 0.0))
+    b.breast(s, head.1, e.ring[0].1, e.ring[1].0, low, y, low, y, (0.0, 0.0))
+    // Under the head of the stair, seen from below the gallery.
+    b.panel(s, TRIM, [up_at(head.0, floor), up_at(head.1, floor), up_at(head.1, low), up_at(head.0, low)], up_at(e.ring[1].0.sub(foot.0), 0.0), 0.6)
+    let n = e.stair.len() - 1
+    let steps: u32 = 16
+    for i in 0..steps {
+        let (p, q) = (e.on_stair(i.to_f32() / steps.to_f32()), e.on_stair((i + 1).to_f32() / steps.to_f32()))
+        let (h, l) = (y - HIGH * i.to_f32() / steps.to_f32(), y - HIGH * (i + 1).to_f32() / steps.to_f32())
+        let ahead = up_at(q.0.sub(p.0).add(q.1.sub(p.1)), 0.0)
+        let c = grey(0.82 + 0.2 * rnd(i, e.area, 3))
+        // The tread lies a step under where the flight begins, the riser stands before it.
+        for f in [([up_at(p.0, l), up_at(p.1, l), up_at(q.1, l), up_at(q.0, l)], up), ([up_at(p.0, l), up_at(p.1, l), up_at(p.1, h), up_at(p.0, h)], ahead)] {
+            let m = f.0[2].sub(f.0[0]).cross(f.0[3].sub(f.0[1])).normalize_or_zero()
+            let turn = m.dot(f.1) < 0.0
+            let o = f.0
+            b.flat(s, walk, if turn { [o[3], o[2], o[1], o[0]] } else { o }, if turn { m.neg() } else { m }, [c, c, c, c])
+        }
+    }
+    for i in 0..n {
+        let (p, q) = (e.stair[i], e.stair[i + 1])
+        let (h, l) = (y - HIGH * i.to_f32() / n.to_f32(), y - HIGH * (i + 1).to_f32() / n.to_f32())
+        let c = [up_at(p.0, h), up_at(q.0, l), up_at(q.1, l), up_at(p.1, h)]
+        let up_side = c[2].sub(c[0]).cross(c[3].sub(c[1])).y > 0.0
+        if up_side { hard(mut b.solid, c[0], c[1], c[2], c[3]) } else { hard(mut b.solid, c[3], c[2], c[1], c[0]) }
+        b.breast(s, p.1, q.1, p.0.add(q.0).scale(0.5), floor, h, floor, l, (0.0, 0.0))
+    }
+}
+/// By how much the back of a breast wall is longer than its front where the edge of a gallery turns, for each metre of its thickness.
+fn turning(r: Vec<(math.Vec2, math.Vec2)>, i: u64) -> f32 {
+    if i == 0 || i + 1 >= r.len() { return 0.0 }
+    let (a, c) = (r[i].1.sub(r[i - 1].1).normalize_or_zero(), r[i + 1].1.sub(r[i].1).normalize_or_zero())
+    let k = a.dot(c).clamp(0.0, 1.0)
+    ((1.0 - k) / (1.0 + k)).sqrt()
+}
+/// A breast wall on an edge: outside from its foot up to nearly a metre over the floor behind it, which lies at `y0` and `y1` at its two ends.
+fn Build.breast(mut b: Build, s: u32, a: math.Vec2, c: math.Vec2, behind: math.Vec2, f0: f32, y0: f32, f1: f32, y1: f32, more: (f32, f32)) {
+    if a.distance(c) < 0.02 { return }
+    let d = c.sub(a).normalize_or_zero()
+    let n = v2(-d.y, d.x)
+    if n.dot(behind.sub(a)) > 0.0 { n = n.neg() }
+    let (tall, thick) = (0.95f32, n.scale(-0.18))
+    let (out, m) = (up_at(n, 0.0), v3(0.0, tall, 0.0))
+    let (a1, c1) = (up_at(a, y0).add(m), up_at(c, y1).add(m))
+    let (t, u) = (up_at(thick.sub(d.scale(0.18 * more.0)), 0.0), up_at(thick.add(d.scale(0.18 * more.1)), 0.0))
+    b.panel(s, TRIM, [up_at(a, f0), up_at(c, f1), c1, a1], out, 0.85)
+    b.panel(s, TRIM, [up_at(a, y0 - 0.2).add(t), up_at(c, y1 - 0.2).add(u), c1.add(u), a1.add(t)], out.neg(), 0.7)
+    b.panel(s, TRIM, [a1, c1, c1.add(u), a1.add(t)], math.Vec3.Y, 1.0)
+    for e in [(a, y0, d.neg(), more.0), (c, y1, d, more.1)] {
+        // Where it goes on round a corner there is no end.
+        if e.3 > 0.0 { continue }
+        b.panel(s, TRIM, [up_at(e.0, e.1), up_at(e.0, e.1).add(t), up_at(e.0, e.1).add(t).add(m), up_at(e.0, e.1).add(m)], up_at(e.2, 0.0), 0.8)
+    }
+}
+/// The top of what stands low: a bed of earth in its kerb, in a sewer water; of a pier only what looks out from under the gallery.
+fn Build.tops(mut b: Build, q: Block) {
+    let y = floor_of(q.storey) + q.high
+    let (x0, z0, x1, z1) = (q.x0.to_f32(), q.z0.to_f32(), q.x1.to_f32(), q.z1.to_f32())
+    if q.high != KERB { b.panel(q.storey, TRIM, level(x0, z0, x1, z1, y), math.Vec3.Y, 0.7); return }
+    let (w, sink) = (0.3f32, 0.1f32)
+    for r in [(x0, z0, x1, z0 + w), (x0, z1 - w, x1, z1), (x0, z0 + w, x0 + w, z1 - w), (x1 - w, z0 + w, x1, z1 - w)] { b.panel(q.storey, TRIM, level(r.0, r.1, r.2, r.3, y), math.Vec3.Y, 1.0) }
+    let (a, c, e, g) = (x0 + w, z0 + w, x1 - w, z1 - w)
+    for r in [(v2(a, c), v2(e, c), v3(0.0, 0.0, 1.0)), (v2(e, c), v2(e, g), v3(-1.0, 0.0, 0.0)), (v2(e, g), v2(a, g), v3(0.0, 0.0, -1.0)), (v2(a, g), v2(a, c), v3(1.0, 0.0, 0.0))] { b.panel(q.storey, TRIM, [up_at(r.0, y - sink), up_at(r.1, y - sink), up_at(r.1, y), up_at(r.0, y)], r.2, 0.7) }
+    let wet = b.d.style == "sewer"
+    let t = if wet { v3(0.030, 0.042, 0.022) } else { v3(0.055, 0.045, 0.028) }
+    let f = level(a, c, e, g, y - sink)
+    b.flat(q.storey, if wet { WATER } else { PLAIN }, f, math.Vec3.Y, [t, t, t, t])
+    hard(mut b.solid, f[0], f[1], f[2], f[3])
+}

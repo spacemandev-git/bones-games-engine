@@ -1,0 +1,100 @@
+namespace net
+
+/// A wall lies on z = 0 from -5 to 5: the way round its nearer end.
+fn round_wall(a: (f32, f32), b: (f32, f32)) -> Vec<(f32, f32)> {
+    if a.1 * b.1 < 0.0 && (a.0 + (b.0 - a.0) * a.1 / (a.1 - b.1)).abs() < 5.4 { return [(if a.0 + b.0 > 0.0 { 5.5 } else { -5.5 }, 0.0), b] }
+    [b]
+}
+/// A server and one player with a line between them, 20 ticks a second.
+struct Street { s: Server, c: Client, sea: SimNet, truth: Path = Path {}, me: MyPath = MyPath {}, tick: u64 = 0, cut: bool = false, stepped: f32 = 0.0 }
+fn Street.new(seed: u64) -> Street { Street { s: Server.new(ServerDesc { fields: 3 }), c: Client.new(ClientDesc {}), sea: SimNet.new(Weather { latency: 75, jitter: 20, loss: 3.0 }, seed) } }
+fn Street.tick(mut w: Street) {
+    let now = w.tick * 50
+    w.tick += 1
+    while w.sea.arrive(now) is .Some(p) { if w.cut { continue } else if p.to == 0 { let _ = w.s.hear(1, p.data) } else { let _ = w.c.read(p.data) } }
+    w.s.tick += 1
+    w.truth.take(mut w.s, 1) { a, b => round_wall(a, b) }
+    w.s.put(1, 1, 1, w.truth.x, w.truth.z, w.truth.numbers())
+    w.s.look(1, w.truth.x, w.truth.z)
+    w.sea.send(now, 0, 1, w.s.snapshot(1))
+    // Three pictures in a tick: how far one is seen to move from one to the next.
+    let was = w.me.shown()
+    for _ in 0..3u32 {
+        w.me.flow(1.0 / 60.0, 20)
+        let at = w.me.shown()
+        w.stepped = w.stepped.max(length(at.0 - was.0, at.1 - was.1))
+        was = at
+    }
+    w.me.drive(mut w.c, 1) { a, b => round_wall(a, b) }
+    w.sea.send(now, 1, 0, w.c.report())
+}
+fn Street.want(mut w: Street, x: f32, z: f32) -> bool { w.me.want(x, z, 0) { a, b => round_wall(a, b) } }
+fn Street.agrees(w: Street) -> bool { length(w.me.path.x - w.truth.x, w.me.path.z - w.truth.z) <= NEAR_ENOUGH }
+
+test "on a bad line one walks at once, and hardly anything has to be corrected" (seed: u64) {
+    let w = Street.new(seed)
+    let r = Rng { state: seed }
+    for _ in 0..20u32 { w.tick() }
+    w.stepped = 0.0
+    for _ in 0..40u32 {
+        let was = w.me.shown()
+        assert w.want(r.unit() * 16.0 - 8.0, (if r.below(2) == 0 { 1.0 } else { -1.0 }) * (1.0 + r.unit() * 6.0))
+        // The click itself moves nobody; the next picture does.
+        let now = w.me.shown()
+        assert length(now.0 - was.0, now.1 - was.1) < 0.001
+        for _ in 0..10 + r.below(60) { w.tick() }
+    }
+    for _ in 0..150u32 { w.tick() }
+    assert w.me.worst < 0.3
+    assert w.stepped < 0.2
+    assert w.agrees() && !w.truth.walks() && !w.me.path.walks()
+}
+test "somebody whom the server puts elsewhere stands there, and does not walk on" (seed: u64) {
+    let w = Street.new(seed)
+    for _ in 0..20u32 { w.tick() }
+    assert w.want(8.0, 3.0)
+    for _ in 0..20u32 { w.tick() }
+    w.truth.place(1.0, 2.0)
+    for _ in 0..40u32 { w.tick() }
+    assert w.truth.x == 1.0 && w.truth.z == 2.0 && w.agrees() && !w.me.path.walks()
+    // And goes on with the next click.
+    assert w.want(3.0, 2.0)
+    for _ in 0..40u32 { w.tick() }
+    assert (w.truth.x - 3.0).abs() < 0.02 && w.agrees()
+}
+test "a line that says nothing for three seconds: one waits, and then both have gone the same way" (seed: u64) {
+    let w = Street.new(seed)
+    for _ in 0..20u32 { w.tick() }
+    assert w.want(0.0, 30.0)
+    for _ in 0..10u32 { w.tick() }
+    w.cut = true
+    for _ in 0..60u32 { w.tick() }
+    assert w.c.pending.len() <= PATH_LATE.to_u64()
+    w.cut = false
+    for _ in 0..200u32 { w.tick() }
+    assert w.me.worst <= NEAR_ENOUGH && w.agrees() && (w.truth.z - 30.0).abs() < 0.02
+}
+test "after coming in again an old wish is forgotten" {
+    let w = Street.new(4)
+    for _ in 0..20u32 { w.tick() }
+    assert w.want(0.0, 30.0)
+    for _ in 0..20u32 { w.tick() }
+    // The server began again and has them where it saved them; the visit has a new client.
+    let (x, z) = (w.truth.x, w.truth.z)
+    let me = std.mem.replace(mut w.me, MyPath {})
+    w = Street.new(5)
+    w.me = move me
+    w.truth.place(x, z)
+    for _ in 0..60u32 { w.tick() }
+    assert w.truth.x == x && w.truth.z == z && w.agrees()
+    assert w.want(0.0, 1.0)
+    for _ in 0..60u32 { w.tick() }
+    assert (w.truth.z - 1.0).abs() < 0.02 && w.agrees()
+}
+test "a wish travels whole" (seed: u64) {
+    let r = Rng { state: seed }
+    let (x, z, what) = (r.unit() * 2000.0 - 1000.0, r.unit() * 2000.0 - 1000.0, r.below(65536).to_u32())
+    let q = wish_of(63, x, z, what)
+    assert q & 63 == 63 && (q >> 48).to_u32() == what
+    assert (place_in(q >> 6) - x).abs() < 0.011 && (place_in(q >> 27) - z).abs() < 0.011
+}

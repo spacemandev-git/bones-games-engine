@@ -1,0 +1,103 @@
+/// Recorded voices: two people talk, and somebody who is nowhere. The files in `assets/voices` are spoken by the engine's own voices (`mixer.TALKERS`), which babble: put recordings of
+/// your own in their place, under the same names, and write what they say in `SAID`. The lips are worked out from the sound.
+/// `CASE` in the environment presses buttons in a picture: "60 speak, 200 break in, 260 wait, 300 nowhere, 400 hush". TELL=1 writes how the mouths stand.
+namespace voices_demo
+
+const SAID: [(str, str); 4] = [
+    ("mira", "Good evening! My brother came over the mountain before the big storm, and he brought us a boat full of blue apples."),
+    ("mira_again", "Wait. Somebody is at the door."),
+    ("tom", "Then open it, Mira. Nobody bites before supper."),
+    ("nowhere", "Many years later, they still spoke about that evening by the fire.")
+]
+const NAMES: [str; 2] = ["Mira", "Tom"]
+struct Person { name: str, look: kit.Actor, walker: anim.Walker, mood: anim.Mood }
+pub struct Game { k: kit.Kit, people: Vec<Person>, floor: u32, orders: Vec<(u64, str)>, tell: bool, close: bool, time: f32 = 0.0 }
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+fn said(n: u64) -> (str, str) { ("voices/${SAID[n].0}.qoa", SAID[n].1.clone()) }
+
+pub fn init() -> Game needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
+    let k = kit.Kit.open(kit.KitDesc { title: "Voices", assets: "games/voices_demo/assets", camera: "fixed", mouse_look: false, song: .Some(mixer.SongDesc { mood: .Calm, key: 7, seed: 9 }) })
+    // Some seconds of music at once, for the voices to be heard over.
+    k.intensity(0.6)
+    let people: Vec<Person> = []
+    for i in 0..2u64 {
+        let walker = anim.Walker { at: v3(if i == 0 { -0.45 } else { 0.45 }, 0.0, 0.0), yaw: 3.14159 + (if i == 0 { 0.35 } else { -0.35 }) }
+        people.push(Person { name: NAMES[i].clone(), look: k.actor(["person:12:woman", "smith"][i], cast.Options {}), walker, mood: if i == 0 { .Happy } else { .Neutral } })
+    }
+    let floor = k.batch.add_mesh(geo.box(v3(14.0, 0.2, 14.0)), geo.Material { albedo: v3(0.25, 0.27, 0.3), rough: 0.7 })
+    k.ready()
+    k.start()
+    let orders: Vec<(u64, str)> = []
+    for o in (app.env("CASE") ?? "").split(",") {
+        let t = o.trim()
+        let n = t.find(" ") ?? 0
+        if n > 0 { orders.push((std.num.parse_u64(t[0..n]) ?? 0, t[n + 1..t.len()].clone())) }
+    }
+    Game { k, people, floor, orders, tell: app.env("TELL").is_some(), close: app.env("CLOSE").is_some() }
+}
+/// What the buttons do.
+fn Game.order(mut g: Game, what: str) {
+    let (a, b, c, d) = (said(0), said(1), said(2), said(3))
+    match what {
+        "speak" => g.k.say(a.0, a.1, NAMES[0])
+        // The same mouth: she breaks off what she was saying.
+        "break in" => g.k.say(b.0, b.1, NAMES[0])
+        // Tom lets her finish.
+        "wait" => g.k.say(c.0, c.1, NAMES[1], true)
+        "nowhere" => g.k.say(d.0, d.1)
+        "hush" => g.k.hush()
+        _ => {}
+    }
+}
+fn Game.tick(mut g: Game) {
+    g.time += kit.TICK
+    for p in mut g.people {
+        let head = p.walker.at.add(v3(0.0, p.look.height() + 0.12, 0.0))
+        p.stand(g.k.speaker(p.name, head))
+    }
+}
+/// One tick of somebody who stands there, with the mouth of what they say.
+fn Person.stand(mut p: Person, mouth: anim.Face) {
+    p.walker.tick(p.look.rig, anim.Move { forward: 0.0 }, kit.TICK, mut p.look.pose, mut p.look.world, { _x, _z => 0.0 })
+    p.look.face = anim.Face.of(p.mood).over(mouth)
+    p.look.settle(p.walker.at, p.walker.yaw)
+}
+pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
+    if !g.k.begin() { return }
+    for o in g.orders.clone() { if o.0 == g.k.app.frame { g.order(o.1) } }
+    while g.k.tick() { g.tick() }
+    g.k.view = seq.View.look(v3(0.0, 1.66, 1.9), v3(0.0, 1.62, 0.0), 0.7)
+    // CLOSE=1 looks at her mouth.
+    if g.close {
+        let face = g.people[0].walker.at.add(v3(0.0, g.people[0].look.height() * 0.885, 0.0))
+        g.k.view = seq.View.look(face.add(v3(0.12, 0.0, 0.62)), face, 0.3)
+        g.k.settings.subtitles = false
+    }
+    if !g.k.drawing() { return }
+    g.k.batch.push(g.floor, math.Mat4.from_translation(v3(0.0, -0.1, 0.0)))
+    for p in mut g.people { p.look.show(mut g.k, math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(p.walker.yaw), p.walker.at)) }
+    if g.k.playing() && !g.close {
+        g.k.ui.open("buttons", ui.Area { dir: .Row, anchor: .Top, dy: 14.0, gap: 8.0 })
+        for q in [("Mira speaks", "speak"), ("She breaks off", "break in"), ("Tom waits his turn", "wait"), ("A voice from nowhere", "nowhere"), ("Hush", "hush")] { if g.k.ui.button(q.0) { g.order(q.1) } }
+        g.k.ui.close()
+    }
+    if g.tell && g.k.app.frame % 6 == 0 {
+        for p in g.people { app.log("frame ${g.k.app.frame} jaw ${p.look.face.w[anim.JAW]} wide ${p.look.face.w[anim.WIDE]} round ${p.look.face.w[anim.ROUND]} press ${p.look.face.w[anim.PRESS]} saying ${g.k.saying()}") }
+    }
+    g.k.show()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        while !g.k.app.quit { frame(mut g) }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, plat.Plat, par.Web } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, plat.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}
