@@ -2,6 +2,9 @@
 
 What fewer games need. The kit itself is in [README.md](README.md).
 
+## Seen from above: what nobody can see
+`level.unseen` lists people, doors, chests and things to pick up that a camera from above or from the side never shows; `bones look` and `bones playtest` say the same. The tag `use` adds any other thing. `behind=outline` in an `npc` block shows that person behind walls. What you draw yourself needs a body in the level's world, or it hides people without a line.
+
 ## Several players at one screen
 `KitDesc.players: 4` is all it takes for the window to be shared: side by side, one above the other on an upright screen, two halves and a wide one, quarters. A game to copy: `tools/bones new NAME --kind split`.
 ```

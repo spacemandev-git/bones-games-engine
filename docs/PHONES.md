@@ -15,7 +15,7 @@ tools/bones phone picture my_game --system ios     # what the screen shows, notc
 tools/bones phone stop my_game --system ios
 tools/bones phone store my_game --system ios       # the .ipa for the App Store; nothing is uploaded
 ```
-The first build of a game takes two to three minutes, later ones half a minute. A game that runs there also answers `bones state`, `look`, `play`, `set`, `call`, `time` and `log`, as one on the PC does: simulator and Mac share their files. `--device "iPhone 16e"` names a simulator, and `--device phone` the real one on the cable.
+`start` and `play` make a quick build, `--full` makes the one that players get: measure with that. Under each answer stands what each step took. `start my_game --web --system ios` opens the game in the phone's browser instead, and `--follow` brings every save there ([the guide](GUIDES.md#phones)). A game that runs there also answers `bones state`, `look`, `play`, `set`, `call`, `time` and `log`, as one on the PC does: simulator and Mac share their files. `--device "iPhone 16e"` names a simulator, and `--device phone` the real one on the cable; with several each has a short name such as `phone-3f2a`. C code of your own comes from what `package.blood` names for `macos`, on Android from what it names for `linux`.
 
 ## What you need
 A Mac with an Apple chip and Xcode 26 or newer. The Command Line Tools alone have no iOS.
@@ -98,10 +98,11 @@ tools/bones phone stop my_game --system ios
   Words with keys or a gamepad go through the link, and a game without one refuses them.
 - **`bones play`** goes through the link: keys, a look, a tap in the game's own numbers, two seconds for all. A picture from `bones look` is the game's own, without notch and keyboard.
 - **The link** is no network. The game listens on the phone's own 127.0.0.1, macOS's service for the cable (`usbmuxd`) opens that port, and the first line has to be the secret of this run. It is compiled only into an app that `phone start` makes to try (`BONES_CABLE`), never into one for the store.
-- **How fast it is**, 2796x1290, one run each, 28 December 2026. `start_tiles`: 118 pictures a second. `start_third`: 22 at quality 2 (High, all pixels), 43 at quality 0 (Low, 0.66 of the width); its graphics card needs 46 and 23 ms for a picture, on the full path, not the one of small cards.
-  Left to itself the quality falls to Low with a third of the width: then it is 51 to 55, on the title and in play, and soft to look at. That was 0.9. What makes a game light enough for a phone: [the guide](GUIDES.md#phones).
+- **How fast it was with 0.9**, 2796x1290, one run each, 28 December 2026. `start_tiles`: 118 pictures a second. `start_third`: 22 at quality 2 (High, all pixels), 43 at quality 0 (Low, 0.66 of the width); its graphics card needs 46 and 23 ms for a picture, on the full path, not the one of small cards.
+  Left to itself the quality falls to Low with a third of the width: then it is 51 to 55, on the title and in play, and soft to look at. The app of 0.10 was not measured again, only its [browser](GUIDES.md#phones). What makes a game light enough for a phone: [the guide](GUIDES.md#phones).
 - **What was tried there:** taps on small buttons with the phone on either side, walking and turning the view with two fingers at once, the keyboard (the field stays in sight, Return hands the line over and closes it), another app in front for four seconds (the game waits in its pause menu, where it was), turning to both sides.
   Not tried: sound with somebody listening, the switch for silence, headphones, a call, gamepads, rooms, heat over a long time, a game that the system ended in the background.
+- Right after a `stop` the phone may answer Xcode only after half a minute. The command waits up to a minute and says so; if it gives up, wait and run it again before you look at the cable.
 - `bones state` counts one tick for each picture while nobody steps the game, so its seconds are right only at 60 pictures a second. The game itself keeps the time of the clock.
 
 ## For the App Store

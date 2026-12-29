@@ -28,7 +28,7 @@ Without `kit`: `Telemetry.open(TELLS, "my_game")` once, `asks()` and `answer(yes
 - A yes is kept with the names and the address that it was given for. When a new version names more, or another address, it is asked again.
 - The number of a session is drawn anew at every start and is not kept. No number lasts, so two starts cannot be tied together. How long somebody plays is told as day, week, month or later, counted from the day of the yes.
 - While somebody plays, a mark in the store holds the number of the session. When it is still there at the next start, the game broke off: `app.crash` goes in a letter of its own under the **old** number.
-- The machine is told by its kind: `nvidia rtx 50`, `up to 16 GB`, a `middle` window.
+- The machine is told by its kind: `nvidia rtx 50`, `up to 16 GB`, a `middle` window. Many browsers never name the card.
 
 ## Limits
 | | |
@@ -40,6 +40,7 @@ Without `kit`: `Telemetry.open(TELLS, "my_game")` once, `asks()` and `answer(yes
 | Silent | without a window, for tools, and while `hush(true)`: replays, films, ticks that are played again |
 | In a browser build | 109 KB, 40 with gzip, in a small 3D page; less where the game has more. Less than 2 KB in a game with `kit` and without `tells` ([`held`](../held/README.md)) |
 
+- Memory is told every ten seconds, and at once after the yes.
 - What waits leaves when the page is hidden, the app goes to the background or the game ends, and once a minute before that. The last letter is a good try and no promise: a system may end an app without a word, and Firefox was seen to drop it when a tab is closed.
 - In a browser the Collector has to allow the page (CORS: `Content-Type`, and `Access-Control-Expose-Headers: Retry-After`). Let that hold for a while (`Access-Control-Max-Age: 7200`), or a page that closes has no time to ask first.
 - Two windows of one game at the same time share the mark, so one of them may tell of a crash that was none.

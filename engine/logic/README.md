@@ -23,10 +23,10 @@ logic.save("slot1", s, 3); let l = logic.load("slot1", mut s); logic.dump(s); lo
 
 | Part | What it is |
 | --- | --- |
-| `Ids` `Column` `Tags` `Grid` | generational ids, one typed column per component, queries, change marks (`mark`, `changed`), neighbours by grid. Links and change marks take memory only once a game uses them; queries look at 64 slots at a time |
+| `Ids` `Column` `Tags` `Grid` | generational ids, one typed column per component, queries, change marks (`mark`, `changed`), neighbours by grid. Links and change marks take memory only once a game uses them; queries look at 64 slots at a time. For thousands of things take `each` or `each2`, which are three times as fast as a list from `with2` |
 | `Rng` `Queue` `Timer` `Cooldown` `Tween` `Sequence` | seeded streams by name, ordered events, time in ticks, 12 easings |
 | `Recorder` | `BONES_RECORD=file` / `BONES_REPLAY=file`; names the first tick and the fields that differ after an edit |
-| `save` `load` `Checkpoint` | checksums, two alternating copies per slot; fields are found by name: added, removed and renamed (`@logic.State(was: "old")`) ones just load |
+| `save` `load` `Checkpoint` | checksums, two alternating copies per slot; fields are found by name: added, removed and renamed (`@logic.State(was: "old")`) ones just load. `load` says in `away` how many seconds ago it was saved, 0 without a save |
 | `Tree` `want` `best` `Sight` `Noise` `Alert` `Memory` `Board` | a guard's mind: behaviour trees over your own enum, utility scores, senses, moods, what was seen where |
 | `Rules` | `danger < 2.6 -> flee` lines, compiled, for crowds on all cores |
 | `Facts` `Dialogue` `Quests` | text files with conditions and changes: `? [gold >= 1] A coin. {gold -= 1} -> coin`. `[has ore >= 5]` asks the game: `facts.answer(quests.asks) { kind, name => … }` each tick before talks and quests look. A goal with a name, `- @key Find the key [has_key]`, keeps what players have met when you change its words or its order. `Facts.whole` holds large numbers exactly |
