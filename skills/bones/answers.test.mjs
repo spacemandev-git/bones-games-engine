@@ -103,10 +103,10 @@ try {
     if (whole) {
       const s = source(kind), all = PARTS.map(p => part(kind, p, s.name).text), mine = [core(kind, s.name), ...empty(s.name, kind).map(f => f[1])].join('\n'), lines = t => t.split('\n').map(l => l.trim()).filter(Boolean)
       assert.ok(letters(short) <= 11500 && short.includes('--whole') && !short.includes('--page '), kind + ': the short page has ' + letters(short) + ' letters')
-      // It shows the head, the rules, `init` and `Game.step` line for line as `new --empty` writes them, and names every other function by the line it stands in.
-      const wrote = Object.fromEntries(empty(name, kind)), main = wrote[name + '.blood'].split('\n'), shows = /```blood\n([^]*?)\n```/.exec(core(kind, name))[1].split('\n'), named = shows.map(l => /^\/\/ line (\d+): fn ([\w.]+)\. \S/.exec(l)).filter(Boolean)
+      // It shows the head, the rules and `Game.step` line for line as `new --empty` writes them, and names every other function by the line it stands in.
+      const wrote = Object.fromEntries(empty(name, kind)), main = wrote[name + '.blood'].split('\n'), shows = /```blood\n([^]*?)\n```/.exec(core(kind, name))[1].split('\n'), named = shows.map(l => /^\/\/ line (\d+): (?:fn|struct) ([\w.]+)\. \S/.exec(l)).filter(Boolean)
       for (const l of shows) assert.ok(main.includes(l) || l.startsWith('// line '), `${kind}: the short page shows a line that new --empty does not write: ${l}`)
-      for (const [, n, f] of named) assert.ok(main[n - 1].includes(`fn ${f}(`), `${kind}: ${f} is not in line ${n}`)
+      for (const [, n, f] of named) assert.ok(new RegExp(`(fn|struct) ${f}\\b`).test(main[n - 1]), `${kind}: ${f} is not in line ${n}`)
       for (const l of main.filter(l => /^(pub )?fn /.test(l))) assert.ok(shows.includes(l) || named.some(m => l.includes(`fn ${m[2]}(`)), `${kind}: the short page neither shows nor names ${l}`)
       for (const f of ['assets/world.scene', name + '_tests.blood']) assert.ok(core(kind, name).includes('`' + f + '`'), kind + ': the short page names ' + f)
       for (const f of [name + '.blood', 'assets/world.scene']) assert.ok(core(kind, name, true).includes(wrote[f].trimEnd()), kind + ': the answer of new --empty prints ' + f)
@@ -137,9 +137,10 @@ try {
     const own = Object.values(files(kind, printed))
     // The files of a whole game are its page: read once. That page stands where the small game of drive.md stood,
     // which the first page now names for later: it counts with the second reading, not before the first line.
-    if (!whole) assert.ok(own.filter(f => text.includes(f.trimEnd())).length >= 1 && text.indexOf('```blood') < text.indexOf('**Hero**'), kind + ' begins with its game')
-    // The road of a kind with a short page: that page and three of its parts.
-    const path = whole ? [...common.filter(t => t !== drive), short] : [...common, text, ...own.filter(f => !text.includes(f.trimEnd()))]
+    if (!whole) assert.ok((own.some(f => text.includes(f.trimEnd())) || text.includes('what one changes first; the rest by its line')) && text.indexOf('```blood') < text.indexOf('**Hero**'), kind + ' begins with its game')
+    // The road of a kind with a short page: that page and three of its parts. Of a file that a page shows in part only the lines it leaves out are read there.
+    const seen = new Set(text.split('\n')), rest = f => f.split('\n').filter(l => !l.trim() || !seen.has(l)).join('\n')
+    const path = whole ? [...common.filter(t => t !== drive), short] : [...common, text, ...own.filter(f => !text.includes(f.trimEnd())).map(rest)]
     for (const [, name] of (whole ? short : text).matchAll(/tools\/bones api ([\w.]+)`/g)) path.push(api(name))
     for (const [, topic] of (whole ? short : text).matchAll(/tools\/bones guide ([a-z ]+)`/g)) path.push(await ask(topic))
     const n = path.reduce((sum, s) => sum + letters(s), 0)
