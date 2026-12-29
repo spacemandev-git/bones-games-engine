@@ -18,6 +18,8 @@ t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; git ls-tree -r HEAD:engine | sort > "$t
 for o in "$ws"/*/origin; do
   from=${o%/origin}/${new##*/}; [ "$from" != "$new" ] && [ -d "$from" ] || continue
   p=$(sed 's/.*"physical_path":"\([^"]*\)".*/\1/' "$o"); its=$(git -C "$p" rev-parse HEAD:engine 2>/dev/null) || continue
+  # A store for the tests of one game (tools/agent/build.mjs) goes on only from the same: what others knew first would stay in its way.
+  case $slot in *tests*) grep -q "\"slot\":$name," "$o" || continue ;; esac
   far=0; [ "$its" = "$mine" ] || { git -C "$p" ls-tree -r HEAD:engine | sort > "$t/its"; far=$(comm -13 "$t/mine" "$t/its" | wc -l); }
   kb=$(du -sk "$from/k2-cache" 2>/dev/null | cut -f1); [ -d "$from/k2-cache/build" ] || [ -f "$from/k2-cache/memo.a" ] && [ "$kb" -lt 2000000 ] || continue
   same=1; ! grep -q "\"slot\":$name," "$o" || same=0

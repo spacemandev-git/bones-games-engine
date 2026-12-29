@@ -335,23 +335,28 @@ export const OPS = {
   },
   go: {
     about: 'After every edit of a game, in one call: check, its own tests, playtest and a picture of where the best run ended. About ten lines; a step that is wrong answers in full, and after a wrong check or test nothing else is run.',
-    args: { game: GAME, play: { type: 'string', about: 'input for the playtest to play first, as in playtest' }, web: { type: 'boolean', about: 'playtest and picture of the browser build, too' } },
+    args: { game: GAME, play: { type: 'string', about: 'input for the playtest to play first, as in playtest' }, web: { type: 'boolean', about: 'playtest and picture of the browser build, too' }, full: { type: 'boolean', about: 'with the builds that players get, natively and for the browser, instead of quick ones that play the same: takes a minute longer; before you hand a game in' } },
     run: async (ctx, a) => {
       game(a.game); const lines = [], head = t => t.split('\n')[0], left = step => { const all = ['check', 'tests', 'playtest', 'picture'], rest = all.slice(all.indexOf(step) + 1); return rest.length ? `\nnot run: ${rest.join(', ')}` : '' }
-      const stop = (step, e) => { if (!e.refusal) throw e; return { ok: false, text: [`FAIL ${a.game}: ${step}`, ...lines, `${step}: ${e.message}`].join('\n') + left(step) } }
-      try { lines.push('check: ' + (await OPS.check.run(ctx, { game: a.game })).text.replace(/^ok: /, '')) } catch (e) { return stop('check', e) }
-      try { const t = await blood.test(ctx, pkg(a.game)); lines.push('tests: ' + (/has no tests yet/.test(t) ? `none yet; a first one goes into games/${a.game}/${a.game}_tests.blood` : head(t).replace(/^ok: /, ''))) } catch (e) { return stop('tests', e) }
-      // Played to its goals, where the game names any; the picture is of the end of the best run.
-      let p = null, wrong = []; try { p = await OPS.playtest.run(ctx, { game: a.game, play: a.play, web: a.web }) } catch (e) { if (!e.refusal || !/cannot be playtested/.test(e.message)) return stop('playtest', e); lines.push('playtest: left out, ' + head(e.message).replace(/^.*cannot be playtested: /, '')) }
+      // What does not need each other runs side by side: while the game is checked its tests are built, and the programs to play it with. Whoever finds a fault first ends the rest; the check has the first word.
+      const over = new AbortController(), signal = AbortSignal.any([over.signal, ctx.signal].filter(Boolean)), quick = { ...ctx, signal, quick: !a.full }, begin = f => { const p = f(); p.catch(() => {}); return p }
+      const stop = (step, e) => { over.abort(); if (!e.refusal) throw e; return { ok: false, text: [`FAIL ${a.game}: ${step}`, ...lines, `${step}: ${e.message}`].join('\n') + left(step) } }
+      const checked = begin(() => OPS.check.run({ ...ctx, signal }, { game: a.game })), tested = begin(() => blood.test({ ...ctx, signal }, pkg(a.game)))
+      if (!a.web || hasAgent(a.game)) begin(() => target(quick, a.game, false)); if (a.web) begin(() => target(quick, a.game, true))
+      // The picture is of the end of the best run, a third of a second before its last frame: in that frame a round that was won is over, and for tools the next has begun. It is taken as soon as that run is known.
+      let s, at; const film = best => { at = best?.frames > 40 ? best.frames - 20 : best?.frames; s = begin(() => OPS.screenshot.run(quick, { game: a.game, web: a.web, ...(at ? { script: best.replay, frame: at } : {}) })) }
+      const played = begin(() => OPS.playtest.run({ ...quick, best: film }, { game: a.game, play: a.play, web: a.web }))
+      try { lines.push('check: ' + (await checked).text.replace(/^ok: /, '')) } catch (e) { return stop('check', e) }
+      try { const t = await tested; lines.push('tests: ' + (/has no tests yet/.test(t) ? `none yet; a first one goes into games/${a.game}/${a.game}_tests.blood` : head(t).replace(/^ok: /, ''))) } catch (e) { return stop('tests', e) }
+      // Played to its goals, where the game names any.
+      let p = null, wrong = []; try { p = await played } catch (e) { if (!e.refusal || !/cannot be playtested/.test(e.message)) return stop('playtest', e); lines.push('playtest: left out, ' + head(e.message).replace(/^.*cannot be playtested: /, '')) }
       if (p) { const t = p.text.split('\n'), tail = t.findIndex(l => l.startsWith('best run: ')); if (p.ok) lines.push(`playtest: ${t[1]}`, ...t.slice(tail + 1)); else { wrong.push('playtest'); lines.push(...t.map((l, i) => i ? l : `playtest: ${l}`)) } }
-      // A third of a second before the last frame of the best run: in that frame a round that was won is over, and for tools the next has begun.
-      const at = p?.frames > 40 ? p.frames - 20 : p?.frames
-      let s; try { s = await OPS.screenshot.run(ctx, { game: a.game, web: a.web, ...(at ? { script: p.replay, frame: at } : {}) }) } catch (e) { return stop('picture', e) }
+      if (!s) film(p); try { s = await s } catch (e) { return stop('picture', e) }
       if (s.ok) lines.push(`picture: ${head(s.text)}${at ? ', a moment before the end of the best run' : ''}`); else { wrong.push('picture'); lines.push(...s.text.split('\n').map((l, i) => i ? l : `picture: ${l}`)) }
       // The best run shows winning only; and a finished game is for a person.
       if (!wrong.length) { const st = s.state, value = Object.keys(st?.values ?? {}).find(k => !/ distance$|^autopilot$/.test(k)), ends = st?.notes?.['last round'] || st?.commands?.['menu over'], more = [ends && 'won', ends && value && `"${value} changes"`, '"NAME < 3"', '"goal NAME"', !ends && value && '"time >= 30"'].filter(Boolean).join(', ')
         lines.push(`a moment that this run does not pass: bones screenshot ${a.game} --until ${ends ? 'lost' : value ? `"${value} changes"` : '"time >= 30"'} (or ${more}; --play "hold W 2s" leads there first)`, `to play it yourself: tools/bones run ${a.game} --window; in a browser: tools/build-web.sh ${a.game}, then python3 -m http.server -d build/web/${a.game} 8000 and open http://localhost:8000`) }
-      return { ok: !wrong.length, text: [wrong.length ? `FAIL ${a.game}: ${wrong.join(', ')}` : `PASS ${a.game}: check, tests, ${p ? 'playtest, ' : ''}picture`, ...lines].join('\n'), images: [...s.images.slice(-1), ...(p?.images ?? [])].slice(0, 6) }
+      return { ok: !wrong.length, text: [wrong.length ? `FAIL ${a.game}: ${wrong.join(', ')}` : `PASS ${a.game}: check, tests, ${p ? 'playtest, ' : ''}picture`, ...lines, a.full ? 'played: the full builds, as players get them' : `played: QUICK builds, for trying only. Before you hand it in: bones go ${a.game}${a.web ? ' --web' : ''} --full`].join('\n'), images: [...s.images.slice(-1), ...(p?.images ?? [])].slice(0, 6) }
     }
   },
   playtest: {

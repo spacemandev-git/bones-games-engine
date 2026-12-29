@@ -42,6 +42,8 @@ test('a new store of the compiler begins with what the nearest checkout has buil
   rmSync(key('one'), { recursive: true }); const lock = spawnSync('sh', ['-c', 'command -v lockf || command -v flock'], { encoding: 'utf8' }).stdout.trim().split('/').pop(); if (!lock) return
   const busy = spawn(lock, lock === 'lockf' ? ['-k', `${key('near')}/f9/.prune.lock`, 'sh', '-c', 'echo held; exec sleep 20'] : ['-s', `${key('near')}/f9/.prune.lock`, 'sh', '-c', 'echo held; exec sleep 20'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
   return new Promise(ok => busy.stdout.once('data', ok)).then(() => { assert.match(ask(one, 'web'), /\/part /); assert.equal(got('one', 'web'), 'part')
+    // A store for tests goes on only from one for the same tests: what another kind of question left would stay in its way.
+    assert.equal(ask(one, 'tests-tiny'), ''); store('part', 'tests-tiny', 40); rmSync(key('one', 'tests-tiny'), { recursive: true }); assert.match(ask(one, 'tests-tiny'), /\/part /)
     // With an option before the verb, too.
     const r = spawnSync(join(one, 'tools/blood'), ['--json', 'check'], { cwd: one, env: { ...env, BONES_STORE: 'json' }, encoding: 'utf8' }); assert.equal(r.stdout, '--json check\n'); assert.ok(existsSync(key('one', 'json'))) }).finally(() => process.kill(-busy.pid, 'SIGKILL'))
 }))

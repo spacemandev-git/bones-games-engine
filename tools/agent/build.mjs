@@ -59,6 +59,9 @@ export async function turn(run, signal) {
     if (signal?.aborted) return r
   }
 }
+/// The surroundings for a command of the compiler that works in a store of its own, KIND. In one store the compiler goes on after an edit from what it knew, but keeps that only for the kind of
+/// question that came there first: a check behind tests, or the tests of a second game, begin from nothing each time (15 s where 0.2 do, Blood 0.0.26). So checks have a store, and the tests of each game.
+const kept = (ctx, kind) => ({ ...ctx, env: { ...ctx.env, BONES_STORE: process.env.BONES_STORE ? `${process.env.BONES_STORE}-${kind}` : kind } })
 /// The whole workspace, or one game with what it uses.
 export async function check(ctx, g) {
   if (g) game(g)
@@ -109,7 +112,7 @@ export function linked(dir, root = ROOT) {
 /// Refuses with the errors when `dir`, or the workspace without one, does not type check.
 /// Gives '' as a rule, and a few words when another game had to be left out for it.
 async function typed(ctx, dir) {
-  let r = await turn(() => exec(BLOOD, ['--json', 'check', '--all-errors', ...(dir ? [dir] : [])], ctx), ctx.signal), j = json(r.out), left = ''; if (r.code === 0 && j?.ok !== false) return left
+  let r = await turn(() => exec(BLOOD, ['--json', 'check', '--all-errors', ...(dir ? [dir] : [])], kept(ctx, 'check')), ctx.signal), j = json(r.out), left = ''; if (r.code === 0 && j?.ok !== false) return left
   // Another game stops the check before this one was looked at: said at once, and this one is then checked without it. Only then: a copy at
   // another place has a store of its own, so the first such check of a checkout takes as long as a check after a new clone.
   const others = strangers(j, dir)
@@ -132,7 +135,7 @@ const none = j => j?.refusals?.length > 0 && j.refusals.every(x => x.why === 'no
 /// While other games are built at the same moment it may lose track of which tests belong to a game (Blood 0.0.25), and then asks for those of the whole workspace. A second question gets the right answer.
 export const lost = j => !!j?.refusals?.length && j.refusals.every(x => x.name === 'selection' && /^over \d+ tests; pass --all-reaching$|^incomplete .* dependency evidence$/.test(x.why))
 export async function test(ctx, pkg, name) {
-  const once = async more => { const r = await turn(() => exec(BLOOD, ['--json', 'test', ...(pkg ? [pkg] : []), ...more], { ...ctx, timeout: 900000, limit: 8 << 20 }), ctx.signal); return [r, json(r.out)] }
+  const once = async more => { const r = await turn(() => exec(BLOOD, ['--json', 'test', ...(pkg ? [pkg] : []), ...more], { ...kept(ctx, pkg?.startsWith('games/') ? `tests-${pkg.slice(6)}` : 'tests'), timeout: 900000, limit: 8 << 20 }), ctx.signal); return [r, json(r.out)] }
   const ask = async (...more) => { const a = await once(more); return pkg && lost(a[1]) ? once(more) : a }
   const where = pkg || 'the workspace', broken = j => { if (lost(j) && pkg) throw new Refusal(`the compiler could not tell which tests belong to ${where}, so none ran. Do it again when no other build runs`); if (j?.refusals?.length && !none(j)) { const list = refusals(j.refusals.map(x => x.why).join('\n')); throw (pkg?.startsWith('games/') ? foreign(`the tests of ${where} cannot be built, so none ran`, list, pkg) : null) ?? new Refusal(`${where} does not compile, so no test ran\n${list.slice(0, 12).join('\n')}`) } }
   const [r, j] = await ask(...(name ? ['-k', name] : [])); broken(j)
@@ -182,28 +185,33 @@ function home(ctx, g, exe) {
   writeFileSync(join(dirname(app), '../Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>bones.dev.${g.replaceAll('_', '-')}</string><key>CFBundleExecutable</key><string>${g}</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n`)
   return app
 }
+/// How a program is built that somebody only wants to try: with machine code kept for each function, optimised a little.
+const QUICK = ['--dev', '--opt', '2']
 /// Two builds in one store of the compiler can cancel each other, so sessions take turns.
 const alone = (f, signal) => lock('compiler', f, { signal })
 /// Builds into the session's own folder and returns the program, or the folder of the web build. Does nothing when no
 /// source has changed since, so an unchanged game starts at once even when every compiler slot is taken. Tells `ctx.progress`
 /// that it builds, and every 10 s that it still does: on a busy machine it may wait minutes for other builds.
+/// With `ctx.quick` it makes what one looks at while working, in the session's folder `try`: after a changed line in seconds, not in half a minute or a whole one. The code plays the same, tick for tick, and
+/// is neither small nor fast. Those builds use what the compiler has kept of each function and may run side by side.
 export async function build(ctx, g, web) {
   game(g); const t0 = Date.now(); let begun = false
   const tell = () => { if (!ctx.signal?.aborted) ctx.progress?.(`building ${g}${web ? ' for the browser' : ''}${Date.now() - t0 < 1000 ? '' : `: ${Math.round((Date.now() - t0) / 1000)} s${begun ? '' : ', waiting for another build to end'}`}`) }, timer = setInterval(tell, 10000)
-  try { return await lock(`${ctx.session.name}-${g}-${web ? 'web' : 'native'}`, async () => {
+  const kind = web ? 'web' : ctx.quick ? 'try' : 'native'
+  try { return await lock(`${ctx.session.name}-${g}-${kind}`, async () => {
     if (web && ctx.quick) {
-      const r = await turn(() => alone(() => { begun = true; return exec(join(ROOT, 'tools/build-web.sh'), [g, '--quick'], ctx) }, ctx.signal), ctx.signal)
+      const to = ctx.session.path('try', g, 'x').slice(0, -2), r = await turn(() => { begun = true; return exec(join(ROOT, 'tools/build-web.sh'), [g, '--quick'], { ...ctx, env: { ...ctx.env, BONES_SESSION: ctx.session.name } }) }, ctx.signal)
       if (r.code) throw unbuilt(g, ' for the web', r)
-      return join(ROOT, 'build/try', g)
+      return to
     }
-    const mark = ctx.session.path('stamps', `${g}-${web ? 'web' : 'native'}`), now = stamp(g, false, web), was = existsSync(mark) ? readFileSync(mark, 'utf8').split('\n') : [], exe = ctx.session.path('bin', g), dir = ctx.session.path('web', g, 'game.wasm').slice(0, -10)
+    const mark = ctx.session.path('stamps', `${g}-${kind}`), now = stamp(g, false, web), was = existsSync(mark) ? readFileSync(mark, 'utf8').split('\n') : [], exe = ctx.session.path(ctx.quick ? 'try/bin' : 'bin', g), dir = ctx.session.path('web', g, 'game.wasm').slice(0, -10)
     const there = web ? ['index.html', 'host.js', 'game.wasm', 'wgsl.wasm'].every(f => existsSync(join(dir, f))) : existsSync(exe), done = () => web ? dir : home(ctx, g, exe)
     if (there && was[0] === now) return done()
     const held = stamp(g, true, web), keep = () => { writeFileSync(mark, `${now}\n${held}`); return done() }
     if (there && was[1] === held) return keep()
     rmSync(mark, { force: true }); tell()
     if (!web) {
-      const r = await turn(() => alone(() => { begun = true; return exec(BLOOD, ['build', `${g}.main`, '-o', exe], ctx) }, ctx.signal), ctx.signal)
+      const run = () => { begun = true; return exec(BLOOD, ['build', `${g}.main`, ...(ctx.quick ? QUICK : []), '-o', exe], ctx) }, r = await turn(() => ctx.quick ? run() : alone(run, ctx.signal), ctx.signal)
       if (r.code) throw unbuilt(g, '', r)
       return keep()
     }

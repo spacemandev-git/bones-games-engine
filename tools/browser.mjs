@@ -60,7 +60,7 @@ const seen = page => { if (mac || win || page.plain) return page; page.plain = p
 /** Takes a picture of the page as `page.screenshot` does. False when the frame is one flat colour. */
 export async function shoot(page, path) {
   const drawn = mac || win || await lay(page)
-  await page.evaluate(() => document.getElementById('w')?.remove())  // the painted sky of rhi/web/index.html fades for 0.15 s after the first frame
+  await page.evaluate(() => { for (const id of ['w', 'quick']) document.getElementById(id)?.remove() })  // the painted sky of rhi/web/index.html fades for 0.15 s after the first frame; a quick build wears a sign
   await (page.plain ?? page.screenshot.bind(page))({ path }); if (!mac && !win) await lift(page)
   return drawn
 }
