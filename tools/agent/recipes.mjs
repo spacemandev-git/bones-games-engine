@@ -2,6 +2,7 @@
 // with its line and the words that exist, and not first by a game that shows flat land.
 import { existsSync, readFileSync, readdirSync, writeFileSync, rmSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
+import { files as walk } from '../files.mjs'
 import { ROOT, rel } from './core.mjs'
 import { program } from './make.mjs'
 import { blocksOf } from './organ.mjs'
@@ -62,7 +63,6 @@ export function kindOf({ text, before = '', open }) {
   if (/^\d+(\.\d+)?\s+[a-z_]/.test(first) && /[;\n]\s*\d+(\.\d+)?\s+[a-z_]/.test(text)) return 'move'
 }
 const FILES = { '.land': 'terrain', '.sfx': 'sound', '.tune': 'tune', '.vfx': 'effect', '.mat': 'material', '.scene': 'scene', '.level': 'level', '.pieces': 'pieces', '.style': 'style' }
-const walk = d => { try { return readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]) } catch { return [] } }
 /// Everything of a game that is a recipe: { kind, text, at(line) }. Tests are left out: they write mistakes on purpose.
 export function recipesOf(g) {
   const dir = join(ROOT, 'games', g), assets = join(dir, 'assets') + sep, out = [], given = screenNames(g)

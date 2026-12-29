@@ -21,7 +21,7 @@ That was `games/planted --variant 4`, a small game with a bug to choose. Try it:
 
 To watch them at it, plant a fault yourself and run along: `tools/play.sh show_players`.
 
-If you drive a browser game yourself over `BONES_LINK`, build the page with `BONES_AGENT=1 tools/build-web.sh GAME`. The [tool link](../engine/agent/README.md#the-link) comes with the copy that `tools/bones` builds for itself.
+To drive the page of a game yourself: [the tool link](../engine/agent/README.md#the-link).
 
 ## The four
 | Player | What it does |

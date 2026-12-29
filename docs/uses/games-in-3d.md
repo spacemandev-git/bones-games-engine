@@ -144,8 +144,8 @@ For a sign that always faces the player, add one unit quad with `gfx.face(1.0, 1
 | land from a sentence | `tools/bones terrain look "alpine valley with a lake and snowy peaks"` | [terrain](../../engine/terrain/README.md) |
 | a village with houses to walk into | `tools/bones town look "timber river village with a chapel and a market"` | [town](../../engine/town/README.md) |
 | a town, castle or station from pieces that fit, that players build on | `tools/bones pieces print harbour --save build/mine.pieces`, then `pieces check` and `pieces look` | [pieces](../../engine/pieces/README.md) |
-| a ruin, a castle | `RECIPE="ruined stone village with a chapel" build/town_demo`, `HOUSES="castle style stone" build/town_demo` | [town](../../engine/town/README.md) |
-| a dungeon, mine, bunker or space station | `dungeon.Recipe.describe("a small dark crypt with 3 locks").build()` | `tools/bones guide dungeon`, [dungeon](../../engine/dungeon/README.md) |
+| a ruin, a castle | `RECIPE="ruined stone village with a chapel" build/town_demo`, `HOUSES="castle plan rotunda style stone" build/town_demo` | [town](../../engine/town/README.md) |
+| a dungeon, mine, bunker or space station | `dungeon.Recipe.describe("a grand dark crypt with 3 locks").build()` | `tools/bones guide dungeon`, [dungeon](../../engine/dungeon/README.md) |
 | a land without an end | copy [`show_endless`](../../games/show_endless) | `tools/bones guide worlds`, [Endless](../../engine/worlds/ENDLESS.md) |
 | village, road and crypt that find their places on an island | [`isle_demo`](../../games/isle_demo) | [worlds](../../engine/worlds/README.md) |
 | thousands of things that all differ | `tools/bones guide "many things"` | [gfx](../../engine/gfx/README.md) |

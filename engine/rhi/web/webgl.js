@@ -23,7 +23,7 @@ export const mover = e => { const movers = new Map(); let room = 0, size = 0
 // Fetched as soon as this file is, so that a page which expects to need both has them early.
 const translating = translator(new URL('./wgsl.wasm' + new URL(import.meta.url).search, import.meta.url)); translating.catch(() => {})
 // In Safari each call is a message to another process, and a frame has about a thousand draws that share nearly everything: a call that would change nothing is
-// left out. Which vertices are bound a pass knows itself (`inputs`). What is bound is known here, so nothing may reach the context around this; deleted things need no care, as they are never bound again.
+// left out. Which vertices are bound a pass knows itself (`seat`). What is bound is known here, so nothing may reach the context around this; deleted things need no care, as they are never bound again.
 const quiet = (gl, G) => {
   const real = n => gl[n].bind(gl)
   for (const n of ['useProgram', 'depthMask', 'frontFace', 'cullFace', 'depthFunc']) { const f = real(n); let was; gl[n] = x => { if (x !== was) f(was = x) } }
@@ -32,6 +32,8 @@ const quiet = (gl, G) => {
   const on = real('enable'), off = real('disable'), is = new Map(); gl.enable = k => { if (is.get(k) !== true) { is.set(k, true); on(k) } }; gl.disable = k => { if (is.get(k) !== false) { is.set(k, false); off(k) } }
   const buffer = real('bindBuffer'), range = real('bindBufferRange'), held = new Map(), parts = []
   gl.bindBuffer = (t, b) => { if (held.get(t) !== b) { held.set(t, b); buffer(t, b) } }
+  // The buffer of indices belongs to the vertex array.
+  const array = real('bindVertexArray'); let arrays; gl.bindVertexArray = v => { if (arrays !== v) { array(arrays = v); held.delete(G.ELEMENT_ARRAY_BUFFER) } }
   gl.bindBufferRange = (t, i, b, o, n) => { const p = parts[i] ??= {}; if (p.b === b && p.o === o && p.n === n) return; p.b = b; p.o = o; p.n = n; held.set(t, b); range(t, i, b, o, n) }
   // The place for textures moves when something is really done there.
   const move = real('activeTexture'), tie = real('bindTexture'), places = []; let want = G.TEXTURE0, at = want; const go = () => { if (at !== want) move(at = want) }
@@ -95,7 +97,7 @@ export async function open(canvas, plainly = false, timed = false) {
     for (const e of l) { if (e.ns < 0 && e.q && !torn && gl.getQueryParameter(e.q, G.QUERY_RESULT_AVAILABLE)) e.ns = gl.getQueryParameter(e.q, G.QUERY_RESULT)
       const i = e.w.beginningOfPassWriteIndex - c.first, a = Math.max(Math.round(e.at * 1e6), end + 1); if (e.ns >= 0 && i >= 0 && e.w.endOfPassWriteIndex - c.first < c.n) { t[i] = BigInt(a); t[e.w.endOfPassWriteIndex - c.first] = BigInt(end = a + e.ns) } loose(e) } }
   // Buffers live in memory; the graphics card gets what changed when it is next needed, once for each way it is used.
-  const buffer = ({ size, usage }) => { const b = { size, usage, m: new Uint8Array(size + 255 & ~255), ways: {}, destroy() { for (const k of b.waits) gl.deleteBuffer(k.p); b.waits = []; for (const w of Object.values(b.ways)) w.t ? gl.deleteTexture(w.t) : gl.deleteBuffer(w.b); b.ways = {} }, waits: [], mapAsync: () => clocks(b), getMappedRange: () => near(b).m.slice(0, size).buffer, unmap() {} }
+  const buffer = ({ size, usage }) => { const b = { size, usage, m: new Uint8Array(size + 255 & ~255), ways: {}, destroy() { for (const k of b.waits) gl.deleteBuffer(k.p); b.waits = []; for (const w of Object.values(b.ways)) w.t ? gl.deleteTexture(w.t) : gl.deleteBuffer(w.b); b.ways = {}; for (const s of b.seats) { gl.deleteVertexArray(s.v); s.v = null; for (const o of [s.ib, ...s.b]) o.seats.delete(s) } }, seats: new Set(), waits: [], mapAsync: () => clocks(b), getMappedRange: () => near(b).m.slice(0, size).buffer, unmap() {} }
     // A compute shader is to work out how much is drawn (forests, grass, clusters of triangles, water that splashes): better told while the game loads than at the first picture.
     if ((usage & 0x180) === 0x180) lack('how much is drawn is worked out by a compute shader, and WebGL2 has none'); return b }
   // `far`: a texture drawn on the graphics card holds what is newest, and the memory gets it only when something else than a shader asks.
@@ -116,7 +118,7 @@ export async function open(canvas, plainly = false, timed = false) {
   const up = (b, target) => { if (b.far) near(b); let w = b.ways[target]; if (!w) { near(b); w = b.ways[target] = { b: gl.createBuffer(), lo: 0, hi: b.m.length }; gl.bindBuffer(target, w.b); gl.bufferData(target, b.m.length, G.DYNAMIC_DRAW) }
     if (w.hi > w.lo) { gl.bindBuffer(target, w.b); let at = w.lo; for (const k of [...b.waits.sort((p, q) => p.y - q.y), { y: w.hi, n: 0 }]) { const to = Math.min(k.y, w.hi); if (to > at) gl.bufferSubData(target, at, b.m, at, to - at); at = Math.max(at, k.y + k.n) } w.lo = b.m.length; w.hi = 0 } return w.b }
   const data = b => { const row = words * 16; let w = b.ways.data; if (!w) { const h = Math.ceil(b.m.length / row); if (h > gl.getParameter(G.MAX_TEXTURE_SIZE)) throw Error('a storage buffer is too large for WebGL2'); b.m = grown(b.m, h * row); w = b.ways.data = { t: gl.createTexture(), lo: 0, hi: b.m.length }; gl.bindTexture(G.TEXTURE_2D, w.t); gl.texStorage2D(G.TEXTURE_2D, 1, G.RGBA32UI, words, h) } else gl.bindTexture(G.TEXTURE_2D, w.t)
-    if (w.hi > w.lo) { const y = w.lo / row | 0, n = Math.ceil(w.hi / row) - y; gl.texSubImage2D(G.TEXTURE_2D, 0, 0, y, words, n, G.RGBA_INTEGER, G.UNSIGNED_INT, new Uint32Array(b.m.buffer, y * row, n * words * 4)); w.lo = b.m.length; w.hi = 0 } }
+    if (w.hi > w.lo) { const y = w.lo / row | 0, n = Math.ceil(w.hi / row) - y, x = n > 1 ? 0 : w.lo % row >> 4, wide = n > 1 ? words : Math.ceil((w.hi - y * row) / 16) - x; gl.texSubImage2D(G.TEXTURE_2D, 0, x, y, wide, n, G.RGBA_INTEGER, G.UNSIGNED_INT, new Uint32Array(b.m.buffer, y * row + x * 16, n * wide * 4)); w.lo = b.m.length; w.hi = 0 } }
   const grown = (m, n) => { if (m.length >= n) return m; const o = new Uint8Array(n); o.set(m); return o }
 
   let ids = 0; const frames = new Map(), whole = new Set(); let asked = 0, due = 32
@@ -127,7 +129,7 @@ export async function open(canvas, plainly = false, timed = false) {
   // Made when first used: only then is it known whether it is a cube, or a list of one picture.
   const bind = t => { t.kind ??= t.solid ? G.TEXTURE_3D : t.cube ? G.TEXTURE_CUBE_MAP : t.list ? G.TEXTURE_2D_ARRAY : G.TEXTURE_2D; const flat = t.kind === G.TEXTURE_2D
     if (t.t) gl.bindTexture(t.kind, t.t); else { t.t = gl.createTexture(); gl.bindTexture(t.kind, t.t); if (flat || t.cube) gl.texStorage2D(t.kind, t.mips, t.f[0], t.w, t.h); else gl.texStorage3D(t.kind, t.mips, t.f[0], t.w, t.h, t.n); t.lo = 0; t.hi = t.mips - 1 } return t.kind }
-  const measured = (at, { t, mip }) => gl.uniform3ui(at, Math.max(1, t.w >> mip), Math.max(1, t.h >> mip), t.solid ? Math.max(1, t.n >> mip) : t.n)
+  const measured = (at, { t, mip }) => { const w = Math.max(1, t.w >> mip), h = Math.max(1, t.h >> mip), n = t.solid ? Math.max(1, t.n >> mip) : t.n, all = (n * 65536 + h) * 65536 + w; if (at && at.was !== all) { at.was = all; gl.uniform3ui(at, w, h, n) } }
   const range = (t, lo, hi) => { if (t.lo !== lo) gl.texParameteri(t.kind, G.TEXTURE_BASE_LEVEL, t.lo = lo); if (t.hi !== hi) gl.texParameteri(t.kind, G.TEXTURE_MAX_LEVEL, t.hi = hi) }
   const turned = b => { const o = b.slice(); for (let i = 0; i + 3 < o.length; i += 4) { const r = o[i]; o[i] = o[i + 2]; o[i + 2] = r } return o }
   // One mip of one layer in blocks. WebGL neither draws into such a texture nor reads it, so that a list that grows can only be written again: hence what was written is kept.
@@ -168,8 +170,12 @@ export async function open(canvas, plainly = false, timed = false) {
   // What a pipeline lacks here is told when it is first drawn with: a game may make many that it never uses.
   const compile = (kind, glsl, name) => { const s = gl.createShader(kind); gl.shaderSource(s, glsl); gl.compileShader(s); return s }
   const WHOLE = '#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }'
+  // Draws that follow each other and differ only in which corners and which copies they take are one call where the browser has WEBGL_multi_draw (Firefox has not): the shader then finds the
+  // first copy of each by its number. A draw by itself has the number 0, so the same program serves both.
+  const multi = gl.getExtension('WEBGL_multi_draw'), RUN = 64, run = { n: 0, counts: new Int32Array(RUN), from: new Int32Array(RUN), many: new Int32Array(RUN), first: new Uint32Array(RUN) }
+  const numbered = s => multi && s.includes('uint u_first;') ? s.replace('\n', '\n#extension GL_ANGLE_multi_draw : require\n').replace('uint u_first;', `uint u_first[${RUN}];`).replaceAll('+ u_first)', '+ u_first[gl_DrawID])') : s
   // Shaders are translated and handed to the driver when the pipeline is made; `program` takes what came of it when it is first drawn with.
-  const link = (vs, fs, name) => { const p = gl.createProgram(), a = compile(G.VERTEX_SHADER, vs.glsl), b = compile(G.FRAGMENT_SHADER, fs.glsl); gl.attachShader(p, a); gl.attachShader(p, b); gl.linkProgram(p); return { p, a, b, vs, fs, name } }
+  const link = (vs, fs, name) => { const p = gl.createProgram(), a = compile(G.VERTEX_SHADER, numbered(vs.glsl)), b = compile(G.FRAGMENT_SHADER, fs.glsl); gl.attachShader(p, a); gl.attachShader(p, b); gl.linkProgram(p); return { p, a, b, vs, fs, name } }
   // A texture whose texels change nothing is hidden: the driver has no place for its unit, so nobody can give it a unit. NVIDIA's keeps some all the same, at unit 0, and draws nothing, without a word, when a texture of
   // another kind has that unit. So nothing else gets unit 0, and where hidden ones of several kinds would meet there, the program is linked once more with each under the name of a visible one of its kind.
   const TEXTURES = /uniform \w+ (\w*sampler\w+) (\w+);/g, meet = q => { const { p, a, b, vs, fs, name, again } = q.made ?? {}; if (!p || again || !gl.getProgramParameter(p, G.LINK_STATUS)) return false
@@ -208,7 +214,8 @@ export async function open(canvas, plainly = false, timed = false) {
   // A stage sees 16 textures, and storage buffers are textures here: which they are helps whoever has to do without one.
   const many = s => { const t = [...new Set(s.binds.filter(l => l[0] === 'texture' || l[0] === 'data').map(l => l.at(-1)))]; return t.length > gl.getParameter(G.MAX_TEXTURE_IMAGE_UNITS) ? ` It reads ${t.length}: ${t.join(', ')}` : '' }
   // What the vertex stage reads: the buffer's place, and as one number how it lies there, so that a draw compares numbers.
-  const inputsOf = q => { q.attrs = []; q.d.vertex.buffers?.forEach((l, k) => { for (const { shaderLocation: i, format, offset } of l.attributes) if (i in q.go.inputs) { const [n, type, norm = false] = V[format], whole = q.go.inputs[i], inst = +(l.stepMode === 'instance'), stride = l.arrayStride; q.attrs.push({ k, i, n, type, norm, whole, stride, offset, inst, sig: n | whole << 3 | norm << 4 | (type & 15) << 5 | inst << 9 | stride << 10 }) } }) }
+  const lays = new Map(), inputsOf = q => { q.attrs = []; q.d.vertex.buffers?.forEach((l, k) => { for (const { shaderLocation: i, format, offset } of l.attributes) if (i in q.go.inputs) { const [n, type, norm = false] = V[format], whole = q.go.inputs[i], inst = +(l.stepMode === 'instance'), stride = l.arrayStride; q.attrs.push({ k, i, n, type, norm, whole, stride, offset, inst, sig: n | whole << 3 | norm << 4 | (type & 15) << 5 | inst << 9 | stride << 10 }) } })
+    const key = q.attrs.map(a => [a.k, a.i, a.sig, a.offset].join()).join(' '), has = lays.get(key); if (has) q.attrs = has; else { lays.set(key, q.attrs); q.attrs.of = [...new Set(q.attrs.map(a => a.k))]; q.attrs.steps = q.attrs.some(a => a.inst) } }
   const program = q => { if (q.go !== undefined) return q.go; if (!q.made) begin(q); if (q.twin) { if (q.go = program(q.twin)) inputsOf(q); else q.why = q.twin.why; return q.go } if (!q.made) return null; meet(q); q.go = null
     try { const { p, a, b, vs, fs, name } = q.made; q.made = null
       if (!gl.getProgramParameter(p, G.LINK_STATUS)) throw Error(`${name} does not run in WebGL2: ${[gl.getShaderInfoLog(a), gl.getShaderInfoLog(b), gl.getProgramInfoLog(p)].filter(Boolean).join('\n').slice(0, 1500)}${many(fs)}`)
@@ -218,21 +225,35 @@ export async function open(canvas, plainly = false, timed = false) {
         if (l[0] === 'input') go.inputs[l[1]] = l[2] === 'i'; else if (l[0] === 'first') go.first = gl.getUniformLocation(p, 'u_first'); else if (l[0] === 'paint') go.paints[+l[3]] = [+l[1], +l[2]]; else if (l[0] === 'levels' || l[0] === 'length' || l[0] === 'wide') { const at = gl.getUniformLocation(p, name); if (at) go.told.push([+l[1], +l[2], at, ...(l[0] === 'wide' ? [-1] : l.slice(3, -1).map(Number))]) } else if (l[0] === 'less') go.less.push([+l[1], +l[2]]); else if (l[0] === 'work') go.work = l.slice(1).map(Number); else if (l[0] === 'layers') go.layers = go.n ? +l[1] : 1; else if (l[0] === 'size') go.sizes.push([+l[1], +l[2], gl.getUniformLocation(p, name)])
         else if (l[0] === 'uniform') { const i = gl.getUniformBlockIndex(p, name); if (i !== G.INVALID_INDEX) { gl.uniformBlockBinding(p, i, go.blocks.length); go.blocks.push([+l[1], +l[2], gl.getActiveUniformBlockParameter(p, i, G.UNIFORM_BLOCK_DATA_SIZE)]) } }
         else { const at = gl.getUniformLocation(p, name); if (at) { gl.uniform1i(at, go.units.length + 1); go.units.push(l[0] === 'data' ? { data: [+l[1], +l[2]] } : { kind: kinds[name], of: [+l[1], +l[2]], by: l[3] === '-' ? null : [+l[3], +l[4]] }) } } }
-      q.go = go; inputsOf(q) } catch (e) { q.go = null; q.why = e.message }
+      go.reads = [...go.told, ...go.less, ...go.blocks, ...go.units.flatMap(u => [u.data ?? u.of, u.by ?? []])].reduce((m, [g]) => g === undefined ? m : m | 1 << g, 0); q.go = go; inputsOf(q) } catch (e) { q.go = null; q.why = e.message }
     return q.go }
   let told = false; const lack = why => { if (told) return; told = true; fail(why); device.lacks?.(why) }
 
-  // A pass is played at once: whatever it reads was written before. There is one vertex array: for each of its places what is set there, a bit for each that is on, and how it steps.
-  const inputs = Array.from({ length: 16 }, () => ({})), steps = []; let lit = 0
+  // A pass is played at once: whatever it reads was written before. A mesh drawn by its indices keeps a vertex array for each way in which it is read; everything else shares one (`common`).
+  // Of each it is known what is set in its places, a bit for each that is on, and how it steps.
+  const seated = v => ({ v, inputs: Array.from({ length: 16 }, () => ({})), steps: [], lit: 0 }), common = seated(vao)
+  const place = (s, attrs, verts, base, first) => { let used = 0
+    for (const a of attrs) { const v = verts[a.k], i = a.i, p = s.inputs[i]; if (!v) throw Error('a vertex buffer is missing'); const b = up(v.b, G.ARRAY_BUFFER), from = v.o + a.stride * (a.inst ? first : base) + a.offset; used |= 1 << i
+      if (p.b !== b || p.from !== from || p.sig !== a.sig) { p.b = b; p.from = from; p.sig = a.sig; gl.bindBuffer(G.ARRAY_BUFFER, b); if (a.whole) gl.vertexAttribIPointer(i, a.n, a.type, a.stride, from); else gl.vertexAttribPointer(i, a.n, a.type, a.norm, a.stride, from) }
+      if (s.steps[i] !== a.inst) gl.vertexAttribDivisor(i, s.steps[i] = a.inst) }
+    for (let i = 0, x = used ^ s.lit; x >> i; i++) if (x >> i & 1) used >> i & 1 ? gl.enableVertexAttribArray(i) : gl.disableVertexAttribArray(i); s.lit = used }
+  // Corners that lie elsewhere in every picture would make arrays without end: after `SEATS` for one buffer of indices no more are kept.
+  const SEATS = 512, seat = (attrs, verts, base, first, ib) => { const shared = () => { gl.bindVertexArray(vao); place(common, attrs, verts, base, first); if (ib) gl.bindBuffer(G.ELEMENT_ARRAY_BUFFER, up(ib, G.ELEMENT_ARRAY_BUFFER)) }; if (!ib || attrs.steps) return shared()
+    const all = ib.meshes ??= new Map(), l = all.get(base) ?? all.set(base, []).get(base); let s
+    for (const x of l) { if (x.attrs !== attrs || !x.v) continue; let same = true; for (let i = 0; i < attrs.of.length; i++) { const v = verts[attrs.of[i]]; if (x.b[i] !== v?.b || x.o[i] !== v.o) { same = false; break } } if (same) { s = x; break } }
+    if (s) { gl.bindVertexArray(s.v); for (const b of s.b) up(b, G.ARRAY_BUFFER); up(ib, G.ELEMENT_ARRAY_BUFFER); return }
+    if (ib.seats.size >= SEATS) return shared()
+    s = Object.assign(seated(gl.createVertexArray()), { attrs, ib, b: attrs.of.map(k => verts[k]?.b), o: attrs.of.map(k => verts[k]?.o) }); gl.bindVertexArray(s.v); place(s, attrs, verts, base, 0); gl.bindBuffer(G.ELEMENT_ARRAY_BUFFER, up(ib, G.ELEMENT_ARRAY_BUFFER))
+    for (let i = l.length; i--;) if (!l[i].v) l.splice(i, 1); l.push(s); for (const b of [ib, ...s.b]) b.seats.add(s) }
   const pass = d => {
     const colors = d.colorAttachments.map(a => a.view), z = d.depthStencilAttachment, all = [...colors, z?.view].filter(Boolean), t = all[0].t, W = Math.max(1, t.w >> all[0].mip), H = Math.max(1, t.h >> all[0].mip)
     // What changed since the last draw: the pipeline, groups (a bit for each), a vertex buffer, or where in them the draw begins. Only that is bound anew.
-    let on = null, go = null, index = null, piped = true, grouped = 0, fed = true, kb = 0, kf = 0; const groups = [], offsets = [], verts = [], views = []; for (const v of all) v.t.v++
+    let on = null, go = null, index = null, piped = true, grouped = 0, fed = true, kb = 0, kf = 0, kx = null; const groups = [], offsets = [], verts = [], views = []; for (const v of all) v.t.v++
     let mine = frame(colors, z?.view); gl.viewport(0, 0, W, H); gl.disable(G.SCISSOR_TEST); gl.colorMask(true, true, true, true); gl.depthMask(true); gl.depthRange(0, 1)
     d.colorAttachments.forEach((a, i) => { if (a.loadOp === 'clear') a.view.t.f[4] === 't' && /uint/.test(a.view.t.format) ? gl.clearBufferuiv(G.COLOR, i, a.clearValue) : gl.clearBufferfv(G.COLOR, i, a.clearValue) }); if (z?.depthLoadOp === 'clear') gl.clearBufferfv(G.DEPTH, 0, [z.depthClearValue])
     const owes = x => { if (x?.owed) throw { owed: `${on.name} reads what a compute shader writes, and WebGL2 has none: ${x.owed}` } }, found = ([g, n]) => { const e = groups[g]?.at.get(n); if (!e) throw Error(`nothing is bound at group ${g}, binding ${n} for ${on.name}`); owes(e.buffer ?? e.view?.t); return e }
     const back = () => { gl.bindFramebuffer(G.FRAMEBUFFER, mine); gl.activeTexture(G.TEXTURE0) }
-    const ready = (base, first) => { if (!on) return false; if (piped) go = program(on); if (!go) { lack(on.why); return false }
+    const ready = (base, first, ib) => { if (!on) return false; if (piped) go = program(on); if (!go) { lack(on.why); return false }
       if (piped) { const D = on.d; gl.useProgram(go.p); const s = D.depthStencil, c = D.primitive.cullMode, b = D.fragment?.targets[0]?.blend, m = D.fragment?.targets[0]?.writeMask ?? 15
         if (c === 'none') gl.disable(G.CULL_FACE); else { gl.enable(G.CULL_FACE); gl.cullFace(c === 'front' ? G.FRONT : G.BACK) } gl.frontFace(D.primitive.frontFace === 'cw' ? G.CCW : G.CW)
         if (s && z) { gl.enable(G.DEPTH_TEST); gl.depthFunc(CMP[s.depthCompare]); gl.depthMask(s.depthWriteEnabled) } else gl.disable(G.DEPTH_TEST); if (s?.depthBias || s?.depthBiasSlopeScale) { gl.enable(G.POLYGON_OFFSET_FILL); gl.polygonOffset(s.depthBiasSlopeScale, s.depthBias) } else gl.disable(G.POLYGON_OFFSET_FILL)
@@ -245,21 +266,24 @@ export async function open(canvas, plainly = false, timed = false) {
         gl.activeTexture(G.TEXTURE0); go.units.forEach((u, k) => { if (u.of && anew(u.of)) views[k] = fit(found(u.of).view, u.kind, back) })
         go.units.forEach((u, k) => { const i = k + 1; if (!anew(u.data ?? u.of) && !(u.by && anew(u.by))) return; gl.activeTexture(G.TEXTURE0 + i); if (u.data) { const e = found(u.data); if (e.offset) throw { owed: 'a storage buffer is bound from its middle, which is not translated' }; data(e.buffer); gl.bindSampler(i, texel.s); return }
           const v = views[k], x = v.t; bind(x); const s = u.by ? found(u.by).sampler : texel; range(x, v.mip, v.mip + (s.compare ? 1 : v.mips) - 1); gl.bindSampler(i, x.f[4] === 's' || s.compare ? s.s : texel.s) }) }
-      if (piped || fed || kb !== base || kf !== first) { kb = base; kf = first; let used = 0
-        for (const a of on.attrs) { const v = verts[a.k], i = a.i, p = inputs[i]; if (!v) throw Error('a vertex buffer is missing'); const b = up(v.b, G.ARRAY_BUFFER), from = v.o + a.stride * (a.inst ? first : base) + a.offset; used |= 1 << i
-          if (p.b !== b || p.from !== from || p.sig !== a.sig) { p.b = b; p.from = from; p.sig = a.sig; gl.bindBuffer(G.ARRAY_BUFFER, b); if (a.whole) gl.vertexAttribIPointer(i, a.n, a.type, a.stride, from); else gl.vertexAttribPointer(i, a.n, a.type, a.norm, a.stride, from) }
-          if (steps[i] !== a.inst) gl.vertexAttribDivisor(i, steps[i] = a.inst) }
-        for (let i = 0, x = used ^ lit; x >> i; i++) if (x >> i & 1) used >> i & 1 ? gl.enableVertexAttribArray(i) : gl.disableVertexAttribArray(i); lit = used }
-      if (go.first && go.was !== first) gl.uniform1ui(go.first, go.was = first); piped = fed = false; grouped = 0; return true }
-    const mode = () => TOPO[on.d.primitive.topology], draw = (n, many, v, first, z, layers) => { if (n && many && ready(0, first)) { if (z !== undefined) { const at = ([g, k]) => groups[g].at.get(k).view; gl.uniform1ui(go.z, z); if (go.n) gl.uniform1ui(go.n, layers); for (const [g, k, u] of go.sizes) measured(u, at([g, k])) } gl.drawArraysInstanced(mode(), v, n, many) } }
-    const indexed = (n, many, from, base, first) => { if (n && many && ready(base, first)) { gl.bindBuffer(G.ELEMENT_ARRAY_BUFFER, up(index.b, G.ELEMENT_ARRAY_BUFFER)); const big = index.f === 'uint32'; gl.drawElementsInstanced(mode(), n, big ? G.UNSIGNED_INT : G.UNSIGNED_SHORT, index.o + from * (big ? 4 : 2), many) } }
+      if (piped || fed || kx !== ib || kb !== base || kf !== first && on.attrs.steps) { kx = ib; kb = base; kf = first; seat(on.attrs, verts, base, first, ib) } piped = fed = false; grouped = 0; return true }
+    const from1 = first => { if (go.first && go.was !== first) gl.uniform1ui(go.first, go.was = first) }
+    // What was kept of a run goes to the card. Whatever changes something for the next draw calls this first.
+    const send = () => { const n = run.n, { counts, from, many, first } = run; if (!n) return; run.n = 0; const how = TOPO[on.d.primitive.topology]
+      if (n > 1 && multi) { if (go.first) { gl.uniform1uiv(go.first, first, 0, n); go.was = first[0] } multi.multiDrawElementsInstancedWEBGL(how, counts, 0, run.type, from, 0, many, 0, n) }
+      else for (let i = 0; i < n; i++) { from1(first[i]); gl.drawElementsInstanced(how, counts[i], run.type, from[i], many[i]) } }
+    const draw = (n, many, v, first, z, layers) => { send(); if (n && many && ready(0, first, null)) { from1(first); if (z !== undefined) { const at = ([g, k]) => groups[g].at.get(k).view; gl.uniform1ui(go.z, z); if (go.n) gl.uniform1ui(go.n, layers); for (const [g, k, u] of go.sizes) measured(u, at([g, k])) } gl.drawArraysInstanced(TOPO[on.d.primitive.topology], v, n, many) } }
+    const indexed = (n, many, from, base, first) => { if (!n || !many) return; const big = index.f === 'uint32', type = big ? G.UNSIGNED_INT : G.UNSIGNED_SHORT
+      if (piped || fed || !go || grouped & go.reads || kx !== index.b || kb !== base || kf !== first && on.attrs.steps || run.type !== type || run.n === RUN) { send(); if (!ready(base, first, index.b)) return; run.type = type }
+      const i = run.n++; run.counts[i] = n; run.from[i] = index.o + from * (big ? 4 : 2); run.many[i] = many; run.first[i] = first }
     const args = (b, o, n) => { near(b); if (b.owed) throw { owed: `how much is drawn is worked out by a compute shader, and WebGL2 has none: ${b.owed}` }; return [...new Uint32Array(b.m.buffer, o, n)] }
     // A game names groups and buffers for every draw: what is set already costs nothing.
-    return { setPipeline: q => { if (on !== q) { on = q; piped = true } }, setBindGroup: (i, g, o) => { if (groups[i] !== g || o?.length || offsets[i]?.length) { groups[i] = g; offsets[i] = o; grouped |= 1 << i } }, setVertexBuffer: (i, b, o = 0) => { const v = verts[i]; if (v?.b !== b || v.o !== o) { verts[i] = { b, o }; fed = true } }, setIndexBuffer: (b, f, o = 0) => { index = { b, f, o } },
-      setViewport: (x, y, w, h, lo, hi) => { gl.viewport(x, y, w, h); gl.depthRange(lo, hi) }, setScissorRect: (x, y, w, h) => { gl.enable(G.SCISSOR_TEST); gl.scissor(x, y, w, h) }, draw, drawIndexed: indexed, drawIndirect: (b, o) => draw(...args(b, o, 4)), drawIndexedIndirect: (b, o) => indexed(...args(b, o, 5)),
+    return { setPipeline: q => { if (on !== q) { send(); on = q; piped = true } }, setBindGroup: (i, g, o) => { if (groups[i] !== g || o?.length || offsets[i]?.length) { groups[i] = g; offsets[i] = o; grouped |= 1 << i } }, setVertexBuffer: (i, b, o = 0) => { const v = verts[i]; if (v?.b !== b || v.o !== o) { verts[i] = { b, o }; fed = true } }, setIndexBuffer: (b, f, o = 0) => { index = { b, f, o } },
+      setViewport: (x, y, w, h, lo, hi) => { send(); gl.viewport(x, y, w, h); gl.depthRange(lo, hi) }, setScissorRect: (x, y, w, h) => { send(); gl.enable(G.SCISSOR_TEST); gl.scissor(x, y, w, h) }, draw, drawIndexed: indexed, drawIndirect: (b, o) => draw(...args(b, o, 4)), drawIndexedIndirect: (b, o) => indexed(...args(b, o, 5)),
       // The same pass into other pictures of the same size: the next layers of what a compute shader fills.
-      onto: to => { for (const v of to) v.t.v++; mine = frame(to, null) },
-      end: () => { gl.disable(G.SCISSOR_TEST); gl.depthMask(true); gl.colorMask(true, true, true, true); for (const a of d.colorAttachments) if (a.resolveTarget) { const v = a.resolveTarget, w = Math.max(1, v.t.w >> v.mip), h = Math.max(1, v.t.h >> v.mip), from = only(a.view); blit(from, only(v), [0, 0, w, h], [0, 0, w, h]) } } } }
+      onto: to => { send(); for (const v of to) v.t.v++; mine = frame(to, null) },
+      // What nobody reads afterwards is given up while it is still there, or a card that paints in tiles writes it to memory, all samples of it.
+      end: () => { send(); const loose = d.colorAttachments.flatMap((a, i) => a.storeOp === 'discard' && !a.resolveTarget ? [G.COLOR_ATTACHMENT0 + i] : []); if (z?.depthStoreOp === 'discard') loose.push(G.DEPTH_ATTACHMENT); if (loose.length) gl.invalidateFramebuffer(G.FRAMEBUFFER, loose); gl.disable(G.SCISSOR_TEST); gl.depthMask(true); gl.colorMask(true, true, true, true); for (const a of d.colorAttachments) if (a.resolveTarget) { const v = a.resolveTarget, w = Math.max(1, v.t.w >> v.mip), h = Math.max(1, v.t.h >> v.mip), from = only(a.view); blit(from, only(v), [0, 0, w, h], [0, 0, w, h]); if (a.storeOp === 'discard') gl.invalidateFramebuffer(G.READ_FRAMEBUFFER, [G.COLOR_ATTACHMENT0]) } } } }
   const encoder = () => { const list = []
     // The words of a submit are read to the end before anything of them happens, as WebGPU does.
     const rec = names => { const q = []; return [Object.fromEntries(names.map(n => [n, (...a) => { q.push([n, a]) }])), q] }

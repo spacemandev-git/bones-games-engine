@@ -47,7 +47,7 @@ The game waits for both files, so its first effect is there however slow the lin
   same texts share a program; and a program with several outputs is drawn with once as soon as it is linked, for ANGLE compiles it again at that moment. `BONES_HLSL=1` in the address does the same anywhere, for tests.
 - **In Chrome and its kin the game runs in a worker**, as with WebGPU ([WEB_THREADS.md](../../docs/WEB_THREADS.md)); `BONES_WORKER=0` keeps it on the page.
 - Shaders are translated when their pipeline is made, a few milliseconds each. Textures in blocks come from files alone, where the browser has them (`caps().bc`, `.astc`, `.etc2`); what is written into one is kept in memory as well, for WebGL cannot copy it. Storage buffers bound from their middle are missing.
-- **GPU times are for whoever measures.** With `BONES_PROFILE=1` in the address (not Ctrl+Alt+P later: the clock is asked for when the card is opened), where the browser has `EXT_disjoint_timer_query_webgl2` (Chromium has), `webgl.js` answers `timestampWrites` with a query of its own for each pass, and `bones.perf()` gives `gpu` and `passes` as with WebGPU. WebGL2 knows how long a pass took, not when: its first stamp is when the page played it. The time runs from the first call of a pass to its last, so beside the card's work it holds what the card waited for the page's next call, 1 to 2 µs a draw; and the copies a pass makes before it can read something count as its own. A game is told nothing (`caps().timestamps` is false, `rhi.timing` gives 0), as on a player's page, so that `app.Quality` decides the same whether somebody measures or not. Proof that the clock tells the truth, and what every pass costs: [notes/next/webgl/card.md](../../notes/next/webgl/card.md).
+- **GPU times are for whoever measures.** With `BONES_PROFILE=1` in the address (not Ctrl+Alt+P later: the clock is asked for when the card is opened), where the browser has `EXT_disjoint_timer_query_webgl2` (Chromium has), `webgl.js` answers `timestampWrites` with a query of its own for each pass, and `bones.perf()` gives `gpu` and `passes` as with WebGPU. WebGL2 knows how long a pass took, not when: its first stamp is when the page played it. The time runs from the first call of a pass to its last, so beside the card's work it holds what the card waited for the page's next call, 1 to 2 µs a draw; and the copies a pass makes before it can read something count as its own. A game is told nothing (`caps().timestamps` is false, `rhi.timing` gives 0), as on a player's page, so that `app.Quality` decides the same whether somebody measures or not. Proof that the clock tells the truth, and what every pass costs: [notes/next/webgl/card.md](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/notes/next/webgl/card.md).
 - A browser that has `navigator.gpu` but no adapter is asked ten times, 2.3 seconds in all; the two files are fetched after the second refusal. One whose WebGL2 names a renderer on the processor, as headless browsers do, is believed at the first refusal: that saves two seconds.
 - `tools/test.sh webgl2` translates every shader that the engine makes there, without a browser and in half a minute: `games/webgl2_lab` opens each package that draws. A shader that is refused, or that nobody
   makes in the lab, is wrong until it has a line there or a reason in `tools/test/webgl2.mjs`. Every drawn look of `library/styles` is put on each of them that has the
@@ -55,22 +55,7 @@ The game waits for both files, so its first effect is there however slow the lin
 - `node tools/test/webgl.mjs GAME` compares the same frame of a build both ways: slowly at first, so that both build the world in the same frame of the game, or waves and
   clouds would be moments apart. It takes out of both what is no fault of either: the driver's taste in sharpening slanted textures, and the quality steps of the clock; `--played` leaves them in. `tools/test-web-host.mjs "without WebGPU"` tests the way itself, and
   `tools/test.sh webgl` starts every starter and show game this way, on the graphics card and without one: each has to show a picture. `node tools/web-paths.mjs GAME` measures all three ways.
-
-Speed at 1920x1080: medians of three runs, both ways in turn, in Chromium on Linux, x86-64, 24 cores, NVIDIA. **The machine was busy with other work** (load 25 to 55),
-so compare the two ways, not these numbers with another machine's.
-
-| | WebGPU: frames per second | WebGL2 | WebGPU: seconds until the world stands | WebGL2 |
-| --- | --- | --- | --- | --- |
-| `start_third` | 60 | 49 (41 to 59) | 4.0 | 3.6 |
-| `start_click` | 60 | 57 (39 to 60) | 5.1 | 3.8 |
-| `start_top` | 60 | 60 | 4.9 | 2.9 |
-| `start_first` | 60 | 59 (54 to 60) | 3.5 | 3.5 |
-| `start_side` | 60 | 59 (56 to 60) | 4.3 | 5.0 |
-| `start_world` | 60 (37 to 60) | 59 (55 to 59) | 3.4 | 3.9 |
-
-- Measured before `start_world` had its meadow. Frames were counted behind the title, once the world stood. The screen allows 60, so a WebGPU game may have more to spare than the table shows.
-- Single starts took 2 to 10 seconds in both ways, without the download and with shaders that the driver knew: too far apart to call one of them faster. The first start
-  ever compiles them all: 33 seconds once in `start_coop` over WebGL2, 39 once in `start_side` over WebGPU, on that machine under more load (70 to 80).
+- **Draws that follow each other with the same pipeline, groups, buffers and base vertex become one call** where the browser has `WEBGL_multi_draw`. Ten ranges of one mesh in a row are one call; change the material between them and they are ten.
 
 ## Compressed textures
 `Format.BC1` to `BC7`, `ASTC4`, `ASTC6`, `ASTC8`, `ETC2_*` and `EAC_*`, plain and `_SRGB`, are optional: `caps().bc`, `.astc` and `.etc2` say which a card has, and
@@ -108,45 +93,14 @@ So:
 - **Sound** is counted by the worklet in shared memory, or told every four blocks where the page has none. Worker and sound thread together take 0.35 ms a picture so, 0.43 with a message every four blocks and 0.48 with one for each.
 - **Frames on their way** to a graphics card that cannot keep up: three once the oldest is 40 ms old (`crowded`). Dear ones, which take the card 8 ms and more, are two, and a third where word that one is finished comes late. The page never waits for the card. A dear frame that is held back begins when a picture is finished (`retake`), not at the next beat of the screen, so pictures come at even steps: every 27 ms where a picture takes 27, not after 17 and 33 by turns. Whoever plays with others keeps up 20 frames a second all the same.
 
-Before and after 0.5, at 1080p in the film of each demo, a frame: commands are pipelines, bind groups, vertex and index buffers and draws. The milliseconds are what Chrome's GPU process takes to read them
-(`HandleDawnCommands`), the frames a second those of a browser that waits for no screen. Best of three to six rounds, old and new in turn, on a machine that others used too: differences under a tenth mean nothing.
-
-| | commands | bundles | submits | ms to read | frames a second |
-| --- | --- | --- | --- | --- | --- |
-| village | 8,746 → 2,152 | 8 | 3.0 → 2.0 | 3.6 → 1.1 | 159 → 153 |
-| rally | 3,417 → 1,799 | 2 | 3.0 → 2.0 | 3.2 → 0.8 | 255 → 457 |
-| voyage | 2,226 → 681 | 4 | 3.0 → 2.0 | 3.3 → 0.9 | 234 → 421 |
-| flight | 1,068 → 508 | 3 | 3.0 → 3.0 | 4.9 → 1.3 | 134 → 360 |
-| show_cast | 3,160 → 222 | 9 | 3.4 → 2.0 | 2.6 → 1.0 | 289 → 352 |
-| start_split | 4,920 → 895 | 10 | 7.3 → 3.8 | 6.2 → 0.5 | 110 → 330 |
-| start_side | 2,454 → 185 | 9 | 3.9 → 2.0 | 3.3 → 0.3 | 235 → 532 |
-| low_tide | 886 → 242 | 3 | 3.0 → 2.0 | 2.8 → 0.3 | 250 → 544 |
-| show_beacons | 1,153 → 527 | 7 | 3.1 → 2.0 | 2.9 → 0.9 | 222 → 440 |
-| show_neon | 1,128 → 211 | 6 | 3.0 → 2.0 | 5.0 → 0.6 | 124 → 232 |
-| show_ruins | 1,310 → 461 | 6 | 3.3 → 2.6 | 1.6 → 0.4 | 292 → 294 |
-| show_jungle | 2,160 → 161 | 4 | 4.0 → 2.0 | 1.0 → 0.4 | 274 → 273 |
-| meadow | 634 → 305 | 4 | 3.0 → 2.0 | 0.9 → 0.5 | 419 → 389 |
-| show_isle | 449 → 279 | 2 | 3.6 → 2.0 | 0.6 → 0.5 | 647 → 723 |
-| start_tiles | 35 → 35 | 0 | 2.8 → 1.0 | 0.5 → 0.2 | 718 → 686 |
-| puppet_demo | 34 → 34 | 0 | 2.9 → 1.0 | 0.4 → 0.35 | 718 → 741 |
-
-Where the frame rate stays, the graphics card itself is the limit (village, ruins, jungle, meadow). `show_isle` at 2560x1440 on the graphics card inside an Intel Arrow Lake processor, which cannot keep up: 87 to 135 frames
-were on their way and a picture came 1.5 to 3.8 s late; now three, and 0.06 to 0.18 s, with the card as busy as before.
+So a game of `kit` sends 200 to 2,000 commands in two submits a frame, a quarter of what 0.4 sent, and Chrome's GPU process takes 0.3 to 1.3 ms to read them. [Sixteen games](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/engine/rhi/README.md#what-a-browser-is-sent). On the graphics card inside an Intel Arrow Lake processor, which cannot keep up with `show_isle` at 2560x1440, three frames are on their way and a picture comes after 0.06 to 0.18 s.
 
 An engine that does not hold back is still called 60 times a second, but fewer of its pictures arrive. `show_sprites` on a machine with 50 to 90 programs at work, five runs by turns: 40 new pictures a second reach the screen with the hold-back and
 42 without, one in twenty more than 0.06 s after its submit with it and 0.25 s without. Count what `onSubmittedWorkDone` finishes, not the calls of `requestAnimationFrame`.
 
-It holds in the worker and on the page alike. With a pass that takes the graphics card 60 ms (`tools/test/profile-web.mjs`), a picture was done 7 to 10.8 s after its frame began, and is now after 0.21 s, at the same 16.5 frames a second.
+It holds in the worker and on the page alike. With 800 panes of glass on an M4 at 1920x1080 a picture comes every 27 ms, 34 at the longest, and is done 53 ms after its submit; three.js 0.188 shows one every 23 and needs 115 until it is done.
 
-Three on their way, begun at the beat of the screen, came unevenly. Panes of glass on a Mac mini M4 at 1920x1080 and 60 Hz, ten seconds each, the game on the page; in the worker it is the same but for 2 ms. Milliseconds from one picture to the next, the middle one and the longest, and from its submit until it is done:
-
-| panes | before | now | three.js 0.188 | done, before / now / three.js |
-| --- | --- | --- | --- | --- |
-| 800 | 33, 67 | 27, 34 | 23, 27 | 72 / 53 / 115 |
-| 1600 | 50, 121 | 55, 65 | 48, 50 | 154 / 109 / 237 |
-| 3200 | 117, 254 | 121, 138 | 106, 109 | 350 / 240 / 531 |
-
-As many pictures as before: the card was never idle, and is not now. What three.js has more of them is the price of the glass, not of the pace. Word that a picture is finished can come a whole picture late; `cost` bridges that, for without it each such word made a gap of two pictures. Never to hold back is no way either: in the worker two came at once and then none for two.
+What three.js has more of them is the price of the glass, not of the pace. Word that a picture is finished can come a whole picture late; `cost` bridges that, for without it each such word made a gap of two pictures. Never to hold back is no way either: in the worker two came at once and then none for two.
 
 Large writes are not joined either: [that costs more than it saves](../../docs/PERFORMANCE.md#several-large-writes-in-a-frame) as long as frames are held back.
 

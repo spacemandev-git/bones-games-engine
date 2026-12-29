@@ -29,7 +29,7 @@ test('go asks for all at once, each in the store that knows it, and the first fa
     put('tools/build-web.sh', `#!/bin/sh\necho "web: $* $BONES_SESSION" >> "$AT/asked"\n${wait}\n`)
     const go = async (...more) => { put('asked', ''); put('pids', ''); const r = await exec(process.execPath, [join(at, 'tools/bones'), 'go', 'tiny', '--web', ...more], { cwd: at, timeout: 20000, env: { AT: at, BONES_SESSION: 'one', BONES_STORE: '' } }); return { ...r, asked: asked().sort(), pids: readFileSync(join(at, 'pids'), 'utf8').trim().split('\n').map(Number) } }
     const r = await go(); assert.equal(r.code, 1, r.all); assert.match(r.out, /^FAIL tiny: check\ncheck: /, r.all); assert.match(r.out, /not run: tests, playtest, picture/, r.all); assert.ok(!r.pids.some(alive), 'what was still being built is ended')
-    const [native, check, tests, web] = [': build', 'check:', 'tests-tiny:', 'web:'].map(s => r.asked.find(l => l.startsWith(s))); assert.equal(r.asked.length, 4, r.asked.join('\n'))
+    const [native, check, tests, web] = [': build', 'checks:', 'tests-tiny:', 'web:'].map(s => r.asked.find(l => l.startsWith(s))); assert.equal(r.asked.length, 4, r.asked.join('\n'))
     assert.match(check, /check --all-errors games\/tiny$/); assert.match(tests, /test games\/tiny$/); assert.match(native, /^: build tiny\.main --dev --opt 2 -o \S+\/one\/try\/bin\/tiny$/); assert.match(web, /^web: tiny --quick one$/)
     // What players get is built anew for a game that is handed in.
     const f = await go('--full'); assert.ok(f.asked.some(l => /^: build tiny\.main -o \S+\/one\/bin\/tiny$/.test(l)), f.asked.join('\n')); assert.ok(!f.asked.some(l => /--dev|--quick/.test(l)))
