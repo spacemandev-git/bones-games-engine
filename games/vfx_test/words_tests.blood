@@ -1,0 +1,232 @@
+namespace vfx_test
+
+// Words for marks, shots and shadows: each over compute shaders and without them.
+
+/// A picture of the floor and `text`, `ticks` after its start.
+fn drawn(mut s: vfx.Studio, text: str, ticks: u32, cam: gfx.Camera) -> Vec<u8> needs { rhi.Host } {
+    let _ = play(mut s, text)
+    for i in 0..ticks {
+        assert s.fx.tick()
+        // More than eight ticks without a picture and the first births are missed.
+        if i % 6 == 5 { s.render(vfx.stage_env("day"), cam, W, H, true) }
+    }
+    // The smoke of a picture is lit by the shadows of the one before.
+    for _i in 0..2 { s.render(vfx.stage_env("day"), cam, W, H, true) }
+    rhi.read_pixels(rhi.SCREEN, W, H, true)
+}
+/// From straight above.
+fn above(high: f32) -> gfx.Camera { gfx.Camera { eye: math.Vec3.new(0.0, high, 0.01), target: math.Vec3.ZERO, fov: 0.8 } }
+/// Pixels that are darker in `a` than in `b`.
+fn darker(a: [u8], b: [u8]) -> u32 {
+    let n: u32 = 0
+    for i in 0..(W * H).to_u64() { if a[i * 4 + 1].to_u32() + 12 < b[i * 4 + 1].to_u32() { n += 1 } }
+    n
+}
+fn gap(a: u32, b: u32) -> u32 { std.num.max(a, b) - std.num.min(a, b) }
+/// Pixels that are clearly green.
+fn greens(p: [u8]) -> u32 {
+    let n: u32 = 0
+    for i in 0..(W * H).to_u64() { if p[i * 4 + 1].to_u32() > p[i * 4].to_u32() + 60 { n += 1 } }
+    n
+}
+/// With compute shaders, or without them as over WebGL2.
+fn on(hand: bool) -> vfx.Studio needs { rhi.Host, plat.Plat } {
+    let s = studio()
+    if hand { by_hand() } else { s }
+}
+
+test "smoke and debris with `shadow no` leave the ground as bright as it was" {
+    provide { rhi.Host, plat.Plat } { for hand in [false, true] {
+        let s = on(hand)
+        // Off to the side of its shadow the smoke hides none of it.
+        let cam = above(9.0)
+        let bare = drawn(mut s, "effect none\nlayer a light\n life 9\n alpha 0\n", 30, cam)
+        for (name, text) in [("smoke", "layer a sprites\n burst 30\n life 9\n look dust\n shape sphere 0.5\n offset 0 2.2 0\n size 0.6\n alpha 1\n"), ("debris", "layer a meshes\n burst 6\n life 9\n look rock\n shape sphere 0.6\n offset 0 2.2 0\n size 0.4\n alpha 1\n")] {
+            let with = darker(drawn(mut s, "effect a\n$text", 30, cam), bare)
+            let without = darker(drawn(mut s, "effect a\n$text shadow no\n", 30, cam), bare)
+            dbg("$name, by hand $hand: $with pixels darker with a shadow, $without without")
+            assert with > without + 60
+        }
+        // One layer of two that throws none leaves the shadow of the other.
+        let two = "layer b sprites\n burst 30\n life 9\n look dust\n shape sphere 0.5\n offset 0 2.2 0\n size 0.6\n alpha 1\n"
+        assert darker(drawn(mut s, "effect a\n${two}layer c sprites\n burst 1\n life 9\n look dust\n size 0.1\n shadow no\n", 30, cam), bare) > 60
+        assert rhi.take_error() == ""
+    } }
+}
+test "plain shapes fill what they should, evenly" {
+    provide { rhi.Host, plat.Plat } { for hand in [false, true] {
+        let s = on(hand)
+        let of: Vec<u32> = []
+        for look in ["disc", "hoop", "dashes", "square", "cross", "arrow"] {
+            let mark = "layer a decal\n life 9\n look $look\n size 1\n angle 0\n alpha 1\n cover 1\n color #000000\n glow #00ff00\n"
+            of.push(greens(drawn(mut s, "effect a\n$mark", 5, above(3.0))))
+            // The same as a sprite that adds light.
+            assert greens(drawn(mut s, "effect a\nlayer a sprites\n burst 1\n life 9\n look $look\n size 1\n offset 0 1 0\n angle 0\n alpha 1\n cover 0\n glow #00ff00*3\n", 5, vfx.aimed(4.0, 1.0))) > 100
+        }
+        dbg("by hand $hand: green pixels of disc, hoop, dashes, square, cross, arrow: $of")
+        let d = of[3].to_f32()
+        for (i, share) in [(0u64, 0.785f32), (1, 0.205), (2, 0.123), (4, 0.26), (5, 0.29)] { assert (of[i].to_f32() / d - share).abs() < 0.04 }
+        assert rhi.take_error() == ""
+    } }
+}
+fn sign() -> geo.Image {
+    // Left half green, right half red and half of that empty.
+    let p: Vec<u8> = []
+    for y in 0..64u32 { for x in 0..128u32 { for c in (if x < 64 { [0u8, 255, 0, 255] } else if y < 32 { [255u8, 0, 0, 255] } else { [0u8, 0, 0, 0] }) { p.push(c) } } }
+    geo.Image { w: 128, h: 64, pixels: p }
+}
+test "a decal shows a picture of the game's own, upright, in its proportions, and fades like a look" {
+    provide { rhi.Host, plat.Plat } { for hand in [false, true] {
+        let s = on(hand)
+        assert s.fx.add_picture(sign()) == 1
+        let text = "effect a\nlayer a decal\n life 1\n picture 1\n size 1\n angle 0\n color #000000\n glow #ffffff\n alpha 0:1 0.5:1 0.6:0 1:0\n"
+        let p = drawn(mut s, text, 5, above(3.0))
+        let (green, red, left, high) = (0u32, 0u32, 0u32, 0u32)
+        for y in 0..H { for x in 0..W {
+            let i = ((y * W + x) * 4).to_u64()
+            let (r, g) = (p[i].to_i32(), p[i + 1].to_i32())
+            if g > r + 80 {
+                green += 1
+                if x < W / 2 { left += 1 }
+            }
+            if r > g + 80 {
+                red += 1
+                if y < H / 2 { high += 1 }
+            }
+        } }
+        dbg("by hand $hand: $green green, $left of them left; $red red, $high of them above")
+        assert green > 400 && left * 20 > green * 19 && high * 20 > red * 19 && (green.to_f32() / red.to_f32() - 2.0).abs() < 0.25
+        assert greens(drawn(mut s, text, 40, above(3.0))) == 0
+        // Looks and pictures, one after the other and in turn.
+        let three = "effect a\nlayer a decal\n life 9\n look disc\n size 0.4\n offset -1 0 0\n cover 0\n glow #00ff00\n alpha 1\nlayer b decal\n life 9\n picture 1\n size 0.4\n angle 0\n cover 0\n glow #ffffff\n alpha 1\nlayer c decal\n life 9\n look disc\n size 0.4\n offset 1 0 0\n cover 0\n glow #00ff00\n alpha 1\n"
+        let q = drawn(mut s, three, 5, above(3.0))
+        for x in [W / 2 - 32, W / 2 - 6, W / 2 + 32] { assert q[((H / 2 * W + x) * 4 + 1).to_u64()] > 150 }
+        assert rhi.take_error() == ""
+    } }
+}
+test "even meshes keep the shape, tone and glow they were modelled with" {
+    provide { rhi.Host, plat.Plat } { for hand in [false, true] {
+        let s = on(hand)
+        let n = s.fx.add_surface(geo.box(math.Vec3.new(2.0, 2.0, 2.0)))
+        for even in [true, false] {
+            let p = drawn(mut s, "effect a\nlayer a meshes\n burst 1\n life 9\n surface $n\n offset 0 1 0\n size 0.5\n angle 0\n color #000000\n glow #00ff00\n alpha 1\n even ${if even { "yes" } else { "no" }}\n", 5, above(5.0))
+            // Its top is a square of one tone: the brightest and the darkest pixel, and how many.
+            let (hi, most, wide, tall, like) = (0u32, 0u32, 0u32, 0u32, 0u32)
+            for i in 0..(W * H).to_u64() { if p[i * 4 + 1].to_u32() > p[i * 4].to_u32() + 60 {
+                most += 1
+                hi = std.num.max(hi, p[i * 4 + 1].to_u32())
+                if (i.to_u32() / W) == H / 2 { wide += 1 }
+                if i.to_u32() % W == W / 2 { tall += 1 }
+            } }
+            // But for its rim, which is blended with the ground.
+            for i in 0..(W * H).to_u64() { if p[i * 4 + 1].to_u32() + 12 >= hi && p[i * 4 + 1].to_u32() > p[i * 4].to_u32() + 60 { like += 1 } }
+            let one = like + wide * 4 >= most && gap(most, wide * tall) <= wide * 2
+            dbg("by hand $hand, even $even: $most pixels, $like of them like the brightest, $wide wide, $tall tall")
+            if even { assert most > 300 && gap(wide, tall) <= 1 && one } else { assert !one }
+        }
+        assert rhi.take_error() == ""
+    } }
+}
+/// Middle of what is green in columns, and in rows.
+fn green_at() -> (f32, f32) needs { rhi.Host } {
+    let p = rhi.read_pixels(rhi.SCREEN, W, H, true)
+    let (x, y, n) = (0.0f32, 0.0f32, 0.0f32)
+    for i in 0..W * H { if p[(i * 4 + 1).to_u64()].to_u32() > p[(i * 4).to_u64()].to_u32() + 60 {
+        x += (i % W).to_f32()
+        y += (i / W).to_f32()
+        n += 1.0
+    } }
+    if n > 0.0 { (x / n, y / n) } else { (-1.0, -1.0) }
+}
+const PIN: str = "layer a meshes\n burst 1\n life 1000\n ride 1\n even yes\n size 0.2\n alpha 1\n color #000000\n glow #00ff00\n"
+const FLYER: str = "effect ball\nshot 6\nlayer a sprites\n burst 1\n life 1000\n ride 1\n look disc\n lit 0\n size 0.2\n soft 0\n alpha 1\n color #00ff00\nlayer b sprites\n rate 60\n life 0.2\n look disc\n lit 0\n size 0.05\n alpha 1\n color #ff0000\n"
+test "a shot flies straight to its goal, is seen from the first tick to the last, and tells once that it is there" {
+    provide { rhi.Host, plat.Plat } { for hand in [false, true] {
+        let s = on(hand)
+        for (each, text) in [(1u32, FLYER), (20, FLYER), (5, "effect pin\nshot 6\n$PIN")] {
+            let e = vfx.parse(text)
+            assert e.errors == ""
+            s.fx.forget()
+            let k = s.fx.define(e.effect)
+            // Three metres at six a second are thirty ticks.
+            let h = s.fx.shoot(k, vfx.Place { pos: math.Vec3.new(-1.5, 1.0, 0.0) }, math.Vec3.new(1.5, 1.0, 0.0), 0.0)
+            let (told, ticks) = (0u32, 0u32)
+            let seen: Vec<f32> = []
+            while ticks < 60 {
+                for _i in 0..each {
+                    let _ = s.fx.tick()
+                    ticks += 1
+                    for a in s.fx.arrivals() {
+                        told += 1
+                        dbg("by hand $hand, $each at a time: there after $ticks ticks")
+                        assert ticks == 31 && a.shot == h && a.known == k && a.at.distance(math.Vec3.new(1.5, 1.0, 0.0)) < 0.001 && a.way.x > 0.999
+                    }
+                }
+                s.render(vfx.stage_env("day"), vfx.aimed(4.0, 1.0), W, H, true)
+                let (x, y) = green_at()
+                if ticks <= 31 { assert x >= 0.0 && (y - H.to_f32() / 2.0).abs() < 4.0 }
+                if ticks > 32 { assert x < 0.0 }
+                if x >= 0.0 { seen.push(x) }
+            }
+            assert told == 1
+            for i in 1..seen.len() { assert seen[i] > seen[i - 1] }
+            // The trail lives out its life, then all of it is gone.
+            for _i in 0..90 { let _ = s.fx.tick() }
+            assert !s.fx.alive(h) && s.fx.arrivals().is_empty()
+        }
+        assert rhi.take_error() == ""
+    } }
+}
+test "a stopped shot never arrives, and one without a way or a speed is there at once" {
+    provide { rhi.Host, plat.Plat } { for hand in [false, true] {
+        let s = on(hand)
+        s.fx.forget()
+        let k = s.fx.define(vfx.parse(FLYER).effect)
+        let far = math.Vec3.new(9.0, 1.0, 0.0)
+        let h = s.fx.shoot(k, vfx.Place {}, far, 0.0)
+        for _i in 0..10 { let _ = s.fx.tick() }
+        s.fx.stop(h)
+        for _i in 0..200 { let _ = s.fx.tick() }
+        assert s.fx.arrivals().is_empty() && !s.fx.alive(h)
+        let slow = s.fx.define(vfx.parse("effect a\nlayer a sprites\n burst 1\n").effect)
+        let _ = s.fx.shoot(k, vfx.Place { pos: far }, far, 0.0)
+        let _ = s.fx.shoot(slow, vfx.Place {}, far, 0.0)
+        let _ = s.fx.tick()
+        assert s.fx.arrivals().len() == 2
+        assert rhi.take_error() == ""
+    } }
+}
+/// A hand on a circle, three rounds a second.
+fn swung(t: f32) -> math.Vec3 { math.Vec3.new((t * 19.0).sin() * 1.2, 1.0 + (t * 19.0).cos() * 0.6, 0.0) }
+test "what is carried is drawn where the thing is that carries it, at any time between the ticks" {
+    provide { rhi.Host, plat.Plat } { for hand in [false, true] {
+        let s = on(hand)
+        let (day, cam) = (vfx.stage_env("day"), vfx.aimed(5.0, 1.0))
+        let text = "effect flame\nloop yes\nlayer a sprites\n burst 1\n life 1000\n ride 1\n look disc\n lit 0\n size 0.2\n soft 0\n alpha 1\n color #00ff00\n"
+        let (behind, was) = (0.0f32, 0.0f32)
+        for (text, carried) in [(text.clone(), true), ("effect pin\nloop yes\n$PIN", true), (text, false)] {
+            let h = play(mut s, text)
+            let worst: f32 = 0.0
+            for i in 0..60u32 {
+                // Two pictures to a tick, and the tick comes before the thing moves, as in `kit`.
+                if i % 2 == 0 { let _ = s.fx.tick() }
+                let ago = if i % 2 == 0 { 0.5 / 60.0 } else { 0.0f32 }
+                let p = swung((i / 2).to_f32() / 60.0 - ago)
+                if carried { s.fx.carry(h, vfx.Place { pos: p }) } else { s.fx.move_to(h, vfx.Place { pos: p }) }
+                s.fx.look_back(ago)
+                if i < 40 && i % 8 != 7 && i % 8 != 0 { continue }
+                s.render(day, cam, W, H, true)
+                if i < 40 { continue }
+                let g = green_at()
+                let q = s.frame.view_proj.mul_vec4(math.Vec4.new(p.x, p.y, p.z, 1.0))
+                let (x, y) = ((q.x / q.w * 0.5 + 0.5) * W.to_f32() - 0.5, (0.5 - q.y / q.w * 0.5) * H.to_f32() - 0.5)
+                worst = std.f32.max(worst, math.Vec2.new(g.0 - x, g.1 - y).length())
+            }
+            if carried { behind = std.f32.max(behind, worst) } else { was = worst }
+        }
+        s.fx.look_back(0.0)
+        dbg("by hand $hand: at most $behind pixels off when carried, $was with move_to")
+        assert behind < 1.0 && was > 5.0
+        assert rhi.take_error() == ""
+    } }
+}

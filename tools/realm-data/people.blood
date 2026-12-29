@@ -1,6 +1,32 @@
 namespace realm_data
 
-// What the people who run a server do about its players while it is stopped. In the game a world does the same with `World.wishes`.
+// What the people who run a server do about its players: tell them something while it runs, all else while it is stopped. In the game a world does the same with `World.wishes`.
+
+/// Leaves a note in the world's folder, where only the owner can write; the server looks there once a second, tells everybody and takes the note away.
+fn tell(folder: str, text: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { realm.Trouble, std.sys.IoError } {
+    if text.trim().is_empty() || text.len() > realm.NOTICE_MAX { fail realm.Trouble { why: "say FOLDER TEXT: 1 to ${realm.NOTICE_MAX} bytes of text, in quotation marks" } }
+    if !std.sys.Fs.exists("$folder/about")? { fail realm.Trouble { why: "'$folder' is not a realm's folder" } }
+    match try realm.Disk.open(folder) {
+        .Ok(disk) => {
+            close(move disk)
+            fail realm.Trouble { why: "no server runs in '$folder', so nobody would hear it" }
+        }
+        .Err(e) => if !e.in_use { fail realm.Trouble { why: e.why.clone() } }
+    }
+    let note = "$folder/${realm.NOTICE}"
+    let to = std.sys.AtomicFile.create(note, 384)?
+    {
+        errdefer std.sys.AtomicFile.abort(move to)
+        to.write_all(std.bytes.of_str(text.trim()))?
+    }
+    std.sys.AtomicFile.commit(move to)?
+    for _ in 0..100u32 {
+        std.sys.Clock.sleep(std.time.millis(100))
+        if !std.sys.Fs.exists(note)? { return out("everybody in the world has been told\n")? }
+    }
+    std.sys.Fs.remove(note)?
+    fail realm.Trouble { why: "the server did not take it within ten seconds: it is older than Bones 0.10, or stuck" }
+}
 
 fn close(move d: realm.Disk) needs { std.sys.Fs } { let _ = (try realm.Disk.close(move d)).is_ok() }
 /// All records, in memory.
@@ -13,10 +39,30 @@ fn write_one(mut d: realm.Disk, s: realm.Store, key: str) needs { std.sys.Fs } f
     let w = if s.get(key) is .Some(v) { realm.Write { key: key.clone(), value: v.to_vec() } } else { realm.Write { key: key.clone(), gone: true } }
     d.write([w])?
 }
-/// The account called `name`, or a word about there being none.
-fn whose(s: realm.Store, name: str) -> u32 fails { realm.Trouble } { realm.account_called(s, name) ?? fail realm.Trouble { why: "nobody here is called '$name'" } }
+/// Somebody's account, and how to speak of it. `who`: a name; the name as the game shows it, "Alice (7)", when the site's name for them was taken; `account:7`
+/// for the number, `site:u-4711` for what the site calls them. No name has a colon or brackets, so none of them can be mistaken for another.
+fn whose(s: realm.Store, who: str) -> (u32, str) fails { realm.Trouble } {
+    let uid = find(s, who) ?? fail realm.Trouble { why: "nobody here is called '$who'" }
+    let name = realm.account_name(s, uid) ?? fail realm.Trouble { why: "the account $uid of '$who' is not there or cannot be read" }
+    (uid, "$name, account $uid,")
+}
+fn find(s: realm.Store, who: str) -> Option<u32> {
+    if who.starts_with("account:") { return number(who[8..]) }
+    if who.starts_with("site:") { return realm.site_account(s, who[5..]) }
+    if who.ends_with(")") {
+        let two = who.split(" (")
+        if two.len() != 2 { return .None }
+        let uid = number(two[1][0..two[1].len() - 1]) ?? return .None
+        return if realm.account_name(s, uid) == .Some(who.clone()) { .Some(uid) } else { .None }
+    }
+    realm.account_called(s, who)
+}
+fn number(text: str) -> Option<u32> {
+    let n = std.num.parse_u64(text) ?? return .None
+    if n > std.u32.MAX.to_u64() { .None } else { .Some(n.to_u32()) }
+}
 
-/// `who`: a name, or an address. `hours`: empty for good, 0 to let them in again.
+/// `who`: as for `whose`, or an address. `hours`: empty for good, 0 to let them in again.
 fn ban(folder: str, who: str, hours: str, why: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { realm.Trouble, std.sys.IoError } {
     if who.is_empty() { fail realm.Trouble { why: "ban FOLDER WHO: whom?" } }
     let n: u64 = 24 * 36500
@@ -26,42 +72,44 @@ fn ban(folder: str, who: str, hours: str, why: str) needs { std.sys.Clock, std.s
     let disk = realm.Disk.open(folder)?
     defer close(move disk)
     let s = read_all(disk)?
+    let shown = who.clone()
     if ws.address(who) is .Some(a) {
         realm.ban_address(mut s, a, until, why)
         write_one(mut disk, s, realm.ban_key(a))?
     } else {
-        let uid = whose(s, who)?
+        let (uid, called) = whose(s, who)?
+        shown = called
         let _ = realm.ban(mut s, uid, until, why)
         write_one(mut disk, s, "account/$uid")?
     }
-    out(if n == 0 { "$who may come in\n" } else if hours.is_empty() { "$who is kept out for good\n" } else { "$who is kept out for $n hours\n" })?
+    out(if n == 0 { "$shown may come in\n" } else if hours.is_empty() { "$shown is kept out for good\n" } else { "$shown is kept out for $n hours\n" })?
 }
 fn role(folder: str, name: str, text: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { realm.Trouble, std.sys.IoError } {
     let r = realm.Role.parse(text) ?? fail realm.Trouble { why: "role FOLDER NAME ROLE: player, moderator or admin" }
     let disk = realm.Disk.open(folder)?
     defer close(move disk)
     let s = read_all(disk)?
-    let uid = whose(s, name)?
+    let (uid, called) = whose(s, name)?
     let _ = realm.give_role(mut s, uid, r)
     write_one(mut disk, s, "account/$uid")?
-    out("$name is ${r.text()} from the next login on\n")?
+    out("$called is ${r.text()} from the next login on\n")?
 }
 /// Ends the account's tickets. Whoever knows the password comes in again.
 fn log_out(folder: str, name: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { realm.Trouble, std.sys.IoError } {
     let disk = realm.Disk.open(folder)?
     defer close(move disk)
     let s = read_all(disk)?
-    let uid = whose(s, name)?
-    if !realm.log_out(mut s, uid) { fail realm.Trouble { why: "the account of $name cannot be read" } }
+    let (uid, called) = whose(s, name)?
+    if !realm.log_out(mut s, uid) { fail realm.Trouble { why: "the account of $called cannot be read" } }
     write_one(mut disk, s, "account/$uid")?
-    out("$name is logged out everywhere\n")?
+    out("$called is logged out everywhere\n")?
 }
 /// Twenty letters and numbers that are not mistaken for each other.
 fn password(folder: str, name: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { realm.Trouble, std.sys.IoError } {
     let disk = realm.Disk.open(folder)?
     defer close(move disk)
     let s = read_all(disk)?
-    let uid = whose(s, name)?
+    let (uid, called) = whose(s, name)?
     let dice = (try std.sys.Random.bytes(36)).ok() ?? fail realm.Trouble { why: "no random numbers from the system" }
     let letters = "abcdefghjkmnpqrstuvwxyz23456789+"
     let fresh = ""
@@ -69,7 +117,7 @@ fn password(folder: str, name: str) needs { std.sys.Fs, std.sys.Random, std.sys.
         let i = (dice[16 + k] & 31).to_u64()
         fresh.push(letters[i..i + 1])
     }
-    if !realm.new_password(mut s, realm.AccountsDesc {}, uid, fresh, dice[0..16]) { fail realm.Trouble { why: "the password of $name could not be changed" } }
+    if !realm.new_password(mut s, realm.AccountsDesc {}, uid, fresh, dice[0..16]) { fail realm.Trouble { why: "the password of $called could not be changed. Whoever comes from a site has none here" } }
     write_one(mut disk, s, "account/$uid")?
-    out("The new password of $name is $fresh\nIt is shown this once. Let them change it.\n")?
+    out("The new password of $called is $fresh\nIt is shown this once. Let them change it.\n")?
 }

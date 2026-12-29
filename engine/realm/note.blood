@@ -1,0 +1,175 @@
+/// Players whose account is on a site: `Pass.Signed`. The site knows who somebody is and signs a note about it, and the realm knows the site's public
+/// key (`AccountsDesc.site_keys`). It never talks to the site, and no password of the site comes near it.
+///
+/// 1. `Visit.wanted` gives the key of the call that is about to be made. The game asks the site for a note for this key, over HTTPS.
+/// 2. The site looks who is logged in, writes the note, signs it, and answers with it.
+/// 3. `Visit.answer(.Signed { note })`, and the call is made. The next call, after a lost line for example, wants another note.
+///
+/// A note is `BODY.SIGNATURE`, both as base64url without `=`. The body is JSON, the fields of `Note`. Signed with Ed25519 are the bytes `bones realm note 1 `
+/// (a space at the end) and then the body as it was sent. In Node:
+///
+///   const body = Buffer.from(JSON.stringify({ server, caller, id: String(user.id), name: user.name, role: "player", until: Math.floor(Date.now() / 1000) + 60 }))
+///   const sign = crypto.sign(null, Buffer.concat([Buffer.from("bones realm note 1 "), body]), privateKey)
+///   return body.toString("base64url") + "." + sign.toString("base64url")
+///
+/// ## Who may attack what
+///
+/// What holds, as long as the site's private key, the server's `server.key` and TLS to the site are what they should be:
+/// - **Forged or changed** (`NO_FORGED`): nothing in a note is read before its signature fits one of `site_keys`. The words before the body keep whatever
+///   else the site signs with this key from being taken for a note.
+/// - **Copied** (`NO_COPIED`): a note names the passing key of one call, `net.Session.caller`. Both ends of a session work out its keys from that one,
+///   so only who made it can finish the call. A note that somebody reads on its way, in a log or on a screen is worth nothing to them.
+/// - **For another server** (`NO_ELSEWHERE`): a note names the server's key. The owner of one realm cannot use at another what players show them.
+/// - **Too much** (`NO_SITE_ROLE`): a note gives no higher role than `AccountsDesc.site_role`, which is `.Player` unless the game says otherwise.
+/// - **Second-hand** (`NO_USED`): each note opens one session. What was used is remembered until it is too old.
+/// - **Too old** (`NO_OLD_NOTE`): after `until` and `NOTE_SLACK` more seconds. **Good for too long** (`NO_LONG_NOTE`): more than `NOTE_MOST` ahead, as when a site
+///   counts in milliseconds.
+/// - **Recorded packets sent again**: the session's own keys refuse them, before any note is read.
+/// - **Floods**: a signature is verified on a thread of its own, after the limit for each address, and at most `KEYS_WAITING` wait. Memory for used notes
+///   grows only with notes that the site signed, up to `NOTES_KEPT`; when it is full, people are told to come again.
+/// - **Names**: a site's name goes through `name_of` like any other. One that is taken, looks like a taken one, or is not allowed gets the account's number in
+///   brackets behind it, and no account's name can have brackets. An account of the site has no password here, and nobody can log in to it with one.
+/// - **Logs and recordings**: neither the note nor the call's key is in them. A recording has what the world was told, `Login`.
+///
+/// What does not hold:
+/// - **Who has the site's private key is everybody**, with every role up to `AccountsDesc.site_role`, and those whom this world itself made more. Put a new public key into `site_keys` in place of the old one and start again: all who are
+///   inside come back by themselves with a note of the new key, and nobody with one of the old.
+/// - **The site has to see that its own page asks.** A stranger's page that gets a note for a key of its own, in the name of whoever visits it, is that person here.
+///   Give notes to requests from the site's own origin only, never with CORS for others, and sign only for servers that are yours.
+/// - **A player who wants to can lend their session**, as they could lend their password.
+/// - **Whom the site bans** stays until the line ends, and comes in no more after that. To throw somebody out at once, the world has `Wish.Away` and `Wish.Ban`.
+/// - **After a start of the server** the used notes are forgotten. The key of the call still stands in the way of everybody else.
+/// - **Clocks**: site and server may differ by `NOTE_SLACK` seconds. A server's clock that runs ahead refuses good notes (`NO_OLD_NOTE`); one that is behind takes
+///   notes for as much longer as it is behind, and from `NOTE_MOST` on refuses them (`NO_LONG_NOTE`). Neither lets anybody else in.
+/// - Ed25519 is that of Blood's `std.crypto`, which calls itself unaudited.
+namespace realm
+
+/// What a site says about somebody.
+@derive(std.Json) pub struct Note {
+    /// The server's key, as `serve` prints it.
+    pub server: str
+    /// The call's key: `Visit.wanted`.
+    pub caller: str
+    /// Who it is, for the site: the same for ever, 1 to 64 letters, numbers and signs of ASCII. Their account here belongs to it.
+    pub id: str
+    pub name: str
+    /// "player", "moderator" or "admin", up to `AccountsDesc.site_role`: "player" alone unless the game says otherwise. Who has a higher one here keeps it.
+    pub role: str = "player"
+    /// Seconds since 1970. A minute from now is plenty.
+    pub until: u64
+}
+/// What is signed begins with it.
+const NOTE_FIRST: str = "bones realm note 1 "
+/// Seconds that the clocks of site and server may differ.
+pub const NOTE_SLACK: u64 = 30
+/// Seconds that a note may be good for.
+pub const NOTE_MOST: u64 = 600
+/// Bytes of a body. With the signature and what the game adds it has to fit into `net.MAX_HELLO`.
+const NOTE_BYTES: u64 = 768
+/// Used notes that are remembered.
+const NOTES_KEPT: u64 = 262144
+/// Public keys of one site that hold at the same time: the one in use, and those before or after it.
+const SITE_KEYS: u64 = 4
+
+/// The note as a site gives it out. For sites written in Blood, and for tests. `seed` is the site's private key.
+pub fn Note.sign(n: Note, seed: [u8; 32]) -> str {
+    let body = std.bytes.of_str(std.json.encode(n))
+    "${url64(body)}.${url64(std.crypto.ed25519_sign_bytes(seed, note_text(body)))}"
+}
+fn note_text(body: [u8]) -> Vec<u8> {
+    let b = std.bytes.of_str(NOTE_FIRST).clone()
+    b.push_bytes(body)
+    b
+}
+fn url64(b: [u8]) -> str { bare64(b).replace("+", "-").replace("/", "_") }
+fn from_url64(s: str) -> Option<Vec<u8>> { from_bare64(s.replace("-", "+").replace("_", "/").replace("=", "")) }
+/// A site's public key: its 32 bytes as base64 or base64url, which is `x` when Node or a browser exports it as JWK. None: it is no such key.
+pub fn site_key(text: str) -> Option<[u8; 32]> {
+    let raw = from_url64(text.trim()) ?? return .None
+    if raw.len() == 32 { .Some(key_of(raw)) } else { .None }
+}
+/// Body and signature. None: it is not made like a note.
+fn note_parts(note: str) -> Option<(Vec<u8>, Vec<u8>)> {
+    let two = note.trim().split(".")
+    if two.len() != 2 { return .None }
+    let (body, sign) = (from_url64(two[0]) ?? return .None, from_url64(two[1]) ?? return .None)
+    if body.is_empty() || body.len() > NOTE_BYTES || sign.len() != 64 { return .None }
+    .Some((body, sign))
+}
+/// The key of a call as a note names it.
+fn caller_text(mark: [u8; 32]) -> str { std.enc.hex_str(mark) }
+
+/// Reads a note whose signature fits, and says for whom it is good. `mark`: the `caller` of the session that brought it.
+fn Accounts.read_note(mut a: Accounts, body: [u8], mark: [u8; 32]) -> Result<Note, (u16, str)> {
+    let n = (try std.json.decode<Note>(std.text.from_utf8_slice(body) ?? return .Err((NO_NOTE, BAD_NOTE)))).ok() ?? return .Err((NO_NOTE, BAD_NOTE))
+    if n.id.is_empty() || n.id.len() > 64 || std.bytes.of_str(n.id).any({ c => c < 33 || c > 126 }) || Role.parse(n.role) is .None { return .Err((NO_NOTE, BAD_NOTE)) }
+    if n.server != a.server.text() { return .Err((NO_ELSEWHERE, "Your note from the site is for another server.")) }
+    if n.caller != caller_text(mark) { return .Err((NO_COPIED, "Your note from the site was made for somebody else's call.")) }
+    if a.wall > n.until && a.wall - n.until > NOTE_SLACK { return .Err((NO_OLD_NOTE, "Your note from the site is too old.")) }
+    if n.until > a.wall && n.until - a.wall > NOTE_MOST + NOTE_SLACK { return .Err((NO_LONG_NOTE, "Your note from the site is good for too long. Is a clock wrong?")) }
+    if role_of(Role.parse(n.role) ?? .Player) > role_of(a.desc.site_role) { return .Err((NO_SITE_ROLE, "Your note from the site gives you a role that this server does not take from it.")) }
+    // By its body: a signature could be written in another way and still fit.
+    let mark_of = std.bytes.load_u64_le(std.hash.blake3(body), 0)
+    if a.used.contains(mark_of) { return .Err((NO_USED, "Your note from the site was used already.")) }
+    if a.used.len() >= NOTES_KEPT || a.wall >= a.used_swept + NOTE_SLACK {
+        a.used_swept = a.wall
+        let wall = a.wall
+        a.used.retain({ _mark, until => until + NOTE_SLACK >= wall })
+    }
+    if a.used.len() >= NOTES_KEPT { return .Err((NO_ROOM_NOW, BUSY)) }
+    a.used.insert(mark_of, n.until)
+    .Ok(n)
+}
+const BAD_NOTE: str = "Your note from the site cannot be read."
+
+/// Somebody with a note: verified by `check_keys`, `good` when the signature fits.
+fn Accounts.note_done(mut a: Accounts, mut store: Store, q: Asked, good: bool) -> Verdict {
+    if !good {
+        a.counts.wrong += 1
+        return .No(NO_FORGED, "That note is not from the site.")
+    }
+    let n = match a.read_note(q.note, q.mark) {
+        .Ok(n) => n
+        .Err(why) => {
+            if why.0 == NO_ROOM_NOW { a.counts.busy += 1 } else { a.counts.wrong += 1 }
+            // Those who waited long at the door ask the site again by themselves.
+            if why.0 == NO_ROOM_NOW || why.0 == NO_OLD_NOTE { return .Later(why.0, why.1) }
+            return .No(why.0, why.1)
+        }
+    }
+    a.counts.notes += 1
+    let role = Role.parse(n.role) ?? .Player
+    // Beside `accounts/next`: those of the realm itself, which no recording and no game has.
+    let key = "accounts/site/${n.id}"
+    if number_at(store, key) is .Some(uid) {
+        let x = account_at(store, uid) ?? return a.broken(uid)
+        if x.banned <= a.wall { a.call_them(mut store, uid, mut x, n.name) }
+        return a.come_in(mut store, uid, x, [], q.extra, false, q.address, role)
+    }
+    // The site has let them make an account, so neither `open` nor the pace of new accounts counts.
+    let no = a.no_room(store, true)
+    if !no.is_empty() { return .No(NO_NEW_ACCOUNT, no) }
+    let (uid, x) = a.make(mut store, Name { shown: "", key: "" }, "", "")
+    put_number(mut store, key, uid)
+    x.site = n.id.clone()
+    a.call_them(mut store, uid, mut x, n.name)
+    a.news.push("account $uid made: ${x.name}, from the site")
+    a.come_in(mut store, uid, x, [], q.extra, true, q.address, role)
+}
+/// Gives an account the name that the site has for it now. If that is taken or not allowed, its number stands behind it, in brackets that no name can have.
+fn Accounts.call_them(mut a: Accounts, mut store: Store, uid: u32, mut x: Account, wish: str) {
+    let shown = "Player ($uid)"
+    let own = ""
+    if name_of(wish) is .Ok(n) {
+        let whose = number_at(store, "name/${n.key}")
+        if whose is .None || whose == .Some(uid) {
+            shown = n.shown.clone()
+            own = n.key.clone()
+        } else { shown = "${n.shown} ($uid)" }
+    }
+    if name_of(x.name) is .Ok(was) { if was.key != own && number_at(store, "name/${was.key}") == .Some(uid) { let _ = store.remove("name/${was.key}") } }
+    if !own.is_empty() { put_number(mut store, "name/$own", uid) }
+    x.name = shown
+}
+/// The account here of somebody whom the site calls `id`: for bans and roles.
+pub fn site_account(store: Store, id: str) -> Option<u32> { number_at(store, "accounts/site/$id") }
