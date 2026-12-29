@@ -14,3 +14,6 @@
 - The looks of 0.7 and 0.8: `drawn as=0.7` and `drawn as=0.8` in a recipe of a person or an animal, and the field `cast.Cast.old`. Take the line out; people and animals are drawn as today, and `seed` and `person:N` in `look facet` deal today's people. To keep an earlier figure, export it with 0.9 (`tools/bones character export`) and load the file.
 - The look of menus of 0.7: `theme: "old"` and `"old Parchment"` in `KitDesc`, the field `ui.Theme.old` and `ui.Look.Shade`. Name one of the 14 themes, or `Plain` for a sober one. Take the line `old false` out of a theme's text of your own.
 - The example games `first_game` (all of it stands in [Your first game](docs/FIRST_GAME.md)), `show_space` and `show_pixels` (recipes show the same; the games stay at [v0.9.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.9.0/games)). `gltf_demo` makes its two sample models itself.
+
+### Added
+- `geo.Image.alike` tells whether two pictures show the same, and `geo.Model.clip_for` finds a clip by its name or puts an empty one there.
