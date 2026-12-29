@@ -117,12 +117,12 @@ class Game {
     else if (name === 'app.crash') this.broke.push([run, Number(fact(f, 'after'))])
     else if (name === 'bones.round') more(this.began, String(f.name ?? ''))
     else if (name === 'bones.round_over') this.over.push([f.won === true, Number(f.seconds)])
+    else if (name === 'bones.lost') more(this.lost, String(f.kind ?? '?'), Number(f.count ?? 1))
     else if (name === 'bones.trouble') more(this.trouble, String(f.kind ?? '?'), Number(f.count ?? 1))
     else if (name === 'bones.quality') { this.tiers.set(run, f.tier); more(this.why, String(f.why ?? '?')) }
     else { const e = get(this.events, name, () => ({ n: 0, errors: 0, facts: new Map() })); e.n++; if (error) e.errors++; for (const [k, v] of Object.entries(f)) { const m = get(e.facts, k, () => new Map()), v0 = typeof v === 'number' ? v : String(v); more(m, m.has(v0) || m.size < VALUES ? v0 : '(others)') } }
   }
   number(run, e, p, f, most) {
-    if (e.name === 'bones.lost') return more(this.lost, facts(p.attributes).kind ?? '?', point(p))
     const kind = e.histogram ? 'spread' : e.gauge ? 'gauge' : 'sum', x = get(this.numbers, e.name, () => ({ kind, unit: e.unit ?? '', rows: new Map() })), zone = run.who['bones.zone'], r = get(x.rows, [zone && `zone ${zone}`, f].filter(Boolean).join(' '), number), g = get(r.by, run.group, number)
     for (const n of [r, g]) if (e.histogram) n.spread.add(p); else if (e.gauge) { n.spread.one(point(p)); n.total = Math.max(n.total || -Infinity, most) } else n.total += point(p)
   }
@@ -146,7 +146,7 @@ class Game {
 const ENGINE = new Set(['bones.start', 'bones.frame', 'bones.page', 'bones.gpu', 'bones.memory']), SINCE = { day: 'first day', week: 'first week', month: 'first month', later: 'later' }
 
 const list = (o, name = k => k, most = 6) => { const l = Object.entries(o); return l.slice(0, most).map(([k, n]) => `${name(k)} ${num(n)}`).join(', ') + (l.length > most ? `, ${l.length - most} more` : '') }, day = t => new Date(t).toISOString().slice(0, 10), many = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`
-const both = (s, u = '') => s.count ? `${num(s.half)} / ${num(s.p95)}${u}` : '', perHour = s => { const n = Object.values(s.stops).reduce((a, b) => a + b, 0); return s.hours > 0 ? num(n / s.hours) : n ? '?' : '' }
+const both = (s, u = '') => s.count ? `${num(s.half)} / ${num(s.p95)}${u}` : '', perHour = (s, t) => s.hours > 0 ? num((s.stops[t] ?? 0) / s.hours) : s.stops[t] ? '?' : ''
 /// Names that may end in digits, or hold spaces, with how often.
 const counted = (o, most = 5) => { const l = Object.entries(o); return l.slice(0, most).map(([k, n]) => `${k} (${n})`).join(', ') + (l.length > most ? `, ${l.length - most} more` : '') }
 /// Rows with a first column for words and the others for numbers.
@@ -159,8 +159,8 @@ export function report(sum) {
     out.push(`${r.name}: ${many(r.starts, 'start')}${r.server ? ' of the server' : ''}${when}${v.join() === '?' ? '' : v.length === 1 ? `, version ${v[0]}` : `, versions ${counted(r.versions)}`}`)
     if (Object.keys(since).length) line('starts', list({ ...since, ...odd ? { odd } : {} }, k => SINCE[k] ?? 'not told')); if (!r.server) { line('systems', list(r.systems)); line('windows', list(r.windows) + (r.touch ? `; with fingers ${r.touch}` : '')) }
     const all = r.speed.all; if (all.first.count || all.frame.count || Object.keys(all.stops).length) {
-      const rows = r.speed.by, cells = s => [String(s.starts), both(s.first), both(s.frame), both(s.page), both(s.gpu), perHour(s), s.broke_off ? String(s.broke_off) : '']; out.push('speed       in ms: half of them under / 95 % under')
-      const t = [['', 'starts', 'first picture', 'picture to picture', 'own work', 'card', 'stops an hour', 'broke off'], ...rows.slice(0, 12).map(s => [s.group, ...cells(s)]), ...rows.length > 1 ? [['all', ...cells({ ...all, starts: r.starts })]] : []]; out.push(...grid(t.map(row => row.filter((_, i) => i < 2 || t.some((x, j) => j && x[i]))))); if (rows.length > 12) out.push(`  ${rows.length - 12} more: --json has them`)
+      const rows = r.speed.by, over = Object.keys(all.stops).sort((a, b) => a - b), cells = s => [String(s.starts), both(s.first), both(s.frame), both(s.page), both(s.gpu), ...over.map(t => perHour(s, t)), s.broke_off ? String(s.broke_off) : '']; out.push('speed       in ms: half of them under / 95 % under')
+      const t = [['', 'starts', 'first picture', 'picture to picture', 'own work', 'card', ...over.map(t => `stops over ${num(t * 1000)} ms an hour`), 'broke off'], ...rows.slice(0, 12).map(s => [s.group, ...cells(s)]), ...rows.length > 1 ? [['all', ...cells({ ...all, starts: r.starts })]] : []]; out.push(...grid(t.map(row => row.filter((_, i) => i < 2 || t.some((x, j) => j && x[i]))))); if (rows.length > 12) out.push(`  ${rows.length - 12} more: --json has them`)
       if (all.memory.count) line('memory', `${both(all.memory)} MB, most ${num(all.memory.max)}`)
     }
     line('quality', Object.keys(r.quality.tiers).length ? `at the end tier ${counted(r.quality.tiers)}; it changed because of ${counted(r.quality.changes)}` : '')
