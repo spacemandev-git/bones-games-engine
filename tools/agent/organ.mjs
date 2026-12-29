@@ -20,13 +20,13 @@ export async function blocksOf(ctx, path) {
 }
 export const ORGAN = {
   organ: {
-    about: 'Organs: modules that extend the engine, yours and those of others. new NAME makes one; add SOURCE GAME shows what one brings and may touch, and adds it with --yes; remove NAME GAME; list; demo NAME; undo. SOURCE is github:owner/repo@tag, an https address, a folder, or an organ that is here. See docs/ORGANS.md.',
+    about: 'Organs: modules that extend the engine, yours and those of others. new makes one; add shows what one brings and may touch, and adds it with --yes; remove; list; demo; undo. A source is github:owner/repo@tag, an https address, a folder, or an organ that is here. See docs/ORGANS.md.',
     args: {
       do: { type: 'string', pos: 0, required: true, choices: ['new', 'add', 'remove', 'list', 'demo', 'undo'], about: 'what to do' },
       what: { type: 'string', pos: 1, rest: true, about: 'new, demo: a name; add: a source and the game that shall have it; remove: a name and a game, or only a name to take an added organ out of organs/' },
-      yes: { type: 'boolean', about: 'for add: do what was shown' },
-      allow: { type: 'string', about: 'for add: what else it may touch, in the words the tool gives, such as "net fs"' },
-      keep: { type: 'boolean', about: 'for demo: take the edited copy in games/ back into the organ' }, fresh: { type: 'boolean', about: 'for demo: throw the edits of the copy away' }
+      yes: { type: 'boolean', about: 'add: do what was shown' },
+      allow: { type: 'string', about: 'add: what else it may touch, in the words the tool gives, such as "net fs"' },
+      keep: { type: 'boolean', about: 'demo: take the edited copy in games/ back into the organ' }, fresh: { type: 'boolean', about: 'demo: throw the edits of the copy away' }
     },
     run: async (ctx, a) => {
       await ready(ctx)
