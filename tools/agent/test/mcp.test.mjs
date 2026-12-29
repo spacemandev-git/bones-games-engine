@@ -13,9 +13,9 @@ import { build } from '../build.mjs'
 import { decode } from '../png.mjs'
 
 // Every server has a session of its own, named by its number: with BONES_SESSION from outside all would share one, and the first to close would stop the games of the others.
-const { BONES_SESSION: _, ...OWN } = process.env, all = []
+const all = [], own = () => { const { BONES_SESSION: _, ...env } = process.env; return env }
 class Client {
-  constructor(...more) { all.push(this); this.p = spawn(join(ROOT, 'tools/bones'), ['mcp', ...more], { env: OWN, stdio: ['pipe', 'pipe', 'inherit'] }); this.id = 0; this.wait = new Map(); this.loose = []; this.bad = []; let b = ''; this.p.stdout.setEncoding('utf8').on('data', d => { b += d; let i; while ((i = b.indexOf('\n')) >= 0) { const l = b.slice(0, i); b = b.slice(i + 1); let m; try { m = JSON.parse(l) } catch { this.bad.push(l); continue } const w = this.wait.get(m.id); if (w) { this.wait.delete(m.id); w(m) } else this.loose.push(m) } }) }
+  constructor(...more) { all.push(this); this.p = spawn(join(ROOT, 'tools/bones'), ['mcp', ...more], { env: own(), stdio: ['pipe', 'pipe', 'inherit'] }); this.id = 0; this.wait = new Map(); this.loose = []; this.bad = []; let b = ''; this.p.stdout.setEncoding('utf8').on('data', d => { b += d; let i; while ((i = b.indexOf('\n')) >= 0) { const l = b.slice(0, i); b = b.slice(i + 1); let m; try { m = JSON.parse(l) } catch { this.bad.push(l); continue } const w = this.wait.get(m.id); if (w) { this.wait.delete(m.id); w(m) } else this.loose.push(m) } }) }
   raw(t) { this.p.stdin.write(t + '\n') }
   ask(method, params) { const id = ++this.id; this.raw(JSON.stringify({ jsonrpc: '2.0', id, method, params })); return new Promise(ok => this.wait.set(id, ok)) }
   async tool(name, args) { const m = await this.ask('tools/call', { name, arguments: args }); return m.error ? { error: m.error } : { ...m.result, text: m.result.content[0].text } }
