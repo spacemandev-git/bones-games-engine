@@ -583,6 +583,7 @@ export async function playtest(ctx, g, o = {}) {
       else w.findings[before].text += `; goal "${goal}" was not reached`
     }
     const broken = w.findings.some(f => f.kind === 'crash'), final = w.findings.find(f => f.kind === 'crash')?.history ?? pilot.run?.history ?? base, ended = !broken && pilot.run && proof(pilot.run.state); if (!broken && pilot.run) { try { await pilot.run.keep(); await pilot.run.step(60) } catch {} } pilot.run?.close()
+    const unseen = pilot.run?.state?.notes?.unseen; if (unseen) w.report('out of sight', `the camera never shows ${unseen}`, base, 'move it out from behind that, turn it to the camera, or take a steeper pitch')
     const best = { events: final.events.filter(e => e.t <= final.t), t: final.t }, won = names.length > 0 && missed.length === 0
     soon(); if (strategies.has('monkey')) { say('random input'); const rounds = [[base, 1], [base, 2], ...(won || broken ? [] : [[best, 3]])]; await pool(rounds, 3, ([h, seed]) => monkey(w, h, model, seed, (o.monkey ?? 20) * 60, won && h === best)) }
     // What makes a game dull is told beside the answer, once it can be won.
