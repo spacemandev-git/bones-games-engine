@@ -1,9 +1,9 @@
 // `bones phone … --system android`: a game as an Android app. docs/PHONES_ANDROID.md tells the whole way and why there is no Gradle: SDL's own activity runs the game, so nothing of Java
 // is compiled, and an app is a manifest, a few resources, three files of code and the assets in one ZIP. Google's tools make the resources (aapt2), turn SDL's classes
 // into Android's form (d8), and sign (apksigner); the rest is ours.
-import { existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join, delimiter } from 'node:path'
+import { dirname, join, delimiter } from 'node:path'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { ROOT, Refusal, exec, rel, hasAgent, lock, sleep } from './core.mjs'
@@ -12,7 +12,7 @@ import { compile, split, EV, PADS, KEYS } from './script.mjs'
 import { load, save, suspicious } from './png.mjs'
 import { Runs, using } from './link.mjs'
 import { zip, unzip } from './zip.mjs'
-import { cOf, cPackages, digest, gather, lacks, noted, packed, rgb, shotFile, square, step } from './phone.mjs'
+import { cOf, cPackages, called, digest, gather, hide, lacks, noted, packed, rgb, shotFile, square, step } from './phone.mjs'
 import { PORT } from './phone-web.mjs'
 
 /// Android 9 has Vulkan 1.1 on every 64-bit phone that came with it, and Blood needs its C library. 36 is what Google Play asks of new apps and updates since 31 August 2026.
@@ -114,7 +114,13 @@ async function parts(ctx, k, a, { store, full }) {
     return { meta: unzip(readFileSync(at)), dex: await dex(ctx, k), libs: [['libSDL3.so', await sdl(ctx, k)], ['libmain.so', code]], dir, files, assets: Object.keys(files).map(name => ({ name, data: readFileSync(join(dir, name)) })) }
   })
 }
-const debugKey = async (ctx, k) => { const f = home('shared', 'debug.keystore'); if (!existsSync(f)) await run(ctx, join(k.java, 'bin/keytool'), ['-genkeypair', '-keystore', f, '-storepass', 'android', '-keypass', 'android', '-alias', 'androiddebugkey', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000', '-dname', 'CN=Android Debug,O=Android,C=US'], { what: 'the key for trying' }); return f }
+/// The key that signs what is only tried: one for all checkouts of this computer, or none could replace the app of another, and it would go with the folder of a build. The first checkout to come brings the one it has.
+const KEY = join(homedir(), '.config/bones/android-debug.keystore')
+export async function debugKey(ctx, k, f = KEY, old = home('shared', 'debug.keystore')) {
+  if (existsSync(f)) return f; mkdirSync(dirname(f), { recursive: true }); const made = `${f}.${process.pid}`
+  if (existsSync(old)) copyFileSync(old, made); else await run(ctx, join(k.java, 'bin/keytool'), ['-genkeypair', '-keystore', made, '-storepass', 'android', '-keypass', 'android', '-alias', 'androiddebugkey', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000', '-dname', 'CN=Android Debug,O=Android,C=US'], { what: 'the key for trying' })
+  chmodSync(made, 0o600); try { linkSync(made, f) } catch (e) { if (e.code !== 'EEXIST') throw e } finally { rmSync(made, { force: true }) } return f // who came first keeps the place
+}
 const mb = n => `${(n / 1048576).toFixed(1)} MB`
 const pages = libs => libs.filter(([, b]) => alignment(b) < PAGE).map(([n]) => n)
 
@@ -148,19 +154,22 @@ async function bundle(ctx, a) {
 const deviceHome = () => process.env.ANDROID_AVD_HOME ?? join(ROOT, 'build/phone/android/avd')
 /// A phone or emulator as one asks it: `sh` runs a line in its shell and gives the text.
 export class Device {
-  constructor(k, serial) { this.k = k; this.serial = serial }
+  constructor(k, serial, name = 'the phone') { this.k = k; this.serial = serial; this.name = name }
   adb(args, o = {}) { return exec(this.k.adb, ['-s', this.serial, ...args], { timeout: 60000, ...o }) }
-  async sh(line, o) { const r = await this.adb(['shell', line], o); if (/device .*(offline|not found)|no devices/.test(r.err)) throw new Refusal(`${this.serial} does not answer: ${r.err.trim()}`, 'look at: adb devices'); return r.all.trim() }
+  async sh(line, o) { const r = await this.adb(['shell', line], o); if (/device .*(offline|not found)|no devices/.test(r.err)) throw new Refusal(`${this.name} does not answer: ${r.err.trim()}`, 'look at: adb devices'); return r.all.trim() }
   async pid(id) { return +(await this.sh(`pidof ${id}`)).split(' ')[0] || 0 }
 }
 async function online(k) { return (await exec(k.adb, ['devices'], { timeout: 30000 })).out.split('\n').slice(1).map(l => l.trim().split(/\s+/)).filter(([s, how]) => s && how === 'device').map(([s]) => s) }
-/// The device a command means: the named one, else the one that is connected, else an emulator of ours, which is made and started.
+const emulated = s => s.startsWith('emulator-')
+/// The device a command means: the named one, else the one that is connected, else an emulator of ours, which is made and started. An emulator keeps its name; that of a phone is its number, which nobody gets to read.
 async function device(ctx, a) {
-  const k = need('adb'), there = await online(k), want = a.device; if (want && there.includes(want)) return new Device(k, want)
-  if (want && !/^[\w.-]+$/.test(want)) throw new Refusal(`"${want}" is no name of a device`); if (!want && there.length === 1) return new Device(k, there[0]); if (!want && there.length) throw new Refusal(`more than one device is connected: ${there.join(', ')}`, `add --device ${there[0]}`)
+  const k = need('adb'), there = await online(k), phones = there.filter(s => !emulated(s)), want = a.device, names = new Map(there.map(s => [s, emulated(s) ? s : hide(called(s, phones), s)])), is = s => new Device(k, s, names.get(s)), one = there.find(s => want === s || want === names.get(s) || want === 'phone' && phones.length === 1 && s === phones[0]); if (one) return is(one)
+  if (want && !/^[\w.-]+$/.test(want)) throw new Refusal(`"${want}" is no name of a device`); if (!want && there.length === 1) return is(there[0])
+  if (!want && there.length) { const all = await Promise.all(there.map(async s => `${names.get(s)} (${(await is(s).sh('getprop ro.product.model')) || '?'})`)), other = names.get(there[0]); throw new Refusal(`more than one device is connected: ${all.join(', ')}`, `add --device ${other === 'the phone' ? 'phone' : other}`) }
+  if (want === 'phone') throw new Refusal(phones.length ? `more than one phone is connected: ${phones.map(s => names.get(s)).join(', ')}` : 'no phone is connected', phones.length ? 'name one with --device' : 'plug it in, with USB debugging on')
   // An emulator that runs answers to its name, too.
-  if (want) for (const s of there) if (s.startsWith('emulator-') && (await exec(k.adb, ['-s', s, 'emu', 'avd', 'name'], { timeout: 20000 })).out.split(/\r?\n/)[0] === want) return new Device(k, s)
-  return new Device(k, await wake(ctx, k, want ?? 'bones'))
+  if (want) for (const s of there) if (emulated(s) && (await exec(k.adb, ['-s', s, 'emu', 'avd', 'name'], { timeout: 20000 })).out.split(/\r?\n/)[0] === want) return is(s)
+  const s = await wake(ctx, k, want ?? 'bones'); return new Device(k, s, s)
 }
 /// Makes the emulator `name`, unless it is there, and starts it without a window. It goes on running until: adb emu kill
 async function wake(ctx, k, name) {
@@ -177,12 +186,12 @@ async function wake(ctx, k, name) {
 /// Puts the game on the phone. Where the app is there already and only its program or some of its files changed, just these are laid beside it: nothing is packed, signed or installed, and what the phone has compiled of its
 /// shaders stays. `anew`: the whole app all the same.
 async function put(ctx, a, args, anew) {
-  const k = need(), d = await device(ctx, args), note = noted('android', a.game, d.serial); return whole(ctx, a, async () => {
+  const k = need(), d = await step(ctx, 'phone', () => device(ctx, args)), note = noted('android', a.game, d.serial); return whole(ctx, a, async () => {
     const p = await parts(ctx, k, a, { full: args.full }), now = { shell: digest(...p.meta.flatMap(e => [e.name, e.data]), p.dex, p.libs[0][1]), program: digest(p.libs[1][1]), files: p.files }, was = !anew && note.get(), where = () => d.sh(`pm path ${a.id}`), less = was && lacks(was, now), kind = args.full ? '' : QUICK
-    if (less && await where() === was.there && await step(ctx, 'send', () => beside(ctx, d, a, p, less, was, now))) { note.set({ ...now, there: was.there, base: was.base }); const l = [less.program && 'its program', ...less.files].filter(Boolean); return { d, laid: now.program !== was.base.program, text: `${a.name} is on ${d.serial}; ${l.length ? `sent only ${l.slice(0, 5).join(', ')}${l.length > 5 ? ` and ${l.length - 5} more` : ''}` : 'nothing had changed'}${kind}` } }
+    if (less && await where() === was.there && await step(ctx, 'send', () => beside(ctx, d, a, p, less, was, now))) { note.set({ ...now, there: was.there, base: was.base }); const l = [less.program && 'its program', ...less.files].filter(Boolean); return { d, laid: now.program !== was.base.program, text: `${a.name} is on ${d.name}; ${l.length ? `sent only ${l.slice(0, 5).join(', ')}${l.length > 5 ? ` and ${l.length - 5} more` : ''}` : 'nothing had changed'}${kind}` } }
     const b = await apk(ctx, k, a, p, args.full), r = await step(ctx, 'install', () => d.adb(['install', '-r', '-d', b.file], { timeout: 300000, signal: ctx.signal })); note.set(null)
-    if (/INSTALL_FAILED_UPDATE_INCOMPATIBLE/.test(r.all)) throw new Refusal(`${a.id} is on ${d.serial} already, signed with another key`, `take it off, with all it has saved: adb -s ${d.serial} uninstall ${a.id}`)
-    if (r.code || /Failure/.test(r.all)) throw new Refusal(`${d.serial} did not take the app\n${r.all.trim().split('\n').slice(-3).join('\n')}`); note.set({ ...now, there: await where(), base: { program: now.program, files: now.files } }); return { d, text: b.text }
+    if (/INSTALL_FAILED_UPDATE_INCOMPATIBLE/.test(r.all)) throw new Refusal(`${a.id} is on ${d.name} already, signed with another key: by another computer, or by a checkout from before all shared one`, `take it off, with all it has saved: adb ${d.name === 'the phone' ? '-d' : `-s ${emulated(d.serial) ? d.serial : 'ITS_NUMBER'}`} uninstall ${a.id}. Or put the key it was signed with, build/phone/android/shared/debug.keystore of that checkout, in the place of ${KEY.replace(homedir(), '~')}`)
+    if (r.code || /Failure/.test(r.all)) throw new Refusal(`${d.name} did not take the app\n${r.all.trim().split('\n').slice(-3).join('\n')}`); note.set({ ...now, there: await where(), base: { program: now.program, files: now.files } }); return { d, text: b.text }
   })
 }
 /// Lays a new program and changed files beside the app (GameActivity.java looks there), as the app's own user. The system empties that folder at every install. False when the phone does not allow it.
@@ -199,9 +208,9 @@ const inFiles = (id, f) => `/data/user/0/${id}/files/${f}`
 /// Starts the app anew. A game with an agent opens its link, and is then a running game like any other: `bones state`, `look`, `play` and `log` speak to it.
 async function begin(ctx, a, args, anew) {
   const { d, laid, text } = await put(ctx, a, args, anew), linked = hasAgent(a.game), id = `${a.game}-${randomBytes(3).toString('hex')}`, token = randomBytes(24).toString('hex'), set = { ...(args.env ?? {}), ...(linked ? { BONES_LINK: `@${id}`, BONES_LINK_TOKEN: token } : {}) }; for (const r of Runs.list(ctx.session)) if (r.phone && r.game === a.game) Runs.stop(ctx.session, r)
-  if (Object.entries(set).some(([k, v]) => /[\n=]/.test(k) || /\n/.test(v))) throw new Refusal('a setting may not hold a line break'); await d.sh(`input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard${d.serial.startsWith('emulator-') ? '; settings put secure immersive_mode_confirmations confirmed; settings put system screen_off_timeout 1800000' : ''}`) // the hint of the system about full screens would lie over the game
+  if (Object.entries(set).some(([k, v]) => /[\n=]/.test(k) || /\n/.test(v))) throw new Refusal('a setting may not hold a line break'); await d.sh(`input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard${emulated(d.serial) ? '; settings put secure immersive_mode_confirmations confirmed; settings put system screen_off_timeout 1800000' : ''}`) // the hint of the system about full screens would lie over the game
   writeFileSync(home(a.game, 'since'), await d.sh('date "+%m-%d %H:%M:%S.000"'))
-  const r = await d.sh(`am start -S -W -n ${a.id}/${ACTIVITY} --es bones ${quoted(Object.entries(set).map(([k, v]) => `${k}=${v}`).join('\n'))}`), ms = /TotalTime: (\d+)/.exec(r)?.[1]; if (/Error/.test(r)) throw new Refusal(`${a.id} did not start\n${r}`)
+  const r = await step(ctx, 'start', () => d.sh(`am start -S -W -n ${a.id}/${ACTIVITY} --es bones ${quoted(Object.entries(set).map(([k, v]) => `${k}=${v}`).join('\n'))}`)), ms = /TotalTime: (\d+)/.exec(r)?.[1]; if (/Error/.test(r)) throw new Refusal(`${a.id} did not start\n${r}`)
   if (laid && /the program beside the app: /.test(await said(d, a, 200))) { ctx.say?.('the phone takes no new program beside the app, so it is installed whole'); return begin(ctx, a, args, true) }
   let pid = 0; for (let i = 0; i < 20 && !(pid = await d.pid(a.id)); i++) await sleep(100); if (!pid) throw new Refusal(`${a.name} ended at once`, `its log:\n${await said(d, a, 30)}`)
   if (linked) {
@@ -215,18 +224,25 @@ async function begin(ctx, a, args, anew) {
       try { const r = Runs.find(ctx.session, id); if (!r) throw new Refusal(`${a.name} ended while it loaded`, `its log:\n${await said(d, a, 30)}`); await using(r, async l => { for (let n = 0; n < 200 && !((await l.ask('state', { timeout: 300000 })).tick > 30); n++) await sleep(50) }); break } catch (e) { if (!e.gone && !/before it could be reached/.test(e.message) || !await d.pid(a.id) || Date.now() - t0 > 300000 || ctx.signal?.aborted) throw e; await sleep(100) }
     } })
   }
-  return { d, linked, text: `${text}\nstarted on ${d.serial}${ms ? `, its window stood after ${ms} ms` : ''}${linked ? `; bones state, look, play and log speak to it, too` : ''}` }
+  return { d, linked, text: `${text}\nstarted on ${d.name}${ms ? `, its window stood after ${ms} ms` : ''}${linked ? `; bones state, look, play and log speak to it, too` : ''}` }
 }
 /// What the game and the system said about it since it was started last.
 async function said(d, a, lines) {
   const f = home(a.game, 'since'), t = await d.sh(`logcat -d -v tag ${existsSync(f) ? `-T '${readFileSync(f, 'utf8').trim()}' ` : ''}-s bones:V SDL:W AndroidRuntime:E DEBUG:F libc:F`, { timeout: 60000 }), all = t.split('\n').filter(l => !/^-+ beginning|s_glBindAttribLocation|ANDROID: Parsing APK/.test(l)); return all.slice(-lines).map(l => l.replace(/^I\/bones\s*: ?/, '')).join('\n')
 }
-/// What the screen shows, with everything of the system that lies over the game.
-async function film(ctx, d, a, out) {
-  const f = shotFile(ctx, a, out, 'android'), p = await new Promise((ok, no) => { const c = spawn(d.k.adb, ['-s', d.serial, 'exec-out', 'screencap', '-p'], { stdio: ['ignore', 'pipe', 'ignore'] }), l = []; c.stdout.on('data', x => l.push(x)); c.on('error', no); c.on('close', () => ok(Buffer.concat(l))) })
-  const at = p.indexOf(Buffer.from([137, 80, 78, 71])); if (at < 0) throw new Refusal(`${d.serial} gave no picture`); writeFileSync(f, p.subarray(at)); return f
+/// Whether the game has the screen: no other app, no lock screen and no window of the system lies in front.
+export const front = async (d, a) => [...(await d.sh('dumpsys window | grep mCurrentFocus')).matchAll(/mCurrentFocus=Window\{[^}]*\s([^\s/]+)\/[^}]*\}/g)].some(m => m[1] === a.id)
+/// Refuses unless the game is in front. `bring`: brings it there first, as it is.
+async function facing(d, a, bring) {
+  if (bring && !await front(d, a)) { await d.sh(`input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; am start -n ${a.id}/${ACTIVITY}`); for (let i = 0; i < 30 && !await front(d, a); i++) await sleep(100) }
+  if (!await front(d, a)) { const up = await d.pid(a.id); throw new Refusal(`${a.name} ${up ? 'is not in front' : 'does not run'} on ${d.name}, so nothing is touched or filmed`, up ? 'unlock the phone and open the game there, or start it again' : `tools/bones phone start ${a.game} --system android; why it ended: tools/bones phone log ${a.game} --system android`) }
 }
-const seen = async (ctx, d, a, out, text = '') => { const f = await film(ctx, d, a, out), im = load(f), s = suspicious(im), up = await d.pid(a.id); return { ok: !s && !!up, images: [f], text: `${text ? text + '\n' : ''}${rel(f)}: ${im.w}x${im.h}${s ? `\n${s}` : ''}${up ? '' : `\n${a.name} does not run any more: bones phone log ${a.game} --system android`}` } }
+/// What the screen shows, with everything of the system that lies over the game. Nothing of a phone is kept that was taken while something else was in front.
+async function film(ctx, d, a, out) {
+  await facing(d, a); const f = shotFile(ctx, a, out, 'android'), p = await new Promise((ok, no) => { const c = spawn(d.k.adb, ['-s', d.serial, 'exec-out', 'screencap', '-p'], { stdio: ['ignore', 'pipe', 'ignore'] }), l = []; c.stdout.on('data', x => l.push(x)); c.on('error', no); c.on('close', () => ok(Buffer.concat(l))) })
+  const at = p.indexOf(Buffer.from([137, 80, 78, 71])); if (at < 0) throw new Refusal(`${d.name} gave no picture`); await facing(d, a); writeFileSync(f, p.subarray(at)); return f
+}
+const seen = async (ctx, d, a, out, text = '') => { const f = await film(ctx, d, a, out), im = load(f), s = suspicious(im); return { ok: !s, images: [f], text: `${text ? text + '\n' : ''}${rel(f)}: ${im.w}x${im.h}${s ? `\n${s}` : ''}` } }
 
 // ---- input, as the system gives it to an app: fingers on the glass, keys, a gamepad
 const CODES = { 40: 'ENTER', 41: 'ESCAPE', 42: 'DEL', 43: 'TAB', 44: 'SPACE', 45: 'MINUS', 46: 'EQUALS', 54: 'COMMA', 55: 'PERIOD', 56: 'SLASH', 73: 'INSERT', 74: 'MOVE_HOME', 75: 'PAGE_UP', 76: 'FORWARD_DEL', 77: 'MOVE_END', 78: 'PAGE_DOWN', 79: 'DPAD_RIGHT', 80: 'DPAD_LEFT', 81: 'DPAD_DOWN', 82: 'DPAD_UP', 224: 'CTRL_LEFT', 225: 'SHIFT_LEFT', 226: 'ALT_LEFT', 227: 'META_LEFT', 228: 'CTRL_RIGHT', 229: 'SHIFT_RIGHT', 230: 'ALT_RIGHT', 231: 'META_RIGHT' }
@@ -312,6 +328,9 @@ export const page = {
       await t('Page.enable'); await t('Page.bringToFront'); await t('Page.navigate', { url: `http://localhost:${PORT}${path}` }); await wide(t, a); return { tab }
     })
   },
+  read: steps,
+  /// Brings our page to the front as it is.
+  async show(ctx, a, args, note) { const d = await device(ctx, args); await awake(d); await d.sh(`am start -n ${CHROME}`); await chrome(ctx, d, async (ask, to) => (await to(note.tab))('Page.bringToFront')) },
   async again(ctx, a, args, note, there) { for (let i = 0; i < 200 && !await there(); i++) await sleep(50); const d = await device(ctx, args); await awake(d); await chrome(ctx, d, async (ask, to) => wide(await to(note.tab), a)) },
   async film(ctx, a, args, note, file, todo) {
     const d = await device(ctx, args); await awake(d); await chrome(ctx, d, async (ask, to) => {
@@ -340,12 +359,12 @@ const report = (a, l) => l.map(([m, t]) => `${{ '+': 'ok  ', '-': 'todo', '?': '
 export const does = {
   async check(ctx, a) { const k = kit(), m = missing(k); return { ok: !m.length, text: `${m.length ? m.map(t => `missing: ${t}`).join('\n') + `\nDo: ${HOW}` : `ok   everything to build is there (${k.sdk.split('/').pop()}, build-tools ${k.tools.split('/').pop()}, NDK ${k.ndk.split('/').pop()})`}${k.emulator || !k.sdk ? '' : '\nno emulator: a phone with USB debugging does, too'}\n\nFor Google Play:\n${report(a, judge(a))}` } },
   async build(ctx, a) { const k = need(); return whole(ctx, a, async () => ({ text: (await apk(ctx, k, a, await parts(ctx, k, a, { full: true }), true)).text })) },
-  async install(ctx, a, args) { const { d, text } = await put(ctx, a, args); return { text: `${text}\ninstalled on ${d.serial}` } },
+  async install(ctx, a, args) { const { d, text } = await put(ctx, a, args); return { text: `${text}\ninstalled on ${d.name}` } },
   async start(ctx, a, args) { return { text: (await begin(ctx, a, args)).text } },
-  async stop(ctx, a, args) { const d = await device(ctx, args); await d.sh(`am force-stop ${a.id}`); for (const r of Runs.list(ctx.session)) if (r.phone && r.game === a.game) { await d.adb(['forward', '--remove', `localfilesystem:${r.sock}`]); Runs.stop(ctx.session, r) } return { text: `${a.name} is stopped on ${d.serial}` } },
+  async stop(ctx, a, args) { const d = await device(ctx, args); await d.sh(`am force-stop ${a.id}`); for (const r of Runs.list(ctx.session)) if (r.phone && r.game === a.game) { await d.adb(['forward', '--remove', `localfilesystem:${r.sock}`]); Runs.stop(ctx.session, r) } return { text: `${a.name} is stopped on ${d.name}` } },
   async picture(ctx, a, args) { return seen(ctx, await device(ctx, args), a, args.out) },
   // A game without a link cannot be asked whether it plays yet.
-  async play(ctx, a, args) { steps(args.play); let d = await device(ctx, args), text = ''; if (!await d.pid(a.id)) { let linked; ({ d, linked, text } = await begin(ctx, a, args)); if (!linked) await sleep(3000) } await act(ctx, d, a, args.play); await sleep(200); return seen(ctx, d, a, args.out, text) },
+  async play(ctx, a, args) { steps(args.play); let d = await device(ctx, args), text = ''; if (!await d.pid(a.id)) { let linked; ({ d, linked, text } = await begin(ctx, a, args)); if (!linked) await sleep(3000) } await facing(d, a, true); await act(ctx, d, a, args.play); await sleep(200); return seen(ctx, d, a, args.out, text) },
   async log(ctx, a, args) { const d = await device(ctx, args); return { text: await said(d, a, args.lines ?? 40) || 'the log is empty' } },
   async store(ctx, a) {
     const b = await bundle(ctx, a), l = judge(a, { own: b.own }), todo = l.filter(([m]) => m === '-').length; if (b.size > 200 * 1048576) l.unshift(['-', `size: ${mb(b.size)}, and the store takes 200 MB`])

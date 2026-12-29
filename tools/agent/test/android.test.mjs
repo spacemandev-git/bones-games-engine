@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zip, unzip } from '../zip.mjs'
 import { about } from '../phone.mjs'
-import { MIN, TARGET, alignment, manifest, steps, gadgets, judge, beside, Device } from '../android.mjs'
+import { MIN, TARGET, alignment, manifest, steps, gadgets, judge, beside, Device, debugKey, front } from '../android.mjs'
 
 test('an archive gives back what went in, and libraries begin at a page', () => {
   const in_ = [{ name: 'a.txt', data: Buffer.from('a'.repeat(999)) }, { name: 'b.bin', data: Buffer.from([1, 2, 3]) }, { name: 'lib/arm64-v8a/libmain.so', data: Buffer.alloc(5000, 7), stored: true }, { name: 'ä.txt', data: Buffer.alloc(0) }]
@@ -56,6 +56,15 @@ test('a new program and changed files are laid beside the app, by its own user, 
     assert.ok(await go({ program: true, files: ['a.scene'] }, base)); assert.ok(!existsSync(cache('libmain.so'))); assert.ok(!existsSync(cache('fresh')))
     writeFileSync(join(d, 'refuses'), ''); assert.equal(await go({ program: true, files: [] }, { ...base, program: '3' }), false)
   } finally { rmSync(d, { recursive: true, force: true }); rmSync(join(import.meta.dirname, '../../../build/phone/android/test_beside_1'), { recursive: true, force: true }) }
+})
+test('a game has the screen only when the window in front is its own', async () => {
+  const on = t => front({ sh: async () => t }, { id: 'bones.test' }), w = n => `  mCurrentFocus=Window{1a2b u0 ${n}}`; assert.ok(await on(w('bones.test/bones.GameActivity'))); assert.ok(await on('  mCurrentFocus=null\n' + w('bones.test/bones.GameActivity')))
+  for (const t of ['', '  mCurrentFocus=null', w('NotificationShade'), w('bones.test2/bones.GameActivity'), w('com.example.mail/com.example.mail.Inbox')]) assert.equal(await on(t), false, t)
+})
+test('one key signs what is tried from every checkout, and the first brings the one it has', async () => {
+  const d = mkdtempSync(join(tmpdir(), 'bones-test-')), key = join(d, 'config/key'), a = join(d, 'a'), b = join(d, 'b'); try {
+    writeFileSync(a, 'A'); writeFileSync(b, 'B'); assert.equal(await debugKey({}, {}, key, a), key); assert.equal(readFileSync(key, 'utf8'), 'A'); await debugKey({}, {}, key, b); assert.equal(readFileSync(key, 'utf8'), 'A'); assert.deepEqual(readdirSync(join(d, 'config')), ['key']); if (process.platform !== 'win32') assert.equal(statSync(key).mode & 0o777, 0o600)
+  } finally { rmSync(d, { recursive: true, force: true }) }
 })
 test('only an app to be tried looks beside itself for a program', () => {
   const j = readFileSync(join(import.meta.dirname, '../../../engine/plat/native/GameActivity.java'), 'utf8'), at = j.slice(j.indexOf('attachBaseContext')); assert.ok(at.indexOf('FLAG_DEBUGGABLE') > 0 && at.indexOf('FLAG_DEBUGGABLE') < at.indexOf('getCodeCacheDir')); assert.equal(j.split('getCodeCacheDir').length, 3)

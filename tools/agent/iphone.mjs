@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ROOT, Refusal, exec, rel, lock } from './core.mjs'
+import { called, hide } from './phone.mjs'
 import { split } from './script.mjs'
 import { steps } from './android.mjs'
 
@@ -24,13 +25,13 @@ const devicectl = async (x, args, o = {}) => { // its words are for people; what
   const dir = mkdtempSync(join(tmpdir(), 'bones-')), f = join(dir, 'a.json')
   try { const r = await ran('/usr/bin/xcrun', ['devicectl', '--quiet', '--json-output', f, ...args], { timeout: args.includes('install') ? 180000 : 30000, signal: o.signal, env: x.env }); if (r.code && !o.may) throw new Refusal(`the phone: ${args.slice(0, 3).join(' ')} failed\n${r.all.trim().split('\n').slice(0, 6).join('\n')}`, onPhone(r.all) ?? 'look whether it is on the cable, unlocked and on: tools/bones phone check GAME --system ios'); try { return JSON.parse(readFileSync(f, 'utf8')).result } catch { return null } } finally { rmSync(dir, { recursive: true, force: true }) }
 }
-/// The phones in what `devicectl list devices` tells, those that are there: { udid, name, model, os, paired, developer }.
-export const read = l => (l?.devices ?? []).filter(d => /^(iOS|iPadOS)$/.test(d.hardwareProperties?.platform) && d.hardwareProperties.reality !== 'virtual' && d.connectionProperties?.transportType === 'wired').map(({ hardwareProperties: h, deviceProperties: p, connectionProperties: c }) => ({ udid: h.udid, name: p.name, model: h.marketingName ?? h.productType, os: p.osVersionNumber, paired: c.pairingState === 'paired', developer: p.developerModeStatus === 'enabled' }))
+/// The phones in what `devicectl list devices` tells, those that are there: { udid, own (what its owner calls it), name (what we call it), model, os, paired, developer }.
+export const read = l => (l?.devices ?? []).filter(d => /^(iOS|iPadOS)$/.test(d.hardwareProperties?.platform) && d.hardwareProperties.reality !== 'virtual' && d.connectionProperties?.transportType === 'wired').map(({ hardwareProperties: h, deviceProperties: p, connectionProperties: c }) => ({ udid: h.udid, own: p.name, model: h.marketingName ?? h.productType, os: p.osVersionNumber, paired: c.pairingState === 'paired', developer: p.developerModeStatus === 'enabled' })).map((d, i, all) => ({ ...d, name: hide(called(d.udid, all), d.udid, d.own) }))
 export const phones = async (x, ctx) => read(await devicectl(x, ['list', 'devices'], { signal: ctx?.signal, may: true }))
-/// The phone that `name` means: its own name or number, or "phone" for the only one. Not its model, for a simulator is called so. Undefined when it is none, so that a simulator may be meant.
+/// The phone that `name` means: our name for it, its own one or its number, or "phone" for the only one. Not its model, for a simulator is called so. Undefined when it is none, so that a simulator may be meant.
 export function pick(all, name) {
-  if (name !== 'phone') return all.find(d => [d.udid, d.name].some(n => n?.toLowerCase() === name.toLowerCase()))
-  if (all.length > 1) throw new Refusal(`more than one phone is on the cable: ${all.map(d => `${d.name}, ${d.model}`).join('; ')}`, 'name one with --device')
+  if (name !== 'phone') return all.find(d => [d.udid, d.own, d.name].some(n => n?.toLowerCase() === name.toLowerCase()))
+  if (all.length > 1) throw new Refusal(`more than one phone is on the cable: ${all.map(d => `${d.name} (${d.model})`).join(', ')}`, `add --device ${all[0].name}`)
   if (!all.length) throw new Refusal('no iPhone is on the cable', 'plug it in, unlock it, and choose Trust when it asks'); return all[0]
 }
 /// What still stands between this phone and a game of ours, as the next thing to do, or null.
@@ -41,7 +42,8 @@ export const fit = d => { const todo = lacking(d); if (todo) throw new Refusal(`
 export async function open(ctx, x, d) { if ((await devicectl(x, ['device', 'info', 'lockState', '--device', d.udid], { signal: ctx.signal, may: true }))?.passcodeRequired) throw new Refusal(`${d.name} is locked`, `${onPhone('is locked')}. Between two starts it locks itself again. A phone for trying only may do without a passcode: then it may sleep, and a start wakes it`) }
 /// Brings a game that runs to the front as it is. This wakes a phone that sleeps, and takes it past a lock screen without a passcode.
 export const wake = (ctx, x, d, id) => devicectl(x, ['device', 'process', 'launch', '--device', d.udid, id], { signal: ctx.signal })
-export const install = (ctx, x, d, app) => devicectl(x, ['device', 'install', 'app', '--device', d.udid, app], { signal: ctx.signal })
+/// Puts an app on the phone and gives its place there (`at`).
+export const install = async (ctx, x, d, app, id) => place((await devicectl(x, ['device', 'install', 'app', '--device', d.udid, app], { signal: ctx.signal }))?.installedApplications?.find(p => p.bundleID === id)?.installationURL) ?? at(ctx, x, d, id)
 /// Copies a folder into the own folder of an app that is there to be tried.
 export const copy = (ctx, x, d, id, from, to) => devicectl(x, ['device', 'copy', 'to', '--device', d.udid, '--domain-type', 'appDataContainer', '--domain-identifier', id, '--source', from, '--destination', to], { signal: ctx.signal })
 /// The number of the running game on the phone, or undefined.
@@ -52,7 +54,7 @@ export async function end(ctx, x, d, app) { const n = await pid(ctx, x, d, app);
 /// Whether a play needs the glass: the link of a simulator knows a tap and keys, but none of these.
 export const glass = text => split(text ?? '').some(s => /^(swipe|finger|away|turn|back)\b/i.test(s))
 /// The words of `play` as what touch.m does: a stretch of fingers in one piece, each at its time, and between such stretches what the phone itself does.
-export function touches(text) {
+export function touches(text, page) {
   const { list, ms } = steps(text), out = [], on = new Map(); let paths = [], from = 0, now = 0
   const wait = t => { if (t > now) out.push({ wait: t - now }); now = Math.max(now, t) }
   const flush = why => { if (on.size) throw new Refusal(`finger ${[...on.keys()][0]} is still down when it comes to "${why}"`, 'lift it before'); if (!paths.length) return; wait(from); out.push({ fingers: paths.map(p => p.map(([t, ...r]) => [t - from, ...r])) }); now = Math.max(...paths.map(p => p.at(-1)[0])); paths = [] }
@@ -66,7 +68,7 @@ export function touches(text) {
     else if (/ENTER$/.test(e.sh ?? '')) { flush('Enter'); wait(e.at); out.push({ text: '\n' }) } // the Return of the keyboard on the screen
     else if (e.away) { flush('away'); wait(e.at); out.push({ away: e.away }); now = e.at + e.away }
     else if (e.way) { flush('turn'); wait(e.at); out.push({ turn: e.way }); now = e.at + 1500 }
-    else if (e.sh !== 'BRING') throw new Refusal(/BACK/.test(e.sh ?? '') ? 'an iPhone has no "back"' : 'on an iPhone keys and gamepads do not go with fingers', /BACK/.test(e.sh ?? '') ? 'tap the button of the game' : 'play them alone: they go through the link of a game that has one')
+    else if (e.sh !== 'BRING') throw new Refusal(/BACK/.test(e.sh ?? '') ? 'an iPhone has no "back"' : 'on an iPhone keys and gamepads do not go with fingers', /BACK/.test(e.sh ?? '') ? 'tap the button of the game' : page ? 'a page there takes fingers alone. The stick for a second forward, such as: finger 1 down 300 900, finger 1 to 300 700 0.2s, wait 1s, finger 1 up (pixels of the picture). Keys go to the app: the same without --web' : 'play them alone: they go through the link of a game that has one')
   }
   flush('the end'); wait(ms); return out
 }
@@ -102,13 +104,14 @@ async function own(ctx, x, d, what, sign) {
 /// Shows a page on the phone, in an app of ours or in Safari, and carries its connections: tools/ios/page.m. The app goes on the phone once for each state of it.
 export async function show(ctx, x, d, { url, port, secret, turn, safari }, sign) {
   await open(ctx, x, d); const { file, key } = await own(ctx, x, d, 'page', sign), there = await at(ctx, x, d, PAGES), mark = join(file, '../on-the-phone'), now = `${key} ${there}`
-  if (!there || !existsSync(mark) || readFileSync(mark, 'utf8') !== now) { await install(ctx, x, d, file); writeFileSync(mark, `${key} ${await at(ctx, x, d, PAGES)}`) }
+  if (!there || !existsSync(mark) || readFileSync(mark, 'utf8') !== now) { writeFileSync(mark, `${key} ${await install(ctx, x, d, file, PAGES)}`) }
   const set = { BONES_PAGE: safari ? '' : url, BONES_PAGE_PORT: port, BONES_PAGE_SECRET: secret, BONES_PAGE_TURN: turn }, env = { ...x.env, ...Object.fromEntries(Object.entries(set).map(([k, v]) => ['DEVICECTL_CHILD_' + k, String(v)])) }
   await devicectl({ env }, ['device', 'process', 'launch', '--terminate-existing', '--device', d.udid, PAGES], { signal: ctx.signal }); if (safari) await devicectl(x, ['device', 'process', 'launch', '--device', d.udid, '--payload-url', url, SAFARI], { signal: ctx.signal })
 }
 export const PAGES = 'bones.page', SAFARI = 'com.apple.mobilesafari'
 /// Where an app lies on the phone, another place after every install; undefined when it is not there.
-export const at = async (ctx, x, d, id) => (await devicectl(x, ['device', 'info', 'apps', '--device', d.udid, '--bundle-id', id], { signal: ctx.signal, may: true }))?.apps?.find(p => p.bundleIdentifier === id)?.url
+export const at = async (ctx, x, d, id) => place((await devicectl(x, ['device', 'info', 'apps', '--device', d.udid, '--bundle-id', id], { signal: ctx.signal, may: true }))?.apps?.find(p => p.bundleIdentifier === id)?.url)
+const place = url => /\/([0-9A-F-]{36})\/[^/]+\.app/i.exec(url ?? '')?.[1] ?? url
 /// Plays `todo` (see `touches`) on the glass of `d` with `id` in front, then takes one picture into `file`. Every call starts the test anew, which takes some seconds.
 export async function touch(ctx, x, d, id, todo, file, sign = []) {
   if (d.real) await open(ctx, x, d); const { file: test } = await own(ctx, x, d, 'touch', sign), dir = mkdtempSync(join(tmpdir(), 'bones-')), box = join(dir, 'r.xcresult'), out = join(dir, 'out'), ms = todo.reduce((n, s) => n + (s.wait ?? s.away ?? (s.fingers ? Math.max(...s.fingers.map(p => p.at(-1)[0])) : 2000)), 0)

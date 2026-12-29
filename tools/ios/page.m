@@ -60,6 +60,7 @@ static void listenAt(int port, int family, void (*f)(int)) {
   if (env("BONES_PAGE").length) return YES;
   // One second of nothing, over and over, beside all other sound: an app that plays may go on behind Safari.
   uint32_t n = 16000, whole = n + 36; uint8_t h[44] = "RIFF\0\0\0\0WAVEfmt \x10\0\0\0\1\0\1\0\x40\x1f\0\0\x80\x3e\0\0\2\0\x10\0data"; memcpy(h + 4, &whole, 4); memcpy(h + 40, &n, 4); NSMutableData *w = [NSMutableData dataWithBytes:h length:44]; [w increaseLengthBy:n];
-  [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:NULL]; [AVAudioSession.sharedInstance setActive:YES error:NULL]; self.hush = [[AVAudioPlayer alloc] initWithData:w error:NULL]; self.hush.numberOfLoops = -1; [self.hush play]; return YES; }
+  [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:NULL]; [AVAudioSession.sharedInstance setActive:YES error:NULL]; self.hush = [[AVAudioPlayer alloc] initWithData:w error:NULL]; self.hush.numberOfLoops = -1; [self.hush play];
+  [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *t) { if (!self.hush.playing) { [AVAudioSession.sharedInstance setActive:YES error:NULL]; [self.hush play]; } }]; return YES; } // a call or Safari's own sound may have ended it
 @end
 int main(int c, char **v) { @autoreleasepool { return UIApplicationMain(c, v, nil, @"App"); } }

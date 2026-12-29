@@ -1,14 +1,15 @@
 // `bones phone … --system ios`: a game as an app for iPhone and iPad. docs/PHONES.md tells the whole way. Blood makes the game a static library, and an Xcode project that is written
 // anew each time joins it with tools/ios/main.c, the C of engine/plat and engine/rhi, SDL and wgpu: nobody edits it, but Xcode opens it for whoever wants to sign or to look inside.
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join, dirname, basename } from 'node:path'
 import { ROOT, Refusal, exec, rel, hasAgent, lock, sleep } from './core.mjs'
 import * as blood from './build.mjs'
 import { load, save, suspicious } from './png.mjs'
 import { start, reason, Runs, Link, readLog, teller } from './link.mjs'
 import * as iphone from './iphone.mjs'
-import { cOf, cPackages, digest, digests, gather, lacks as lacking, noted, packed, rgb, shotFile, square, step } from './phone.mjs'
+import { usb } from './cable.mjs'
+import { cOf, cPackages, digest, digests, gather, hide, lacks as lacking, noted, packed, rgb, shotFile, square, step } from './phone.mjs'
 import { PORT } from './phone-web.mjs'
 
 /// Blood's threads wait with a call that iOS has since 17.4: every iPhone from the XS on runs it. Uploads need the SDK of iOS 26 or newer since 28 April 2026.
@@ -19,20 +20,22 @@ const KINDS = { sim: { sdk: 'iphonesimulator', target: 'ios-sim-arm64', env: 'BL
 
 // ---- what must be installed
 /// The folder of Xcode's tools: what DEVELOPER_DIR or xcode-select names, else an Xcode in /Applications. The Command Line Tools alone know nothing of iOS.
-let known; const xcode = () => known ??= find().catch(e => { known = null; throw e }) // asked once: Xcode takes its time to say even its version
+let known; const xcode = () => known ??= find().catch(e => { known = null; throw e })
 async function find() {
   if (process.platform !== 'darwin') throw new Refusal('apps for iPhone are made on a Mac only', 'take --system android here')
   const chosen = process.env.DEVELOPER_DIR || (await exec('/usr/bin/xcode-select', ['-p'])).out.trim(), apps = existsSync('/Applications') ? readdirSync('/Applications').filter(f => /^Xcode.*\.app$/.test(f)).sort().map(f => join('/Applications', f, 'Contents/Developer')) : []
   for (const dir of [chosen, ...apps]) if (existsSync(join(dir, 'Platforms/iPhoneOS.platform'))) {
-    const env = { DEVELOPER_DIR: dir }, r = await exec('/usr/bin/xcodebuild', ['-version'], { env }), v = /Xcode ([\d.]+)/.exec(r.out)?.[1]
+    // It takes a second or two to say its version, which stays until there is another Xcode.
+    const env = { DEVELOPER_DIR: dir }, f = join(ROOT, 'build/phone/ios/xcode.json'), mark = join(dir, '../version.plist'), key = existsSync(mark) && `${dir} ${statSync(mark).mtimeMs}`; if (key && existsSync(f)) { const was = JSON.parse(readFileSync(f, 'utf8')); if (was.key === key) return { env, version: was.version, sdk: was.sdk } }
+    const r = await exec('/usr/bin/xcodebuild', ['-version'], { env }), v = /Xcode ([\d.]+)/.exec(r.out)?.[1]
     if (!v) throw new Refusal('Xcode is there, but does not work yet', /license/i.test(r.all) ? 'read and accept its licence once: sudo xcodebuild -license' : `it says: ${r.all.trim().slice(0, 300)}`)
-    return { env, version: v, sdk: (await exec('/usr/bin/xcrun', ['--sdk', 'iphoneos', '--show-sdk-version'], { env })).out.trim() }
+    const sdk = (await exec('/usr/bin/xcrun', ['--sdk', 'iphoneos', '--show-sdk-version'], { env })).out.trim(); if (key && sdk) { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, JSON.stringify({ key, version: v, sdk })) } return { env, version: v, sdk }
   }
   throw new Refusal('Xcode is not installed. The Command Line Tools alone have no iOS', HOW)
 }
 const LIBS = kind => [['plat/third_party/sdl3', 'libSDL3.a'], ['rhi/third_party/wgpu', 'libwgpu_native.a']].map(([d, f]) => { const at = join(ROOT, 'engine', d, KINDS[kind].target, 'lib'); return [at, join(at, f)] }), natives = kind => LIBS(kind).every(([, f]) => existsSync(f))
 /// The ten signs of the team that signs: BONES_APPLE_TEAM, or the first line of ~/.config/bones/apple-team. Never in the repository.
-export function team() { const t = (process.env.BONES_APPLE_TEAM ?? (existsSync(SETTING) ? readFileSync(SETTING, 'utf8') : '')).trim(); if (t && !/^[A-Z0-9]{10}$/.test(t)) throw new Refusal(`"${t}" is not a team id`, `ten capital letters and digits, as developer.apple.com/account shows them under Membership; it stands in ${SHOWN}`); return t || null }
+export function team() { const t = (process.env.BONES_APPLE_TEAM ?? (existsSync(SETTING) ? readFileSync(SETTING, 'utf8') : '')).trim(); if (t && !/^[A-Z0-9]{10}$/.test(t)) throw new Refusal(`"${t}" is not a team id`, `ten capital letters and digits, as developer.apple.com/account shows them under Membership; it stands in ${SHOWN}`); hide('your team', t); return t || null }
 async function tool(ctx, x, cmd, args, o = {}) { const r = await exec(cmd, args, { signal: ctx.signal, limit: 4 << 20, ...o, env: { ...x.env, ...o.env } }); if (r.code && !o.may) throw new Refusal(`${o.what ?? basename(cmd)} failed\n${faults(r.all)}`, o.next?.(r.all) ?? o.todo); return r }
 const simctl = (ctx, x, args, o) => tool(ctx, x, '/usr/bin/xcrun', ['simctl', ...args], { what: `the simulator (${args[0]})`, ...o })
 /// The next step of docs/PHONES.md, from the words with which Xcode refuses to sign. Bones looks into no keychain and no account. `ipa`: the archive stands, and only the file for the store is missing.
@@ -209,36 +212,46 @@ async function real(ctx, x, a, name, fresh) {
   if (on?.udid && !d) throw new Refusal(`${on.name} is not on the cable any more`, 'plug it in again'); return d ? { ...iphone.fit(d), real: true } : null
 }
 const running = (ctx, g) => Runs.list(ctx.session).filter(r => r.game === g && r.part === undefined && r.phone).at(-1)
-async function halt(ctx, x, a, d) { for (const r of Runs.list(ctx.session).filter(r => r.game === a.game && r.phone)) Runs.stop(ctx.session, r); await simctl(ctx, x, ['terminate', d.udid, a.id], { may: true }) }
+async function halt(ctx, x, a, d) { unheard(ctx, a); await simctl(ctx, x, ['terminate', d.udid, a.id], { may: true }) }
 /// Brings a real phone to the game as it is now. When the app is there and only files changed, these are copied into its own folder, where the game looks first when it is started with BONES_FRESH: nothing is signed or
-/// installed. Gives { x, env, text }.
-async function place(ctx, a, d, o) {
-  const x = await ready('phone'); await iphone.open(ctx, x, d); signing(o); const note = noted('ios', a.game, d.udid), kind = o.full ? '' : QUICK, where = () => iphone.at(ctx, x, d, a.id); return lock(`phone-ios-${a.game}`, async () => {
-    const l = await lay(ctx, x, a, 'phone', o.full), now = { ...l.now, shell: digest(l.now.shell, signing({}), d.udid) }, was = note.get(), less = was && lacking(was, now)
-    if (less && !less.program) { const there = await step(ctx, 'look', where); if (there && there === was.there) {
+/// installed. `phone`: the promise of the phone, for each question to it takes seconds: it is asked while the game is built, and a build is given up when the phone refuses. Gives { x, d, env, text }.
+async function place(ctx, a, phone, o) {
+  phone.catch(() => {}); const x = await ready('phone'); signing(o); const kind = o.full ? '' : QUICK, over = new AbortController(), all = { ...ctx, signal: ctx.signal ? AbortSignal.any([ctx.signal, over.signal]) : over.signal }
+  // Where only one hangs on the cable its number is known at once, and the questions go together.
+  const one = usb().then(l => l.length === 1 ? { udid: l[0], name: 'the phone' } : phone), asked = Promise.all([phone, one.then(d => iphone.open(ctx, x, d)), one.then(d => iphone.at(ctx, x, d, a.id)), one]).then(async ([d, , there, was]) => was.udid === d.udid ? [d, there] : (await iphone.open(ctx, x, d), [d, await iphone.at(ctx, x, d, a.id)]))
+  let why; asked.catch(e => { why = e; over.abort() }); return lock(`phone-ios-${a.game}`, async () => {
+    const l = await lay(all, x, a, 'phone', o.full).catch(e => { throw why ?? e }), [d, there] = await step(ctx, 'phone', () => asked), note = noted('ios', a.game, d.udid), now = { ...l.now, shell: digest(l.now.shell, signing({}), d.udid) }, was = note.get(), less = was && lacking(was, now)
+    if (less && !less.program && there && there === was.there) {
       const sent = [...new Set([...was.sent, ...less.files])], fresh = `fresh-${digest(there).slice(0, 8)}`, from = home(a.game, 'beside'); if (less.files.length) { gather(join(l.dir, 'assets'), sent, from); await step(ctx, 'send', () => iphone.copy(ctx, x, d, a.id, from, `tmp/${fresh}`)) }
-      note.set({ ...now, there, sent }); return { x, env: sent.length ? { BONES_FRESH: fresh } : {}, text: `${less.files.length ? `sent only ${less.files.slice(0, 5).join(', ')}${less.files.length > 5 ? ` and ${less.files.length - 5} more` : ''}` : 'nothing had changed'}${kind}` }
-    } }
-    note.set(null); let b = await make(ctx, x, a, 'phone', d, o, l); const put = () => step(ctx, 'install', () => iphone.install(ctx, x, d, b.app))
-    try { await put() } catch (e) { if (!b.own || ctx.signal?.aborted) throw e; rmSync(join(l.dir, 'made/iphoneos.json'), { force: true }); b = await make(ctx, x, a, 'phone', d, o, l); await put() } // what we signed was refused: once more as Xcode does it
-    note.set({ ...now, there: await where(), sent: [] }); return { x, env: {}, text: `installed${kind}` }
+      note.set({ ...now, there, sent }); return { x, d, env: sent.length ? { BONES_FRESH: fresh } : {}, text: `${less.files.length ? `sent only ${less.files.slice(0, 5).join(', ')}${less.files.length > 5 ? ` and ${less.files.length - 5} more` : ''}` : 'nothing had changed'}${kind}` }
+    }
+    note.set(null); let b = await make(ctx, x, a, 'phone', d, o, l); const put = () => step(ctx, 'install', () => iphone.install(ctx, x, d, b.app, a.id)); let at
+    try { at = await put() } catch (e) { if (!b.own || ctx.signal?.aborted) throw e; rmSync(join(l.dir, 'made/iphoneos.json'), { force: true }); b = await make(ctx, x, a, 'phone', d, o, l); at = await put() } // what we signed was refused: once more as Xcode does it
+    note.set({ ...now, there: at, sent: [] }); return { x, d, env: {}, text: `installed${kind}` }
   }, { signal: ctx.signal, wait: 1200000 })
 }
 const QUICK = '\na QUICK build: it plays the same and is slower than what players get. For a judgement of speed: --full'
-/// The game on a real phone, started there. Its process here is cable.mjs, which ends with it.
-async function begin(ctx, a, d, o) {
-  const { x, env, text } = await place(ctx, a, d, o); await finish(ctx, x, a, d)
+/// The game on a real phone, started there. Its process here is cable.mjs, which ends with it, and which ends the one that ran.
+async function begin(ctx, a, phone, o) {
+  const { x, d, env, text } = await place(ctx, a, phone, o); unheard(ctx, a)
   const p = start(ctx.session, a.game, { child: { cmd: process.execPath, args: [join(ROOT, 'tools/agent/cable.mjs'), d.udid, a.id], env: x.env }, headless: false, idle: 0, env: { ...o.env, ...env } }); p.r.phone = { udid: d.udid, name: d.name, id: a.id, at: 'bones-shot.png', env: x.env }; Runs.keep(ctx.session, p.r); return { p, d, text }
 }
-async function finish(ctx, x, a, d) { for (const r of Runs.list(ctx.session).filter(r => r.game === a.game && r.phone)) Runs.stop(ctx.session, r); return iphone.end(ctx, x, d, a.game) }
+const unheard = (ctx, a) => { for (const r of Runs.list(ctx.session).filter(r => r.game === a.game && r.phone)) Runs.stop(ctx.session, r) }
+async function finish(ctx, x, a, d) { unheard(ctx, a); return iphone.end(ctx, x, d, a.game) }
 /// What Xcode says of our own programs for the phone, in short and with what to do.
 const told = f => f().catch(e => { throw e.said ? new Refusal(`${e.message}\n${faults(e.said)}`, iphone.onPhone(e.said) ?? nextStep(e.said)) : e })
 /// A page on a real phone (phone-web.mjs): in an app of ours over the whole screen, or in Safari.
-const phoneOf = async (ctx, args) => { const x = await xcode(), d = iphone.pick(await iphone.phones(x, ctx), args.device ?? 'phone'); if (!d) throw new Refusal(`no phone called ${args.device} is on the cable`, 'leave --device out where only one is plugged in'); return [x, { ...iphone.fit(d), real: true }] }
+const phoneOf = (ctx, args) => ctx.kept.phone ??= (async () => { const x = await xcode(), d = iphone.pick(await iphone.phones(x, ctx), args.device ?? 'phone'); if (!d) throw new Refusal(`no phone called ${args.device} is on the cable`, 'leave --device out where only one is plugged in'); return [x, { ...iphone.fit(d), real: true }] })().catch(e => { ctx.kept.phone = null; throw e })
 export const page = {
   cable: async (ctx, args) => (await phoneOf(ctx, args))[1].udid,
   async open(ctx, a, args, note, { path, secret }) { const [x, d] = await phoneOf(ctx, args), safari = !!args.safari; await told(() => iphone.show(ctx, x, d, { url: `http://localhost:${PORT}${path}`, port: PORT, secret, turn: a.orientation, safari }, signing({}))); return { safari } },
-  async film(ctx, a, args, note, file, todo) { const [x, d] = await phoneOf(ctx, args); await told(() => iphone.touch(ctx, x, d, note.safari ? iphone.SAFARI : iphone.PAGES, todo ? iphone.touches(todo) : [], file, signing({}))) },
+  read: t => iphone.touches(t, true),
+  async show(ctx, a, args, note) { const [x, d] = await phoneOf(ctx, args); await iphone.open(ctx, x, d); await iphone.wake(ctx, x, d, note.safari ? iphone.SAFARI : iphone.PAGES) },
+  // Safari may show another page than ours: only while ours is seen is anything touched, and only the page itself is filmed. What came while it was not seen is thrown away.
+  async film(ctx, a, args, note, file, todo, inFront) {
+    const [x, d] = await phoneOf(ctx, args), mine = async () => { for (let i = 0; note.safari && !await inFront(); i++) { if (i > 5) throw new Refusal('our page is not in front in Safari, so nothing is touched or kept of the phone', 'open its tab there, or give the start again'); await sleep(300) } }; if (note.safari) await page.show(ctx, a, args, note); await mine()
+    const raw = join(mkdtempSync(join(tmpdir(), 'bones-')), 'a.png'); try { await told(() => iphone.touch(ctx, x, d, note.safari ? iphone.SAFARI : iphone.PAGES, todo ? page.read(todo) : [], raw, signing({}))); await mine(); copyFileSync(raw, file) } finally { rmSync(dirname(raw), { recursive: true, force: true }) }
+  },
   async close(ctx, args) { const [x, d] = await phoneOf(ctx, args); await iphone.end(ctx, x, d, 'Page') }
 }
 /// The screen of a real phone after `todo`. The game has to run: nothing else is filmed.
@@ -295,17 +308,17 @@ export const does = {
     return { ok: !gaps.length, text: `${rel(b.app)}\n${rel(b.proj)}   Xcode opens it; it is written anew by the next build${phone ? `\nsigned for trying, for ${phone.name}` : o.device === 'phone' ? `\nit is not signed: ${team() ? 'no iPhone is on the cable' : 'no team is set, see docs/PHONES.md'}. Or choose your phone at the top of Xcode and press its play button` : ''}${gaps.map(g => `\nPROBLEM ${g}`).join('')}` }
   },
   install: async (ctx, a, o) => {
-    const x = await xcode(), phone = await real(ctx, x, a, o.device, true); if (phone) return { text: `${a.name} is on ${phone.name}: ${(await place(ctx, a, phone, o)).text}` }
-    const { d } = await install(ctx, a, o); return { text: `${a.name} is on ${d.name} (${d.udid})` }
+    const x = await xcode(), phone = await real(ctx, x, a, o.device, true); if (phone) return { text: `${a.name} is on ${phone.name}: ${(await place(ctx, a, Promise.resolve(phone), o)).text}` }
+    const { d } = await install(ctx, a, o); return { text: `${a.name} is on ${d.name}` }
   },
   start: async (ctx, a, o) => {
-    const phone = await real(ctx, await xcode(), a, o.device, true); let d, p, text = ''
-    if (phone) ({ d, p, text } = await begin(ctx, a, phone, o)); else {
+    const x = await xcode(), meant = real(ctx, x, a, o.device, true), phone = o.device === 'phone' || await meant; let d, p, text = ''
+    if (phone) ({ d, p, text } = await begin(ctx, a, meant, o)); else {
       const b = await install(ctx, a, o), child = { cmd: '/usr/bin/xcrun', args: ['simctl', 'launch', '--console-pty', '--terminate-running-process', b.d.udid, a.id], env: b.x.env }
       d = b.d; p = start(ctx.session, a.game, { child, headless: false, idle: 0, env: o.env }); p.r.phone = d.udid; Runs.keep(ctx.session, p.r)
     }
     try { await step(ctx, 'load', async () => { if (p.r.linked) { const l = await Link.open(p.r, { dead: () => p.code !== undefined, say: teller(ctx) }); for (let n = 0; n < 100 && !((await l.ask('state')).tick > 30); n++) await sleep(100); l.close() } else await Promise.race([p.exited, sleep(4000)]) }); if (p.code !== undefined) throw new Refusal(`${a.game} stopped at once`, `read what it said:\n${reason(p.r)}`) } catch (e) { const said = existsSync(p.r.log) ? readFileSync(p.r.log, 'utf8') : '', todo = phone && iphone.onPhone(said); Runs.stop(ctx.session, p.r); throw todo ? new Refusal(`${d.name} does not start ${a.game}`, todo) : e }
-    const on = phone ? ' --system ios' : ''; return { text: `${p.r.id} runs on ${d.name}, iOS ${d.os}${phone ? `: ${text}` : ` (${d.udid})${o.full ? '' : QUICK}`}\nnext: ${hasAgent(a.game) ? `bones play ${a.game} "tap 320 180", bones state, ` : ''}bones phone picture ${a.game}${on}, bones log ${a.game}, bones phone stop ${a.game}${on}` }
+    const on = phone ? ' --system ios' : ''; return { text: `${p.r.id} runs on ${d.name}, iOS ${d.os}${phone ? `: ${text}${drew(p.r)}` : o.full ? '' : QUICK}\nnext: ${hasAgent(a.game) ? `bones play ${a.game} "tap 320 180", bones state, ` : ''}bones phone picture ${a.game}${on}, bones log ${a.game}, bones phone stop ${a.game}${on}` }
   },
   stop: async (ctx, a, o) => {
     const x = await xcode(), phone = await real(ctx, x, a, o.device); if (phone) { await finish(ctx, x, a, phone); return { text: `${a.game} is stopped on ${phone.name}` } }
@@ -321,5 +334,7 @@ export const does = {
   },
   log: async (ctx, a, o) => { const r = running(ctx, a.game); if (!r) throw new Refusal(`${a.game} runs neither in a simulator nor on a phone`, `tools/bones phone start ${a.game} --system ios`); return { text: readLog(r, Math.min(Math.max(Math.round(o.lines ?? 40), 1), 2000)) || '(it is empty)' } }
 }
+/// When a game had its first picture by its own clock: what is left of `load` went by before the phone started it.
+const drew = r => { const s = /first picture after ([\d.]+) s/.exec(existsSync(r.log) ? readFileSync(r.log, 'utf8') : '')?.[1]; return s ? `\nits first picture came ${s} s after the phone had started it` : '' }
 /// The words as fingers, or null when some of them are keys or a gamepad, which a phone in the hand does not have: then the link plays them all.
 const fingers = t => { try { return iphone.touches(t) } catch (e) { if (e.refusal) return null; throw e } }

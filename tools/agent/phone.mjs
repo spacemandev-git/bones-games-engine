@@ -56,6 +56,12 @@ export function about(g) {
   return { game: g, dir, file, given: new Set(Object.keys(t)), name: t.name ?? g.split('_').filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ').slice(0, 30).trim(), id: t.id ?? `bones.${g.replaceAll('_', '')}`, version: t.version ?? '1.0', build: +(t.build ?? 1),
     orientation: t.orientation ?? 'landscape', icon: picture('icon') ?? (existsSync(join(dir, 'icon.png')) ? join(dir, 'icon.png') : null), start: (t.start ?? '#0b0b10').toLowerCase(), start_picture: picture('start_picture'), encryption: t.encryption, online: builtOn(g).has('net'), asks: asks(g) }
 }
+/// A phone as everybody may read of it. Its number, and the name its owner gave it, stand in no answer, no line to copy and no log: with one phone it is "the phone", with several each has a short name of ours, which `--device` takes.
+const hidden = new Map()
+export const called = (id, all) => all.length > 1 ? `phone-${digest(id).slice(0, 4)}` : 'the phone'
+export const hide = (name, ...words) => { for (const w of words) if (w?.length > 3 && !/^(iPhone|iPad)$/i.test(w)) hidden.set(w, name); return name }
+/// What a program of others said, without those words.
+export const clean = t => { for (const [w, name] of [...hidden].sort((a, b) => b[0].length - a[0].length)) t = t.replaceAll(w, name); return t }
 /// One step of the way to the phone, timed. What the whole way took stands under every answer, for a slow step is only mended when it is seen.
 export async function step(ctx, name, f) { const t = performance.now(); ctx.progress?.(name); try { return await f() } finally { const s = (performance.now() - t) / 1000, l = ctx.steps, old = l?.find(x => x[0] === name); if (old) old[1] += s; else l?.push([name, s]) } }
 export const spent = ctx => { const all = (performance.now() - ctx.began) / 1000, t = s => s.toFixed(1); return `${t(all)} s: ${[...ctx.steps, ['all else', all - ctx.steps.reduce((n, x) => n + x[1], 0)]].filter(([, s]) => s >= 0.05).map(([n, s]) => `${n} ${t(s)}`).join(', ')}` }
@@ -115,7 +121,8 @@ export const PHONE = {
       if ((a.follow || a.safari) && !a.web) throw new Refusal('--follow and --safari are for a page', 'add --web'); if (a.safari && s !== 'ios') throw new Refusal('Safari is on the iPhone only', 'add --system ios')
       if (a.do === 'play' && a.play === undefined) throw new Refusal('play what?', 'add --play "tap 320 180, wait 1s"')
       const { does, page } = await import(`./${s}.mjs`), all = a.web ? (await import('./phone-web.mjs')).web : does, f = all[a.do]; if (!f) throw new Refusal(`"${a.do}" does not work for ${a.web ? 'a page' : s}`, `it has ${Object.keys(all).join(', ')}`)
-      const c = { ...ctx, steps: [], began: performance.now() }, r = await f(c, about(a.game), a, s, page); return { ...r, text: c.steps.length ? `${r.text}\n${spent(c)}`.trim() : r.text }
+      const say = w => ctx[w] && (t => ctx[w](clean(t))), loud = say('say'), c = { ...ctx, say: loud, progress: ctx.say === ctx.progress ? loud : say('progress'), kept: {}, steps: [], began: performance.now() }
+      try { const r = await f(c, about(a.game), a, s, page), t = clean(r.text); return { ...r, text: c.steps.length ? `${t}\n${spent(c)}`.trim() : t } } catch (e) { e.message = clean(e.message); throw e }
     }
   }
 }
