@@ -32,7 +32,7 @@ Games live inside an engine checkout, in `games/NAME`. The checkout is the folde
 3. Ask the user where to put it, then:
 
 ```sh
-git clone https://github.com/spacemandev-git/bones-games-engine bones && cd bones
+git clone --depth 1 https://github.com/spacemandev-git/bones-games-engine bones && cd bones   # the newest state; `git fetch --unshallow` brings its history
 sh tools/fetch-native.sh        # graphics and window libraries, checksums verified
 npm ci                          # playwright-core, for browser pictures
 npx playwright-core install chromium   # in this folder: elsewhere npx fetches another version

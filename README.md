@@ -129,7 +129,7 @@ curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
 export PATH="$HOME/.blood/bin:$PATH"
 
 # 2. The engine
-git clone https://github.com/spacemandev-git/bones-games-engine bones && cd bones
+git clone --depth 1 https://github.com/spacemandev-git/bones-games-engine bones && cd bones   # the newest state; `git fetch --unshallow` brings its history
 sh tools/fetch-native.sh              # downloads wgpu-native and SDL3, checks their checksums, builds SDL3
 npm ci                                # playwright-core, for browser pictures
 npx playwright-core install chromium   # in this folder: elsewhere npx fetches another version

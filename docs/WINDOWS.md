@@ -51,7 +51,7 @@ Tried on a PC without Visual Studio and without administrator rights. Everything
 - Microsoft's headers and libraries, the `SDK` folder of xwin from above. We copied the one made on Linux. xwin has a program for Windows too, and the same user reports that `xwin --accept-license splat --output SDK` makes the folder there in 25 s (xwin 0.10.0).
 - [Portable Git](https://git-scm.com/download/win), which brings `sh`, and [Node](https://nodejs.org).
 
-In PowerShell, in a clone made with `git clone -c core.autocrlf=false`:
+In PowerShell, in a clone made with `git clone --depth 1 -c core.autocrlf=false`:
 
     $env:Path = "BLOOD\bin;LLVM\bin;NODE;GIT\cmd;GIT\usr\bin;$env:Path"                  # full paths in place of the big words
     $env:INCLUDE = "SDK\crt\include;SDK\sdk\include\ucrt;SDK\sdk\include\um;SDK\sdk\include\shared"
