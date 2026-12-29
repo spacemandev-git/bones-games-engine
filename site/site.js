@@ -174,7 +174,7 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
   // Which iPhone it is no browser says, so all of them count, and a browser that does not name Safari's version too.
   const WAIT = 'On an iPhone this demo waits for Safari 27.3, so here is a film of it. On a computer you can play it.', [, major = 0, minor = 0] = /Version\/(\d+)\.(\d+)/.exec(navigator.userAgent) ?? [], old = /iPhone/.test(navigator.userAgent) && +major * 100 + +minor < 2703
   const waits = b => old && !forced && 'plants' in b.dataset
-  const none = b => forced === 'film' || waits(b) || !navigator.gpu && !('flat' in b.dataset) || location.protocol === 'file:'
+  const none = b => forced === 'film' || 'filmOnly' in b.dataset || waits(b) || !navigator.gpu && !('flat' in b.dataset) || location.protocol === 'file:'
   const choose = async b => {
     if (none(b)) return 'film'
     // A browser that has only just started may answer that there is no graphics card, and find it a moment later.
@@ -188,8 +188,8 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
     const { live: id, name, bytes, keys, button = '', touch = '', film, poster } = b.dataset, row = b.closest('.demos'), card = b.closest('.demo'), over = coarse, box = document.createElement(row && !over ? 'li' : 'div')
     box.className = 'live' + (over ? ' over' : row ? ' stage' : '')
     box.innerHTML = `<div class="screen">${poster ? `<img src="${poster}" alt="">` : ''}</div>
-      <div class="bar"><p role="status"></p><progress max="${bytes}" value="0" aria-label="Loading"></progress><span class="buttons"><button type="button" class="offer" hidden>Show a film instead</button><button type="button" class="sound" aria-label="Sound"></button><button type="button" class="pause" hidden>Pause</button><button type="button" class="send" hidden></button><button type="button" class="again" hidden>Try it live</button><button type="button" class="full">Full screen</button><button type="button" class="close">Close</button></span></div>`
-    const [say, bar, screen, offer, sound, pause, send, again, full, shut] = ['[role=status]', 'progress', '.screen', '.offer', '.sound', '.pause', '.send', '.again', '.full', '.close'].map(s => $(s, box))
+      <div class="bar"><p role="status"></p><span class="buttons"><button type="button" class="offer" hidden>Show a film instead</button><button type="button" class="sound" aria-label="Sound"></button><button type="button" class="pause" hidden>Pause</button><button type="button" class="send" hidden></button><button type="button" class="again" hidden>Try it live</button><button type="button" class="full">Full screen</button><button type="button" class="close">Close</button></span></div>`
+    const [say, screen, offer, sound, pause, send, again, full, shut] = ['[role=status]', '.screen', '.offer', '.sound', '.pause', '.send', '.again', '.full', '.close'].map(s => $(s, box))
     let f, t, told, fade
     const tell = (t, brief) => { if (told === t) return; say.textContent = told = t; box.classList.remove('quiet'); clearTimeout(fade); if (brief && over) fade = setTimeout(() => box.classList.add('quiet'), 7000) }
     const player = () => { try { return f?.contentWindow?.player } catch {} }, play = () => { f?.focus({ preventScroll: true }); f?.contentDocument?.getElementById('c')?.focus({ preventScroll: true }) }
@@ -197,7 +197,7 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
     const stop = () => { clearInterval(t); if (f) { f.src = 'about:blank'; f.remove(); f = undefined } }
     // The film. `why` is for the reader, `can` says that a live start is worth another try.
     const roll = (why, can) => {
-      stop(); box.classList.add('film'); box.classList.remove('ready'); for (const x of [bar, sound, offer]) x.hidden = true
+      stop(); box.classList.add('film'); box.classList.remove('ready'); for (const x of [sound, offer]) x.hidden = true
       again.hidden = !can; if (over) full.hidden = true; send.hidden = false; send.textContent = navigator.share ? 'Send the link' : 'Copy the link'
       tell(why + (film ? '' : ' There is no film of it yet, so this is a picture.') + (why !== NO || navigator.gpu && !coarse ? '' : coarse ? ' On a computer with Chrome or Edge you can play it.' : ' In Chrome or Edge you can play it.'))
       if (!film) return
@@ -208,9 +208,9 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
     }
     const live = () => {
       box.classList.remove('film'); $('video', screen)?.remove(); for (const x of [pause, send, again]) x.hidden = true
-      sound.hidden = bar.hidden = false; full.hidden = !wide || over && !!whole(); bar.max = +bytes; bar.value = 0
+      sound.hidden = false; full.hidden = !wide || over && !!whole()
       const light = way === 'light', own = touch && !button, q = new URLSearchParams({ thumbs: own ? 'own' : coarse ? '1' : '0' })
-      if (button) q.set('button', button); if (coarse) q.set('TOUCH', '1'); if (light) { q.set('BONES_LIGHT', '1'); q.set('pixels', phone ? '700000' : '1100000') }
+      if (button) q.set('button', button); if (light) { q.set('BONES_LIGHT', '1'); q.set('pixels', phone ? '700000' : '1100000') }
       // A MacBook has up to 6 million pixels and the graphics card of a small computer: up to three times what the demos are made for. Flat ones have time to spare, and pixel art wants its pixels.
       else if (devicePixelRatio > 1 && !('flat' in b.dataset)) q.set('pixels', '2073600')
       f = document.createElement('iframe'); f.title = name; f.allow = 'autoplay; fullscreen; gamepad'; f.src = `demo/${id}/index.html?${q}`; screen.append(f); hush(); tell(`Loading ${name}`)
@@ -225,22 +225,20 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
         if (p.problem) { console.warn(`${id}: ${p.problem}`); return roll(first ? 'The live demo stopped, so here is a film of it.' : NO, !!first) }
         const n = p.frames()
         if (!first) {
-          if (n > 3) { first = seenAt = now; seen = n; inset(); hush(); return }
+          if (n > 3 && !p.covered()) { first = seenAt = now; seen = n; inset(); hush(); return }
           if (p.got > got) { got = p.got; gotAt = now }
-          if (!p.whole) { bar.value = got; told = say.textContent = `Loading ${name}: ${mb(got)} of ${mb(bytes)} MB`; if (now - gotAt > 10000) offer.hidden = false; if (now - gotAt > 30000) roll('The demo did not arrive, so here is a film of it.', true); return }
-          // A bar without a value moves, and at every step of it Firefox asks the game's worker for a copy of its canvas: no time is left there to start the game.
-          if (CSS.supports('-moz-appearance', 'none')) bar.value = bar.max; else bar.removeAttribute('value')
+          if (!p.whole) { told = say.textContent = `Loading ${name}: ${mb(got)} of ${mb(bytes)} MB`; if (now - gotAt > 10000) offer.hidden = false; if (now - gotAt > 30000) roll('The demo did not arrive, so here is a film of it.', true); return }
           loaded ??= now; tell(`Starting ${name}. The first start takes a few seconds.`)
           if (now - loaded > 8000) { offer.hidden = false; tell(p.busy() ? LONG : 'This is taking long.') } if (now - loaded > (p.busy() ? 120000 : 45000)) roll('The demo did not start here, so here is a film of it.', true)
           return
         }
-        // Frames come. A first look: no complaint of the GPU, and not one flat colour. Until then the picture stays in front.
+        // Frames come. A first look: no complaint of the GPU, and not one flat colour. Until then only the picture and the bone are seen.
         if (p.errors() && (now - first < 6000 || !checked)) return roll(NO, false)
         // Safari makes shaders when they are first needed, a minute long on a first visit. That says nothing about the speed.
         if (p.busy() && !document.hidden) { seen = n; seenAt = now; busy ??= now; if (now - busy > 8000 && offer.hidden) { offer.hidden = false; tell(LONG) } return }
         if (busy) { busy = undefined; if (checked && hint && !slow) { offer.hidden = true; tell(hint, true) } }
-        // Some games stand still once more after their first frames. The picture stays in front until three looks in a row found the game moving.
-        if (!checked) { moving = n - before > 1 ? moving + 1 : 0; before = n; if (n < 8 || moving < 3 && now - first < 6000) return; checked = true; p.flat().catch(() => false).then(flat => { if (f !== here) return; if (flat) return roll(NO, false); box.classList.add('ready'); bar.hidden = offer.hidden = true; inset()
+        // Some games stand still once more after their first frames. It stays unseen until three looks in a row found the game moving.
+        if (!checked) { moving = n - before > 1 ? moving + 1 : 0; before = n; if (n < 8 || moving < 3 && now - first < 6000) return; checked = true; p.flat().catch(() => false).then(flat => { if (f !== here) return; if (flat) return roll(NO, false); p.show(); box.classList.add('ready'); offer.hidden = true; inset()
           hint = coarse ? own ? touch : `Left thumb: move.${/look/i.test(keys) ? ' Right thumb: look.' : ''}${innerHeight > innerWidth ? ' Turn the phone for a wider view.' : ''}` : `${keys} Tab: these buttons.`; tell(hint, true); play() }); return }
         if (document.hidden || now - seenAt > 9000) { seen = n; seenAt = now; return }
         if (now - seenAt < 3000) return
@@ -281,7 +279,7 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
       if (back) { if (!over) (card || place).scrollIntoView({ block: 'nearest', behavior: 'instant' }); b.focus({ preventScroll: true }) }
     }
     shut.addEventListener('click', () => close(true))
-    if (way === 'film') roll(waits(b) && navigator.gpu ? WAIT : NO, false); else if (way === 'crash') { way = 'light'; roll('Your browser gave up on the live demo, so here is a film of it.', true) } else live()
+    if (way === 'film') roll('filmOnly' in b.dataset ? 'This is a film of it.' : waits(b) && navigator.gpu ? WAIT : NO, false); else if (way === 'crash') { way = 'light'; roll('Your browser gave up on the live demo, so here is a film of it.', true) } else live()
   }
   addEventListener('popstate', () => close?.(true, true))
   const crashed = history.state?.demo; if (crashed) history.replaceState(null, '')

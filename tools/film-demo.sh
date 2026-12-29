@@ -24,6 +24,7 @@ still=$(say still); export BONES_HEADLESS=1
 if [ -n "$still" ]; then
   HUD=0 BONES_SIZE=1920x1080 BONES_FRAMES=$still BONES_SHOT="$root/$w/still.png" "$w/game" >&2
   for q in 80 74 68 60 50; do cwebp -quiet -q $q "$w/still.png" -o "$d/still.webp"; [ "$(wc -c < "$d/still.webp")" -gt 400000 ] || break; done
+  mkdir -p "site/demo/$g"; cwebp -quiet -q 74 -resize 960 0 "$d/still.webp" -o "site/demo/$g/small.webp"  # for phones
   echo "$d/still.webp ($(($(wc -c < "$d/still.webp") / 1000)) KB)"
 elif [ -n "$only" ]; then echo "$s names no frame for a still" >&2; exit 1; fi
 [ -z "$only" ] || exit 0
