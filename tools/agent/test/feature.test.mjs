@@ -32,7 +32,11 @@ test('five branches add a feature each and merge without a hand', t => {
   }
   git('checkout', '-q', 'main'); for (const n of all) git('merge', '-q', '--no-edit', n)
   const lines = f => all.map(f).join('\n')
-  assert.equal(readFileSync(join(at, 'features.blood'), 'utf8'), bare.replace('pub struct Features {\n', s => s + lines(n => `    pub ${n}: ${n}.State = ${n}.State {}`) + '\n').replace(/^fn Game\.run_features.*\n/m, s => s + lines(n => `    ${n}.run(mut g, now)`) + '\n'))
+  assert.equal(readFileSync(join(at, 'features.blood'), 'utf8'), bare.replace(/^ {4}screens: .*\n/m, s => s + lines(n => `    pub ${n}: ${n}.State = ${n}.State {}`) + '\n').replace(/^fn Game\.run_features.*\n/m, s => s + lines(n => `    ${n}.run(mut g, now)`) + '\n'))
+})
+test('packages that a feature speaks of and the game does not name are told', () => {
+  const pack = read('package.blood'); writeFileSync(join(dir, 'package.blood'), pack.replace(/Dep \{ name: "gfx"[^}]*\},?/, '')); assert.match(addFeature(name, 'lamp'), /^ {2}Dep \{ name: "gfx"[^}]*\},$/m)
+  writeFileSync(join(dir, 'package.blood'), pack); assert.doesNotMatch(addFeature(name, 'well'), /Dep \{/)
 })
 test('a name that means something already is refused', () => {
   for (const [n, why] of [['sky', /package of the engine/], ['weather', /package of the engine/], ['shop', /there already/], ['Shop', /no name/]]) assert.throws(() => addFeature(name, n), why)

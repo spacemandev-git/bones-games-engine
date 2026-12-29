@@ -139,7 +139,11 @@ const there = new Map(), isPackage = p => { if (!there.has(p)) there.set(p, exis
 const DEPS = { math: 'source: .Blood', plat: 'allow_ffi: true', rhi: 'allow_ffi: true', net: 'allow_ffi: true', asset: 'allow_ffi: true', art: 'allow_ffi: true' }, THREADS = new Set('kit phys cast figure anim nav foliage terrain voxel ruin model draw organ par city dungeon'.split(' '))
 export function missing(text, kind, empty = false) {
   const file = join(ROOT, 'games/start_' + kind, 'package.blood'), has = empty ? blank('my_game', kind)[0][1] : existsSync(file) ? readFileSync(file, 'utf8') : ''
-  const names = new Set([...text.matchAll(/`[^`]*`/g)].flatMap(m => [...m[0].replace(/"[^"]*"/g, '').matchAll(/(?<![.\w])([a-z]+)\.[A-Za-z]/g)].map(x => x[1])).filter(isPackage))
+  return lacks([...text.matchAll(/`[^`]*`/g)].join('\n'), has)
+}
+/// The same for Blood and the text of a package.blood.
+export function lacks(code, has) {
+  const names = new Set([...code.replace(/"[^"\n]*"/g, '').matchAll(/(?<![.\w])([a-z]+)\.[A-Za-z]/g)].map(x => x[1]).filter(p => p === 'math' || isPackage(p)))
   return [...names].filter(p => !has.includes(`name: "${p}"`)).map(p => `Dep { name: "${p}"${DEPS[p] ? ', ' + DEPS[p] : ''}${THREADS.has(p) ? ', caps: [.Scheduler]' : ''} }`)
 }
 // What is played with a hand and no figure.

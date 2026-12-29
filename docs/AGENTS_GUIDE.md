@@ -13,7 +13,7 @@ Each server is its own session: own builds, runs and pictures in `build/agent/SE
 The MCP server accepts up to 4 MiB of UTF-8 per line and 16 tool calls at once. You can still cancel a call or ping the server while it is busy.
 Stop games with the version that started them before upgrading. Cleanup leaves old or damaged records alone when it cannot verify that the game and its folders belong to this session.
 
-If you drive a browser game yourself over `BONES_LINK`, build the page with `BONES_AGENT=1 tools/build-web.sh GAME`. The [tool link](../engine/agent/README.md#the-link) comes with the copy that `tools/bones` builds for itself.
+To drive the page of a game yourself: [the tool link](../engine/agent/README.md#the-link).
 
 ## From a description
 

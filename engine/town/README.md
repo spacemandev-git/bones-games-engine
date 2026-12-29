@@ -46,7 +46,7 @@ come down from the top, rubble lies at their feet and grass and saplings grow in
 A palace cannot be ruined.
 
 **A castle** (`building castle`, 37 to 50 m wide) has one of six plans, by seed or `plan`: `court`, `ring` (round), `wall` (the keep in the wall), `gate` (the keep as the gate), `double` (two walls) or
-`spur` (to a point). Every room, the walk on the walls and the top of the keep can be reached. In its yard stand a smithy, a barn, a well and stalls. `House.castle()` gives walls, towers, steps and keep as numbers.
+`spur` (to a point). `castle plan rotunda` is a seventh that no seed chooses: a round hall of 17 m in the yard with a throne, tables, a gallery and a way from there into the keep; `Castle.middle` is where it stands. Every room, the walk on the walls and the top of the keep can be reached. In its yard stand a smithy, a barn, a well and stalls. `House.castle()` gives walls, towers, steps and keep as numbers.
 
 **Where it stands**: `h.footing()` gives a box about it and its rooms at height 0, for whoever puts things around it or into it.
 
@@ -115,19 +115,7 @@ place is in `left_out`. `worlds.Chart.town` fills the ground in from a chart and
 
 ## Numbers
 
-1080p, 4x MSAA, `town_demo`, before textures and levels of detail against `View` now, on the same engine. RTX 5090, median of 200 frames, best of 3 runs:
-
-| GPU ms, RTX 5090 | sun shadows | opaque | late | all passes | with lamp shadows, new |
-|---|---|---|---|---|---|
-| street | 0.50 → 0.25 | 0.56 → 0.37 | 0.05 → 0.01 | 1.18 → 0.69 | 0.87 |
-| village from above | 0.43 → 0.16 | 0.49 → 0.28 | 0.05 → 0.01 | 1.05 → 0.53 | 0.50 |
-| palace on islands | 0.22 → 0.07 | 0.30 → 0.21 | 0.02 → 0.01 | 0.62 → 0.36 | 0.39 |
-| inn, inside | 0.50 → 0.23 | 0.48 → 0.60 | 0.02 → 0.01 | 1.07 → 0.91 | 1.15 |
-
-Textures make a room's opaque pass dearer; the engine's lamp shadows (`Frame.shadows`) add the rest. The last column also skips sun
-cascades that did not change. M4, shared with many builds, so an upper bound: the street took 16.2 ms in all passes, now 9.8 to 10.3.
-CPU to update and record a frame: 0.4 to 0.7 ms. Building the 25-house village: 0.3 s.
-`town` in `games/same`, before and after the work on 0.5: 446 → 375 ms (as wasm on one thread, NVIDIA GB10 (20 arm64 cores, Linux, shared with other work), Node 24, median of five).
+The GPU's time at 1080p with 4x MSAA in `town_demo`, all passes with lamp shadows, on an RTX 5090: a street 0.87 ms, the village from above 0.50, inside an inn 1.15. A street on an M4 took about 10 ms, which was shared with many builds. The processor needs 0.4 to 0.7 ms to update and record a frame, and 0.3 s to build a village of 25 houses. [How it became so](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/engine/town/README.md#numbers).
 
 ## Limits
 
@@ -136,7 +124,7 @@ CPU to update and record a frame: 0.4 to 0.7 ms. Building the 25-house village: 
 - One river at most, on its own course; it does not join water the land already has. `build_on` digs none and bridges the river of the land instead.
 - On given ground a street may still have something of its own on it, or lie up to half a metre off the ground: 14 of 200 villages in `games/isle_demo`. `Town.check` names the place.
 - The wall of a village cannot be climbed, nor its gates closed; a castle's can. A castle needs 40 to 50 m of fairly level ground. Its brick walls are of cut stone between brick
-  towers, for the triangles: a castle has 0.17 (adobe), 0.66 (stone) or 1.1 million (brick) in full detail, of which `View` draws 0.28 million from the front.
+  towers, for the triangles: a castle has 0.17 (adobe), 0.66 (stone) or 1.1 million (brick) in full detail, a rotunda a third more, of which `View` draws 0.28 million from the front.
 - A ruin is drawn whole, rooms and all, not in shells. Rubble is one low hull to walk over; loose stones do not collide. Nothing falls while one looks.
 
 Textures are baked at the start from the package's own stones, boards and tiles seen square on. Papers: Galin et al. 2010, *Procedural Generation of Roads* (streets as cheapest paths over slope and water); Emilien et

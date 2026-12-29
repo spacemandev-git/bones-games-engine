@@ -49,21 +49,10 @@ turn no : 60 -80 60 0 120 4
 
 ## Numbers
 
-1080p, 4x MSAA, [`city_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/city_demo) of v0.4.0, the version before levels of detail against this one, on the same engine. RTX 5090, median of 200 frames, best of 2 runs:
-
-| GPU ms, RTX 5090 | shadows | opaque | all passes |
-|---|---|---|---|
-| street by day | 0.30 → 0.06 | 0.35 → 0.25 | 0.73 → 0.38 |
-| street by night | 0.24 → 0.06 | 0.51 → 0.38 | 0.84 → 0.52 |
-| aerial | 0.20 → 0.05 | 0.59 → 0.55 | 0.86 → 0.67 |
-
-M4, shared with some twenty builds, so upper bounds (least time of each pass, interleaved runs): opaque 6.4 → 4.7 ms by day, 13.1 → 8.3
-by night, 13.3 → 8.7 from the air; shadows 3.6 → 0.5; glows at night 3.2 → 1.5. Never yet measured on an idle M4.
-
-Roofs of seven kinds with racks, roof lights and gardens, against 0.3.0: M4, 1600x900, three runs in turn, opaque pass 3.19 → 3.31 ms in the street, 7.20 → 7.57 from the air.
+The whole card at 1080p with 4x MSAA in `city_demo`, on an RTX 5090: a street by day 0.38 ms, by night 0.52, from the air 0.67. On an M4 that some twenty builds shared the opaque pass took 4.7, 8.3 and 8.7 ms, shadows 0.5, glows at night 1.5. [How it became so](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/engine/city/README.md#numbers).
 
 CPU, valley city (733 roads, 4 125 buildings, 50 500 trees), 5 000 cars and 9 000 people: generate 0.2 s and build a tile in about
-2 ms (M4 Max); traffic tick 0.76 ms (x86-64, 0.57 before cars had routes and junction paths); `View.update` 0.7 to 0.9 ms, recording 0.05 ms (M4 Max).
+2 ms (M4 Max); traffic tick 0.76 ms (x86-64); `View.update` 0.7 to 0.9 ms, recording 0.05 ms (M4 Max).
 
 ## How
 

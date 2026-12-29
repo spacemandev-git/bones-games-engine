@@ -30,7 +30,7 @@ test('a new game in an empty folder is complete, and names that nobody could tel
 test('no path leads a verb out of the folder of the game', async () => {
   symlinkSync(T, join(fox, 'assets/out'), 'junction')
   for (const to of ['../evil.txt', join(T, 'evil.txt'), 'assets/out/evil.txt', join(engine, 'library/models/evil.txt'), 'library/models/evil.txt', 'games/starter/assets/evil.txt']) await no(/outside|belongs to the engine|use a path under/, fox, 'level', 'new', 'crypt', '--save', to.replace(/txt$/, 'level'))
-  await no(/belongs to the engine/, fox, 'assets', 'use', 'barrel', 'start_third'); await no(/belongs to the engine/, fox, 'ui', 'add', 'start_third', 'wardrobe'); await no(/engine/, fox, 'organ', 'new', 'evil')
+  await no(/belongs to the engine/, fox, 'assets', 'use', 'barrel', 'start_third'); await no(/belongs to the engine/, fox, 'ui', 'add', 'start_third', 'wardrobe'); await no(/belongs to the engine/, fox, 'feature', 'add', 'start_third', 'evil'); await no(/engine/, fox, 'organ', 'new', 'evil')
   rmSync(join(fox, 'assets/out')); assert.ok(![T, games, fox].some(d => readdirSync(d).some(n => /evil/.test(n)))); assert.equal(state(), was)
 })
 test('from the folder of a game it is checked, tested, played by itself and shown, natively and in a browser', { timeout: 2400000 }, async () => {
