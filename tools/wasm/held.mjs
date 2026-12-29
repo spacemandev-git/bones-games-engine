@@ -68,8 +68,8 @@ export const PARTS = {
   signs: /^\s*mark\s+[\w{"]|\.((prompt|number|marker|says)_at|bar_over|(prompt|bar|number|marker|says)_on|speaker)\s*\(|\bk(it)?\.say\s*\(/m,
   // A screen of `ui.Screens` that is written in, from `assets/NAME.ui` or a text of the code.
   ui_fields: /^\s*field\b/m, ui_abilities: /^\s*abilities\s+[\w{]/m, ui_wheels: /^\s*wheel\s+[\w{]/m,
-  // What a game tells its maker: the text in `KitDesc.tells`, or the calls. A game that only has the engine's own numbers sent to this machine asks by BONES_WITH=tells.
-  tells: /\btells\s*:|\.tell\.|\btelemetry\.[A-Zr]/,
+  // What a game tells its maker: `KitDesc { tells: TELLS }`, or `telemetry` without the kit. For `--tell` alone a build is asked: BONES_WITH=tells.
+  tells: /\btells:(?!\s*"")|\btelemetry\./,
   // Edits of a running scene. `Level.open_varied` needs only the link.
   tuning: /\bopen_with\s*\(|\.edit\s*\(/,
   // `Kit.hit` is not asked for by its name, for there are others: nobody calls it without a `kit.Hit`.
