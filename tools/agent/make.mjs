@@ -3,7 +3,7 @@
 import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync, copyFileSync, renameSync, statSync, realpathSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join, dirname, basename } from 'node:path'
-import { ROOT, Refusal, exec, inside, output, rel, game, slashed, bare, lock } from './core.mjs'
+import { ROOT, Refusal, exec, inside, ours, output, rel, game, slashed, bare, lock } from './core.mjs'
 import { build, native, inNode } from './build.mjs'
 import { blocksOf } from './organ.mjs'
 import { STYLE, choiceFile } from './style.mjs'
@@ -20,7 +20,7 @@ const need = (a, k, about) => { if (a[k] === undefined || a[k].trim() === '') th
 /// Where an assistant may keep things: assets of games, the shared library, build/.
 export function saving(p, ...ends) {
   const f = inside(p, ROOT, 'file to save'), r = rel(f)
-  if (!/^(build\/|library\/|games\/[^/]+\/assets\/)/.test(r)) throw new Refusal(`"${p}" is not a place for assets`, 'use games/NAME/assets/FILE, library/… or build/FILE')
+  if (!/^(build\/|library\/|games\/[^/]+\/assets\/)/.test(ours(f) && r)) throw new Refusal(`"${p}" is not a place for assets`, 'use games/NAME/assets/FILE, library/… or build/FILE')
   if (!ends.some(e => f.endsWith(e))) throw new Refusal(`"${p}" must end in ${ends.join(' or ')}`)
   mkdirSync(dirname(f), { recursive: true }); return f
 }
@@ -134,7 +134,7 @@ async function modelVariants(ctx, a, recipes, set, styled) {
     const r = to ? (await settled(ctx, dirname(to), work)).r : await work('')
     return r.code || r.sig ? answer(r) : answer(r, [table, to].filter(Boolean), to || undefined)
   }
-  const to = inside(need(a, 'save', 'the folder for the files, one NAME.glb for each variant'), ROOT, 'folder'), out = shot(ctx, 'model-export', a.out)
+  const to = inside(need(a, 'save', 'the folder for the files, one NAME.glb for each variant'), ROOT, 'folder'), out = shot(ctx, 'model-export', a.out); ours(to)
   if (/\.\w+$/.test(to) || existsSync(to) && !statSync(to).isDirectory()) throw new Refusal(`"${a.save}" is not a folder`, 'export with --variants writes many files; give a folder such as games/NAME/assets/figures')
   if (!/^(build|library|games\/[^/]+\/assets)\/./.test(rel(to))) throw new Refusal(`"${a.save}" is not a place for assets`, 'use games/NAME/assets/FOLDER, library/… or build/FOLDER')
   const levels = shares(a.lods), { r, files } = await settled(ctx, to, d => go('exports', f, from, d, set.join(' '), levels.join(','), side(a), out, ...(a.light ? ['--light'] : []), ...(a.joined ? ['--joined'] : []), ...how(a), styled(join(to, 'one.glb'))))

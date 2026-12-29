@@ -1,9 +1,8 @@
 // tools/web-styles.mjs GAME OUT: puts the drawn looks that a game names into OUT/styles: each library/styles/NAME.style the shader it names and what that takes in. `tools/build-web.sh` calls it
 // for a page, `tools/pack-assets.sh` for a native game. A game names one by `style art=NAME` in a scene, by `style: "NAME … + NAME …"`, or by a text that begins with the name in code that
 // calls `draw_as`. Its own files in assets/styles stay.
-import { readdirSync, readFileSync, mkdirSync, copyFileSync, existsSync, statSync } from 'node:fs'
+import { readdirSync, readFileSync, mkdirSync, existsSync, statSync } from 'node:fs'; import { copy, files } from './files.mjs'
 const LIB = 'library/styles'
-const files = d => existsSync(d) ? readdirSync(d, { recursive: true }).map(f => `${d}/${f}`).filter(f => statSync(f).isFile()) : []
 /** The names of `all` that these texts of a game ask for. */
 export function named(texts, all) {
   const each = words => words.split('+').map(w => w.trim().split(' ')[0]), out = new Set(), calls = texts.some(t => /\.draw_as\s*\(/.test(t)), take = n => { if (all.includes(n)) out.add(n) }
@@ -37,5 +36,5 @@ if (process.argv[1]?.endsWith('web-styles.mjs')) {
   const all_ = wanted([...list.map(n => `${n}.style`), ...mine], f => mine.includes(f) ? readFileSync(`${own}/${f}`, 'utf8') : existsSync(`${LIB}/${f}`) ? readFileSync(`${LIB}/${f}`, 'utf8') : '').filter(f => !mine.includes(f) && existsSync(`${LIB}/${f}`))
   const bad = [...all_.map(f => `${LIB}/${f}`), ...mine.map(f => `${own}/${f}`)].filter(f => f.endsWith('.wgsl')).flatMap(f => unbracketed(readFileSync(f, 'utf8')).map(n => `${f}:${n}`))
   if (bad.length) { console.error(`${bad.join(', ')}: \`&&\` and \`||\` side by side need brackets, or Chrome shows a black page: \`(a && b) || c\``); process.exit(1) }
-  if (all_.length) { mkdirSync(`${out}/styles`, { recursive: true }); for (const f of all_) copyFileSync(`${LIB}/${f}`, `${out}/styles/${f}`); console.log(`art styles: ${all_.join(' ')}`) }
+  if (all_.length) { mkdirSync(`${out}/styles`, { recursive: true }); for (const f of all_) copy(`${LIB}/${f}`, `${out}/styles/${f}`); console.log(`art styles: ${all_.join(' ')}`) }
 }

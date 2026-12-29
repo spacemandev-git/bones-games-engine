@@ -3,8 +3,8 @@ import { existsSync, readdirSync, realpathSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { OPS, checked, pictureFor } from './ops.mjs'
-import { ROOT, VERSION, Session, alive } from './core.mjs'
-import { help, parse, noCommand, meansGuide } from './cli.mjs'
+import { ROOT, VERSION, Session, alive, said } from './core.mjs'
+import { help, parse, noCommand, meansGuide, meantGame } from './cli.mjs'
 import { hasGuide } from './guide.mjs'
 import { Runs } from './link.mjs'
 
@@ -71,7 +71,7 @@ export async function serve(input, output, short = process.env.BONES_MCP === 'fe
   async function call(id, p) {
     let name = p?.name, given = p?.arguments ?? {}
     // One tool for every command: its line is read as the command line reads it.
-    if (name === 'bones') { let w = words(String(given.command ?? '')).filter((x, i) => i || x !== 'bones'); const say = (text, isError) => send({ id, result: { content: [{ type: 'text', text }], ...(isError ? { isError } : {}) } })
+    if (name === 'bones') { let w = words(String(given.command ?? '')).filter((x, i) => i || x !== 'bones'); const say = (text, isError) => send({ id, result: { content: [{ type: 'text', text: said(text) }], ...(isError ? { isError } : {}) } })
       if (w.length === 2 && w[1] === 'guide' && meansGuide(w[0])) w = hasGuide(w[0]) ? ['guide', w[0]] : ['help', w[0]]
       if (!w.length || w[0] === 'help' || w.includes('--help')) return say(help(w[0] === 'help' ? w[1] : w[0]))
       if (w[0] === 'share' || w[0] === 'mcp') return say(`"${w[0]}" goes on until somebody ends it, so it is not served here\nDo: start it in a terminal: tools/bones ${w.join(' ')}`, true)
@@ -83,11 +83,11 @@ export async function serve(input, output, short = process.env.BONES_MCP === 'fe
     const stop = new AbortController(), token = p._meta?.progressToken; let step = 0; running.set(id, stop)
     const progress = t => { if (token !== undefined) send({ method: 'notifications/progress', params: { progressToken: token, progress: ++step, message: t } }) }
     try {
-      const r = await OPS[name].run({ session, signal: stop.signal, progress, say: progress }, checked(name, given)); if (stop.signal.aborted) return
-      send({ id, result: { content: [{ type: 'text', text: r.text }, ...(r.images || []).map(f => ({ type: 'image', data: pictureFor(f).toString('base64'), mimeType: 'image/png' }))], isError: r.ok === false } })
+      const r = await OPS[name].run({ session, signal: stop.signal, progress, say: progress }, checked(name, meantGame(name, given))); if (stop.signal.aborted) return
+      send({ id, result: { content: [{ type: 'text', text: said(r.text) }, ...(r.images || []).map(f => ({ type: 'image', data: pictureFor(f).toString('base64'), mimeType: 'image/png' }))], isError: r.ok === false } })
     } catch (e) {
       if (stop.signal.aborted) return; if (!e.refusal) console.error(e)
-      send({ id, result: { content: [{ type: 'text', text: e.refusal ? e.message : `internal error in ${name}: ${e.message}\nDo: report this; the server is still running` }], isError: true } })
+      send({ id, result: { content: [{ type: 'text', text: e.refusal ? said(e.message) : `internal error in ${name}: ${e.message}\nDo: report this; the server is still running` }], isError: true } })
     } finally { running.delete(id) }
   }
   function handle(m) {
