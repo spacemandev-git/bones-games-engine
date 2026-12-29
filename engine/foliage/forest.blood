@@ -89,6 +89,10 @@ pub struct Forest {
     far_draw: Vec<rhi.Pipeline>
     near_cast: rhi.Pipeline
     far_cast: rhi.Pipeline
+    /// All that a plant needs before it can be seen is there. In a browser no picture waits for that: until then nothing is chosen, casts a shadow or is drawn.
+    begun: bool = false
+    /// What still has to photograph the plants before that.
+    kiln: Option<(Halver, Oven)> = .None
     /// The device has no compute shaders: `compute` then culls on the processor, with `hand`.
     by_hand: bool
     hand: Hand = Hand {}
@@ -212,9 +216,23 @@ pub fn Forest.of_plants(f: gfx.Frame, move plants: Vec<Plant>, d: ForestDesc) ->
         far_cast: rhi.pipeline(rhi.PipelineDesc { vs: cast, fs: cast, vs_entry: "far_vs", fs_entry: "far_fs", layouts: [f.cast_layout, layout, part_layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0 })
         by_hand: !whole, hand: Hand { kinds }, held: Held.new()
     }
-    o.paint(f, plants)
+    if f.press is .Some(p) { o.paint_packed(p, plants) } else { o.kiln = .Some((Halver.new(), o.oven(o.pictures, false))) }
     o.plants = move plants
+    if !(std.os.target() is .Wasm) { o.begin() }
     o
+}
+/// Photographs the plants as soon as everything for that and for their shadows is there, and says whether they can be shown.
+fn Forest.begin(mut o: Forest) -> bool needs { rhi.Host } {
+    if o.begun { return true }
+    let there = true
+    // All are asked for at once, or each would wait for the one before.
+    for p in [o.deepen, o.find, o.cull, o.near_cast, o.far_cast] { if !rhi.ready(p) { there = false } }
+    if o.kiln is .Some(k) { for p in [k.0.pipe, k.1.pipe] { if !rhi.ready(p) { there = false } } }
+    if !there { return false }
+    if o.kiln is .Some(k) { o.paint(k.0, k.1) }
+    o.kiln = .None
+    o.begun = true
+    true
 }
 
 /// Makes mips with small render passes, and frees what it used when done.
@@ -289,44 +307,42 @@ fn send_pictures(mut c: rhi.Cmd, mut after: press.Scraps, p: Plant, halve: Halve
         halve.chain(mut c, mut after, to, first + k, 31 - size.leading_zeros())
     }
 }
-/// Sends the pictures of all species and photographs them. Where they are kept in blocks, one species after the other passes through plain textures.
-fn Forest.paint(o: Forest, f: gfx.Frame, plants: [Plant]) needs { rhi.Host } {
-    let halve = Halver.new()
-    if f.press is .Some(p) {
-        let (size, mips) = (o.desc.picture, 31 - o.desc.picture.leading_zeros())
-        let plain = rhi.TextureDesc { w: size, h: size, layers: 4, mips, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST | rhi.TEX_RENDER }
-        let four = rhi.texture(plain)
-        let far = [rhi.texture(rhi.TextureDesc { w: FAR_SIZE, h: FAR_SIZE, layers: 1, mips: FAR_MIPS, ..plain }) for _i in 0..2u32]
-        let q = o.oven(four, true)
-        for k in 0..o.kinds {
-            let c = rhi.Cmd.new()
-            let after = press.Scraps {}
-            send_pictures(mut c, mut after, plants[k.to_u64()], halve, four, 0)
-            o.bake(mut c, mut after, q, halve, k, far[0], far[1], 0)
-            let l = press.Load { from: four, srgb: false, w: size, h: size, mips }
-            // Normals as if they were colour, for all three numbers are read.
-            for i in 0..4u32 { p.record(mut c, mut after, press.Load { layer: i, ..l }, if i % 2 == 0 { press.Kind.Cutout } else { press.Kind.Colour }, p.format(false), o.pictures, k * 4 + i) }
-            let wide = press.Load { from: far[0], w: FAR_SIZE, h: FAR_SIZE, mips: FAR_MIPS, ..l }
-            p.record(mut c, mut after, wide, .Cutout, p.format(false), o.far_color, k)
-            p.record(mut c, mut after, press.Load { from: far[1], ..wide }, .Data, p.format(false), o.far_normal, k)
-            let _ = c.submit()
-            after.destroy()
-        }
-        q.destroy()
-        for t in [four, far[0], far[1]] { rhi.destroy_texture(t) }
-        return
-    }
-    // A submission costs about as much as drawing a species, so each takes one.
-    let q = o.oven(o.pictures, false)
+/// Sends the pictures of all species and photographs them. A submission costs about as much as drawing a species, so each takes one.
+fn Forest.paint(o: Forest, halve: Halver, q: Oven) needs { rhi.Host } {
     for k in 0..o.kinds {
         let c = rhi.Cmd.new()
         let after = press.Scraps {}
-        send_pictures(mut c, mut after, plants[k.to_u64()], halve, o.pictures, k * 4)
+        send_pictures(mut c, mut after, o.plants[k.to_u64()], halve, o.pictures, k * 4)
         o.bake(mut c, mut after, q, halve, k, o.far_color, o.far_normal, k)
         let _ = c.submit()
         after.destroy()
     }
     q.destroy()
+}
+/// The same where they are kept in blocks: one species after the other passes through plain textures.
+fn Forest.paint_packed(o: Forest, p: press.Press, plants: [Plant]) needs { rhi.Host } {
+    let halve = Halver.new()
+    let (size, mips) = (o.desc.picture, 31 - o.desc.picture.leading_zeros())
+    let plain = rhi.TextureDesc { w: size, h: size, layers: 4, mips, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST | rhi.TEX_RENDER }
+    let four = rhi.texture(plain)
+    let far = [rhi.texture(rhi.TextureDesc { w: FAR_SIZE, h: FAR_SIZE, layers: 1, mips: FAR_MIPS, ..plain }) for _i in 0..2u32]
+    let q = o.oven(four, true)
+    for k in 0..o.kinds {
+        let c = rhi.Cmd.new()
+        let after = press.Scraps {}
+        send_pictures(mut c, mut after, plants[k.to_u64()], halve, four, 0)
+        o.bake(mut c, mut after, q, halve, k, far[0], far[1], 0)
+        let l = press.Load { from: four, srgb: false, w: size, h: size, mips }
+        // Normals as if they were colour, for all three numbers are read.
+        for i in 0..4u32 { p.record(mut c, mut after, press.Load { layer: i, ..l }, if i % 2 == 0 { press.Kind.Cutout } else { press.Kind.Colour }, p.format(false), o.pictures, k * 4 + i) }
+        let wide = press.Load { from: far[0], w: FAR_SIZE, h: FAR_SIZE, mips: FAR_MIPS, ..l }
+        p.record(mut c, mut after, wide, .Cutout, p.format(false), o.far_color, k)
+        p.record(mut c, mut after, press.Load { from: far[1], ..wide }, .Data, p.format(false), o.far_normal, k)
+        let _ = c.submit()
+        after.destroy()
+    }
+    q.destroy()
+    for t in [four, far[0], far[1]] { rhi.destroy_texture(t) }
 }
 
 fn pack_plant(s: Scatter, p: Plant.Spot) -> u32 {
@@ -557,9 +573,9 @@ pub fn Forest.refine(mut o: Forest, detail: f32, shade: f32) {
     o.desc.shade = shade
 }
 /// Culls and sorts all plants for the camera and the four shadow cascades. Record it after `Frame.begin` and before the
-/// first shadow pass. GPU timer `timer`.
-pub fn Forest.compute(o: Forest, f: gfx.Frame, mut c: rhi.Cmd) needs { rhi.Host } {
-    if o.used == 0 { return }
+/// first shadow pass. GPU timer `timer`. In a browser the plants and their shadows come a moment after the first picture, which does not wait for them.
+pub fn Forest.compute(mut o: Forest, f: gfx.Frame, mut c: rhi.Cmd) needs { rhi.Host } {
+    if o.used == 0 || !o.begin() { return }
     let px = f.h.to_f32() * 0.5 / (f.camera.fov * 0.5).tan()
     if o.by_hand {
         let l = o.hand.sort(Sights.new(f), o.desc.detail * px / 1118.0, px, std.f32.max(o.desc.shade, 0.01), o.held.on)
@@ -607,6 +623,6 @@ fn Forest.record(o: Forest, mut c: rhi.Cmd, view: u32, near: rhi.Pipeline, far: 
     if any { for ring in 0..if view == 0 { RINGS } else { 1 } { o.part(mut c, bucket(view, o.kinds, 0, 3 + ring)) } }
 }
 /// Inside `Frame.begin_shadow(cascade)`. Plants throw no shadow from lamps: views past the sun's cascades draw nothing.
-pub fn Forest.cast(o: Forest, mut c: rhi.Cmd, cascade: u32) { if cascade < gfx.CASCADES { o.record(mut c, cascade + 1, o.near_cast, o.far_cast) } }
+pub fn Forest.cast(o: Forest, mut c: rhi.Cmd, cascade: u32) { if o.begun && cascade < gfx.CASCADES { o.record(mut c, cascade + 1, o.near_cast, o.far_cast) } }
 /// Inside `Frame.begin_opaque`.
 pub fn Forest.draw(o: Forest, mut c: rhi.Cmd) { for i in (if o.once { 1u64 } else { 0u64 })..2u64 { o.record(mut c, 0, o.near_draw[i], o.far_draw[i]) } }
