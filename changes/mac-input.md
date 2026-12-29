@@ -4,3 +4,4 @@
 ### Fixed
 - On a Mac control and click is the right mouse button, natively and in browsers. Not while the game holds the mouse: there control may be the key to crouch.
 - In browsers on a Mac a key stays pressed no longer when it was let go of while Command was down.
+- Firefox was silent for a whole visit now and then: when the player clicked before the sound was ready, on a page with several threads and the game in a worker. That holds for Firefox on every system.
