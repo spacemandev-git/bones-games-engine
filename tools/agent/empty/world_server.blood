@@ -12,14 +12,69 @@ pub const REALM: str = "NAME"
 impl realm.World for Land {
     /// `realm` has checked who they are. Here a world could still say no: `.Err("Only for members.")`.
     fn admit(mut l: Land, mut store: realm.Store, who: realm.Login) -> Result<u32, str> { .Ok(who.uid) }
+//? world_keys
     /// Nothing is kept yet: who comes back begins anew. `store.set(KEY, BYTES)` in `leave` and `store.get(KEY)` here keep it, also over a restart: games/start_world/server.blood.
     fn enter(mut l: Land, mut s: net.Server, mut store: realm.Store, uid: u32) { l.enter(uid) }
     fn leave(mut l: Land, mut s: net.Server, mut store: realm.Store, uid: u32) { l.leave(mut s, uid) }
+//? world_click
+    fn enter(mut l: Land, mut s: net.Server, mut store: realm.Store, uid: u32) {
+        let was = Kept {}
+        let known = if store.get("person/$uid") is .Some(b) { logic.unpack(mut was, b).problem.is_empty() } else { false }
+        l.enter(uid, if known { .Some((was.x, was.z)) } else { .None })
+    }
+    fn leave(mut l: Land, mut s: net.Server, mut store: realm.Store, uid: u32) {
+        for p in l.people { if p.uid == uid { keep(mut store, p) } }
+        l.leave(mut s, uid)
+    }
+//?
     /// Words and wishes from players: believe nothing.
     fn mail(mut l: Land, mut s: net.Server, mut store: realm.Store, uid: u32, m: net.Mail) {}
+//? world_keys
     fn tick(mut l: Land, mut s: net.Server, mut store: realm.Store, tick: u32) { l.step(mut s) }
 }
+//? world_click
+    fn tick(mut l: Land, mut s: net.Server, mut store: realm.Store, tick: u32) {
+        l.step(mut s)
+        // Everybody's place once a second, some in each tick: before a crash nobody calls `leave`.
+        for p in l.people { if p.uid % RATE == tick % RATE { keep(mut store, p) } }
+    }
+}
+/// What is kept of somebody. A field added later has its default for everybody who was saved before.
+@derive(logic.State) struct Kept { x: f32 = 0.0, z: f32 = 0.0 }
+/// Only for those with an account. Guests cost nothing, so a stranger could fill the disk with them.
+fn keep(mut store: realm.Store, p: Person) { if p.uid < realm.FIRST_GUEST { let _ = store.set("person/${p.uid}", logic.pack(Kept { x: p.at.x, z: p.at.z }, 1)) } }
+/// The scene that every player sees: walls and ways of the server come from it, too. A packed server needs the file beside it, at this path.
+const SCENE: str = "games/NAME/assets/world.scene"
+fn ways() -> Option<Ways> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let g = kit.Ground.open(SCENE) catch { _ => {
+        std.sys.Stdio.eprintln("$SCENE cannot be read: start the server where that path leads to it")
+        return .None
+    } }
+    for p in g.problems { std.sys.Stdio.eprintln("$SCENE: $p") }
+    .Some(Ways.of(.Some(g.walks())))
+}
+//?
 
+//? world_click
+fn serve(args: [str]) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.os.Libc, std.tasks.Tasks } {
+    // The ways are worked out on all cores, which has to happen in here.
+    realm.prepare() {
+        match realm.RealmDesc.settle(realm.RealmDesc { game: REALM, version: VERSION, tick_rate: RATE, server: world_desc(), accounts: .Some(realm.AccountsDesc {}) }, args) {
+            .Ok(d) => {
+                let w = ways() ?? return 1
+                d.land = w.sum()
+                let l = Land.new()
+                l.ways = move w
+                realm.serve_as(d, mut l)
+            }
+            .Err(why) => {
+                std.sys.Stdio.eprintln(why)
+                2
+            }
+        }
+    }
+}
+//? world_keys
 fn serve(args: [str]) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.os.Libc, std.tasks.Tasks } {
     match realm.RealmDesc.settle(realm.RealmDesc { game: REALM, version: VERSION, tick_rate: RATE, server: world_desc(), accounts: .Some(realm.AccountsDesc {}) }, args) {
         .Ok(d) => {
@@ -32,22 +87,44 @@ fn serve(args: [str]) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, st
         }
     }
 }
+//?
 /// Plays as many people as asked for, over real connections, until it is stopped: at most 60 in one program.
+//? world_keys
 fn crowd(asked: u64) -> u8 needs { plat.Plat, plat.Net } {
+//? world_click
+fn crowd(asked: u64, move land: Option<Ways>) -> u8 needs { plat.Plat, plat.Net } {
+    let w = land ?? return 1
+//?
     let many = std.num.clamp(asked, 1, 60)
     let all: Vec<Link> = []
+//? world_keys
     let me: Vec<Walker> = Vec.filled(many, Walker {})
+//? world_click
+    let me = [net.MyPath { path: net.Path { stride: STRIDE } } for _ in 0..many]
+//?
     let told: u64 = 0
     loop {
         let now = plat.Plat.now_ms().to_u64()
         // Not all at once: ten more in each round.
-        for _ in 0..10u32 { if all.len() < many { all.push(Link.online()) } }
+        for _ in 0..10u32 { if all.len() < many {
+//? world_keys
+            all.push(Link.online())
+//? world_click
+            all.push(Link.online(.Guest { name: "" }))
+            all[all.len() - 1].stand(w)
+//?
+        } }
         let inside: u64 = 0
         for i in 0..all.len() {
             all[i].pump(now)
             for _ in 0..all[i].v.steps() {
+//? world_keys
                 let q = towards(me[i], all[i].taken(), i)
                 all[i].drive(mut me[i], q)
+//? world_click
+                if !me[i].path.walks() { if towards(all[i].taken(), i) is .Some(to) { let _ = w.lead(mut me[i], to) } }
+                all[i].drive(mut me[i], mut w)
+//?
             }
             all[i].flush(now)
             if all[i].v.uid != 0 { inside += 1 }
