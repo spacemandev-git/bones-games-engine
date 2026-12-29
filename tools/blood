@@ -2,10 +2,13 @@
 # tools/blood ARGS…: `blood`, with only so many running at once as this machine has room for: one for every two cores and for every 4 GB, at least 3, and none is begun while less than 3 GB are free. One
 # session (BONES_SESSION, else the checkout) has at most half of them. BONES_SLOTS=N says how many instead, for all together. Blood itself deals the cores to all that build. Who has to wait
 # is told who is running. Slots are files in a folder of the user, locked as long as the compiler runs; in each stands its process, its session and what it does.
+# A slot that becomes free goes first to what somebody waits for after an edit: a check, a build with --dev, the tests of a game. The others leave it to them for a minute at most. So no more run at once.
 # BONES_STORE=NAME gives this build a store of its own among those of this checkout, for two builds in one store cancel each other. BLOOD_DB=DIR, outside the checkout, goes before it.
 PATH="$HOME/.blood/bin:/opt/homebrew/bin:$PATH"; export PATH
-# Blood deletes the oldest of its cache above 10 GB by itself, and with it libraries that are still needed: then nothing builds until `tools/blood pkg fetch`. A few checkouts of Bones need more.
-export BLOOD_CACHE_MAX_GB="${BLOOD_CACHE_MAX_GB:-40}"
+# Blood deletes the oldest of its cache above 10 GB by itself, and with it libraries that are still needed: then nothing builds until `tools/blood pkg fetch`. The stores of all checkouts count too,
+# 1 to 5 GB each, and the lowest number of any build holds for all: half of what is free on the disk, from 40 to 200.
+[ -n "${BLOOD_CACHE_MAX_GB:-}" ] || BLOOD_CACHE_MAX_GB=$(df -Pk "$HOME" 2>/dev/null | awk 'NR == 2 { n = int($4 / 2000000) } END { print (n > 200 ? 200 : n < 40 ? 40 : n) }')
+export BLOOD_CACHE_MAX_GB
 if command -v lockf >/dev/null; then wait="lockf -k -s"; lock="$wait -t 0"; elif command -v flock >/dev/null; then wait="flock -o"; lock="flock -n -o -E 75"; else wait=; lock=; fi
 d="${TMPDIR:-/tmp}/bones-slots-$(id -u)"; mkdir -p "$d"
 verb=; for a; do case $a in -*) ;; *) verb=$a; break ;; esac; done
@@ -34,7 +37,7 @@ end() {
   exit "$r"
 }
 # Becomes the compiler: $1 is the slot, or nothing, and gets a line about it; $2 the folder for what it says, or nothing.
-begin='[ -z "$1" ] || echo "$$ $(date +%s) $0" > "$1"; [ -z "$2" ] || exec > "$2/out" 2> "$2/err"; shift 2; exec blood "$@"'
+begin='[ -z "$BONES_FIRST" ] || rm -f "$BONES_FIRST"; [ -z "$1" ] || echo "$$ $(date +%s) $0" > "$1"; [ -z "$2" ] || exec > "$2/out" 2> "$2/err"; shift 2; exec blood "$@"'
 if [ -n "${BONES_IN_SLOT:-}" ] || [ -z "$lock" ]; then [ -n "$old$told" ] || exec blood "$@"; r=0; sh -c "$begin" - '' "$told" "$@" || r=$?; end "$r" "$@"; fi
 BONES_IN_SLOT=1; export BONES_IN_SLOT
 me=${BONES_SESSION:-$(cd "$(dirname "$0")/.." && pwd)}; most=${BONES_SLOTS:-}; share=$most
@@ -44,11 +47,16 @@ if [ -z "$most" ]; then
 fi
 # Whose compilers run: "PROCESS SECONDS SESSION: WHAT", a line for each.
 running() { now=$(date +%s); for f in "$d"/[0-9]*; do [ -f "$f" ] && read -r pid since what < "$f" && kill -0 "$pid" 2>/dev/null && echo "$pid $((now - since)) $what"; done; }
+# A file "first-PROCESS" says that a short one waits. What a killed one left behind counts no more.
+case " $* " in *" check "*|*" build "*" --dev "*|*" test games/"*) BONES_FIRST=$d/first-$$ ;; *) BONES_FIRST= ;; esac; export BONES_FIRST
+before() { [ -z "$BONES_FIRST" ] && [ "$tries" -lt 300 ] || return 1; for f in "$d"/first-*; do [ -f "$f" ] || continue; ! kill -0 "${f##*-}" 2>/dev/null || return 0; rm -f "$f"; done; return 1; }
 tries=0
 while :; do
   mine=0; [ "$share" = "$most" ] || mine=$(running | cut -d' ' -f3- | grep -cF "$me: "); free=
-  if [ "$mine" -lt "$share" ]; then
+  if [ "$mine" -ge "$share" ]; then [ -z "$BONES_FIRST" ] || rm -f "$BONES_FIRST"
+  elif ! before; then
     [ -n "${BONES_SLOTS:-}" ] || [ ! -r /proc/meminfo ] || free=$(awk '/^MemAvailable/ && $2 < 3000000 { print "no" }' /proc/meminfo)
+    [ -z "$BONES_FIRST" ] || : > "$BONES_FIRST"
     i=1; [ -z "$free" ] || i=$most  # then only in the last slot: one at a time goes on
     while [ "$i" -le "$most" ]; do
       $lock "$d/$i" sh -c "$begin" "$me: $verb" "$d/$i" "$told" "$@"; r=$?

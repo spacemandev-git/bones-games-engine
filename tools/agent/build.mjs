@@ -129,13 +129,17 @@ export async function lint(ctx, pkg) {
   return list.length ? `${list.length} finding${list.length > 1 ? 's' : ''}\n` + list.slice(0, 30).map(x => `${x.at} ${x.name}: ${x.why}${x.fix ? `\n    fix: ${x.fix}` : ''}`).join('\n') + (list.length > 30 ? `\n… ${list.length - 30} more; name a package to narrow it` : '') : 'ok: no findings'
 }
 
+/// The folders a build of `g` reads: its packages, also those beside it in games/ and tools/. The page of a web build takes from the whole engine.
+export function madeOf(g, web, root = ROOT) {
+  const all = members(root), own = all.find(p => p.dir === `games/${g}`), mine = own ? needed(all, own).map(p => p.dir) : [`games/${g}`, 'engine', 'organs']
+  return [...new Set(web ? [...mine.filter(d => !/^(engine|organs)\//.test(d)), 'engine', 'organs'] : mine)].sort()
+}
 /// Changes whenever a file that can matter to a build of `g` changes: for a native one those of the packages it is made of, so an edit elsewhere in the engine builds nothing, nor does one of a scene, a screen, a sound or an effect: a program reads its assets when it starts. With `whole` it is made of what the files hold, else of their times and sizes: a few milliseconds less, but
 /// another one after every checkout, merge or `touch`.
 function stamp(g, whole, web) {
   const h = createHash('sha256'), add = f => { if (whole) { const b = readFileSync(f); h.update(`${rel(f)}:${b.length}\n`).update(b) } else { const s = statSync(f); h.update(`${f}:${s.mtimeMs}:${s.size}\n`) } }
   const walk = d => { for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) if (e.isDirectory()) { if (e.name !== 'third_party' && (web || e.name !== 'assets')) walk(join(d, e.name)) } else if (e.isFile()) add(join(d, e.name)) }
-  const all = members(), own = all.find(p => p.dir === `games/${g}`)
-  for (const d of web || !own ? ['engine', 'organs', `games/${g}`] : needed(all, own).map(p => p.dir).sort()) if (existsSync(join(ROOT, d))) walk(join(ROOT, d))
+  for (const d of madeOf(g, web)) if (existsSync(join(ROOT, d))) walk(join(ROOT, d))
   for (const f of ['package.lock', 'workspace.blood', 'tools/build-web.sh', 'tools/wasm-ld.sh', 'tools/wasm-ld-threads.sh', 'tools/wasm/held.mjs']) add(join(ROOT, f))
   if (!web && inNode(g)) for (const d of ['tools/node', 'tools/wasm']) walk(join(ROOT, d))
   if (web) {
