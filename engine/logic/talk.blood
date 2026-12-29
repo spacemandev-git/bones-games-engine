@@ -3,14 +3,16 @@ namespace logic
 // Dialogue and quests as text, with conditions and effects over `Facts`.
 //
 //     @start
-//     [!met] Mira: You there. Keep your voice down.  {met}
 //     [met] Mira: Back again?
+//     [!met] Mira: You there. Keep your voice down.  {met}
 //     ? Where is your brother? -> brother
 //     ? [gold >= 3] Take these coins. {gold -= 3, trust += 1} -> thanks
 //     ? Goodbye. -> end
 //
 // `@name` starts a part. `Who: words` is said. `? words -> part` is a choice. `-> part` alone jumps. `[…]` in front is
 // a condition, `{…}` an effect that happens when the line is said or the choice is taken. `end` closes the talk.
+// Every line whose condition holds is said, one after the other: so `[met]` stands above the line that sets `met`.
+// `[has ore >= 5]` asks the game, which answers with `Facts.answer`.
 
 @derive(Copy, Eq) enum LineKind { Say, Choice, Jump }
 struct Line { kind: LineKind, who: str = "", text: str = "", when: Vec<Test> = [], then: Vec<Change> = [], to: str = "" }
@@ -19,7 +21,10 @@ pub struct Dialogue {
     parts: Vec<Part> = []
     /// "" or what is wrong with the text, and in which line.
     pub problem: str = ""
+    /// What the text asks the game, such as "has ore": for `Facts.answer`.
+    pub asks: Vec<str> = []
 }
+fn note_asks(mut asks: Vec<str>, tests: [Test]) { for t in tests { if t.name.contains(" ") && !asks.contains(t.name) { asks.push(t.name.clone()) } } }
 /// What is wrong when a bracket opened in `s` is never closed, or "".
 fn unclosed(s: str) -> str {
     for p in [("[", "]"), ("{", "}")] {
@@ -61,6 +66,7 @@ pub fn Dialogue.parse(text: str) -> Dialogue {
         let (when, bad) = parse_tests(when)
         let (then, worse) = parse_changes(then)
         if !bad.is_empty() || !worse.is_empty() { return Dialogue { problem: "line ${n}: ${bad}${worse}" } }
+        note_asks(mut d.asks, when)
         let arrow = s.find("->") ?? s.len()
         let to = if arrow < s.len() { s[arrow + 2..s.len()].trim() } else { "" }
         let words = s[0..arrow].trim()
@@ -102,6 +108,8 @@ pub struct Offer { pub text: str, pub line: u32 }
     pub age: u32 = 0
     part: str = ""
     line: u32 = 0
+    /// The words of the line before that one: they find the place again when the text was changed after a save.
+    after: str = ""
 }
 /// Starts at a part, usually "start".
 pub fn Talk.begin(mut t: Talk, d: Dialogue, part: str, mut f: Facts) {
@@ -110,8 +118,17 @@ pub fn Talk.begin(mut t: Talk, d: Dialogue, part: str, mut f: Facts) {
     t.line = 0
     t.run(d, mut f)
 }
+/// The line of its part where the talk goes on.
+fn Talk.place(t: Talk, lines: [Line]) -> u64 {
+    let n = t.line.to_u64()
+    if n == 0 || t.after.is_empty() || n <= lines.len() && lines[n - 1].text == t.after { return n }
+    for k in 0..lines.len() { if lines[k].text == t.after { return k + 1 } }
+    n
+}
 /// Goes on from the present line to the next thing said, or to the choices.
 fn Talk.run(mut t: Talk, d: Dialogue, mut f: Facts) {
+    let k = d.find(t.part)
+    if k < d.parts.len() { t.line = t.place(d.parts[k].lines).to_u32() }
     // A part may jump, but not for ever.
     for _ in 0..200u32 {
         let k = d.find(t.part)
@@ -121,6 +138,7 @@ fn Talk.run(mut t: Talk, d: Dialogue, mut f: Facts) {
         }
         let l = d.parts[k].lines[t.line.to_u64()]
         if l.kind == .Choice {
+            t.after = if t.line == 0 { "" } else { d.parts[k].lines[t.line.to_u64() - 1].text.clone() }
             if t.offers(d, f).len() == 0 { t.stop() }
             return
         }
@@ -130,6 +148,7 @@ fn Talk.run(mut t: Talk, d: Dialogue, mut f: Facts) {
         if l.kind == .Say {
             t.who = l.who.clone()
             t.text = l.text.clone()
+            t.after = l.text.clone()
             t.age = 0
             return
         }
@@ -147,7 +166,7 @@ pub fn Talk.offers(t: Talk, d: Dialogue, f: Facts) -> Vec<Offer> {
     let k = d.find(t.part)
     if !t.open || k == d.parts.len() { return out }
     let lines: [Line] = d.parts[k].lines
-    for j in t.line.to_u64()..lines.len() {
+    for j in t.place(lines)..lines.len() {
         let ok = holds(lines[j].when, f)
         if lines[j].kind != .Choice && (ok || out.len() > 0) { break }
         if ok { out.push(Offer { text: lines[j].text.clone(), line: j.to_u32() }) }
@@ -170,15 +189,25 @@ pub fn Talk.choose(mut t: Talk, d: Dialogue, mut f: Facts, pick: u64) {
 // Quests:
 //
 //     @rescue Free the prisoner
-//     - Find the key [has_key]
-//     - Open the cell [cell_open]
-//     - Get out unseen [outside and !alarm] {gold += 20}
+//     - @key Find the key [has_key]
+//     - @cell Open the cell [cell_open]
+//     - @out Get out unseen [outside and !alarm] {gold += 20}
 //
 // Goals are met in order; each is met once its condition holds. Effects happen then.
+// `@key` is the goal's name. What a player has met is kept by it, so words, conditions and order may change after players have saved. A goal
+// without a name goes by its condition: its words may change, but give it a name before you change the condition. A finished quest stays
+// finished, whatever is added.
 
-struct Goal { text: str, when: Vec<Test>, then: Vec<Change> }
+/// `mark` is what is kept of the goal once it is met: its name, "@key", or without one its `rule`, "[has_key]".
+struct Goal { text: str, mark: str, rule: str, when: Vec<Test>, then: Vec<Change> }
 struct Quest { name: str, title: str, goals: Vec<Goal> }
-pub struct Quests { list: Vec<Quest> = [], pub problem: str = "" }
+pub struct Quests {
+    list: Vec<Quest> = []
+    /// "" or what is wrong with the text, and in which line.
+    pub problem: str = ""
+    /// What the text asks the game, such as "has ore": for `Facts.answer`.
+    pub asks: Vec<str> = []
+}
 pub fn Quests.parse(text: str) -> Quests {
     let q = Quests {}
     let n: u64 = 0
@@ -196,18 +225,41 @@ pub fn Quests.parse(text: str) -> Quests {
         }
         let open = unclosed(s)
         if !open.is_empty() { return Quests { problem: "line ${n}: ${open}" } }
-        let (when, s) = take_out(s, "[", "]")
+        let (asked, s) = take_out(s, "[", "]")
         let (then, s) = take_out(s, "{", "}")
-        let (when, bad) = parse_tests(when)
+        let (when, bad) = parse_tests(asked)
         let (then, worse) = parse_changes(then)
         if !bad.is_empty() || !worse.is_empty() { return Quests { problem: "line ${n}: ${bad}${worse}" } }
-        if q.list.len() == 0 || !s.starts_with("-") || when.len() == 0 { return Quests { problem: "line ${n}: write `@name Title`, then goals like `- Find the key [has_key]`" } }
-        q.list[q.list.len() - 1].goals.push(Goal { text: s[1..s.len()].trim(), when, then })
+        if q.list.len() == 0 || !s.starts_with("-") || when.len() == 0 { return Quests { problem: "line ${n}: write `@name Title`, then goals like `- @key Find the key [has_key]`" } }
+        note_asks(mut q.asks, when)
+        let at = q.list.len() - 1
+        // The same condition twice in a quest is told apart by a number.
+        let rule = "[${std.text.join([w.clone() for w in asked.split(" ") if !w.trim().is_empty()], " ")}]"
+        let same: u64 = 1
+        for g in q.list[at].goals { if g.rule == rule || g.rule.starts_with("${rule} ") { same += 1 } }
+        if same > 1 { rule.push(" ${same}") }
+        let words = s[1..s.len()].trim()
+        let mark = rule.clone()
+        if words.starts_with("@") {
+            let (name, rest) = cut(words)
+            if name.len() == 1 { return Quests { problem: "line ${n}: a goal's name stands right behind the `@`, as in `- @key Find the key [has_key]`" } }
+            if q.list[at].goals.any({ g => g.mark == name }) { return Quests { problem: "line ${n}: the quest '${brief(q.list[at].name)}' already has a goal '${brief(name)}'" } }
+            mark = name
+            words = rest.trim()
+        }
+        q.list[at].goals.push(Goal { text: words, mark, rule, when, then })
     }
     q
 }
-/// How far the player got. `goals` counts the goals met.
-@derive(State, std.Default) pub struct Journey { pub names: Vec<str> = [], pub goals: Vec<u32> = [] }
+/// How far the player got. `goals` counts the goals met; put it to 0 and the quest begins anew.
+@derive(State, std.Default) pub struct Journey {
+    pub names: Vec<str> = []
+    pub goals: Vec<u32> = []
+    past: Vec<Past> = []
+}
+/// The goals met in one quest, also those that the text no longer has. It counts as long as there are as many as `Journey.goals` says: a save
+/// of 0.9 has only that number, and a game may have changed it.
+@derive(State, std.Default) struct Past { quest: str = "", met: Vec<str> = [], done: bool = false }
 pub fn Journey.start(mut j: Journey, name: str) {
     if j.names.contains(name) { return }
     while j.goals.len() < j.names.len() { j.goals.push(0) }
@@ -218,25 +270,65 @@ fn quest_of(q: Quests, name: str) -> Option<view Quest> {
     for k in 0..q.list.len() { if q.list[k].name == name { return .Some(q.list[k]) } }
     .None
 }
-/// Call each tick. Answers a line for each goal met just now, to show or to log.
-pub fn Journey.step(mut j: Journey, q: Quests, mut f: Facts) -> Vec<str> {
-    let out: Vec<str> = []
+/// Where the goals met of the `k`-th quest stand in `past`; its length when there is only their number.
+fn Journey.kept(j: Journey, k: u64) -> u64 {
+    let p: u64 = 0
+    while p < j.past.len() && !(j.past[p].quest == j.names[k] && j.past[p].met.len() == j.goals[k].to_u64()) { p += 1 }
+    p
+}
+/// The first goal of the `k`-th quest that is still to be met; as many as it has when it is finished.
+fn Journey.due(j: Journey, k: u64, x: Quest) -> u64 {
+    let (n, p) = (x.goals.len(), j.kept(k))
+    if p == j.past.len() { return std.num.min(j.goals[k].to_u64(), n) }
+    if j.past[p].done { return n }
+    for i in 0..n { if !(j.past[p].met.contains(x.goals[i].mark) || j.past[p].met.contains(x.goals[i].rule)) { return i } }
+    n
+}
+/// Gives the goals met their names where a save has only their number, as those of Bones 0.9 do. `step` does it by itself, by the quests it is
+/// given. Have you put in, moved or taken out goals since? Then call this right after loading, with the text the players knew.
+pub fn Journey.recall(mut j: Journey, q: Quests) {
     // A save made elsewhere may hold more names than counts.
     while j.goals.len() < j.names.len() { j.goals.push(0) }
     for k in 0..j.names.len() {
         let .Some(x) = quest_of(q, j.names[k]) else { continue }
-        while j.goals[k].to_u64() < x.goals.len() && holds(x.goals[j.goals[k].to_u64()].when, f) {
-            let g = x.goals[j.goals[k].to_u64()]
-            apply(g.then, mut f)
+        let p = j.kept(k)
+        if p < j.past.len() {
+            // Goals that were met before they had a name.
+            if !j.past[p].done { for g in x.goals { for m in mut j.past[p].met { if m == g.rule { m = g.mark.clone() } } } }
+            continue
+        }
+        let n = j.due(k, x)
+        j.past.retain { p => p.quest != j.names[k] }
+        j.past.push(Past { quest: j.names[k].clone(), met: [x.goals[i].mark.clone() for i in 0..n], done: n > 0 && n == x.goals.len() })
+        j.goals[k] = n.to_u32()
+    }
+}
+/// Call each tick. Answers a line for each goal met just now, to show or to log.
+pub fn Journey.step(mut j: Journey, q: Quests, mut f: Facts) -> Vec<str> {
+    let out: Vec<str> = []
+    j.recall(q)
+    for k in 0..j.names.len() {
+        let .Some(x) = quest_of(q, j.names[k]) else { continue }
+        let p = j.kept(k)
+        // A damaged save may name a quest twice.
+        if p == j.past.len() || j.past[p].done { continue }
+        let i = j.due(k, x)
+        while i < x.goals.len() && holds(x.goals[i].when, f) {
+            apply(x.goals[i].then, mut f)
+            j.past[p].met.push(x.goals[i].mark.clone())
             j.goals[k] += 1
-            out.push("${g.text}: done")
-            if j.goals[k].to_u64() == x.goals.len() { out.push("${x.title}: complete") }
+            out.push("${x.goals[i].text}: done")
+            i = j.due(k, x)
+        }
+        if i == x.goals.len() && i > 0 {
+            j.past[p].done = true
+            out.push("${x.title}: complete")
         }
     }
     out
 }
 pub fn Journey.complete(j: Journey, q: Quests, name: str) -> bool {
-    for k in 0..std.num.min(j.names.len(), j.goals.len()) { if j.names[k] == name { if quest_of(q, name) is .Some(x) { return j.goals[k].to_u64() >= x.goals.len() } } }
+    for k in 0..std.num.min(j.names.len(), j.goals.len()) { if j.names[k] == name { if quest_of(q, name) is .Some(x) { return j.due(k, x) == x.goals.len() } } }
     false
 }
 /// What to do next, one line per open quest.
@@ -244,7 +336,8 @@ pub fn Journey.open(j: Journey, q: Quests) -> Vec<str> {
     let out: Vec<str> = []
     for k in 0..std.num.min(j.names.len(), j.goals.len()) {
         let .Some(x) = quest_of(q, j.names[k]) else { continue }
-        if j.goals[k].to_u64() < x.goals.len() { out.push("${x.title}: ${x.goals[j.goals[k].to_u64()].text}") }
+        let i = j.due(k, x)
+        if i < x.goals.len() { out.push("${x.title}: ${x.goals[i].text}") }
     }
     out
 }

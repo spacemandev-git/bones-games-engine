@@ -19,6 +19,8 @@ pub struct PorterDesc {
     /// Both must be the same as the client's.
     pub game: str
     pub version: u32
+    /// The sum of the land that both walk on, such as `geo.Heights.sum()`. A client that names another one is turned away; 0, on either side: it is not compared.
+    pub land: u64 = 0
     /// Handshakes that may be unfinished at once; each takes about 300 bytes.
     pub half_open: u64 = 4096
     /// Handshakes begun per second, about 60 microseconds of one core each.
@@ -102,7 +104,7 @@ pub fn Porter.new(desc: PorterDesc, secret: [u8; 32], entropy: [u8; 32]) -> Port
         marks: Vec.filled(n, 0u64)
         asked: Vec.filled(ADDRESSES, 0u64)
         rows: Vec.from_fn(ROWS) { _ => Bench {} }, waits: std.SecureMap.with_key<u64, bool>(std.crypto.SipKey.from_bytes(half_of(std.hash.blake3_derive_key("bones net porter waits 1", entropy)))), lately: Vec.filled(LATELY, 0u8)
-        desc: PorterDesc { game: desc.game.clone(), version: desc.version, half_open: n, per_second: desc.per_second, per_address: desc.per_address, limits }
+        desc: PorterDesc { game: desc.game.clone(), version: desc.version, land: desc.land, half_open: n, per_second: desc.per_second, per_address: desc.per_address, limits }
     }
 }
 fn half_of(k: [u8; 32]) -> [u8; 16] {
@@ -255,6 +257,7 @@ pub struct Handshake {
     passing: [u8; 32]
     game: str
     version: u32
+    land: u64
     message: u32
     at: u64
     id: u32
@@ -272,7 +275,7 @@ fn Porter.begin(mut p: Porter, back: u64, packet: [u8]) -> Handshake {
     if id == 0 { id = n.to_u32() }
     let passing = std.hash.blake3_derive_key("bones net session passing 1", p.well)
     p.well = std.hash.blake3_derive_key("bones net session well 1", p.well)
-    Handshake { back, ask: packet.to_vec(), secret: p.secret, key: p.key, tag: p.tag, passing, game: p.desc.game.clone(), version: p.desc.version, message: std.num.min(p.desc.limits.message, 0xffffff).to_u32(), at, id }
+    Handshake { back, ask: packet.to_vec(), secret: p.secret, key: p.key, tag: p.tag, passing, game: p.desc.game.clone(), version: p.desc.version, land: p.desc.land, message: std.num.min(p.desc.limits.message, 0xffffff).to_u32(), at, id }
 }
 pub fn Handshake.run(mut w: Handshake) {
     let ask: [u8] = w.ask[ASK_KEY..ASK_KEY + 32]
@@ -282,15 +285,16 @@ pub fn Handshake.run(mut w: Handshake) {
         w.reply = word(REFUSE, ask, b"\x02")
         return
     }
-    let theirs = std.bytes.load_u32_le(plain, 8)
-    let no = if plain[0..8] != w.tag[0..8] { "This server runs ${short(w.game)}, another game." } else if theirs < w.version { "This server runs version ${w.version} and you have version $theirs. Update the game." } else if theirs > w.version { "This server still runs version ${w.version} and you have version $theirs. Try again later." } else { "" }
+    let (theirs, land) = (std.bytes.load_u32_le(plain, 8), std.bytes.load_u64_le(plain, 12))
+    let (number, no): (u16, str) = if plain[0..8] != w.tag[0..8] { (NO_GAME, "This server runs ${short(w.game)}, another game.") } else if theirs < w.version { (NO_OLDER, "This server runs version ${w.version} and you have version $theirs. Update the game.") } else if theirs > w.version { (NO_NEWER, "This server still runs version ${w.version} and you have version $theirs. Try again later.") } else if land != 0 && w.land != 0 && land != w.land { (NO_LAND, "The land of this server is not the one your game has. Update the game.") } else { (0, "") }
     let said = std.bytes.Bytes.new()
     if no.is_empty() {
         said.push_byte(1)
         said.push_u32_le(w.id)
         said.push_u32_le(w.message)
     } else {
-        said.push_byte(0)
+        // Anything but 1 is a no.
+        said.push_byte((number & 255).to_u8())
         said.push_str(no)
     }
     let reply = zeros(9 + 32 + said.len() + SEAL)

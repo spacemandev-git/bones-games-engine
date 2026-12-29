@@ -1,0 +1,193 @@
+namespace logic
+
+// The counting in a fight of many against many, as a server does it: health with a shield, abilities that wait, threat, giving up, shares of a
+// reward. Whole numbers, and `tick` is a number that you count, 20 or 60 a second: hand the same one to all of them.
+//
+//     @derive(logic.State) struct Hero { id: u64, vital: logic.Vital, hands: logic.Hands = logic.Hands {} }
+//     @derive(logic.State) struct Foe { vital: logic.Vital, threat: logic.Threat = logic.Threat {} }
+//     const BLOW: logic.Ability = logic.Ability { id: 1, wait: 60, shared: 20 }        // at 20 ticks a second: again after 3 s, all others after 1 s
+//
+//     let _ = hero.hands.wish(BLOW, 8, tick)                       // a player pressed the key; up to 8 ticks too early is kept
+//     if hero.hands.due(tick) is .Some(a) { if near(hero, foe) {   // each tick
+//         hero.hands.used(a, tick)
+//         let lost = foe.vital.hurt(25, tick)
+//         foe.threat.add(hero.id, lost.all(), lost.health, tick)
+//     } }
+//
+// Not here, for every game has its own: how a blow is rolled, what armour does, who stands where and how far they reach.
+// For one hero whose health comes back by itself, `Health` is shorter. `Tally` shows what the numbers lead to.
+
+/// Health, and a shield that is used up before it. In whole numbers, so that every machine counts the same and nothing is lost between them.
+///
+///     let lost = foe.vital.hurt(30, tick)
+///     foe.threat.add(hero.id, lost.all(), lost.health, tick)
+///     if foe.vital.dead() { … }
+@derive(Copy, Eq, State) pub struct Vital {
+    pub now: u32 = 100
+    pub max: u32 = 100
+    pub shield: u32 = 0
+    /// The tick in which the shield is gone, whatever is left of it. Ticks are your own: 20 or 60 a second.
+    pub until: u64 = 0
+}
+/// What a hit really took. A hit of 50 on somebody who has 10 left takes 10.
+@derive(Copy, Eq) pub struct Lost { pub shield: u32 = 0, pub health: u32 = 0 }
+pub fn Lost.all(l: Lost) -> u32 { l.shield + l.health }
+pub fn Vital.of(max: u32) -> Vital { Vital { now: max, max } }
+pub fn Vital.dead(v: Vital) -> bool { v.now == 0 }
+/// What the shield still holds in this tick.
+pub fn Vital.cover(v: Vital, tick: u64) -> u32 { if tick < v.until { v.shield } else { 0 } }
+/// Takes `points`, from the shield first. The dead lose nothing more.
+pub fn Vital.hurt(mut v: Vital, points: u32, tick: u64) -> Lost {
+    if v.dead() { return Lost {} }
+    let cover = v.cover(tick)
+    let shield = std.num.min(points, cover)
+    let health = std.num.min(points - shield, v.now)
+    v.shield = cover - shield
+    v.now -= health
+    Lost { shield, health }
+}
+/// Gives back up to `points`, and answers how many it really were. It does not raise the dead: set `now` for that.
+pub fn Vital.heal(mut v: Vital, points: u32) -> u32 {
+    if v.dead() || v.now >= v.max { return 0 }
+    let n = std.num.min(points, v.max - v.now)
+    v.now += n
+    n
+}
+/// Lays a shield on for `ticks`. They do not add up: the one that holds more counts. False when that is the one already there.
+pub fn Vital.guard(mut v: Vital, points: u32, ticks: u32, tick: u64) -> bool {
+    if v.dead() || points < v.cover(tick) { return false }
+    v.shield = points
+    v.until = tick + ticks.to_u64()
+    true
+}
+
+/// What somebody can do, with the ticks until it can be done again.
+@derive(Copy, Eq, State) pub struct Ability {
+    /// A number of yours.
+    pub id: u32 = 0
+    /// Ticks until this one may be used again.
+    pub wait: u32 = 0
+    /// Ticks in which no other may be used after it. 0: it stops no other, and none stops it: a potion, a parry.
+    pub shared: u32 = 0
+}
+@derive(Copy, State) struct Ready { id: u32 = 0, at: u64 = 0 }
+/// Who has which ability ready, and the one that waits. A key pressed a moment too early is not lost, which players over a slow line need most:
+/// the wish is kept and done in the first tick in which it can be.
+///
+///     hero.hands.wish(BLOW, 8, tick)                          // a player asks; at most 8 ticks too early
+///     if hero.hands.due(tick) is .Some(a) {                   // each tick
+///         if in_reach(hero, foe) { hero.hands.used(a, tick); … } else { tell(hero, "too far away") }
+///     }
+@derive(State) pub struct Hands { ready: Vec<Ready> = [], free: u64 = 0, next: Option<Ability> = .None }
+/// The first tick in which it can be used.
+pub fn Hands.when(h: Hands, a: Ability) -> u64 {
+    let at: u64 = if a.shared > 0 { h.free } else { 0 }
+    for r in h.ready { if r.id == a.id { at = std.num.max(at, r.at) } }
+    at
+}
+/// Asks for an ability: now, or up to `early` ticks before it is ready. False when it is too early; the wish before it then stays. A later wish
+/// takes the place of an earlier one, so nobody can pile them up.
+pub fn Hands.wish(mut h: Hands, a: Ability, early: u32, tick: u64) -> bool {
+    if h.when(a) > tick + early.to_u64() { return false }
+    h.next = .Some(a)
+    true
+}
+/// The wish whose time has come, once. Whether it can be done, with the target near and alive, is yours to say; then call `used`.
+pub fn Hands.due(mut h: Hands, tick: u64) -> Option<Ability> {
+    let .Some(a) = h.next else { return .None }
+    if h.when(a) > tick { return .None }
+    h.next = .None
+    .Some(a)
+}
+/// It was used: from now on it waits, and with it the others.
+pub fn Hands.used(mut h: Hands, a: Ability, tick: u64) {
+    h.ready.retain { r => r.at > tick && r.id != a.id }
+    if a.wait > 0 { h.ready.push(Ready { id: a.id, at: tick + a.wait.to_u64() }) }
+    if a.shared > 0 { h.free = tick + a.shared.to_u64() }
+}
+/// Forgets the wish: the target died, or the player walked away.
+pub fn Hands.forget(mut h: Hands) { h.next = .None }
+
+/// Somebody who fights against this foe. `threat` draws its anger, `worth` is their part in the reward.
+@derive(Copy, Eq, State) pub struct Rival { pub who: u64 = 0, pub threat: u64 = 0, pub worth: u64 = 0 }
+/// Whom a foe goes for, among many, and who has earned what when it falls. `who` is a number of yours, one for each player.
+///
+///     foe.threat.add(hero.id, lost.all() * 3, lost.health, tick)       // one with a shield draws three times the anger
+///     foe.threat.add(healer.id, healed / 2, healed / 2, tick)          // healing counts, too
+///     let target = foe.threat.target({ who => alive_and_near(who) })   // each tick
+///     if foe.threat.quiet(tick) > 200 || far_from_home { foe.threat.clear(); … }       // it gives up: walk home, be whole again
+///     for (who, xp) in foe.threat.shares(90) { … }                     // it fell
+@derive(State) pub struct Threat {
+    pub rivals: Vec<Rival> = []
+    /// The one it goes for now.
+    pub on: Option<u64> = .None
+    last: u64 = 0
+}
+/// Somebody did something to it, or for those who fight it.
+pub fn Threat.add(mut t: Threat, who: u64, threat: u32, worth: u32, tick: u64) {
+    t.last = tick
+    for r in mut t.rivals { if r.who == who {
+        r.threat += threat.to_u64()
+        r.worth += worth.to_u64()
+        return
+    } }
+    t.rivals.push(Rival { who, threat: threat.to_u64(), worth: worth.to_u64() })
+}
+/// The one to go for, among those of whom `can` says yes: the one it is on, until another has drawn a tenth more, so it does not run to and fro
+/// between two. Of equals the one who came first. `.None` when nobody is there.
+pub fn Threat.target(mut t: Threat, can: |u64| -> bool) -> Option<u64> {
+    let (now, best): (Option<Rival>, Option<Rival>) = (.None, .None)
+    for r in t.rivals {
+        if !can(r.who) { continue }
+        if t.on is .Some(w) && w == r.who { now = .Some(r) }
+        if best is .Some(b) && r.threat <= b.threat { continue }
+        best = .Some(r)
+    }
+    if now is .Some(n) && best is .Some(b) && b.threat <= n.threat + n.threat / 10 { best = now }
+    t.on = if best is .Some(b) { .Some(b.who) } else { .None }
+    t.on
+}
+/// Draws it to somebody at once, as a taunt does: they have as much threat as the first from now on, and it goes for them.
+pub fn Threat.draw(mut t: Threat, who: u64, tick: u64) {
+    let most: u64 = 0
+    for r in t.rivals { most = std.num.max(most, r.threat) }
+    t.add(who, 0, 0, tick)
+    for r in mut t.rivals { if r.who == who { r.threat = most } }
+    t.on = .Some(who)
+}
+/// Ticks since anybody did anything to it; 0 when nobody fights it.
+pub fn Threat.quiet(t: Threat, tick: u64) -> u64 { if t.rivals.is_empty() || tick < t.last { 0 } else { tick - t.last } }
+/// Somebody left the world. Who only died or ran stays: `target` leaves them out, and their share is still theirs.
+pub fn Threat.leave(mut t: Threat, who: u64) {
+    t.rivals.retain { r => r.who != who }
+    if t.on is .Some(w) && w == who { t.on = .None }
+}
+pub fn Threat.clear(mut t: Threat) { t = Threat {} }
+/// Divides `reward` by what each was worth, in whole numbers that together are exactly `reward`; what does not divide goes to those whose part
+/// was cut most, of equals to the one who came first. Who was worth nothing gets nothing and is left out; empty when nobody was worth anything.
+pub fn Threat.shares(t: Threat, reward: u32) -> Vec<(u64, u32)> {
+    // Halved together until the products below cannot run over.
+    let (sum, half): (u64, u64) = (0, 1)
+    for r in t.rivals { sum += r.worth }
+    while sum / half > 0x7fff_ffff { half *= 2 }
+    let parts = [(r.who, std.num.max(r.worth / half, 1)) for r in t.rivals if r.worth > 0]
+    if parts.is_empty() { return [] }
+    let all: u64 = 0
+    for p in parts { all += p.1 }
+    let (out, cut, left): (Vec<(u64, u32)>, Vec<u64>, u64) = ([], [], reward.to_u64())
+    for p in parts {
+        let whole = reward.to_u64() * p.1 / all
+        out.push((p.0, whole.to_u32()))
+        cut.push(reward.to_u64() * p.1 % all + 1)
+        left -= whole
+    }
+    while left > 0 {
+        let k: u64 = 0
+        for j in 1..cut.len() { if cut[j] > cut[k] { k = j } }
+        out[k].1 += 1
+        cut[k] = 0
+        left -= 1
+    }
+    out.retain { p => p.1 > 0 }
+    out
+}

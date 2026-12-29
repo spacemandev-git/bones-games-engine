@@ -38,7 +38,10 @@ const REC_MAIL: u8 = 4
 const REC_TICK: u8 = 5
 const REC_START: u8 = 6
 const REC_WISHES: u8 = 7
-const REC_VERSION: u64 = 1
+/// Before a tick in another second than the one before.
+const REC_NOW: u8 = 8
+/// 2 has REC_NOW. 1 is still read: there `Store.now` stays at the second in which the part began.
+const REC_VERSION: u64 = 2
 /// Seconds of it that may wait for the disk.
 const REC_WAITS: u64 = 20
 /// Records of the store that belong to `realm` itself: password hashes, tickets, addresses. They are never in a recording.
@@ -49,6 +52,8 @@ fn ours(key: str) -> bool { OURS.any({ p => key.starts_with(p) }) }
 struct Journal {
     on: bool = false
     words: bool = false
+    /// The time of day as it was written down last.
+    now: u64 = 0
     out: std.bytes.Bytes = std.bytes.Bytes.new()
     intake: net.Intake = net.Intake {}
     /// Records of the store that changed since the last piece.
@@ -95,6 +100,13 @@ fn role_of(r: Role) -> u8 {
         .Moderator => 1
         .Admin => 2
     }
+}
+/// First in a tick.
+fn Journal.time(mut j: Journal, now: u64) {
+    if !j.on || now == j.now { return }
+    j.now = now
+    j.out.push_byte(REC_NOW)
+    net.put_varint(mut j.out, now)
 }
 fn Journal.person(mut j: Journal, what: u8, uid: u32) {
     if !j.on { return }
@@ -187,7 +199,9 @@ pub fn ReelDesk.shut(d: ReelDesk) { d.work.close() }
 
 /// The beginning of a run: the store as it was read, as far as it may be kept, and what the first part begins with.
 fn Gate.first_part<W: World>(mut g: Gate, w: W, mut store: Store, d: RealmDesc, wall: u64) -> (Reel, Reel) {
-    let j = Journal { on: true, words: d.record.words }
+    // What `World.open` sees too.
+    store.now = wall
+    let j = Journal { on: true, words: d.record.words, now: wall }
     let rows: Vec<Write> = []
     for i in 0..store.rows.len() {
         let key = store.rows.keys_view()[i]
@@ -199,16 +213,16 @@ fn Gate.first_part<W: World>(mut g: Gate, w: W, mut store: Store, d: RealmDesc, 
     store.taped = true
     store.tap.clear()
     g.journal = j
-    (.Second { rows, bytes: [] }, .Part { head: g.head_of(store, d, true, wall) })
+    (.Second { rows, bytes: [] }, .Part { head: g.head_of(store, d, true) })
 }
-fn Gate.head_of(g: Gate, store: Store, d: RealmDesc, first: bool, wall: u64) -> Vec<u8> {
+fn Gate.head_of(g: Gate, store: Store, d: RealmDesc, first: bool) -> Vec<u8> {
     let b = std.bytes.Bytes.new()
     b.push_byte(REC_START)
     net.put_varint(mut b, REC_VERSION)
     net.put_piece(mut b, std.bytes.of_str(d.game))
     net.put_varint(mut b, d.version.to_u64())
     net.put_varint(mut b, d.tick_rate.to_u64())
-    net.put_varint(mut b, wall)
+    net.put_varint(mut b, store.now)
     b.push_byte(if first { 1 } else { 0 })
     b.push_byte(if d.record.words { 1 } else { 0 })
     net.put_varint(mut b, g.server.tick.to_u64())
@@ -224,10 +238,10 @@ fn Gate.second(mut g: Gate) -> Reel {
     .Second { rows: std.mem.take(mut g.journal.rows), bytes }
 }
 /// A new part, with everything the world knows. `.None`: it gives no such thing, or it may not be kept. What `second` gives now belongs before it.
-fn Gate.next_part<W: World>(mut g: Gate, w: W, store: Store, d: RealmDesc, wall: u64) -> Option<Reel> {
+fn Gate.next_part<W: World>(mut g: Gate, w: W, store: Store, d: RealmDesc) -> Option<Reel> {
     let state = W.save(w)
     if state.is_empty() || !W.record(w, .State, mut state, d.record.words) { return .None }
-    let head = std.bytes.Bytes.from_vec(g.head_of(store, d, false, wall))
+    let head = std.bytes.Bytes.from_vec(g.head_of(store, d, false))
     net.put_piece(mut head, state)
     net.put_piece(mut head, g.server.keep())
     g.journal.intake = net.Intake {}
@@ -261,7 +275,7 @@ pub fn Realm.reel<W: World>(mut r: Realm, w: W, mut store: Store, desk: ReelDesk
         r.part_at = began + std.num.max(r.desc.record.part, 10) * 1000000000
         r.piece_at = began + 1000000000
         full = desk.work.try_send(r.gate.second()) is .Err(_)
-        if r.gate.next_part(w, store, r.desc, wall_now()) is .Some(p) { full = desk.work.try_send(move p) is .Err(_) || full }
+        if r.gate.next_part(w, store, r.desc) is .Some(p) { full = desk.work.try_send(move p) is .Err(_) || full }
     } else if began >= r.piece_at {
         r.piece_at = began + 1000000000
         full = desk.work.try_send(r.gate.second()) is .Err(_)

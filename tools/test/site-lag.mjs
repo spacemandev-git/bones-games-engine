@@ -60,7 +60,7 @@ const cache = join(homedir(), 'Library/Caches/ms-playwright'), exe = chrome || (
 if (!exe) { console.error('no Chromium found: set CHROME to a browser with WebGPU'); process.exit(1) }
 const base = `http://127.0.0.1:${srv.address().port}/`
 for (const name of names) {
-  for (const f of ['game.wasm.gzip', 'game.threads.wasm.gzip']) try { files(`/demo/${name}/${f}`) } catch {} // packed before the clock runs
+  try { files(`/demo/${name}/game.wasm.gzip`) } catch {} // packed before the clock runs
   const profile = fresh(); if (opt.forget) { if (!/\/C\/+com\.[\w.]+\.helper\/?$/.test(opt.forget)) throw Error('not the cache of a browser: ' + opt.forget); rmSync(opt.forget, { recursive: true, force: true }) }
   for (let visit = 1; visit <= +visits; visit++) {
     const args = ['--window-position=0,25', `--window-size=${width},${height + 90}`, '--no-first-run', '--disable-dawn-features=timestamp_quantization', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-features=CalculateNativeWinOcclusion', ...(uncapped ? ['--disable-gpu-vsync', '--disable-frame-rate-limit'] : []), ...(headless ? ['--headless=new', '--enable-gpu'] : [])]

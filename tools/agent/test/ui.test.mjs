@@ -3,7 +3,7 @@ import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { ROOT, Session, lock } from '../core.mjs'
+import { ROOT, Session } from '../core.mjs'
 import { misread } from '../recipes.mjs'
 import { create, kinds } from '../build.mjs'
 import { UI, graft, ready, screenNames, shapes } from '../ui.mjs'
@@ -37,6 +37,22 @@ test('the names a screen may use are read from the code of the game', () => {
   assert.match(head, /^Thing name:text icon:text kind:word\(Food\|Tool\) count:num$/m); assert.match(head, /^Bag coins:num things:list\(Thing\) best:group\(Thing\)$/m); assert.match(head, /^screen bag Bag$/m); assert.match(head, /^actions eat$/m)
   assert.equal(lost.length, 1); assert.match(lost[0], /a\.blood:16 screen: there is no assets\/shop\.ui; there is: bag/)
 })
+test('a field and a list of one name are told apart, and names asked for in a loop count as asked', () => {
+  const types = '@derive(ui.Shown) pub struct Quest { name: str }\n@derive(ui.Shown) pub struct Quests { quests: Vec<Quest> = [], done: u32 = 0 }\n', game = (fields, shown, ask) => `namespace a\n${types}struct Book { quests: Quests }\n${fields}\nfn Game.go(mut g: Game) {\n    g.screens.show(mut g.k, "log", ${shown})\n    ${ask}\n}\n`
+  const ui = 'window "Log"\n  list quests\n    slot icon={name} does=take right=menu over=seen\n'
+  for (const [fields, shown] of [['struct Game {\n    quests: Quests\n}', 'g.quests'], ['struct Game { quests: Quests, screens: kit.Screens }', 'g.quests'], ['struct Game {\n    quests: Quest\n    book: Option<Book>\n}', 'g.book.quests']]) {
+    write({ 'a.blood': game(fields, shown, 'if g.screens.did("menu") is .Some(i) { }\n    if g.screens.over("seen") is .Some(i) { }\n    if g.screens.did("tame") is .Some(i) { }'), 'assets/log.ui': ui, 'assets/things.json': JSON.stringify({ frames: { 'ice.png': {}, fire: {} } }), 'assets/bread.png': '' }); const { head, lost } = screenNames(G)
+    assert.match(head, /^screen log Quests$/m, fields); assert.match(head, /^actions menu seen tame$/m); assert.match(head, /^pictures bread things:ice things:fire$/m); assert.equal(lost.length, 1, lost.join('\n')); assert.match(lost[0], /has does=tame; there is: take menu/)
+  }
+  write({ 'a.blood': game('struct Game { quests: Quests }', 'g.quests', 'for w in ["take", "menu"] { if g.screens.did(w) is .Some(i) { } }\n    if g.screens.over("seen") is .Some(i) { }'), 'assets/log.ui': ui }); const { head, lost } = screenNames(G); assert.doesNotMatch(head, /^actions/m); assert.deepEqual(lost, [])
+})
+test('a screen is looked at and checked in a theme of the game, from a file', async () => {
+  write({ 'assets/mine.theme': 'theme Mine\nsurface #203018\naccent #ffcc33\n', 'assets/bad.theme': 'theme Bad\naccent golden\n', 'assets/a.ui': 'window "A"\n  text "One"\n' }); const at = f => `games/${G}/assets/${f}`, out = 'build/ui-theme-test.png'
+  const r = await UI.ui.run(ctx, { do: 'look', what: at('a.ui'), theme: `${at('mine.theme')},Comic`, out }), p = load(join(ROOT, out)); rmSync(join(ROOT, out)); assert.ok(r.ok, r.text); assert.ok(p.w > 2560)
+  const c = await UI.ui.run(ctx, { do: 'check', what: at('a.ui'), theme: at('mine.theme') }); assert.ok(c.ok, c.text); assert.match(c.text, /mine\.theme/)
+  const b = await UI.ui.run(ctx, { do: 'check', what: at('a.ui'), theme: at('bad.theme') }); assert.ok(!b.ok); assert.match(b.text, /line 2: `accent golden`: it takes a colour/)
+  await assert.rejects(UI.ui.run(ctx, { do: 'look', what: at('a.ui'), theme: at('none.theme') }), /there is no file/)
+})
 test('a wrong word in a screen or a theme is told with its line, all at once', async () => {
   write({
     'a.blood': CODE.replace('    g.screens.show(mut g.k, "shop", g.bag)\n', '    if g.screens.did("drink") is .Some(i) { }\n') + 'const T: ui.Theme = kit.KitDesc { theme: """\n    theme Mine\n    accent golden\n    buton Lip\n    """ }\nconst U: str = kit.KitDesc { theme: "Paper" }\n',
@@ -56,8 +72,7 @@ test('a slip in what a screen shows while playing is told: a key, an entity, a l
   for (const l of [/play\.ui:4 screen: .*binds no key `kast`.*did you mean `cast`/, /play\.ui:5 screen: .*`nmae`.*did you mean `name`/, /play\.ui:5 screen: .*binds no key `tols`.*`tools`/, /play\.ui:6 screen: the scene has no entity `doors`; did you mean `door`/, /play\.ui:9 screen: there is no icon `skul`; did you mean `skull`/, /a\.blood:7 screen: no screen has does=jump/]) assert.match(all, l)
   assert.equal(all.split('\n').length, 6, all)
 })
-// While a screen is half in, the game does not load, and the compiler reads every folder in games/ before it builds one: the lock of the builds keeps other tests' builds out for that tenth of a second.
-test('every ready screen goes into every kit starter, once, and tells what is in the way', () => lock('compiler', async () => {
+test('every ready screen goes into every kit starter, once, and tells what is in the way', () => {
   const all = ready(); assert.ok(Object.keys(all).length >= 3); for (const [n, e] of Object.entries(all)) { assert.ok(e.about && e.blood, n); assert.match(e.ui, new RegExp(`^screen ${n}\\b`, 'm')) }
   for (const k of Object.keys(kinds())) {
     rmSync(dir, { recursive: true, force: true }); create(G, k, [], [], true); const src = readFileSync(join(dir, G + '.blood'), 'utf8'); if (!/\bkit\.Kit\b/.test(src) || !/\bfn frame\(mut g: Game\)/.test(src)) continue
@@ -69,7 +84,7 @@ test('every ready screen goes into every kit starter, once, and tells what is in
     const { head, lost } = screenNames(G); assert.deepEqual(lost, [], k); for (const [n, t] of [['bag', 'Bag'], ['shop', 'Shop'], ['skills', 'Skills'], ['abilities', 'Abilities'], ['hud', 'Hud'], ['chest', 'Chest']]) assert.match(head, new RegExp(`^screen ${n} ${t}$`, 'm'), `${k} ${n}`)
     assert.throws(() => graft(G, 'bag', 'bag', all.bag), /already/)
   }
-}))
+})
 test('the ready screens are in order in every theme and size, and are drawn with their sample', async () => {
   for (const n of Object.keys(ready())) { const r = await UI.ui.run(ctx, { do: 'check', what: n }); assert.ok(r.ok, r.text) }
   const r = await UI.ui.run(ctx, { do: 'look', what: 'bag', theme: 'Comic,Neon', size: 'phone', out: 'build/ui-test.png' }), p = load(join(ROOT, 'build/ui-test.png')); rmSync(join(ROOT, 'build/ui-test.png')); assert.ok(r.ok, r.text); assert.ok(p.w > 860 && p.h > 930)

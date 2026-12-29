@@ -1,15 +1,15 @@
-// node tools/web-paths.mjs GAME… [--paths=webgpu,webgl2,software] [--seconds=6] [--size=1280x720] [--query=…] [--free] [--table]: how fast web builds (tools/build-web.sh GAME) play on the three ways a
+// node tools/web-paths.mjs GAME… [--paths=webgpu,webgl2,software] [--seconds=6] [--size=1280x720] [--query=…] [--free] [--table] [--from=build/web]: how fast web builds (tools/build-web.sh GAME) play on the three ways a
 // browser can draw: WebGPU, WebGL2 on the graphics card, and WebGL2 drawn by the processor alone. The game settles for so many seconds, then counts for as many. One after the other: leave the machine alone.
 // --free lets the browser draw faster than the screen shows, so that two ways above 60 pictures a second can be told apart; fix the quality with it: --query=BONES_QUALITY=2. --table ends with a table for a page.
 import { createServer } from 'node:http'; import { readFileSync, existsSync } from 'node:fs'; import { join, extname } from 'node:path'
 import { launch, ISOLATED } from './browser.mjs'
 const args = process.argv.slice(2), games = args.filter(a => !a.startsWith('--')), opt = (k, d) => args.find(a => a.startsWith(`--${k}=`))?.slice(k.length + 3) ?? d
-const paths = opt('paths', 'webgpu,webgl2,software').split(','), seconds = +opt('seconds', 6), [width, height] = opt('size', '1280x720').split('x').map(Number), query = opt('query', '')
+const paths = opt('paths', 'webgpu,webgl2,software').split(','), seconds = +opt('seconds', 6), [width, height] = opt('size', '1280x720').split('x').map(Number), query = opt('query', ''), from = opt('from', 'build/web')
 if (!games.length || paths.some(p => !['webgpu', 'webgl2', 'software'].includes(p))) { console.error(readFileSync(import.meta.filename, 'utf8').split('\n').slice(0, 2).join('\n')); process.exit(2) }
 const more = args.includes('--free') ? ['--disable-frame-rate-limit', '--disable-gpu-vsync'] : [], cells = {}
-for (const g of games) if (!existsSync(`build/web/${g}/game.wasm`)) { console.error(`build/web/${g} is not there. Do: tools/build-web.sh ${g}`); process.exit(2) }
+for (const g of games) if (!existsSync(`${from}/${g}/game.wasm`)) { console.error(`${from}/${g} is not there. Do: tools/build-web.sh ${g}`); process.exit(2) }
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }
-const srv = createServer((q, r) => { try { const p = decodeURIComponent(new URL(q.url, 'http://x').pathname); if (p.includes('..')) throw 0; const f = join('build/web', p.endsWith('/') ? p + 'index.html' : p), b = readFileSync(f)
+const srv = createServer((q, r) => { try { const p = decodeURIComponent(new URL(q.url, 'http://x').pathname); if (p.includes('..')) throw 0; const f = join(from, p.endsWith('/') ? p + 'index.html' : p), b = readFileSync(f)
   for (const k in ISOLATED) r.setHeader(k, ISOLATED[k]); r.setHeader('content-type', mime[extname(f)] ?? 'application/octet-stream'); r.end(b) } catch { r.statusCode = 404; r.end() } }).listen(0, '127.0.0.1')
 await new Promise(r => srv.once('listening', r)); const rest = ms => new Promise(r => setTimeout(r, ms)), mid = v => v.sort((a, b) => a - b)[v.length >> 1]
 const LIMIT = 60 // seconds until the first picture

@@ -30,6 +30,7 @@ if held.wheels() { … } else { app.log("level: $name: ${held.missing("cars")}")
 | `dressing` | people of `cast` whose near model comes later: without it all at once | | `.actor(`, `.cast(`, `npc` |
 | `gear`, `forged` | people who change what they wear and hold, `Actor.equip` of `kit`; such things from files | 65, 24 packed | `.equip(`, `.wear(mut`, `k.gear`, `gear.txt`, a block `gear`, `npc wears=`; a line with `= file` in it. Mods alone do not bring them; where the game has `gear`, they bring `forged` and `crafted` |
 | `crafted` | things from recipes of `model` that are not made ready when the game is built | 380 packed | `k.gear =`, a list in the code; as above |
+| `tuning` | edits of a running scene: `Level.edit`, `Level.open_with` | 83 | `.edit(`, `open_with(` |
 | `hits` | `Kit.hit`: blows that are felt | 57 | `kit.Hit`, `.hits(`, `.landing(` |
 | `scenes` | no code: without it the kit compiles nothing for scenes, effects and pools when it starts | 0 | `.show(`, `open_scene`, `open_view`, `gfx`, `.frame` |
 | `effects` | effects from words, `vfx` | | `.effect(`, a block `effect` |

@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { ROOT, Session } from '../core.mjs'
+import { scratch } from './scratch.mjs'
 import { build } from '../build.mjs'
 import { OPS } from '../ops.mjs'
 import { named, flickering, faulty } from '../preflight.mjs'
@@ -110,13 +111,15 @@ test('recording is a tool, and says what it needs', async () => {
   assert.ok((await tool('record', { game: 'no_such_game' })).bad); assert.ok((await tool('record', { check: '/etc' })).bad)
 })
 test('a file with another time and the same content builds no program again', async () => {
-  const ctx = { session: new Session('test-stamp') }, f = join(ROOT, 'games/model_demo/package.blood'), was = statSync(f); let said = 0; ctx.progress = () => said++
+  const ctx = { session: new Session('test-stamp') }, f = join(ROOT, 'games/model_demo/package.blood'), was = statSync(f), more = join(ROOT, 'engine/realm', `stamp-${process.pid}.txt`); let said = 0; ctx.progress = () => said++
   try {
     const exe = await build(ctx, 'model_demo', false), made = statSync(exe).mtimeMs; said = 0
     utimesSync(f, new Date(), new Date()); assert.equal(await build(ctx, 'model_demo', false), exe); assert.equal(statSync(exe).mtimeMs, made); assert.equal(said, 0)
+    // Nor does an edit in a package that the game is not made of.
+    writeFileSync(more, 'x'); assert.equal(await build(ctx, 'model_demo', false), exe); assert.equal(said, 0)
     // What it was built from is not what is there: it is built.
     writeFileSync(ctx.session.path('stamps', 'model_demo-native'), 'older\nother'); await build(ctx, 'model_demo', false); assert.ok(said > 0)
-  } finally { utimesSync(f, was.atime, was.mtime); rmSync(ctx.session.dir, { recursive: true, force: true }) }
+  } finally { rmSync(more, { force: true }); utimesSync(f, was.atime, was.mtime); rmSync(ctx.session.dir, { recursive: true, force: true }) }
 })
 test('look tells what every part costs only when it is asked, and draws small, as a draft, or large', async () => {
   const f = 'games/start_third/assets/crate.txt', look = more => tool('model', { do: 'look', what: f, ...more }), plain = await look({}), asked = await look({ lods: '0.4' }), draft = await look({ draft: true }), large = await look({ large: true })
@@ -297,6 +300,16 @@ test('a character comes from words, is drawn, checked, and a slip is named with 
   const r = await c({ do: 'random', what: '2', look: 'facet', seed: 5, save: 'build/make-test/folk.txt' }); assert.ok(!r.bad, r.text); assert.equal(r.pictures, 1); assert.match(readFileSync(join(dir, 'folk.txt'), 'utf8'), /=== [\s\S]*look facet[\s\S]*=== /)
   assert.match((await c({ do: 'text', what: 'ranger' })).text, /cloak/); assert.ok((await c({ do: 'film', what: 'nobody_here' })).bad)
 })
+test('a figure from a file is kept with its levels, checked, filmed in moves of one\'s own and looked at beside another', async () => {
+  const c = args => tool('character', args), glb = 'build/make-test/three.glb', kept = 'build/make-test/three.cast'
+  const e = await c({ do: 'export', what: 'look facet; hair crop; wear tshirt; wear jeans', lods: true, save: glb }); assert.ok(!e.bad, e.text)
+  const k = await c({ do: 'keep', what: glb, save: kept }); assert.ok(!k.bad, k.text); assert.match(k.text, /^kept build\/make-test\/three\.cast: 3 levels, \d+ joints/); assert.match(k.text, /cast\.from_store/)
+  const s = await c({ do: 'sheet', what: `${glb},${kept}`, view: 'three:0,three:2,top,behind' }); assert.ok(!s.bad, s.text); assert.equal(s.pictures, 1)
+  const h = await c({ do: 'check', what: kept }); assert.match(h.text, /\d+ \/ \d+ \/ \d+ triangles near, middle and far, \d+ joints/); assert.match(h.text, /not for files/); assert.doesNotMatch(h.text, /the studio failed/)
+  writeFileSync(join(dir, 'moves.txt'), '=== bow\n0 idle; 0.5 spine lean 40; 1 idle\n=== salute\n0 idle; 0.4 arm_r up 80; 1 idle\n')
+  const m = await c({ do: 'film', what: kept, move: 'build/make-test/moves.txt:salute', frames: 2 }); assert.ok(!m.bad, m.text); assert.match(m.text, /moves of the file: bow 1\.0 s, salute 1\.0 s/)
+  assert.match((await c({ do: 'sheet', what: `${glb},ranger` })).text, /cannot be mixed/)
+})
 test('a character leaves as a file and is taken in again under other names', async () => {
   const c = args => tool('character', args), glb = 'build/make-test/guest.glb', e = await c({ do: 'export', what: 'look facet\nhair crop\nwear tshirt\nwear jeans', move: 'wave', save: glb }); assert.ok(!e.bad, e.text); assert.match(e.text, /1 clips/)
   // Walking and running are no clips of a person: said so, with what to do, before anything is built. Lines of a recipe may stand on one line.
@@ -315,7 +328,7 @@ test('a character leaves as a file and is taken in again under other names', asy
   const wrong = await c({ do: 'sheet', what: glb, view: 'three' }); assert.ok(wrong.bad); assert.match(wrong.text, /line 1 of the table.*did you mean "rig:LeftArm"/)
 })
 test('a new character is a game that compiles', async () => {
-  const g = 'make_test_hero', d = join(ROOT, 'games', g); assert.ok(!existsSync(d)); try {
+  const g = scratch('hero'), d = join(ROOT, 'games', g); assert.ok(!existsSync(d)); try {
     const n = await tool('character', { do: 'new', what: g, look: 'painted' }); assert.ok(!n.bad, n.text); assert.match(readFileSync(join(d, 'hero.blood'), 'utf8'), /look painted/); assert.ok(!(await tool('check', {})).bad)
     assert.ok((await tool('character', { do: 'new', what: g })).bad)
   } finally { rmSync(d, { recursive: true, force: true }) }

@@ -1,26 +1,13 @@
 // Plays a web build in Chrome and says where the time went: tools/profile-web.mjs, `bones profile GAME --web` and the tests.
 // The numbers come from `window.bones.perf()` (engine/rhi/web/perf.js, docs/PERFORMANCE.md), and for a trace from the browser's own tracing.
-import { createServer } from 'node:http'
-import { readFileSync, realpathSync } from 'node:fs'
-import { join, extname, sep } from 'node:path'
-import { launch, everywhere, home, ISOLATED } from '../browser.mjs'
+import { launch, everywhere, home, ISOLATED, serve } from '../browser.mjs'
 import { Refusal, sleep } from './core.mjs'
 import { compile, fromFile, isFile, EV } from './script.mjs'
 import { stats } from './profile.mjs'
 
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }, PARTS = ['game', 'encode', 'upload', 'submit', 'present', 'host']
+const PARTS = ['game', 'encode', 'upload', 'submit', 'present', 'host']
 /// What is played when nobody says: past a title, then a walk with turns, and something for the hands.
 const WALK = 'press Enter, wait 0.3s, down W, look right 40 1.5s, press Space, look left 80 2s, hold D 0.7s, look right 40 1.5s, hold Shift 1.5s, click, hold A 0.7s, look left 30 1s, up W, hold S 1s'
-
-/// A web server for one folder, with the headers that let a game use several threads.
-export async function serve(dir) {
-  const root = realpathSync(dir), srv = createServer((q, r) => {
-    try {
-      const p = decodeURIComponent(new URL(q.url, 'http://x').pathname), f = realpathSync(join(root, p === '/' ? 'index.html' : p)); if (!f.startsWith(root + sep)) throw 0
-      const b = readFileSync(f); for (const k in ISOLATED) r.setHeader(k, ISOLATED[k]); r.setHeader('content-type', MIME[extname(f)] || 'application/octet-stream'); r.setHeader('cache-control', 'max-age=3600'); r.end(b)
-    } catch { r.statusCode = 404; r.end() }
-  }).listen(0, '127.0.0.1'); await new Promise(r => srv.once('listening', r)); return { home: `http://127.0.0.1:${srv.address().port}/`, close: () => srv.close() }
-}
 
 /// In the page: plays events of tools/agent/script.mjs as a keyboard and a mouse would send them, 60 ticks a second, again and again until `stop`.
 const PLAYER = ([events, length, [W, H]]) => {
@@ -45,7 +32,7 @@ export async function measure(dir, { seconds = 10, size = '1280x720', dpr = 1, q
   const [width, height] = size.split('x').map(Number), input = play === undefined ? compile(WALK) : isFile(play) ? fromFile(play) : compile(play), kept = input.events.filter(e => e.kind <= EV.wheel)
   // The driver keeps shaders of its own on the disk. On a first visit it has none.
   const was = process.env.__GL_SHADER_DISK_CACHE; if (cold) process.env.__GL_SHADER_DISK_CACHE = '0'
-  const old = /gpu=webgl2/.test(query), srv = await serve(dir), b = await launch(old, ['--enable-webgpu-developer-features', '--enable-precise-memory-info', '--disable-background-timer-throttling'], headed); if (cold) { if (was === undefined) delete process.env.__GL_SHADER_DISK_CACHE; else process.env.__GL_SHADER_DISK_CACHE = was }
+  const old = /gpu=webgl2/.test(query), srv = await serve(dir, { headers: { ...ISOLATED, 'cache-control': 'max-age=3600' } }), b = await launch(old, ['--enable-webgpu-developer-features', '--enable-precise-memory-info', '--disable-background-timer-throttling'], headed); if (cold) { if (was === undefined) delete process.env.__GL_SHADER_DISK_CACHE; else process.env.__GL_SHADER_DISK_CACHE = was }
   const stop = () => b.close().catch(() => {}); signal?.addEventListener('abort', stop)
   try {
     const context = await b.newContext({ viewport: { width, height }, deviceScaleFactor: dpr }), errors = [], address = `${srv.home}?${new URLSearchParams([...new URLSearchParams(query), ['BONES_PROFILE', '1'], ['BONES_OVERLAY', '0']])}`

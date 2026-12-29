@@ -5,6 +5,8 @@ Puts a list in order, with one copy of the work for all lists of a game. For eng
 ```blood
 sorting.by(mut rows) { a, b => if a.far < b.far { .Less } else if a.far > b.far { .Greater } else { .Equal } }
 sorting.few(mut times)        // numbers, a short list
+sorting.push(mut open, (cost, place))        // a heap, for the cheapest way through something
+let (cost, place) = sorting.pop(mut open)    // the least of it
 ```
 
 **Why.** `Vec.sort_by` brings about 10 kB of code for every type it is called with, and `sort` about as much for every type of number. `starter` had 24 copies, 202 kB of its `game.wasm`. Here the places are sorted and not the things, once for all; only the last step, which puts the things where they belong, knows their type.

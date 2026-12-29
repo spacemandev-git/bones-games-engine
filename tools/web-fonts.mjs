@@ -24,7 +24,7 @@ const themes = Object.fromEntries(readFileSync('engine/ui/theme.blood', 'utf8').
 // Only `letters:` takes the place of the theme's face; a face named for one clock or sign stands beside it.
 if (!texts.some(t => /\bletters:\s*"[^"]+"/.test(t)) && texts.some(t => /\bKit\.open\(|\.wear\(""\)/.test(t))) {
   const named = texts.flatMap(t => [...t.matchAll(/\btheme:\s*"([^"]+)"/g)]).map(m => m[1])
-  for (const k of named.length ? named.map(n => n.startsWith('old') ? '' : themes[n] ?? /(?:^|\\n)letters (\w+)/.exec(n)?.[1]) : Object.values(themes)) { const f = FACES.find(f => f.includes(k))?.[0]; if (f) worn.add(f) }
+  for (const k of named.length ? named.map(n => themes[n] ?? /(?:^|\\n)letters (\w+)/.exec(n)?.[1]) : Object.values(themes)) { const f = FACES.find(f => f.includes(k))?.[0]; if (f) worn.add(f) }
 }
 // A file that is no font, or is cut off, is said and left out; the pack of its name takes its place.
 const sound = b => b.length > 12 && [0x00010000, 0x4f54544f, 0x74727565, 0x74746366].includes(b.readUInt32BE(0)) && (b.readUInt32BE(0) === 0x74746366 || Array.from({ length: b.readUInt16BE(4) }, (_, i) => 12 + i * 16).every(r => r + 16 <= b.length && b.readUInt32BE(r + 8) + b.readUInt32BE(r + 12) <= b.length))

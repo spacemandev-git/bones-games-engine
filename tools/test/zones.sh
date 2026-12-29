@@ -24,9 +24,9 @@ head -c 32 /dev/urandom >"$dir/realm.key"; chmod 600 "$dir/realm.key"
   done; echo "zone 5 zone5 apart play=${WAY:-udp}://127.0.0.1:$((port + 5)) link=127.0.0.1:$((port + 15))"; } >"$dir/zones.map"
 open() { "$ZONES_SERVER" --map "$dir/zones.map" --zone "zone$1" --data "$dir/$1" 2>>"$dir/$1.log" & eval "z$1=$!"; }
 for n in 1 2 3 4 5; do open $n; done
-# A new world waits for the disk several times before it opens, and a disk with much to do takes seconds for each: half a minute, as long as the zone lives.
+# A new world waits for the disk several times before it opens, and a disk with much to do takes seconds for each: two minutes, as long as the zone lives.
 for n in 1 2 3 4 5; do
-  i=0; while [ $i -lt 300 ] && ! grep -q '^key ' "$dir/$n.log" && eval "kill -0 \$z$n" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+  i=0; while [ $i -lt 1200 ] && ! grep -q '^key ' "$dir/$n.log" && eval "kill -0 \$z$n" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
   grep -q '^key ' "$dir/$n.log" || { cat "$dir"/*.log; echo "zones: zone $n did not open, $((i / 10)) s after the one before it"; exit 1; }
 done; key=$(sed -n 's/^key //p' "$dir/1.log" | head -1)
 sleep 0.3; for n in 1 2 3 4 5; do eval "kill -0 \$z$n" || { cat "$dir/$n.log"; exit 1; }; done
