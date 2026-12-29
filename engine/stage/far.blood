@@ -31,8 +31,11 @@ const FAR_LABEL: str = """
 @fragment fn known_fs(i: O) -> BonesLabel { return bones_label(i.p, i.n, BONES_GROUND, BONES_GROUND, vec4f(i.w, 1)); }
 """
 fn far_vertices() -> Vec<rhi.VertexBuffer> { [rhi.VertexBuffer { stride: 24, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }] }] }
-struct Far { pipe: rhi.Pipeline, vb: rhi.Buffer, ib: rhi.Buffer, count: u32 }
-fn Far.new(f: gfx.Frame, m: geo.Mesh) -> Far needs { rhi.Host } {
+/// `slices`: a wedge of the land each, with points around it, for only what lies in the picture is drawn.
+struct Far { pipe: rhi.Pipeline, vb: rhi.Buffer, ib: rhi.Buffer, slices: Vec<Slice>, seen: Vec<bool> = [] }
+struct Slice { first: u32, count: u32, around: Vec<math.Vec3> }
+/// `cut`: how many indices each slice of the mesh has; they lie one behind the other. `row`: how many of these go once along its inner edge, and at the end along its outer one.
+fn Far.new(f: gfx.Frame, m: geo.Mesh, cut: u32, row: u32) -> Far needs { rhi.Host } {
     let n = m.vertex_count()
     let v: Vec<f32> = Vec.filled(n * 6, 0.0f32)
     for i in 0..n { for k in 0..3u64 {
@@ -40,15 +43,46 @@ fn Far.new(f: gfx.Frame, m: geo.Mesh) -> Far needs { rhi.Host } {
         v[i * 6 + 3 + k] = m.nrm[i * 3 + k]
     } }
     let s = rhi.shader("${gfx.PRELUDE}${FAR}")
+    let slices: Vec<Slice> = []
+    for at in 0..m.idx.len() / cut.to_u64() {
+        let first = at * cut.to_u64()
+        let (lo, hi) = (1.0e9f32, -1.0e9f32)
+        for i in m.idx[first..first + cut.to_u64()] {
+            let y = m.at(i.to_u64()).y
+            lo = lo.min(y)
+            hi = hi.max(y)
+        }
+        let around: Vec<math.Vec3> = []
+        for edge in [first, first + (cut - row).to_u64()] { for i in m.idx[edge..edge + row.to_u64()] {
+            let p = m.at(i.to_u64())
+            for y in [lo, hi] { around.push(math.Vec3.new(p.x, y, p.z)) }
+        } }
+        slices.push(Slice { first: first.to_u32(), count: cut, around: move around })
+    }
     Far {
-        vb: rhi.buffer_f32(v, rhi.BUF_VERTEX), ib: rhi.buffer_u32(m.idx, rhi.BUF_INDEX), count: m.idx.len().to_u32()
+        slices
+        vb: rhi.buffer_f32(v, rhi.BUF_VERTEX), ib: rhi.buffer_u32(m.idx, rhi.BUF_INDEX)
         pipe: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout], depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: far_vertices() })
     }
+}
+/// Finds the slices that may be in the picture. After `Frame.begin`.
+fn Far.look(mut m: Far, f: gfx.Frame) {
+    let v = f.view_proj
+    m.seen = [!all_beside(v, s.around) for s in m.slices]
+}
+/// Whether all these points lie beyond one and the same side of the picture.
+fn all_beside(v: math.Mat4, points: [math.Vec3]) -> bool {
+    let out = [true, true, true, true]
+    for p in points {
+        let q = v.mul_vec4(math.Vec4.new(p.x, p.y, p.z, 1.0))
+        for (k, on) in [(0u64, q.x < -q.w), (1u64, q.x > q.w), (2u64, q.y < -q.w), (3u64, q.y > q.w)] { out[k] = out[k] && on }
+    }
+    out[0] || out[1] || out[2] || out[3]
 }
 fn Far.draw(m: Far, mut c: rhi.Cmd) {
     c.pipeline(m.pipe)
     gfx.twin(mut c, m.pipe) { rhi.Twin { still: true, wgsl: "${FAR}${FAR_LABEL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, fs_entry: "known_fs", layouts: [], buffers: far_vertices() } } }
     c.vertices(0, m.vb, 0)
     c.indices(m.ib)
-    c.draw_indexed(m.count, 1, 0, 0, 0)
+    for i in 0..m.slices.len() { if m.seen[i] { c.draw_indexed(m.slices[i].count, 1, m.slices[i].first, 0, 0) } }
 }
