@@ -13,7 +13,7 @@
 
 // From the platform's side, see bones_plat.h there. The two know each other only by these.
 void bones_plat_card(int32_t (*open)(uint32_t, void *, void *, uint32_t, uint32_t), void (*resize)(uint32_t, uint32_t), void (*size)(uint32_t *, uint32_t *), int (*lost)(void), void (*present)(uint32_t beats));
-void bones_plat_card_move(int32_t (*move)(uint32_t kind, void *display, void *window)), bones_plat_card_idle(void (*idle)(void));
+void bones_plat_card_move(int32_t (*move)(uint32_t kind, void *display, void *window)), bones_plat_card_idle(void (*idle)(void)), bones_plat_card_wait(int (*wait)(float share, float density, const uint8_t *own, int w, int h));
 void bones_plat_rest(uint32_t us), bones_plat_making(void), bones_link_start(uint32_t pipelines, int drawn); double bones_plat_now_ms(void);
 void bones_fail(const char *fmt, ...);
 
@@ -206,11 +206,14 @@ static WGPUSurface surface_of(uint32_t kind, void *display, void *window) {
   WGPUSurfaceSourceAndroidNativeWindow an = { .chain = { .sType = WGPUSType_SurfaceSourceAndroidNativeWindow }, .window = window };
   const WGPUChainedStruct *of[] = { &me.chain, &hw.chain, &wl.chain, &xl.chain, &an.chain }; if (!kind || kind > sizeof of / sizeof *of) return NULL;
   WGPUSurfaceDescriptor d = { .nextInChain = (void *)of[kind - 1] }; WGPUSurface s = wgpuInstanceCreateSurface(instance(), &d); if (!s) fprintf(stderr, "[bones] window: the GPU cannot draw into it\n"); return s; }
+#include "waiting.h"
 // Not on phones: there the system shows a start picture until the first whole one (bones_cover).
 #if defined(__ANDROID__) || defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
 static void greet(void) {}
+static int await(float share, float density, const uint8_t *own, int w, int h) { (void)share; (void)density; (void)own; (void)w; (void)h; return 0; }
 #else
 static void greet(void);
+static int await(float share, float density, const uint8_t *own, int w, int h);
 #endif
 // Opens the card for a window, or without one (kind 0).
 static int32_t open_card(uint32_t kind, void *display, void *window, uint32_t w, uint32_t h) {
@@ -268,6 +271,12 @@ static int show(void) { WGPUSurfaceTexture st = { 0 }; wgpuSurfaceGetCurrentText
 static void greet(void) { if (!S || !D || lost) return; WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(D, NULL);
   WGPURenderPassColorAttachment c = { .view = ((TexRec *)T[TEX].p[1])->v, .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED, .loadOp = WGPULoadOp_Clear, .storeOp = WGPUStoreOp_Store, .clearValue = { 0.043, 0.043, 0.063, 1 } }; WGPURenderPassDescriptor d = { .colorAttachmentCount = 1, .colorAttachments = &c };
   WGPURenderPassEncoder r = wgpuCommandEncoderBeginRenderPass(e, &d); wgpuRenderPassEncoderEnd(r); wgpuRenderPassEncoderRelease(r); WGPUCommandBuffer b = wgpuCommandEncoderFinish(e, NULL); wgpuQueueSubmit(Q, 1, &b); wgpuCommandBufferRelease(b); wgpuCommandEncoderRelease(e); show(); }
+// The pictures after it, while the game makes its world: the ground again, then plain pixels into its middle. Nothing is waited for: a window that gives no place for them, as one that nobody sees, gets no more.
+static int await(float share, float density, const uint8_t *own, int w, int h) { static Waiting s; static WaitClock clock; static uint32_t for_w, for_h; if (!S || !D || lost) return 0; const double now = bones_plat_now_ms(); const float d = density > 0 ? density : 1, pw = (float)W / d, ph = (float)H / d; uint8_t *mine = NULL; const uint8_t *px;
+  if (own) { const float f = fminf(1, fminf(.8f * (float)W / ((float)w * d), .6f * (float)H / ((float)h * d))) * d; const int nw = (int)((float)w * f), nh = (int)((float)h * f); if (nw < 1 || nh < 1 || (uint32_t)nw > W || (uint32_t)nh > H || !(mine = malloc((size_t)nw * (size_t)nh * 4))) return 0; waiting_own(mine, nw, nh, own, w, h); px = mine; w = nw; h = nh; }
+  else { if (!s.out || for_w != W || for_h != H) { waiting_close(&s); for_w = W; for_h = H; if (!waiting_open(&s, d * fminf(.6f * pw, fminf(184 + .12f * pw, .75f * ph)))) return 0; } waiting_step(&s, &clock, now / 1000, share); px = s.out; w = s.w; h = s.h; if ((uint32_t)w > W || (uint32_t)h > H) return 0; }
+  WGPUTexelCopyTextureInfo to = { .texture = ((TexRec *)T[TEX].p[1])->t, .origin = { (W - (uint32_t)w) / 2, (H - (uint32_t)h) / 2, 0 } }; WGPUTexelCopyBufferLayout l = { .bytesPerRow = (uint32_t)w * 4, .rowsPerImage = (uint32_t)h }; WGPUExtent3D x = { (uint32_t)w, (uint32_t)h, 1 };
+  wgpuQueueWriteTexture(Q, &to, px, (size_t)w * (size_t)h * 4, &l, &x); free(mine); const int shown = show(); return shown && bones_plat_now_ms() - now < 60; }
 #endif
 // `beats`: so many beats of the screen it stands (see bones_plat_pace).
 static void make_rest(void);
@@ -595,5 +604,5 @@ void bones_gpu_write_buffer_u32(uint32_t b, uint32_t off, const uint32_t *p, siz
 void bones_gpu_write_texture_f32(uint32_t t, const uint32_t *r, size_t rn, const float *p, size_t n) { bones_gpu_write_texture(t, r, rn, (const uint8_t *)p, n * 4); }
 // Before anything opens a window, so that the platform has a card to open it for.
 static void idle(void) { if (D && !lost) { mark(); poll_gpu(1); pipes_keep(); } }
-__attribute__((constructor)) static void hand_over(void) { bones_plat_card(open_card, bones_gpu_resize, bones_gpu_size, bones_gpu_lost, bones_gpu_present); bones_plat_card_move(bones_gpu_move); bones_plat_card_idle(idle); }
+__attribute__((constructor)) static void hand_over(void) { bones_plat_card(open_card, bones_gpu_resize, bones_gpu_size, bones_gpu_lost, bones_gpu_present); bones_plat_card_move(bones_gpu_move); bones_plat_card_idle(idle); bones_plat_card_wait(await); }
 // The calls whose names begin with `bones_gpu_video_` are in film.c.

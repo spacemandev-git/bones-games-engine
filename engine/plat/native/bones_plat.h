@@ -15,6 +15,9 @@ void bones_link_start(uint32_t pipelines, int drawn);
 void bones_plat_making(void);
 // Whoever can wait until the card has finished all it was given says how.
 void bones_plat_card_idle(void (*idle)(void));
+// Whoever can paint a picture while a game starts says how: `share` of it is done, from 0 to 1, and `density` pixels are a point of the screen. `own` is a picture of the game's own, RGBA, or NULL for ours. False when
+// it is not worth going on: it took too long, or this picture stands and does not change.
+void bones_plat_card_wait(int (*wait)(float share, float density, const uint8_t *own, int w, int h));
 // Whoever can follow the picture into another window says how: with `window` NULL the old one goes, and nothing is shown until the next call brings one. 0 when that went well.
 void bones_plat_card_move(int32_t (*move)(uint32_t kind, void *display, void *window));
 // For films, engine/video/native/film.c: where a file of the game really lies, and how many samples the sound device holds that `queued` does not count.
