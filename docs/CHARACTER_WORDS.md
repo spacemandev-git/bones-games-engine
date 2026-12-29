@@ -15,12 +15,6 @@ Lengths are metres on a person of 1.86.
 
 **`colours`** Names for colours: any key is a name of your own, any value #rrggbb or a plain word such as navy. skin eyes hair lips main second trim cloak leather metal have a value without this line.
 
-**`drawn`** Draws somebody as an earlier version of Bones did: `drawn as=0.7` has the broad level shoulders, narrow cloaks, stiff skirts and wide arms of that time; `drawn as=0.8` the face, the hair and the body of low-poly people before 0.9, and with a `seed` the very person. 0.7 has those too.
-
-| | | |
-| --- | --- | --- |
-| `as` | 0.7, 0.8, now |  |
-
 **`seed N`** A believable person by chance: fills in body, face, hair and clothes that the recipe does not mention.
 
 | | | |

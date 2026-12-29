@@ -64,7 +64,7 @@ Flat pictures can be written as text, or come from an image file:
 ```blood
 let hero = b.sheet.add(sprite.Art.from_text([".r.", "rrr"], [("r", 0xd04040)]))
 ```
-Trees, walls, machines and figures that walk need no drawing at all: `sprite.Art` paints them from a few colours, `sprite.Doll` gives a figure with eight movements. [Painted pixel art](../RECIPES.md#painted-pixel-art) is the smallest example, [sprite](../../engine/sprite/README.md#painting-pixel-art) has them all, and `games/show_pixels` shows ten looks from four tones to 3D.
+Trees, walls, machines and figures that walk need no drawing at all: `sprite.Art` paints them from a few colours, `sprite.Doll` gives a figure with eight movements. [Painted pixel art](../RECIPES.md#painted-pixel-art) is the smallest example, [sprite](../../engine/sprite/README.md#painting-pixel-art) has them all, and [`show_pixels`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.9.0/games/show_pixels) of 0.9.0 shows ten looks from four tones to 3D.
 
 **5. Let it be tested.** `tools/bones playtest my_tiles` walks to every star. It cannot flee from glooms, though: it loses its hearts on the way, begins again without its stars, and then reports that the beacon was not reached.
 Offer it a calm world. In `frame`, near the end of the file, write this in the place of `while g.k.tick() { g.step() }`:
