@@ -14,8 +14,10 @@ import { chunks, shown } from './script.mjs'
 const ticks = pid => { const s = readFileSync(`/proc/${pid}/stat`, 'utf8'); return `${readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()} ${s.slice(s.lastIndexOf(')') + 2).split(' ')[19]}` }
 const WIN = process.platform === 'win32', began = pid => execFileSync('powershell', ['-NoProfile', '-Command', `(Get-Process -Id ${+pid}).StartTime.ToFileTimeUtc()`], { encoding: 'utf8' }).trim()
 const born = pid => { try { return process.platform === 'linux' ? ticks(pid) : WIN ? began(pid) : execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }).trim() } catch { return '' } }
+/// Without what a driver of Mesa for another graphics card says while all drivers are asked: it does not fit here, and nothing is wrong.
+export const quiet = log => log.replace(/^TU: error: .*VK_ERROR_INCOMPATIBLE_DRIVER.*\n?/gm, '')
 /// The whole of a log, from the first line: what goes wrong first is the cause. Of one that is too long, the first 6 MB and the last lines.
-export const wholeLog = r => { try { const b = readFileSync(r.log), n = 6 << 20; return b.length <= n ? b.toString('utf8') : `${b.toString('utf8', 0, n)}\n${b.toString('utf8', b.length - 200000)}` } catch { return '' } }
+export const wholeLog = r => { try { const b = readFileSync(r.log), n = 6 << 20; return quiet(b.length <= n ? b.toString('utf8') : `${b.toString('utf8', 0, n)}\n${b.toString('utf8', b.length - 200000)}`) } catch { return '' } }
 /// Lines that the engine writes at every start, not the game.
 const OWN = /^\[bones|^bones: |^level: \d|^theme \w+: picked|^\s*$/
 /// What a game wrote while it was played, by `app.log` and `g.k.app.log`: [[tick, text]], the tick being the one by which the line stood in the log.
@@ -35,7 +37,7 @@ export function loggedOnPage(text, file, n = 6) {
   const lines = text.split('\n').map(l => /^\+(\d+)ms log (.*)$/.exec(l)).filter(m => m && !OWN.test(m[2])); if (!lines.length) return ''
   return `logged by the game${lines.length > n ? `, the last ${n} of ${lines.length} lines` : ''} (by the time since the page was opened):\n${lines.slice(-n).map(m => `${(m[1] / 1000).toFixed(1).padStart(5)} s  ${m[2].length > 160 ? m[2].slice(0, 157) + '…' : m[2]}`).join('\n')}`
 }
-export const readLog = (r, n = 12) => { try { return readFileSync(r.log, 'utf8').trimEnd().split('\n').slice(-n).join('\n') } catch { return '' } }
+export const readLog = (r, n = 12) => { try { return quiet(readFileSync(r.log, 'utf8')).trimEnd().split('\n').slice(-n).join('\n') } catch { return '' } }
 
 /// Traps whose own words do not say what to change in the game: how they read, and what to do. One line more for each that somebody met.
 const TRAPS = [[/^blood trap: bounds_check in ui:ui\.\S+ at \S+: index \d+ out of bounds for len 0/m, 'the interface was called in a picture that is not drawn. In `frame` put all that calls `k.ui` (hud, captions, buttons) behind `if !g.k.drawing() { return }`. A page over the round: `g.k.lay_aside(true)`, then draw it while `g.k.aside`'],
