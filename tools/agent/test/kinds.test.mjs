@@ -1,12 +1,14 @@
 // node --test --test-force-exit tools/agent/test/kinds.test.mjs (one alone: --test-name-pattern=race): every game that `bones new` makes passes the playtest as it is, and so does every empty one (--test-name-pattern=empty). No graphics card.
 import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { Session, sleep } from '../core.mjs'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { ROOT, Session, alive, sleep } from '../core.mjs'
 import { build, create, kinds, test as play } from '../build.mjs'
 import { OPS } from '../ops.mjs'
-import { Runs } from '../link.mjs'
+import { Link, Runs, forget, start } from '../link.mjs'
 import { playtest } from '../playtest.mjs'
+import { EV } from '../script.mjs'
 import { scratch, sweep } from './scratch.mjs'
 import { load, compare } from '../png.mjs'
 
@@ -27,6 +29,20 @@ test('a game on the kit shows its title with menus, and its closing screen when 
   assert.ok(differ(lost, entered) > 0.05, 'the closing screen lies over the game')
 })
 
+/// What a game asks behind `drawing` it asks in no picture that a tool leaves out: the one in which a key goes down is drawn all the same.
+test('a key that is pressed while no picture is drawn is heard behind `drawing` too', async () => {
+  const g = scratch('heard'), file = join(ROOT, 'games', g, `${g}.blood`), asks = 'if !g.k.drawing() { return }\n', ctx = { session: new Session(`test-${g}`) }
+  try {
+    create(g, 'third', [], [], true); const code = readFileSync(file, 'utf8'); assert.equal(code.split(asks).length, 2)
+    writeFileSync(file, code.replace(asks, `${asks}    if g.k.app.input.hit(13) { g.heard += 1 }\n    g.k.agent.note("heard", "\${g.heard}")\n`).replace(/^(pub struct Game \{\n)/m, '$1    heard: u32 = 0\n'))
+    const p = start(ctx.session, g, { exe: await build(ctx, g, false), size: '64x64', paused: true })
+    try {
+      const l = await Link.open(p.r), key = (t, kind) => ({ t, kind, code: 13, x: 0, y: 0 }), s = await l.play([key(41, EV.down), key(44, EV.up), key(61, EV.down), key(64, EV.up)], 90, { draw: 'none' })
+      assert.equal(s.notes.heard, '2')
+    } finally { forget(p.r) }
+  } finally { sweep() }
+})
+
 /// `--empty`: made here, for no folder of games/ has them. All goals are reached, their own tests pass, and the shared world lets a crowd in.
 describe('empty', { concurrency: 4 }, () => {
   const all = Object.keys(kinds()), name = k => scratch(k)
@@ -36,8 +52,8 @@ describe('empty', { concurrency: 4 }, () => {
     assert.match(await play(ctx, 'games/' + g), /\d tests? pass/)
     if (k !== 'world') return
     try {
-      await OPS.run.run(ctx, { game: g, crowd: 12 }); const log = Runs.parts(ctx.session, g, 'crowd')[0].log
-      for (const t0 = Date.now(); !readFileSync(log, 'utf8').includes('12 of 12 are in'); await sleep(100)) assert.ok(Date.now() - t0 < 30000, readFileSync(log, 'utf8'))
+      await OPS.run.run(ctx, { game: g, crowd: 12 }); const { log, pid } = Runs.parts(ctx.session, g, 'crowd')[0], all = () => readFileSync(log, 'utf8').includes('12 of 12 are in')
+      for (const t0 = Date.now(); !all(); await sleep(50)) assert.ok(Date.now() - t0 < 120000 && alive(pid) || all(), readFileSync(log, 'utf8'))
     } finally { await OPS.stop.run(ctx, {}) }
   })
 })

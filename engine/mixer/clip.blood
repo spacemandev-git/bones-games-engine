@@ -109,8 +109,14 @@ fn fade_ends(mut x: Vec<f32>, a: u64, b: u64) {
     let k3 = 0.5 * (d - a) + 1.5 * (b - c)
     ((k3 * t + k2) * t + k1) * t + b
 }
-/// `cubic` for four samples at once, each at its place `at` of `d` in 32.32 fixed point.
-@inline(always) @overflow(wrap) fn cubic4(d: [f32], at: [i64; 4]) -> simd<f32, 4> {
+/// `cubic` at one place of `d`, in 32.32 fixed point, in units of `Samples`.
+@inline @overflow(wrap) fn cubic_at(d: [i16], at: i64) -> f32 {
+    let k = (at >> 32).to_u64()
+    let w = d[k..k + 4]
+    cubic(w[0].to_f32(), w[1].to_f32(), w[2].to_f32(), w[3].to_f32(), (at & 0xffffffff).to_f32() * FP)
+}
+/// `cubic` for four samples at once, each at its place `at` of `d` in 32.32 fixed point, in units of `Samples`.
+@inline(always) @overflow(wrap) fn cubic4(d: [i16], at: [i64; 4]) -> simd<f32, 4> {
     let (p, q, r, s) = (taps(d, at[0]), taps(d, at[1]), taps(d, at[2]), taps(d, at[3]))
     // Swapped in pairs: that is what processors have instructions for.
     let (pq, rs, pq2, rs2) = (low_halves(p, q), low_halves(r, s), high_halves(p, q), high_halves(r, s))
@@ -126,7 +132,39 @@ fn fade_ends(mut x: Vec<f32>, a: u64, b: u64) {
 @inline fn high_halves(x: simd<f32, 4>, y: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.from_array([std.simd.f32x4.lane(x, 2), std.simd.f32x4.lane(y, 2), std.simd.f32x4.lane(x, 3), std.simd.f32x4.lane(y, 3)]) }
 @inline fn firsts(x: simd<f32, 4>, y: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.from_array([std.simd.f32x4.lane(x, 0), std.simd.f32x4.lane(x, 1), std.simd.f32x4.lane(y, 0), std.simd.f32x4.lane(y, 1)]) }
 @inline fn seconds(x: simd<f32, 4>, y: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.from_array([std.simd.f32x4.lane(x, 2), std.simd.f32x4.lane(x, 3), std.simd.f32x4.lane(y, 2), std.simd.f32x4.lane(y, 3)]) }
-@inline fn taps(d: [f32], at: i64) -> simd<f32, 4> { std.simd.f32x4.load_slice(d, (at >> 32).to_u64()) }
+@inline(always) @overflow(wrap) fn taps(d: [i16], at: i64) -> simd<f32, 4> {
+    let w = std.simd.i16x8.load_slice(d, (at >> 32).to_u64())
+    // The first four, widened by way of the one instruction for it that Blood has.
+    let apart = std.simd.i16x8.from_array([std.simd.i16x8.lane(w, 0), 0, std.simd.i16x8.lane(w, 1), 0, std.simd.i16x8.lane(w, 2), 0, std.simd.i16x8.lane(w, 3), 0])
+    std.simd.i32x4.to_f32(std.simd.i16x8.madd(apart, std.simd.i16x8.splat(1)))
+}
+/// One side of a sound as it is kept for playing: 16 bit, half of what a clip takes. `unit` is what 1 stands for, by the loudest sample, so that a quiet sound
+/// keeps as much of itself as a loud one, and one beyond full scale is not cut: what is lost lies 96 dB below its peak.
+struct Samples { d: Vec<i16> = [], unit: f32 = 0.0, at: u64 = 0 }
+/// Around the samples lie those that interpolation reads: one before, and seven after, for `taps` takes eight at once. After a loop comes its beginning.
+const AROUND: u64 = 8
+fn Samples.of(x: [f32], loop_start: u64, loop_end: u64) -> Samples {
+    let s = Samples {}
+    while !s.fill(x, loop_start, loop_end, std.u64.MAX) {}
+    s
+}
+/// Takes in about `most` more of the samples `x`, up to `at`; true when all are there. A minute of rain at once would hold up a picture on a phone.
+fn Samples.fill(mut s: Samples, x: [f32], loop_start: u64, loop_end: u64, most: u64) -> bool {
+    let n = x.len()
+    if s.d.is_empty() {
+        let peak: f32 = 0.0
+        for v in x { if std.f32.is_finite(v) { peak = std.f32.max(peak, v.abs()) } }
+        s.d = Vec.filled(n + AROUND, 0i16)
+        s.unit = peak / 32767.0
+        if peak == 0.0 { s.at = n }
+    }
+    let (end, k) = (s.at + std.num.min(most, n - s.at), 1.0 / s.unit)
+    for i in s.at..end { if std.f32.is_finite(x[i]) { s.d[i + 1] = (x[i] * k).round().clamp(-32767.0, 32767.0).to_i16() } }
+    s.at = end
+    if end < n { return false }
+    if loop_end > loop_start && loop_end <= n { for i in 0..std.num.min(3u64, loop_end - loop_start) { s.d[loop_end + 1 + i] = s.d[loop_start + 1 + i] } }
+    true
+}
 /// The clip at another sample rate.
 pub fn Clip.resampled(c: Clip, rate: u32) -> Clip {
     let step = c.rate.to_f64() / rate.to_f64()

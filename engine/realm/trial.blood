@@ -1,0 +1,212 @@
+namespace realm
+
+// Nothing that players own may be made or lost, whatever they do and whenever the server dies. For the tests of a world:
+//
+//   let r = realm.trial(realm.TrialDesc { seed, server: my_server() }, { => Market {} }, { w, uid, dice => w.whim(uid, mut dice) }, { w, store => w.owned(store) })?
+//   assert r.wrong.is_empty() else r.text()
+
+/// A store with a disk that stands still until the test moves it on. What the disk has finished survives a crash, the rest is gone.
+pub linear struct TestDisk { line: Line, kept: Store, job: Option<Job> = .None }
+pub fn TestDisk.new() -> TestDisk needs { std.sys.Random } fails { Trouble } {
+    let kept = Store.in_memory()?
+    TestDisk { kept, line: Line.new() }
+}
+pub fn TestDisk.close(move d: TestDisk) {
+    let TestDisk { line, .. } = move d
+    Line.close(move line)
+}
+/// What a server finds when it starts now. A crash is no more than this: forget the old store and the world, and go on with the new one.
+pub fn TestDisk.start(mut d: TestDisk) -> Store needs { std.sys.Random } fails { Trouble } {
+    d.job = .None
+    let s = Store { rows: empty(d.kept.len())?, every: 0 }
+    d.kept.each("") { k, v =>
+        s.count += 1
+        s.bytes += v.len()
+        s.rows.insert(k.clone(), Row { value: v.to_vec() })
+    }
+    s
+}
+/// Between two ticks, as a server does it: hands over what changed, unless the disk is still busy.
+pub fn TestDisk.pump(mut d: TestDisk, mut s: Store) {
+    s.pump(d.line.desk(), 0)
+    if d.line.desk().work.try_recv() is .Ok(j) { d.job = .Some(j) }
+}
+/// The disk finishes what it was given last: that is safe now.
+pub fn TestDisk.finish(mut d: TestDisk, mut s: Store) {
+    let .Some(j) = std.mem.replace(mut d.job, Option<Job>.None) else { return }
+    for w in j.writes { let _ = if w.gone { d.kept.remove(w.key) } else { d.kept.set(w.key, w.value) } }
+    s.hear(.Saved { round: j.round, ms: 0 })
+}
+
+/// What somebody does in one tick: the bits of their input, and what they say, each with its number.
+pub struct Turn { pub press: u64 = 0, pub says: Vec<(u16, Vec<u8>)> = [] }
+pub struct TrialDesc {
+    pub seed: u64 = 1
+    pub ticks: u64 = 3000
+    /// So many people, `Login.uid` 1 and up, come and go.
+    pub players: u32 = 6
+    /// About so many ticks from one start of the server to its end, which is a crash three times in four.
+    pub life: u64 = 40
+    /// What each sends along when they come, `Login.extra`.
+    pub hello: Vec<u8> = []
+    /// As in `RealmDesc.server`.
+    pub server: net.ServerDesc = net.ServerDesc {}
+}
+/// What came of it. `wrong` is empty when all is well, else what was made or lost, and `steps` what happened before.
+pub struct TrialReport { pub seed: u64, pub wrong: str = "", pub steps: Vec<str> = [], pub ticks: u64 = 0, pub visits: u64 = 0, pub said: u64 = 0, pub crashes: u64 = 0 }
+pub fn TrialReport.text(r: TrialReport) -> str {
+    let head = "seed ${r.seed}: ${r.ticks} ticks, ${r.visits} visits, ${r.said} messages, ${r.crashes} crashes"
+    if r.wrong.is_empty() { "$head, nothing made or lost" } else { "$head. ${r.wrong}\n  ${std.text.join(r.steps, "\n  ")}" }
+}
+/// How many of the last steps are told, and how many messages are remembered to be said again.
+const STEPS: u64 = 12
+const OLD: u64 = 40
+fn TrialReport.step(mut r: TrialReport, move what: str) {
+    if r.steps.len() >= STEPS { r.steps.drop_front(1) }
+    r.steps.push("tick ${r.ticks}: $what")
+}
+/// Compares what there is with what there was.
+fn TrialReport.weigh(mut r: TrialReport, was: Vec<(str, i64)>, is: Vec<(str, i64)>) {
+    for a in was {
+        let n = if is.find({ b => b.0 == a.0 }) is .Some(b) { b.1 } else { 0 }
+        if n != a.1 { r.wrong.push("${a.0}: $n, and it was ${a.1}. ") }
+    }
+    for b in is { if b.1 != 0 && !was.any({ a => a.0 == b.0 }) { r.wrong.push("${b.0}: ${b.1}, and there was none. ") } }
+}
+
+/// One start of the server.
+struct Life<W> { w: W, store: Store, s: net.Server, here: Vec<Trier> }
+/// Somebody who tries things: the id that the world gave them, 0 while they are not in it.
+struct Trier { id: u32 = 0, line: net.Client }
+/// Inputs go through a real client, which predicts nothing.
+@derive(Copy) struct Unmoved {}
+impl net.Mover for Unmoved {
+    fn step(mut m: Unmoved, input: u64) {}
+    fn correct(mut m: Unmoved, fields: [i32]) {}
+}
+fn Life.leave<W: World>(mut l: Life<W>, i: u64) {
+    let id = l.here[i].id
+    if id == 0 { return }
+    l.here[i].id = 0
+    W.leave(mut l.w, mut l.s, mut l.store, id)
+    l.s.forget(id)
+}
+/// As the gate does it: whoever is in already leaves first.
+fn Life.come<W: World>(mut l: Life<W>, i: u64, hello: Vec<u8>) -> bool {
+    l.leave(i)
+    let uid = i.to_u32() + 1
+    let known = "trial/$uid"
+    let fresh = !l.store.has(known)
+    let _ = l.store.set(known, [1])
+    let .Ok(id) = W.admit(mut l.w, mut l.store, Login { uid, name: "Player $uid", fresh, extra: hello.clone(), place: uid.to_u64() }) else { return false }
+    if id == 0 { return false }
+    for k in 0..l.here.len() { if l.here[k].id == id { l.leave(k) } }
+    l.here[i] = Trier { id, line: net.Client.new(net.ClientDesc {}) }
+    l.s.look(id, 0.0, 0.0)
+    W.enter(mut l.w, mut l.s, mut l.store, id)
+    true
+}
+
+/// Runs a world as a server does, with people who come, leave, come in twice, and do what `deed` gives them. Of what they say some comes twice, some again much later or from somebody else, and
+/// some is garbled. The disk is quick or slow. At any tick the server may stop or crash; after a crash the next one begins with what was on the disk. After every tick and every start `count` says
+/// what there is, in the world and in the store together, such as [("gold", 600), ("apples", 30)]: that must stay what it was at the very start, before anybody came. So of what the world
+/// makes and takes on purpose, such as the gold of a new hero or the price in a shop, it keeps a sum in the store, and `count` takes that off again. The same seed is the same story, as long as the
+/// world itself is. It does not see what breaks no sum: a deed done twice, or something that the wrong person got.
+pub fn trial<W: World + std.Storable>(d: TrialDesc, make: || -> W from {}, deed: |W, u32, mut net.Rng| -> Turn, count: |W, Store| -> Vec<(str, i64)>) -> TrialReport needs { std.sys.Random } fails { Trouble } {
+    let (r, dice, disk) = (TrialReport { seed: d.seed }, net.Rng { state: d.seed }, TestDisk.new()?)
+    defer TestDisk.close(move disk)
+    let first: Option<Vec<(str, i64)>> = .None
+    let old: Vec<(u16, Vec<u8>)> = []
+    let now: u64 = 1_800_000_000
+    while r.ticks < d.ticks {
+        let here = [Trier { line: net.Client.new(net.ClientDesc {}) } for _ in 0..d.players]
+        let l = Life { w: make(), store: disk.start()?, s: net.Server.new(d.server), here }
+        now += dice.below(7200)
+        l.store.now = now
+        World.open(mut l.w, mut l.store)
+        let there = count(l.w, l.store)
+        if first is .Some(f) { r.weigh(f, there) } else { first = .Some(there) }
+        if !r.wrong.is_empty() { return r }
+        // This life's disk needs so many ticks for what it is given.
+        let slow = [1u64, 2, 6, 20][dice.below(4)]
+        let last = false
+        while !last {
+            disk.pump(mut l.store)
+            if dice.below(slow) == 0 { disk.finish(mut l.store) }
+            last = dice.below(d.life) == 0 || r.ticks >= d.ticks
+            if last && dice.below(4) != 0 {
+                r.crashes += 1
+                r.step("the server dies, ${if l.store.is_clean() { "all is saved" } else { "with changes that are not saved" }}")
+                continue
+            }
+            r.ticks += 1
+            if r.ticks % 20 == 0 { now += 1 }
+            l.store.now = now
+            for i in 0..l.here.len() {
+                let uid = i.to_u32() + 1
+                let away = l.here[i].id == 0
+                match dice.below(if away { 8 } else { 60 }) {
+                    0 => {
+                        let came = l.come(i, d.hello)
+                        if came { r.visits += 1 }
+                        r.step("$uid comes in${if away { "" } else { " once more" }}${if came { "" } else { ", and is refused" }}")
+                    }
+                    1 => if !away {
+                        l.leave(i)
+                        r.step("$uid leaves")
+                    }
+                    _ => {}
+                }
+                let id = l.here[i].id
+                if id == 0 { continue }
+                let does = deed(l.w, id, mut dice)
+                l.here[i].line.drive(mut Unmoved {}, id, does.press)
+                let _ = l.s.hear(id, l.here[i].line.report())
+                if !old.is_empty() && dice.below(20) == 0 { does.says.push(old[dice.below(old.len())].clone()) }
+                for m in does.says {
+                    if old.len() >= OLD { old.drop_front(1) }
+                    old.push(m.clone())
+                    let (data, times, how) = (m.1.clone(), 1u32, "")
+                    match dice.below(16) {
+                        0 => {
+                            times = 2
+                            how = " twice"
+                        }
+                        1 => {
+                            if !data.is_empty() { data[dice.below(data.len())] = dice.below(256).to_u8() }
+                            if dice.below(2) == 0 { data.truncate(dice.below(data.len() + 1)) }
+                            how = " garbled"
+                        }
+                        _ => {}
+                    }
+                    r.step("$uid says ${m.0} $data$how")
+                    for _ in 0..times {
+                        r.said += 1
+                        World.mail(mut l.w, mut l.s, mut l.store, id, net.Mail { from: id, call: m.0, reliable: true, data: data.clone() })
+                    }
+                }
+            }
+            l.s.tick += 1
+            let tick = l.s.tick
+            World.tick(mut l.w, mut l.s, mut l.store, tick)
+            for x in World.wishes(mut l.w) {
+                let who = match x { .Away { uid, .. } | .Ban { uid, .. } => uid.to_u64(), .Role { .. } => 0 }
+                if who > 0 && who <= l.here.len() { l.leave(who - 1) }
+            }
+            let _ = l.store.safe_words()
+            l.s.outbox.clear()
+            if last {
+                for i in 0..l.here.len() { l.leave(i) }
+                r.step("the server stops")
+            }
+            if first is .Some(f) { r.weigh(f, count(l.w, l.store)) }
+            if !r.wrong.is_empty() { return r }
+            while last && !l.store.is_clean() {
+                disk.pump(mut l.store)
+                disk.finish(mut l.store)
+            }
+        }
+    }
+    if r.visits == 0 { r.wrong = "Nobody was let in, so nothing was tried." }
+    r
+}

@@ -206,7 +206,9 @@ function groups(items) {
   if (free.length) out.push({ title: 'Functions', items: free.sort((a, b) => b.use - a.use) }); const rest = [...types.values()].filter(x => !done.has(x.name)).sort((a, b) => b.use - a.use); if (rest.length) out.push({ title: 'More types', items: rest }); if (consts.length) out.push({ title: 'Constants', items: consts }); return out
 }
 /// As much as fits one reading, in characters.
-const dependency = p => Object.entries(read.deps[p.folders[0].split('/')[1]] ?? {}).sort((a, b) => b[1] - a[1])[0]?.[0] ?? (p.lib ? `Dep { name: "${p.name}", source: .Blood }` : `Dep { name: "${p.folders[0].split('/')[1]}" }`)
+const dependency = p => named(p.lib ? p.name : p.folders[0].split('/')[1], p.lib)
+/// How a package.blood names the package in that folder, with the capabilities it asks for: as most of ours do.
+export const named = (folder, lib = !!all().by[folder]?.lib) => Object.entries(all() && read.deps[folder] || {}).sort((a, b) => b[1] - a[1])[0]?.[0] ?? `Dep { name: "${folder}"${lib ? ', source: .Blood' : ''} }`
 /// Most letters of a package's list: with --more, and with --all.
 const PAGE = 5000, ALL = 6500
 const line = p => p.lib ? `a library of Blood that Bones uses` : p.folders.map(f => summary(f)).join('\n  and ')
@@ -371,7 +373,7 @@ function full(x, most = FULL) {
   if (x.kind === 'fn') out.push(x.sig.replace(/^pub /, ''))
   else if (x.kind === 'const') out.push(x.sig.length > 2500 ? x.sig.slice(4, 2500) + ' …' : x.sig.slice(4))
   else {
-    const shown = x.fields.filter(f => f.pub), every = groups(p.items).find(g => g.items[0] === x)?.items.filter(y => y.kind === 'fn' && !y.inside) ?? [], fns = every.filter(y => !onPage(y)).sort((a, b) => b.games - a.games || b.use - a.use)
+    const shown = x.fields.filter(f => f.pub), every = groups(p.items).find(g => g.items[0] === x)?.items.filter(y => y.kind === 'fn') ?? [], fns = every.filter(y => !onPage(y)).sort((a, b) => b.games - a.games || b.use - a.use)
     paged = every.filter(onPage); if (most === FULL && every.length && every.length <= FEW) most = ROOMY
     const whole = f => f.text ?? `${f.name}: ${f.type}${f.def === undefined ? '' : ' = ' + f.def}`, wide = shown.reduce((n, f) => n + whole(f).length + (f.doc ? f.doc.length + 14 : 2), 0) + fns.reduce((n, y) => n + row(y, 3).length + 3, 0)
     // In full when it fits. Else what games use most keeps its comment, in the order of the source, and the rest is told shortly: fields a third, calls the rest.
@@ -432,6 +434,7 @@ const purpose = {
   'kit.Kit.wear': 'day night cycle evening falls weather changes over time',
   'kit.Level.slide': 'open a door gate move a platform lift',
   'ui.Ui.hint': 'tooltip explain a widget when the pointer rests on it hover',
+  'anim.quat_of': 'quaternion rotation turn from three axes basis',
   'logic.Cooldown': 'cooldown ability wait until ready again',
   'app.Input': 'mouse pointer cursor where it is on the screen pixels button held finger',
   'ui.Ui.rect_of': 'where a widget is on the screen its box',
@@ -447,7 +450,7 @@ let index
 function find(text, limit = 12, among) {
   text = text.replace(/\b([a-z]+)-([a-z]+)\b/gi, (m, a, b) => ALIKE.has(stem((a + b).toLowerCase())) ? a + b : m)
   const words = [...new Set(text.toLowerCase().split(/[^a-z0-9]+/).filter(w => w && !SMALL.has(w) && !/^(how|does|do|there|add|when|player|game|show|or|all|check|if|me|every|one|let|off|its|his|her|their|not|am)$/.test(w)).map(stem))], ask = words.length ? words : pieces(text); if (!ask.length) return []
-  index ??= Object.values(all().by).filter(p => !p.lib).flatMap(p => p.items.filter(x => !x.inside).map(x => ({ x, name: new Set(pieces(last(x.name) + ' ' + (purpose[qualified(x)] ?? ''))), owner: new Set(pieces(`${ownerOf(x)} ${x.pkg}`)), doc: new Set(pieces(first(x.doc, 400))), sig: new Set(pieces(x.kind === 'fn' ? x.sig.slice(x.sig.indexOf('(')) : x.fields.filter(f => f.pub).map(f => f.name ?? '').join(' '))), more: new Set(pieces(`${x.doc} ${x.fields.map(f => f.doc).join(' ')}`)) })))
+  index ??= Object.values(all().by).filter(p => !p.lib).flatMap(p => p.items.filter(x => !x.inside || purpose[qualified(x)]).map(x => ({ x, name: new Set(pieces(last(x.name) + ' ' + (purpose[qualified(x)] ?? ''))), owner: new Set(pieces(`${ownerOf(x)} ${x.pkg}`)), doc: new Set(pieces(first(x.doc, 400))), sig: new Set(pieces(x.kind === 'fn' ? x.sig.slice(x.sig.indexOf('(')) : x.fields.filter(f => f.pub).map(f => f.name ?? '').join(' '))), more: new Set(pieces(`${x.doc} ${x.fields.map(f => f.doc).join(' ')}`)) })))
   // A setting is often what is wished for (`jump height`): each public field of a struct stands for itself, a little behind a call of the same words.
   if (!index.fields) { index.fields = true; index.push(...Object.values(all().by).filter(p => !p.lib).flatMap(p => p.items.filter(x => !x.inside && x.kind === 'struct').flatMap(x => x.fields.filter(f => f.pub && f.name && !f.text).map(f => ({ x, f, name: new Set(pieces(f.name)), owner: new Set(pieces(`${last(x.name)} ${x.pkg}`)), doc: new Set(pieces(first(f.doc ?? '', 400))), sig: new Set(), more: new Set() }))))) }
   const worth = (e, k) => e.name.has(k) ? 8 : e.owner.has(k) ? 4 : e.doc.has(k) ? 4 : e.sig.has(k) ? 3 : e.more.has(k) ? 1.5 : 0, score = new Map(), met = new Map(), same = new Map()

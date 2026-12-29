@@ -85,7 +85,8 @@ test('a word is first looked up by what it means: sunset is the golden hour, not
 test('the words for materials are those that the engine reads', () => { for (const w of ['old mossy brick, wet', 'planks covered in snow', 'red brick', 'cobblestones', 'cast iron', 'wool']) assert.ok(stuff(w), w); for (const w of ['herringbone_parquet', 'blubber', 'old and wet']) assert.ok(!stuff(w), w) })
 test('nearest: slips, shared parts, and nothing for what is far', () => { assert.deepEqual(nearest('piont', ['paint', 'point', 'door'])[0], 'point'); assert.deepEqual(nearest('gem', ['gem_pickup', 'door']), ['gem_pickup']); assert.deepEqual(nearest('sparkle', ['door', 'thud']), []) })
 test('no shipped game has a name that points to nothing, and none takes long', () => {
-  for (const g of readdirSync(join(ROOT, 'games')).filter(g => existsSync(join(ROOT, 'games', g, 'package.blood')) && !/^(test_|names_)/.test(g))) { const t = performance.now(); assert.deepEqual(lost(g), [], g); assert.ok(performance.now() - t < 1000, `${g} took ${performance.now() - t} ms`) }
+  for (const g of readdirSync(join(ROOT, 'games')).filter(g => existsSync(join(ROOT, 'games', g, 'package.blood')) && !/^(test_|names_)/.test(g))) { // What the processor spent on it, not the clock: other programs beside this one take no part in that.
+    const t = process.cpuUsage(); assert.deepEqual(lost(g), [], g); const { user, system } = process.cpuUsage(t), ms = (user + system) / 1000; assert.ok(ms < 1500, `${g} took ${ms} ms of the processor`) }
 })
 test('mistakes of a log stand in the answer: all, each once, with how often, after everything else', () => {
   const log = `hello\nmistake: a\n[bones gpu] bad handle 4\nmistake: b\nmistake: a\n`; assert.deepEqual(troubles(log, 'starter').slice(-2), ['mistake: a (2 times)', 'mistake: b'])

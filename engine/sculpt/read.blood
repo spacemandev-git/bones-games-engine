@@ -136,7 +136,8 @@ fn board_flat(l: Line, or: Board, body: Option<Body>) -> Board fails { Bad } {
         let v = q.sub(p).normalize_or_zero()
         let w = v3(0.0, 0.0, -1.0).sub(v.scale(-v.z)).normalize_or_zero()
         let u = w.cross(v)
-        if u.x < 0.0 { u = u.scale(-1.0) }
+        // Outwards on a leg, upwards on an arm: one that is held out level has the same side whether it falls or rises a little.
+        if u.x + u.y < 0.0 { u = u.scale(-1.0) }
         // How thick it is there, from its middle outwards.
         let (sum, mid) = (0.0f32, p.mix(q, 0.5))
         for k in 0..8u32 {
@@ -152,11 +153,12 @@ fn board_flat(l: Line, or: Board, body: Option<Body>) -> Board fails { Bad } {
         if n.len() < 7 || n[6] <= 0.0 { fail Bad { why: "around= takes two places and how thick it is there: around=(x,y,z),(x,y,z),0.05" } }
         let (p, q) = (v3(n[0], n[1], n[2]), v3(n[3], n[4], n[5]))
         let v = q.sub(p).normalize_or_zero()
-        // Nought degrees is the front, and they grow towards +x.
+        // Nought degrees is the front, and they grow towards +x. Round an axis that lies level there is no such side: there they grow downwards when it runs to +x and
+        // upwards when it runs to -x, and so they do until it falls by 30 degrees. Turned at once with the first degree, a mark would jump to the other side of it.
         let w = v3(0.0, 0.0, -1.0).sub(v.scale(-v.z)).normalize_or_zero()
         if w.length_sq() < 0.5 { w = v3(0.0, 1.0, 0.0).sub(v.scale(v.y)).normalize_or_zero() }
         let u = w.cross(v)
-        if u.x < 0.0 { u = u.scale(-1.0) }
+        if u.x < -0.5 { u = u.scale(-1.0) }
         return Board { o: p, u, v, w, r: n[6] }
     }
     let at = l.nums("at")?
@@ -252,8 +254,10 @@ fn Recipe.read(text: str, move body: Option<Body>) -> Recipe fails { Bad } {
             for b in r.bones { if k == "pose" && !joints.contains(b.name) { joints.push(b.name.clone()) } }
             l.checked(table, [m.name.clone() for m in r.mats], joints)?
             r.line(l, mut row, mut board)?
+            r.numbered(l)
         } catch { e => fail Bad { why: if e.why.starts_with("line ") { e.why.clone() } else { "line $no: ${e.why}" } } }
     }
+    if r.body.is_none() && r.bones.is_empty() && !r.with_hand { for q in r.poses { r.told.push("line ${q.line}: the stance `${q.name}` moves nothing: there is no `body` and no `bone`"); break } }
     r.hands_done()
     for i in 0..r.parts.len() {
         r.bound(i)
@@ -268,6 +272,20 @@ fn Recipe.read(text: str, move body: Option<Body>) -> Recipe fails { Bad } {
     r.modules_whole()?
     r.weighed()
     r
+}
+/// Notes on what a line has made where it stands: a mark that nobody will see is told with it.
+fn Recipe.numbered(mut r: Recipe, l: Line) {
+    if r.parts.len() == 0 { return }
+    let n = r.parts.len() - 1
+    for t in mut r.parts[n].stamps { if t.line == 0 { t.line = l.no; t.word = l.w[0].clone() } }
+    for t in mut r.parts[n].lumps { if t.no == 0 { t.no = l.no } }
+}
+/// A joint that a line under a stance names and nobody has: the line does nothing then, and that is told.
+fn Recipe.limb_there(mut r: Recipe, l: Line, name: str, known: [str]) {
+    let k = l.w[0]
+    let .Some(b) = r.body else { if k != "grip" { r.told.push("line ${l.no}: `$k` does nothing without a line `body` at the beginning") }; return }
+    let there = [j.clone() for j in known if b.joint(j, "") >= 0]
+    if !has(there, name) && !(k == "grip" && name == "hand") { r.told.push("line ${l.no}: this `$k` does nothing: ${if name.is_empty() { "in= is missing, the joint that holds it" } else { "there is no joint `$name` for it" }}${meant(name, there)}") }
 }
 /// `n=4 step=(0,-0.1) rise=0.006`: the last plate again and again, each copy a step farther and lying under the one before.
 fn Recipe.layer(mut r: Recipe) {
@@ -348,7 +366,7 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
         return
     }
     if k == "pose" {
-        let p = Pose { name: l.w[1].clone() }
+        let p = Pose { name: l.w[1].clone(), line: l.no }
         for w in l.w[2..l.w.len()] { let i = w.find("=") ?? w.len(); if i < w.len() { p.turns.push((w[0..i].clone(), at3(numbers(w[i + 1..w.len()])?)?)) } }
         r.poses.push(move p)
         return
@@ -368,6 +386,9 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
         if r.poses.len() == 0 { fail Bad { why: "`$k` stands before the first pose" } }
         let p = l.points()?
         let n = r.poses.len() - 1
+        let ends: [str; 4] = ["hand_r", "hand_l", "foot_r", "foot_l"]
+        if k == "hold" { let all: Vec<str> = if r.body is .Some(b) { b.names.clone() } else { [] }; r.limb_there(l, l.text("in"), all) } else { r.limb_there(l, l.w[1], if k == "reach" { ends.to_vec() } else { ends[0..2].to_vec() }) }
+        if k == "hold" { for (w, what) in [("at", "the place of its middle"), ("aim", "which way its front looks"), ("up", "which way its top looks")] { if l.nums(w)?.len() != 3 { fail Bad { why: "`hold ${l.w[1]}` needs $w=(x,y,z), $what" } } } }
         if k == "hold" { r.poses[n].holds.push(Held { file: l.w[1].clone(), joint: l.text("in"), at: at3(l.nums("at")?)?, aim: at3(l.nums("aim")?)?, up: at3(l.nums("up")?)? }) }
         else if k == "grip" { r.poses[n].grips.push((l.w[1].clone(), grip_of(l.w[2])?)) }
         else {
@@ -381,7 +402,7 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
         // age dirt|wear|heat|wet strong=0.6 and where: near=(x,y,z) r=0.1, along=(a),(b) r=0.1, below=0.4, or everywhere.
         let kind = match l.w[1] { "dirt" => 0u32, "wear" => 1, "heat" => 2, "wet" => 3, _ => fail Bad { why: "age knows dirt, wear, heat and wet, not `${l.w[1]}`" } }
         let (a, b) = (l.nums("near")?, l.nums("along")?)
-        let s = Age { kind, strong: l.num("strong", 0.6)?, r: l.num("r", 0.12)?, below: l.num("below", -1.0e9)?, mirror: l.has("mirror") }
+        let s = Age { kind, strong: l.num("strong", 0.6)?, r: l.num("r", 0.12)?, below: l.num("below", -1.0e9)?, mirror: l.has("mirror"), line: l.no }
         if a.len() == 3 { s.a = at3(a)?; s.b = s.a; s.near = true }
         if b.len() == 6 { s.a = v3(b[0], b[1], b[2]); s.b = v3(b[3], b[4], b[5]); s.near = true }
         r.ages.push(s)
@@ -577,7 +598,7 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
             if r.parts[n].mirror && b.o.x.abs() < 0.0001 && o.x > 0.0 && o.x + x * size * way < 0.0 { fail Bad { why: "`${l.w[1]}` runs over the middle of a part with `mirror`: begin farther out, or write it on a plate without `mirror`" } }
         }
     } else if k == "drawn" {
-        row = .Some(Lump { form: .Drawn, carve, blend, round, crisp, long: l.has("long"), at: v3(l.num("x", 0.0)?, 0.0, 0.0) })
+        row = .Some(Lump { form: .Drawn, no: l.no, carve, blend, round, crisp, long: l.has("long"), at: v3(l.num("x", 0.0)?, 0.0, 0.0) })
     } else {
         let mark = match k { "groove" => Mark.Groove, "inset" => Mark.Inset, "raise" => Mark.Raise, "bolt" => Mark.Bolt, "slats" => Mark.Slats, "paint" => Mark.Paint, "ribs" => Mark.Ribs, "grain" => Mark.Grain, "bricks" => Mark.Bricks, "facets" => Mark.Facets, "crease" => Mark.Crease, "folds" => Mark.Folds, "drape" => Mark.Folds, "layers" => Mark.Layers, "cover" => Mark.Cover, "crest" => Mark.Crest, "dent" => Mark.Crest, "crack" => Mark.Crack, "craters" => Mark.Craters, _ => fail Bad { why: "there is no word `$k`" } }
         let b = r.reaching(board_of(l, r.parts[n].board, r.body)?, n)

@@ -5,9 +5,8 @@ import { join } from 'node:path'
 import { Refusal } from './core.mjs'
 import { start, forget, reason } from './link.mjs'
 import { toFile } from './script.mjs'
-import { serve } from './profile-web.mjs'
 import { started, reached } from './web-start.mjs'
-import { launch, shoot } from '../browser.mjs'
+import { launch, serve, shoot } from '../browser.mjs'
 
 export async function finish(ctx, game, build, size, { input, env, offset }, file) {
   const frames = input.frames + offset + 36, script = toFile(input.events.map(e => ({ ...e, t: e.t + offset })))

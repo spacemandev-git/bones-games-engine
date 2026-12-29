@@ -16,6 +16,11 @@ export function get(key) { try { const text = opened(readFileSync(path(key), 'ut
 export function add(key, what, passes) {
   mkdirSync(HOME, { recursive: true }); const all = get(key); for (const [n, p] of passes) if (p.where === 'here' || !all.has(n)) all.set(n, p); if (all.size) put(path(key), `for ${what}\n${lines(all)}`)
 }
+/** What every test and suite took last, in milliseconds, for the order in which they run. With `now` it is written; two runners at once may lose what one of them learned. */
+export function times(now) {
+  const f = join(HOME, 'times.json'); let was = {}; try { was = JSON.parse(readFileSync(f, 'utf8')) } catch { }
+  if (!now) return was; mkdirSync(HOME, { recursive: true }); writeFileSync(`${f}.${process.pid}`, JSON.stringify({ ...was, ...now })); renameSync(`${f}.${process.pid}`, f)
+}
 /** Takes away, once a day, what nobody has asked for in three weeks. */
 export function prune() {
   const mark = join(HOME, 'pruned'), old = (f, days) => { try { return Date.now() - statSync(f).mtimeMs > days * 864e5 } catch { return false } }

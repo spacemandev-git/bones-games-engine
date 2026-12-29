@@ -17,7 +17,8 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | After a new checkout, a merge or an update: the libraries in `package.lock` | `tools/blood pkg fetch` (a message about a "dependency path" that "cannot be verified" means this) |
 | Type check everything (1 s; a minute or two the first time) | `tools/blood check` |
 | Lint | `tools/blood lint` (ignore lines from `blood/v1/pkgs`) |
-| Before a commit: tests of what you changed and of what uses it, check, lint, side by side | `tools/test.sh --changed` (one game: 7 min); without `--changed` everything that has not passed yet with the same content (all of it, in a new checkout: 22 min; nothing: 2 s) |
+| After an edit: types, the tests of the packages you edited, what is written wrong | `tools/test.sh --quick` (2 to 15 s) |
+| Before a commit: tests of what you changed and of what uses it, check, lint, side by side | `tools/test.sh --changed` (one game: 40 s); without `--changed` everything that has not passed yet with the same content (all of it, in a new checkout: 22 min; nothing: 2 s) |
 | Everything again, whatever passed before: for a release, or when you doubt a pass | `tools/test.sh --fresh` |
 | Hand over what you tested on another machine, with your branch | there `tools/test.sh --export FILE`, here `tools/test.sh --import FILE` (new, not yet tried between two real machines) |
 | Tests of some packages, or suites | `tools/test.sh geo net host`; `tools/blood test engine/NAME -k TEXT` for one test |
@@ -44,7 +45,7 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Play in a window | `build/GAME` after `tools/shot.sh` or `tools/blood build GAME.main -o build/GAME` |
 
 `tools/test.sh` keeps what passed, for all checkouts of a machine (`~/.cache/bones/tests`), and does not run it again until a file, a tool or a setting it depends on changes; the last line says how much that was and since when.
-The times above are from a Linux machine with 20 cores with others at work, load 35 to 70; of the 7 minutes the tests took half a one, the rest `docs` and `size`. A failure is never kept. After a merge, test the merged result once: only what neither side has tested with the same content runs. From a machine of another kind only tests count that reach no file, clock or driver.
+The times above are from a Linux machine with 20 cores with others at work, load 35 to 70; but for `--quick` and `--changed`, which had about half of it. Where only games have changed, a suite does these games alone, or nothing if none of them is part of it (`games` in `tools/test/suite.mjs`). A failure is never kept. After a merge, test the merged result once: only what neither side has tested with the same content runs. From a machine of another kind only tests count that reach no file, clock or driver.
 A program that `tools/bones` keeps is not built again after a change to `tools/bake.sh` or `tools/wasm/held/*.o` alone: build it once by hand.
 "Too slow" is not "wrong": what only measures time is tried once more, alone, and the last line names it. When another package changes, only a sample of `cast`'s characters and clothes runs; `figure` by name, `all` and `--fresh` run every one.
 No suite tries the text recipes inside the examples of our guides, only the code round them: build such a recipe once yourself.
@@ -123,15 +124,12 @@ A new Blood compiler version is a `patch`, with a line under Fixed, when games n
 - `var<workgroup>` memory does not start at zero natively (wgpu-native turns that off), though it does in browsers: clear it first, then `workgroupBarrier()`. `node tools/test/workgroup.mjs` finds shaders that forget.
 - `%` of a negative `i32` is wrong natively on NVIDIA (`-1 % 6` gives 3): wrap with `let r = a - a / n * n; select(r, r + n, r < 0)`.
 - A shader's own global must not carry the name of a WGSL function (`step`, `mix`, `sign`): the prelude uses them.
-- The `image` library's JPEG encoder and `image.resample` compile for wasm and give the bits of a native build (tried with Blood 0.0.24 and LLD 23.1.7; until 0.0.20 they ended in `LLVM ERROR: Cannot select`). Code that a browser build reaches may use them, at the price of their size.
 - **Apple's cards cut a large triangle into pieces** and shade the pixels on a cut once a piece, each in the middle of what that piece covers (`centroid`), so a test that counts pixels sees other colours there. Lay the floor of such a test in squares of 2 m, or draw it twice with the triangle placed differently.
 - **Tests of `gputest` run by hand need `BONES_HEADLESS=1`**, as `tools/test.sh` sets it: `BONES_HEADLESS=1 tools/blood test 'gputest.…' --release`. Without it each opens a real window, and what is made at once without one comes over several frames. Without `--release` some pass the limit of 30 s.
 - Builds side by side in one checkout cancel each other on macOS ("superseded by a newer owner"). Give each a store of its own: `BONES_STORE=NAME tools/blood build …`, as `tools/test.mjs` does. Four native builds with one store all finished on Linux (Blood 0.0.20), but of two `tools/blood check` at once one was cancelled there too (0.0.22).
 - What `is` binds is a copy, and since 0.0.21 changing it is refused: `if g.o is .Some(v) { v.push(2) }` never reached `g.o`. Take the value out with `std.mem.take(mut g.o)`, change it and put it back; or make your own copy, `let x = v`.
-- Since 0.0.22 a `priv` field of another package cannot be read (`sealed_field_read`): call the function it has for it, as `image.GifReader.frame()`.
 - Since 0.0.23 compiler stores and fetched libraries lie in `~/.cache/blood/v1`, and a `BLOOD_DB` inside the checkout is refused. Removing a worktree does not free its stores there: the file `origin` in each folder of `v1/ws` names its checkout. `tools/libs.mjs` finds the libraries.
-- Since 0.0.23 `lerp` of `math.Vec2`, `Vec3`, `Vec4` and `std.f32` is slow (a `Vec3` about 40 times as slow as before): write `a.mix(b, t)`, which `geo` has for all four.
-- Since 0.0.23 a `mut` argument must be a place: bind a call's result with `let` first.
+- Since 0.0.23 `lerp` of `math.Vec2`, `Vec3`, `Vec4` and `std.f32` is slow (about 4 times as slow as `mix` in 0.0.26): write `a.mix(b, t)`, which `geo` has for all four.
 - Since 0.0.24 a struct cannot be made of a borrowed one with `T { ..xs[i] }` where that would keep text, lists or the like from it: write `xs[i].clone()`, or `..x.clone()`. And `for m in move std.mem.take(mut l.list)` where the loop moves parts of `m` away.
 - Since 0.0.24 a closure cannot hand a part of a captured `mut [T]` to a callback while `T` is open (`view_escapes`, also with `T: std.Storable`): make it a function that takes both, as `par.team`. With a type in place of `T` it is accepted.
 - Since 0.0.24 only Blood itself may write the operations of `std.tasks.Tasks`; a layer of one's own hands them on with `..`, or is a bundle, as `par.Web`. A test that can fork in `Tasks.Deterministic`, and so in `par.Web`, runs in Blood's interpreter, where a heavy one meets the limits of memory and steps: `par.chunks` therefore names `PoolTasks` where it forks.
