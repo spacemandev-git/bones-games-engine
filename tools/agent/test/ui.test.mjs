@@ -37,6 +37,22 @@ test('the names a screen may use are read from the code of the game', () => {
   assert.match(head, /^Thing name:text icon:text kind:word\(Food\|Tool\) count:num$/m); assert.match(head, /^Bag coins:num things:list\(Thing\) best:group\(Thing\)$/m); assert.match(head, /^screen bag Bag$/m); assert.match(head, /^actions eat$/m)
   assert.equal(lost.length, 1); assert.match(lost[0], /a\.blood:16 screen: there is no assets\/shop\.ui; there is: bag/)
 })
+test('a field and a list of one name are told apart, and names asked for in a loop count as asked', () => {
+  const types = '@derive(ui.Shown) pub struct Quest { name: str }\n@derive(ui.Shown) pub struct Quests { quests: Vec<Quest> = [], done: u32 = 0 }\n', game = (fields, shown, ask) => `namespace a\n${types}struct Book { quests: Quests }\n${fields}\nfn Game.go(mut g: Game) {\n    g.screens.show(mut g.k, "log", ${shown})\n    ${ask}\n}\n`
+  const ui = 'window "Log"\n  list quests\n    slot icon={name} does=take right=menu over=seen\n'
+  for (const [fields, shown] of [['struct Game {\n    quests: Quests\n}', 'g.quests'], ['struct Game { quests: Quests, screens: kit.Screens }', 'g.quests'], ['struct Game {\n    quests: Quest\n    book: Option<Book>\n}', 'g.book.quests']]) {
+    write({ 'a.blood': game(fields, shown, 'if g.screens.did("menu") is .Some(i) { }\n    if g.screens.over("seen") is .Some(i) { }\n    if g.screens.did("tame") is .Some(i) { }'), 'assets/log.ui': ui, 'assets/things.json': JSON.stringify({ frames: { 'ice.png': {}, fire: {} } }), 'assets/bread.png': '' }); const { head, lost } = screenNames(G)
+    assert.match(head, /^screen log Quests$/m, fields); assert.match(head, /^actions menu seen tame$/m); assert.match(head, /^pictures bread things:ice things:fire$/m); assert.equal(lost.length, 1, lost.join('\n')); assert.match(lost[0], /has does=tame; there is: take menu/)
+  }
+  write({ 'a.blood': game('struct Game { quests: Quests }', 'g.quests', 'for w in ["take", "menu"] { if g.screens.did(w) is .Some(i) { } }\n    if g.screens.over("seen") is .Some(i) { }'), 'assets/log.ui': ui }); const { head, lost } = screenNames(G); assert.doesNotMatch(head, /^actions/m); assert.deepEqual(lost, [])
+})
+test('a screen is looked at and checked in a theme of the game, from a file', async () => {
+  write({ 'assets/mine.theme': 'theme Mine\nsurface #203018\naccent #ffcc33\n', 'assets/bad.theme': 'theme Bad\naccent golden\n', 'assets/a.ui': 'window "A"\n  text "One"\n' }); const at = f => `games/${G}/assets/${f}`, out = 'build/ui-theme-test.png'
+  const r = await UI.ui.run(ctx, { do: 'look', what: at('a.ui'), theme: `${at('mine.theme')},Comic`, out }), p = load(join(ROOT, out)); rmSync(join(ROOT, out)); assert.ok(r.ok, r.text); assert.ok(p.w > 2560)
+  const c = await UI.ui.run(ctx, { do: 'check', what: at('a.ui'), theme: at('mine.theme') }); assert.ok(c.ok, c.text); assert.match(c.text, /mine\.theme/)
+  const b = await UI.ui.run(ctx, { do: 'check', what: at('a.ui'), theme: at('bad.theme') }); assert.ok(!b.ok); assert.match(b.text, /line 2: `accent golden`: it takes a colour/)
+  await assert.rejects(UI.ui.run(ctx, { do: 'look', what: at('a.ui'), theme: at('none.theme') }), /there is no file/)
+})
 test('a wrong word in a screen or a theme is told with its line, all at once', async () => {
   write({
     'a.blood': CODE.replace('    g.screens.show(mut g.k, "shop", g.bag)\n', '    if g.screens.did("drink") is .Some(i) { }\n') + 'const T: ui.Theme = kit.KitDesc { theme: """\n    theme Mine\n    accent golden\n    buton Lip\n    """ }\nconst U: str = kit.KitDesc { theme: "Paper" }\n',
