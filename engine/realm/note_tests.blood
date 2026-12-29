@@ -1,0 +1,378 @@
+namespace realm
+
+/// The site's private key, and what the server knows of it.
+const SITE: [u8; 32] = [11u8; 32]
+/// As `node:crypto` makes them of the same private key: its public key, and a note.
+const NODE_KEY: str = "Zr5-Myx6RTMyvZ0Kf32wVfXF7xoGraZtmLOftoEMRzo"
+const NODE_NOTE: str = "eyJzZXJ2ZXIiOiJWU1I5RVhNN1VIQlE2OFJHMkM5M0tBSlEySkFEUDQ3RUJFTEVDOTMyVzU2OVo5Rjc1TTVTIiwiY2FsbGVyIjoiMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMyIsImlkIjoidS00NzExIiwibmFtZSI6Ilpvw6siLCJyb2xlIjoibW9kZXJhdG9yIiwidW50aWwiOjE4MDAwMDAwNjB9.o6LdsfVYvv-a7oxg9TgwR9iZ5AwGpaRDwvC5SRVc7OT-oNEUdXmJDOUEiwxG40CU60R4V2D4_XvaZ6WfFls3Bw"
+fn sited(seeds: [[u8; 32]]) -> AccountsDesc { AccountsDesc { site_keys: [std.crypto.ed25519_public(s) for s in seeds], ..small() } }
+/// A note for the call `mark`, good for a minute at the time of `office`.
+fn note_for(mark: [u8; 32], id: str, name: str) -> Note { Note { server: net.ServerKey.of(SECRET).text(), caller: caller_text(mark), id: id.clone(), name: name.clone(), until: 1_800_000_060 } }
+/// Comes with `note` in the call `mark`: what the server says, with its number.
+fn Office.shown(mut o: Office, line: LoginLine, mark: [u8; 32], note: str) -> Verdict needs { std.sys.Random } {
+    o.next += 1
+    o.a.at(o.now, o.wall)
+    o.now += 1000
+    let p: Pass = .Signed { note: note.clone() }
+    o.a.ask(mut o.store, line.desk(), o.next, HOUSE, mark, hello_of(p, mark))
+    o.work(line)
+    for r in move o.a.answers(mut o.store, line.desk()) {
+        let (who, what) = move r
+        if who == o.next { return what }
+    }
+    .Later(0, "no answer")
+}
+fn no_of(v: Verdict) -> u16 { match v { .In { .. } => 0, .No(n, _) => n, .Later(n, _) => n } }
+fn mark_of(k: u8) -> [u8; 32] { [k; 32] }
+
+test "a note that Node signed lets somebody in, with the name and the role that stand in it" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        assert site_key(NODE_KEY) == .Some(std.crypto.ed25519_public(SITE)) && site_key("${NODE_KEY}A") is .None && site_key("what?") is .None
+        let o = office(sited([SITE]))?
+        let v = o.shown(line, mark_of(3), NODE_NOTE)
+        assert v is .In { who, ticket } && who.uid == 1 && who.name == "Zoë" && who.role == .Moderator && who.fresh && !who.guest && who.extra == b"extra" && ticket.is_empty()
+        assert site_account(o.store, "u-4711") == .Some(1) && site_account(o.store, "u-4712") is .None
+    }
+}
+test "a forged, an old, a copied and a second-hand note are refused, each with a number of its own" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let o = office(sited([SITE]))?
+        let good = note_for(mark_of(1), "7", "Alice")
+        // Forged: by another key, changed after it was signed, signed for something else, and the same note with a role that nobody gave.
+        assert no_of(o.shown(line, mark_of(1), good.sign([12u8; 32]))) == NO_FORGED
+        let (body, sign) = note_parts(good.sign(SITE)) ?? (Vec.new<u8>(), Vec.new<u8>())
+        let more = std.bytes.of_str(std.json.encode(Note { role: "admin", ..good.clone() })).clone()
+        assert no_of(o.shown(line, mark_of(1), "${url64(more)}.${url64(sign)}")) == NO_FORGED
+        assert no_of(o.shown(line, mark_of(1), "${url64(body)}.${url64(std.crypto.ed25519_sign_bytes(SITE, body))}")) == NO_FORGED
+        for at in [0u64, 31, 32, 63] {
+            let bent = sign.clone()
+            bent[at] = bent[at] ^ 1
+            assert no_of(o.shown(line, mark_of(1), "${url64(body)}.${url64(bent)}")) == NO_FORGED
+        }
+        // Copied: somebody else calls with it. It is still good for whom it was made.
+        assert no_of(o.shown(line, mark_of(2), good.sign(SITE))) == NO_COPIED
+        assert said(o.shown(line, mark_of(1), good.sign(SITE))) == "in 1 Alice"
+        // Second-hand, also when the site says the same once more.
+        assert no_of(o.shown(line, mark_of(1), good.sign(SITE))) == NO_USED
+        // Old: the clocks may differ by half a minute, and no more.
+        o.wall += 60 + NOTE_SLACK
+        assert said(o.shown(line, mark_of(4), note_for(mark_of(4), "7", "Alice").sign(SITE))) == "in 1 Alice"
+        o.wall += 1
+        let late = o.shown(line, mark_of(5), note_for(mark_of(5), "7", "Alice").sign(SITE))
+        // The visit asks for a new one by itself.
+        assert late is .Later(NO_OLD_NOTE, _)
+        // For another server, and one that is good for years, as when the site counts in milliseconds.
+        o.wall = 1_800_000_000
+        assert no_of(o.shown(line, mark_of(6), Note { server: net.ServerKey.of([8u8; 32]).text(), ..note_for(mark_of(6), "7", "Alice") }.sign(SITE))) == NO_ELSEWHERE
+        assert no_of(o.shown(line, mark_of(6), Note { until: 1_800_000_060_000, ..note_for(mark_of(6), "7", "Alice") }.sign(SITE))) == NO_LONG_NOTE
+        assert no_of(o.shown(line, mark_of(6), Note { until: std.u64.MAX, ..note_for(mark_of(6), "7", "Alice") }.sign(SITE))) == NO_LONG_NOTE
+        assert no_of(o.shown(line, mark_of(6), Note { until: 0, ..note_for(mark_of(6), "7", "Alice") }.sign(SITE))) == NO_OLD_NOTE
+        assert said(o.shown(line, mark_of(6), Note { until: 1_800_000_000 + NOTE_MOST + NOTE_SLACK, ..note_for(mark_of(6), "7", "Alice") }.sign(SITE))) == "in 1 Alice"
+        assert [NO_FORGED, NO_OLD_NOTE, NO_COPIED, NO_USED, NO_ELSEWHERE, NO_LONG_NOTE, NO_NOTE, NO_SITE] == [42u16, 43, 45, 46, 47, 44, 41, 40]
+        assert o.a.counts.made == 1 && o.a.counts.notes == 4 && o.a.waiting.is_empty()
+    }
+}
+test "what is no note is refused, signed or not, and a realm without a site takes none" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let o = office(sited([SITE]))?
+        let long = ""
+        for _ in 0..800u32 { long.push("a") }
+        for x in ["", ".", "a.b", "a.b.c", NODE_KEY, "${NODE_NOTE}.x", Note { name: long.clone(), ..note_for(mark_of(1), "7", "x") }.sign(SITE)] { assert no_of(o.shown(line, mark_of(1), x)) == NO_NOTE }
+        for x in ["{}", "[]", "null", "7", "{\"server\":\"x\"}"] { assert no_of(o.shown(line, mark_of(1), sign_text(x))) == NO_NOTE }
+        for n in [Note { id: "", ..note_for(mark_of(1), "7", "A") }, Note { id: "a b", ..note_for(mark_of(1), "7", "A") }, Note { id: long[0..65].clone(), ..note_for(mark_of(1), "7", "A") }, Note { role: "owner", ..note_for(mark_of(1), "7", "A") }] {
+            assert no_of(o.shown(line, mark_of(1), n.sign(SITE))) == NO_NOTE
+        }
+        let shut = office(small())?
+        assert no_of(shut.shown(line, mark_of(1), note_for(mark_of(1), "7", "Alice").sign(SITE))) == NO_SITE
+        assert o.store.len() == 0 && shut.store.len() == 0
+    }
+}
+/// Any words, signed as a note.
+fn sign_text(text: str) -> str { "${url64(std.bytes.of_str(text))}.${url64(std.crypto.ed25519_sign_bytes(SITE, note_text(std.bytes.of_str(text))))}" }
+test "bent and cut hellos with a note break nothing" (seed: u64) {
+    let whole = hello_of(.Signed { note: note_for(mark_of(1), "7", "Alice").sign(SITE) }, mark_of(1))
+    assert read_hello(whole) is .Some(h) && h.kind == KIND_SIGNED && h.extra == b"extra" && h.proof.len() == 64
+    for n in 0..whole.len() { if read_hello(whole[0..n]) is .Some(h) { assert n >= whole.len() - 5 && h.who.len() > 100 } }
+    for k in 0..200u64 {
+        let bent = whole.clone()
+        let at = std.hash.mix64(seed + k) % 68
+        bent[at] = (std.hash.mix64(seed + k + 1000) & 255).to_u8()
+        let _ = read_hello(bent)
+    }
+}
+test "an account of the site keeps its number when the name changes, cannot take the name of another, and has no password here" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        // Nobody can make an account by themselves: those of the site come in all the same.
+        let o = office(sited([SITE]))?
+        assert o.says(line, HOUSE, new("Bob", "correct horse")) == "in 1 Bob"
+        o.a.desc.open = false
+        let k: u8 = 20
+        for (id, name, shown) in [("7", "Alice", "in 2 Alice"), ("8", "B0b", "in 3 B0b (3)"), ("9", "Admin", "in 4 Player (4)"), ("7", "Alicia", "in 2 Alicia"), ("8", "Alice", "in 3 Alice"), ("7", "alice", "in 2 alice (2)"), ("8", "Alice\nadmin", "in 3 Player (3)"), ("7", "ALICE", "in 2 ALICE")] {
+            k += 1
+            assert said(o.shown(line, mark_of(k), note_for(mark_of(k), id, name).sign(SITE))) == shown
+        }
+        assert o.says(line, HOUSE + 1, pw("ALICE", "correct horse")) == WRONG && o.says(line, HOUSE, pw("Bob", "correct horse")) == "in 1 Bob"
+        assert number_at(o.store, "name/bob") == .Some(1) && number_at(o.store, "name/allcla") is .None
+        // A ban here holds, whatever the site says, and so does a role that is the higher one.
+        assert give_role(mut o.store, 2, .Moderator) && ban(mut o.store, 3, 1_800_000_500, "Enough")
+        let v = o.shown(line, mark_of(40), note_for(mark_of(40), "7", "Alice").sign(SITE))
+        assert v is .In { who, .. } && who.role == .Moderator
+        let up = o.shown(line, mark_of(41), Note { role: "admin", ..note_for(mark_of(41), "7", "Alice") }.sign(SITE))
+        assert up is .In { who, .. } && who.role == .Admin
+        // What the site said is not kept: without it they are what they are here.
+        let down = o.shown(line, mark_of(42), note_for(mark_of(42), "7", "Alice").sign(SITE))
+        assert down is .In { who, .. } && who.role == .Moderator
+        assert no_of(o.shown(line, mark_of(43), note_for(mark_of(43), "8", "Zed").sign(SITE))) == NO_BANNED
+        // Neither a note nor a call's key in the log or the records.
+        let all = std.text.join(o.a.news, " ")
+        o.store.each("") { k, v => all.push("$k ${std.text.from_utf8_lossy(v)} ") }
+        assert all.contains("accounts/site/7") && !all.contains(caller_text(mark_of(41))) && !all.contains("eyJ")
+    }
+}
+test "the site's key is changed: both hold for a while, and then the old one lets nobody in" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let next: [u8; 32] = [13u8; 32]
+        let o = office(sited([SITE, next]))?
+        assert said(o.shown(line, mark_of(1), note_for(mark_of(1), "7", "Alice").sign(SITE))) == "in 1 Alice" && said(o.shown(line, mark_of(2), note_for(mark_of(2), "7", "Alice").sign(next))) == "in 1 Alice"
+        // After a start with the new one alone.
+        o.a = Accounts.new(sited([next]), SECRET, 32)
+        assert no_of(o.shown(line, mark_of(3), note_for(mark_of(3), "7", "Alice").sign(SITE))) == NO_FORGED && said(o.shown(line, mark_of(4), note_for(mark_of(4), "7", "Alice").sign(next))) == "in 1 Alice"
+        // The used notes are forgotten with it; the key of the call still keeps others out.
+        assert no_of(o.shown(line, mark_of(5), note_for(mark_of(2), "7", "Alice").sign(next))) == NO_COPIED
+    }
+}
+test "used notes are forgotten when they are too old anyway, and only then" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let o = office(sited([SITE]))?
+        for k in 1..11u8 { assert no_of(o.shown(line, mark_of(k), note_for(mark_of(k), "7", "Alice").sign(SITE))) == 0 }
+        assert o.a.used.len() == 10
+        o.wall += 60 + NOTE_SLACK
+        assert no_of(o.shown(line, mark_of(1), note_for(mark_of(1), "7", "Alice").sign(SITE))) == NO_USED && o.a.used.len() == 10
+        o.wall += 1
+        assert no_of(o.shown(line, mark_of(1), note_for(mark_of(1), "7", "Alice").sign(SITE))) == NO_OLD_NOTE
+        o.wall += NOTE_SLACK
+        assert no_of(o.shown(line, mark_of(30), Note { until: o.wall + 60, ..note_for(mark_of(30), "7", "Alice") }.sign(SITE))) == 0 && o.a.used.len() == 1
+    }
+}
+test "the settings take the site's keys, and never repeat what is no public key" {
+    provide { std.sys.Host } {
+        let d = RealmDesc { game: "x", accounts: .Some(small()) }
+        assert d.clone().settle(["--site-keys", "$NODE_KEY, $NODE_KEY"]) is .Ok(x) && x.accounts is .Some(a) && a.site_keys == [std.crypto.ed25519_public(SITE), std.crypto.ed25519_public(SITE)]
+        assert d.clone().settle(["--site-keys", "hushhush"]) is .Err(why) && why.starts_with("--site-keys") && !why.contains("hush")
+        assert RealmDesc { game: "x" }.settle(["--site-keys", NODE_KEY]) is .Err(_)
+        assert d.settle(["--site-keys", "$NODE_KEY,$NODE_KEY,$NODE_KEY,$NODE_KEY,$NODE_KEY"]) is .Err(_)
+    }
+}
+
+// ---- a world that knows the time, and its recording
+
+@derive(bind.Pack) struct Shifts { here: Vec<u32> = [], opened: u64 = 0, came: Vec<u64> = [] }
+/// A market with opening hours: what stands there shows the time, and whoever comes after closing is told so, with the world's own number.
+struct Market { b: Shifts = Shifts {}, closes: u64 = std.u64.MAX }
+const NO_CLOSED: u16 = 1007
+impl World for Market {
+    fn open(mut w: Market, mut store: Store) { w.b.opened = store.now }
+    fn admit(mut w: Market, mut store: Store, who: Login) -> Result<u32, str> {
+        if store.now >= w.closes && who.role == .Player { return .Err("The market is closed.") }
+        w.b.came.push(store.now * 4 + role_of(who.role).to_u64())
+        .Ok(who.uid)
+    }
+    fn number(w: Market, why: str) -> u16 { if why == "The market is closed." { NO_CLOSED } else if why == "Too low" { 7 } else { 0 } }
+    fn enter(mut w: Market, mut s: net.Server, mut store: Store, uid: u32) { w.b.here.push(uid) }
+    fn leave(mut w: Market, mut s: net.Server, mut store: Store, uid: u32) {
+        w.b.here.retain({ x => x != uid })
+        let _ = store.set("left/$uid", std.bytes.of_str("${store.now}"))
+        s.remove(uid)
+    }
+    fn mail(mut w: Market, mut s: net.Server, mut store: Store, uid: u32, m: net.Mail) {}
+    fn tick(mut w: Market, mut s: net.Server, mut store: Store, tick: u32) {
+        for uid in w.b.here { s.put(uid, 1, uid, uid.to_f32(), 0.0, [(store.now % 1000000).to_i32(), (w.b.came[0] % 1000000).to_i32()]) }
+    }
+    fn record(w: Market, what: Piece, mut data: Vec<u8>, words: bool) -> bool {
+        // What the game sends along is a secret here.
+        if what is .Hello { return words }
+        true
+    }
+    fn save(w: Market) -> Vec<u8> { net.packed(w.b) }
+    fn load(mut w: Market, data: [u8]) -> bool {
+        w.b = net.unpacked<Shifts>(data) ?? return false
+        true
+    }
+}
+fn market_desc(folder: str) -> RealmDesc { RealmDesc { game: "test", players: 20, per_address: 20, server: net.ServerDesc { fields: 2 }, accounts: .Some(sited([SITE])), record: RecordDesc { folder: folder.clone() } } }
+/// A player who comes with a note of the site. `forge`: signs it themselves.
+fn noted(g: Gate, k: u8, id: str, role: str, forge: bool) -> Bot {
+    let dice = std.crypto.sha256([k, 77])
+    let mark = net.caller_key(dice)
+    let n = Note { server: g.porter.server_key().text(), role: role.clone(), ..note_for(mark, id, "Annabel") }
+    let p: Pass = .Signed { note: n.sign(if forge { [99u8; 32] } else { SITE }) }
+    Bot { from: HOME + k.to_u64(), s: net.Session.dial(g.porter.server_key(), "test", 1, p.hello(g.porter.server_key(), mark, b"a secret of the game"), dice, 0), client: net.Client.new(net.ClientDesc {}), bytes: std.bytes.Bytes.new() }
+}
+fn Bot.number(b: Bot) -> u16 {
+    for m in b.told { if m.call == CALL_WHY { return std.bytes.load_u16_le(m.data, 0) } }
+    0
+}
+test "players come in with notes, the world knows the time, and the recording plays to the same without either in it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let d = market_desc(dir.path())
+        let g = Gate.new(d, SECRET, [8u8; 32], (std.crypto.SipKey.from_bytes([1u8; 16]), std.crypto.SipKey.from_bytes([3u8; 16])))
+        let o = office(sited([SITE]))?
+        let w = Market { closes: 1_800_000_013 }
+        let store = blank()
+        let f = Film.open(d.record)?
+        let (rows, head) = g.first_part(w, mut store, d, 1_800_000_000)
+        let _ = f.take(rows)?
+        let _ = f.take(head)?
+        World.open(mut w, mut store)
+        assert w.b.opened == 1_800_000_000
+        let bots: Vec<Bot> = [noted(g, 1, "7", "player", false), noted(g, 2, "8", "admin", false), noted(g, 3, "9", "player", true)]
+        for t in 0..400u64 {
+            let now = 1000 + t * 50
+            if t == 100 { bots[0].s.close("bye") }
+            if t == 300 { bots.push(noted(g, 4, "10", "player", false)) }
+            if t == 320 { bots.push(noted(g, 5, "11", "moderator", false)) }
+            for b in mut bots {
+                let out: Vec<Vec<u8>> = []
+                b.s.flush(now, mut out)
+                for p in move out { g.heard(now, b.from, move p) }
+            }
+            // As `Realm.turn` and `Realm.logins` do it.
+            store.now = 1_800_000_000 + t / 20
+            g.step(mut w, mut store, now)
+            g.look(now)
+            g.finish(now)
+            g.door_left = 1 << 60
+            g.door(now)
+            o.a.at(now, store.now)
+            g.ask(mut o.a, mut store, line.desk(), now)
+            o.work(line)
+            for p in move std.mem.take(mut g.out) { for b in mut bots { if b.from == p.0 { b.take(now, p.1) } } }
+            for i in 0..g.guests.len() { for p in move std.mem.take(mut g.guests[i].out) { for b in mut bots { if b.from == g.guests[i].from { b.take(now, p) } } } }
+            if t % 20 == 19 { let _ = f.take(g.second())? }
+            if t % 100 == 99 { if g.next_part(w, store, d) is .Some(p) { let _ = f.take(p)? } }
+        }
+        let _ = f.take(g.second())?
+        // One went, one was a forger, one came too late, and the moderator may come in at any time.
+        assert bots[2].number() == NO_FORGED && bots[2].how() == .Some(GATE_NO) && bots[3].number() == NO_CLOSED && bots[3].how() == .Some(GATE_NO)
+        assert g.inside == 2 && w.b.came.len() == 3 && w.b.came[0] % 4 == 0 && w.b.came[1] % 4 == 2 && w.b.came[2] % 4 == 1 && store.has("left/1")
+        let last = g.server.sums()
+        for near in [false, true] {
+            let (r, again) = (Replay.open(RealmDesc { replay: ReplayDesc { from: dir.path().clone(), near, to: if near { 400 } else { 0 } }, ..market_desc("") })?, Market { closes: 1_800_000_013 })
+            while (r.tick < 400) && r.faults.is_empty() && r.step(mut again) {}
+            assert r.faults.is_empty() && r.trouble == "" && r.tick == 400 && r.server.sums() == last && net.packed(again.b) == net.packed(w.b) && r.store.now == store.now
+        }
+        let all = ""
+        for p in parts_of(dir.path())? { all.push(text_of(unreel(std.sys.Fs.read(p.2)?))) }
+        for x in ["server", "caller", "Annabel", "a secret", "accounts/site"] { assert !all.contains(x) }
+        for k in [1u8, 2, 4, 5] { assert !all.contains(caller_text(net.caller_key(std.crypto.sha256([k, 77])))) }
+    }
+}
+test "a recording made before there was a time of day still plays" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        // `film` never sets the time, so it writes what 0.9 wrote but for the version.
+        let last = film(dir.path(), mut Fairground {}, true, 60)?
+        let raw = unreel(std.sys.Fs.read(parts_of(dir.path())?[0].2)?)
+        assert raw[0] == REC_START && raw[1] == 2
+        raw[1] = 1
+        let z: Vec<u8> = []
+        let zip = std.compress.zstd.Encoder.with_options(std.compress.zstd.EncodeOptions { window_log: 20, checksum: false })
+        zip.push(raw, mut z)
+        zip.flush(mut z)
+        let b = std.bytes.Bytes.new()
+        b.push_u32_le(z.len().to_u32())
+        b.push_u64_le(std.hash.xxh64(z, 0))
+        b.push_bytes(z)
+        let r = Replay.of([b.into_vec()], fair_desc("", false))?
+        let w = Fairground {}
+        while r.step(mut w) {}
+        assert r.faults.is_empty() && r.trouble == "" && r.tick == 60 && r.server.sums() == last && r.store.now == r.began
+    }
+}
+test "a world's own number stands beside its own words, and never in the place of the engine's" {
+    let w = Market {}
+    assert number_by(w, "The market is closed.", NO_WORLD) == NO_CLOSED && number_by(w, "Too low", NO_WORLD) == NO_WORLD && number_by(w, "Else", NO_AWAY) == NO_AWAY
+}
+
+// ---- over real sockets
+
+/// Both sides for up to `ticks`, with the signatures worked out in between. Whoever asks for a note gets one from `site`; the last visit is given the first one's.
+fn market_day(mut r: Realm, mut w: Market, mut store: Store, mut a: Accounts, line: LoginLine, mut visits: Vec<Visit>, mut keys: Vec<str>, thief: bool, ticks: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.os.Libc, std.tasks.Tasks, plat.Net } fails { std.sys.IoError } {
+    let first = ""
+    for _ in 0..ticks {
+        let now = std.sys.Clock.now() / 1000000
+        for i in 0..visits.len() {
+            visits[i].pump(now)
+            if visits[i].wanted() is .Some(key) {
+                assert visits[i].wanted() is .None && visits[i].handle <= 0
+                keys.push(key.clone())
+                let n = Note { server: r.key(), caller: key, id: "$i", name: "Ann $i", role: "player", until: wall_now() + 60 }.sign(SITE)
+                if i == 0 && first.is_empty() { first = n.clone() }
+                if !(thief && i == visits.len() - 1) { assert visits[i].answer(.Signed { note: n }) }
+            }
+            if thief && i == visits.len() - 1 && !first.is_empty() && visits[i].state() == .Calling { let _ = visits[i].answer(.Signed { note: first.clone() }) }
+            visits[i].flush(now)
+        }
+        let _ = r.turn(mut w, mut store)?
+        r.logins(mut w, mut store, mut a, line.desk())
+        while line.quick.try_recv() is .Ok(c) { let _ = line.back.send(c.work_out()) }
+        if !visits.any({ v => v.state() == .Calling || v.state() == .Waiting }) { return true }
+    }
+    false
+}
+test "a visit asks for a note before each call, a thief of one stays outside, and after a lost line it asks anew" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, plat.Net } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let (r, w, store) = (Realm.open(RealmDesc { game: "test", port: 0, players: 9, tick_rate: 60, data: dir.path().clone(), server: net.ServerDesc { fields: 2 }, accounts: .Some(sited([SITE])) })?, Market {}, blank())
+        let a = r.accounts()?
+        let ask: Pass = .Signed { note: "" }
+        let visits = [Visit.open_as("$s://127.0.0.1:${r.port()}", r.key(), "test", 1, ask.clone(), []) for s in ["ws", "udp", "ws"]]
+        // Nobody is called before there is a pass.
+        visits[0].pump(1)
+        assert visits[0].state() == .Calling && visits[0].handle <= 0 && !visits[0].words().is_empty()
+        visits[0] = Visit.open_as("ws://127.0.0.1:${r.port()}", r.key(), "test", 1, ask.clone(), [])
+        assert !visits[0].answer(.Guest { name: "" })
+        let keys: Vec<str> = []
+        assert market_day(mut r, mut w, mut store, mut a, line, mut visits, mut keys, true, 900)?
+        assert visits[0].state() == .In && visits[1].state() == .In && visits[0].name == "Ann 0" && visits[0].number() == 0 && visits[0].ticket.is_empty()
+        assert visits[2].state() == .Over && visits[2].number() == NO_COPIED && visits[2].words().contains("somebody else's call")
+        // The time of day is there, and close to the machine's.
+        assert w.b.opened > 1_600_000_000 && store.now >= w.b.opened && store.now <= wall_now()
+        let uid = visits[0].uid
+        visits.truncate(2)
+        visits[0].lose(std.sys.Clock.now() / 1000000, "A cable was pulled.", net.NO_LINE)
+        assert visits[0].number() == net.NO_LINE
+        let n = keys.len()
+        assert market_day(mut r, mut w, mut store, mut a, line, mut visits, mut keys, false, 900)?
+        assert visits[0].state() == .In && visits[0].uid == uid && visits[0].number() == 0 && keys.len() == n + 1 && !keys[0..n].any({ k => k == keys[n] }) && w.b.here.len() == 2
+        r.close(mut w, mut store)
+        while r.turn(mut w, mut store)? {
+            let now = std.sys.Clock.now() / 1000000
+            for v in mut visits {
+                v.pump(now)
+                v.flush(now)
+            }
+        }
+        for v in visits { assert v.state() != .In && v.number() == NO_STOP }
+    }
+}
