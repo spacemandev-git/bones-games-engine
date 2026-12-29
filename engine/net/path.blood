@@ -1,0 +1,219 @@
+/// Walking with clicks, where the server decides: a wish goes there, both sides find the same way and take the same steps.
+namespace net
+
+/// Differences that nobody sees: no more than the rounding to centimetres.
+const NEAR_ENOUGH: f32 = 0.02
+/// Half of the 21 bits in which a place travels: 10 km each way.
+const HALF: i32 = 1048576
+/// Steps that may be made up for, and as many without an answer until one's own figure waits.
+const PATH_LATE: u32 = 20
+/// How many are taken in one tick at most.
+const PATH_CATCH: u32 = 3
+/// Seconds in which two thirds of a correction are gone. Beyond so many metres it is a jump that the world wanted.
+const PATH_FADE: f32 = 0.1
+const PATH_JUMP: f32 = 4.0
+
+/// Somebody who walks a way that was found for a wish. The server has one for each player, made anew when they come in. Each tick:
+///
+///   p.path.take(mut server, uid) { a, b => way(mesh, mut search, a, b) }       // their wishes, and one step
+///   let n = p.path.numbers()                                                   // always the first three
+///   server.put(uid, PERSON, uid, p.path.x, p.path.z, [n[0], n[1], n[2], health])
+///
+/// The function gives the corners of the way from one place to another, the goal last; none where nobody gets to. It has to be the same on both
+/// sides, on the same land: `RealmDesc.land`. A player's own game has a `MyPath`.
+pub struct Path {
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    /// Metres a tick. Change it on both sides alike, or one's own figure is corrected all the time.
+    pub stride: f32 = 0.2
+    /// What the last wish is for: what `MyPath.want` was given. 0: only to walk there.
+    pub what: u32 = 0
+    /// The number of the last wish, and whether the server has ended it.
+    wish: u32 = 0
+    over: bool = false
+    /// Corners still to come.
+    way: Vec<(f32, f32)> = []
+    /// Steps that are due because their inputs came late.
+    owed: u32 = 0
+}
+/// An input: 6 bits number of the wish, twice 21 bits a place in centimetres, 16 bits what the wish is for. 0: nothing new.
+fn wish_of(n: u32, x: f32, z: f32, what: u32) -> u64 { (n & 63).to_u64() | (place_of(x) << 6) | (place_of(z) << 27) | ((what & 65535).to_u64() << 48) }
+fn place_of(v: f32) -> u64 { (std.num.clamp(quant(v, 0.01), 0 - HALF, HALF - 1) + HALF).to_u64() }
+fn place_in(q: u64) -> f32 { unquant((q & 0x1fffff).to_i32() - HALF, 0.01) }
+/// Sets out for a wish.
+fn Path.begin(mut p: Path, q: u64, find: |(f32, f32), (f32, f32)| -> Vec<(f32, f32)> from {}) {
+    p.wish = (q & 63).to_u32()
+    p.what = (q >> 48).to_u32()
+    p.over = false
+    // From the same place on both sides, also after a correction, which knows centimetres.
+    p.x = unquant(quant(p.x, 0.01), 0.01)
+    p.z = unquant(quant(p.z, 0.01), 0.01)
+    p.way = find((p.x, p.z), (place_in(q >> 6), place_in(q >> 27)))
+}
+/// One tick with an input of `MyPath`.
+fn Path.step(mut p: Path, q: u64, find: |(f32, f32), (f32, f32)| -> Vec<(f32, f32)> from {}) {
+    if q & 63 != 0 && (q & 63).to_u32() != p.wish { p.begin(q, find) }
+    let to = p.after(p.stride)
+    p.x = to.0
+    p.z = to.1
+    p.way.drop_front(to.2)
+}
+/// Where one is `far` metres on, and how many corners lie behind one then.
+fn Path.after(p: Path, far: f32) -> (f32, f32, u64) {
+    let (x, z, left) = (p.x, p.z, far)
+    for i in 0..p.way.len() {
+        let c = p.way[i]
+        let d = length(c.0 - x, c.1 - z)
+        if d > left { return (x + (c.0 - x) * left / d, z + (c.1 - z) * left / d, i) }
+        left -= d
+        x = c.0
+        z = c.1
+    }
+    (x, z, p.way.len())
+}
+fn length(x: f32, z: f32) -> f32 { (x * x + z * z).sqrt() }
+/// The server's tick for one player. Whoever's input is late stands still, and makes up for it as soon as it has come: then both sides have
+/// taken the same steps, and there is nothing to correct. Nobody gets further by it than time went on.
+pub fn Path.take(mut p: Path, mut s: Server, uid: u32, find: |(f32, f32), (f32, f32)| -> Vec<(f32, f32)> from {}) {
+    p.owed = std.num.min(p.owed + 1, PATH_LATE)
+    let i = s.viewer(uid)
+    for n in 0..PATH_CATCH {
+        if p.owed == 0 || n > 0 && s.viewers[i].inputs.is_empty() { break }
+        let .Some(q) = s.input(uid) else { break }
+        p.owed -= 1
+        p.step(q, find)
+    }
+    // They wait for a tick to come, so none of them is left out.
+    s.viewers[i].late = p.owed
+}
+/// Place and wish, for `Server.put`: x and z in centimetres, and a number from 0 to 127.
+pub fn Path.numbers(p: Path) -> [i32; 3] { [quant(p.x, 0.01), quant(p.z, 0.01), p.code()] }
+fn Path.code(p: Path) -> i32 { (p.wish | (if p.over { 64 } else { 0 })).to_i32() }
+/// Is there any way left?
+pub fn Path.walks(p: Path) -> bool { !p.way.is_empty() }
+/// Ends the way here, whatever was wished: struck down, or held.
+pub fn Path.stop(mut p: Path) {
+    p.over = true
+    p.what = 0
+    p.way = []
+}
+/// Puts them elsewhere, and ends the way: a door, a spawn.
+pub fn Path.place(mut p: Path, x: f32, z: f32) {
+    p.stop()
+    p.x = x
+    p.z = z
+}
+
+/// One's own figure. It sets out with the click, by the same rules as the server's `Path`. Where the server says something else, it goes on from
+/// there, and the difference fades: it glides.
+///
+///   me.want(x, z, 0) { a, b => way(mesh, mut search, a, b) }                   // a click
+///   me.flow(dt, visit.rate)                                                    // each picture, or each tick of the game
+///   for _ in 0..visit.steps() { me.drive(mut visit.client, visit.uid) { .. } }  // each tick of the server
+///   me.shown()                                                                 // where to draw it
+///
+/// When the line was lost and the player comes in again, what they wished for before is forgotten: they stand where the server has them.
+pub struct MyPath {
+    pub path: Path = Path {}
+    /// The largest correction so far, in metres.
+    pub worst: f32 = 0.0
+    /// The newest wish. It is sent with every tick until the server says that it counts.
+    wish: u64 = 0
+    counts: bool = true
+    /// The last wishes, to know what the server is talking of.
+    wishes: Vec<u64> = []
+    /// Where we were after each input: number, x, z, `code`.
+    steps: Vec<(u32, f32, f32, i32)> = []
+    placed: bool = false
+    /// Inputs given, and the last news looked at.
+    given: u32 = 0
+    told: u32 = 0
+    /// Part of a tick since the last one, and how far off we are drawn.
+    part: f32 = 0.0
+    off_x: f32 = 0.0
+    off_z: f32 = 0.0
+}
+/// A click: to walk to a place, `what` for (such as the number of a thing, up to 65535). False when no way leads there, or the server has not said yet where we are.
+pub fn MyPath.want(mut m: MyPath, x: f32, z: f32, what: u32, find: |(f32, f32), (f32, f32)| -> Vec<(f32, f32)> from {}) -> bool {
+    if !m.placed { return false }
+    let was = m.shown()
+    m.wish = wish_of(m.path.wish % 63 + 1, x, z, what)
+    m.counts = false
+    m.wishes.push(m.wish)
+    if m.wishes.len() > 32 { m.wishes.drop_front(1) }
+    m.path.begin(m.wish, find)
+    m.hold(was)
+    m.path.walks()
+}
+/// Where to draw us: as far on the way as the tick under way has come.
+pub fn MyPath.shown(m: MyPath) -> (f32, f32) {
+    let to = m.path.after(m.path.stride * m.part)
+    (to.0 + m.off_x, to.1 + m.off_z)
+}
+/// Keeps us drawn where we were, though we now are elsewhere.
+fn MyPath.hold(mut m: MyPath, was: (f32, f32)) {
+    let at = m.path.after(m.path.stride * m.part)
+    let (x, z) = (was.0 - at.0, was.1 - at.1)
+    let near = length(x, z) < PATH_JUMP
+    m.off_x = if near { x } else { 0.0 }
+    m.off_z = if near { z } else { 0.0 }
+}
+/// Time goes on by `seconds`, on a server of `rate` ticks a second.
+pub fn MyPath.flow(mut m: MyPath, seconds: f32, rate: u32) {
+    m.part = (m.part + seconds * rate.to_f32()).min(1.0)
+    let k = (0.0 - seconds / PATH_FADE).exp()
+    m.off_x *= k
+    m.off_z *= k
+}
+/// A tick of the server: looks at its news about us, takes our step, and notes the input for `Client.report`.
+pub fn MyPath.drive(mut m: MyPath, mut c: Client, id: u32, find: |(f32, f32), (f32, f32)| -> Vec<(f32, f32)> from {}) {
+    // Another client than last time: we came in again, and stand where we were until the server says where that is.
+    if c.seq != m.given {
+        let (x, z, stride, worst) = (m.path.x, m.path.z, m.path.stride, m.worst)
+        m = MyPath { path: Path { x, z, stride }, worst, given: c.seq }
+    }
+    let .Some(f) = c.latest(id) else { return }
+    let was = m.shown()
+    if !m.placed {
+        m.path = heard(f, m.path.stride)
+        m.placed = true
+        m.told = c.own
+        m.steps = [(c.seq, m.path.x, m.path.z, m.path.code())]
+        was = (m.path.x, m.path.z)
+    } else if c.own != m.told {
+        m.told = c.own
+        m.check(c, f, find)
+    }
+    // Nobody answers: no step that may never count.
+    if c.pending.len() < PATH_LATE.to_u64() {
+        let q = if m.counts { 0 } else { m.wish }
+        c.note(q)
+        m.given = c.seq
+        m.path.step(q, find)
+        m.steps.push((c.seq, m.path.x, m.path.z, m.path.code()))
+        m.part = 0.0
+    }
+    m.hold(was)
+}
+fn heard(f: [i32], stride: f32) -> Path { Path { x: unquant(f[0], 0.01), z: unquant(f[1], 0.01), stride, wish: (f[2] & 63).to_u32(), over: f[2] & 64 != 0 } }
+/// Were we where the server says, after the input that it took last? Else from there again, with all inputs that it does not know yet.
+fn MyPath.check(mut m: MyPath, c: Client, f: [i32], find: |(f32, f32), (f32, f32)| -> Vec<(f32, f32)> from {}) {
+    if f[2] & 63 == (m.wish & 63).to_i32() { m.counts = true }
+    while m.steps.len() > 1 && m.steps[0].0 < c.used { m.steps.drop_front(1) }
+    let p = heard(f, m.path.stride)
+    let then = m.steps[0]
+    if then.0 != c.used || then.3 == p.code() && length(then.1 - p.x, then.2 - p.z) <= NEAR_ENOUGH { return }
+    if !p.over { for q in m.wishes { if (q & 63).to_u32() == p.wish {
+        p.begin(q, find)
+        break
+    } } }
+    m.steps = [(c.used, p.x, p.z, p.code())]
+    for i in 0..c.pending.len() {
+        p.step(c.pending[i], find)
+        m.steps.push((c.used + i.to_u32() + 1, p.x, p.z, p.code()))
+    }
+    // A click since the last tick.
+    if !m.counts && p.wish != (m.wish & 63).to_u32() { p.begin(m.wish, find) }
+    m.worst = m.worst.max(length(p.x - m.path.x, p.z - m.path.z))
+    m.path = p
+}

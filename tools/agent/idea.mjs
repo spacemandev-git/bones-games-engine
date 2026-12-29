@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT } from './core.mjs'
 import { empty as blank } from './empty.mjs'
-import { find, section } from './mechanics.mjs'
+import { find, rests, section } from './mechanics.mjs'
 import { wanted } from './parts.mjs'
 import { STARTERS, EMPTY, FACE, NEEDS, MOODS, BEASTS, WILD, UNBUILT, SMALL, DULL, READY, TOLD, DRESSED, DEEDS, DOINGS, THINGS, MEET, KNOWN } from './needs.mjs'
 
@@ -36,7 +36,7 @@ export function read(idea) {
     all.push(words); let now = [], bad = false; const put = () => { if (now.length) (bad ? no : yes).push(now); now = [] }
     for (const [i, x] of words.entries()) {
       // "never the same" and "not only" take nothing away; what one must not do, or does without waking somebody, is in the game all the same.
-      if (NO.test(x.w) && !/^(must|should|may)$/.test(words[i - 1]?.w) && !(x.w === 'without' && /ing$/.test(words[i + 1]?.w) && !/^(fight|shoot|kill|jump|rac|hurry|driv|talk|dy)/.test(words[i + 1].w)) && !/^(only|same|just)$/.test(words[i + 1]?.w)) { put(); bad = true } else if (bad && GO_ON.test(x.w)) { put(); bad = false } else now.push(x)
+      if ((NO.test(x.w) || /^(cannot|cant)$/.test(x.w) && !words.slice(i).some(y => LATER.test(y.w))) && !/^(must|should|may)$/.test(words[i - 1]?.w) && !(x.w === 'without' && /ing$/.test(words[i + 1]?.w) && !/^(fight|shoot|kill|jump|rac|hurry|driv|talk|dy)/.test(words[i + 1].w)) && !/^(only|same|just)$/.test(words[i + 1]?.w)) { put(); bad = true } else if (bad && GO_ON.test(x.w)) { put(); bad = false } else now.push(x)
     }
     put()
   }
@@ -132,7 +132,7 @@ export function understand(idea) {
 }
 
 /// Which packages the calls of a text come from, and the game's package.blood does not name yet, as lines to write there.
-const DEPS = { math: 'source: .Blood', plat: 'allow_ffi: true', rhi: 'allow_ffi: true', net: 'allow_ffi: true', asset: 'allow_ffi: true', art: 'allow_ffi: true' }, THREADS = new Set('kit logic rule phys cast figure anim nav foliage terrain voxel ruin model draw organ par city dungeon'.split(' '))
+const DEPS = { math: 'source: .Blood', plat: 'allow_ffi: true', rhi: 'allow_ffi: true', net: 'allow_ffi: true', asset: 'allow_ffi: true', art: 'allow_ffi: true' }, THREADS = new Set('kit phys cast figure anim nav foliage terrain voxel ruin model draw organ par city dungeon'.split(' '))
 export function missing(text, kind, empty = false) {
   const file = join(ROOT, 'games/start_' + kind, 'package.blood'), has = empty ? blank('my_game', kind)[0][1] : existsSync(file) ? readFileSync(file, 'utf8') : ''
   const names = new Set([...text.matchAll(/`[^`]*`/g)].flatMap(m => [...m[0].replace(/"[^"]*"/g, '').matchAll(/(?<![.\w])([a-z]+)\.[A-Za-z]/g)].map(x => x[1])).filter(p => existsSync(join(ROOT, 'engine', p, 'package.blood'))))
@@ -145,10 +145,14 @@ const textOf = (n, kind) => { const t = n.says?.[kind] ?? n[FACE[kind]] ?? n.use
 const moreOf = (n, kind) => typeof n.more === 'object' ? n.more[FACE[kind]] : n.more
 /// How to read on: a recipe or a topic by `bones guide`, or a command as it stands.
 const command = m => /^bones /.test(m) ? m : `bones guide ${/\W/.test(m) ? `"${m}"` : m}`
+/// Whether a need rests on words that a rule has said already: it would say the same once more, or wrongly.
+const ruledBy = hits => { const heardIn = rests(hits); return n => n.found?.every(h => !h.name && h.words.filter(x => heardIn.has(x.s)).length * 2 >= h.words.length) }
+/// The first `n` of some names, and how many more there are.
+const some = (names, n, sep) => names.length > n ? `${names.slice(0, n).join(sep)}${n ? ' ' : ''}and ${names.length - n} more` : names.join(sep)
 /// `ops`: the commands there are, for what newer ones offer. `feel`: techniques of gameplay.mjs that the idea names, `skip` those it rules out.
 export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {}) {
   // Rules in everyday words come first: what they say in full, a need that rests on the same words would say once more, or wrongly.
-  const u = understand(idea), rules = find(idea), heardIn = new Set(rules.hits.flatMap(r => r.words.map(x => x.s))), ruled = n => n.found?.every(h => !h.name && h.words.filter(x => heardIn.has(x.s)).length * 2 >= h.words.length)
+  const u = understand(idea), rules = find(idea), heardIn = rests(rules.hits), ruled = ruledBy(rules.hits)
   const told = new Set(feel.flatMap(t => (t.phrases ?? []).flatMap(p => p.split(' ')).map(stem))); u.left = u.left.filter(w => !told.has(stem(w)) && !heardIn.has(stem(w)))
   const kind = asked ?? u.kind ?? (u.needs.some(n => n.id === 'bots' || TABLE.includes(n.id)) ? 'click' : 'third'), empty = ops.new?.args?.empty !== undefined, s = { ...STARTERS[kind], ...empty && EMPTY[kind] }, face = FACE[kind], outs = new Set(u.out)
   const other = u.kinds.find(k => k.kind !== kind && k.score >= 4 && k.score > (u.kinds[0]?.score ?? 0) * 0.45), why = u.kinds.find(k => k.kind === kind)?.why ?? []
@@ -174,14 +178,14 @@ export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {
     `3. The rule played most, alone${first ? `: ${first}` : ''}. In \`step\`, 60 times a second; then bones check, bones playtest my_game`, `4. ${u.needs.length > 2 ? 'The others, one at a time' : 'What makes it hard'}; then winning, losing, the counter in \`hud\`, sounds`, '5. bones screenshot my_game --web, bones preflight my_game']
   // A way of feeling that is only named comes with the name to set or call: the writer asked for it, and `bones api` goes on from there.
   const named = t => { const m = /`([a-z]\w*(?:\.\w+)+)`/.exec(t.how); return m ? `${t.name} (\`${m[1]}\`)` : t.name }
-  const build = (full, rows, room = 0) => {
+  const build = (full, rows, room = 0, most = Infinity) => {
     const shown = useful.slice(0, full), rest = useful.slice(full), used = [...base, ...rules.hits.flatMap(r => r.build), ...shown.map(line)].join('\n'), deps = missing(used, kind, empty), o = [...head]
     if (outs.size || skip.length) o.push('Leave out  ' + [...skip, ...[...outs].map(id => NEEDS[id].name)].join(', '))
     o.push(...base); if (rules.hits.length) o.push(section(rules.hits, room))
     if (shown.length) o.push('What you asked for', ...shown.map(n => '- ' + line(n))); else if (rest.length) o.push('What you asked for')
-    if (rest.length) o.push(`- also ready: ${rest.map(short).join('; ')}`)
-    if (feel.length) o.push('How it feels', ...feel.slice(0, rows).map(t => `${t.name} — ${t.how}`), ...(rows < feel.length ? [`${rows ? 'also ' : ''}${feel.slice(rows).map(named).join(', ')}: bones guide "${feel[rows].name.toLowerCase()}" says how`] : []))
-    if (lacks.length) o.push('Nothing ready for', ...lacks.map(l => '- ' + l))
+    if (rest.length) o.push(`- also ready: ${some(rest.map(short), most, '; ')}`)
+    if (feel.length) o.push('How it feels', ...feel.slice(0, rows).map(t => `${t.name} — ${t.how}`), ...(rows < feel.length ? [`${rows ? 'also ' : ''}${some(feel.slice(rows).map(named), Math.max(1, most), ', ')}: bones guide "${feel[rows].name.toLowerCase()}" says how`] : []))
+    if (lacks.length) o.push('Nothing ready for', ...lacks.slice(0, Math.max(1, most)).map(l => '- ' + l))
     if (u.left.length) o.push(`Not understood: ${u.left.join(', ')}. A thing? bones assets search ${u.left[0]}. A rule? Write it in \`step\``)
     o.push(...order((u.needs.find(n => DEEDS.split(' ').includes(n.id)) ?? (wheels ? { name: 'driving' } : null))?.name, rules.hits.length > 0)); if (deps.length) o.push(`New in package.blood: ${deps.join(', ')}`)
     const reads = [...new Set(shown.map(n => moreOf(n, kind)).filter(Boolean))].slice(0, 3)
@@ -194,7 +198,9 @@ export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {
   for (let f = feel.length; f >= 0; f--) for (let n = most; n >= least; n--) sizes.push([n, f])
   for (let n = least - 1; n >= 0; n--) sizes.push([n, 0])
   // The rules that were described get what room they need, before needs in full and techniques; then as much of the others as fits.
-  let text; for (const room of rules.hits.length ? [1300, 1000, 750, 500, 300, 0] : [0]) { for (const [n, f] of sizes) { text = build(n, f, room); if (text.length <= LIMIT) break } if (text.length <= LIMIT) break }
+  // Where even that is too long, all of them are said shorter and shorter: no plan is longer than LIMIT.
+  const steps = [...(rules.hits.length ? [1300, 1000, 750, 600, 500] : [0]).map(room => [room, Infinity, sizes]), ...[[1000, 6], [750, 6], [750, 3], [600, 3], [750, 1], [600, 1], [450, 1], [300, 1], [600, 0], [450, 0], [300, 0], [0, 0]].map(([room, names]) => [room, names, [[Math.min(1, least), 0], [0, 0]]])]
+  let text; search: for (const [room, names, of] of steps) for (const [n, f] of of) { text = build(n, f, room, names); if (text.length <= LIMIT) break search }
   return { text, kind, needs: u.needs.map(x => x.id), rules: rules.hits.map(r => r.name), lacks, left: u.left }
 }
 /// The starter an idea asks for clearly enough to begin with it unasked.
@@ -206,6 +212,19 @@ export function brief(idea) {
   const kind = u.kind ?? 'third', needs = u.needs.slice(0, 4), reads = [...new Set(needs.map(n => moreOf(n, kind)).filter(Boolean))].slice(0, 3), lacks = needs.filter(n => n.lacks).map(n => n.lacks)
   return [...needs.filter(n => textOf(n, kind)).map(n => `${n.name}: ${textOf(n, kind)}`), ...(lacks.length ? ['Nothing ready for', ...lacks.map(l => '- ' + l)] : []),
     `k is the \`kit.Kit\`, l the \`kit.Level\`, h the \`kit.Hero\`, u \`k.ui\` of a starter. Read on: ${[...reads.map(command), 'bones api kit'].join(', ')}`, 'For the plan of a whole game say who the player is and what the player does'].join('\n')
+}
+// Beside a rule these are wishes of their own and get their calls. Another need is mostly where the rule takes place, or with whom: it is only named.
+const WISHES = new Set('money build inventory quest talk score farm weather daytime map ranking skills spells fishing cards board vehicle mount friends save puzzle quiz words outfit breaking'.split(' '))
+// One word is too little for these: who steals a kiss is no guard, and three seconds are no clock.
+const LOOSE = new Set('pickups stealth timer levels quiz rhythm danger real random runner save'.split(' '))
+/// What an idea wants beside its rules when it names no kind of game: the calls for money, a shop, the weather. At most `room` letters, '' when it wants nothing more.
+export function beside(idea, hits, kind = 'third', room = 750) {
+  // A need has to stand on words of its own: one shared with a rule is the rule's.
+  const said = rests(hits), own = n => n.found?.filter(h => h.name || !h.words.some(x => said.has(x.s))) ?? [], needs = understand(idea).needs.filter(n => textOf(n, kind) && own(n).some(h => !LOOSE.has(n.id) || h.name || h.words.length > 1 || own(n).length > 1)); if (!needs.length) return ''
+  const wishes = needs.filter(n => WISHES.has(n.id)), name = n => `${n.name}${moreOf(n, kind) ? ` (${command(moreOf(n, kind))})` : ''}`, legend = 'k is the `kit.Kit` of a starter, l the `kit.Level`, h the `kit.Hero`, u `k.ui`'
+  const write = (full, most) => { const shown = wishes.slice(0, full), rest = [...wishes.slice(full), ...needs.filter(n => !wishes.includes(n))]; return [...(shown.length ? ['What else you asked for', ...shown.map(n => `- ${n.name}: ${textOf(n, kind)}`)] : []), ...(rest.length ? [`Also ready: ${some(rest.map(name), most, '; ')}`] : []), ...(full ? [legend] : [])].join('\n') }
+  for (const most of [Infinity, 6, 3]) for (let full = Math.min(4, wishes.length); full >= 0; full--) { const t = write(full, most); if (t.length <= room) return t }
+  return write(0, 1)
 }
 /// Whether an idea says enough for a plan.
 export const speaks = idea => { const u = understand(idea); return u.kinds.length > 0 || u.needs.length > 0 || find(idea).hits.length > 0 || Object.values(DOINGS).some(words => heard(words, u.said.yes).length) }

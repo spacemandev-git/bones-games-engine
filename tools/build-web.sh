@@ -11,6 +11,7 @@ if [ "${2:-}" = --quick ]; then
   case "$#:${3:-}" in 2:|3:--threads) exec node tools/wasm/quick.mjs "$@" ;; *) echo "usage: tools/build-web.sh GAME --quick [--threads]" >&2; exit 2 ;; esac
 fi
 [ "$#" -le 2 ] || { echo "usage: tools/build-web.sh GAME [DIR] or GAME --quick [--threads]" >&2; exit 2; }
+node tools/web-settings.mjs "$g"
 o=${2:-build/web/$g}; mkdir -p "$o" build/web; threads=; rm -f "$o/game.wasm" "$o/game.threads.wasm" # the second was a file of its own up to 0.9
 BONES_SOUGHT="$PWD/build/web/sought.$$"; export BONES_SOUGHT
 # Whatever step fails, no old game stays where the new one should be.
@@ -39,6 +40,7 @@ cp "$(tools/wgsl-wasm.sh)" engine/rhi/web/webgl.js "$o/"
 cp engine/rhi/web/host.js engine/rhi/web/perf.js engine/rhi/web/perf-overlay.js engine/rhi/web/isolate.js engine/rhi/web/index.html "$o/"
 [ -n "$threads" ] || { sed 's/^const THREADS = true/const THREADS = false/' engine/rhi/web/host.js > "$o/host.js"; rm "$o/isolate.js"; }
 node tools/web-video.mjs "$o"
+node tools/web-settings.mjs "$g" "$o/host.js" # what a link may say to this game
 node tools/wasm/evening.mjs "$g" "$o/index.html"
 node tools/web-app.mjs "$g" "$o"
 for part in $BONES_WITHOUT; do
