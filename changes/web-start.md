@@ -8,6 +8,10 @@
 - Every browser build and release can go on the Home Screen, with the game's title and `games/GAME/icon.png`. From there it has the whole screen; on an iPhone no page gets that in another way.
 - The screen stays on while a game is in front in a browser, as in the app of a game.
 - In a phone's browser a long press selects nothing and opens no menu, and pulling down or tapping twice moves nothing. When a game had to stop, its message can be touched to load the page again.
+- A page can bring settings of its own, which no link changes: `<meta name="bones-set" content="REALM_URL=wss://play.example.org">`, a line for each. So the page of a shared world names the server.
+
+### Changed
+- **A link no longer plays a delivered game.** `?BONES_SCRIPT=…` in a link was played as the mouse and keys of whoever clicked it, and `REALM_URL` or `BONES_RELAY` led them to a server of the link's writer. A build for players (`tools/build-web.sh`, `tools/pack.sh`) now takes from its address only how the game looks and runs, such as `BONES_QUALITY`, `BONES_STYLE` and `LANG_CODE`, invitations to rooms, and what the game names in its `package.blood`: `// web_settings: ["LEVEL", "SEED"]`. Scripts, servers and keys cannot be named there. All else is left out, and the browser's console says so. On `localhost` and `127.0.0.1` every setting counts as before, as it does in the builds of `tools/bones`. A game that took a setting of its own or `BONES_RELAY` from links has to name the one and bring the other as `<meta name="bones-relay" content="wss://…">` in its page.
 
 ### Fixed
 - A browser takes the graphics card away from a page now and then, above all on phones, and Safari gives it no other. The game now gets one last frame in which it hears `app.EV_BLUR`, as when the player leaves, and can save; then the page loads itself again and comes back plainer. If that happens twice within ten minutes it says so instead.
