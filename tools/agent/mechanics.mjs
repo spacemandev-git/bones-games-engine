@@ -9,6 +9,7 @@ import { stem as ending } from './idea.mjs'
 const DIR = join(ROOT, 'library/mechanics'), FIELDS = ['says', 'not', 'does', 'decide', 'build', 'show', 'with', 'test', 'traits', 'kinds', 'code', 'hear', 'miss']
 /// The longest answer about rules alone, in characters, and the most rules in it.
 export const LIMIT = 2500, MOST = 6
+const DENIES = /(^|[ |=])(no|not|never|without|cant|cannot|dont|nobody|nothing|none|wont|doesnt|isnt|arent)\b/
 const NO = /^(no|not|without|never|dont|cant|cannot|nobody|nothing|none|wont|doesnt|isnt|arent)$/, ARTICLE = /^(a|an|the)$/
 // Buildings are a building: here nobody asks whether it is a thing or a deed.
 const stem = w => ending(w.length > 5 && w.endsWith('ings') ? w.slice(0, -1) : w)
@@ -53,23 +54,27 @@ const stands = (words, i, parts) => parts.length > 0 && parts.every((p, k) => { 
 function together(groups, words) {
   const spots = groups.map(g => g.flatMap(a => words.flatMap((_, i) => stands(words, i, a.parts) ? [{ i, n: a.parts.length, common: a.common }] : []))); if (spots.some(s => !s.length)) return null
   let best = null, room = 7 + groups.length * 2
-  const go = (k, took) => {
-    if (k === spots.length) { const lo = Math.min(...took.map(s => s.i)), hi = Math.max(...took.map(s => s.i + s.n - 1)), span = hi - lo; if (span < room && words[hi].part - words[lo].part < 2) { room = span; best = took.slice() } return }
-    for (const s of spots[k]) if (!took.some(t => s.i < t.i + t.n && t.i < s.i + s.n)) go(k + 1, [...took, s])
+  // The rarest group first, and no way is followed that is already too long.
+  spots.sort((a, b) => a.length - b.length)
+  const go = (k, took, lo, hi) => {
+    if (k === spots.length) { room = hi - lo; best = took; return }
+    for (const s of spots[k]) { const l = Math.min(lo, s.i), h = Math.max(hi, s.i + s.n - 1); if (h - l < room && words[h].part - words[l].part < 2 && !took.some(t => s.i < t.i + t.n && t.i < s.i + s.n)) go(k + 1, [...took, s], l, h) }
   }
-  go(0, []); return best && { words: best.flatMap(s => words.slice(s.i, s.i + s.n)), weight: best.reduce((n, s) => n + (s.common ? 1 : 2) + (s.n - 1), 0) }
+  go(0, [], Infinity, -1); return best && { words: best.flatMap(s => words.slice(s.i, s.i + s.n)), weight: best.reduce((n, s) => n + (s.common ? 1 : 2) + (s.n - 1), 0) }
 }
 /// The rules a text describes, in the order they were said: [{ ...entry, words, weight }]; `out` are those it rules out ("no rewinding").
 export function find(text) {
   const { all } = vocabulary(), said = sentences(text), hits = [], out = []
   for (const e of all) {
     // A near miss silences its own sentence, not what is said before and after it.
-    const heard = said.filter(s => !e.not?.some(n => together(pattern(n.split(' = ')[0]), s))); let best = null
-    for (const line of e.says) for (const s of heard) { const h = together(pattern(line), s); if (h && (!best || h.weight > best.weight)) best = { ...h, sentence: s, denies: /(^|[ |=])(no|not|never|without|cant|cannot|dont|nobody|nothing|none|wont|doesnt|isnt|arent)\b/.test(line) } }
-    if (!best) continue
-    // "No rewinding" and "without cards" want none of it; a rule that is made of a "not" ("I can not shoot until …") is meant as it stands.
-    const first = best.sentence.indexOf(best.words.reduce((a, b) => a.at < b.at ? a : b)), before = best.sentence.slice(Math.max(0, first - 2), first)
-    if (!best.denies && before.some(x => /^(no|without|never)$/.test(x.w))) out.push(e.name); else hits.push({ ...e, words: best.words, weight: best.weight })
+    const heard = said.filter(s => !e.not?.some(n => together(pattern(n.split(' = ')[0]), s))); let best = null, denied = false
+    for (const line of e.says) for (const s of heard) {
+      const h = together(pattern(line), s); if (!h || best && h.weight <= best.weight) continue
+      // "No rewinding" and "without cards" want none of it; a rule that is made of a "not" ("I can not shoot until …") is meant as it stands.
+      const first = s.indexOf(h.words.reduce((a, b) => a.at < b.at ? a : b))
+      if (!DENIES.test(line) && s.slice(Math.max(0, first - 2), first).some(x => /^(no|without|never)$/.test(x.w))) denied = true; else best = h
+    }
+    if (best) hits.push({ ...e, ...best }); else if (denied) out.push(e.name)
   }
   // What rests on some of the words of another, longer find says the same thing with less.
   const own = hits.filter(a => !hits.some(b => b !== a && b.words.length > a.words.length && a.words.every(x => b.words.some(y => y.at === x.at))))
