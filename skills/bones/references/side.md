@@ -303,11 +303,11 @@ fn Game.also(mut g: Game, feet: math.Vec3) {
     // People of the scene: `npc who=smith-7 does=wander reach=6 say="Good evening"`. The nearest one in reach, as (name, words, place).
     if g.level.talker(feet, 2.5) is .Some(who) { g.k.caption(who.1) }
     // Traps and platforms of the scene: `tags=foe` on an entity, `script lift to=6,0,0 period=5` moves it there and back.
-    for p in g.level.tagged("foe") { if feet.distance(p) < 0.95 {
-        g.round.left = (g.round.left - 8.0 * kit.TICK).max(0.0)
-        if g.k.ticks % 20 == 0 { let _ = g.k.hit("light", kit.Hit { pos: feet }) }
+    for p in g.level.tagged("foe") { if g.k.ticks % 20 == 0 && feet.distance(p) < 0.95 {
+        g.round.left = (g.round.left - 3.0).max(0.0)
+        let _ = g.k.hit("light", kit.Hit { pos: feet })
     } }
-    // Lives as hearts in the corner, a few words in the other, a time as 1:32.
+    // Lives as hearts, a few words, a time as 1:32.
     g.k.hearts(2, 3)
     g.k.caption("Night ${ui.clock(g.round.left)}")
     // A sound with its own loudness and pitch; `looped: true` repeats it until the round ends.

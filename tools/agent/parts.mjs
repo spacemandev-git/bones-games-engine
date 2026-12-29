@@ -1,4 +1,4 @@
-// The page of a game kind that is one whole game (third, first, side), in two sizes: the short page is the empty game that
+// The page of a game kind that is one whole game (third, first, side), in two sizes: the short page shows what one changes first of the empty game that
 // `bones new NAME --kind KIND --empty` writes, and each further thing a small game needs is a part asked for by name. A part is
 // cut out of the whole game of skills/bones/references/KIND.md, line for line, under the function each line stands in: that game
 // is built by the tests, so every line shown here has been compiled.
@@ -16,16 +16,16 @@ export const PARTS = [
     code: /\bpet\b|\bb\.|barks|"bark"|hound|Ready animals/, rows: ['an animal'], words: /animal|pet|dog|hound|cat|fox|wolf|horse|bear|bird|stag|hare|dragon|lion|tiger|boar|bull|heron|raptor|elephant|caiman/ },
   { name: 'moves', about: 'moves of the body by name, and a pose of your own in words', code: /learn_whole|\.learn\(|\.act\(|acting\(\)/, rows: ['a move', 'a pose of your own'], words: /wave|dance|sit|punch|kick|cheer|bow|crouch|climb|swim|salute|gesture|pose/ },
   { name: 'carry', about: 'things taken by their name and one carried in the hand', code: /\bcan\b|g\.can|\.grip\(|Carry:|level\.take|Pick up/, scene: /pickup what=/, also: /batch\.push/, rows: ['a thing one walks through'], words: /carry|bring|deliver|fetch|pick|collect|gather|key|item/ },
-  { name: 'door', about: 'a door of the scene that the game slides open while a key is held beside it, with the hint that names the key',
+  { name: 'door', about: 'a door that slides open while a key is held beside it, with the hint that names the key',
     code: /"door"|"use"|\.slide\(|let hint|if hint|let was\b|was\.door|fn Game\.near/, scene: /door|yard|prefab wall/, rows: [], words: /door|gate|lock|open|lever|switch|lift|bridge/ },
-  { name: 'rules', about: 'rules with more than a count: a key, a thing in hand, a time, and their tests', code: /const DUSK|struct Round|fn Round\.tick|let end = g\.round\.tick|Round \{\}/, tests: true, rows: ['chance'], words: /before|until|time|timer|rule|chance|random|dice/ },
+  { name: 'rules', about: 'rules with more than a count: a key, a thing in hand, a time, and their tests; what the playtest walks to and must reach', code: /const DUSK|agent\.(marker|goal)\(|struct Round|fn Round\.tick|let end = g\.round\.tick|Round \{\}/, tests: true, rows: ['chance'], words: /before|until|time|timer|rule|chance|random|dice/ },
   { name: 'sounds', about: 'sounds from words, at a place or everywhere, steps, a song, a loop in the scene, recorded ones',
     code: /k\.sound\(|hear_at\(|g\.k\.hear\(|\.steps\(\)|song:/, scene: /sound say=/, also: /g\.k\.play\(/, rows: ['a sound', 'a recorded sound: a meow, a bark'], words: /sound|music|song|hear|noise|bark|meow|bell|voice/ },
   { name: 'effects', about: 'sparks from words, a decal from a recipe, ready smoke, dust and fire, a picture on a wall', code: /k\.effect\(|add_decal|STAIN|\.burst\(|\.mark\(|let lamp = /, rows: ['smoke, dust, fire', 'a picture on a wall or the floor'], words: /spark|smoke|fire|dust|magic|explo|blood|stain|poster|particle|glow/ },
   { name: 'light', about: 'lamps with their strength in candela, one hour fading into another, the order of a picture',
     code: /g\.k\.light\(|let warm|dusk: sky|night: sky|\.wear\(|sky\.Look|let v = g\.k\.view/, scene: /sky look=|light power=/, rows: ['another hour or weather', 'a lamp that is right in the first picture', 'the order of a picture'], words: /night|dusk|dawn|dark|lamp|lantern|torch|light|sunset|sunrise|evening|weather|rain|snow|storm|fog|mist/ },
   { name: 'words', about: 'what stands on the picture: a count, a hint, a note that a key opens, hearts, a caption', code: /fn Game\.hud|reading|"read"|agent\.note/, also: /hearts\(|caption\(/, rows: [], words: /note|read|sign|hint|text|message|letter|lives|hearts|health|score|count|dialog/ },
-  { name: 'screens', about: 'windows and displays from a text file: ready inventory, shop, skill tree, bars; abilities with cool-downs, a wheel, health bars over foes; for mouse, touch, keys, gamepad', rows: ['an inventory, a shop, a skill tree'], words: /inventory|backpack|bag\b|shop|store\b|buy|sell|skill|craft|equip|quest|menu|abilit|spell|cool-?down|wheel|hotbar|health bar/ },
+  { name: 'screens', about: 'windows from a text file: ready inventory, shop, skill tree, bars; abilities with cool-downs, a wheel, health bars over foes', rows: ['an inventory, a shop, a skill tree'], words: /inventory|backpack|bag\b|shop|store\b|buy|sell|skill|craft|equip|quest|menu|abilit|spell|cool-?down|wheel|hotbar|health bar/ },
   { name: 'end', about: 'the last screen with a time, and the best time kept between visits', code: /ended\(|let rows|let took|\bbest\b|\bBest\b|logic\./, rows: [], words: /best|record|save|highscore|high score|win|lose|ending/ },
   { name: 'keys', about: 'keys, pad buttons and the mouse', code: /k\.bind\(|k\.unbind\(|Press: true/, rows: ['a key or a button'], words: /button|mouse|click|gamepad|controller|press/ },
   { name: 'things', about: 'things in the world: plain shapes, a prefab and its copies, ready models, your own models, houses, water', scene: /prefab wall|of=wall|^entity (lamp|well|yard)/, rows: ['a thing in the world'], words: /house|wall|tree|rock|barrel|crate|box|tower|bridge|water|lake|river|model|garden|village|castle|cave|room/ },
@@ -131,7 +131,7 @@ export function parts(kind, words, own = 'my_game') {
 /// Several parts in one answer say once what they share, as far as each stays readable by itself: the head of a function is written in full by the first part
 /// that has it and as `fn Game.step(…) {` after that, where it still says where the lines go; a comment that a part above printed is left out; "each line under
 /// the function it stands in" is said once. Lines of code stay, also when two parts have the same one: without them a part would not stand alone.
-function once(texts) {
+export function once(texts) {
   const seen = new Set()
   return texts.map((t, i) => t.split('\n').map(l => {
     const k = l.trim(); if (!k || !i || !seen.has(k)) { seen.add(k); return l }
@@ -151,45 +151,47 @@ export function wanted(idea, most = PARTS.length) {
 }
 /// What must be there before a game counts as done: the rules of play, as the pages of all kinds end with them. All of it: `bones guide play`.
 export const rules = () => /^## Before it counts as done\n([^]*?)\n\n## /m.exec(page('play'))[1]
-/// What every game adds for the playtest and for its maker: the lines of the whole game that say where to walk and what to reach.
-const goals = s => pick(s.main, /agent\.(marker|goal)\(/).split('\n').filter(l => !/^fn |^}$/.test(l)).map(l => l.slice(4)).join('\n')
-/// The short page of a kind: its empty game whole, the lines for the playtest, and the parts by name. `own` is the game's name, `made` says that it stands there already,
+/// Their names in one line, for a page that every agent pays for.
+const heads = () => [...rules().matchAll(/^\d\. \*\*(.+?)\*\*/gm)].map(m => m[1][0].toLowerCase() + m[1].slice(1)).join('; ')
+/// What one changes first of an empty game's file: its head, the rules, what stands in the game, `init` and `Game.step`. Each function left out is one line that says where it stands and what it does.
+export function firstOf(text) {
+  const lines = text.split('\n'), list = units(lines, 0, lines.length), step = list.findIndex(u => /^fn Game\.step\(/.test(lines[u.from])), init = list.findIndex(u => /^pub fn init\(/.test(lines[u.from]))
+  const named = u => `// line ${u.from + 1}: ${/fn [\w.]+/.exec(lines[u.from])[0]}. ${lines[u.head[0]].replace(/^\/+ /, '')}`
+  // The page has the commands already.
+  return [...lines.slice(0, list[init].to + 1).filter(l => !l.startsWith('/// - Try it: ')), ...list.slice(init + 1, step).map(named), ...lines.slice(list[step].from, list[step].to + 1), ...list.slice(step + 1).map(named)].join('\n')
+}
+/// The short page of a kind: of its empty game what one changes first, and the parts by name. `own` is the game's name, `made` says that it stands there already, and prints it whole;
 /// `read` gives a file as it was written, where an idea changed it on the way.
 export function core(kind, own = 'my_game', made = false, read = null) {
-  const s = source(kind), [title, how, walk] = HEADS[kind], files = Object.fromEntries(empty(own, kind).map(([f, t]) => [f, read?.(f) ?? t])), fence = (f, lang) => `\`${f}\`\n\`\`\`${lang}\n${files[f].trimEnd()}\n\`\`\``
+  const s = source(kind), [title, how, walk] = HEADS[kind], files = Object.fromEntries(empty(own, kind).map(([f, t]) => [f, read?.(f) ?? t])), fence = (f, lang, t = files[f].trimEnd(), note = '') => `\`${f}\`${note}\n\`\`\`${lang}\n${t}\n\`\`\``
+  const main = own + '.blood', scene = files['assets/world.scene'], tests = [...files[own + '_tests.blood'].matchAll(/^test "(.+?)"/gm)].map(m => m[1]).join('; '), things = [...scene.matchAll(/^entity ([a-z]+)/gm)].map(m => m[1]).filter((n, i, l) => l.indexOf(n) === i).join(' ')
   const sizes = PARTS.map(p => `- \`${p.name}\`: ${p.about} (${part(kind, p, own).text.length})`)
   return `# ${title} · a game of your own
 
-${how} This page is all you read before you write: the game below runs as it stands, and what else a small game needs is a part that you ask for by its name. No other page, and no file of the engine.
+${how} The game runs as it stands. This page is all you read before you write, and no file of the engine: what else a small game needs is a part that you ask for by its name.
 
 \`\`\`sh
-${made ? `# games/${own} is made: the three files below. Do not read them again` : `tools/bones new ${own} --kind ${kind} --empty      # writes games/${own}: the three files below, so do not read them again`}
-tools/bones go ${own}                         # after every edit, in one call: check, tests, playtest, one picture. Ten lines; what is wrong in full
-tools/bones check ${own}                      # alone, in seconds: file, line, reason, fix
-tools/bones test ${own}                       # alone: the rules, without a window
+${made ? `# games/${own} is made: the first two files below. Do not read them again` : `tools/bones new ${own} --kind ${kind} --empty   # writes games/${own}`}
+tools/bones go ${own}   # after every edit: check, tests, playtest, one picture in ten lines
+tools/bones check ${own}   # each alone: check, test, playtest, screenshot
 tools/bones screenshot ${own} --play "${walk}"
-tools/bones playtest ${own}                   # alone: plays it to its goals
 \`\`\`
 
-${fence(own + '.blood', 'blood')}
+${made ? `${fence(main, 'blood')}
 
-${fence('assets/world.scene', 'text')}
+${fence('assets/world.scene', 'text')}` : `${fence(main, 'blood', firstOf(files[main]), ', what one changes first; the rest by its line:')}
 
-${fence(own + '_tests.blood', 'blood')}
+\`assets/world.scene\` holds sky, land and things, a line or three each: ${things}. Read it when you build the place.`}
 
-In \`Game.step\`, for a goal that is no pickup, and for a line you want to read after a run:
-\`\`\`blood
-${goals(s).replaceAll(s.name, own)}
-\`\`\`
+\`${own}_tests.blood\` plays the rules: ${tests}. Change it with them.
 
 ## Parts, each with the lines for it and where they go
-All you need in one call: \`tools/bones guide ${kind} animal door light\`; every further call brings its wrapping again. Behind each stands how many letters it is; all ${PARTS.length} in one call are ${parts(kind, PARTS.map(p => p.name), own).length}.
+All you need in one call: \`tools/bones guide ${kind} animal door light\`; a further call brings its wrapping again. Behind each stand its letters; all ${PARTS.length} together ${parts(kind, PARTS.map(p => p.name), own).length}.
 ${sizes.join('\n')}
 
 ## Before it counts as done
-${rules()}
-How each is made, with its calls, and what makes a game dull: \`tools/bones guide play\`.
+Seen in the running game: ${heads()}. Each in a sentence, with its calls and what makes a game dull: \`tools/bones guide play\`.
 
 The parts are cut from one whole game, "${s.title}": \`tools/bones guide ${kind} --whole\` is that game on one page (${page(kind).trim().length} letters), \`node skills/bones/game.mjs ${kind} ${s.name}\` writes it.
-For one call that is not here: \`tools/bones api kit.Level.take\`, several names in one call; by what it does: \`tools/bones api --find "shake the camera"\`.`
+A call that is not here: \`tools/bones api kit.Level.take\`, or several names; by what it does: \`tools/bones api --find "shake the camera"\`.`
 }
