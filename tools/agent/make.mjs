@@ -280,25 +280,35 @@ export const MAKE = {
     }
   },
   sculpt: {
-    about: 'Finely detailed figures, ships, buildings and rocks from a text of parts and plates, with painted maps and a skeleton: guide (one page), look (eight pictures and what is wrong), export (.glb), list (examples). For everyday things take model.',
+    about: 'Finely detailed figures, ships, buildings and rocks from a text of parts and plates, with painted maps and a skeleton: guide (one page), look (eight pictures and what is wrong; with --view as a reference picture sees it), export (.glb), list (examples). For everyday things take model.',
     args: {
-      do: act(['guide', 'look', 'export', 'list'], 'what to do'), what: what('a text file or an example; for guide a word such as groove, or words for all'),
-      at: { type: 'string', about: 'look: one part, close' }, clip: { type: 'string', about: 'look: the stance to show' }, fine: { type: 'boolean', about: 'look: as exported; slower' },
-      piece: { type: 'string', about: 'export: only the piece of a line `wear`; several with commas or `all`: a file each, with {piece} in the name of --save' }, for: { type: 'string', choices: ['web'], about: 'export: for a page: small numbers, one mesh for all parts, maps packed harder and no larger than is sharp; says what it weighs and takes on the graphics card' }, exact: { type: 'boolean', about: 'export: maps as PNG, to paint on; else JPEG' }, map: { type: 'number', about: 'export: texels a side, 256 to 4096, default 2048; with --for web 1024 or less' },
+      do: act(['guide', 'look', 'export', 'list'], 'what to do'), what: what('a text file or an example; for guide a word such as groove, or words for all; for look also a .glb, and several with commas: one sheet, a row each'),
+      view: { type: 'string', about: 'look: from where, yaw:pitch in degrees, such as 35:30, or several, "35:30;0:45": the finished thing from there, without a search for faults; 0 is the front, 90 its right side, front and top are names' },
+      fov: { type: 'number', about: 'look: the lens of the reference, degrees from its lower to its upper edge, default 22; a phone has 40 to 55' }, beside: { type: 'string', about: 'look: the reference picture, PNG, JPEG or WebP, drawn beside it; or one for each view, with commas' },
+      fit: { type: 'string', choices: ['all', 'each'], about: 'look: several things on one scale (all, the default) or each as large as it fits' }, size: { type: 'string', about: 'look with --view: pixels of one picture, 640 or 960x540' },
+      with: { type: 'string', about: 'a state of the text, or numbers for its `param` lines: "wreck tilt=4"; look with --view: several with ; between them, a row each' }, at: { type: 'string', about: 'look: one part, close' }, clip: { type: 'string', about: 'look: the stance to show, or a moment of a clip, "attack 0.5"' }, fine: { type: 'boolean', about: 'look: as exported; slower' },
+      piece: { type: 'string', about: 'export: only the piece of a line `wear`; several with commas or `all`: a file each, with {piece} in the name of --save' }, for: { type: 'string', choices: ['web'], about: 'export: for a page: small numbers, one mesh for all parts, maps packed harder and no larger than is sharp; says what it weighs and takes on the graphics card' }, exact: { type: 'boolean', about: 'export: maps as PNG, to paint on; else JPEG' }, map: { type: 'number', about: 'texels a side, 256 to 4096; export 2048, with --for web 1024 or less; look 1024: with 512 a look takes half the time' },
       most: { type: 'number', about: 'triangles at most, default 20000' }, save: { ...SAVE, about: 'export: a .glb under build/, library/ or games/NAME/assets/' }, out: OUT
     },
     run: async (ctx, a) => {
       if (a.do === 'list') return { text: list('sculpt').join(', ') }
       if (a.do === 'guide') return a.what?.trim() ? answer(await program(ctx, 'studio', ['sculpt', 'words', a.what === 'words' ? '' : a.what])) : { text: page('sculpt') }
-      const w = need(a, 'what', 'a text file or an example'), f = source('sculpt', w); if (!f) throw new Refusal(`there is no text ${w}`, `write one (bones sculpt guide), or begin from one of: ${list('sculpt').join(', ')}`)
-      for (const k of ['at', 'clip', 'fine']) if (a[k] !== undefined && a.do !== 'look') throw new Refusal(`"${a.do}" takes no --${k}`, 'bones sculpt look FILE --at PART')
-      for (const k of ['map', 'save', 'piece', 'exact', 'for']) if (a[k] !== undefined && a.do !== 'export') throw new Refusal(`"${a.do}" takes no --${k}`, k === 'map' ? 'bones sculpt look FILE --fine shows it with the full map' : k === 'piece' ? 'bones sculpt export FILE --piece helmet --save build/helmet.glb' : 'bones sculpt export FILE --save build/x.glb')
+      const one = w => { const f = source('sculpt', w); if (!f) throw new Refusal(`there is no text ${w}`, `write one (bones sculpt guide), or begin from one of: ${list('sculpt').join(', ')}`); return f }
+      const all = need(a, 'what', 'a text file or an example').split(',').map(w => w.trim()).filter(Boolean).map(one), f = all[0]
+      if (a.do === 'export' && (all.length > 1 || f.endsWith('.glb'))) throw new Refusal('export takes one text', 'bones sculpt export FILE --save build/x.glb')
+      for (const k of ['at', 'clip', 'fine', 'view', 'fov', 'beside', 'fit', 'size']) if (a[k] !== undefined && a.do !== 'look') throw new Refusal(`"${a.do}" takes no --${k}`, 'bones sculpt look FILE --at PART')
+      for (const k of ['save', 'piece', 'exact', 'for']) if (a[k] !== undefined && a.do !== 'export') throw new Refusal(`"${a.do}" takes no --${k}`, k === 'piece' ? 'bones sculpt export FILE --piece helmet --save build/helmet.glb' : 'bones sculpt export FILE --save build/x.glb')
       if (a.map !== undefined && !SIDES.includes(a.map)) throw new Refusal(`--map ${a.map} is no size for a map`, `one of ${SIDES.join(', ')}`)
       if (a.for && a.exact) throw new Refusal('--exact and --for web are opposites', 'maps to paint on are PNG, those for a page are packed')
       if (a.most !== undefined && !(Number.isInteger(a.most) && a.most >= 100 && a.most <= 200000)) throw new Refusal(`--most ${a.most} is no number of triangles`, 'a whole number from 100 to 200000')
       const most = String(a.most ?? 20000)
-      if (a.do === 'export') { const to = saving(need(a, 'save', 'the file to write, such as build/x.glb'), '.glb'); const r = await program(ctx, 'studio', ['sculpt', 'make', f, to, String(a.map ?? (a.for ? 0 : 2048)), most, a.piece ?? '', a.exact ? 'exact' : a.for ?? ''], home(), 1200000); r.text = r.text.replace(/^== (\S+)$/gm, (_, p) => `== ${p}: ${rel(to.replace('{piece}', p))}`); return answer(r, [], to) }
-      const out = shot(ctx, 'sculpt', a.out); return answer(await program(ctx, 'studio', ['sculpt', 'look', f, out, a.fine ? '2048' : '1024', most, a.clip ?? '', a.at ?? ''], home(), 1200000), [out])
+      if (a.do === 'export') { const to = saving(need(a, 'save', 'the file to write, such as build/x.glb'), '.glb'); const r = await program(ctx, 'studio', ['sculpt', 'make', f, to, String(a.map ?? (a.for ? 0 : 2048)), most, a.piece ?? '', a.exact ? 'exact' : a.for ?? '', a.with ?? ''], home(), 1200000); r.text = r.text.replace(/^== (\S+)$/gm, (_, p) => `== ${p}: ${rel(to.replace('{piece}', p))}`); return answer(r, [], to) }
+      if (a.fov !== undefined && !(a.fov >= 1 && a.fov <= 120)) throw new Refusal(`--fov ${a.fov} is no lens`, 'degrees from 1 to 120; a photo from some way off has 20 to 30')
+      if (a.size !== undefined && !/^\d{2,4}(x\d{2,4})?$/.test(a.size)) throw new Refusal(`--size ${a.size} is no size of a picture`, '640 or 960x540')
+      const out = shot(ctx, 'sculpt', a.out), map = String(a.map ?? (a.fine ? 2048 : 1024)), seen = ['view', 'fov', 'beside', 'fit', 'size'].some(k => a[k] !== undefined) || all.length > 1 || f.endsWith('.glb') || a.with?.includes(';')
+      if (!seen) return answer(await program(ctx, 'studio', ['sculpt', 'look', f, out, map, most, a.clip ?? '', a.at ?? '', a.with ?? ''], home(), 1200000), [out])
+      const refs = (a.beside ?? '').split(',').map(p => p.trim()).filter(Boolean).map(p => { const r = inside(p, ROOT, 'beside'); if (!existsSync(r)) throw new Refusal(`there is no picture ${p}`, 'its path counts from the workspace'); return r })
+      return answer(await program(ctx, 'studio', ['sculpt', 'view', all.join(','), out, map, most, a.clip ?? '', a.at ?? '', a.view ?? '35:15;215:15', String(a.fov ?? 22), refs.join(','), a.fit ?? 'all', a.size ?? '', a.with ?? ''], home(), 1200000), [out])
     }
   },
   mat: {

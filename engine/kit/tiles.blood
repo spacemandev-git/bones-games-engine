@@ -1,0 +1,169 @@
+/// Ground and paths in tiles. A view and a shadow map draw the tiles that they see, and each tile plainer the farther it lies.
+namespace kit
+
+/// Cells of the ground along one side of a tile, about. A tile near by has as many triangles as a draw call or two are worth.
+const TILE_CELLS: f32 = 40.0
+/// Forms of a tile at most, each with cells twice as wide as those of the one before.
+const TILE_FORMS: u32 = 4
+
+/// Stones and paths lie on the ground, some centimetres high. It must not rise over them, so where it moves counts so many times as much as how it looks.
+const RISEN: f32 = 8.0
+
+/// Meshes of one material, and for each tile which of them are its forms, finest first, each with its `error` and `shape` as `gfx.Level` has them.
+struct Tiles { meshes: Vec<geo.Mesh> = [], forms: Vec<Vec<(u32, f32, f32)>> = [] }
+fn Tiles.add(mut t: Tiles, forms: Vec<(geo.Mesh, f32, f32)>) {
+    let own: Vec<(u32, f32, f32)> = []
+    for f in forms {
+        own.push((t.meshes.len().to_u32(), f.1, f.2))
+        t.meshes.push(geo.Mesh { material: 0, ..f.0.clone() })
+    }
+    t.forms.push(own)
+}
+
+/// Cuts a ground, whose vertices lie about `cell` metres apart, into tiles with simpler forms.
+fn tiled(m: geo.Mesh, cell: f32) -> Tiles {
+    let out = Tiles {}
+    let n = m.vertex_count()
+    if m.idx.len() == 0 { return out }
+    let box = m.bounds()
+    let (wide, long) = (box.max.x - box.min.x, box.max.z - box.min.z)
+    let (cols, rows) = ((wide / (cell * TILE_CELLS)).round().max(1.0), (long / (cell * TILE_CELLS)).round().max(1.0))
+    let (dx, dz) = ((wide / cols).max(0.001), (long / rows).max(0.001))
+    let tile: Vec<Vec<u32>> = [[] for _i in 0..(cols * rows).to_u64()]
+    // A vertex stays where it is when triangles of two tiles meet in it, or when they do not close round it: where one triangle ends the next begins, so all steps round it add up to
+    // nothing.
+    let home: Vec<u32> = Vec.filled(n, NONE)
+    let held: Vec<bool> = Vec.filled(n, false)
+    let round: Vec<i64> = Vec.filled(n, 0i64)
+    for t in 0..m.idx.len() / 3 {
+        let v = [m.idx[t * 3].to_u64(), m.idx[t * 3 + 1].to_u64(), m.idx[t * 3 + 2].to_u64()]
+        let mid = m.at(v[0]).add(m.at(v[1])).add(m.at(v[2])).scale(1.0 / 3.0)
+        let k = (((mid.z - box.min.z) / dz).clamp(0.0, rows - 1.0).floor() * cols + ((mid.x - box.min.x) / dx).clamp(0.0, cols - 1.0).floor()).to_u32()
+        tile[k.to_u64()].push(t.to_u32())
+        for i in 0..3u64 {
+            if home[v[i]] == NONE { home[v[i]] = k } else if home[v[i]] != k { held[v[i]] = true }
+            round[v[i]] += v[(i + 2) % 3].to_i64() - v[(i + 1) % 3].to_i64()
+        }
+    }
+    for i in 0..n { if round[i] != 0 { held[i] = true } }
+    let place: Vec<u32> = Vec.filled(n, NONE)
+    for list in tile {
+        if list.is_empty() { continue }
+        let forms: Vec<(geo.Mesh, f32, f32)> = [(gathered(m, list, held, 0.0, mut place).0, 0.0, 0.0)]
+        for k in 1..TILE_FORMS {
+            let (g, error, shape) = gathered(m, list, held, cell * (1 << k).to_f32(), mut place)
+            if g.triangle_count() * 10 > forms[forms.len() - 1].0.triangle_count() * 7 { break }
+            forms.push((g, error, shape))
+        }
+        out.add(forms)
+    }
+    out
+}
+/// The triangles `list` of a ground, with all vertices in a square of side `step` gathered in one that has their mean place, look and colour; those that are `held` stay. Also how
+/// wrong that looks from above, and how far the surface moves. A `step` of 0 gathers nothing. `place` is NONE everywhere, before and after.
+fn gathered(m: geo.Mesh, list: [u32], held: [bool], step: f32, mut place: Vec<u32>) -> (geo.Mesh, f32, f32) {
+    let o = geo.Mesh { name: m.name.clone(), material: m.material }
+    // The vertices of these triangles, and the one of the new mesh that each goes to.
+    let (from, count): (Vec<u32>, Vec<f32>) = ([], [])
+    let (lo, hi) = (math.Vec3.splat(std.f32.MAX), math.Vec3.splat(-std.f32.MAX))
+    for t in list { for k in 0..3u64 {
+        let i = m.idx[t.to_u64() * 3 + k]
+        if place[i.to_u64()] != NONE { continue }
+        place[i.to_u64()] = 0
+        from.push(i)
+        lo = lo.min(m.at(i.to_u64()))
+        hi = hi.max(m.at(i.to_u64()))
+    } }
+    let across = if step > 0.0 { ((hi.x - lo.x) / step).floor().to_u64() + 1 } else { 0 }
+    let square: Vec<u32> = Vec.filled(if step > 0.0 { across * (((hi.z - lo.z) / step).floor().to_u64() + 1) } else { 0 }, NONE)
+    for i in from {
+        let v = i.to_u64()
+        let to = count.len().to_u32()
+        if step > 0.0 && !held[v] {
+            let p = m.at(v)
+            let s = ((p.z - lo.z) / step).floor().to_u64() * across + ((p.x - lo.x) / step).floor().to_u64()
+            if square[s] == NONE { square[s] = to } else { to = square[s] }
+        }
+        place[v] = to
+        if to.to_u64() == count.len() {
+            count.push(0.0)
+            for _k in 0..3 { o.pos.push(0.0); o.nrm.push(0.0) }
+            for _k in 0..2 { o.uv.push(0.0) }
+            for _k in 0..4 { o.color.push(0.0) }
+        }
+        let q = to.to_u64()
+        count[q] += 1.0
+        for k in 0..3u64 {
+            o.pos[q * 3 + k] += m.pos[v * 3 + k]
+            o.nrm[q * 3 + k] += m.nrm[v * 3 + k]
+        }
+        for k in 0..2u64 { o.uv[q * 2 + k] += m.uv[v * 2 + k] }
+        for k in 0..4u64 { o.color[q * 4 + k] += m.color[v * 4 + k] }
+    }
+    for q in 0..count.len() {
+        let by = 1.0 / count[q]
+        let up = o.normal_at(q).normalize_or_zero()
+        for k in 0..3u64 { o.pos[q * 3 + k] *= by }
+        o.nrm[q * 3] = up.x
+        o.nrm[q * 3 + 1] = up.y
+        o.nrm[q * 3 + 2] = up.z
+        for k in 0..2u64 { o.uv[q * 2 + k] *= by }
+        for k in 0..4u64 { o.color[q * 4 + k] *= by }
+    }
+    for t in list {
+        let (a, b, c) = (place[m.idx[t.to_u64() * 3].to_u64()], place[m.idx[t.to_u64() * 3 + 1].to_u64()], place[m.idx[t.to_u64() * 3 + 2].to_u64()])
+        if a != b && b != c && c != a { o.tri(a, b, c) }
+    }
+    // As `fewer` weighs it: the eye adds up a small spot, how strange it is by how large it is. One vertex in ten may look stranger than that.
+    let (shape, strange): (f32, [u32; 64]) = (0.0, [0u32; 64])
+    for i in from {
+        let (v, q) = (i.to_u64(), place[i.to_u64()].to_u64())
+        place[v] = NONE
+        shape = shape.max(m.at(v).sub(o.at(q)).dot(o.normal_at(q)).abs())
+        let off = m.normal_at(v).distance(o.normal_at(q))
+        for k in 0..3u64 { off = off.max((m.color[v * 4 + k] - o.color[q * 4 + k]).abs()) }
+        strange[(off.sqrt() * 64.0).min(63.0).to_u64()] += 1
+    }
+    let (left, slot): (u64, u64) = (from.len() / 10, 63)
+    while slot > 0 && strange[slot].to_u64() <= left {
+        left -= strange[slot].to_u64()
+        slot -= 1
+    }
+    (o, ((slot + 1).to_f32() / 64.0 * step * 0.5).max(shape * RISEN), shape)
+}
+
+test "tiles of a ground meet, and are plainer the farther they lie" {
+    let g = geo.Heights.from_fn(161, 0.5) { x, z => (x * 0.21).sin() * 0.8 + (z * 0.13).cos() * 1.1 }
+    let m = ground_mesh(g, math.Vec3.new(0.1, 0.2, 0.05), math.Vec3.new(0.2, 0.15, 0.1), [])
+    let t = tiled(m, 0.5)
+    assert t.forms.len() == 16
+    let whole: u64 = 0
+    // The rim of each tile, by its form: as many places on it in each, or the tiles would gape.
+    for f in t.forms {
+        assert f.len() >= 3
+        whole += t.meshes[f[0].0.to_u64()].triangle_count()
+        let rim = open_edges(t.meshes[f[0].0.to_u64()])
+        for k in 1..f.len() {
+            let (g, was) = (t.meshes[f[k].0.to_u64()].clone(), t.meshes[f[k - 1].0.to_u64()].clone())
+            assert g.problem() == "" && g.triangle_count() * 10 <= was.triangle_count() * 7
+            assert open_edges(g) == rim
+            assert f[k].1 > f[k - 1].1 && f[k].2 <= f[k].1
+        }
+    }
+    assert whole == m.triangle_count()
+}
+/// The edges that one triangle alone has, as places of their ends, in order.
+fn open_edges(m: geo.Mesh) -> Vec<str> {
+    let seen: Map<str, u32> = Map.new()
+    for t in 0..m.triangle_count() { for k in 0..3u64 {
+        let (a, b) = (m.at(m.idx[t * 3 + k].to_u64()), m.at(m.idx[t * 3 + (k + 1) % 3].to_u64()))
+        let (p, q) = ("${a.x} ${a.z}", "${b.x} ${b.z}")
+        let key = if p < q { "$p $q" } else { "$q $p" }
+        let n = (seen.get_cloned(key) ?? 0) + 1
+        seen.insert(key, n)
+    } }
+    let out: Vec<str> = []
+    for (k, n) in seen.entries() { if n == 1 { out.push(k.clone()) } }
+    out.sort()
+    out
+}

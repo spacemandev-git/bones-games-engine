@@ -280,6 +280,78 @@ test "the cost is told by part, copies together, shared textures once" {
         assert stem("ivory_3") == "ivory" && stem("leg_a_12") == "leg" && stem("_a") == "_a" && stem("a") == "a" && stem("rail2") == "rail2" && stem("") == "" && stem("7") == "7"
     }
 }
+test "levels come back from what was kept in the shape that `lods` gives them" { provide { std.tasks.PoolTasks } {
+    let m = troop("keep=0.5")
+    let at = [0.4f32, 0.15, 0.05]
+    let bytes = kept.write(Levels.of(m, at))
+    // Three levels of a mesh take a byte or two for each corner that is left.
+    let corners: u64 = 0
+    for l in lods(m, at) { corners += triangles_of(l) * 3 }
+    assert bytes.len() < corners * 3 + 200
+    let .Some(l) = kept.read<Levels>(bytes) else { assert false }
+    let .Some(all) = l.models(m) else { assert false }
+    assert all.len() >= 2
+    let before = triangles_of(m)
+    for (q, error, shape) in all {
+        let n = triangles_of(q)
+        assert n * 10 <= before * 7
+        before = n
+        let same = false
+        for i in 0..at.len() {
+            let want = lods(m, [at[i]])[0].clone()
+            if triangles_of(want) != n || error > astray(l.size, at[i]) || shape > error || error < astray(l.size, at[i]) * LEAST_FAR { continue }
+            same = true
+            for k in 0..m.meshes.len() {
+                let (a, b) = (want.meshes[k].clone(), q.meshes[k].clone())
+                assert a.pos.view_of() == b.pos.view_of() && a.nrm.view_of() == b.nrm.view_of() && a.idx.view_of() == b.idx.view_of()
+                assert [p.from for p in a.pieces] == [p.from for p in b.pieces] && [p.name.clone() for p in a.pieces] == [p.name.clone() for p in b.pieces]
+            }
+        }
+        assert same
+    }
+    // Of another model they are nothing, and damaged ones neither.
+    let other = m.clone()
+    other.meshes[0].pos[0] += 0.01
+    assert l.models(other) is .None && Levels {}.models(m) is .None
+    l.left[0][0].steps[0] = 1
+    assert l.models(m) is .None
+} }
+/// How bright a model is on average, by the area of its triangles.
+fn brightness(m: geo.Model) -> f32 {
+    let (all, area) = (0.0f32, 0.0f32)
+    for g in m.meshes { for t in 0..g.triangle_count() {
+        let (a, b, c) = (g.idx[t * 3].to_u64(), g.idx[t * 3 + 1].to_u64(), g.idx[t * 3 + 2].to_u64())
+        let wide = g.at(b).sub(g.at(a)).cross(g.at(c).sub(g.at(a))).length()
+        area += wide
+        for i in [a, b, c] { all += wide * (g.color[i * 4] * 0.2126 + g.color[i * 4 + 1] * 0.7152 + g.color[i * 4 + 2] * 0.0722) / 3.0 }
+    } }
+    all / area
+}
+test "a crate far away is as bright as one near by" { provide { std.tasks.PoolTasks } {
+    // The shade lies along posts and lid, and only the ends of the boards are left of them.
+    let (k, e) = try_build("model crate\ncore: box 0.9 at=(0,0.5,0)\nrepeat side 4\n  group face rot=(0,side*90,0)\n    repeat i 5\n      plank: box (0.188,0.9,0.07) at=((i-2)/5,0.5,-0.46)\n    mirror x\n      post: box (0.112,0.994,0.112) at=(0.458,0.5,-0.472)\nlid: box (1.02,0.07,1.02) on=core.top", "")
+    assert e == ""
+    let m = k.finish(LEVEL_BAKE)
+    let .Some(all) = Levels.of(m, [0.4, 0.15, 0.05]).models(m) else { assert false }
+    assert all.len() > 0
+    let worst: f32 = 0.0
+    for l in lods(m, [0.4, 0.15, 0.05]) { worst = fmax(worst, (brightness(l) / brightness(m) - 1.0).abs()) }
+    for (q, _, _) in all { assert (brightness(q) / brightness(m) - 1.0).abs() < 0.03 }
+    assert worst > 0.1
+} }
+test "the levels of a large model say how far they lie, not how far they were allowed to" { provide { std.tasks.PoolTasks } {
+    let (k, e) = try_build("model ball\ncore: ball 20 at=(0,10,0)", "")
+    assert e == ""
+    let m = k.finish(LEVEL_BAKE)
+    let l = Levels.of(m, [0.4, 0.15])
+    let .Some(all) = l.models(m) else { assert false }
+    assert all.len() > 0 && all[0].2 < astray(l.size, 0.4) * 0.9
+    // No place of the ball is farther from the level than that, but for a few.
+    let (g, b) = (all[0].0.meshes[0].clone(), m.meshes[0].bounds())
+    let deep: f32 = 0.0
+    for t in 0..g.triangle_count() { deep = fmax(deep, (b.max.x - b.min.x) * 0.5 - g.at(g.idx[t * 3].to_u64()).add(g.at(g.idx[t * 3 + 1].to_u64())).add(g.at(g.idx[t * 3 + 2].to_u64())).scale(1.0 / 3.0).distance(b.center())) }
+    assert deep < all[0].2 * 3.0
+} }
 test "a sliver without width keeps a normal when a mesh is thinned out" {
     // A fine flat sheet, with a triangle beside it whose corners lie on one line.
     let g = geo.Mesh { name: "sheet" }
