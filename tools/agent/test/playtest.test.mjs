@@ -188,3 +188,14 @@ test('a jump for a thing of the scene names it, its line and the one line to wri
   assert.equal(hop(at(2.2, { met: 'wall_a' }), at(5.7)).met, undefined)
 })
 test('a control that the game asks for by its name is told from one that nothing reads', () => { assert.equal(asks('agent_demo', 'dash'), false); assert.equal(asks('start_first', 'use'), true) })
+test('the way that won last time is played first, and one that wins no more is looked for as ever', async () => {
+  const c = own('way'), file = c.session.path('playtest', 'agent_demo-way.json'), play = (env, more) => playtest(c, 'agent_demo', { exe, draw: false, again: true, env, ...more }), kept = () => { try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return null } }; rmSync(file, { force: true })
+  const first = await play({}), way = kept(); assert.ok(first.ok, first.text); assert.doesNotMatch(first.text, /last time/); assert.equal(way.t, first.frames)
+  const second = await play({}); assert.ok(second.ok, second.text); assert.match(second.text, /the way that won last time still wins/); assert.ok(!second.laps.some(l => /^goal /.test(l[0]))); assert.equal(second.frames, first.frames)
+  for (const [i, d] of first.done.entries()) assert.ok(second.done[i][0] === d[0] && Math.abs(second.done[i][1] - d[1]) <= 30, `${second.done[i]}, before ${d}`)
+  const whole = await play({}, { again: false }); assert.ok(whole.ok, whole.text); assert.ok(whole.laps.some(l => /^goal /.test(l[0])))
+  // What an edit does to a game its switch does here: the same way, in a game whose goal nobody can reach, and in one that stops.
+  const after = async bug => { writeFileSync(file, JSON.stringify({ ...way, asked: JSON.stringify({ BUG: bug }), env: { BUG: bug } })); return play({ BUG: bug }) }
+  const shut = await after('unreachable'); assert.ok(!shut.ok); assert.match(shut.text, /the way that won last time wins no more \("[^"]+"\), so another was looked for/); assert.deepEqual(shut.findings.map(f => f.kind), ['goal not reached'], shut.text); assert.equal(shut.missed.length, 1); assert.equal(kept(), null, 'after a fault the next one looks again')
+  const dead = await after('crash'); assert.deepEqual(dead.findings.map(f => f.kind), ['crash'], dead.text)
+})
