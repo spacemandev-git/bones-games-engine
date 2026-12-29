@@ -1,10 +1,10 @@
 // The browser half of a playtest. The simulation is the same to the bit in a native and in a browser build, so the browser
 // is not explored again: it repeats what was played natively and must end up in the same states at every step.
-import { start, ahead, Link, Runs, forget, wholeLog, remedy, loggedOnPage } from './link.mjs'
+import { start, ahead, loaded, Link, Runs, forget, wholeLog, remedy, loggedOnPage } from './link.mjs'
 import { troubles } from './shaders.mjs'
 import { mistakes, problems } from './told.mjs'
 import { EV, compile, KEYS, keyName, shown } from './script.mjs'
-import { EVERY, SIZE, PAD, press, release } from './lab.mjs'
+import { EVERY, SIZE, PAD, Run, press, release } from './lab.mjs'
 import { ROOT, Refusal, lock, rel, settings, game } from './core.mjs'
 import { build } from './build.mjs'
 import { driver, NO_DRIVER } from '../browser.mjs'; import { quiet } from '../quiet.mjs'
@@ -23,18 +23,19 @@ export function difference(web, native, names = ['in the browser', 'natively']) 
 // Where no program can be played natively, on Windows, `webDir` is the page that the tester plays in, and stands for it here too.
 const host = (w, web) => [w.session, w.game, { exe: w.exe, web: web ? w.web : w.webDir, size: SIZE, env: w.env, paused: true, idle: 600, lazy: true, blind: !web }]
 /// Has the two pages that `browse` wants load already.
-export const pages = w => { for (let i = 0; i < 2; i++) ahead(...host(w, true)) }
+export const pages = w => { for (let i = 0; i < 2; i++) ahead(...host(w, true), true) }
 /// One game from its first tick: `events` in the order they happen, a state every `piece` ticks, a picture with each `rare`th. `real` sends keys through the page itself.
 async function record(w, web, events, ticks, piece, { real = false, draw = 'none', rare = 1 } = {}) {
-  const p = start(...host(w, web)), states = [], times = [], lit = real ? [] : shown(events); let seen = -1; w.runs.add(p.r)
+  // The native half goes to a process of the playtest that is there and has loaded the game, where games can go back.
+  const early = events.some(e => e.t < 1), run = !web && !early && w.lab && !w.lab.closed && w.copies ? await Run.open(w, { events: [], t: 1 }) : null, p = run ? run.p : start(...host(w, web), early), states = [], times = [], lit = real ? [] : shown(events); let seen = -1; w.runs.add(p.r)
   try {
-    const l = await Link.open(p.r, { dead: () => p.code !== undefined })
-    for (const at of [...new Set([0, ...events.map(e => e.t), ...lit.flat(), ...Array.from({ length: Math.ceil(ticks / piece) }, (_, i) => i * piece)])].filter(t => t < ticks).sort((a, b) => a - b).map((t, i, all) => [t, all[i + 1] ?? ticks])) {
+    const from = run ? 1 : await loaded(p), l = run ? run.link : await Link.open(p.r, { dead: () => p.code !== undefined })
+    for (const at of [...new Set([from, ...events.map(e => e.t), ...lit.flat(), ...Array.from({ length: Math.ceil(ticks / piece) }, (_, i) => i * piece)])].filter(t => t >= from && t < ticks).sort((a, b) => a - b).map((t, i, all) => [t, all[i + 1] ?? ticks])) {
       let now = events.filter(e => e.t === at[0]); if (web && real) { for (const e of now) if (e.kind === EV.down || e.kind === EV.up) await l.ask(`key ${e.kind === EV.down ? 'down' : 'up'} ${e.code}`); now = now.filter(e => e.kind !== EV.down && e.kind !== EV.up) }
       const t0 = performance.now(), k = Math.floor(at[1] / piece / rare), see = rare === 1 || k > seen || at[1] === ticks; if (see) seen = k; states.push([at[1], await l.ask(`step ${at[1] - at[0]} ${lit.some(([a, b]) => at[0] >= a && at[0] < b) ? 'all' : see ? draw : 'none'} ${now.map(e => `${e.kind}:${e.code}:${e.x ?? 0}:${e.y ?? 0}`).join(' ')}`)]); if (at[0] > 30) times.push(performance.now() - t0)
     }
-    const state = states.at(-1)[1], errors = web ? (await l.ask('frames 0')).errors : 0; l.close(); return { states, gpu: state.gpuErrors, errors, times, log: wholeLog(p.r) }
-  } finally { w.runs.delete(p.r); w.leave(p.r) }
+    const state = states.at(-1)[1], errors = web ? (await l.ask('frames 0')).errors : 0; if (!run) l.close(); return { states, gpu: state.gpuErrors, errors, times, log: wholeLog(p.r) }
+  } finally { if (run) run.close(); else { w.runs.delete(p.r); w.leave(p.r) } }
 }
 const compare = (web, native, names) => { for (let i = 0; i < native.states.length; i++) { const d = difference(web.states[i][1], native.states[i][1], names); if (d) return { t: native.states[i][0], text: d } } return null }
 

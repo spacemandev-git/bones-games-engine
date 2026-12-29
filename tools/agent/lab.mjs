@@ -1,7 +1,7 @@
 // Running games for the playtester. Starting a game costs seconds, playing a minute of it milliseconds, so a few processes
 // are used again and again: a game whose `main` calls agent.rewind keeps copies of itself and goes back to them; any
 // other is started ahead of need and used once.
-import { freemem } from 'node:os'
+import { availableParallelism, freemem } from 'node:os'
 import { Refusal } from './core.mjs'
 import { start, Link, forget, readLog } from './link.mjs'
 import { EV, LOOK, shown } from './script.mjs'
@@ -33,9 +33,12 @@ const past = (events, t) => events.filter(e => e.t < t).map(e => `${e.t}:${e.kin
 class Host {
   /// Shaders are compiled when first used, or a process would take seconds to begin. That stops the picture in the middle of play, so one whose frames are `timed` compiles all at the start, as for a player.
   /// Only those are drawn. Who looks for the way sees nothing of the pictures: such a process begins without the graphics card, a second sooner, and leaves it to the others.
-  constructor(w, timed = false) { this.w = w; this.saves = []; this.used = 0; this.t = 0; this.p = start(w.session, w.game, { exe: w.exe, web: w.webDir, size: SIZE, env: w.env, paused: true, idle: 600, lazy: !timed, blind: w.blind || !timed }); this.born = Date.now(); w.runs.add(this.p.r); this.up = this.boot(); this.up.catch(() => {}) }
+  /// A game loads in its first tick, a level for seconds. So every process plays that one as soon as it is there, all side by side, and nobody waits for one after the other; only one that is `bare` stands before it.
+  constructor(w, timed = false, bare = false) { this.w = w; this.timed = timed; this.bare = bare; this.saves = []; this.used = 0; this.t = 0; this.p = start(w.session, w.game, { exe: w.exe, web: w.webDir, size: SIZE, env: w.env, paused: true, idle: 600, lazy: !timed, blind: w.blind || !timed }); this.born = Date.now(); w.runs.add(this.p.r); this.up = this.boot(); this.up.catch(() => {}) }
   async boot() {
     const { w } = this; this.link = await Link.open(this.p.r, { dead: () => this.p.code !== undefined, say: t => { if (!w.told) { w.told = true; w.say(t) } } }); w.starts.push(Date.now() - this.born); this.first = await this.link.ask('state')
+    if (this.bare) return; if (!this.timed) return this.ready(); this.first = await this.link.ask('step 1 all'); this.t = 1
+    if (this.w.brief && this.w.copies !== false) try { await this.link.ask('save 0'); this.saves = [{ t: 1, past: '', used: 0 }] } catch (e) { if (e.gone) throw e }
   }
   /// Plays the first tick, which most games spend on loading, and tries to keep a copy of it.
   async ready() {
@@ -58,21 +61,22 @@ class Host {
 export class Lab {
   constructor(w, size) { this.w = w; this.size = size; this.all = new Set(); this.free = []; this.queue = []; this.closed = false }
   /// More than two only where memory is plentiful or games are light: a big one takes a few hundred megabytes.
-  static room() { return process.platform === 'linux' && freemem() > 12e9 ? 4 : 2 }
-  add(timed) { if (this.w.signal?.aborted) throw new Refusal('cancelled'); const h = new Host(this.w, timed); this.all.add(h); return h }
+  /// Every process loads the whole game, so there is one for every two cores at most, and two are enough where the way is known.
+  static room(known) { return !known && process.platform === 'linux' && freemem() > 12e9 && availableParallelism() > 7 ? 4 : 2 }
+  add(timed, bare) { if (this.w.signal?.aborted) throw new Refusal('cancelled'); const h = new Host(this.w, timed, bare); this.all.add(h); return h }
   /// As many as there may be, at once: the first trials want all of them, and each takes its time to begin. With `timed` also the one that is drawn in the end: it begins slowest, and stands paused until then.
   fill(timed) { while (this.all.size < this.size) this.free.push(this.add()); if (timed) this.drawn = this.add(true) }
-  get full() { return this.all.size - (this.drawn ? 1 : 0) >= this.size }
-  /// A process for `base`; `fresh` asks for one that has simulated nothing yet, `timed` for a new one whose frame times count.
+  get full() { return [...this.all].filter(h => !h.timed).length >= this.size }
+  /// A process for `base`; `fresh` asks for one that has simulated nothing yet, `timed` for a new one whose frame times count, which has played the first tick unless it is asked for `early`.
   async take(base, fresh, early, timed) {
     for (;;) {
       if (this.w.signal?.aborted) throw new Refusal('cancelled')
-      if (timed && this.drawn) { const h = this.drawn; this.drawn = null; if (h.p.code === undefined) return h; h.end() }
+      if (timed && this.drawn && !early) { const h = this.drawn; this.drawn = null; if (h.p.code === undefined) return h; h.end() }
       for (const h of this.free.filter(h => h.p.code !== undefined)) { this.free.splice(this.free.indexOf(h), 1); h.end() }
-      const fits = h => fresh ? h.t === 0 : early ? h.t === 0 || h.best(base) >= 0 : h.t === 0 || h.saves.length || h.t === 1 && !h.used, list = timed ? [] : this.free.filter(fits)
+      const none = h => h.t === 0 && h.bare, fits = h => fresh ? none(h) : early ? none(h) || h.best(base) >= 0 : h.t === 0 || h.saves.length || h.t === 1 && !h.used, list = this.free.filter(h => h.timed === !!timed && fits(h))
       const h = list.toSorted((a, b) => { const [i, k] = [a.best(base), b.best(base)]; return (b.saves[k]?.t ?? 0) - (a.saves[i]?.t ?? 0) })[0]
       if (h) { this.free.splice(this.free.indexOf(h), 1); return h }
-      if (!this.full) return this.add(timed)
+      if (!this.full) return this.add(timed, fresh && !timed || early)
       if (this.free.length) { this.free.pop().end(); continue }
       await new Promise(ok => this.queue.push(ok))
     }
@@ -81,8 +85,8 @@ export class Lab {
     if (h.p.code !== undefined || h.link?.closed || !h.saves.length) { h.end(); if (!this.closed && this.w.copies === false && !this.full) this.free.push(this.add()) } else this.free.push(h)
     this.queue.shift()?.()
   }
-  /// Stops what is idle: only fresh processes are wanted from here on, one at a time.
-  finish() { this.closed = true; for (const h of this.free.splice(0)) h.end() }
+  /// Stops what is idle: only fresh processes are wanted from here on, one at a time, and what can go back to draw the run once more.
+  finish() { this.closed = true; for (const h of this.free.splice(0)) if (h.timed) this.free.push(h); else h.end() }
 }
 
 /// A game being played, and the input it has received. `base` is a history to replay first.
@@ -94,7 +98,7 @@ export class Run {
       await h.up; if (!fresh && !early && base.t > 0) await h.ready()
       const i = fresh ? -1 : h.best(base); let from = h.t; r.link = h.link; r.p = h.p; r.state = h.first
       if (i >= 0) { h.saves[i].used = ++h.used; from = h.saves[i].t; await h.link.ask('load ' + i); if (base.t === from) r.state = await h.link.ask('state') }
-      h.used++; h.t = Math.max(h.t, 1); r.events = base.events.filter(e => e.t < base.t); r.t = base.t; r.held = heldAt(base); r.met = new Set()
+      h.used++; r.from = Math.max(from, base.t); h.t = Math.max(h.t, 1); r.events = base.events.filter(e => e.t < base.t); r.t = base.t; r.held = heldAt(base); r.met = new Set()
       if (base.t > from) { r.state = await h.link.play(r.events, base.t, { from, draw: 'none' }); w.ticks += base.t - from }
       if (early && !fresh && i < 0 && w.copies !== false) try { await h.link.ask('save 0'); h.saves = [{ t: base.t, past: past(base.events, base.t), used: 0 }]; w.copies = true } catch (e) { if (e.gone) throw e; w.copies = false }
       if (h.saves.length && base.t - from > 60) await r.keep()

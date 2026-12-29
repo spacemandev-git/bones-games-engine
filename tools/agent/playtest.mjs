@@ -491,17 +491,19 @@ async function climb(w, goal, find, distance, m, seed) {
 /// Plays a run once more in a new process and draws it: every tick for `seconds`, then every sixth for as long again, then
 /// about one a second to the end, so that a GPU error late in the run is seen on a slow machine too. A build for trying is looked at briefly: how fast it is says little.
 /// Returns the time of each tick [[tick, ms]], how many were drawn in a row, the GPU errors [{ t, n }], the log and the last state.
-async function film(w, h, ticks, seconds = w.brief ? 3 : 8) {
-  const r = await Run.open(w, { events: [], t: 0 }, { fresh: true, timed: true }), errors = [], lit = shown(h.events); let t0 = Date.now(), last = 0, row = 0, drawn = 0, state
+///
+/// While somebody works at the game it draws what is looked at: how play begins, the moments around each goal, and one frame a second. The time of a tick without a picture counts, too: a slow step of the game shows there.
+async function film(w, h, ticks, goals = [], seconds = 8) {
+  const r = await Run.open(w, { events: h.events.filter(e => e.t < 1), t: w.brief ? 1 : 0 }, { fresh: !w.brief, timed: true }), errors = [], lit = shown(h.events), looks = w.brief ? [[0, 60], ...goals.map(t => [Math.max(0, t - EVERY), t + EVERY])] : [], within = (l, t) => l.some(([a, b]) => t >= a && t < b), pictures = []; let t0 = Date.now(), last = 0, row = 0, drawn = 0, state
   try {
     await r.link.ask('profile start')
-    for (const [n, e] of chunks(h.events, ticks, 0, lit.flat())) for (let left = n, ev = e; left > 0; left -= EVERY, ev = '') {
-      const age = (Date.now() - t0) / 1000, how = w.blind ? 'none' : age < seconds ? 'all' : age < seconds * 2 || !state || state.tick - drawn >= 60 ? 'last' : 'none'
-      const now = state?.tick ?? 0; state = await r.link.ask(`step ${Math.min(left, EVERY)} ${lit.some(([a, b]) => now >= a && now < b) ? 'all' : how} ${ev}`); r.link.heard.take(state.tick); if (how === 'all') row = state.tick; if (how !== 'none') drawn = state.tick; if (state.gpuErrors > last) { errors.push({ t: state.tick, n: state.gpuErrors - last }); last = state.gpuErrors }
+    for (const [n, e] of chunks(h.events, ticks, r.from, [...lit, ...looks].flat())) for (let left = n, ev = e; left > 0; left -= EVERY, ev = '') {
+      const age = (Date.now() - t0) / 1000, how = w.blind ? 'none' : w.brief ? within(looks, state?.tick ?? 1) ? 'all' : !state || state.tick - drawn >= 60 ? 'last' : 'none' : age < seconds ? 'all' : age < seconds * 2 || !state || state.tick - drawn >= 60 ? 'last' : 'none'
+      const now = state?.tick ?? 0; state = await r.link.ask(`step ${Math.min(left, EVERY)} ${within(lit, now) ? 'all' : how} ${ev}`); if (how === 'all') pictures.push([now, state.tick]); r.link.heard.take(state.tick); if (how === 'all') row = state.tick; if (how !== 'none') drawn = state.tick; if (state.gpuErrors > last) { errors.push({ t: state.tick, n: state.gpuErrors - last }); last = state.gpuErrors }
       // The first picture waits for shaders: that is not play.
       if (state.tick <= EVERY) t0 = Date.now()
     }
-    return { times: (await r.link.ask('profile stop')).frames.map(f => [f[0], f[2]]), row, errors, state, log: wholeLog(r.p.r), said: logged(r.link.heard.lines, r.p.r, w.keep) }
+    return { times: (await r.link.ask('profile stop')).frames.map(f => [f[0], f[2]]), row, drawn: t => within(pictures, t), errors, state, log: wholeLog(r.p.r), said: logged(r.link.heard.lines, r.p.r, w.keep) }
   } finally { r.close() }
 }
 
@@ -530,7 +532,7 @@ function inBrowser(w, best, model, buttons, report) {
 /// With `o.again` the way that won last time is played first, and the search is left out as long as it still wins.
 export async function playtest(ctx, g, o = {}) {
   const way = lastWay(ctx, g, o), w = { session: ctx.session, signal: ctx.signal, game: g, exe: o.exe, webDir: o.exe ? undefined : o.web, env: way?.env ?? o.env ?? {}, runs: new Set(), ticks: 0, cues: {}, findings: [], falls: 0, jams: 0, closest: { d: Infinity }, look: 0, copies: o.copies, blind: o.draw === false, brief: ctx.quick, web: o.web, starts: [] }, t0 = Date.now(), limit = (o.seconds || 60) * 60, laps = []
-  if (o.paths) w.paths = []; const say = t => { w.lap = t; laps.push([t, Date.now() - t0]); ctx.progress?.(t) }; let crowded = o.crowded ?? gpuBusy(); w.say = say; w.lab = new Lab(w, o.jobs ?? Lab.room())
+  if (o.paths) w.paths = []; const say = t => { w.lap = t; laps.push([t, Date.now() - t0]); ctx.progress?.(t) }; let crowded = o.crowded ?? gpuBusy(); w.say = say; w.lab = new Lab(w, o.jobs ?? Lab.room(w.brief && way))
   w.report = (kind, text, h, hint, state, web) => { const same = w.findings.find(f => f.kind === kind && (kind !== 'goal not reached' || f.text === text)); if (same) { same.more = (same.more || 0) + 1; return } w.findings.push({ kind, text, hint, web, proof: state && proof(state), history: { events: [...h.events].filter(e => e.t < h.t), t: h.t } }) }
   // The same moment is met again whenever a run goes back to before it. Of several jumps the widest is shown.
   const met = new Set(), wide = f => f.camera?.[0] === 'jumps' ? Math.abs(f.camera[2] - f.camera[3]) : 0
@@ -543,7 +545,7 @@ export async function playtest(ctx, g, o = {}) {
   const strategies = new Set(o.strategy && o.strategy !== 'all' ? [o.strategy] : ['seek', 'climb', 'monkey']), calmed = o.calmed ?? way?.calmed, facts = calmed ? [`played with CALM=1, because without it ${calmed}`] : []; if (o.lost) facts.push(o.lost)
   // The pages load while the way is looked for. Where all may be played once more with CALM=1 they wait until that is settled, for their settings are another then.
   // Not where the tester itself plays in pages: a browser each, and those would stand beside them all the time.
-  let soon = () => { soon = () => {}; if (w.web && w.exe) { pages(w); ctx.soon?.(w.env) } }
+  let soon = () => { soon = () => {}; if (!w.exe) return; if (w.web) pages(w); ctx.soon?.(w.env) }
   try {
     say('starting'); w.lab.fill(!w.blind); if (!helped() && !way) soon(); let base = { events: [], t: 30 }; const first = await Run.open(w, base), zero = await first.link.ask('state'); first.close()
     w.bounds = zero.bounds; w.look = zero.look; const names = Object.keys(zero.goals), declared = Object.keys(zero.controls).length > 0, controls = Object.entries(declared ? zero.controls : DEFAULT).map(([name, key]) => ({ name, key })); w.start = zero.player; w.floor = Math.min(zero.player?.[1] ?? 0, ...Object.values(zero.markers).map(m => m[1])) - 15
@@ -591,9 +593,12 @@ export async function playtest(ctx, g, o = {}) {
     const broken = w.findings.some(f => f.kind === 'crash'), final = w.findings.find(f => f.kind === 'crash')?.history ?? pilot.run?.history ?? base, ended = !broken && pilot.run && proof(pilot.run.state); if (!broken && pilot.run) { try { await pilot.run.keep(); await pilot.run.step(60) } catch {} } pilot.run?.close()
     const unseen = pilot.run?.state?.notes?.unseen; if (unseen) w.report('out of sight', `the camera never shows ${unseen}`, base, 'move it out from behind that, turn it to the camera, or take a steeper pitch')
     const best = { events: final.events.filter(e => e.t <= final.t), t: final.t }, won = names.length > 0 && missed.length === 0
+    // While somebody works at the game its best run is drawn, watched and disturbed by random input all at once.
+    const drawing = () => { const p = film(w, best, best.t, done.map(d => d[1])); p.catch(() => {}); return p }, log = ctx.session.path('playtest', `${g}-best.log`), dulled = won && sure && !w.findings.length && !o.script && !zero.shared; let early, watched
+    if (w.brief) { w.keep = log; if (!broken) early = drawing(); if (dulled) { watched = dull(w, { base, model, best, won: best.t - base.t }); watched.catch(() => {}) } }
     soon(); if (strategies.has('monkey')) { say('random input'); const rounds = [[base, 1], [base, 2], ...(won || broken ? [] : [[best, 3]])]; await pool(rounds, 3, ([h, seed]) => monkey(w, h, model, seed, (o.monkey ?? 20) * 60, won && h === best)) }
     // What makes a game dull is told beside the answer, once it can be won.
-    let plays = []; if (won && sure && !w.findings.length && !o.script && !zero.shared) { say('how it plays'); try { plays = await dull(w, { base, model, best, won: best.t - base.t }) } catch (e) { if (!e.crash) throw e } }
+    let plays = []; if (dulled && !w.findings.length) { say('how it plays'); try { plays = await (watched ?? dull(w, { base, model, best, won: best.t - base.t })) } catch (e) { if (!e.crash) throw e } }
     // A control that did nothing at the start gets more chances along the way: beside things, in the air, while moving.
     const quiet = model.controls.filter(c => !c.alive), dead = []
     if (quiet.length && broken) facts.push(`not judged because of the crash: ${quiet.map(c => c.name).join(', ')}`)
@@ -616,20 +621,20 @@ export async function playtest(ctx, g, o = {}) {
     }
     for (const [name, c] of Object.entries(w.cues)) if (c.peak < 0.001) w.report('silent sound', `the sound "${name}" was started ${c.count} time${c.count > 1 ? 's' : ''} but nothing was audible`, { events: c.history.events, t: Math.min(c.history.t, c.tick + 30) }, 'check volume, that the samples are loaded, and that agent.audio gets the final mix')
     // Draw the best run in a new process: it must end in the same state, and a slow frame counts only when it is slow every time.
-    let frames = []; w.lab.finish()
+    let frames = []
     const replay = ctx.session.path('playtest', `${g}-best.txt`); writeFileSync(replay, toFile(best.events, `best run of ${g}, ${best.t} frames`)); if (!broken) ctx.best?.({ replay: rel(replay), frames: best.t, env: w.env })
     // The browser plays while the run is drawn here. What it finds is told in its turn.
-    const told = [], web = w.web && !broken && sure ? inBrowser(w, best, model, zero.pads ?? {}, (...x) => told.push(x)) : null; web?.catch(() => {})
+    const told = [], web = w.web && !broken && sure ? inBrowser(w, best, model, zero.pads ?? {}, (...x) => told.push(x)) : null; web?.catch(() => {}); web?.finally(() => w.lab.finish()).catch(() => {}); if (!web) w.lab.finish()
     if (!broken) {
       say(w.blind ? 'repeating the run' : 'drawing the run')
       // Undisplayed frames run ahead of the graphics chip, which then holds up every fourth or so: a slow frame counts only when its neighbours cannot make up for it.
       const even = l => l.map(([k, ms], i) => [k, ms, l.slice(Math.max(0, i - 3), i + 1).reduce((s, f) => s + f[1], 0) / Math.min(4, i + 1)])
-      w.keep = ctx.session.path('playtest', `${g}-best.log`); const one = await film(w, best, best.t); w.keep = undefined; w.said = one.said; const t = even(one.times.slice(30, one.row)).map(f => f[2]).sort((x, y) => x - y), mid = t[t.length >> 1] || 0, line = Math.max(o.spike ?? 25, mid * 5), slow = l => even(l).filter(([k, ms, near]) => k > 30 && ms > line && near > mid * 3); frames = t
+      w.keep = log; const one = await (early ?? drawing()); w.keep = undefined; w.said = one.said; const seen = w.brief ? one.times.filter(f => f[0] > 30 && one.drawn(f[0])) : one.times.slice(30, one.row), t = even(seen).map(f => f[2]).sort((x, y) => x - y), mid = t[t.length >> 1] || 0, line = Math.max(o.spike ?? 25, mid * 5), slow = (l, r = one) => even(l).filter(([k, ms, near]) => k > 30 && ms > line && (near > mid * 3 || w.brief && !r.drawn(k))); frames = t
       if (sure && w.copies && ended && proof(one.state) !== ended) { await web?.catch(() => {}); for (const r of w.runs) forget(r); return await playtest(ctx, g, { ...o, copies: false }) }
       let spikes = w.blind ? [] : slow(one.times); const judge = load => { const j = judged(spikes, crowded, load); if (j.note) facts.push(j.note); spikes = j.spikes }; judge('')
       // A slow frame is looked at again when the browser is through. On a busy machine hiccups can meet by chance, but not four times.
       if (spikes.length) await web
-      for (let i = 0; i < 3 && spikes.length; i++) { const again = new Map(slow((await film(w, best, Math.min(best.t, spikes.at(-1)[0] + EVERY))).times)); spikes = spikes.filter(([k]) => again.has(k)).map(([k, ms]) => [k, Math.min(ms, again.get(k))]) }
+      for (let i = 0; i < 3 && spikes.length; i++) { const more = await film(w, best, Math.min(best.t, spikes.at(-1)[0] + EVERY), done.map(d => d[1])), again = new Map(slow(more.times, more)); spikes = spikes.filter(([k]) => again.has(k)).map(([k, ms]) => [k, Math.min(ms, again.get(k))]) }
       if (spikes.length && o.crowded === undefined) { await new Promise(r => setTimeout(r, 1500)); crowded = gpuBusy() }   // others may have begun since; our own games are closed by now
       judge(o.load ?? busy())
       if (spikes.length) { const [k, ms] = spikes.toSorted((x, y) => y[1] - x[1])[0]; w.report('frame spike', `${spikes.length} slow frame${spikes.length > 1 ? 's' : ''}, every time the run was drawn; worst ${ms.toFixed(0)} ms at ${secs(k)}, usual ${mid.toFixed(1)} ms`, { events: best.events, t: k }, `profile it: bones profile ${g}`) }
@@ -653,7 +658,7 @@ export async function playtest(ctx, g, o = {}) {
     if (slight.length && w.findings.some(f => f.slight)) facts.push(`the camera hops a little at ${secs(slight[0])}, hardly to be seen`)
     const lost = w.findings.filter(f => f.gone && !f.slight); if (lost.length) { facts.push(`left out, because they did not happen again in a new process: ${lost.map(f => f.kind).join(', ')}`) } w.findings = w.findings.filter(f => !f.gone)
     facts.unshift(`goals ${done.length}/${names.length}${done.length ? ': ' + done.map(([n, t]) => `${n} at ${secs(t)}`).join(', ') : ''}`, `controls ${model.controls.filter(c => c.alive).length}/${model.controls.length} work`)
-    facts.push(...(frames.length ? [`frame ${frames[frames.length >> 1].toFixed(1)} ms median, ${frames.at(-1).toFixed(1)} ms worst at ${SIZE}${frames.length + 90 < best.t ? `, only the first ${secs(frames.length + 30)} timed (busy machine)` : ''}`] : []), `${Math.round(w.ticks / 60)} s played in ${((Date.now() - t0) / 1000).toFixed(1)} s`)
+    facts.push(...(frames.length ? [`frame ${frames[frames.length >> 1].toFixed(1)} ms median, ${frames.at(-1).toFixed(1)} ms worst at ${SIZE}${w.brief ? `, ${frames.length} pictures of the run looked at (--full draws all it can)` : frames.length + 90 < best.t ? `, only the first ${secs(frames.length + 30)} timed (busy machine)` : ''}`] : []), `${Math.round(w.ticks / 60)} s played in ${((Date.now() - t0) / 1000).toFixed(1)} s`)
     if (w.learned) facts.push(`learned: ${w.learned}`)
     if (busy()) facts.push(busy())
     const wait = w.starts.toSorted((x, y) => x - y)[w.starts.length >> 1] / 1000; if (w.copies === false && wait > 2) facts.push(`the game started ${w.starts.length} times and took ${wait.toFixed(1)} s each time: call agent.rewind in main, or give a setting with --env that does less in init, and the test gets faster`)
