@@ -28,6 +28,11 @@ const needs = (adapter, mode) => {
 // crowded with other work answers came after 16 to 26 seconds, and all was well then.
 // What a browser without a graphics card draws WebGL with has a name. Where one of these stands there is no card to wait for, and no fast processor passes for a slow card (webgl.js measures the nameless).
 const byHand = () => { try { const gl = (globalThis.OffscreenCanvas ? new OffscreenCanvas(1, 1) : document.createElement('canvas')).getContext('webgl2'), of = k => String(gl.getParameter(k)); let n = of(gl.RENDERER); if (/^WebKit/.test(n)) { const e = gl.getExtension('WEBGL_debug_renderer_info'); if (e) n = of(e.UNMASKED_RENDERER_WEBGL) } gl.getExtension('WEBGL_lose_context')?.loseContext(); return /swiftshader|llvmpipe|softpipe|basic render/i.test(n) } catch { return false } }
+// WebKit makes the pipelines of a page one after the other, but every frame of the page has a line of its own to its graphics process, and the system keeps finished shaders for all. So hidden frames, each
+// with a card of its own, can make them side by side, and the page's card then has them at once: 40 in 5.9 s and not in 11.5 on an iPhone (iOS 26.5), and 86 ms for the page to make all again. The frames are
+// empty and the page's script does all: they need no file from the site, wherever it lies, and nothing its content policy could forbid. `go` takes frame and card away.
+const aide = async mode => { const f = document.createElement('iframe'); let D; f.style.display = 'none'; const go = () => { D?.destroy(); f.remove() }
+  try { document.body.append(f); const a = await within(f.contentWindow.navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }), 4000); D = await within(a.requestDevice(needs(a, mode)), 4000); D.addEventListener('uncapturederror', e => e.preventDefault()); return { D, go } } catch (e) { go(); throw e } }
 // `page.tried` when that is known: nobody asks for WebGPU any more.
 const BARE = 99
 // Told where somebody tests, for no player reads it: agents have tuned games for half an hour for a browser that no player has.
@@ -36,6 +41,10 @@ const within = (what, ms = 40000) => Promise.race([what, new Promise((_, no) => 
 const FONTS = []
 // Whether a game.pack lies beside the page, which tools/web-version.mjs fills in; null: nobody has looked. One that is not there is not asked for: every file of a game waits for that answer.
 const PACKED = null
+// The name of the list of what the first picture on a phone is drawn with, which tools/web-first.mjs fills in; '' when there is none.
+const FIRST = ''
+// So many empty frames make shaders beside the page on a phone's first visit (`aide`).
+const AIDES = 3
 // The name of what the build made beforehand, which tools/web-kept.mjs fills in; '' when there is none.
 const AHEAD = ''
 /*video*/ // A build of a game that plays videos says true, and brings video.js; from any other the lines that begin so are gone (tools/web-video.mjs).
@@ -72,6 +81,8 @@ const small=new WebAssembly.Memory({initial:1,maximum:2,shared:true}),fill=new W
 // through this module (GATE, 200 bytes), which does the call and then, while its `on` is 1, asks whether to stop. A frame, for which `on` is 0, never does.
 const GATE = 'AGFzbQEAAAABGwRgAABgAn9/AX9gBH9/f38Bf2AFf39/f38BfwIfBgABcAAAAAFhAAEAAWIAAQABYwABAAFkAAIAAWUAAwMGBQEBAQIDBgYBfwFBAAsHGgYBYQAGAWIABwFjAAgBZAAJAWUACgJvbgMAClsFDwAgACABEAEjAARAEAALCw8AIAAgARACIwAEQBAACwsPACAAIAEQAyMABEAQAAsLEwAgACABIAIgAxAEIwAEQBAACwsVACAAIAEgAiADIAQQBSMABEAQAAsL'
 const apple = () => navigator.vendor === 'Apple Computer, Inc.'
+// A phone or a tablet, by what the browser says. An iPad says it is a Mac, but has fingers.
+const handheld = () => !!(navigator.userAgentData?.mobile || apple() && navigator.maxTouchPoints)
 // Safari on a Mac, where a game with that fault gets all its memory at the start. An iPad calls itself a Mac, but has a screen for fingers; nobody has tried it there.
 const mac = () => apple() && /^Mac/.test(navigator.platform) && !navigator.maxTouchPoints
 // What the page added to this file's address, `?v=…`, says which build this is (tools/web-version.mjs). Every file of the build is asked for with it.
@@ -82,7 +93,7 @@ const WASM = 'application/wasm', compiled = async (url, got) => { const r = awai
   return WebAssembly.compileStreaming(type === WASM ? r : new Response(r.body, { headers: { 'content-type': WASM } })) }
 // Memory that threads could share. Any page may make some, also one that may not send it to a worker. Nobody has to have it all: a browser sets aside room for `maximum` pages, and takes as much of the machine
 // as the game writes to. Phones refuse much, and end a page long before 1 GB, so they are asked for no more. With the fault of WebKit it never grows: it is there whole from the start, and with less than a quarter of that no game is played on several threads.
-const lend = whole => { for (let maximum = whole || navigator.userAgentData?.mobile || apple() && navigator.maxTouchPoints ? 16384 : 65536; maximum >= (whole ? 4096 : 1024); maximum /= 2) try { return new WebAssembly.Memory({ initial: whole ? maximum : 512, maximum, shared: true }) } catch { } throw Error('This browser has no memory for the game.') }
+const lend = whole => { for (let maximum = whole || handheld() ? 16384 : 65536; maximum >= (whole ? 4096 : 1024); maximum /= 2) try { return new WebAssembly.Memory({ initial: whole ? maximum : 512, maximum, shared: true }) } catch { } throw Error('This browser has no memory for the game.') }
 // Starts a game's file. One linked for several threads takes its memory from us (`lent`), another has its own.
 const begin = async (mod, env, whole) => { const needs = WebAssembly.Module.imports(mod), lent = needs.some(i => i.kind === 'memory'), memory = lent ? lend(whole) : null; for (const i of needs) if (!env[i.name] && i.name !== 'memory' && i.name !== 'bones_now') throw Error('The game imports an unknown host function: ' + i.name)
   const X = (await WebAssembly.instantiate(mod, { env: { ...env, memory, bones_now: () => performance.now() } })).exports; X.__wasm_call_ctors?.(); return { X, memory: memory ?? X.memory, lent } }
@@ -169,6 +180,8 @@ const face = canvas => {
   // A relay that gives out the game says so in the page (`relay --serve`), and what friends open to get here. Behind such an address `#CODE` is a room:
   // whoever comes first opens it, everybody else joins. The number of this tab keeps their place when the page is loaded anew.
   const said = n => document.querySelector(`meta[name=bones-${n}]`)?.content, relay = said('relay'), code = relay && /^#([A-Za-z0-9-]{4,24})$/.exec(location.hash)?.[1], home = { BONES_PAGE: said('page') || location.origin + location.pathname }
+  // The first picture on a phone is one of the step below Low, whose shaders are made sooner; what the phone can do beyond that shows within seconds.
+  try { if (handheld() && localStorage.getItem(`bones:${location.pathname}:quality`) === null) home.BONES_LIGHT = '1' } catch { }
   try { if (sessionStorage[LOST + location.pathname]) home.BONES_LIGHT = matchMedia('(pointer: coarse)').matches ? '0' : '1' } catch { } // see `anew`
   // Where players are, no file is looked at again (scene.Watch): each look is a request. Makers have an address without a dot, of numbers, or in their own net.
   if (/\.[^.]*[a-z][^.]*$/i.test(location.hostname) && !/\.(local|localhost|ts\.net)$/i.test(location.hostname)) home.BONES_FOLLOW = '0'
@@ -520,8 +533,11 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const timed = { card: 0, start: 0, pipes: 0, at: 0 }, note = () => { if (!plainly || D.webgl) return; const t = was.startsWith(BUILD) ? [BUILD, timed.card, timed.start, timed.pipes].map((v, i) => i ? Math.round(v) : v).join(' ') : BUILD; if (t !== was) try { page.keep(EARLY, t) } catch { } }
   // `plain` stands there after an early start that failed. A page whose worker has tried and given up begins plainly too.
   if (plainly && page.tried === undefined) try { was = page.kept(EARLY) ?? ''; const [b, card, start, pipes] = was.split(' '); if (b !== BUILD) was = ''; early = !was ? gives : card !== 'plain' && (gives || !(+start > +card && +pipes > +card)) } catch { }
+  // A phone's first visit (told at `forward`): its list and its frames come while the page's own card is still being opened.
+  const newcomer = !old && !mode && apple() && handheld() && !page.kept('~drawn') && [...params.keys()].every(k => !/^(BONES|KIT)_/.test(k) || /^BONES_(WORKER|THREADS|PROFILE|OVERLAY|SIZE|KEPT)$/.test(k)), listed = FIRST && newcomer ? page.fetch('game.first?v=' + FIRST).then(async r => { if (!r.ok) throw Error('it is not there'); return JSON.parse(await new Response(new Blob([await r.arrayBuffer()]).stream().pipeThrough(new DecompressionStream('gzip'))).text()) }) : null
+  const aides = Array.from({ length: listed && typeof document !== 'undefined' ? AIDES : 0 }, () => aide(mode)), dismiss = () => { for (const a of aides) a.then(h => h.go(), () => {}) }; for (const a of aides) a.catch(() => {}) // without them the page makes all itself
   // What wants the card at once waits here when there is none yet.
-  const needy = [], card = f => { if (D) f(); else needy.push(f) }, opened = early ? open() : null; opened?.catch(() => {}); if (!early) D = await open()
+  const needy = [], card = f => { if (D) f(); else needy.push(f) }, opened = early ? open() : null; opened?.catch(() => {}); if (!early) D = await open().catch(e => { dismiss(); throw e })
   let Q; card(() => { timed.at = performance.now(); Q = D.queue; step('device'); page.limit(D.limits.maxTextureDimension2D) })
   let errs = '', errCount = 0, mem, X, quit = false, parted = false, farewell = () => {}; const noted = new Set()
   const fail = m => { errCount++; if (errs.length < 4000) errs += m + '\n'; console.error('[bones gpu]', m); page.news?.() }
@@ -532,6 +548,27 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // shaders see no difference, and what goes between such a texture and a buffer or the game's memory is turned round on the way.
   let turned = false, form = FMT, ctx; card(() => { turned = !D.webgl && navigator.gpu.getPreferredCanvasFormat?.() === 'rgba8unorm'; if (turned) form = FMT.map(f => f?.replace('bgra8', 'rgba8')) })
   const sit = () => { ctx = D.context ?? canvas.getContext('webgpu') }; if (D) sit()
+  // A browser that makes pipelines one after the other spends nearly all of a first visit on them. So it begins them before the game is there, from the list in game.first; the game then gets what is made
+  // or on its way (`lead`). Both describe a pipeline with the same words, or it is made as ever. A layout of the same words is the same object, or a pipeline and its groups would not fit.
+  // Later visits need none of it, for the system keeps finished shaders, and words in the address may ask for another picture.
+  const laid = new Map(), words = new WeakMap(), lay = entries => { const k = JSON.stringify(entries); let l = laid.get(k); if (!l) { l = D.createBindGroupLayout({ entries }); laid.set(k, l); words.set(l, k) } return l }
+  const STAGES = ['vertex', 'fragment', 'compute'], spelled = (layout, d, nth) => JSON.stringify([layout, ...STAGES.map(k => d[k] && [nth(k), d[k].entryPoint, d[k].buffers, d[k].targets, d[k].constants]), d.primitive, d.depthStencil, d.multisample])
+  let lead = null; const sooner = []; listed?.catch(e => { dismiss(); console.warn('[bones] game.first is left out: ' + (e.message || e)) }); const forward = ({ layouts, texts, lines, pipes }) => {
+    const codes = texts.map(t => t.map(i => lines[i]).join('\n')), nth = new Map(codes.map((t, i) => [t, i])), all = new Map(), jobs = []; lead = { nth, all }; const asked = new Set(sooner.splice(0).map(key_of)) // the game was quicker than the list
+    const maker = (D, lay) => { const mods = []; return async p => { const d = { layout: D.createPipelineLayout({ bindGroupLayouts: p.layout.map(lay) }) }; for (const k of ['primitive', 'depthStencil', 'multisample']) if (p[k]) d[k] = p[k]; for (const k of STAGES) if (p[k]) { const { text, ...s } = p[k]; d[k] = { ...s, module: mods[text] ??= D.createShaderModule({ code: codes[text] }) } }
+      return D[p.compute ? 'createComputePipelineAsync' : 'createRenderPipelineAsync'](d) } }
+    for (const p of pipes) { const key = spelled(p.layout.map(i => JSON.stringify(layouts[i])), p, k => p[k].text); if (asked.has(key)) continue; const j = { p, size: codes[(p.compute ?? p.fragment ?? p.vertex).text].length }, made = new Promise((yes, no) => { j.yes = yes; j.no = no }); made.catch(() => {}); all.set(key, made); jobs.push(j) }
+    // The page's own card makes each in the end: at once where no frame helps, or when a frame has it, or when that frame failed or was four seconds without finishing anything. A frame always has a second one
+    // waiting, for the game works on this thread, too. The longest go first; until a frame has made something the page makes the shortest itself. A frame with nothing left to do goes.
+    const own = maker(D, i => lay(layouts[i])), finish = j => own(j.p).then(j.yes, j.no); if (!aides.length) { jobs.forEach(finish); return } jobs.sort((a, b) => b.size - a.size)
+    const crew = new Set(), load = h => { let n = 0; for (const j of h.out) n += j.size; return n }; let coming = aides.length, mine = 0, proven = false
+    const leave = h => { crew.delete(h); clearTimeout(h.bell); h.go() }, lose = h => { const [j, ...rest] = h.out; h.out.clear(); leave(h); if (j) finish(j); jobs.unshift(...rest); deal() }, watch = h => { clearTimeout(h.bell); if (h.out.size) h.bell = setTimeout(lose, 4000, h) }
+    const deal = () => { for (let h; jobs.length && (h = [...crew].filter(h => h.out.size < 2).sort((a, b) => load(a) - load(b))[0]);) { const j = jobs.shift(), at = h; at.out.add(j); if (at.out.size === 1) watch(at); at.make(j.p).then(() => { if (at.out.delete(j)) { proven = true; finish(j); watch(at); deal() } }, () => { if (at.out.delete(j)) { finish(j); lose(at) } }) }
+      for (const h of crew) if (!h.out.size) leave(h)
+      const alone = !crew.size && !coming; if (!crew.size || !proven) while (jobs.length && (alone || mine < 2)) { mine++; finish(jobs[alone ? 'shift' : 'pop']()).then(() => { mine--; deal() }) } }
+    for (const a of aides) a.then(h => { coming--; if (!jobs.length || quit) return h.go(); const lays = []; h.out = new Set(); h.make = maker(h.D, i => lays[i] ??= h.D.createBindGroupLayout({ entries: layouts[i] })); crew.add(h); deal() }, () => { coming--; deal() })
+    deal() }
+  if (listed) card(() => { D.lost.then(dismiss); if (D.webgl) dismiss(); else listed.then(forward).catch(() => {}) })
   // A copy of the canvas (`toBlob`) has the alpha the game drew, which is 1 in all that `gfx` and `ui` draw.
   let framed = false; const glass = () => { if (!framed) { framed = true; ctx.configure({ device: D, format: form[5], usage: 0x17, alphaMode: GLASS }) } return ctx } // a SCREEN for one frame
   const T = Array.from({ length: 9 }, () => [null]), free = Array.from({ length: 9 }, () => [])
@@ -612,7 +649,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const writeBuf = (id, off, bytes) => { const b = get(BUF, id), n = bytes.length & ~3; if (after(b)) { const c = bytes.slice(); late.push(() => { putBuf(b, off, c, n) }) } else putBuf(b, off, given(bytes), n) }
   const putBuf = (b, off, bytes, n) => { send(); if (n) Q.writeBuffer(b, off >>> 0, bytes, 0, n); if (bytes.length > n) { const t = new Uint8Array(4); t.set(bytes.subarray(n)); Q.writeBuffer(b, (off >>> 0) + n, t) } }
   const writeTex = (id, r, bytes) => { if (id === 1) touch(false); const o = get(TEX, id), go = bytes => { send(); if (o.turned) { bytes = bytes.slice(); for (let i = 0; i + 2 < bytes.length; i += 4) { const b = bytes[i]; bytes[i] = bytes[i + 2]; bytes[i + 2] = b } } Q.writeTexture({ texture: o.t, mipLevel: r[0], origin: [r[1], r[2], r[3]] }, bytes, { bytesPerRow: r[7], rowsPerImage: r[8] }, [r[4], r[5], r[6]]) }; if (after(o)) { const c = bytes.slice(); late.push(() => go(c)) } else go(given(bytes)) }
-  const stage = (l) => l.length ? D.createPipelineLayout({ bindGroupLayouts: l.map(i => get(LAY, i)) }) : 'auto'
+  const planned = new WeakMap(), stage = l => { if (!l.length) return 'auto'; const all = l.map(i => get(LAY, i)), p = D.createPipelineLayout({ bindGroupLayouts: all }); planned.set(p, all.map(l => words.get(l))); return p }
   // WebKit compiles shaders when they are made and when they are first drawn with. A page that shows a picture meanwhile stands
   // still, and after 15 seconds its line to the GPU stays broken. So after a frame with new ones the picture waits, and the
   // next frame until that picture is on the screen.
@@ -687,7 +724,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const shader = text => { let m = texts.get(text); if (!m) { m = module(text); m.text = text; m.holds = 0; texts.set(text, m) } m.holds++; return m }, unhold = m => { if (!--m.holds) texts.delete(m.text) }
   const module = code => { if (!D?.webgl) code = counted(code); const all = parts(code), names = [...new Set(all.map(p => p[0]))], worn = code.includes(WEARS), has = () => names.filter(n => joined.has(n)).join() + (worn && gown ? ',@' + gowns : ''), m = worn && gown ? cut(dressed(code)) : cut(code, all), first = has(), l = /^\/\/#later(.*)$/m.exec(code); if (worn || names.length) wholes.set(m, { code, has, first, names }); if (l) laters.set(m, { names: l[1].trim().split(/\s+/), pipes: [] }); return m }
   // Browsers read a shader when its module is made, one after the other, and a game brings a megabyte of them. So each is made with its first pipeline.
-  const read = m => m.made ??= D.createShaderModule({ code: m.code }), STAGES = ['vertex', 'fragment', 'compute']
+  const read = m => m.made ??= D.createShaderModule({ code: m.code })
   // One that somebody else wrote is read whole and with its mistakes kept back: `shader_state` tells them.
   const watched = m => { if (!m.made) { D.pushErrorScope('validation'); read(m); D.popErrorScope() } return m.made }
   // For a pipeline a module holds only what the pipeline reaches (`reached`).
@@ -695,6 +732,9 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const share = (m, names) => { if (tried.has(m)) return watched(m); const k = names.join(' '), all = m.shares ??= new Map(); if (!all.has(k)) all.set(k, D.createShaderModule({ code: text(m, names) })); return all.get(k) }
   const entries = d => STAGES.filter(k => d[k]).map((k, _, on) => [k, on.filter(j => d[j].module === d[k].module).map(j => d[j].entryPoint)])
   const real = d => { going = true; const e = { ...d }; for (const [k, names] of entries(d)) e[k] = { ...d[k], module: share(d[k].module, names) }; return e }
+  // One that game.first had begun. Each is given out once: what stands for two ids is one pipeline before it comes here.
+  const key_of = d => { const by = new Map(entries(d)); return spelled(planned.get(d.layout), d, k => tried.has(d[k].module) ? -1 : lead.nth.get(text(d[k].module, by.get(k))) ?? -1) }
+  const early_one = d => { if (!listed || d.layout === 'auto') return; if (!lead) { sooner.push(d); return } if (!lead.all.size) return; const key = key_of(d), p = lead.all.get(key); if (p) { lead.all.delete(key); going = true } return p }
   // Whether two pipelines that differ only in their modules reach the same words: a part that joined elsewhere in the text is no reason to make one anew.
   const same = (a, b) => entries(a).every(([k, names]) => a[k].module === b[k].module || !tried.has(a[k].module) && text(a[k].module, names) === text(b[k].module, names))
   // How much there is to read for a pipeline, which tells best how long it takes.
@@ -704,7 +744,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // What waits for a pipeline that is made again before its turn came waits for the new one; the old one, if it comes late, counts for nothing.
   const build = (q, d, make, soon) => { const last = q.last = later(d.fragment ?? d.compute ?? d.vertex); if (last && !q.off && !last.includes(q)) last.push(q); fresh = made = true; const now = q.now = () => q.p ??= D[make](real(d)); q.p = undefined; q.asked = false; if (d.layout === 'auto') { q.now(); q.done?.(); return }
     q.wait = new Promise(r => { const before = q.done, done = q.done = () => { before?.(); r() }
-      q.start = () => { q.start = null; making++; const t = performance.now(); D[soon](real(d)).then(p => { if (q.now === now) q.p ??= p }, () => { if (q.now === now) { loose = true; if (q.from.some(m => tried.has(m))) q.bad = true; else q.now() } }).then(() => { making--; seen = moved = performance.now(); if (starting) { step('pipelines'); timed.pipes = seen - timed.at; if (seen - t > slow) { slow = seen - t; slowest = d.compute?.entryPoint ?? d.vertex.entryPoint + ' ' + (d.fragment?.entryPoint ?? '') } } done(); fill() }) } }); q.quick = !!d.compute; q.size = () => letters(d); q.name = called(d); if (!q.off) (q.calm ? swaps : last || q.until ? idle : starting && past[0]?.has(q.name) ? first : starting && past[1]?.has(q.name) ? extra : spare).push(q); if (queues()) queueMicrotask(fill); else fill() } // there what this frame needs goes first
+      q.start = () => { q.start = null; making++; const t = performance.now(); (early_one(d) ?? D[soon](real(d))).then(p => { if (q.now === now) q.p ??= p }, () => { if (q.now === now) { loose = true; if (q.from.some(m => tried.has(m))) q.bad = true; else q.now() } }).then(() => { making--; seen = moved = performance.now(); if (starting) { step('pipelines'); timed.pipes = seen - timed.at; if (seen - t > slow) { slow = seen - t; slowest = d.compute?.entryPoint ?? d.vertex.entryPoint + ' ' + (d.fragment?.entryPoint ?? '') } } done(); fill() }) } }); q.quick = !!d.compute; q.size = () => letters(d); q.name = called(d); if (!q.off) (q.calm ? swaps : last || q.until ? idle : starting && past[0]?.has(q.name) ? first : starting && past[1]?.has(q.name) ? extra : spare).push(q); if (queues()) queueMicrotask(fill); else fill() } // there what this frame needs goes first
   // What the last visit's first picture waited for, and behind a `|` what the game asked for besides until it ran. A pipeline is called by the length of its texts, its entry points and formats, not by
   // the order in which the game asked. So the browser gets the first as soon as the game names them, and the others not before the picture stands: a game that builds its world in one long frame
   // gave it all, and what the picture needed stood in line with what nothing draws. A list that is wrong, as after a new build, changes only the order.
@@ -897,7 +937,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // Somebody reads what a frame may leave out: a shader that says so, or a group, view or copy of a texture that a frame asked to be told of.
   let reads_ = 0; const heed = t => { reads_ |= t.heeded }
   // What the card can do. Before it is there: what was asked for, for a browser gives that or nothing.
-  const able = d => { const L = d.limits, has = f => +d.features.has(f); return [1, d.webgl ? 0 : has('timestamp-query'), L.maxTextureDimension2D, L.maxStorageBuffersPerShaderStage, Math.min(L.maxStorageBufferBindingSize, 0xffffffff), L.minUniformBufferOffsetAlignment, L.maxComputeInvocationsPerWorkgroup, has('float32-filterable'), has('texture-compression-bc'), L.maxStorageTexturesPerShaderStage, L.maxSampledTexturesPerShaderStage, L.maxColorAttachments, 0, has('texture-compression-astc'), has('texture-compression-etc2'), +!!d.webgl, plain, covers, reads_, +!!d.software, +(params.get('BONES_SHORT') === '1')] }
+  const able = d => { const L = d.limits, has = f => +d.features.has(f); return [1, d.webgl ? 0 : has('timestamp-query'), L.maxTextureDimension2D, L.maxStorageBuffersPerShaderStage, Math.min(L.maxStorageBufferBindingSize, 0xffffffff), L.minUniformBufferOffsetAlignment, L.maxComputeInvocationsPerWorkgroup, has('float32-filterable'), has('texture-compression-bc'), L.maxStorageTexturesPerShaderStage, L.maxSampledTexturesPerShaderStage, L.maxColorAttachments, 0, has('texture-compression-astc'), has('texture-compression-etc2'), +!!d.webgl, plain, covers, reads_, +!!d.software, +(params.get('BONES_SHORT') === '1'), +(newcomer && !d.webgl)] }
   const gpu = {
     caps: (p, n) => { const v = able(D); u32(p, n).set(v.slice(0, n)); return v.length },
     error: (p, n) => { const k = out(errs, p, n); errs = ''; return k }, error_count: () => errCount, aside: (p, n) => { const w = u32(p, n), b = w[1] && get(BUF, w[1]), out = D.aside?.(w, b ? b.size : 0); if (b && out?.length) writeBuf(w[1], 0, out); return out ? out.length / 4 : 0 },
@@ -913,7 +953,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
       m.made.getCompilationInfo().then(i => { s.t = i.messages.filter(x => x.type === 'error').map(x => `wgsl:${x.lineNum}:${x.linePos} ${x.message}\n${x.lineNum} │ ${(m.code.split('\n')[x.lineNum - 1] ?? '').slice(0, 300)}\n│ ^`).join('\n') }, e => { s.t = String(e) }).then(() => { trying--; page.news?.() }); return put(SHAD, m) },
     shader_state: (id, p, n) => { const m = T[SHAD][id & SLOT], s = m && gen[SHAD][id & SLOT] === id >>> 20 ? tried.get(m) : { t: 'there is no such shader' }; return !s ? 0 : s.t === null ? -1 : out(s.t, p, n) },
     layout: (p, n) => { const e = u32(p, n), entries = [], key = e.join(), known = layouts.get(key); if (known) return put(LAY, known); let drawn = false; for (let i = 0; i < e.length; i += 6) { const [binding, visibility, k, a, b, c] = e.subarray(i, i + 6), x = { binding, visibility }
-      if ((k === 1 || k === 5) && visibility & 3) drawn = true; if (k < 3) x.buffer = { type: ['uniform', 'storage', 'read-only-storage'][k], hasDynamicOffset: !!a }; else if (k === 3) x.texture = { sampleType: ['float', 'unfilterable-float', 'depth', 'uint', 'sint'][a], viewDimension: VD[b], multisampled: !!c }; else if (k === 4) x.sampler = { type: ['filtering', 'non-filtering', 'comparison'][a] }; else x.storageTexture = { access: ['write-only', 'read-only', 'read-write'][a], viewDimension: VD[b], format: form[c] }; entries.push(x) } const l = D.createBindGroupLayout({ entries }); layouts.set(key, l); if (drawn) writes.add(l); return put(LAY, l) },
+      if ((k === 1 || k === 5) && visibility & 3) drawn = true; if (k < 3) x.buffer = { type: ['uniform', 'storage', 'read-only-storage'][k], hasDynamicOffset: !!a }; else if (k === 3) x.texture = { sampleType: ['float', 'unfilterable-float', 'depth', 'uint', 'sint'][a], viewDimension: VD[b], multisampled: !!c }; else if (k === 4) x.sampler = { type: ['filtering', 'non-filtering', 'comparison'][a] }; else x.storageTexture = { access: ['write-only', 'read-only', 'read-write'][a], viewDimension: VD[b], format: form[c] }; entries.push(x) } const l = lay(entries); layouts.set(key, l); if (drawn) writes.add(l); return put(LAY, l) },
     pipeline_layout: (p, i) => put(LAY, get(PIPE, p).now().getBindGroupLayout(i)),
     group: (l, p, n) => { const e = u32(p, n), entries = [], own = [], soft = []; for (let i = 0; i < e.length; i += 5) { const [binding, k, id, offset, size] = e.subarray(i, i + 5), o = k > 1 && id & 0x80000000 ? get(TEX, id & 0x7fffffff) : null; if (k > 1 && id === SEEN) own.push(entries.length); if (o) heed(o); if (o?.plain) { const entry = { binding, resource: null }; soft.push({ o, entry }); entries.push(entry); continue } entries.push({ binding, resource: k === 0 ? { buffer: get(BUF, id), offset, size: size || undefined } : k === 1 ? get(SAMP, id) : namedView(id) }) } const d = { layout: get(LAY, l), entries, soft }, g = put(GRP, tied(d, own.length)); if (own.length) seers.set(g, { ...d, own: own.map(i => entries[i]), v: T[TEX][1].v }); if (writes.has(d.layout)) writers.add(g); return g },
     render_pipeline: (p, n, sp, sn) => { const d = u32(p, n); let i = 0; const x = () => d[i++], vs = x(), fs = x(), ls = Array.from({ length: x() }, x), topo = x(), cull = x(), front = x(), df = x(), dw = x(), dc = x(), bias = x() | 0, slope = F(x()), count = x(), a2c = x()

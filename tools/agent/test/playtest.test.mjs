@@ -7,7 +7,8 @@ import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { Session, asks, busy, ROOT } from '../core.mjs'
 import { build } from '../build.mjs'
-import { start, Link, forget } from '../link.mjs'
+import { start, ahead, loaded, unwanted, Link, forget } from '../link.mjs'
+import { Lab } from '../lab.mjs'
 import { fromFile } from '../script.mjs'
 import { playtest, judged, signature, keepsAhead, bendSpeed, Pilot, helping, placing, hop, between } from '../playtest.mjs'
 
@@ -112,6 +113,21 @@ test('the healthy game passes and is won', async () => { const r = await run('')
     if (bug === 'camera') { const s = await replay(f, bug); assert.ok(s.camera.faults.some(c => c[0] === 'jumps'), 'the replay shows the jump') }
     if (bug === 'fall') { const s = await replay(f, bug); assert.ok(s.player[1] < -9) } if (bug === 'stuck') { const a = await replay(f, bug), b = await replay(f, bug); assert.equal(signature(a), signature(b)); assert.ok(a.player[2] < -33.9) }
   })
+  // A quick run knows the way of last time and draws a moment here and there: it has to find the same.
+  test('every one of these bugs is found by a quick run, too, that knows the way of the healthy game', async () => {
+    const quick = bug => ({ session: new Session(`test-quick-${bug}`), quick: true }), file = bug => quick(bug).session.path('playtest', 'agent_demo-way.json'), good = await playtest(quick('none'), 'agent_demo', { exe, ...UNTIMED }), way = JSON.parse(readFileSync(file('none'), 'utf8')), bugs = Object.keys(want), missed = []; assert.ok(good.ok, good.text)
+    await Promise.all([1, 2].map(async () => { for (let bug; (bug = bugs.shift());) { writeFileSync(file(bug), JSON.stringify({ ...way, asked: JSON.stringify({ BUG: bug }), env: { BUG: bug } })); const r = await playtest(quick(bug), 'agent_demo', { exe, again: true, env: { BUG: bug }, ...(bug === 'spike' ? TIMED : UNTIMED) }), f = r.findings.find(f => f.kind === want[bug][0]); if (!f || !want[bug][1].test(f.text) || bug !== 'crash' && !f.picture) missed.push(`${bug}: ${r.text}`) } }))
+    assert.deepEqual(missed, [])
+  })
+})
+test('the games of a playtest load all at once, not each when it is wanted', async () => {
+  const w = { session: own('load').session, game: 'agent_demo', exe, env: {}, runs: new Set(), starts: [], brief: true, say() { } }, lab = w.lab = new Lab(w, 2)
+  try { lab.fill(true); const all = [...lab.all]; assert.equal(all.length, 3); await Promise.all(all.map(h => h.up)); assert.deepEqual(all.map(h => [h.t, h.saves.length, h.used]), [[1, 1, 0], [1, 1, 0], [1, 1, 0]]) } finally { for (const r of w.runs) forget(r) }
+})
+test('a game begun ahead plays on from its first tick to the same state, and is no use to one who presses in that tick', async () => {
+  const { session } = own('ahead'), o = { exe, size: '64x64', paused: true }, at100 = async p => { const from = await loaded(p), l = await Link.open(p.r); try { return [from, signature(await l.play([], 100, { from, draw: 'none' }))] } finally { l.close(); forget(p.r) } }
+  const [, plain] = await at100(start(session, 'agent_demo', o)); ahead(session, 'agent_demo', o, true); assert.deepEqual(await at100(start(session, 'agent_demo', o)), [1, plain])
+  ahead(session, 'agent_demo', o, true); assert.deepEqual(await at100(start(session, 'agent_demo', o, true)), [0, plain]); unwanted(session)
 })
 // The driver keeps what it once compiled: without its memory every run is somebody's first.
 test('a pipeline first drawn with in the middle of play is no slow frame: players have it from the start', async () => {
