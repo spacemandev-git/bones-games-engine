@@ -3,8 +3,12 @@
 // `kits` is that, `parts` whether what a game does without (tools/wasm/held.mjs) is really gone from it; without a word both; `--of` leaves out every other game. What needs no build is in tools/test/held.mjs.
 import '../windows.mjs'
 import { existsSync, readFileSync, statSync } from 'node:fs'; import { gunzipSync } from 'node:zlib'; import { spawn } from 'node:child_process'; import { shader } from '../wasm/lean.mjs'
-/** Thousands of bytes of game.wasm in 0.6.0, as it was released; the three flat games after the 0.8 cut to shaders. */
-const WAS = { start_race: 3691, start_third: 7622, start_first: 6802, start_side: 6777, start_top: 10765, start_party: 8417, starter: 5331, show_players: 7106, start_tiles: 1537, start_boat: 3614, start_rogue: 2112, start_platform: 2015 }
+/** Thousands of bytes of game.wasm in 0.10. What stays of the growth since 0.9.0, by the join that brought it, measured in start_tiles and start_third:
+ *  every game: menus and dialogs for screen readers (20), a phone finds the size of its picture and keeps it (9);
+ *  3D games: only what is seen is drawn, plainer when far (63), moves of people with a beginning and an end (12), meadows drawn only where something grows (12), marks, shots and shadows of effects (10),
+ *  worlds without air (10), the loading picture of an iPhone stays until all stands (10), what lies nearest is drawn first (32 when it came, less since `sorting` puts it in order).
+ *  start_top takes grafts, which may name nearly anything, so it holds most parts. */
+const WAS = { start_race: 3849, start_third: 8220, start_first: 6939, start_side: 6958, start_top: 11626, start_party: 8529, starter: 5330, show_players: 7302, start_tiles: 1668, start_boat: 3889, start_rogue: 2247, start_platform: 2160 }
 /** How many shaders a phone's first picture waits for (`game.first`, tools/web-first.mjs): an iPhone makes them one after the other. */
 const FIRST = { starter: 33, start_boat: 45, start_race: 37, start_side: 33 }
 const bad = [], fail = s => { bad.push(s); console.error(`size: ${s}`) }
