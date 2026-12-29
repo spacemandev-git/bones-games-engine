@@ -1,0 +1,2 @@
+### Added
+- `tools/bones guide "a bear runs after me and I hide in a cook's uniform"`: seventeen more rules in everyday words, for ways and places: jumps in the air and dashes, climbing with a grip that runs out, stamina and lamp oil, counted shots, checkpoints, ice, mud and belts, painting and cleaning, places that hurt or heal, a circle that shrinks, places to take and hold, pursuit that cuts off the way, waves, towers beside a road, carrying, disguise, tag, balance. Each has what to settle first, its calls and an example with a test: `bones guide mechanic climb`.
