@@ -24,7 +24,7 @@ Write Blood, run commands and judge the pictures. One game runs natively and in 
 | a particle effect | `tools/bones vfx describe --say "blue magic burst with sparks"` |
 | a film from a file | `tools/bones guide videos`, `video add intro.mov my_game` |
 | to play together | [rooms and servers](references/shared-worlds.md) |
-| an app for iPhone or Android | `tools/bones phone check my_game`, then `tools/bones help phone` |
+| phones | `tools/bones guide phones`; as an app: `tools/bones phone check my_game` |
 | mods · training data · all other uses | [mods](references/mods.md) · [every use](references/start.md#which-use-is-this) |
 
 ### Try it in the game you will deliver
@@ -58,7 +58,7 @@ tools/bones look at my_game  # open the sheet. Exit 1: findings
 ```
 **Before your first line of Blood** run `tools/bones guide blood`: one screen: what differs from Rust, Swift, TypeScript. `tools/blood`, never `blood`.
 
-**Done**: `go` says PASS, `tools/bones screenshot my_game --web` shows it without errors, and you mended the worst thing you saw, more than once.
+**Done**: `go` says PASS, `tools/bones screenshot my_game --web` shows it without errors, it plays (`tools/bones guide play`), and you mended the worst thing you saw, more than once.
 
 **Say early what Bones cannot do**: `tools/bones guide "can it run on phones?"` answers one question, [limits](references/limits.md) all. An engine fault: an issue your user agreed to, never a pull request.
 

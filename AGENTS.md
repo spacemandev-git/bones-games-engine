@@ -21,7 +21,7 @@ Making a game or asset? Start here. Changing the engine, tools, library, docs or
 | a particle effect | `tools/bones vfx describe --say "blue magic burst with sparks"` |
 | a film from a file | `tools/bones guide videos`, `video add intro.mov my_game` |
 | to play together | [rooms and servers](skills/bones/references/shared-worlds.md) |
-| an app for iPhone or Android | `tools/bones phone check my_game`, then `tools/bones help phone` |
+| phones | `tools/bones guide phones`; as an app: `tools/bones phone check my_game` |
 | mods · training data · all other uses | [mods](skills/bones/references/mods.md) · [every use](skills/bones/references/start.md#which-use-is-this) |
 
 ### Try it in the game you will deliver
@@ -58,11 +58,12 @@ A checkout just made or updated needs `sh tools/fetch-native.sh`, `npm ci` and `
 ## Done, for what you make
 1. `tools/bones go my_game` says PASS: check clean, your tests pass, the playtest reaches the goal.
 2. `tools/bones screenshot my_game --web` shows the game, without errors.
-3. You opened the pictures and mended the worst thing you saw, more than once.
+3. It plays: a goal, somebody against you, a choice, an answer to every press: `tools/bones guide play`.
+4. You opened the pictures and mended the worst thing you saw, more than once.
 
 A model, picture or sound alone is done when its command finds no fault and you have looked at it from all sides, or said that you cannot hear it.
 **Not yours:** `tools/test.sh`, `tools/release.mjs`, a file in `changes/`, numbers in a README, a commit that nobody asked for.
 
 An engine fault? Work round it, tell your user, and [draft an issue](skills/bones/references/limits.md#an-engine-bug-or-a-gap); no pull requests. What Bones cannot do: `tools/bones guide "can it run on phones?"` answers one such question, the same page all of them. Ask before you promise.
 
-The skill `bones` (`skills/bones/SKILL.md`; installed as a plugin it is `bones:bones`) says the same as this page: you need only one of the two.
+The skill `bones` (`skills/bones/SKILL.md`, as a plugin `bones:bones`) says the same: read one of the two.
