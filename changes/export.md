@@ -1,4 +1,5 @@
 ### Changed
+- `model export --atlas`: the one material has the name of the model, or of the file for a kit, no longer always `atlas`. Whoever looks for it by name asks for the new one.
 - `model export --atlas` and all files with levels of detail leave a level out that saves less than an eighth of the triangles of the one before it, and say so. Whoever loads a level by its number asks `gltf.levels` how many there are.
 - `gltf.write` with `jpeg` stores a picture as PNG where that is smaller, such as a glow that is nearly all black. With `small` the weights of a skin take a byte each instead of a float.
 

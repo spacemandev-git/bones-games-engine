@@ -44,7 +44,13 @@ Package {
 export function empty(name, kind, walk = 'keys') {
   const k = { ...KINDS[kind], ...walk === 'click' ? CLICK : {} }, marks = [kind, `${kind}_${walk}`], title = name.split('_').filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ')
   const text = f => pick(readFileSync(join(HERE, f), 'utf8'), ...marks).replace(/\bNAME(?=\b|_)/g, name).replaceAll('TITLE', title).replaceAll('KIND', kind).replaceAll('VEHICLE', k.what).replaceAll('TOGETHER', k.what).replaceAll('NETstd', k.net ? 'plat.Net, std' : 'std').replaceAll('NETpar', k.net ? 'plat.Net, par' : 'par')
-  return [['package.blood', manifest(name, k)], [name + '.blood', text(k.main + '.blood')], ['start.blood', text('start.blood')], ...(k.files ?? []).map(f => [f.replace(/^.*_/, '') + '.blood', text(f + '.blood')]), [name + '_tests.blood', text((k.tests ?? 'tests') + '.blood')], ...k.scene ? [['assets/world.scene', text(k.scene + '.scene')]] : [], ...k.level ? [['assets/world.level', text(k.level + '.level')]] : []]
+  return [['package.blood', manifest(name, k)], [name + '.blood', text(k.main + '.blood')], ...k.net ? [] : [['features.blood', text('features.blood')], ['.gitattributes', '# Two branches that add features keep the lines of both.\nfeatures.blood merge=union\n']], ['start.blood', text('start.blood')], ...(k.files ?? []).map(f => [f.replace(/^.*_/, '') + '.blood', text(f + '.blood')]), [name + '_tests.blood', text((k.tests ?? 'tests') + '.blood')], ...k.scene ? [['assets/world.scene', text(k.scene + '.scene')]] : [], ...k.level ? [['assets/world.level', text(k.level + '.level')]] : []]
 }
+/// The scene of an empty game on a moon: no air, a sixth of the weight, grey ground on which nothing grows. A scene without a meadow stays as it is.
+export const MOON = 'sky look=airless weight=0.165'
+export const onMoon = scene => !/^  cover meadow$/m.test(scene) ? scene : scene
+  .replace(/^  \/\/ Hour and weather.*\n  sky look=fair$/m, `  // A world without air: black sky, hard shadows, slow falls. With \`sky look=fair\` instead of these three lines it lies on the Earth.\n  ${MOON}\n  sun azimuth=-60 height=24 color=#fff6ea power=6\n  stars`)
+  .replace(/^  terrain .*$/m, l => '  // Craters come from a recipe: `craters many=0.7 smallest=4 largest=170 worn=0.85` in a text for `kit.land_from`, in place of this entity. games/show_moon has one.\n' + l.replace(/color=\S+ second=\S+/, 'color=#77736d second=#5d5a55'))
+  .replace(/^  \/\/ What lies on it.*\n  cover meadow\n/m, '').replace(/^  \/\/ Trees and bushes.*\n  plants .*\n/m, '')
 /// Writes them. `scene` may change the text of a scene on its way.
 export function writeEmpty(to, name, kind, scene = t => t, walk) { for (const [f, t] of empty(name, kind, walk)) { mkdirSync(dirname(join(to, f)), { recursive: true }); writeFileSync(join(to, f), f.endsWith('.scene') ? scene(t) : t) } }

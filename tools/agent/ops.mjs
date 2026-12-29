@@ -19,6 +19,7 @@ import { LIBRARY } from './library.mjs'
 import { ORGAN } from './organ.mjs'
 import { GRAFT } from './graft.mjs'
 import { UI } from './ui.mjs'
+import { FEATURE } from './feature.mjs'
 import { FONT } from './font.mjs'
 import { WORDS } from './words.mjs'
 import { PUPPET } from './puppet.mjs'
@@ -35,7 +36,8 @@ import { digest, report, trace, regressions, saveBaseline } from './profile.mjs'
 import * as browser from './profile-web.mjs'
 import { driver, NO_DRIVER } from '../browser.mjs'
 import { misread } from './recipes.mjs'
-import { answer, understand } from './idea.mjs'
+import { answer, onMoon, understand } from './idea.mjs'
+import { MOON } from './empty.mjs'
 import { core, part, wanted } from './parts.mjs'
 
 const GAME = { type: 'string', pos: 0, required: true, about: 'a game in games/' }, LIVE = { type: 'string', pos: 0, about: 'running game; may be left out when only one runs' }
@@ -215,8 +217,8 @@ export const OPS = {
       const kind = a.kind === undefined ? design?.kind ?? (a.empty ? told?.kind ?? 'third' : undefined) : blood.kindOf(a.kind)
       const settings = design && !a.empty ? settingsFor(kind, design) : []
       const lighting = design ? sceneSettings(kind, design) : []
-      const to = blood.create(a.name, kind, settings, lighting, a.empty, a.walk)
-      const applied = [...settings.map(([key, , value]) => key + ' = ' + value), ...lighting.map(([block, field, value]) => block + ' ' + field + '=' + value)].join(', ')
+      const to = blood.create(a.name, kind, settings, lighting, a.empty, a.walk, design && onMoon(a.idea)), world = join(ROOT, to, 'assets/world.scene'), moon = a.empty && existsSync(world) && readFileSync(world, 'utf8').includes(MOON)
+      const applied = [...moon ? [MOON] : [], ...settings.map(([key, , value]) => key + ' = ' + value), ...lighting.map(([block, field, value]) => block + ' ' + field + '=' + value)].join(', ')
       const screens = design ? screensFor(a.idea, a.name) : ''
       const tips = design ? (applied ? '\nApplied  ' + applied : '') + '\n' + (design.hits.length || design.omit.length || design.rules.length ? advice({ ...design, kind: undefined }) : unmatched(a.idea, kind, screens)) + (screens ? `\nReady screens for it, text files with their Blood: ${screens}` : '') : ''
       const main = `${to}/${a.name}.blood`
@@ -420,7 +422,7 @@ export const OPS = {
       const r = await exec('build/players', words, { signal: ctx.signal, timeout: 86400000 }); return { ok: r.code === 0, text: r.all.trim().split('\n').slice(-60).join('\n') }
     }
   },
-  ...MAKE, ...CHARACTER, ...LIBRARY, ...ORGAN, ...GRAFT, ...UI, ...PUPPET, ...VIDEO, ...FONT, ...WORDS, ...PHONE, ...PACK,
+  ...MAKE, ...CHARACTER, ...LIBRARY, ...ORGAN, ...GRAFT, ...UI, ...FEATURE, ...PUPPET, ...VIDEO, ...FONT, ...WORDS, ...PHONE, ...PACK,
   ...preflight({ session, target, complaints, shotFile }),
   guide
 }

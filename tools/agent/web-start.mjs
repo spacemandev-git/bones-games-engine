@@ -30,7 +30,7 @@ export async function unheard(frames, heard, wait = 10000, every = 250) {
 
 /** Runs in the page: opens its link, or says why there is none. Requests come many at once and are answered in turn, so `todo` says of each that waits whether it is ticks of which nobody sees more
  *  than the last: as long as such a one is next the page plays as fast as it can, not one tick for each picture of the screen. */
-export const opened = () => { const l = window.bones.link; if (!l) return window.bones.noLink || 'this game has no link'; l.todo = []; l.send = t => { l.todo.shift(); l.fast = !!l.todo[0]; window.bonesReply(t) }; return '' }
+export const opened = () => { const l = window.bones.link; if (!l) return window.bones.noLink || 'this game has no link'; l.todo = []; l.send = t => { if (t.startsWith('scene ')) return void window.bonesReply(t); l.todo.shift(); l.fast = !!l.todo[0]; window.bonesReply(t) }; return '' }
 /** Runs in the page: hands it one request. */
 export const pass = line => { const l = window.bones.link; l.in.push(line); l.hold = false; l.todo.push(/^\d+ step \d+ (none|last)/.test(line)); l.fast = l.todo[0] }
 
