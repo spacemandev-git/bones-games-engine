@@ -4,12 +4,14 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, Refusal, nearest } from './core.mjs'
-import { stem } from './idea.mjs'
+import { stem as ending } from './idea.mjs'
 
 const DIR = join(ROOT, 'library/mechanics'), FIELDS = ['says', 'not', 'does', 'decide', 'build', 'show', 'with', 'test', 'traits', 'kinds', 'code', 'hear', 'miss']
 /// The longest answer about rules alone, in characters, and the most rules in it.
 export const LIMIT = 2500, MOST = 6
 const NO = /^(no|not|without|never|dont|cant|cannot|nobody|nothing|none|wont|doesnt|isnt|arent)$/, ARTICLE = /^(a|an|the)$/
+// Buildings are a building: here nobody asks whether it is a thing or a deed.
+const stem = w => ending(w.length > 5 && w.endsWith('ings') ? w.slice(0, -1) : w)
 const cut = t => t.toLowerCase().replace(/['’]/g, '').split(/[^a-z0-9]+/).filter(w => w && !ARTICLE.test(w))
 
 /// A text of `name  value` lines under `# name: title`; a line that begins with spaces goes on with the field above it.
@@ -61,9 +63,9 @@ function together(groups, words) {
 export function find(text) {
   const { all } = vocabulary(), said = sentences(text), hits = [], out = []
   for (const e of all) {
-    if (e.not?.some(n => said.some(s => together(pattern(n.split(' = ')[0]), s)))) continue
-    let best = null
-    for (const line of e.says) for (const s of said) { const h = together(pattern(line), s); if (h && (!best || h.weight > best.weight)) best = { ...h, sentence: s, denies: /(^|[ |=])(no|not|never|without|cant|cannot|dont|nobody|nothing|none|wont|doesnt|isnt|arent)\b/.test(line) } }
+    // A near miss silences its own sentence, not what is said before and after it.
+    const heard = said.filter(s => !e.not?.some(n => together(pattern(n.split(' = ')[0]), s))); let best = null
+    for (const line of e.says) for (const s of heard) { const h = together(pattern(line), s); if (h && (!best || h.weight > best.weight)) best = { ...h, sentence: s, denies: /(^|[ |=])(no|not|never|without|cant|cannot|dont|nobody|nothing|none|wont|doesnt|isnt|arent)\b/.test(line) } }
     if (!best) continue
     // "No rewinding" and "without cards" want none of it; a rule that is made of a "not" ("I can not shoot until …") is meant as it stands.
     const first = best.sentence.indexOf(best.words.reduce((a, b) => a.at < b.at ? a : b)), before = best.sentence.slice(Math.max(0, first - 2), first)
@@ -92,7 +94,7 @@ const calls = e => `- ${e.title} (${e.name}): ${join1(e.build).split(/(?<=[.;]) 
 export function section(list, room) {
   if (!list.length) return ''
   const asks = meetings(list).map(m => `- ${m.names.join(' + ')}: ${m.ask}`), names = list.map(e => e.name).join(' ')
-  const write = (full, some) => ['Rules you described', ...list.map((e, i) => i < full ? brief(e) : calls(e)), ...(some ? ['Together, settle first', ...asks.slice(0, some)] : []), `Each with a tested example: bones guide mechanic ${names}`].join('\n')
+  const write = (full, some) => ['What you asked for, as rules', ...list.map((e, i) => i < full ? brief(e) : calls(e)), ...(some ? ['Together, settle first', ...asks.slice(0, some)] : []), `Each with a tested example: bones guide mechanic ${names}`].join('\n')
   for (const some of [asks.length, 3, 2, 1].filter((n, i, l) => n <= asks.length && l.indexOf(n) === i)) for (let full = list.length; full >= 0; full--) { const t = write(full, some); if (t.length <= room) return t }
   return write(0, Math.min(1, asks.length))
 }

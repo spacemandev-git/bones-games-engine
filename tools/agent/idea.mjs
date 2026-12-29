@@ -132,7 +132,7 @@ export function understand(idea) {
 }
 
 /// Which packages the calls of a text come from, and the game's package.blood does not name yet, as lines to write there.
-const DEPS = { math: 'source: .Blood', plat: 'allow_ffi: true', rhi: 'allow_ffi: true', net: 'allow_ffi: true', asset: 'allow_ffi: true', art: 'allow_ffi: true' }, THREADS = new Set('kit logic phys cast figure anim nav foliage terrain voxel ruin model draw organ par city dungeon'.split(' '))
+const DEPS = { math: 'source: .Blood', plat: 'allow_ffi: true', rhi: 'allow_ffi: true', net: 'allow_ffi: true', asset: 'allow_ffi: true', art: 'allow_ffi: true' }, THREADS = new Set('kit logic rule phys cast figure anim nav foliage terrain voxel ruin model draw organ par city dungeon'.split(' '))
 export function missing(text, kind, empty = false) {
   const file = join(ROOT, 'games/start_' + kind, 'package.blood'), has = empty ? blank('my_game', kind)[0][1] : existsSync(file) ? readFileSync(file, 'utf8') : ''
   const names = new Set([...text.matchAll(/`[^`]*`/g)].flatMap(m => [...m[0].replace(/"[^"]*"/g, '').matchAll(/(?<![.\w])([a-z]+)\.[A-Za-z]/g)].map(x => x[1])).filter(p => existsSync(join(ROOT, 'engine', p, 'package.blood'))))
@@ -170,14 +170,15 @@ export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {
   const line = n => { const at = n.in?.[kind]; return `${n.name}: ${textOf(n, kind)}${at ? ` (${empty ? 'see games/start_' + kind : 'in the starter'}: ${at})` : ''}` }
   const short = n => `${n.name} (${moreOf(n, kind) ? command(moreOf(n, kind)) : `bones api ${/`((?:[a-z]+\.)?[A-Z]\w+)/.exec(textOf(n, kind))?.[1] ?? 'kit'}`})`
   const dir = join(ROOT, 'games/start_' + kind, 'assets'), scene = existsSync(dir) ? (readdirSync(dir).find(f => f.endsWith('.scene')) ?? 'NAME.scene').slice(0, -6) : 'my_game'
-  const order = (first, tight) => tight ? [`Order of work: bones new my_game --kind ${kind}${empty ? ' --empty' : ''}; the place; one rule alone, as a struct and a function with a test, then the next; what is seen and heard; winning and losing. After each: bones check, bones playtest my_game; last bones screenshot my_game --web, bones preflight my_game`] : ['Order of work', `1. bones new my_game --kind ${kind}${empty ? ' --empty' : ''}, bones screenshot my_game: it runs before you change it${empty ? '; without --empty you get the whole small game to learn from' : ''}`, `2. The place: ${(empty ? s.place.replace('SCENE', 'world') : s.place).replaceAll('NAME', 'my_game').replace('SCENE', scene)}`,
+  const order = (first, tight) => tight ? ['Order of work', `bones new my_game --kind ${kind}${empty ? ' --empty' : ''}; the place; one rule alone, as a struct and a function with a test, then the next; what is seen and heard; winning and losing. After each: bones check, bones playtest my_game; last bones screenshot my_game --web, bones preflight my_game`] : ['Order of work', `1. bones new my_game --kind ${kind}${empty ? ' --empty' : ''}, bones screenshot my_game: it runs before you change it${empty ? '; without --empty you get the whole small game to learn from' : ''}`, `2. The place: ${(empty ? s.place.replace('SCENE', 'world') : s.place).replaceAll('NAME', 'my_game').replace('SCENE', scene)}`,
     `3. The rule played most, alone${first ? `: ${first}` : ''}. In \`step\`, 60 times a second; then bones check, bones playtest my_game`, `4. ${u.needs.length > 2 ? 'The others, one at a time' : 'What makes it hard'}; then winning, losing, the counter in \`hud\`, sounds`, '5. bones screenshot my_game --web, bones preflight my_game']
   // A way of feeling that is only named comes with the name to set or call: the writer asked for it, and `bones api` goes on from there.
   const named = t => { const m = /`([a-z]\w*(?:\.\w+)+)`/.exec(t.how); return m ? `${t.name} (\`${m[1]}\`)` : t.name }
   const build = (full, rows, room = 0) => {
-    const shown = useful.slice(0, full), rest = useful.slice(full), used = [...base, ...shown.map(line)].join('\n'), deps = missing(used, kind, empty), o = [...head]; if (rules.hits.length) o.push(section(rules.hits, room))
+    const shown = useful.slice(0, full), rest = useful.slice(full), used = [...base, ...rules.hits.flatMap(r => r.build), ...shown.map(line)].join('\n'), deps = missing(used, kind, empty), o = [...head]
     if (outs.size || skip.length) o.push('Leave out  ' + [...skip, ...[...outs].map(id => NEEDS[id].name)].join(', '))
-    o.push(...base); if (shown.length) o.push('What you asked for', ...shown.map(n => '- ' + line(n))); else if (rest.length) o.push('What you asked for')
+    o.push(...base); if (rules.hits.length) o.push(section(rules.hits, room))
+    if (shown.length) o.push('What you asked for', ...shown.map(n => '- ' + line(n))); else if (rest.length) o.push('What you asked for')
     if (rest.length) o.push(`- also ready: ${rest.map(short).join('; ')}`)
     if (feel.length) o.push('How it feels', ...feel.slice(0, rows).map(t => `${t.name} — ${t.how}`), ...(rows < feel.length ? [`${rows ? 'also ' : ''}${feel.slice(rows).map(named).join(', ')}: bones guide "${feel[rows].name.toLowerCase()}" says how`] : []))
     if (lacks.length) o.push('Nothing ready for', ...lacks.map(l => '- ' + l))
