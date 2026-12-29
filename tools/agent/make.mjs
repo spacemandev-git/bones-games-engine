@@ -9,7 +9,7 @@ import { blocksOf } from './organ.mjs'
 import { STYLE, choiceFile } from './style.mjs'
 import { doubts, shapes, sizes } from './scale.mjs'
 
-const LIB = { model: ['models', '.txt'], sculpt: ['sculpts', '.txt'], vfx: ['effects', '.vfx'], mat: ['materials', '.mat'], sound: ['sounds', '.sfx'] }
+const LIB = { model: ['models', '.txt'], sculpt: ['sculpts', '.txt'], vfx: ['effects', '.vfx'], mat: ['materials', '.mat'], sound: ['sounds', '.sfx'], tune: ['tunes', '.tune'] }
 const act = (choices, about) => ({ type: 'string', pos: 0, required: true, choices, about })
 const what = about => ({ type: 'string', pos: 1, about })
 const SAY = { type: 'string', about: 'what you want, in words' }
@@ -332,22 +332,24 @@ export const MAKE = {
     }
   },
   sound: {
-    about: 'Sounds made by the engine: list, render (a preset, .sfx file or words; report, spectrogram, --save .wav or .sfx), print (the recipe), analyse (a .wav, .qoa or .ogg file: loudness, length, clicks, silence, the seam of a loop), alike (how much sounds resemble each other), page (all .sfx files of a folder on one page to listen to and to mark).',
-    args: { do: act(['list', 'render', 'print', 'analyse', 'alike', 'page'], 'what to do'), what: what('preset, .sfx file, words such as "heavy wooden door slams", or a sound file for analyse; several with commas for alike; a folder for page'), save: { ...SAVE, about: SAVE.about + ', .wav or .sfx; for page .html' }, out: OUT },
+    about: 'Sounds and tunes made by the engine: list, render (a preset, .sfx or .tune file or words; report, spectrogram, --save .wav or .sfx), print (the recipe, or what a tune is made of), level (measures how loud .tune files are and writes it into them; tells of .sfx files that stick out), analyse (a .wav, .qoa or .ogg file: loudness, length, clicks, silence, the seam of a loop), alike (how much sounds resemble each other), page (all .sfx and .tune files of a folder on one page to listen to and to mark).',
+    args: { do: act(['list', 'render', 'print', 'analyse', 'alike', 'level', 'page'], 'what to do'), what: what('preset, .sfx or .tune file, words such as "heavy wooden door slams", or a sound file for analyse; several with commas for alike and level; a folder for page and level'), save: { ...SAVE, about: SAVE.about + ', .wav or .sfx; for page .html' }, out: OUT },
     run: async (ctx, a) => {
       if (a.do === 'list') { const r = await program(ctx, 'studio', ['sound', 'list']); r.text = r.text.split('\n').join(', '); return answer(r) }
       const w = need(a, 'what', 'a preset, a file or words')
-      if (a.do === 'alike') return answer(await program(ctx, 'studio', ['sound', 'alike', w.split(',').map(s => { const f = s.trim(); return /\.(wav|ogg|qoa)$/i.test(f) ? inside(f, ROOT, 'sound') : source('sound', f) ?? f }).join(',')]))
+      const known = s => source(/\.tune$/.test(s) ? 'tune' : 'sound', s) ?? source('tune', s), within = d => existsSync(d) && statSync(d).isDirectory() ? readdirSync(d).filter(f => /\.(sfx|tune)$/.test(f)).sort().map(f => join(d, f)) : []
+      if (a.do === 'level') { const dir = within(inside(w, ROOT, 'folder')); return answer(await program(ctx, 'studio', ['sound', 'level', (dir.length ? dir : w.split(',').map(s => known(s.trim()) ?? (() => { throw new Refusal(`there is no sound or tune ${s.trim()}`, 'name a .tune or .sfx file, or a folder of them') })())).join(',')])) }
+      if (a.do === 'alike') return answer(await program(ctx, 'studio', ['sound', 'alike', w.split(',').map(s => { const f = s.trim(); return /\.(wav|ogg|qoa)$/i.test(f) ? inside(f, ROOT, 'sound') : known(f) ?? f }).join(',')]))
       if (a.do === 'page') {
-        const dir = inside(w, ROOT, 'folder'), list = existsSync(dir) && statSync(dir).isDirectory() ? readdirSync(dir).filter(f => f.endsWith('.sfx')).sort() : []
-        if (!list.length) throw new Refusal(`there is no .sfx file in ${w}`, 'name a folder, such as games/NAME/assets/sounds or library/sounds')
-        const to = saving(a.save ?? `build/sounds/${basename(dir)}.html`, '.html'); return answer(await program(ctx, 'studio', ['sound', 'page', list.map(f => join(dir, f)).join(','), rel(dir), to]), [], to)
+        const dir = inside(w, ROOT, 'folder'), list = within(dir)
+        if (!list.length) throw new Refusal(`there is no .sfx or .tune file in ${w}`, 'name a folder, such as games/NAME/assets/sounds, library/sounds or library/tunes')
+        const to = saving(a.save ?? `build/sounds/${basename(dir)}.html`, '.html'); return answer(await program(ctx, 'studio', ['sound', 'page', list.join(','), rel(dir), to]), [], to)
       }
       // The file to write stands behind --save; taken as words, `door.wav` would sound like anything.
       if (a.do !== 'analyse' && /^\S+\.(wav|ogg|mp3|qoa|flac|m4a)$/i.test(w)) throw new Refusal(`sound ${a.do} wants what is to be heard, not the name of a sound file: "${w}"`, existsSync(inside(w, ROOT, 'sound')) ? `bones sound analyse ${w} looks at that file; a new sound: bones sound render "heavy wooden door slams" --save build/door.wav` : `say it in words and give the file with --save: bones sound render "heavy wooden door slams" --save ${/\.wav$/i.test(w) ? /[/\\]/.test(w) ? w : 'build/' + w : 'build/door.wav'}`)
       const out = shot(ctx, 'sound', a.out)
       if (a.do === 'analyse') { const f = inside(w, ROOT, 'sound'); if (!existsSync(f)) throw new Refusal(`there is no file ${w}`); return answer(await program(ctx, 'studio', ['sound', 'analyse', f, out]), [out]) }
-      const f = source('sound', w) ?? w; if (a.do === 'print') return answer(await program(ctx, 'studio', ['sound', 'print', f]))
+      const f = known(w) ?? w; if (a.do === 'print') return answer(await program(ctx, 'studio', ['sound', 'print', f]))
       const to = a.save && saving(a.save, '.wav', '.sfx'); return answer(await program(ctx, 'studio', ['sound', 'render', f, out, to?.endsWith('.wav') ? to : '', to?.endsWith('.sfx') ? to : '']), [out], to)
     }
   },

@@ -5,7 +5,8 @@ export const KINDS = {
   materials: { end: '.mat', one: 'material', also: ['texture', 'surface', 'pattern'] },
   decals: { end: '.mat', one: 'decal', also: ['sticker', 'overlay'] },
   effects: { end: '.vfx', one: 'effect', also: ['vfx', 'particle', 'particles'] },
-  sounds: { end: '.sfx', one: 'sound', also: ['noise', 'audio', 'sfx', 'ambience', 'jingle'] }
+  sounds: { end: '.sfx', one: 'sound', also: ['noise', 'audio', 'sfx', 'ambience', 'jingle'] },
+  tunes: { end: '.tune', one: 'tune', also: ['music', 'song', 'melody', 'theme'] }
 }
 export const kindOf = w => Object.keys(KINDS).find(k => [k, KINDS[k].one, ...KINDS[k].also].some(x => x === w || x + 's' === w))
 
