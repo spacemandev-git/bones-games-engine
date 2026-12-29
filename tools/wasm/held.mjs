@@ -34,8 +34,8 @@ const tells = text => [...text.matchAll(/\.effect\s*\(([^\n]*)/g)].some(m => { c
 export const PARTS = {
   // A release gets its pack from tools/pack.sh, which says so by BONES_PACKED=1: no file of the game does.
   houses: /\bbuildings?\b/, castles: /\b(castles?|palaces?|kinds_of_house)\b/i, ruined: /\bruined\b/, wrecks: /\bbreaks\b|\bwrecks?\b/i, wheels: /\bvehicles?\b/, people: /\bnpc\b/, painted: /\b(painted|courier|falconer|ferryman)\b|\bcast\.(names|described)\b/,
-  // Low-poly people: the look, the ready ones, and villagers like `smith-3` by their trade, which code may put together from two texts. `older` is their head of 0.7 and 0.8.
-  facets: /^\s*gear\s+name=|\b(facet|fighter|archer|mender|veteran|wayfarer|wanderer|rambler)\b(?!:)|\b(folk|baker|smith|farmer|fisher|trader|guard|child|herder|carpenter|weaver|innkeeper|porter|elder|scribe|florist|woodcutter|townsman|townswoman)(?=["-])|\bcast\.(names|described|TRADES|towns\w+|folk|folk_of)\b/m, older: /\bdrawn\b/, beings: /\b(animal_head|golems?)\b|\bcast\.described\b/,
+  // Low-poly people: the look, the ready ones, and villagers like `smith-3` by their trade, which code may put together from two texts.
+  facets: /^\s*gear\s+name=|\b(facet|fighter|archer|mender|veteran|wayfarer|wanderer|rambler)\b(?!:)|\b(folk|baker|smith|farmer|fisher|trader|guard|child|herder|carpenter|weaver|innkeeper|porter|elder|scribe|florist|woodcutter|townsman|townswoman)(?=["-])|\bcast\.(names|described|TRADES|towns\w+|folk|folk_of)\b/m, beings: /\b(animal_head|golems?)\b|\bcast\.described\b/,
   stuffs: /\b(materials?|decals?)\b|\.mat\b|\bworn\b(?!\s*\(\s*\))/, models: /\.(glb|gltf|fbx|obj|stl|ply)\b/i,
   // Only what a model file holds tells, see `inside`.
   reliefs: /(?!)/, squeezed: /(?!)/,
@@ -139,7 +139,7 @@ export function named(game, base = root) {
     const plain = text.replace(/(\bletters:\s*|\.wear\()"[^"]*"/g, '')
     // A theme and a recipe may lie in a text file, and a recipe may say `look painted` where no scene and no code does.
     const theme = /\/assets\/.*\.(txt|theme|json)$/.test(f) && statSync(f).size < 1e6 ? spoken(readFileSync(f, 'utf8')) : ''
-    if (theme) for (const p of ['styles', 'painted', 'facets', 'older', 'beings', ...LETTERS]) if (!why[p] && PARTS[p].test(theme)) why[p] = name
+    if (theme) for (const p of ['styles', 'painted', 'facets', 'beings', ...LETTERS]) if (!why[p] && PARTS[p].test(theme)) why[p] = name
     for (const [part, words] of Object.entries(PARTS)) if (!why[part] && (open && !LETTERS.includes(part) && !OWN.includes(part) && !DEAR.includes(part) || words.test(LETTERS.includes(part) ? plain : part === 'making' && !staged ? text.replace(/\.build\s*\(/g, '(') : text) || /\/assets\//.test(f) && !(own && part !== 'making') && words.test(name))) why[part] = name
   }
   // Where people wear things, a mod may bring more of them, from any file.
