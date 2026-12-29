@@ -374,8 +374,8 @@ export const OPS = {
       if (!PAGES && (!a.web || hasAgent(a.game))) begin(() => target(quick, a.game, false)); if (a.web) begin(() => target(quick, a.game, true))
       // The picture is of the end of the best run, a third of a second before its last frame: in that frame a round that was won is over, and for tools the next has begun. It is taken as soon as that run is known.
       let s, at; const film = best => { at = best?.frames > 40 ? best.frames - 20 : best?.frames; s = begin(() => OPS.screenshot.run(quick, { game: a.game, web: a.web, ...(at ? { script: best.replay, frame: at, env: best.env } : {}) })) }
-      // Its game loads while the way is looked for.
-      const soon = env => { target(quick, a.game, a.web).then(t => ahead(ctx.session, a.game, paused({ ...t, size: sized(), env: settings(a.game, env), shaders: true }), true)).catch(() => {}) }
+      // Its game loads while the way is looked for. A page would draw on while it waits, and what moves with each drawn frame, as clouds do, would stand elsewhere in the picture: so it does not play its first tick yet.
+      const soon = env => { target(quick, a.game, a.web).then(t => ahead(ctx.session, a.game, paused({ ...t, size: sized(), env: settings(a.game, env), shaders: true }), !a.web)).catch(() => {}) }
       const played = begin(() => OPS.playtest.run({ ...quick, best: film, soon }, { game: a.game, play: a.play, web: a.web, full: a.full }))
       try { lines.push('check: ' + (await checked).text.replace(/^ok: /, '')) } catch (e) { return stop('check', e) }
       let some = false; try { const t = await tested; some = /^not judged/m.test(t); lines.push('tests: ' + (/has no tests yet/.test(t) ? `none yet; a first one goes into games/${a.game}/${a.game}_tests.blood` : t.replace(/^ok: /, ''))) } catch (e) { return stop('tests', e) }
