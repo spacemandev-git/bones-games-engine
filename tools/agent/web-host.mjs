@@ -7,6 +7,7 @@ import { readFileSync, existsSync, readdirSync, realpathSync, renameSync, writeF
 import { join, extname, sep } from 'node:path'
 import { launch, home, shoot, ISOLATED, MACHINE } from '../browser.mjs'
 import { dom, visit, started, opened, pass, reached, unheard, PATIENCE } from './web-start.mjs'
+import { trapped, stoppedIn, hangs } from './web-fault.mjs'
 
 const token = Buffer.from(process.env.BONES_LINK_TOKEN)
 async function serve(dir, script, prefix = '/', library, given) {
@@ -57,7 +58,10 @@ async function hold() {
   const page = await browser.newPage({ viewport: { width, height } })
   // What a program writes comes out of a page as a download: a tool that waits for it finds it in the folder of the run.
   page.on('download', d => { const f = join(save, d.suggestedFilename()); return d.saveAs(f + '.part').then(() => renameSync(f + '.part', f)).catch(e => console.log(`page error: ${d.suggestedFilename()} was not written: ${e.message}`)) })
-  page.on('console', m => { if (/^Failed to load resource\b.*\b404\b/.test(m.text())) return; if (m.type() === 'error' && !MACHINE.test(m.text())) errors++; console.log(m.text()) }); page.on('pageerror', e => { if (MACHINE.test(e.message)) return console.log(e.message); errors++; console.log('page error: ' + e.message) })
+  page.on('console', m => { if (/^Failed to load resource\b.*\b404\b/.test(m.text())) return; if (m.type() === 'error' && !MACHINE.test(m.text())) errors++; console.log(m.text()) }); page.on('pageerror', e => { if (MACHINE.test(e.message)) return console.log(e.message); errors++; const why = trapped(e); if (!why) console.log('page error: ' + e.message); halt(why || e.message) })
+  // A game that has stopped answers nobody any more, so whoever waits hears it at once, and where it was. An error of the page alone does not stop it.
+  let over = ''; const stop = why => { over ||= why; for (const n of [...asked.keys()]) say(n, { ok: false, error: over }) }
+  const halt = async why => { const s = await page.evaluate(() => ({ said: document.getElementById('m')?.textContent, frames: window.bones?.frames })).catch(() => ({})); if (/^The game stopped/.test(s.said)) { const all = stoppedIn(why, s.frames); console.log('page error: ' + all); stop(all) } else if (why !== 'unreachable') console.log('page error: ' + why) }
   // A picture waits until the shaders and pipelines that are on their way are made, for else it shows what stands in for them. Not for ever: a game may ask for new ones all the time.
   const made = () => page.waitForFunction(() => !window.bones.busy(), null, { timeout: 60000 }).catch(() => console.log('page error: after 60 s shaders are still being made: this picture may show what stands in for them'))
   // A game that draws and never answers has not opened its link: whoever asks is told so, for else a request waits ten minutes.
@@ -72,6 +76,8 @@ async function hold() {
   if (old && !await (await home(page)).evaluate(() => !!globalThis.bones.device.webgl)) { console.log('page error: GPU=webgl2 was asked for, but the page draws with WebGPU'); await browser.close(); process.exit(1) }
   if (old) console.log('drawn with WebGL2')
   const noLink = await page.evaluate(opened), linked = !noLink
+  // A program that was given files may think for minutes in one picture; its tool has a limit of its own.
+  if (!given) hangs(page, { done: () => !!over, say: t => console.log('[bones] ' + t) }).then(why => { if (why) { errors++; console.log('page error: ' + why); stop(why) } }, () => {})
 
   // Requests the page itself does not know: `frames N` waits for that picture or the last one of a game that ends by itself, `picture FILE` films a game without a link, `key down|up CODE`
   // presses a key on the page's real keyboard. The game stands still from there to its next request, so that the key falls into that step.
@@ -83,7 +89,8 @@ async function hold() {
   }
   async function request(c, line) {
     const [, id, verb, arg] = /^(\d+) (\S+) ?(.*)$/.exec(line) || []; if (!id) return; const n = ++serial, no = e => say(n, { ok: false, error: e.message }); asked.set(n, { c, id, file: verb === 'shot' ? arg : '' })
-    if (verb === 'frames' || verb === 'picture' || (verb === 'key' && linked)) own(verb, arg).then(o => say(n, o), no)
+    if (over) no({ message: over })
+    else if (verb === 'frames' || verb === 'picture' || (verb === 'key' && linked)) own(verb, arg).then(o => say(n, o), no)
     else if (!linked) no({ message: noLink })
     else if (deaf) no({ message: deaf })
     else { if (!heard) listening ??= checkLink(); if (verb === 'shot') await made(); await page.evaluate(pass, `${n} ${verb} ${arg}`).catch(no) }

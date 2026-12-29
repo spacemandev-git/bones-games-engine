@@ -207,7 +207,7 @@ export async function build(ctx, g, web) {
     }
     // A removed asset must not survive in a session's delivery.
     rmSync(dir, { recursive: true, force: true })
-    const r = await turn(() => exec(join(ROOT, 'tools/build-web.sh'), [g, dir], { ...ctx, heard, env: { ...ctx.env, BONES_AGENT: '1' } }), ctx.signal)
+    const r = await turn(() => exec(join(ROOT, 'tools/build-web.sh'), [g, dir], { ...ctx, heard, env: { ...ctx.env, BONES_AGENT: '1', BONES_KEEP_NAMES: '1' /* a trap says where */ } }), ctx.signal)
     if (r.code) throw unbuilt(g, ' for the web', r)
     return keep()
   }, { signal: ctx.signal }) } finally { clearInterval(timer) }

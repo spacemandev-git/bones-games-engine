@@ -60,10 +60,10 @@ export async function paged(ctx, g, env, timeout) {
       return lay(f, `${here}/${basename(f)}`) }).join('|')
     for (const k of WRITES) if (set[k]) set[k] = basename(set[k])
     delete set.BONES_SIZE; run = start(ctx.session, g, { web, size: env.BONES_SIZE, given: at, env: { ...set, GIVEN: given.join('|') } })
-    const until = Date.now() + timeout, wants = WRITES.filter(k => env[k]), over = () => /^done$/m.test(wholeLog(run.r)), wrong = () => /^wrong\t|^page error|^blood (trap|failure)/m.test(wholeLog(run.r)), there = k => existsSync(join(run.r.save, set[k]))
+    const until = Date.now() + timeout, wants = WRITES.filter(k => env[k]), over = () => /^done$/m.test(wholeLog(run.r)), wrong = () => /^wrong\t/m.test(wholeLog(run.r)), broken = () => /^page error|^blood (trap|failure)/m.test(wholeLog(run.r)), there = k => existsSync(join(run.r.save, set[k]))
     while (!wrong() && !(over() && wants.every(there))) {
       if (ctx.signal?.aborted) break
-      if (run.code !== undefined || Date.now() > until) throw new Refusal(`${g} stopped in the browser${run.code === undefined ? ` after ${timeout / 1000} s without an answer` : ''}`, `it said:\n${reason(run.r)}`)
+      if (broken() || run.code !== undefined || Date.now() > until) throw new Refusal(`${g} stopped in the browser${!broken() && run.code === undefined ? ` after ${timeout / 1000} s without an answer` : ''}`, `it said:\n${reason(run.r)}`)
       await sleep(50)
     }
     for (const k of wants) if (there(k)) copyFileSync(join(run.r.save, set[k]), env[k])
