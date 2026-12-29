@@ -8,3 +8,6 @@
 
 ### Faster
 - The web site loads 313 KB on a phone before the first tap instead of 480, and about 3 MB instead of 7 to 10 when all of it is read.
+
+### Fixed
+- The web site: on an iPhone with a Safari before 27.3, Isles and Dogfight show their film. A fault of WebKit (321876) can hang the graphics card of an iPhone 15 Pro or newer where many plants are drawn; nobody has seen it with Bones. `?demo=light` in the address plays them all the same.

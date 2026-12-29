@@ -12,10 +12,12 @@ const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&
 const bytes = d => readdirSync(d, { recursive: true }).map(f => join(d, f)).filter(f => statSync(f).isFile()).reduce((n, f) => n + statSync(f).size, 0)
 const size = n => n < 995e3 ? `${Math.ceil(n / 1e3)} KB` : `${(n / 1e6).toFixed(1)} MB`
 const small = existsSync('site/img/small') ? readdirSync('site/img/small').filter(f => f.endsWith('.webp')).map(f => f.slice(0, -5)) : []
-const demos = [], left = []; let kind = ''
+const demos = [], left = []; let kind = '', plants = false
 for (const line of readFileSync('site/demos.txt', 'utf8').split('\n')) {
   kind = /^# kind: (.+)$/.exec(line)?.[1] ?? kind
+  plants ||= line === '# plants'
   if (!line.trim() || line.startsWith('#')) continue
+  const grows = plants; plants = false
   const [folder, name, what, keys = '', touch = ''] = line.split('|').map(s => s.trim()), id = basename(folder), build = join('site/demo', id), still = join(folder, 'still.webp')
   if (!what) throw Error(`site/demos.txt: "${line}" needs a folder, a name and what one does there`)
   if (!existsSync(join(build, 'game.wasm.gzip'))) { left.push(`${id}: no build`); continue }
@@ -30,7 +32,7 @@ for (const line of readFileSync('site/demos.txt', 'utf8').split('\n')) {
   // What the player must know of its files: how much of each is sent, and whether there is one for several threads.
   const packed = { ...Object.fromEntries(['game.wasm', 'game.threads.wasm'].map(f => [f, join(build, f + '.gzip')])), 'wgsl.wasm': 'site/demo/wgsl.wasm.gzip' }, sent = Object.fromEntries(Object.entries(packed).filter(([, f]) => existsSync(f)).map(([n, f]) => [n, statSync(f).size / gunzipSync(readFileSync(f)).length]))
   const mark = 'const SENT = {}, THREADS = true,'; if (!player.includes(mark)) throw Error('site/player.html does not say what is sent any more'); mkdirSync(to, { recursive: true }); writeFileSync(join(to, 'index.html'), stamp(player.replace(mark, `const SENT = ${JSON.stringify(sent)}, THREADS = ${!!sent['game.threads.wasm']},`).replace(/(<script type="importmap">).*(<\/script>)/, (_, a, z) => a + map + z), v))
-  const d = { id, kind, folder, name, what, keys, touch, n, film, still: existsSync(still) }
+  const d = { id, kind, folder, name, what, keys, touch, n, film, plants: grows, still: existsSync(still) }
   // "Run: ShiftLeft" is a button for the thumb; any other text says what fingers do in a demo that listens to them itself.
   const key = /^([^:]{1,12}): *([A-Z][A-Za-z0-9]+)$/.exec(touch); if (key) { d.button = `${key[1]}:${key[2]}`; d.touch = '' }
   // Without a 3D scene a demo runs in browsers without WebGPU too: demo/webgl.js and demo/wgsl.wasm, one copy for all.
@@ -113,7 +115,7 @@ fill('@VERSION@', JSON.parse(readFileSync('package.json', 'utf8')).version)
 html = html.replace(/@SIZE (\w+)@/g, (_, id) => size(demos.find(d => d.id === id).n))
 html = html.replace(/(<button[^>]* data-live="([^"]+)")/g, (all, tag, id) => {
   const d = demos.find(d => d.id === id); if (!d) throw Error(`the page has a button for ${id}, which has no build`)
-  return `${tag} data-name="${esc(d.name)}" data-bytes="${d.n}" data-size="${size(d.n)}" data-keys="${esc(d.keys)}" data-touch="${esc(d.touch)}"${d.flat ? ' data-flat' : ''}${d.button ? ` data-button="${esc(d.button)}"` : ''}${d.film ? ` data-film="demo/${id}/film.mp4" data-film-size="${size(d.film)}" data-poster="demo/${id}/film.webp"` : d.still ? ` data-poster="demo/${id}/still.webp"` : ''}`
+  return `${tag} data-name="${esc(d.name)}" data-bytes="${d.n}" data-size="${size(d.n)}" data-keys="${esc(d.keys)}" data-touch="${esc(d.touch)}"${d.flat ? ' data-flat' : ''}${d.plants ? ' data-plants' : ''}${d.button ? ` data-button="${esc(d.button)}"` : ''}${d.film ? ` data-film="demo/${id}/film.mp4" data-film-size="${size(d.film)}" data-poster="demo/${id}/film.webp"` : d.still ? ` data-poster="demo/${id}/still.webp"` : ''}`
 })
 // Phones take the small copy: twice as many pixels as they are wide are plenty.
 html = html.replace(/<img ([^>]*)src="img\/([\w-]+)\.webp"([^>]*)>/g, (all, a, name, b) => {

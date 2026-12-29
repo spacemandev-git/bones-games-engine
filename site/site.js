@@ -165,13 +165,16 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
 // Live demos: loaded only when asked for, one at a time. Three ways to show one, chosen by what this device can do:
 //   full   the demo at the size of its place, on fine screens with the pixels of a full HD one;
 //   light  a phone, a tablet or a weak graphics card: fewer pixels, and thumbs on the picture;
-//   film   no WebGPU, a start that failed, a GPU that went away, or a demo that stands still: a short film of the same demo.
+//   film   no WebGPU, plants on an iPhone before Safari 27.3 (site/demos.txt says why), a start that failed, a GPU that went away, or a demo that stands still: a short film of the same demo.
 // ?demo=full, light or film in the address asks for one, to try it.
 {
   const forced = /[?&]demo=(full|light|film)\b/.exec(location.search)?.[1], coarse = matchMedia('(pointer: coarse)').matches, phone = coarse && Math.min(screen.width, screen.height) < 600
   const NO = 'Your browser cannot run this live, so here is a film of it.', LONG = 'Preparing the shaders. The first visit takes longer.', mb = n => (n / 1e6).toFixed(1)
   // `flat` demos have no 3D scene: without WebGPU they run through WebGL2.
-  const none = b => forced === 'film' || !navigator.gpu && !('flat' in b.dataset) || location.protocol === 'file:'
+  // Which iPhone it is no browser says, so all of them count, and a browser that does not name Safari's version too.
+  const WAIT = 'On an iPhone this demo waits for Safari 27.3, so here is a film of it. On a computer you can play it.', [, major = 0, minor = 0] = /Version\/(\d+)\.(\d+)/.exec(navigator.userAgent) ?? [], old = /iPhone/.test(navigator.userAgent) && +major * 100 + +minor < 2703
+  const waits = b => old && !forced && 'plants' in b.dataset
+  const none = b => forced === 'film' || waits(b) || !navigator.gpu && !('flat' in b.dataset) || location.protocol === 'file:'
   const choose = async b => {
     if (none(b)) return 'film'
     // A browser that has only just started may answer that there is no graphics card, and find it a moment later.
@@ -278,7 +281,7 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
       if (back) { if (!over) (card || place).scrollIntoView({ block: 'nearest', behavior: 'instant' }); b.focus({ preventScroll: true }) }
     }
     shut.addEventListener('click', () => close(true))
-    if (way === 'film') roll(NO, false); else if (way === 'crash') { way = 'light'; roll('Your browser gave up on the live demo, so here is a film of it.', true) } else live()
+    if (way === 'film') roll(waits(b) && navigator.gpu ? WAIT : NO, false); else if (way === 'crash') { way = 'light'; roll('Your browser gave up on the live demo, so here is a film of it.', true) } else live()
   }
   addEventListener('popstate', () => close?.(true, true))
   const crashed = history.state?.demo; if (crashed) history.replaceState(null, '')
