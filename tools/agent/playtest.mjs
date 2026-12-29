@@ -524,11 +524,13 @@ export function judged(spikes, crowded, load) {
 }
 
 /// The browser half of a playtest: every control that did something, on the keys and on the pad, and the best run.
-function inBrowser(w, best, model, buttons, report) {
+async function inBrowser(w, best, model, buttons, report) {
+  await w.web
   const alive = model.controls.filter(c => c.alive), of = (c, code) => ({ name: c.name, code, with: c.proof?.with })
   return browse({ ...w, report }, best, alive.map(c => of(c, c.key)), alive.filter(c => buttons[c.name] !== undefined).map(c => of(c, PAD + buttons[c.name])))
 }
 
+/// `o.web` may be the promise of a browser build: whatever needs no page is played until it is there.
 /// With `o.again` the way that won last time is played first, and the search is left out as long as it still wins.
 export async function playtest(ctx, g, o = {}) {
   const way = lastWay(ctx, g, o), w = { session: ctx.session, signal: ctx.signal, game: g, exe: o.exe, webDir: o.exe ? undefined : o.web, env: way?.env ?? o.env ?? {}, runs: new Set(), ticks: 0, cues: {}, findings: [], falls: 0, jams: 0, closest: { d: Infinity }, look: 0, copies: o.copies, blind: o.draw === false, brief: ctx.quick, web: o.web, starts: [] }, t0 = Date.now(), limit = (o.seconds || 60) * 60, laps = []
@@ -545,13 +547,13 @@ export async function playtest(ctx, g, o = {}) {
   const strategies = new Set(o.strategy && o.strategy !== 'all' ? [o.strategy] : ['seek', 'climb', 'monkey']), calmed = o.calmed ?? way?.calmed, facts = calmed ? [`played with CALM=1, because without it ${calmed}`] : []; if (o.lost) facts.push(o.lost)
   // The pages load while the way is looked for. Where all may be played once more with CALM=1 they wait until that is settled, for their settings are another then.
   // Not where the tester itself plays in pages: a browser each, and those would stand beside them all the time.
-  let soon = () => { soon = () => {}; if (!w.exe) return; if (w.web) pages(w); ctx.soon?.(w.env) }
+  let soon = () => { soon = () => {}; if (!w.exe) return; if (w.web) Promise.resolve(w.web).then(d => { w.web = d; if (!w.over && !w.signal?.aborted) pages(w) }).catch(() => {}); ctx.soon?.(w.env) }
   try {
-    say('starting'); w.lab.fill(!w.blind); if (!helped() && !way) soon(); let base = { events: [], t: 30 }; const first = await Run.open(w, base), zero = await first.link.ask('state'); first.close()
+    say('starting'); w.lab.fill(!w.blind); if (!helped() || way) soon(); let base = { events: [], t: 30 }; const first = await Run.open(w, base), zero = await first.link.ask('state'); first.close()
     w.bounds = zero.bounds; w.look = zero.look; const names = Object.keys(zero.goals), declared = Object.keys(zero.controls).length > 0, controls = Object.entries(declared ? zero.controls : DEFAULT).map(([name, key]) => ({ name, key })); w.start = zero.player; w.floor = Math.min(zero.player?.[1] ?? 0, ...Object.values(zero.markers).map(m => m[1])) - 15
     let again; if (way) { say('the way of last time'); try { again = await goAgain(w, way, names, s => hazard(w, s)) } catch (e) { if (!e.crash) throw e; crash(w, e, e.history) } }
     if (again?.lost) return await playtest(ctx, g, { ...o, again: false, lost: `the way that won last time wins no more (${again.lost}), so another was looked for` })
-    if (way) soon(); if (again) facts.push('the way that won last time still wins, so no other was looked for (--full does)')
+    if (again) facts.push('the way that won last time still wins, so no other was looked for (--full does)')
     // Same input, same game? In two processes, then once more after going back in one of them.
     const mixed = () => watch(w, base, mashAll(controls), 240), [a, b] = await Promise.all([mixed(), mixed()]), sure = same(a, b)
     if (!sure) w.report('not deterministic', `two runs with the same input differ in: ${differs(a, b).join(', ')}`, { events: [], t: 60 }, 'look for clocks, unseeded random numbers or work that depends on threads')
@@ -672,7 +674,7 @@ export async function playtest(ctx, g, o = {}) {
     // Stopped by a time limit or by hand: what is known by now is worth having.
     if (e.refusal && w.signal?.aborted && w.far) throw new Refusal(`cancelled after ${Math.round((Date.now() - t0) / 1000)} s; ${w.far()}${w.findings.map(f => `\n${f.kind.toUpperCase()} at ${secs(f.history.t)}: ${f.text}`).join('')}`, 'give it more time; --seconds 20 tries each goal for less')
     throw e
-  } finally { w.signal?.removeEventListener('abort', halt); halt(); unwanted(ctx.session) }
+  } finally { w.over = true; w.signal?.removeEventListener('abort', halt); halt(); if (!ctx.soon) unwanted(ctx.session) /* else whoever wanted something soon has yet to take it, and ends the rest */ }
 }
 /// Every run as text: what was being tried, the tick it began at, then the tick and the place of the player at each step, in metres.
 function pathsText(g, w, zero, done, missed, found) {

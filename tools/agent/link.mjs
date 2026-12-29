@@ -65,10 +65,13 @@ export function start(session, game, o, first) {
 // Runs that were begun before anybody wanted them.
 const shelf = new Map(), wordsOf = (session, game, o) => JSON.stringify([session.dir, game, o])
 /// Begins a run that will be wanted soon and takes its time to load: `start` with the same words hands it out. End with `unwanted`, which ends what nobody took.
-/// With `load` it also plays the first tick, in which a game loads: `loaded` then says from which tick on it is to be played.
-export function ahead(session, game, o, load) {
-  const k = wordsOf(session, game, o), p = begin(session, game, o); if (!shelf.has(k)) shelf.set(k, []); shelf.get(k).push(p)
-  if (load) { p.up = Link.open(p.r, { dead: () => p.code !== undefined }).then(async l => { try { await l.ask('step 1 none'); return 1 } finally { l.close() } }); p.up.catch(() => {}) }
+/// As many as `n` stand ready then, however often it is asked for. With `load` it also plays the first tick, in which a game loads: `loaded` then says from which tick on it is to be played.
+export function ahead(session, game, o, load, n = 1) {
+  const k = wordsOf(session, game, o); if (!shelf.has(k)) shelf.set(k, [])
+  while (shelf.get(k).length < n) { const p = begin(session, game, o); shelf.get(k).push(p); if (load) firstTick(p) }
+}
+function firstTick(p) {
+  p.up = Link.open(p.r, { dead: () => p.code !== undefined }).then(async l => { try { await l.ask('step 1 none'); return 1 } finally { l.close() } }); p.up.catch(() => {})
 }
 export const loaded = p => p.up ?? 0
 export function unwanted(session) { for (const [k, l] of shelf) if (JSON.parse(k)[0] === session.dir) { shelf.delete(k); for (const p of l) forget(p.r) } }
@@ -205,7 +208,7 @@ export class Link {
   }
   /// Plays events for `frames` ticks and returns the last state. draw: none, last, all, or settle, which draws the last 24 so that a picture looks as it does to a player.
   async play(events, frames, { from = 0, draw = 'settle', each } = {}) {
-    const lit = draw === 'all' ? [] : shown(events); if (lit.length && draw === 'settle') lit.push([Math.max(0, frames - 24), frames])
+    const lit = draw === 'all' ? [] : shown(events); if (draw === 'settle') lit.push([Math.max(from, frames - 24), frames])   // a page plays ticks that nobody sees at once, but drawn ones at the pace of the screen: so these go by themselves
     let last, t = from; const list = chunks(events, frames, from, lit.flat()), all = list.map(([n, e], i) => { const how = lit.some(([a, b]) => t >= a && t < b) ? 'all' : (draw === 'last' || draw === 'settle') && i < list.length - 1 ? 'none' : draw; t += n; const p = this.ask(`step ${n} ${how} ${e}`, { timeout: 600000 }); p.catch(() => {}); return p })
     for (const p of all) { last = await p; this.heard?.take(last?.tick ?? 0); each?.(last) } return last
   }

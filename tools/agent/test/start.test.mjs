@@ -38,14 +38,15 @@ test('ticks that nobody sees are played fast until the last of them is answered,
   try {
     assert.equal(opened(), ''); pass('1 step 60 none 1:26:0:0'); pass('2 step 60 last '); pass('3 step 24 all '); pass('4 step 9 none '); assert.ok(link.fast); assert.ok(!link.hold); assert.equal(link.in.length, 4)
     const after = ['one', 'two', 'three', 'four'].map(t => { link.send(t); return link.fast }); assert.deepEqual(after, [true, false, true, false], 'only the drawn step goes at the pace of the screen'); assert.equal(said.length, 4)
-    pass('5 state '); assert.ok(!link.fast); window.bones = { noLink: 'built without' }; assert.equal(opened(), 'built without')
+    assert.ok(link.hold, 'nothing is left to play: the page rests'); link.hold = false
+    pass('5 state '); assert.ok(!link.fast); link.send('five'); assert.ok(!link.hold, 'a question ends nothing'); window.bones = { noLink: 'built without' }; assert.equal(opened(), 'built without')
   } finally { delete globalThis.window }
 })
 test('a run that was begun ahead is handed to whoever asks with the same words, and one that nobody took is ended', { skip: process.platform === 'win32' }, async () => {
   const session = new Session('test-ahead-' + process.pid), o = { exe: '/bin/sleep', args: ['60'], env: { A: '1' } }, ended = async p => { for (let i = 0; alive(p.r.pid) && i < 200; i++) await new Promise(ok => setTimeout(ok, 10)); return !alive(p.r.pid) }
   const mine = []; const took = p => { mine.push(p); return p }
   try {
-    ahead(session, 'agent_demo', o); ahead(session, 'agent_demo', o); const other = took(start(session, 'agent_demo', { ...o, env: { A: '2' } })), begun = readdirSync(join(session.dir, 'logs')).length, one = took(start(session, 'agent_demo', { ...o })); assert.equal(readdirSync(join(session.dir, 'logs')).length, begun, 'nothing new is begun'); assert.notEqual(one.r.pid, other.r.pid)
+    const logs = () => readdirSync(join(session.dir, 'logs')).length; ahead(session, 'agent_demo', o, false, 2); ahead(session, 'agent_demo', o); assert.equal(logs(), 2, 'who wishes again gets no more than were asked for'); const other = took(start(session, 'agent_demo', { ...o, env: { A: '2' } })), begun = logs(), one = took(start(session, 'agent_demo', { ...o })); assert.equal(logs(), begun, 'nothing new is begun'); assert.notEqual(one.r.pid, other.r.pid)
     const left = +spawnSync('pgrep', ['-P', String(process.pid), 'sleep'], { encoding: 'utf8' }).stdout.split('\n').find(p => p && +p !== one.r.pid && +p !== other.r.pid); assert.ok(alive(left)); unwanted(session); assert.ok(await ended({ r: { pid: left } })); assert.ok(alive(one.r.pid), 'who took one keeps it')
     const again = took(start(session, 'agent_demo', o)); assert.notEqual(again.r.pid, one.r.pid)
   } finally { unwanted(session); for (const p of mine) forget(p.r); rmSync(session.dir, { recursive: true, force: true }) }

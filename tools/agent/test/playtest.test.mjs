@@ -5,10 +5,11 @@ import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'nod
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
-import { Session, asks, busy, ROOT } from '../core.mjs'
+import { Session, asks, busy, Refusal, ROOT } from '../core.mjs'
 import { build } from '../build.mjs'
 import { start, ahead, loaded, unwanted, Link, forget } from '../link.mjs'
 import { Lab } from '../lab.mjs'
+import { load } from '../png.mjs'
 import { fromFile } from '../script.mjs'
 import { playtest, judged, signature, keepsAhead, bendSpeed, Pilot, helping, placing, hop, between } from '../playtest.mjs'
 
@@ -144,6 +145,23 @@ test('without drawing goals and controls are still judged', async () => { const 
 test('the browser build does the same, and is caught when it does not', async () => {
   const web = await build(ctx, 'agent_demo', true), good = await playtest(ctx, 'agent_demo', { exe, web, ...UNTIMED }); assert.ok(good.ok, good.text); assert.match(good.text, /browser: 7 keys and 3 pad inputs do the same as natively, the best run ends in the same state there, no page or GPU errors/)
   const bad = await playtest(ctx, 'agent_demo', { exe, web, env: { BUG: 'web' }, ...UNTIMED }), f = bad.findings[0]; assert.deepEqual(bad.findings.map(f => f.kind), ['browser differs'], bad.text); assert.match(f.text, /the player.*after "dash" on the keyboard \(Shift\)/); assert.match(bad.text, /--web/)
+  // A page that waits is not drawn over and over, whatever was drawn before; the picture that is asked for then shows the present all the same.
+  const p = start(ctx.session, 'agent_demo', { web, size: '320x180', paused: true }), shown = async (l, f) => { await l.ask('shot ' + f); return load(f) }; try {
+    const l = await Link.open(p.r), frames = async () => (await l.ask('frames 0')).frames, at = n => ctx.session.path('shots', `wait-${n}.png`); await l.ask('step 60 settle'); const a = await frames(); await new Promise(ok => setTimeout(ok, 300)); assert.ok(await frames() - a < 3)
+    const one = await shown(l, at(1)); await l.ask('step 60 none 1:26:0:0'); const two = await shown(l, at(2)); l.close(); assert.ok(new Set(one.px).size > 8, 'a picture, no plain colour'); assert.ok(!one.px.equals(two.px), 'a second of walking shows')
+  } finally { forget(p.r) }
+})
+test('whoever waits for a process does not end the one that is drawn', async () => {
+  const w = {}, lab = new Lab(w, 1), host = (timed, ends = []) => ({ timed, t: 9, used: 1, saves: [], best: () => -1, p: {}, end: () => ends.push(timed), ends }), out = host(false), drawn = host(true); lab.all.add(out); lab.all.add(drawn); lab.free.push(drawn)
+  let got; lab.take({ events: [], t: 1 }).then(h => { got = h }); await new Promise(ok => setImmediate(ok)); assert.deepEqual(drawn.ends, []); assert.equal(got, undefined); out.saves.push({ t: 1 }); lab.give(out); await new Promise(ok => setImmediate(ok)); assert.equal(got, out)
+})
+test('play begins before the browser build is there, and one that fails is told', async () => {
+  let begun = ''; const progress = t => { if (/controls/.test(t)) begun ||= t }, web = new Promise((_, no) => { const at = setInterval(() => { if (begun) { clearInterval(at); no(new Refusal('no browser build')) } }, 5) })
+  await assert.rejects(playtest({ ...own('later'), progress }, 'agent_demo', { exe, web, draw: false }), /no browser build/); assert.match(begun, /controls/)
+})
+test('ticks that nobody sees are asked for by themselves, so that a page need not play them at the pace of the screen', async () => {
+  const said = [], play = (events, ...a) => Link.prototype.play.call({ ask: async t => { said.push(t.trim()); return {} } }, events, ...a); await play([], 300); await play([{ t: 5, kind: 1, code: 26, x: 0, y: 0 }], 300, { from: 290 })
+  assert.deepEqual(said, ['step 276 none', 'step 24 all', 'step 10 all'])
 })
 test('GPU=webgl2 plays a browser build as without WebGPU', () => {
   const r = spawnSync(process.execPath, ['tools/bones', 'screenshot', 'agent_demo', '--web', '--size', '320x180'], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, GPU: 'webgl2', BONES_SESSION: ctx.session.name } })

@@ -23,7 +23,7 @@ export function difference(web, native, names = ['in the browser', 'natively']) 
 // Where no program can be played natively, on Windows, `webDir` is the page that the tester plays in, and stands for it here too.
 const host = (w, web) => [w.session, w.game, { exe: w.exe, web: web ? w.web : w.webDir, size: SIZE, env: w.env, paused: true, idle: 600, lazy: true, blind: !web }]
 /// Has the two pages that `browse` wants load already.
-export const pages = w => { for (let i = 0; i < 2; i++) ahead(...host(w, true), true) }
+export const pages = w => ahead(...host(w, true), true, 2)
 /// One game from its first tick: `events` in the order they happen, a state every `piece` ticks. `real` sends keys through the page itself.
 async function record(w, web, events, ticks, piece, { real = false, draw = 'none' } = {}) {
   // The native half goes to a process of the playtest that is there and has loaded the game, where games can go back.
