@@ -2,11 +2,11 @@
 // of one that is not there and says so in a log. `bones check` says it before the game runs, and only where it is certain: a name put together while the game runs is not guessed at.
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { basename, join, sep } from 'node:path'
+import { files as walk } from '../files.mjs'
 import { ROOT, rel, nearest } from './core.mjs'
 import { find } from './search.mjs'
 
 const read = f => { try { return readFileSync(f, 'utf8') } catch { return '' } }
-const walk = d => { try { return readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]) } catch { return [] } }
 const OPEN = '\u0002', once = f => { let v; return () => v ??= f() }
 
 /// The source without comments, with `\u0001N\u0001` for the Nth text in quotes. A hole in a text is OPEN, and `holes` has what stands in it, itself without texts of its own.

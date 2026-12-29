@@ -67,7 +67,7 @@ test('a preview keeps the program across scene changes, updates and removes asse
   const read = f => readFileSync(join(at, f), 'utf8')
   const make = (session = '') => exec('tools/build-web.sh', ['tiny', '--quick'], { cwd: at, timeout: 240000, env: { BONES_SESSION: session } })
   try {
-    for (const f of ['tools/wasm', 'tools/agent/core.mjs', 'tools/build-web.sh', 'tools/windows.mjs', 'tools/linker.sh', 'tools/wgsl-wasm.sh', 'tools/wasm-ld-deep.sh', 'tools/web-fonts.mjs', 'tools/web-styles.mjs', 'tools/library-files.mjs', 'tools/web-version.mjs', 'tools/web-video.mjs', 'engine/rhi/web', 'engine/ui/theme.blood', 'engine/ui/faces.blood', 'engine/ui/packs', 'library/styles', 'package.json', 'workspace.blood', 'package.lock']) cpSync(join(ROOT, f), join(at, f), { recursive: true })
+    for (const f of ['tools/wasm', 'tools/agent/core.mjs', 'tools/build-web.sh', 'tools/windows.mjs', 'tools/quiet.mjs', 'tools/files.mjs', 'tools/linker.sh', 'tools/wgsl-wasm.sh', 'tools/wasm-ld-deep.sh', 'tools/web-fonts.mjs', 'tools/web-styles.mjs', 'tools/library-files.mjs', 'tools/web-version.mjs', 'tools/web-video.mjs', 'engine/rhi/web', 'engine/ui/theme.blood', 'engine/ui/faces.blood', 'engine/ui/packs', 'library/styles', 'package.json', 'workspace.blood', 'package.lock']) cpSync(join(ROOT, f), join(at, f), { recursive: true })
     put('engine/rhi/host.blood', '"bones_gpu_open"')
     put('engine/plat/plat.blood', '"bones_plat_open"')
     put('games/tiny/package.blood', 'Package { name: "tiny" }')
