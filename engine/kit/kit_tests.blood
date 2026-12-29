@@ -914,3 +914,105 @@ test "from above one hears from where the camera looks, if the game says so" {
     assert subject.pos.distance(hero) < 3.0
     assert subject.forward.distance(camera.forward) < 0.001 && subject.up.distance(camera.up) < 0.001
 }
+fn finger(kind: u32, id: u32, x: f32, y: f32) -> app.Event { app.Event { kind, code: id, x, y } }
+/// What a finger says over pictures of a tenth of a second, each with what happens in it.
+fn said(taken: [u32], pictures: [Vec<app.Event>]) -> Vec<Says> {
+    let (r, i, out): (Rest, app.Input, Vec<Says>) = (Rest {}, app.Input.new(), [])
+    for p in pictures {
+        i.clear_edges()
+        for e in p { i.apply(e) }
+        r.hear(i, taken, 12.0, 0.1)
+        out.push(r.says)
+    }
+    out
+}
+test "a finger that lifts soon is a click, one that rests is the right button, and one that wanders is neither" {
+    let (down, up) = (finger(app.EV_TOUCH_DOWN, 4, 50.0, 60.0), finger(app.EV_TOUCH_UP, 4, 52.0, 61.0))
+    let none: Vec<app.Event> = []
+    assert said([], [[down], none.clone(), [up], none.clone()]) == [.Nothing, .Nothing, .Click, .Nothing]
+    // Shorter than a picture.
+    assert said([], [[down, up], none.clone()]) == [.Click, .Nothing]
+    // Once, and lifting it then is no click.
+    let rests: Vec<Vec<app.Event>> = [[down], none.clone(), none.clone(), none.clone(), none.clone(), none.clone(), none.clone(), none.clone(), [up], none.clone()]
+    let heard = said([], rests)
+    assert [s for s in heard if s == .Right].len() == 1 && !heard.contains(.Click) && heard[1] == .Nothing
+    assert said([], [[down], [finger(app.EV_TOUCH_MOVE, 4, 90.0, 60.0)], none.clone(), none.clone(), none.clone(), none.clone(), none.clone(), none.clone(), [up]]).all { s => s == .Nothing }
+    // On a button of the interface, with a second finger, and when the window goes away.
+    assert said([4], [[down], [up]]).all { s => s == .Nothing }
+    assert said([], [[down], [finger(app.EV_TOUCH_DOWN, 5, 300.0, 60.0)], [up]]).all { s => s == .Nothing }
+    assert said([], [[down], [app.Event { kind: app.EV_BLUR }], none.clone(), none.clone(), none.clone(), none.clone(), none.clone()]).all { s => s == .Nothing }
+}
+fn cube(x: f32, y: f32, z: f32, size: f32) -> math.Aabb { math.Aabb.new(math.Vec3.new(x, y, z).sub(math.Vec3.splat(size * 0.5)), math.Vec3.new(x, y, z).add(math.Vec3.splat(size * 0.5))) }
+test "the nearest thing under the pointer is found, and a finger may miss it by a little" {
+    let ray = (math.Vec3.new(0.0, 0.0, 10.0), math.Vec3.NEG_Z)
+    let things = [(1u64, cube(0.2, 0.0, -5.0, 1.0)), (2u64, cube(-0.2, 0.0, 2.0, 1.0)), (3u64, cube(0.0, 0.0, 14.0, 1.0)), (4u64, cube(1.2, 0.0, 0.0, 1.0))]
+    if pick(things, ray, 0.0, false) is .Some(u) { assert u.id == 2 && u.at.z > 1.4 && u.at.z < 2.6 } else { assert false }
+    // Ten metres away a finger of 0.1 at one metre reaches 1 m; half as wide it does not reach 0.7. What is met goes before what is only near.
+    let beside = [(4u64, cube(1.2, 0.0, 0.0, 1.0)), (5u64, cube(1.4, 0.0, 0.0, 1.0))]
+    assert pick(beside, ray, 0.05, false).is_none() && pick(beside, ray, 0.0, false).is_none()
+    if pick(beside, ray, 0.1, false) is .Some(u) { assert u.id == 4 } else { assert false }
+    if pick([(4u64, cube(1.2, 0.0, 0.0, 1.0)), (6u64, cube(0.0, 0.0, -30.0, 1.0))], ray, 0.1, false) is .Some(u) { assert u.id == 6 } else { assert false }
+    // Without perspective a metre is a metre everywhere, and nothing behind the eye is ever meant.
+    assert pick(beside, ray, 0.6, true).is_none() && pick(beside, ray, 0.8, true).is_some() && pick([(3u64, cube(0.0, 0.0, 14.0, 1.0))], ray, 5.0, false).is_none()
+}
+test "a picture that a tool would skip is drawn when something is pressed, typed or let go in it" {
+    let i = app.Input.new()
+    assert !pressed_in(i)
+    i.apply(app.Event { kind: app.EV_MOUSE_MOVE, x: 5.0, y: 6.0 })
+    assert !pressed_in(i)
+    for kind in [app.EV_KEY_DOWN, app.EV_TEXT, app.EV_BUTTON_DOWN, app.EV_TOUCH_DOWN, app.EV_TOUCH_UP, app.EV_WHEEL] {
+        i.clear_edges()
+        i.apply(app.Event { kind, code: 1 })
+        assert pressed_in(i)
+    }
+}
+/// The lamp of start_third's village: a post, its arm and its glass.
+fn lamp_post(mut w: phys.World) {
+    for q in [(math.Vec3.new(0.12, 2.7, 0.12), math.Vec3.new(0.0, 1.35, 0.0)), (math.Vec3.new(0.5, 0.06, 0.06), math.Vec3.new(0.2, 2.6, 0.0)), (math.Vec3.new(0.2, 0.28, 0.2), math.Vec3.new(0.38, 2.28, 0.0))] {
+        let _ = w.add(phys.BodyDesc { shape: w.box(q.0), kind: .Static, pos: q.1 })
+    }
+}
+/// The least distance of a camera whose player walks once round the post, with the post between them as often as can be.
+fn round_it(w: phys.World, look: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) -> f32 {
+    let rig = seq.Rig.new(seq.RigDesc { distance: 12.0, pitch: -0.244, ..seq.RigDesc.new(.Orbit) })
+    let least: f32 = 100.0
+    for n in 0..720u32 {
+        let a = n.to_f32() / 720.0 * std.f32.TAU
+        let at = math.Vec3.new(a.sin() * 1.2, 0.0, a.cos() * 1.2)
+        // The camera stands beyond the post.
+        rig.face(a + std.f32.PI, -0.244)
+        let vel = math.Vec3.new(a.cos(), 0.0, -(a.sin())).scale(1.2 * std.f32.TAU / 12.0)
+        let _ = rig.tick([seq.Subject { pos: at, vel, grounded: true, size: math.Vec3.new(0.6, 1.75, 0.4) }], seq.RigInput {}, 1.0 / 60.0, { from, dir, max => look(from, dir, max) })
+        if n > 60 { least = least.min(rig.boom) }
+    }
+    least
+}
+test "the camera looks past a lamp post all the way round it, and still stops at a wall" {
+    let w = phys.World.new()
+    lamp_post(mut w)
+    w.refresh()
+    let f = phys.Filter { movers: false }
+    let (plain, kept) = (round_it(w, { a, b, c => w.ray(a, b, c, f) }), round_it(w, { a, b, c => arm(w, 0xffffffff, a, b, c) }))
+    // The post did stand in the way.
+    assert plain < 6.0
+    assert kept > 11.0
+}
+/// Whether the arm stops at a box of `size` with its middle `x` beside the line of sight and 3 m away.
+fn stops(size: math.Vec3, x: f32) -> bool {
+    let w = phys.World.new()
+    let _ = w.add(phys.BodyDesc { shape: w.box(size), kind: .Static, pos: math.Vec3.new(x, 1.5, -3.0) })
+    w.refresh()
+    arm(w, 0xffffffff, math.Vec3.new(0.0, 1.5, 0.0), math.Vec3.NEG_Z, 8.0).is_some()
+}
+test "what is narrower than a hand hides nobody, a wall, its end, a thin plate and a trunk do" {
+    assert !stops(math.Vec3.new(0.12, 3.0, 0.12), 0.0) && !stops(math.Vec3.new(0.12, 3.0, 0.12), 0.05) && !stops(math.Vec3.new(4.0, 0.06, 0.06), 0.0)
+    assert stops(math.Vec3.new(4.0, 3.0, 0.3), 0.0) && stops(math.Vec3.new(4.0, 3.0, 0.3), 1.95) && stops(math.Vec3.new(1.0, 3.0, 0.03), 0.0)
+    assert stops(math.Vec3.new(0.5, 3.0, 0.5), 0.0) && stops(math.Vec3.new(0.5, 3.0, 0.5), 0.2)
+    // The edge of a wall that goes away from us is narrow, but no post.
+    assert stops(math.Vec3.new(0.15, 3.0, 4.0), 0.0)
+    // Behind the post stands a wall.
+    let w = phys.World.new()
+    for q in [(math.Vec3.new(0.12, 3.0, 0.12), -2.0f32), (math.Vec3.new(6.0, 3.0, 0.3), -5.0f32)] { let _ = w.add(phys.BodyDesc { shape: w.box(q.0), kind: .Static, pos: math.Vec3.new(0.0, 1.5, q.1) }) }
+    w.refresh()
+    if arm(w, 0xffffffff, math.Vec3.new(0.0, 1.5, 0.0), math.Vec3.NEG_Z, 8.0) is .Some(h) { assert (h.t - 4.85).abs() < 0.01 } else { assert false }
+}

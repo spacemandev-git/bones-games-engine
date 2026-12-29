@@ -1,0 +1,240 @@
+/// What goes on behind an open menu, what the pointer is on, and what can be done with it.
+namespace gputest
+
+/// A game with one box, 2 m wide, in the middle of its picture, played by hand.
+struct Handled {
+    k: kit.Kit
+    hands: app.Input
+    ticks: u32 = 0
+    walked: f32 = 0.0
+    asked: u32 = 0
+    clicks: u32 = 0
+    rights: u32 = 0
+    chosen: Option<(u64, u64)> = Option.None
+}
+fn Handled.new(pause: kit.Pause, right: bool) -> Handled needs { rhi.Host, plat.Plat } {
+    assert plat.Plat.open("test", 900, 600, 1) == 0
+    let k = kit.Kit.open(kit.KitDesc { title: "t", sky: false, mouse_look: false, pause, right_button: right })
+    k.start()
+    let h = Handled { k, hands: app.Input.new() }
+    h.frames(3)
+    h
+}
+fn Handled.frames(mut h: Handled, n: u32) needs { rhi.Host, plat.Plat } {
+    for _ in 0..n {
+        h.k.reel = .Some(kit.Reel { input: h.hands.clone(), camera: gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 10.0) }, interface: true })
+        h.hands.clear_edges()
+        assert h.k.begin()
+        h.k.view = seq.View { eye: math.Vec3.new(0.0, 0.0, 10.0) }
+        if h.k.offered() is .Some(o) { h.chosen = .Some(o) }
+        if h.k.clicked() { h.clicks += 1 }
+        if h.k.right_clicked() {
+            h.rights += 1
+            if h.k.under() is .Some(u) { h.k.offer(u.id, "Old door", ["Open", "Knock"]) }
+        }
+        while h.k.tick() {
+            h.ticks += 1
+            h.walked += h.k.move_stick().y.abs()
+            if h.k.actions.pressed("pause") { h.asked += 1 }
+            h.k.spot(7, math.Aabb.new(math.Vec3.splat(-1.0), math.Vec3.ONE))
+        }
+        if h.k.drawing() {
+            h.k.show()
+            h.k.app.end()
+        }
+    }
+    assert rhi.take_error() == ""
+}
+fn Handled.does(mut h: Handled, kind: u32, code: u32, x: f32, y: f32) needs { rhi.Host, plat.Plat } {
+    h.hands.apply(app.Event { kind, code, x, y })
+    h.frames(1)
+}
+fn Handled.key(mut h: Handled, code: u32) needs { rhi.Host, plat.Plat } {
+    h.does(app.EV_KEY_DOWN, code, 0.0, 0.0)
+    h.does(app.EV_KEY_UP, code, 0.0, 0.0)
+    h.frames(2)
+}
+/// Presses a button of the mouse, or a finger, and lets go again.
+fn Handled.press(mut h: Handled, button: u32, x: f32, y: f32) needs { rhi.Host, plat.Plat } {
+    h.does(app.EV_MOUSE_MOVE, 0, x, y)
+    h.does(app.EV_BUTTON_DOWN, button, x, y)
+    h.does(app.EV_BUTTON_UP, button, x, y)
+    h.frames(3)
+}
+fn Handled.touch(mut h: Handled, x: f32, y: f32, frames: u32) needs { rhi.Host, plat.Plat } {
+    h.does(app.EV_TOUCH_DOWN, 1, x, y)
+    h.frames(frames)
+    h.does(app.EV_TOUCH_UP, 1, x, y)
+    h.frames(3)
+}
+fn Handled.middle(h: Handled, name: str) -> (f32, f32) {
+    let .Some(r) = h.k.ui.rect_of(name) else { return (-1.0, -1.0) }
+    ((r.x + r.w * 0.5) * h.k.ui.scale, (r.y + r.h * 0.5) * h.k.ui.scale)
+}
+fn Handled.offers(h: Handled) -> bool { h.k.ui.rect_of("offer").is_some() }
+
+test "a shared world runs on behind the pause page and the settings, with the controls let go of; any other stands still" {
+    provide { rhi.Host, plat.Plat } {
+        for (pause, runs) in [(kit.Pause.Stops, false), (kit.Pause.Runs, true)] {
+            let h = Handled.new(pause, false)
+            h.does(app.EV_KEY_DOWN, app.KEY_W, 0.0, 0.0)
+            h.frames(5)
+            assert h.walked > 3.0
+            h.key(app.KEY_ESCAPE)
+            assert h.k.menu == .Pause
+            h.walked = 0.0
+            h.ticks = 0
+            h.frames(20)
+            assert h.k.menu == .Pause && h.ticks == (if runs { 20u32 } else { 0 }) && h.walked == 0.0
+            h.k.show_settings()
+            h.frames(20)
+            assert h.k.menu == .Settings && h.ticks == (if runs { 40u32 } else { 0 }) && h.walked == 0.0
+        }
+    }
+}
+test "with a pause page of its own a game hears Escape as an action, also behind that page, and time goes on" {
+    provide { rhi.Host, plat.Plat } {
+        let h = Handled.new(.Own, false)
+        h.key(app.KEY_ESCAPE)
+        assert h.asked == 1 && h.k.menu == .Play
+        // Its page lies over the round.
+        h.k.lay_aside(true)
+        h.does(app.EV_KEY_DOWN, app.KEY_W, 0.0, 0.0)
+        h.ticks = 0
+        h.walked = 0.0
+        h.frames(20)
+        assert h.ticks == 20 && h.walked == 0.0
+        h.key(app.KEY_ESCAPE)
+        assert h.asked == 2
+        h.k.lay_aside(false)
+        h.frames(2)
+        assert h.k.menu == .Play
+        // Nor does the kit show a page when another window is in front.
+        h.does(app.EV_BLUR, 0, 0.0, 0.0)
+        h.frames(2)
+        assert h.k.menu == .Play && h.asked == 2
+        // The kit's settings, and the way back.
+        h.k.show_settings()
+        h.ticks = 0
+        h.frames(10)
+        assert h.k.menu == .Settings && h.ticks == 10
+    }
+}
+test "the right button opens a menu for what is under the mouse; Escape and a press beside it only shut it" {
+    provide { rhi.Host, plat.Plat } {
+        let h = Handled.new(.Stops, true)
+        h.press(3, 450.0, 300.0)
+        assert h.rights == 1 && h.offers()
+        let (x, y) = h.middle("Knock")
+        // Beside the pointer, whole on the picture.
+        assert x > 450.0 && x < 700.0 && y > 300.0 && y < 590.0
+        h.ticks = 0
+        h.frames(10)
+        assert h.ticks == 10
+        h.press(1, x, y)
+        assert h.chosen == .Some((7u64, 1u64)) && h.clicks == 0 && !h.offers()
+        h.chosen = .None
+        h.press(3, 450.0, 300.0)
+        assert h.offers()
+        h.key(app.KEY_ESCAPE)
+        assert !h.offers() && h.k.menu == .Play
+        h.press(3, 450.0, 300.0)
+        assert h.offers()
+        h.press(1, 40.0, 560.0)
+        assert !h.offers() && h.clicks == 0 && h.chosen.is_none()
+        h.press(1, 40.0, 560.0)
+        assert h.clicks == 1
+        // Nothing is there.
+        h.press(3, 40.0, 300.0)
+        assert h.rights == 4 && !h.offers()
+        // In the lower right corner it still is whole on the picture.
+        h.k.offer(9, "", ["One", "Two", "Three"])
+        h.frames(2)
+        h.press(3, 890.0, 590.0)
+        h.k.offer(9, "", ["One", "Two", "Three"])
+        h.frames(3)
+        if h.k.ui.rect_of("offer") is .Some(r) { assert r.x + r.w <= h.k.ui.w && r.y + r.h <= h.k.ui.h && r.x >= 0.0 && r.y >= 0.0 } else { assert false }
+        h.key(app.KEY_ESCAPE)
+        h.key(app.KEY_ESCAPE)
+        assert h.k.menu == .Pause
+    }
+}
+test "a finger does all that the right button does: it rests for the menu, and taps to choose" {
+    provide { rhi.Host, plat.Plat } {
+        let h = Handled.new(.Stops, true)
+        h.touch(450.0, 300.0, 40)
+        // Lifting the finger that opened it chooses nothing.
+        assert h.rights == 1 && h.clicks == 0 && h.offers() && h.chosen.is_none()
+        let (x, y) = h.middle("Open")
+        assert x > 0.0
+        h.touch(x, y, 4)
+        assert h.chosen == .Some((7u64, 0u64)) && h.clicks == 0 && h.rights == 1 && !h.offers()
+        h.touch(450.0, 300.0, 4)
+        assert h.clicks == 1 && h.rights == 1
+        // Beside the thing by less than the width of a finger, and by more.
+        let edge = 450.0 + 300.0 / (h.k.view.fov * 0.5).tan() / 9.0
+        h.touch(edge + 12.0, 300.0, 40)
+        assert h.rights == 2 && h.offers()
+        h.touch(40.0, 560.0, 4)
+        assert !h.offers() && h.clicks == 1
+        h.touch(edge + 90.0, 300.0, 40)
+        assert h.rights == 3 && !h.offers()
+        // A game that did not ask for it is told once, and its clicks stay as they were: at once.
+        let plain = Handled.new(.Stops, false)
+        plain.does(app.EV_TOUCH_DOWN, 1, 450.0, 300.0)
+        assert plain.clicks == 1
+        plain.frames(40)
+        assert plain.rights == 0
+    }
+}
+test "nine copies of a prefab that an edit moves are drawn where they went, as nine that were written there" {
+    provide { rhi.Host, plat.Plat, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("copies")?
+        defer dir.close_quiet()
+        let head = "scene a min=-20,-2,-20 max=20,20,20\n\nprefab bank\n  entity seat\n    model file=one.txt\n  entity back at=0,0.2,-0.3\n    mesh box size=0.4,0.6,0.1 color=#ff0000\nend\n"
+        let (heap, laid) = (head.clone(), head.clone())
+        for n in 0..9u32 {
+            heap.push("entity bank_$n of=bank at=12,0,12\n")
+            laid.push("entity bank_$n of=bank at=${n % 3 * 2},0,${n / 3 * 2}\n")
+        }
+        put(dir, "heap.scene", heap)?
+        put(dir, "laid.scene", laid)?
+        put(dir, "one.txt", "model one\na: box 0.8 at=(0,0.4,0) color=#ff0000\n")?
+        let seen: Vec<u32> = []
+        for moved in [true, false] {
+            let k = in_folder(dir)
+            let l = kit.Level.open(k, if moved { "heap" } else { "laid" })
+            k.start()
+            k.frame.post = gfx.Post.STILL
+            play_until(mut k, mut l, 1)
+            if moved {
+                assert k.begin()
+                let said = l.edit(mut k, "t", std.text.join(["move bank_$n by ${n.to_i32() % 3 * 2 - 12},0,${n.to_i32() / 3 * 2 - 12}" for n in 0..9u32], "\n"))
+                k.show()
+                app.log("copies: $said")
+                play_until(mut k, mut l, 2)
+            }
+            for _ in 0..3u32 {
+                assert k.begin()
+                let _ = l.follow(mut k)
+                while k.tick() {}
+                k.view = seq.View.look(math.Vec3.new(2.0, 11.0, 2.01), math.Vec3.new(2.0, 0.0, 2.0), 0.8)
+                l.draw(mut k)
+                k.show()
+            }
+            let px = rhi.read_pixels(rhi.SCREEN, k.app.w, k.app.h, true)
+            let found: u32 = 0
+            for n in 0..9u32 {
+                let at = math.Vec3.new((n % 3 * 2).to_f32(), 0.8, (n / 3 * 2).to_f32())
+                assert l.find("bank_$n") is .Some(p) && p.distance(at) < 0.81
+                let .Some(q) = k.pixel_of(at) else { continue }
+                let i = ((q.y.to_u32() * k.app.w + q.x.to_u32()) * 4).to_u64()
+                if px[i].to_u32() > px[i + 1].to_u32() + 40 { found += 1 }
+            }
+            seen.push(found)
+        }
+        app.log("copies: ${seen[0]} of those moved, ${seen[1]} of those written")
+        assert seen == [9, 9]
+        assert rhi.take_error() == ""
+    }
+}

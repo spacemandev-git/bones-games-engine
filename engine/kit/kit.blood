@@ -33,6 +33,16 @@ pub const PAD_R2: u32 = 16
 /// Where the player hears from: the place of the camera, or what the camera looks at.
 @derive(Copy, Eq) pub enum Ears { Camera, Subject }
 @derive(Copy, Eq) pub enum Menu { Title, Play, Pause, Settings, Over, Page }
+/// What Escape, Start and the pause button do, see `KitDesc.pause`.
+@derive(Copy, Eq) pub enum Pause {
+    /// The kit's pause page, and the round stands still.
+    Stops
+    /// The same page, but the ticks go on behind it and behind the settings, with all controls let go of: for a world shared with others.
+    Runs
+    /// No page: they press the action `pause`, which the game reads like any other, `k.actions.pressed("pause")`. The ticks go on behind what the game lays over the round with
+    /// `lay_aside`, and there the action still tells of Escape. `show_settings` opens the kit's settings.
+    Own
+}
 
 /// What a game is called and how it looks. Everything here may be changed later through `Kit`.
 pub struct KitDesc {
@@ -68,7 +78,12 @@ pub struct KitDesc {
     pub touch_controls: bool = true
     /// The left stick of a gamepad moves a pointer, and its A (or what says yes) clicks: for games that can only be played by pointing.
     pub stick_points: bool = false
-    /// The game pauses when the player goes to another window. False for a match that goes on without them.
+    /// Who has the pause page, and whether time stands still behind it.
+    pub pause: Pause = Pause.Stops
+    /// The game uses the right mouse button too, see `right_clicked`. For fingers one that rests for half a second is that button, and so a tap is `clicked` when it lifts, not when it
+    /// comes down; a finger that wanders off is neither.
+    pub right_button: bool = false
+    /// The game pauses when the player goes to another window. False for a match that goes on without them. With `pause: .Own` the kit has no page to show then.
     pub pause_away: bool = true
     /// "Back" on the title of an Android phone leaves the game, as its users expect. With false it does nothing there, and the game hears `KEY_ESCAPE`.
     pub back_leaves: bool = true
@@ -281,6 +296,10 @@ pub struct Kit {
     inks: Inks = Inks {}
     /// Marks on things in the world, and what the player holds the camera still for, see `signs.blood`.
     signs: Signs = Signs {}
+    /// The finger that may become a click or the right button, what can be pointed at, and the menu beside it, see `under.blood`.
+    rest: Rest = Rest {}
+    spots: Marks = Marks {}
+    offers: Offers = Offers {}
     song: Option<mixer.Voice> = Option.None
     /// Characters made so far: what was asked for, and the models.
     casts: Vec<(str, cast.Cast, Vec<u32>)> = []
@@ -295,8 +314,8 @@ pub struct Kit {
     /// A picture has been shown that is no loading screen: from now on a stop is seen.
     showing: bool = false
     drawn: bool = true
-    /// Whether the game shows screens from files, see `Screens.show`; none before its first picture.
-    has_screens: Option<bool> = Option.None
+    /// Whether the game shows screens from files, see `Screens.show`.
+    has_screens: bool = false
     /// `tools/dev.sh` runs it: its window is seldom the active one, and must go on.
     edited: bool = false
     /// How the window is shared out between several players.
@@ -456,6 +475,7 @@ fn sample_ending(won: bool) -> Ending {
 /// Names a control. `key` is an `app.KEY_*`, `pad` a gamepad button; the player can change both in the settings.
 /// Read it in a tick with `k.actions.pressed(name)`, `held`, `buffered` or `value`.
 pub fn Kit.bind(mut k: Kit, name: str, label: str, key: u32, pad: u32) {
+    if key != 0 && logic.key_name(key).is_empty() { k.app.mistake("bind: '$name' has key $key, which is none that an action can have; take one of app.KEY_… or 0") }
     k.settings.bindings.add(name, label, key, pad)
     k.wire()
 }
@@ -473,9 +493,9 @@ fn Kit.wire(mut k: Kit) {
         let walks = b.action == "left" || b.action == "right" || b.action == "forward" || b.action == "back"
         if walks { key.insert(b.action.clone(), words.clone()) }
         if b.pad < 17 { words.push(" ${PADS[b.pad.to_u64()]}") }
-        let bad = k.actions.add(b.action, words)
-        assert bad.is_empty()
+        let _ = k.actions.add(b.action, words)
     }
+    if k.lacks_pause() { let _ = k.actions.add("pause", "") }
     let get = [key.get_cloned("left") ?? "A", key.get_cloned("right") ?? "D", key.get_cloned("back") ?? "S", key.get_cloned("forward") ?? "W"]
     let (walk_x, walk_y) = if k.desc.touch_controls { (" TouchLX", " -TouchLY") } else { ("", "") }
     let _ = k.actions.add("move_x", "${sign("-", get[0])} ${get[1]} -Left Right -PadLeft PadRight LX$walk_x")
@@ -486,7 +506,9 @@ fn Kit.wire(mut k: Kit) {
 /// Pause at the top, and in the lower right corner a button for every control but walking, the first one largest.
 fn Kit.fingers(mut k: Kit) {
     if !k.ui.touch { return }
-    if k.ui.touch_button("pause", .Pause, .Top, 0.0, 12.0, 44.0) { return k.go(.Pause) }
+    if k.ui.touch_button("pause", .Pause, .Top, 0.0, 12.0, 44.0) {
+        if k.desc.pause == .Own { k.actions.hold("pause") } else { return k.go(.Pause) }
+    }
     if !k.desc.touch_controls { return }
     let n = k.press_abilities()
     for b in k.settings.bindings.list {
@@ -574,8 +596,8 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
     k.lights.clear()
     k.lit_figures = 0
     let pad = k.hold_pads()
-    // Screens hear a key only where they are drawn: a tool that skips pictures must not skip that one, nor any while a window is open.
-    if !k.drawn && k.has_screens != .Some(false) && !k.agent.recording() && !k.agent.senses() { k.drawn = k.has_screens.is_some() && k.aside || k.pad.hit.any({ h => h }) || k.app.input.events.any { e => e.kind == app.EV_KEY_DOWN || e.kind == app.EV_BUTTON_DOWN || e.kind == app.EV_TOUCH_DOWN } }
+    // Screens, buttons and all that a game asks behind `drawing` hear a key only in a picture: a tool that skips pictures must not skip that one, nor any while a window is open.
+    if !k.drawn && !k.agent.recording() && !k.agent.senses() { k.drawn = k.has_screens && k.aside || k.offers.open || k.pad.hit.any({ h => h }) || pressed_in(k.app.input) }
     if unseen { for h in mut k.pad.hit { h = false } }
     if held.videos() { k.play_videos() }
     if !k.seats.is_empty() { k.gather() }
@@ -604,7 +626,7 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
         if k.agent.command("restart") { k.start() }
         for m in [("title", Menu.Title), ("pause", Menu.Pause), ("settings", Menu.Settings), ("over", Menu.Over), ("page", Menu.Page), ("play", Menu.Play)] { if k.agent.command("menu ${m.0}") {
             if m.1 == .Over { k.ending = sample_ending(true) }
-            k.go(m.1)
+            if m.1 == .Pause { k.pause() } else { k.go(m.1) }
         } }
     }
     // Another app is in front now, and a phone may end this one without another word.
@@ -612,9 +634,14 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
     let away = k.desc.pause_away && !k.agent.on && !k.edited && k.app.input.events.any { e => e.kind == app.EV_BLUR }
     // With several players each has a pad of their own, see `gather`.
     let lost = k.seats.is_empty() && playing && k.ui.unplugged && k.desc.pause_away && !k.agent.on
-    if playing && (k.app.input.hit(app.KEY_ESCAPE) || (k.pad.hit[PAD_START.to_u64()] && k.joined.is_empty() && !padded) || away || lost) {
+    let shut = k.point(playing)
+    let asks = !shut && k.app.input.hit(app.KEY_ESCAPE) || (k.pad.hit[PAD_START.to_u64()] && k.joined.is_empty() && !padded)
+    if k.desc.pause == .Own {
+        // The Escape that ends a line is no other's.
+        if asks && !k.writes && (playing || k.menu == .Pause) { k.pause() }
+    } else if playing && (asks || away || lost) {
         k.ui.notice = if lost { "@ui.pad_gone" } else { "" }
-        k.go(.Pause)
+        k.pause()
         // The key that opened the menu must not close it again.
         k.ui.back = false
     }
@@ -632,8 +659,9 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
         k.fingers()
         open = k.menu == .Play
     }
-    k.clock.paused = !open
-    k.left = if !open { 0 } else if k.reel is .Some(r) { r.ticks } else if k.app.live { k.pace.due(k.app) } else { k.clock.advance(dt) }
+    let runs = open || k.goes_on()
+    k.clock.paused = !runs
+    k.left = if !runs { 0 } else if k.reel is .Some(r) { r.ticks } else if k.app.live { k.pace.due(k.app) } else { k.clock.advance(dt) }
     if unseen {
         k.left = std.num.min(k.left, EARLY - k.early)
         k.early += k.left
@@ -644,9 +672,10 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
     }
     // Recorded pictures show the tick that was just played, not the one before.
     k.clock.alpha = k.agent.alpha(k.clock.alpha)
-    if k.desc.mouse_look && open != k.caught && !k.app.headless {
-        k.caught = open
-        plat.Plat.capture_mouse(if open { 1 } else { 0 })
+    let catches = open && !k.offers.open
+    if k.desc.mouse_look && catches != k.caught && !k.app.headless {
+        k.caught = catches
+        plat.Plat.capture_mouse(if catches { 1 } else { 0 })
     }
     k.agent.zone_start("simulate")
     true
@@ -671,7 +700,7 @@ fn Kit.goal(k: Kit) -> f64 {
 fn Kit.look(mut k: Kit, dt: f32, mouse: bool, pad: Option<u64>) {
     if !k.desc.mouse_look { return }
     // The mouse and the stick aim at a wheel.
-    if k.signs.wheel + 1 == k.app.frame { return }
+    if k.signs.wheel + 1 == k.app.frame || k.offers.open { return }
     let speed = 0.3 + 1.4 * k.settings.sensitivity
     let i = k.app.input
     let (sx, sy) = (k.actions.value("look_x"), k.actions.value("look_y"))
@@ -797,6 +826,17 @@ pub fn Kit.start(mut k: Kit) {
     k.ticks = 0
     k.go(.Play)
 }
+/// Whether time goes on behind the page that is open.
+fn Kit.goes_on(k: Kit) -> bool { k.desc.pause != .Stops && (k.menu == .Pause || k.menu == .Settings && k.back_to != .Title) }
+/// Whether `pause` is an action that the game reads, and has no key of its own.
+fn Kit.lacks_pause(k: Kit) -> bool { k.desc.pause == .Own && !(k.settings.bindings.list.any { b => b.action == "pause" }) }
+/// What Escape does during a round.
+fn Kit.pause(mut k: Kit) { if k.desc.pause == .Own { k.actions.tap("pause") } else { k.go(.Pause) } }
+/// Opens the kit's settings from a page of the game's own, for a game with `pause: .Own`: take that page away first (`lay_aside(false)`). "Back" leads into the round.
+pub fn Kit.show_settings(mut k: Kit) {
+    let from = k.menu
+    k.open_settings(from)
+}
 fn Kit.go(mut k: Kit, m: Menu) {
     k.each_actions(false)
     if m == .Play && k.menu != .Play { k.each_actions(true) }
@@ -869,11 +909,12 @@ fn Kit.told_film(mut k: Kit, who: seq.Subject, cast: |math.Vec3, math.Vec3, f32|
 }
 /// The ray under the mouse or the first finger that is on no button, into the world as it was last filmed: from, unit direction. For `World.ray`.
 pub fn Kit.pointer(k: Kit) -> (math.Vec3, math.Vec3) {
-    let (x, y) = pointed(k.app.input, k.ui.touch, (k.ui.px, k.ui.py), k.ui.grabbed)
+    let (x, y) = k.points_at()
     if held.drawn() { return k.sight(x, y) }
     let (w, h) = (k.app.w.to_f32().max(1.0), k.app.h.to_f32().max(1.0))
     k.view.ray(x / w, y / h, w / h)
 }
+fn Kit.points_at(k: Kit) -> (f32, f32) { if k.rest.says != .Nothing { (k.rest.x, k.rest.y) } else { pointed(k.app.input, k.ui.touch, (k.ui.px, k.ui.py), k.ui.grabbed) } }
 /// Where the player points, in pixels. Under fingers the interface remembers the `last` place: a phone has no mouse to fall back on.
 fn pointed(i: app.Input, touch: bool, last: (f32, f32), grabbed: Vec<u32>) -> (f32, f32) {
     for t in i.touches { if !grabbed.contains(t.id) { return (t.x, t.y) } }
@@ -881,8 +922,10 @@ fn pointed(i: app.Input, touch: bool, last: (f32, f32), grabbed: Vec<u32>) -> (f
     for e in i.events { if e.kind == app.EV_TOUCH_DOWN && !grabbed.contains(e.code) { return (e.x, e.y) } }
     if touch { last } else { (i.mouse_x, i.mouse_y) }
 }
-/// True on the frame the left button or a finger went down, but not on a button of the interface.
+/// True on the frame the left button or a finger went down, but not on a button of the interface. With `KitDesc.right_button` a finger counts when it lifts after a tap.
 pub fn Kit.clicked(k: Kit) -> bool {
+    if k.offers.held { return false }
+    if k.desc.right_button { return k.rest.says == .Click || k.app.input.button_pressed[1] }
     for e in k.app.input.events { if e.kind == app.EV_TOUCH_DOWN && !k.ui.grabbed.contains(e.code) { return true } }
     k.app.input.button_pressed[1]
 }
@@ -965,7 +1008,6 @@ pub fn Kit.drawing(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
     k.signs.ticking = false
     k.agent.zone_end()
     if k.drawn {
-        if k.has_screens.is_none() { k.has_screens = .Some(false) }
         k.settle_theme()
         // Before anybody's display is laid out.
         k.arrange()
@@ -1006,7 +1048,7 @@ fn Kit.lens(mut k: Kit) -> gfx.Camera {
 /// (or `open_scene`, or `show_flat`). Games that only write Latin, Greek and Cyrillic leave it out and stay smaller.
 pub fn Kit.speak(mut k: Kit) needs { rhi.Host, plat.Plat } {
     if held.signs() { k.put_signs() }
-    if k.reel.is_none() && !k.app.veiled { k.menus() }
+    if k.reel.is_some() { k.show_offer() } else if !k.app.veiled { k.menus() }
     k.ui.finish()
     if held.videos() && k.rolling() { k.show_roll() }
     k.ui.canvas.speak()
@@ -1229,7 +1271,10 @@ pub fn Kit.show_flat(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, plat.Plat } {
     if held.signs() { if !k.spoke { k.put_signs() } }
     k.renew_images()
     if k.reel is .Some(r) {
-        if !k.spoke { k.ui.finish() }
+        if !k.spoke {
+            k.show_offer()
+            k.ui.finish()
+        }
         k.spoke = false
         if r.finger is .Some(at) {
             let q = 19.0 * k.ui.scale
@@ -1309,7 +1354,7 @@ fn Kit.menus(mut k: Kit) needs { plat.Plat } {
     if k.aside { return }
     let before = k.menu
     match k.menu {
-        .Play => {}
+        .Play => k.show_offer()
         .Title => {
             let hint = k.controls()
             // A browser tells of a gamepad only after a press on it.
