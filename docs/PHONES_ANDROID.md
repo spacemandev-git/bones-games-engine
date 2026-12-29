@@ -110,7 +110,7 @@ It draws with the graphics card of the Mac and sends every call through a narrow
 | `start_tiles`, flat | 2.6 s | 2.7 s | 107 to 120 |
 | `start_third`, 3D, at the lowest quality | 7.6 s | 7.3 s | 5 in play, 12 on the title |
 
-The solid things of `start_third` take 54 ms of a picture there, the sky 10. So make a flat game for phones like this one, or try yours on one early; faster 3D on phones is work for 0.10.
+The solid things of `start_third` take 54 ms of a picture there, the sky 10. That was 0.9, before the step below Low and its short light. In its browser the same phone shows `start_third` at 21 pictures a second now: [what a game must do for a phone](GUIDES.md#phones). Make a flat game for phones like this one, or try yours on one early.
 
 Only a real phone can prove:
 the speed, heat and battery; the drivers of Adreno, Mali and Xclipse; fingers instead of their imitation; how sound reacts and what a call or headphones do to it; the rumble of a gamepad; rooms in a wireless network; and the first start.

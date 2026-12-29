@@ -100,7 +100,11 @@ fn Recipe.bake(mut r: Recipe, o: geo.Model, own: [u64], side: u32, shade: f32, f
         let q = if which[w] != NONE { face_mean(map.places(c, jobs, spots, which, nine, w, n, dot), spots[w].s) } else { r.closer(own[j.mesh.to_u64()], spots[w], dot, bent[w]) }
         out[i] = (q, if map.near_bent(bent, j, 4, true) { r.rim(map, jobs, spots, own[j.mesh.to_u64()], j, q, dot) } else { 0.0 })
     } }
-    for i in 0..jobs.len() { spots[i].fine = fine[i].0; spots[i].line = fine[i].1 }
+    for i in 0..jobs.len() {
+        spots[i].fine = fine[i].0
+        spots[i].line = fine[i].1
+        if spots[i].lane > 0 { spots[i].fine = spots[i].own.mix(fine[i].0, spots[i].free).normalize_or_zero(); spots[i].line *= spots[i].free }
+    }
     let done: Vec<Texel> = Vec.filled(jobs.len(), Texel {})
     let home = r.homes()
     let ends = [if r.modules.len() > 0 { r.ends(home[k].to_u64()) } else { [] } for k in own]
@@ -194,7 +198,9 @@ fn spread_out(mut v: Vec<math.Vec3>, taken: [u8], n: u64) {
 }
 /// Where a texel lies on the fine surface, how that and the mesh look there, the two ways of the map, and the light or dark of a rim.
 /// `sharp`: it turns there within a texel or two, so nine looks are taken where else one or four do; `mean`: how far beyond its middle it lies as a whole, along `s`.
-@derive(Copy) struct Spot { e: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, s: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, fine: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, ta: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, tb: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, line: f32 = 0.0, mean: f32 = 0.0, sharp: bool = false, red: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, green: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, up: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 } }
+@derive(Copy) struct Spot { e: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, s: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, fine: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, ta: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, tb: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, line: f32 = 0.0, mean: f32 = 0.0, sharp: bool = false, red: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, green: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, up: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 },
+    // Of a head that moves: what it is there, its normal and colour as the figure has them, how much of the finer shape shows, how far it lies behind a lip or lid.
+    lane: u32 = 0, own: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, tone: math.Vec3 = math.Vec3 { x: 0.5, y: 0.5, z: 0.5 }, free: f32 = 1.0, inner: f32 = 0.0, lash: f32 = 0.0 }
 const HAND_REACH: f32 = 0.003
 /// How far the shape of part `k` may lie from its light mesh: marks that only texels show can be deep, and one brick in ten has sunk in.
 fn Recipe.reach(r: Recipe, k: u64) -> f32 {
@@ -215,6 +221,11 @@ fn Recipe.spot(r: Recipe, c: Corners, k: u64, j: Job, n: f32, dot: f32, reach: f
     let p = c.p[f].scale(u).add(c.p[f + 1].scale(v)).add(c.p[f + 2].scale(w))
     let up = c.n[f].scale(u).add(c.n[f + 1].scale(v)).add(c.n[f + 2].scale(w))
     let s = up.normalize_or_zero()
+    if r.lives(k) {
+        let g = c.t[f].truncate().scale(u).add(c.t[f + 1].truncate().scale(v)).add(c.t[f + 2].truncate().scale(w))
+        let b = up.cross(g).scale(c.t[f].w)
+        return (r.face_spot(k, c.p[f], Spot { e: p, s, fine: s, ta: g.normalize_or_zero(), tb: b.normalize_or_zero(), red: g, green: b, up }, dot), .None)
+    }
     // From a little outside straight in, to the fine surface: from inside one might find the ground of a fold.
     let (h, found) = match r.down(k, p, s, reach, from, dot, 0.005) { .Some(q) => (q, true), _ => (0.0f32, false) }
     let e = p.add(s.scale(h))
@@ -428,8 +439,12 @@ fn Recipe.texel_here(r: Recipe, far: Grid, k: u64, at: Spot, line: f32, dot: f32
     let (e, s, fine, ta, tb) = (at.e, at.s, at.fine, at.ta, at.tb)
     // What looks away from the triangle cannot be told by it.
     let tilt = model.baked_for(fine.add(s.scale((0.08 - fine.dot(s)).max(0.0))), at.red, at.green, at.up)
+    if at.inner >= 0.99 { return r.inner_paint(at, tilt) }
     let q = r.place(far, k, at)
     q.line = line
+    if at.lane > 0 { q.lash = at.lash }
+    if r.comes_out(k) { q.open = q.open.max(0.85); q.mass = q.mass.max(0.85); q.hollow = q.hollow.min(0.1); q.line = 0.0 }
+    if at.inner > 0.01 { return r.texel_here(far, k, Spot { inner: 0.0, ..at }, line, dot, shade, bent).mix(r.inner_paint(at, tilt), at.inner) }
     let (looks, wide): (u64, f32) = if at.sharp { (3, 0.36) } else { (2, 0.54) }
     let inside: [math.Vec3; 9] = [e; 9]
     let part = 1.0 / (looks * looks).to_f32()

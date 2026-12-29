@@ -12,6 +12,7 @@ import { Lab, Run, EVERY, PAD, AXIS, SIZE, released, onPad } from './lab.mjs'
 import { suspicious, load, save, sheet } from './png.mjs'
 import { browse, pages } from './browser.mjs'
 import { dull, dullText } from './dull.mjs'
+import { lastWay, keepWay, goAgain } from './way.mjs'
 
 /// The random search for one goal ends after this many ms.
 const SEARCH = 60000
@@ -526,8 +527,9 @@ function inBrowser(w, best, model, buttons, report) {
   return browse({ ...w, report }, best, alive.map(c => of(c, c.key)), alive.filter(c => buttons[c.name] !== undefined).map(c => of(c, PAD + buttons[c.name])))
 }
 
+/// With `o.again` the way that won last time is played first, and the search is left out as long as it still wins.
 export async function playtest(ctx, g, o = {}) {
-  const w = { session: ctx.session, signal: ctx.signal, game: g, exe: o.exe, webDir: o.exe ? undefined : o.web, env: o.env || {}, runs: new Set(), ticks: 0, cues: {}, findings: [], falls: 0, jams: 0, closest: { d: Infinity }, look: 0, copies: o.copies, blind: o.draw === false, brief: ctx.quick, web: o.web, starts: [] }, t0 = Date.now(), limit = (o.seconds || 60) * 60, laps = []
+  const way = lastWay(ctx, g, o), w = { session: ctx.session, signal: ctx.signal, game: g, exe: o.exe, webDir: o.exe ? undefined : o.web, env: way?.env ?? o.env ?? {}, runs: new Set(), ticks: 0, cues: {}, findings: [], falls: 0, jams: 0, closest: { d: Infinity }, look: 0, copies: o.copies, blind: o.draw === false, brief: ctx.quick, web: o.web, starts: [] }, t0 = Date.now(), limit = (o.seconds || 60) * 60, laps = []
   if (o.paths) w.paths = []; const say = t => { w.lap = t; laps.push([t, Date.now() - t0]); ctx.progress?.(t) }; let crowded = o.crowded ?? gpuBusy(); w.say = say; w.lab = new Lab(w, o.jobs ?? Lab.room())
   w.report = (kind, text, h, hint, state, web) => { const same = w.findings.find(f => f.kind === kind && (kind !== 'goal not reached' || f.text === text)); if (same) { same.more = (same.more || 0) + 1; return } w.findings.push({ kind, text, hint, web, proof: state && proof(state), history: { events: [...h.events].filter(e => e.t < h.t), t: h.t } }) }
   // The same moment is met again whenever a run goes back to before it. Of several jumps the widest is shown.
@@ -538,13 +540,16 @@ export async function playtest(ctx, g, o = {}) {
   const halt = () => { for (const r of w.runs) w.leave(r); w.runs.clear() }; w.signal?.addEventListener('abort', halt)
   // A round of a game with a calm world for the tester is lost twice at most, and each goal tried once, before it is played in there.
   const helped = () => w.env.CALM === undefined && reads(g, 'CALM'); w.losses = helped() ? 2 : 8
-  const strategies = new Set(o.strategy && o.strategy !== 'all' ? [o.strategy] : ['seek', 'climb', 'monkey']), facts = o.calmed ? [`played with CALM=1, because without it ${o.calmed}`] : []
+  const strategies = new Set(o.strategy && o.strategy !== 'all' ? [o.strategy] : ['seek', 'climb', 'monkey']), calmed = o.calmed ?? way?.calmed, facts = calmed ? [`played with CALM=1, because without it ${calmed}`] : []; if (o.lost) facts.push(o.lost)
   // The pages load while the way is looked for. Where all may be played once more with CALM=1 they wait until that is settled, for their settings are another then.
   // Not where the tester itself plays in pages: a browser each, and those would stand beside them all the time.
   let soon = () => { soon = () => {}; if (w.web && w.exe) { pages(w); ctx.soon?.(w.env) } }
   try {
-    say('starting'); w.lab.fill(!w.blind); if (!helped()) soon(); let base = { events: [], t: 30 }; const first = await Run.open(w, base), zero = await first.link.ask('state'); first.close()
+    say('starting'); w.lab.fill(!w.blind); if (!helped() && !way) soon(); let base = { events: [], t: 30 }; const first = await Run.open(w, base), zero = await first.link.ask('state'); first.close()
     w.bounds = zero.bounds; w.look = zero.look; const names = Object.keys(zero.goals), declared = Object.keys(zero.controls).length > 0, controls = Object.entries(declared ? zero.controls : DEFAULT).map(([name, key]) => ({ name, key })); w.start = zero.player; w.floor = Math.min(zero.player?.[1] ?? 0, ...Object.values(zero.markers).map(m => m[1])) - 15
+    let again; if (way) { say('the way of last time'); try { again = await goAgain(w, way, names, s => hazard(w, s)) } catch (e) { if (!e.crash) throw e; crash(w, e, e.history) } }
+    if (again?.lost) return await playtest(ctx, g, { ...o, again: false, lost: `the way that won last time wins no more (${again.lost}), so another was looked for` })
+    if (way) soon(); if (again) facts.push('the way that won last time still wins, so no other was looked for (--full does)')
     // Same input, same game? In two processes, then once more after going back in one of them.
     const mixed = () => watch(w, base, mashAll(controls), 240), [a, b] = await Promise.all([mixed(), mixed()]), sure = same(a, b)
     if (!sure) w.report('not deterministic', `two runs with the same input differ in: ${differs(a, b).join(', ')}`, { events: [], t: 60 }, 'look for clocks, unseeded random numbers or work that depends on threads')
@@ -557,7 +562,7 @@ export async function playtest(ctx, g, o = {}) {
     if (!model.movers.length && !strategies.has('scripted')) await pressed(1, 90)
     if (!model.movers.length && !strategies.has('scripted')) await waited()
     if (!model.movers.length && !strategies.has('scripted')) await pressed(28, 930)
-    let run = await Run.open(w, base); const done = [], missed = []; w.far = () => `goals reached so far ${done.length}/${names.length}${done.length ? ': ' + done.map(([n, t]) => `${n} at ${secs(t)}`).join(', ') : ''}`; w.closest = { d: Infinity }
+    let run = way && !again ? null : await Run.open(w, again?.history ?? base); const done = [], missed = []; w.far = () => `goals reached so far ${done.length}/${names.length}${done.length ? ': ' + done.map(([n, t]) => `${n} at ${secs(t)}`).join(', ') : ''}`; w.closest = { d: Infinity }
     if (o.script) { say('playing the script'); const s = isFile(o.script) ? fromFile(o.script) : compile(o.script, { look: w.look || undefined }); run.close(); run = await Run.open(w, { events: s.events.filter(e => e.t < 1), t: 1 }); try { await run.follow(s.events.filter(e => e.t >= 1).map(e => ({ ...e, t: e.t - 1 })), s.frames - 1, 30, x => { const bad = hazard(w, x); if (bad) w.report(bad.kind, bad.text, run.history, bad.hint, x); return bad }) } catch (e) { if (!e.crash) throw e; crash(w, e, run.history); run.close(); run = null } }
     if (o.pad) { if (!Object.keys(zero.pads ?? {}).length) throw new Refusal(`${g} says nothing of its gamepad buttons`, 'bind controls with k.bind, or tell them with agent.pad'); w.pad = onPad(zero.controls, zero.pads); facts.push('played on a gamepad') }
     const pilot = new Pilot(w, model, run)
@@ -566,7 +571,7 @@ export async function playtest(ctx, g, o = {}) {
     for (let n = 0; n < order.length; n++) {
       const goal = order[n]
       if (w.findings.some(f => f.kind === 'crash' || f.kind === 'soft lock')) { missed.push(goal); continue }
-      if (pilot.run.state.goals[goal] || pilot.run.met.has(goal)) { done.push([goal, pilot.run.t]); continue }
+      if (again || pilot.run.state.goals[goal] || pilot.run.met.has(goal)) { done.push([goal, again?.at[goal] ?? pilot.run.t]); continue }
       say(`goal "${goal}"`); w.ends = []; w.closest = { d: Infinity }; let via = null; const twin = new Map(), other = s => { const k = Object.keys(s.markers).join('\n'); if (!twin.has(k)) twin.set(k, nearest(goal, Object.keys(s.markers).filter(x => !names.includes(x)))[0] ?? null); return twin.get(k) }, mark = s => s.markers[goal] ?? (other(s) ? (via = other(s), s.markers[via]) : undefined), measured = `${goal} distance` in pilot.run.state.values, distance = s => measured ? s.values[goal + ' distance'] : mark(s) && s.player ? Math.hypot(flat(s.player, mark(s)), Math.max(0, Math.abs(s.player[1] - mark(s)[1]) - 1)) : Infinity, before = w.findings.length, from = pilot.run.t; let r = { why: !strategies.has('seek') && (mark(pilot.run.state) || measured) ? 'nobody walked to it: with this strategy only the given input is played' : 'it has no marker and no value named "' + goal + ' distance" to walk towards' }
       try {
         // Nowhere to go yet: people may want to say something first.
@@ -578,7 +583,7 @@ export async function playtest(ctx, g, o = {}) {
       if (r.done) { done.push([goal, pilot.run.t]); if (via) facts.push(`"${goal}" has no marker of its own name: the tester walked to "${via}"`); continue }
       if (!late.has(goal) && w.findings.length === before && !placed(pilot.run.state, goal) && !pilot.by(goal) && order.slice(n + 1).some(x => !pilot.run.state.goals[x] && placed(pilot.run.state, x))) { late.add(goal); order.push(goal); say(`goal "${goal}" has no place: after the others`); continue }
       // The game has a calm world for the tester: play all of it once more in there.
-      if (!w.findings.length && helped()) { say('once more with CALM=1'); return await playtest(ctx, g, { ...o, env: { ...w.env, CALM: '1' }, calmed: `"${goal}" was not reached${lostText(w.ends)}` }) }
+      if (!w.findings.length && helped()) { say('once more with CALM=1'); return await playtest(ctx, g, { ...o, env: { ...w.env, CALM: '1' }, asked: o.env ?? {}, calmed: `"${goal}" was not reached${lostText(w.ends)}` }) }
       missed.push(goal); const c = w.closest.history || pilot.run.history; if (r.here && pilot.tried) { if (w.tried === pilot.tried) r.why = r.why.replace(`Tried: ${w.tried}`, 'Tried the same as before'); else w.tried = pilot.tried }
       if (w.findings.length === before) { w.report('goal not reached', `"${goal}": ${r.why}${Number.isFinite(w.closest.d) ? `; closest ${w.closest.d.toFixed(1)} m${w.closest.p ? ` at ${at(w.closest.p)}` : ''}` : ''}, tried for ${secs(pilot.run.t - from)}${lostText(w.ends)}`, c, w.ends.length ? calm(g, o.env) : (r.why.startsWith('it has no marker') ? placing(goal, g) : '') + helping(g, goal, r.here, w.helped)); w.helped ||= !w.ends.length }
       else w.findings[before].text += `; goal "${goal}" was not reached`
@@ -655,7 +660,8 @@ export async function playtest(ctx, g, o = {}) {
     const found = w.findings, traced = w.paths && ctx.session.path('playtest', `${g}-paths.txt`); if (traced) writeFileSync(traced, pathsText(g, w, zero, done, missed, found))
     for (const r of w.runs) mistakes(wholeLog(r), w.wrong); const n = w.wrong.size, many = [found.length && `${found.length} finding${found.length > 1 ? 's' : ''}`, n && `${n} mistake${n > 1 ? 's' : ''}`].filter(Boolean).join(' and ')
     const text = `${many ? `FAIL ${g}: ${many}` : `PASS ${g}`}\n${facts.join('; ')}\n` + found.map((f, i) => `${i + 1}. ${f.kind.toUpperCase()} at ${secs(f.history.t)}: ${f.text}${f.more ? ` (${f.more} more)` : ''}\n   hint: ${f.hint}\n   replay: bones play ${g} --script ${rel(f.script)} --frame ${f.history.t}${f.web ? ' --web' : ''}${env}${f.picture ? `\n   picture: ${rel(f.picture)}` : ''}`).join('\n') + (found.length ? '\n' : '') + `best run: ${rel(replay)}${best?.t ? ` (to its end: bones play ${g} --script ${rel(replay)} --frame ${best.t})` : ''}${traced ? `\npaths: ${rel(traced)}` : ''}${many ? '' : dullText(plays)}${w.said ?? ''}${problems(w.wrong)}`
-    return { ok: !found.length && !n, text, images: images.filter(Boolean), findings: found, done, missed, laps, replay: rel(replay), frames: best?.t ?? 0 }
+    const ok = !found.length && !n; if (!way) keepWay(ctx, g, o, ok && won && sure, { events: best.events, t: best.t, env: w.env, calmed })
+    return { ok, text, images: images.filter(Boolean), findings: found, done, missed, laps, replay: rel(replay), frames: best?.t ?? 0 }
   } catch (e) {
     // Stopped by a time limit or by hand: what is known by now is worth having.
     if (e.refusal && w.signal?.aborted && w.far) throw new Refusal(`cancelled after ${Math.round((Date.now() - t0) / 1000)} s; ${w.far()}${w.findings.map(f => `\n${f.kind.toUpperCase()} at ${secs(f.history.t)}: ${f.text}`).join('')}`, 'give it more time; --seconds 20 tries each goal for less')

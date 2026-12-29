@@ -15,8 +15,9 @@ if (process.platform === 'win32') {
   const starter = (cmd, cwd = '.') => {
     const f = isAbsolute(cmd) ? cmd : resolve(String(cwd), cmd)
     // Straight to the compiler: names of tests hold signs that a shell would have to be told about, and tools/blood has no slots to count here.
-    // A test may have put a stand-in of its own there: that one runs as it is. A game in a folder of its own comes here through a link (agent/place.mjs).
-    if (/[\\/]blood$/.test(f) && existsSync(f) && realpathSync(f) === join(import.meta.dirname, 'blood') && first(f) === 'sh' && /BONES_SLOTS/.test(readFileSync(f, 'utf8'))) return ['blood']
+    // By its real path, for a game outside the engine reaches it through a link (agent/place.mjs).
+    // A test may have put a stand-in of its own there: that one runs as it is.
+    if (existsSync(f) && realpathSync(f) === join(import.meta.dirname, 'blood') && first(f) === 'sh' && /BONES_SLOTS/.test(readFileSync(f, 'utf8'))) return ['blood']
     if (/^(\/usr)?\/bin\/(sh|bash|env)$/.test(cmd)) return [cmd.split('/').pop()]
     if (!/[\\/]/.test(cmd) || /\.(exe|com)$/i.test(cmd) || existsSync(f + '.exe') || !existsSync(f)) return [cmd]
     const by = first(f); return by ? [by === 'node' ? process.execPath : by, f.replaceAll('\\', '/')] : [cmd] }

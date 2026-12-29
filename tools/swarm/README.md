@@ -13,7 +13,10 @@ build/swarm --port 24700 --players 5000 --per-address 100 --stats /tmp/stats    
 build/swarm bots key=KEY pid=PID stats=/tmp/stats players=1000 square=500          # build/swarm help: all settings
 build/swarm bots key=KEY players=300 churn=6 weather="120 20 5 1"                  # 120 ms round trip, 20 jitter, 5 % lost, 1 % twice
 build/swarm hostile key=KEY kind=replay
+build/swarm visit url=udp://ADDRESS:PORT key=KEY game=my_world players=30 accounts=SECRET restart=60    # a server of your own, anywhere
 ```
+**`visit`** sends up to 60 players a program into any world at any address, each with an account if you like. With `restart=60` they stand still while you start the server again, and it ends with 1 and names who is not back where they were. No `wss://` natively.
+
 **What makes a run fail** (exit 1): a neighbour who should be seen and is not, is shown where they never were, too far away or long gone; a wave counted
 twice, or lost although no tick was late; a word that is lost, doubled or out of order; a player who ends elsewhere than they believe; too few who get
 in; a dead server; memory above `most_mb=` or growing. Who is missing, shown too long or late to come in goes by the clock: when more than a tenth of
@@ -24,7 +27,7 @@ out, and the server's time and memory are not measured. Written for it, not yet 
 
 **Limits it sets itself.** Linux remembers every connection for up to two minutes, and when that table is full it drops the packets of every program on
 the machine (see [ws](../../engine/ws/README.md)). So no connection is opened while the table is a quarter full, whoever filled it; where it cannot be
-read, each thread opens 5,000 at most. Players and hostile clients go to 127.0.0.1 only. Run floods alone: they disturb other network tests.
+read, each thread opens 5,000 at most. `bots` and `hostile` go to 127.0.0.1 only. Run floods alone: they disturb other network tests.
 If strangers reach your own server, they can fill its table as well, before the server sees any of it: raise `net.netfilter.nf_conntrack_max`,
 watch `nf_conntrack_count`, and limit new connections for each address in the firewall.
 

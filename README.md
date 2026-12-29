@@ -115,7 +115,7 @@ All five are made the same way: you say it in words, the agent writes it, looks 
 ## Quick start
 
 You need macOS on Apple silicon with Xcode's command line tools, Node 20.14 or newer, `cmake`, and LLVM's `lld` for browser builds: `brew install node cmake lld`.
-On Linux: Clang 16 or newer, Node 20.14 or newer, `cmake`, `make`, `lld` 23 for browser builds, `zip` for releases, a Vulkan driver, and the development packages of X11 or Wayland and of sound. On Debian and Ubuntu, before you begin:
+On Linux: Clang 16 or newer, Node 20.14 or newer, `cmake`, `make`, `lld` 23.1.8 or newer for browser builds, `zip` for releases, a Vulkan driver, and the development packages of X11 or Wayland and of sound. On Debian and Ubuntu, before you begin:
 
 ```sh
 sudo apt install git curl clang lld cmake make unzip zip xz-utils binutils pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libudev-dev libdbus-1-dev
@@ -157,35 +157,14 @@ tools/bones preflight my_game          # everything at once before others play i
 tools/pack.sh my_game                  # an app, and a zip for any static web host
 ```
 
-16 kinds are there to copy, each a small complete game: `first` and `third` person, `side`, `top`, `boat`, `flight`, `race`, `tiles` (2D), `rogue` and `platform` (2D, with levels made anew from a text and a seed), `blocks` (voxels to dig and blow up), `click` (mouse), `split` (two to four at one screen), `coop` (two players over the network), `party` (up to sixteen who come by one link) and `world` (many, on a server).
+16 kinds are there to copy, each a small complete game: `first` and `third` person, `side`, `top`, `boat`, `flight`, `race`, `tiles` (2D), `rogue` and `platform` (2D, with levels made anew from a text and a seed), `blocks` (voxels to dig and blow up), `click` (mouse), `split` (two to four at one screen), `coop` (two players over the network), `party` (up to sixteen who come by one link) and `world` (many, on a server; `--walk click` for one walked with clicks).
 Without `--kind` you get the starter, below. With `--empty` you get the same kind with nothing of its game in it, for an idea of your own: `tools/bones new my_idea --kind top --empty`. `tools/bones guide "your idea in your own words"` says which kind to take and what comes next.
 
 <a id="updating-from-020"></a>
 
 ### Updating
 
-```sh
-git pull
-sh tools/fetch-native.sh   # only from 0.4 or older: moves SDL3 to its new place
-tools/blood pkg fetch      # the libraries of the new version
-tools/blood check
-```
-
-- **Build your game again** afterwards, for browsers too: more speed comes with the build, not with the checkout. If friends play it together, raise `version` in its `net.RoomDesc` before you put the new build out, or old and new builds meet in one room and drift apart.
-- **Publish all of `build/web/GAME`**, the new folder `fonts/` too: some letters lie there now and are fetched when they are first drawn.
-- **From 0.8.0** `tools/bones check` names the lines that `package.blood` lacks, mostly `Dep { name: "input" }`: the new Blood wants every package named whose types you touch. A server's world is brought over once: [how](engine/realm/README.md#the-tool-toolsrealm-data). Record replays again: some functions of the compiler's library give other last bits.
-- **From 0.7.0** also:
-  - Record again what you play back, and raise `RoomDesc.version` and `RealmDesc.version`: contacts, joints and some functions of the compiler's library give other bits, so replays, snapshots and rooms of 0.7 do not go on.
-  - Look at your game once, for it looks better without being asked. What shall stay as it was, one word each: `cover none` (bare ground), `sky black=1` (nights as dark as before), `materials=1` in a model recipe.
-  - Drive a page over `BONES_LINK` with your own tool? Build it with `BONES_AGENT=1`: a plain build leaves that part out.
-- **From 0.6.0** also look at lakes wider than 300 m, which are a sea now, and raise `version` in `net.RoomDesc` as said above. A shader of your own that calls `bones_shaped` or `bones_decals` between `//#more` and `//#end` needs `//#shaped` or `//#decals` there now ([why](engine/rhi/README.md#parts-of-a-shader-for-later)).
-- **From 0.5 or older, record again** what you play back: recorded runs, and partners in `rollback`, do not agree with builds of 0.6.0 and later, for the compiler's library works out the lengths of vectors more exactly since then.
-- **What your game may have to change** stands under Changed and Removed of each version in the [changelog](CHANGELOG.md), with what to do.
-- **The compiler: `blood toolchain install 0.0.26`** (about 230 MB, into `~/.blood/toolchains`). `workspace.blood` names Blood 0.0.26, and a `blood` of another version then starts that one, in this folder only; your default stays.
-- **Without that command**, `blood` asks in a terminal whether it may fetch it, and where nobody can answer, as with an agent or in CI, it stops and names the version it lacks. `BLOOD_TOOLCHAIN_AUTO=1` lets it fetch without asking.
-- **One compiler takes one version of Bones.** A checkout of 0.8.0 needs Blood 0.0.25: `BLOOD_TOOLCHAIN=0.0.25 tools/blood check`, if 0.0.26 is your default; 0.7.0 and 0.6.0 need 0.0.23.
-- **Games made by `tools/bones new`** stand in `games/` and use the compiler and the lock of the checkout.
-- **A project in a folder of its own** has a lock of its own: run `blood toolchain use 0.0.26` there, then `blood pkg lock`. Where its `package.blood` takes packages of Bones by a git tag, write the new tag there first; nothing else changes it.
+`git pull`, `tools/blood pkg fetch`, `tools/blood check`, then build your game again. What your game may have to change, each with before and after: [UPGRADE.md](UPGRADE.md). The compiler of the new version comes by itself.
 
 ## Use it with your agent
 
@@ -245,7 +224,7 @@ replays, playtests and rollback need. [A complete small game](skills/bones/refer
 
 ## Features
 
-**A library to start from**: 97 models, 70 materials, 46 effects and 124 sounds in [`library/`](library), each a short text you may change. Ask for them in everyday words:
+**A library to start from**: 97 models, 70 materials, 46 effects, 124 sounds and 6 tunes in [`library/`](library), each a short text you may change. Ask for them in everyday words:
 
 ```sh
 tools/bones assets search "something to sit on"
@@ -277,7 +256,7 @@ Each name links to a README with the API by example, and with measured costs and
 - **[gen](engine/gen/README.md)**: levels for 2D games from a short text and a seed, seen from above or from the side: rooms with a purpose, keys before their locks, caves, farms, platform levels. Every level is played before you get it.
 - **[pieces](engine/pieces/README.md)**: towns, castles and stations from pieces that fit together. A set of pieces is a text you write; every place has a way to its top, and players build on while the game runs.
 - **[worlds](engine/worlds/README.md)**: one map of a finite land that every maker reads and writes: places by wish, claims, roads with bridges, villages on land that is there. And [a land without an end](engine/worlds/ENDLESS.md), made round the player while they walk, with regions, roads and places, to dig in and to fell trees: [`show_endless`](games/show_endless).
-- **[dungeon](engine/dungeon/README.md)**: levels under a roof from a recipe or a sentence: crypt, sewer, mine, bunker or space station, with storeys, locks and keys, foes and lamps. Rooms drawn by hand in letters may stand in it, and a gate leads in from a land. [`isle_demo`](games/isle_demo) has an island, a village and a crypt on one map.
+- **[dungeon](engine/dungeon/README.md)**: levels under a roof from a recipe or a sentence: crypt, sewer, mine, bunker or space station, plain or `grand`, with storeys, locks and keys, foes and lamps. Rooms drawn by hand in letters may stand in it, and a gate leads in from a land. [`isle_demo`](games/isle_demo) has an island, a village and a crypt on one map.
 - **[survey](engine/survey/README.md)**: many seeds of any of these makers in one sheet, walked by a body, and in words what is wrong and what is dull: `tools/bones world many "river village"`. [surveyed](engine/surveyed/README.md) puts them into its form.
 - **[floorplan](engine/floorplan/README.md)**: a drawing of a floor plan read into walls, doors and rooms, then built as a house to walk through.
 - **[plans](engine/plans/README.md)**: such a plan as plain numbers, shared by `floorplan` and `town`.
@@ -312,7 +291,7 @@ Each name links to a README with the API by example, and with measured costs and
 - **[fluid](engine/fluid/README.md)**: water, honey, mud, lava, sand and snow to pour; smoke and fire; fur.
 
 ### Audio
-- **[mixer](engine/mixer/README.md)**: sounds from words, footsteps and impacts by material, engines, composed music that follows the action, sound with a place in the world, rooms, buses, and analysis in words and pictures for agents that cannot hear.
+- **[mixer](engine/mixer/README.md)**: sounds from words, footsteps and impacts by material, engines, composed music that follows the action, tunes as text, recorded voices with lips that move, sound with a place in the world, rooms, buses, and analysis in words and pictures for agents that cannot hear.
 
 ### UI and 2D
 - **[video](engine/video/README.md)**: films from files, as an opening, as a cutscene with subtitles, on a television in the world or in a page; `tools/bones video add film.mov my_game` makes what plays in every browser and on every system. A game without one carries nothing of it.
@@ -408,9 +387,10 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). The first pa
 | Linux, x86-64 and arm64 | Native: every demo runs on an NVIDIA GB10 (arm64) through Vulkan, most were also run on an RTX 5090 (x86-64), and the twelve starters on an old Radeon Vega, where automatic quality makes 3D games fit. Almost all without a screen so far. Most run in Chromium there too: [docs/LINUX.md](docs/LINUX.md). |
 | Windows, x86-64 | New: tried on two PCs through Vulkan, Windows 10 with an RTX 5080 and Windows 11 with a Radeon RX 6600M. Games are built for it on Linux; there is no Bones to install there yet: [docs/WINDOWS.md](docs/WINDOWS.md). |
 | Browser: Safari | In Safari 27.3 on macOS 27.3 (M4 Max) `start_world`, `start_coop` and `start_split` showed their title screens through WebGPU, with four threads and without a GPU error, at 49 to 53 frames a second; nobody has played a game there. The five demos of the web site ran on their first and second visit at 55 to 60 ([docs/perf/safari-mac.md](docs/perf/safari-mac.md)). In its engine, WebKit, eight demos that the web site showed before 0.5 ran on macOS 27 (M4 Max) without a GPU error. **The first visit is slow**: Safari compiles shaders one at a time. In its engine on a Mac mini M4 the first picture of `start_third` came after 12 to 17 s, with 0.7.0 as with 0.8, and after 1.0 s at later visits ([more](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#the-first-visit-in-safaris-engine)); on a busy Mac it can take a minute. |
-| Browsers without WebGPU | Experimental, through WebGL2. 2D games and menus (`sprite`, `ui`) look the same. Every starter and show game runs. The grass that `cover` gives a scene grows there too; that of `foliage`, fluids and bounced light are left out. On a computer without a graphics card they run small and slow: 3D starters show 2 to 14 pictures a second (Chromium, the processor of an M4, 1280x720). Tried in Chromium, in part in Safari 27 on a Mac and on a simulated iPhone; no real phone yet. [The list](engine/rhi/README.md#browsers-without-webgpu) |
+| Browsers without WebGPU | Experimental, through WebGL2. 2D games and menus (`sprite`, `ui`) look the same. Every starter and show game runs. The grass that `cover` gives a scene grows there too; that of `foliage`, fluids and bounced light are left out. On a computer without a graphics card they run small and slow: 3D starters show 2 to 14 pictures a second (Chromium, the processor of an M4, 1280x720). Tried in Chromium, in part in Safari 27 on a Mac and on a simulated iPhone. [The list](engine/rhi/README.md#browsers-without-webgpu) |
 | Browser: Firefox | On Windows, with Firefox 162 and an RTX 5080, the five demos of the web site ran without a GPU error, and they came up on Linux too (Firefox 162, RTX 5090). It compiles shaders one after another at every visit, so with 0.5.0 the first picture of a 3D game could take 10 to 40 seconds there ([docs/perf/windows-browsers.md](docs/perf/windows-browsers.md)). Since 0.6.0 it makes first what is drawn: on Linux with an RTX 5090 the starter shows its first picture after 6.1 instead of 6.7 s, `start_blocks` after 5.0 instead of 6.8. On Windows with an RTX 5080 (Firefox 150) it is 12.6 instead of 17.6 s, and 8.3 instead of 19.2; what is left is compiled while the game runs, which then halts for up to 3 s at a time. Games that talk to others while nobody sees their page have a mend for Firefox that nobody has tried there yet. |
-| iPhone, iPad, Android | New: `tools/bones phone` makes an app of a game, starts it and writes the file for the shop; you upload it. Tried in Apple's simulator and Google's emulator, and on one real Android phone, where a flat game is fast and a 3D starter reaches 5 pictures a second; one iPhone has run two games: [docs/PHONES.md](docs/PHONES.md), [Android](docs/PHONES_ANDROID.md). |
+| Browser on a phone | New: flat games run at 60 pictures a second on an iPhone 15 Pro Max and on an Android phone of the middle class. A village in 3D reaches 60 and 21 with the plainer light that weak cards get by themselves. The first visit takes 13 s in Safari, later ones under a second. What a game must do there: `tools/bones guide phones`. Other phones are untried. |
+| iPhone, iPad, Android: apps | `tools/bones phone` makes an app of a game, starts it and writes the file for the shop; you upload it. Tried in Apple's simulator and Google's emulator, and on one real Android phone, where a flat game is fast and a 3D starter reaches 5 pictures a second; one iPhone has run two games: [docs/PHONES.md](docs/PHONES.md), [Android](docs/PHONES_ANDROID.md). |
 | Consoles | No. |
 
 ## Numbers
@@ -455,7 +435,7 @@ With next to nothing on the screen the browser's own work decides, and nobody ca
 - Audio has been checked by analysis, never by ear.
 - Play across the internet needs a relay that you run ([tools/relay](tools/relay)), whose packets are signed, not encrypted, an invitation between two networks that let direct lines through, or a world server ([realm](engine/realm/README.md)), whose packets are. Two physical machines have not been tried.
 - Only browsers of the Chromium family, with WebGPU and a graphics card, leave out of the light shader what a scene does not use; Safari and Firefox draw with all of it.
-- Generated people can be low-poly, painted or realistic. Realistic faces are good at the distance of a conversation, not in a close-up. Voices are babble with the melody of the sentence, not words.
+- Generated people can be low-poly, painted or realistic. Realistic faces are good at the distance of a conversation, not in a close-up. Voices that Bones makes are babble with the melody of the sentence, not words: words come from your recordings, and their lips are guessed from the sound.
 - The `describe` functions know a fixed set of words and skip the others, and say so.
 - The first start of a game on a busy Mac can wait a minute or more while the system compiles shaders. The tools say what they wait for; later starts take seconds.
 - Gamepads were tried as devices made of software only, never with a real one: [Controllers](docs/CONTROLLERS.md) has ten minutes for whoever has a pad.

@@ -1,0 +1,380 @@
+namespace sculpt
+
+// Heads that move: `head … moves`. The rows of a figure's own skin follow its lids and lips, run on into the mouth and behind the lids, and every corner knows
+// the joints that pull it. So such a head keeps that skin instead of a net of its own, with fewer triangles but no new corners, and is painted as every other
+// head. Its eyes are balls that turn, and in its mouth are teeth and a tongue. What moves it is `anim.FaceRig`, as in every figure of Bones.
+
+/// What a triangle of such a head belongs to.
+const SKIN: u32 = 1
+const EYE: u32 = 2
+const TOOTH: u32 = 3
+const TONGUE: u32 = 4
+/// The skin of a head as the figure came with it, one corner for each place that moves by itself.
+struct Living {
+    /// Which part of the recipe it is; -1: none.
+    part: i32 = -1
+    p: Vec<math.Vec3> = []
+    n: Vec<math.Vec3> = []
+    tone: Vec<math.Vec3> = []
+    joints: Vec<[u32; 4]> = []
+    weights: Vec<[f32; 4]> = []
+    /// How much of the finer shape may show in the relief: nothing at the rims of lids and lips, where two sides of it lie close together.
+    free: Vec<f32> = []
+    /// 1 at the very rim of a lid, 0 one row of the skin away from it: there the lashes are.
+    lash: Vec<f32> = []
+    /// 1 for what lies behind lips and lids: it has the colour that it came with.
+    inner: Vec<f32> = []
+    /// Whether it lies far inside the head, as the end of an ear does.
+    deep: Vec<bool> = []
+    /// Lids turn round a ball: with fewer corners it would come through them.
+    lid: Vec<bool> = []
+    tri: Vec<u32> = []
+    lane: Vec<u32> = []
+    /// Per corner the same.
+    kind: Vec<u32> = []
+    /// Per corner of a triangle how light falls there: where skin lies folded onto itself, each side has its own.
+    lit: Vec<math.Vec3> = []
+    /// Per corner the first triangle corner there, per triangle corner the next.
+    hang: Vec<u32> = []
+    link: Vec<u32> = []
+    /// Corners by their place, those with the same key behind one another.
+    first: Map<u64, u32> = Map.new()
+    next: Vec<u32> = []
+    /// Triangles by the cells that they touch.
+    cells: Map<u64, Vec<u32>> = Map.new()
+}
+/// A place on that skin: where, how it looks there, and what it is.
+@derive(Copy) struct OnFace { at: math.Vec3, n: math.Vec3, tone: math.Vec3, free: f32, inner: f32, lash: f32 }
+fn moves_face(name: str) -> bool { name == "jaw" || name == "tongue" || ["eye", "lid", "lip", "brow", "cheek", "nose"].any({ w => name.starts_with(w) }) }
+fn exact(p: math.Vec3) -> u64 { p.x.to_bits().to_u64() << 32 ^ p.y.to_bits().to_u64() << 11 ^ p.z.to_bits().to_u64() }
+/// Cells of 5 mm; a triangle stands in all that lie within 2 mm of it.
+fn face_cell(x: f32, y: f32, z: f32) -> u64 { ((x * 200.0).floor() + 4096.0).to_u64() << 40 | ((y * 200.0).floor() + 4096.0).to_u64() << 20 | ((z * 200.0).floor() + 4096.0).to_u64() }
+fn Recipe.lives(r: Recipe, k: u64) -> bool { r.alive.part == k.to_i32() }
+
+/// Takes the head out of the body, once the whole text is read.
+fn Recipe.enliven(mut r: Recipe) {
+    if !r.look.moves || r.look.part < 0 || r.alive.part >= 0 { return }
+    let k = r.look.part.to_u64()
+    let down: f32 = 0.02
+    for l in r.parts[k].lumps { if l.own == -2 { down = l.size.y } }
+    if r.body is .Some(b) { r.alive = b.living(r.hairs, down); r.alive.part = k.to_i32() }
+}
+/// Why the figure has no face that could move; empty when it has.
+fn Body.stiff_face(b: Body) -> str {
+    for n in ["jaw", "eye_r", "eye_l", "lid_r", "lid_low_r", "lip_up", "lip_down"] { if b.joint(n, "") < 0 { return "`moves` needs a figure of Bones, `body age=40 …`: this one has no joint `$n`" } }
+    ""
+}
+fn Body.living(b: Body, hairs: [Hair], down: f32) -> Living {
+    let o = Living {}
+    let .Some(k) = b.skull else { return o }
+    let low = k.neck - down
+    let (names, first) = (b.names.clone(), Map.new<u64, u32>())
+    let lids = [n.starts_with("lid") for n in names]
+    let mouth = [n == "head" || n == "jaw" || n == "tongue" for n in names]
+    let link: Vec<u32> = []
+    for g in b.m.meshes {
+        let kind = mesh_kind(b.m, g)
+        if kind == 2 || g.joints.len() < g.vertex_count() * 4 { continue }
+        let most = Vec.filled(g.vertex_count(), 0u64)
+        let (blinks, licks) = (false, false)
+        for i in 0..g.vertex_count() {
+            let z: u64 = 0
+            for y in 1..4u64 { if g.weights[i * 4 + y] > g.weights[i * 4 + z] { z = y } }
+            most[i] = g.joints[i * 4 + z].to_u64()
+            if lids[most[i]] { blinks = true }
+            if names[most[i]] == "tongue" { licks = true }
+        }
+        let lane = if kind == 1 { EYE } else if blinks { SKIN } else if licks { TONGUE } else { TOOTH }
+        // Corners that lie on one place and move together are one.
+        let to: Vec<u32> = Vec.filled(g.vertex_count(), NONE)
+        for f in 0..g.idx.len() / 3 {
+            let c = [g.idx[f * 3].to_u64(), g.idx[f * 3 + 1].to_u64(), g.idx[f * 3 + 2].to_u64()]
+            if lane >= TOOTH && !c.all({ i => mouth[most[i]] && g.at(i).y > k.neck }) { continue }
+            if lane == SKIN && c.all({ i => g.at(i).y < low }) { continue }
+            let v: [u32; 3] = [NONE; 3]
+            for x in 0..3u64 {
+                let i = c[x]
+                if to[i] == NONE {
+                    let (p, j, w): (math.Vec3, [u32; 4], [f32; 4]) = (g.at(i), [0u32; 4], [0.0; 4])
+                    for z in 0..4u64 { j[z] = g.joints[i * 4 + z]; w[z] = g.weights[i * 4 + z] }
+                    let e = first.lookup(exact(p)) ?? NONE
+                    while e != NONE && !(o.p[e.to_u64()] == p && o.joints[e.to_u64()] == j && [0u64, 1, 2, 3].all({ z => (o.weights[e.to_u64()][z] - w[z]).abs() < 0.0001 })) { e = link[e.to_u64()] }
+                    if e == NONE {
+                        e = o.p.len().to_u32()
+                        o.p.push(p)
+                        o.n.push(math.Vec3.ZERO)
+                        o.joints.push(j)
+                        o.weights.push(w)
+                        o.tone.push(if g.color.len() > i * 4 + 2 { v3(g.color[i * 4], g.color[i * 4 + 1], g.color[i * 4 + 2]) } else { k.tone })
+                        let blink: f32 = 0.0
+                        for z in 0..4u64 { if lids[j[z].to_u64()] { blink += w[z] } }
+                        o.lid.push(lane == SKIN && blink > 0.02)
+                        link.push(first.lookup(exact(p)) ?? NONE)
+                        first.insert(exact(p), e)
+                    }
+                    o.n[e.to_u64()] = o.n[e.to_u64()].add(g.normal_at(i))
+                    to[i] = e
+                }
+                v[x] = to[i]
+            }
+            if v[0] == v[1] || v[1] == v[2] || v[2] == v[0] { continue }
+            for x in v { o.tri.push(x) }
+            o.lane.push(lane)
+        }
+    }
+    for n in mut o.n { n = n.normalize_or_zero() }
+    o.closed_below(low)
+    o.behind(b, k)
+    // Under hair the skin sinks away, as that of other heads does.
+    let skin = Vec.filled(o.p.len(), false)
+    for c in 0..o.tri.len() { if o.lane[c / 3] == SKIN { skin[o.tri[c].to_u64()] = true } }
+    for i in 0..o.p.len() { if skin[i] && o.inner[i] == 0.0 {
+        let q = o.p[i].sub(k.at).scale(1.0 / k.h)
+        let deep: f32 = 0.0
+        for h in hairs { deep = deep.max(smooth(0.001, 0.011, h.edge(q))) }
+        o.p[i] = o.p[i].sub(o.n[i].scale(0.003 * deep))
+    } }
+    o.sorted()
+    o
+}
+/// Closes the neck where it was cut.
+fn Living.closed_below(mut o: Living, low: f32) {
+    let edges: Map<u64, bool> = Map.new()
+    for f in 0..o.lane.len() { if o.lane[f] == SKIN { for c in f * 3..f * 3 + 3 { edges.insert(o.tri[c].to_u64() << 32 | o.tri[near(c, 1)].to_u64(), true) } } }
+    let (rim, mid): (Vec<(u32, u32)>, math.Vec3) = ([], math.Vec3.ZERO)
+    for f in 0..o.lane.len() { if o.lane[f] == SKIN { for c in f * 3..f * 3 + 3 {
+        let (x, y) = (o.tri[c], o.tri[near(c, 1)])
+        if o.p[x.to_u64()].y < low + 0.03 && !edges.contains(y.to_u64() << 32 | x.to_u64()) { rim.push((x, y)); mid = mid.add(o.p[x.to_u64()]) }
+    } } }
+    if rim.len() < 3 { return }
+    let i = rim[0].0.to_u64()
+    let m = o.p.len().to_u32()
+    o.p.push(mid.scale(1.0 / rim.len().to_f32()))
+    o.n.push(v3(0.0, -1.0, 0.0))
+    o.tone.push(o.tone[i])
+    o.joints.push(o.joints[i])
+    o.weights.push(o.weights[i])
+    o.lid.push(false)
+    for e in rim { o.tri.push(e.1); o.tri.push(e.0); o.tri.push(m); o.lane.push(SKIN) }
+}
+/// Which corners lie behind lips and lids, and how free the relief is near them.
+fn Living.behind(mut o: Living, b: Body, k: Skull) {
+    let off = [b.away(p) for p in o.p]
+    o.deep = [d < -0.004 for d in off]
+    // From the depth of mouth and eye outwards to their rims. A crease is a hollow too, but nothing leads into it; ears and the neck end inside where nobody looks.
+    o.inner = Vec.filled(o.p.len(), 0.0f32)
+    for i in 0..o.p.len() {
+        let q = o.p[i].sub(k.at).scale(1.0 / k.h)
+        if off[i] < -0.0022 && q.x.abs() < 0.056 && q.z < -0.018 && q.y > -0.006 && q.y < 0.105 { o.inner[i] = 1.0 }
+    }
+    let more = true
+    while more {
+        more = false
+        for c in 0..o.tri.len() {
+            let (i, j) = (o.tri[c].to_u64(), o.tri[near(c, 1)].to_u64())
+            if o.inner[i] == o.inner[j] { continue }
+            let to = if o.inner[i] == 0.0 { i } else { j }
+            if off[to] < -0.0008 { o.inner[to] = 1.0; more = true }
+        }
+    }
+    o.free = [if o.inner[i] > 0.0 || o.deep[i] { 0.0f32 } else { 1.0 } for i in 0..o.p.len()]
+    o.lash = Vec.filled(o.p.len(), 0.0f32)
+    for ring in 0..2u32 {
+        let was = o.free.clone()
+        for c in 0..o.tri.len() {
+            let i = o.tri[c].to_u64()
+            if ring == 0 && o.lid[i] && o.inner[i] == 0.0 && (o.inner[o.tri[near(c, 1)].to_u64()] > 0.0 || o.inner[o.tri[near(c, 2)].to_u64()] > 0.0) { o.lash[i] = 1.0 }
+            for j in [o.tri[near(c, 1)].to_u64(), o.tri[near(c, 2)].to_u64()] { if was[j] == 0.0 { o.free[i] = o.free[i].min(if ring == 0 { 0.0 } else { 0.5 }) } }
+        }
+    }
+    for i in 0..o.p.len() { if v3(o.p[i].x.abs(), o.p[i].y, o.p[i].z).distance(k.eye) < k.r + 0.0012 { o.free[i] = 0.0 } }
+}
+/// Makes corners and triangles ready to be found.
+fn Living.sorted(mut o: Living) {
+    o.first = Map.new()
+    o.next = []
+    o.kind = Vec.filled(o.p.len(), SKIN)
+    for c in 0..o.tri.len() { o.kind[o.tri[c].to_u64()] = o.lane[c / 3] }
+    for i in 0..o.p.len() {
+        o.next.push(o.first.lookup(exact(o.p[i])) ?? NONE)
+        o.first.insert(exact(o.p[i]), i.to_u32())
+    }
+    o.hang = Vec.filled(o.p.len(), NONE)
+    o.link = Vec.filled(o.tri.len(), NONE)
+    for c in 0..o.tri.len() { let v = o.tri[c].to_u64(); o.link[c] = o.hang[v]; o.hang[v] = c.to_u32() }
+    o.lit = [o.light(o.tri[c], o.way(c / 3)) for c in 0..o.tri.len()]
+    let wide: f32 = 0.002
+    for f in 0..o.lane.len() {
+        let (a, b, c) = (o.p[o.tri[f * 3].to_u64()], o.p[o.tri[f * 3 + 1].to_u64()], o.p[o.tri[f * 3 + 2].to_u64()])
+        let (l, h) = (a.min(b).min(c).sub(math.Vec3.splat(wide)), a.max(b).max(c).add(math.Vec3.splat(wide)))
+        let x = l.x
+        while x < h.x + 0.005 {
+            let y = l.y
+            while y < h.y + 0.005 {
+                let z = l.z
+                while z < h.z + 0.005 {
+                    let key = face_cell(x, y, z)
+                    let q = o.cells.lookup(key) ?? []
+                    q.push(f.to_u32())
+                    o.cells.insert(key, move q)
+                    z += 0.005
+                }
+                y += 0.005
+            }
+            x += 0.005
+        }
+    }
+}
+fn Living.way(o: Living, f: u64) -> math.Vec3 {
+    let a = o.p[o.tri[f * 3].to_u64()]
+    o.p[o.tri[f * 3 + 1].to_u64()].sub(a).cross(o.p[o.tri[f * 3 + 2].to_u64()].sub(a)).normalize_or_zero()
+}
+/// The normal at corner `v` for a triangle that looks along `n`.
+fn Living.light(o: Living, v: u32, n: math.Vec3) -> math.Vec3 {
+    if o.n[v.to_u64()].dot(n) > 0.5 { return o.n[v.to_u64()] }
+    let (sum, c) = (n.scale(0.001), o.hang[v.to_u64()])
+    while c != NONE { let w = o.way(c.to_u64() / 3); if w.dot(n) > 0.5 { sum = sum.add(w) }; c = o.link[c.to_u64()] }
+    sum.normalize_or_zero()
+}
+/// The corner at exactly this place, that of two which looks more along `n`; NONE if there is none.
+fn Living.corner(o: Living, p: math.Vec3, n: math.Vec3) -> u32 {
+    let (i, best, most) = (o.first.lookup(exact(p)) ?? NONE, NONE, -9.0f32)
+    while i != NONE {
+        if o.p[i.to_u64()] == p { let d = o.n[i.to_u64()].dot(n); if d > most { most = d; best = i } }
+        i = o.next[i.to_u64()]
+    }
+    best
+}
+/// The nearest place of the skin, or of what else `lane` is, that looks about the same way.
+fn Living.nearest(o: Living, p: math.Vec3, n: math.Vec3, lane: u32) -> Option<OnFace> {
+    if o.cells.get_view(face_cell(p.x, p.y, p.z)) is .Some(some) { if o.among(some.view_of(), p, n, lane) is .Some(q) { return .Some(q) } }
+    // A wide triangle may lie farther off than the cells tell.
+    o.among([f.to_u32() for f in 0..o.lane.len()], p, n, lane)
+}
+fn Living.among(o: Living, some: [u32], p: math.Vec3, n: math.Vec3, lane: u32) -> Option<OnFace> {
+    let (best, who, u, v) = (1.0e9f32, NONE, 0.0f32, 0.0f32)
+    for f in some {
+        let i = f.to_u64() * 3
+        if o.lane[f.to_u64()] != lane { continue }
+        let (a, b, c) = (o.p[o.tri[i].to_u64()], o.p[o.tri[i + 1].to_u64()], o.p[o.tri[i + 2].to_u64()])
+        let q = on_tri(b.sub(a), c.sub(a), p.sub(a))
+        // Lips and lids have two sides close together: looking the other way is as bad as 6 mm.
+        let away = 1.0 - b.sub(a).cross(c.sub(a)).normalize_or_zero().dot(n)
+        let d = q.0 + away * away * 0.000009
+        if d < best { best = d; who = f; u = q.1; v = q.2 }
+    }
+    if who == NONE { return .None }
+    let e = who.to_u64() * 3
+    let (i, j, k) = (o.tri[who.to_u64() * 3].to_u64(), o.tri[who.to_u64() * 3 + 1].to_u64(), o.tri[who.to_u64() * 3 + 2].to_u64())
+    let w = 1.0 - u - v
+    .Some(OnFace { at: o.p[i].scale(w).add(o.p[j].scale(u)).add(o.p[k].scale(v)), n: o.lit[e].scale(w).add(o.lit[e + 1].scale(u)).add(o.lit[e + 2].scale(v)).normalize_or_zero(), tone: o.tone[i].scale(w).add(o.tone[j].scale(u)).add(o.tone[k].scale(v)), free: o.free[i] * w + o.free[j] * u + o.free[k] * v, inner: o.inner[i] * w + o.inner[j] * u + o.inner[k] * v, lash: o.lash[i] * w + o.lash[j] * u + o.lash[k] * v })
+}
+/// The skin of a living head, ready to be made of fewer triangles: corners go, but none is moved, so each keeps the joints it came with.
+fn Recipe.face_thinnable(r: Recipe, k: u64) -> Thin {
+    let o = r.alive
+    let lax: Vec<f32> = []
+    // Rims are looked at first. What lies behind them may be off, but not so far that it comes to lie before the teeth.
+    for i in 0..o.p.len() { lax.push(r.care(k, o.p[i]) * 0.6 * if o.inner[i] > 0.0 { 1.5 } else if o.deep[i] { 5.0 } else if o.free[i] < 1.0 { 0.5 } else { 1.0 }) }
+    // Between the skin and what lies behind it runs a line that stays: the rim of a lip or lid.
+    let zone = [o.lane[f] * 2 + if [0u64, 1, 2].all({ x => o.inner[o.tri[f * 3 + x].to_u64()] > 0.0 }) { 1 } else { 0 } for f in 0..o.lane.len()]
+    let t = Thin.of(o.p, o.tri, [], zone, lax)
+    // The rims of the lips stay as they are too, or a smile folds them.
+    t.held = [o.lid[i] || (o.kind[i] == SKIN && o.free[i] == 0.0 && o.inner[i] == 0.0 && !o.deep[i]) for i in 0..o.p.len()]
+    t.ends = true
+    t
+}
+/// The normals of its corners: those of the figure, for the shape as a whole knows nothing of the inside of a mouth.
+fn Recipe.face_normals(r: Recipe, s: model.Solid) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for c in 0..s.idx.len() {
+        let way = s.normal(c / 3)
+        let i = r.alive.corner(s.p[s.idx[c].to_u64()], way)
+        out.push(if i == NONE { way } else { r.alive.light(i, way) })
+    }
+    out
+}
+/// The joints and weights of a corner: its own if it is one of the head's, else those of the nearest place that looks the same way.
+fn Recipe.face_held(r: Recipe, b: Body, p: math.Vec3, n: math.Vec3) -> ([u32; 4], [f32; 4]) {
+    let i = r.alive.corner(p, n)
+    if i == NONE { return b.held(p) }
+    (r.alive.joints[i.to_u64()], r.alive.weights[i.to_u64()])
+}
+/// What hair and beard hang on: hair on the head, a beard on the jaw and the lips below it, and none of it on a lid or an eye.
+fn Recipe.hair_held(r: Recipe, b: Body, p: math.Vec3, beard: bool) -> ([u32; 4], [f32; 4]) {
+    let o = r.alive
+    let (best, at) = (1.0e9f32, 0u64)
+    for i in 0..o.p.len() { if o.kind[i] == SKIN && o.inner[i] == 0.0 { let d = o.p[i].distance_sq(p); if d < best { best = d; at = i } } }
+    let (j, w) = (o.joints[at], o.weights[at])
+    let head = b.joint("head", "").to_u32()
+    for z in 0..4u64 { let n = b.names[j[z].to_u64()]; if w[z] > 0.0 && moves_face(n) && !(beard && (n == "jaw" || n.starts_with("lip"))) { j[z] = head } }
+    (j, w)
+}
+/// What a collar or a hood hangs on. The skin next to it may belong to the jaw, but cloth does not talk.
+fn Recipe.worn_held(r: Recipe, b: Body, p: math.Vec3) -> ([u32; 4], [f32; 4]) {
+    let q = b.held(p)
+    if r.alive.part < 0 { return q }
+    calm(q, [moves_face(n) for n in b.names], b.joint("head", "").to_u32())
+}
+/// The shares of the joints of a face go to the head.
+fn calm(q: ([u32; 4], [f32; 4]), of_face: [bool], head: u32) -> ([u32; 4], [f32; 4]) {
+    let (j, w) = q
+    let (sum, to) = (0.0f32, 4u64)
+    for z in 0..4u64 { if of_face[j[z].to_u64()] { sum += w[z]; w[z] = 0.0; j[z] = 0 } }
+    if sum <= 0.0 { return q }
+    for z in 0..4u64 { if w[z] > 0.0 && j[z] == head { to = z } }
+    for z in 0..4u64 { if to == 4 && w[z] == 0.0 { to = z } }
+    j[to] = head
+    w[to] += sum
+    (j, w)
+}
+/// Far away a face is still: its joints hand over to the head.
+fn Recipe.calmed(r: Recipe, mut m: geo.Model) {
+    if r.alive.part < 0 || m.skeletons.is_empty() { return }
+    let names = [m.nodes[j.to_u64()].name.clone() for j in m.skeletons[0].joints]
+    let head: u32 = 0
+    for i in 0..names.len() { if names[i] == "head" { head = i.to_u32() } }
+    let of_face = [moves_face(n) for n in names]
+    for g in mut m.meshes { for i in 0..g.joints.len() / 4 {
+        let c = i * 4
+        let (j, w) = calm(([g.joints[c], g.joints[c + 1], g.joints[c + 2], g.joints[c + 3]], [g.weights[c], g.weights[c + 1], g.weights[c + 2], g.weights[c + 3]]), of_face, head)
+        for z in 0..4u64 { g.joints[c + z] = j[z]; g.weights[c + z] = w[z] }
+    } }
+}
+/// Where the texel in the middle of `p` lies on such a head, and what it is.
+fn Recipe.face_spot(r: Recipe, k: u64, corner: math.Vec3, at: Spot, dot: f32) -> Spot {
+    let o = at
+    let i = r.alive.corner(corner, at.s)
+    if i == NONE { return o }
+    let lane = r.alive.kind[i.to_u64()]
+    o.lane = lane
+    let .Some(q) = r.alive.nearest(at.e, at.s, lane) else { return o }
+    o.e = q.at
+    o.own = q.n
+    o.fine = q.n
+    o.tone = q.tone
+    o.lash = q.lash
+    o.free = if lane == SKIN { q.free } else { 0.0 }
+    o.inner = if lane == SKIN { q.inner } else { 1.0 }
+    // A figure's neck goes down into its collar. Bare it stands in the open: no edge of cloth is pressed into it, and light and dirt are taken from outside.
+    let low: f32 = if r.body is .Some(b) { if b.skull is .Some(h) { smooth(-0.014, -0.028, (q.at.y - h.at.y) / h.h) } else { 0.0 } } else { 0.0 }
+    o.free *= 1.0 - low
+    if o.free > 0.0 { if r.down(k, q.at, q.n, 0.003, .None, dot, 0.005) is .Some(h) { if h.abs() < 0.0025 { o.e = q.at.add(q.n.scale(h * o.free)) } else { o.free = 0.0 } } else { o.free = 0.0 } }
+    if low > 0.0 && lane == SKIN && o.inner == 0.0 { if r.body is .Some(b) { for _ in 0..12 {
+        let d = b.away(o.e)
+        if d > -0.0003 { break }
+        o.e = o.e.add(q.n.scale((-d).max(0.001)))
+    } } }
+    o
+}
+/// The colour of eyes, teeth, tongue and what lies behind the lips.
+fn Recipe.inner_paint(r: Recipe, at: Spot, tilt: math.Vec3) -> Texel {
+    // Deep in the mouth nothing shines: no light of the sky comes there.
+    let deep = if at.lane == SKIN { smooth(0.40, 0.20, at.tone.x) } else { 0.0 }
+    // The strip behind the lips is wet, but between them it must not mirror the sky.
+    let shade = if at.lane == SKIN { 0.65 * at.inner } else { 0.0 }
+    let t = Texel { color: at.tone.mul(v3(1.0, 1.0 - 0.8 * shade, 1.0 - 0.85 * shade)).scale(1.0 - 0.5 * shade), tilt, orm: v3(if at.lane == TOOTH { 0.45 } else { (1.0 - 0.8 * deep) * (1.0 - shade) }, mixf(if at.lane == TOOTH { 0.28 } else { 0.42 + 0.5 * shade }, 1.0, deep), 0.0) }
+    if at.lane != EYE { return t }
+    let .Some(b) = r.body else { return t }
+    let .Some(s) = b.skull else { return t }
+    r.eye_paint(s, v3(at.e.x.abs(), at.e.y, at.e.z), t, 0.30)
+}

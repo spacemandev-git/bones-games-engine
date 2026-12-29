@@ -10,7 +10,7 @@ Write Blood, run commands and judge the pictures. One game runs natively and in 
 
 | You want | Use |
 | --- | --- |
-| a game | `tools/bones new my_game --empty --idea "a fox gathers berries before night"` makes it and answers with all you read before you write. Its kind comes from your words or `--kind`: `third` behind the hero · `first` through its eyes · `side` along a line · `top` from above · `race` · `tiles` flat 2D map · `blocks` dig and build · `board` moves · more: `tools/bones help new`. |
+| a game | `tools/bones new my_game --empty --idea "a fox gathers berries before night"` makes it and answers with all you read before you write. Its kind comes from your words or `--kind`: `third` behind the hero · `first` through its eyes · `side` along a line · `top` from above · `race` · `tiles` flat 2D map · `blocks` dig and build · more: `tools/bones help new`; a puzzle on a board: `tools/bones guide board`. |
 | to change a game | `tools/bones guide --game my_game "the jump: higher"`: where that stands in it and in the engine |
 | a model, also for other programs | `tools/bones assets search "garden chair"` first. Your own: `tools/bones model guide` is the one page; then `tools/bones model look build/chair.txt` and `model export build/chair.txt --save build/chair.glb`. Fine detail, painted maps: `tools/bones sculpt guide` |
 | a flat picture, icon, tile | `tools/bones sprite guide` is the one page; then `tools/bones sprite draw build/icon.draw --save build/icon.png` |
@@ -24,7 +24,7 @@ Write Blood, run commands and judge the pictures. One game runs natively and in 
 | a particle effect | `tools/bones vfx describe --say "blue magic burst with sparks"` |
 | a film from a file | `tools/bones guide videos`, `video add intro.mov my_game` |
 | to play together | [rooms and servers](references/shared-worlds.md) |
-| an app for iPhone or Android | `tools/bones phone check my_game`, then `tools/bones help phone` |
+| phones | `tools/bones guide phones`; as an app: `tools/bones phone check my_game` |
 | mods · training data · all other uses | [mods](references/mods.md) · [every use](references/start.md#which-use-is-this) |
 
 ### Try it in the game you will deliver
@@ -58,7 +58,7 @@ tools/bones look at my_game  # open the sheet. Exit 1: findings
 ```
 **Before your first line of Blood** run `tools/bones guide blood`: one screen: what differs from Rust, Swift, TypeScript. `tools/blood`, never `blood`.
 
-**Done**: `go` says PASS, `tools/bones screenshot my_game --web` shows it without errors, and you mended the worst thing you saw, more than once.
+**Done**: `go` says PASS, `tools/bones screenshot my_game --web` shows it without errors, it plays (`tools/bones guide play`), and you mended the worst thing you saw, more than once.
 
 **Say early what Bones cannot do**: `tools/bones guide "can it run on phones?"` answers one question, [limits](references/limits.md) all. An engine fault: an issue your user agreed to, never a pull request.
 

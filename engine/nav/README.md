@@ -30,11 +30,13 @@ m.drive(mut s, pose, goal, nav.Car { turn_radius: 5.0 }, f); nav.pursue(way, mut
 let k = nav.Walker.of(hero.body.d.stride(), hero.run)  // ways for this very body: radius, height, step, slope, how high and far it leaps
 w.finer(door_at, half, 3)                           // voxels a third as wide in the tiles this box touches: doors, stairs, narrow bridges
 let far = nav.Mesh.open(w, bake, x, z, 160.0)      // a window on a land without an end: `far.roam(x, z)` takes it along, `while far.update_some(w, at) {}` makes what is new
+w.entrance(at)                                      // where people come in: ground that nobody gets to from there is left out of `nearest`, `path` and `random`
+m.part(spot)                                        // the same number for all ground that hangs together
 m.report(); m.overlay()                             // a line of text; a coloured mesh for a blended material
 ```
-Gaps to jump and ledges to drop from are found by themselves; ladders, doors and zones are given. `nav.problem_of(w, bake)` says in a sentence what is wrong with a world. A `Spot` is good until the next `update`.
+Gaps to jump and ledges to drop from are found by themselves; ladders, doors and zones are given. `nav.problem_of(w, bake)` says in a sentence what is wrong with a world, `m.narrower_than(w, 0.8)` where ways are too narrow. `Bake.bare` is a wider voxel for tiles with nothing but land in them, for maps of kilometres. `m.sum()` is one number for all ways, to compare a server with its players. A `Spot` is good until the next `update`.
 
-**The ground is the ground of `phys`.** A `geo.Heights` is read as the flat triangles that bodies stand on (`Heights.facet`), and a bank fills every voxel it touches, as a wall does. Take the walker from the body with `Walker.of`: the settings a `Walker {}` and a `phys.CharacterDesc {}` begin with are not the same (step 0.40 and 0.35 m, slope 0.80 and 0.85). Tried in `games/together`: 400 rough lands with slopes near the limit, 4,565 ways, all walked to their end by a body; before 0.8 one in ten was not. The islands of `games/trial_isle`, 86 seeds: 59 of 82 ways there and back before, 83 of 83 now.
+**The ground is the ground of `phys`.** A `geo.Heights` is read as the flat triangles that bodies stand on (`Heights.facet`), and a bank fills every voxel it touches, as a wall does. Take the walker from the body with `Walker.of`: the settings a `Walker {}` and a `phys.CharacterDesc {}` begin with are not the same (step 0.40 and 0.35 m, slope 0.80 and 0.85). Tried in `games/together`: 400 rough lands with slopes near the limit, 4,565 ways, all walked to their end by a body.
 
 In a game: [enemies that find their way round walls](../../docs/RECIPES.md#enemies-that-find-their-way-round-walls). [`nav_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/nav_demo) of v0.4.0 has an arena of 10 000.
 
@@ -49,25 +51,20 @@ M4, other work running on all cores, so medians are pessimistic. Arena of 160 x 
 | path of 83 m / raycast / nearest | | 25 / 1 / 0.3 µs |
 | route for everybody | | 2 to 4 ms |
 
-Building and 60 ticks of `nav` in `games/same`, before and after the work on 0.5: 118 → 116 ms (as wasm on one thread, NVIDIA GB10 (20 arm64 cores, Linux, shared with other work), Node 24, median of five).
-
-**Short ways** (up to 8 m to each side) on ten rough lands, against the corners that see each other, before → after the string and its estimates were mended for 0.9: more than a tenth longer one way than back 43 → 0 of 17,551; longer than they had to be by a tenth 47 → 0, by a hundredth 129 → 18 of 35,102.
-
-What a search takes since then, one small core of an Intel Core Ultra 9 285K (Linux, shared machine), least of eight runs, median and slowest search in µs, before the mends → now:
+What a search takes on one small core of an Intel Core Ultra 9 285K (Linux, shared machine), least of eight runs, median and slowest in µs:
 
 | | to 8 m away | across |
 | --- | --- | --- |
-| maze of 40 m | 0.61 → 0.53, 11 → 20 | 4.4 → 4.2, 25 → 35 |
-| arena of 160 m | 0.57 → 0.49, 8 → 9 | 24 → 24, 100 → 110 |
-| rough land of 200 m | 1.3 → 1.3, 517 → 475 | 211 → 213, 664 → 628 |
-| rough valley of 512 m | 1.2 → 1.1, 310 → 307 | 1,569 → 1,313, 2,945 → 2,453 |
-| 200 m of `worlds.Endless` | 0.54 → 0.43, 1.0 → 0.8 | 16 → 12, 116 → 144 |
+| maze of 40 m | 0.53, 20 | 4.2, 35 |
+| arena of 160 m | 0.49, 9 | 24, 110 |
+| rough land of 200 m | 1.3, 475 | 213, 628 |
+| rough valley of 512 m | 1.1, 307 | 1,313, 2,453 |
+| 200 m of `worlds.Endless` | 0.43, 0.8 | 12, 144 |
 
-A tick with 2,000 walkers in the arena who choose new goals every second, all on that one core: 1.29 → 1.33 ms, a shared route 1.43 → 1.51 ms. The longest tick is one full of new searches: with 500 walkers on the rough land 34 → 37 ms on one core. `Crowd.plans_per_tick` (64) spreads them: 16 takes less than half of that, and the last of the 500 has its path after half a second instead of an eighth.
+A tick with 2,000 walkers in the arena who choose new goals every second takes 1.3 ms on that core, a shared route 1.5. The longest tick is one full of new searches: with 500 walkers on the rough land 37 ms. `Crowd.plans_per_tick` (64) spreads them: 16 takes less than half of that, and the last of the 500 has its path after half a second instead of an eighth.
+[What 0.5 to 0.9 changed](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/engine/nav/README.md#numbers).
 
 Against a 10 cm grid of any-angle paths: mean length 1.003, worst 1.10; routes 1.002. Demo at 1080p, least seen on a shared GPU: town 2 ms opaque, 0.3 late; arena 2.9 opaque, 0.1 late.
-
-Taking the ground as triangles, one core of an Intel Core Ultra 9 285K (Linux, shared machine), before → after: `games/same`'s town 10.1 → 9.0 ms, the arena 118 → 117, a valley of 512 m with voxels of 0.3 m 311 → 334 (3 % more polygons). Memory within 1 %, `height` and a crowd's tick as before.
 
 `finer` in ten places of that valley: 1 % more time with `times` 2, 4 % with 3, and 65 or 173 KB for each tile. The whole valley twice as fine: 2.8 times the time, 3.7 times the memory, and `height` takes 3 times as long there.
 
