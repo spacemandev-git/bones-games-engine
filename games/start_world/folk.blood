@@ -82,9 +82,10 @@ struct Body {
     much: f32 = 0.0
     /// Seconds that are the same for all, in the last tick.
     beat: f32 = 0.0
-    acts: Vec<anim.Anim>
-    /// Has a mug in the right hand while it dances.
-    toasts: bool
+    /// Those of them that are made already, see `learn`.
+    acts: Vec<anim.Anim> = []
+    /// The name of the dance. Without one it has a mug in the right hand and drinks.
+    dance: str
 }
 /// What somebody wears. Residents: what comes with their id, and so with their name, whoever else is here. With more than a few of
 /// them two can look alike. Others: what none of the `worn` is, as long as there is such a thing.
@@ -103,19 +104,35 @@ fn Game.dress(mut g: Game, uid: u32, at: math.Vec3, does: i32, raised: i32) need
     let look = g.look(wears, uid)
     // A giant's arms are too thick to go past its face.
     let dance: str = if look.height() > 2.0 { "dance_bounce" } else { DANCES[(uid % 7).to_u64()].clone() }
-    let acts: Vec<anim.Anim> = try { [anim.Recipe.parse(PULL)?.clip(look.rig)?, if dance.is_empty() { anim.Recipe.parse(TOAST)?.clip(look.rig)? } else { anim.clip(look.rig, dance)? }, anim.clip(look.rig, "cheer")?] } catch { anim.Bad { why } => {
+    g.bodies.push(Body { uid, wears, look, at, was: at, does, raised, dance, age: (uid % 97).to_f32() * 0.31 })
+}
+/// The next of the three moves for the whole body. They are made after the body itself, one in a picture, for each takes a phone some 60 ms.
+fn Body.learn(mut b: Body) needs { plat.Plat } {
+    let n = b.acts.len()
+    b.acts.push(try { if n == 0 { anim.Recipe.parse(PULL)?.clip(b.look.rig)? } else if n == 2 { anim.clip(b.look.rig, "cheer")? } else if b.dance.is_empty() { anim.Recipe.parse(TOAST)?.clip(b.look.rig)? } else { anim.clip(b.look.rig, b.dance)? } } catch { anim.Bad { why } => {
         app.log("move: $why")
-        return
-    } }
-    g.bodies.push(Body { uid, wears, look, at, was: at, does, raised, acts, toasts: dance.is_empty(), age: (uid % 97).to_f32() * 0.31 })
+        anim.Anim {}
+    } })
+}
+/// Says while the title stands whom we shall see alone on the hill, so that they are there when it goes. Over the network nobody knows before.
+fn await_all(mut k: kit.Kit, l: Link) {
+    let worn: Vec<u32> = []
+    for p in l.hill.people {
+        let w = wears(p.uid, worn)
+        worn.push(w)
+        if w < LOOKS.len().to_u32() { k.expect(LOOKS[w.to_u64()].0, outfit(w, p.uid)) }
+    }
 }
 fn Game.look(mut g: Game, wears: u32, uid: u32) -> kit.Actor needs { rhi.Host, plat.Plat } {
     if wears >= LOOKS.len().to_u32() { return g.plain[(wears - LOOKS.len().to_u32()).to_u64()].clone() }
+    g.k.actor(LOOKS[wears.to_u64()].0, outfit(wears, uid))
+}
+fn outfit(wears: u32, uid: u32) -> cast.Options {
     let l = LOOKS[wears.to_u64()]
     let colours: Vec<(str, math.Vec3)> = []
     let w = l.2.split(" ")
     for i in 0..w.len() / 2 { colours.push((w[i * 2].clone(), cast.paint("#${w[i * 2 + 1]}") catch { cast.Bad { .. } => math.Vec3.ONE })) }
-    g.k.actor(l.0, cast.Options { height: l.1, colours, seed: uid })
+    cast.Options { height: l.1, colours, seed: uid }
 }
 /// One 60th of a second of a body: it walks to where its player is, heaves at the rope, waves, or dances, if it is less than
 /// `warm` metres from the fire. `other`: whom they wave at. `time`: seconds that are the same for all, so that they heave together.
@@ -153,7 +170,7 @@ fn Body.pose(mut b: Body, mut k: kit.Kit) {
     if !b.look.stride(mut k, mut b.walker) { return }
     let (time, age, stone) = (b.beat - k.back(), b.age - k.back(), b.stone)
     let pulls = b.does > 0 && b.does < WAVING
-    if b.much > 0.0 {
+    if b.much > 0.0 && b.act < b.acts.len() {
         let up = b.look.pose.clone()
         let clip = b.acts[b.act]
         clip.sample((if b.act == 0 { time + (b.uid % 5).to_f32() * 0.03 } else { age + b.uid.to_f32() * 0.37 }) % clip.duration, mut up)
@@ -172,13 +189,19 @@ fn Body.pose(mut b: Body, mut k: kit.Kit) {
 }
 /// Where it is in this picture, between the last two ticks.
 fn Body.now(b: Body, alpha: f32) -> math.Vec3 { b.was.lerp(b.at, alpha) }
-fn Game.people(mut g: Game) {
+fn Game.people(mut g: Game) needs { plat.Plat } {
     let (alpha, mug) = (g.k.alpha(), g.level.model("mug.txt"))
+    // A tool waits for nothing.
+    let left: u32 = if g.k.at_once() { std.u32.MAX } else { 1 }
     for b in mut g.bodies {
+        while left > 0 && b.acts.len() < 3 {
+            b.learn()
+            left -= 1
+        }
         b.pose(mut g.k)
         let at = b.look.place()
         b.look.show(mut g.k, at)
-        if b.act == 1 && b.much > 0.5 && b.toasts { if mug is .Some(m) {
+        if b.act == 1 && b.much > 0.5 && b.dance.is_empty() { if mug is .Some(m) {
             let fist = b.look.world[b.look.rig.of(anim.HAND + anim.RIGHT).to_u64()].to_mat4().transform_point3(math.Vec3.new(0.0, -0.08, 0.0))
             g.k.batch.push(m, at.mul(math.Mat4.from_translation(fist)))
         } }

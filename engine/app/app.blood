@@ -27,6 +27,12 @@ pub struct App {
     /// False in a browser and on a phone until the first picture stands that is no loading screen: a slow machine makes pipelines for 10 s and more, and what a game plays meanwhile nobody sees. `kit` holds
     /// its ticks until then, and hands over what was pressed meanwhile when the picture stands. True again after 30 s in which no pipeline was made, when one failed, and while the game talks to others. Always true natively.
     pub shown: bool = true
+    /// True while a page keeps its loading picture over a game whose first picture stands but lacks what fills it, trees or grass: an iPhone's first visit, 6.5 s at most. The game draws, for its
+    /// pictures ask for the shaders, but nobody plays: `Ticks.due` gives no tick, `time` stands still, nothing pressed, typed or touched arrives, and no sound is heard. A key still held then is held
+    /// when the page shows the game. Where it talks to others the ticks go on. Always false natively, without a window and for tools.
+    pub covered: bool = false
+    /// The keys that are really down while the game hears of none.
+    beneath: Vec<bool> = []
     /// How many faults the graphics host had told of after the last picture.
     faults: u32 = 0
     /// Set it on a frame that shows a loading screen: `Quality` learns nothing from it. `agent.Agent.loading` does it, and `begin` clears it.
@@ -173,6 +179,7 @@ pub fn App.begin(mut a: App) -> bool needs { plat.Plat } {
         // Keys may wait already that were pressed while the page was loading.
         if a.frame == 0 { a.shown = plat.Plat.built() & 2 == 0 }
     }
+    if !a.beneath.is_empty() { a.input.down = std.mem.take(mut a.beneath) }
     a.input.clear_edges()
     let ev: Vec<u32> = Vec.filled(1536, 0u32)
     let n = plat.Plat.poll(mut ev).to_u64()
@@ -186,16 +193,27 @@ pub fn App.begin(mut a: App) -> bool needs { plat.Plat } {
     if marked && a.keyboard_on == .Some(true) && a.input.hit(KEY_V) { a.paste() }
     a.show_pads()
     while a.next_scripted() is .Some(e) { a.feed(e) }
+    if a.covered { a.beneath = a.input.hush() }
     a.refresh_size()
     if a.headless { a.dt = 1.0 / 60.0 } else {
         let now = plat.Plat.frame_ms()
         a.dt = (a.pulse.step(now) / 60.0).to_f32()
         a.count_cost(now, hidden)
         a.screen = plat.Plat.pace(a.beats.step(a.cost))
+        // Not 0, for speeds are divided by it.
+        if a.waits() { a.dt = 0.0001 }
     }
     a.time += a.dt.to_f64()
     !a.quit
 }
+/// What was kept for the first picture (`Input.keep_back`) does not count when the page covers that one: only which keys are still down.
+pub fn App.forget(mut a: App, mut kept: Vec<Event>) {
+    if a.beneath.is_empty() && !kept.is_empty() { a.beneath = a.input.down.clone() }
+    for e in kept { if e.kind == EV_BLUR { a.beneath = Vec.filled(512, false) } else if (e.kind == EV_KEY_DOWN || e.kind == EV_KEY_UP) && e.code < 512 { a.beneath[e.code.to_u64()] = e.kind == EV_KEY_DOWN } }
+    kept.clear()
+}
+/// Whether the game's time stands still, see `covered`.
+fn App.waits(a: App) -> bool { a.covered && !a.shown && a.live }
 /// What `end` left of the frame before, and how long ago that began.
 fn App.count_cost(mut a: App, now: f64, veiled: bool) {
     for e in a.input.events { a.away = e.kind == EV_BLUR || a.away && e.kind == EV_RESIZE }
@@ -276,6 +294,7 @@ pub fn App.end(mut a: App) needs { plat.Plat, rhi.Host } {
         let b = plat.Plat.built()
         a.cost.built = b & 1 != 0
         a.shown = b & 2 == 0
+        a.covered = b & 4 != 0
     }
     let last = a.veiled && a.rehearsed == REHEARSALS && a.making == 0
     a.making = if a.headless || !a.loading && !last { 0 } else { plat.Plat.loading(if last { 1 } else if a.veiled && plat.Plat.is_web() == 0 { 2 } else { 0 }) }
@@ -309,6 +328,26 @@ test "scripts play each event once and keep the order within a frame" {
     a.frame = 3
     assert a.next_scripted() is .Some(rewound) && rewound.kind == EV_KEY_UP
     assert a.next_scripted().is_none()
+}
+test "a covered game has no ticks and hears nothing, and a key that is still held counts when the page shows it" {
+    let a = App { input: Input.new(), shown: false, covered: true }
+    let t = Ticks {}
+    a.pulse.due = 3
+    for e in [Event { kind: EV_KEY_DOWN, code: KEY_W }, Event { kind: EV_KEY_DOWN, code: KEY_ENTER }, Event { kind: EV_KEY_UP, code: KEY_ENTER }, Event { kind: EV_TOUCH_DOWN, code: 1 }, Event { kind: EV_BUTTON_DOWN, code: 1 }, Event { kind: EV_TEXT, code: 97 }] { a.input.apply(e) }
+    let held = a.input.hush()
+    assert t.due(a) == 0 && !t.fresh && a.waits()
+    assert !a.input.held(KEY_W) && !a.input.hit(KEY_W) && !a.input.hit(KEY_ENTER) && a.input.touches.is_empty() && !a.input.button[1] && a.input.text.is_empty() && a.input.events.is_empty()
+    assert held[KEY_W.to_u64()] && !held[KEY_ENTER.to_u64()]
+    let kept: Vec<Event> = [Event { kind: EV_KEY_DOWN, code: KEY_D }, Event { kind: EV_KEY_DOWN, code: KEY_A }, Event { kind: EV_KEY_UP, code: KEY_A }]
+    a.forget(mut kept)
+    assert kept.is_empty() && a.beneath[KEY_D.to_u64()] && !a.beneath[KEY_A.to_u64()]
+    // Whoever talks to others goes on, and films and tools have a clock of their own.
+    a.shown = true
+    assert t.due(a) == 3
+    a.shown = false
+    a.live = false
+    a.dt = TICK
+    assert t.due(a) == 1
 }
 test "a script line that makes no sense is left out and named" {
     let t = "3 1 26\nsoon 1 26\n"
