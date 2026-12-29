@@ -543,7 +543,8 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const fail = m => { errCount++; if (errs.length < 4000) errs += m + '\n'; console.error('[bones gpu]', m); page.news?.() }
   card(() => { D.addEventListener('uncapturederror', e => fail(e.error.message))
   D.lost.then(e => { quit = true; fail('the GPU went away: ' + e.message); if (shown) { events.push([10, 0, 0, 0, 0, performance.now() >>> 0]); farewell() } stopped('The GPU was reset. Reload the page to go on.', shown ? 'play' : 'start') })
-  D.lacks = () => { if (quit) return; quit = true; stopped('This game needs WebGPU, which this browser does not have. A newer browser shows it.') } })
+  // Without WebGPU: a part that WebGL2 has no way for, or one that it has and the driver would not take. The console names it (webgl.js).
+  D.lacks = why => { if (quit) return; quit = true; stopped(/ does not run in WebGL2: /.test(why) ? 'The graphics driver of this device refused a part of this game, so it cannot be shown here. Newer system software or another browser may help.' : 'This game needs WebGPU, which this browser does not have. A newer browser shows it.') } })
   // Chrome on Linux and Android wants RGBA for the canvas, and copies every picture of another order once more. There BGRA8 is RGBA8 on the card, for all textures alike:
   // shaders see no difference, and what goes between such a texture and a buffer or the game's memory is turned round on the way.
   let turned = false, form = FMT, ctx; card(() => { turned = !D.webgl && navigator.gpu.getPreferredCanvasFormat?.() === 'rgba8unorm'; if (turned) form = FMT.map(f => f?.replace('bgra8', 'rgba8')) })
