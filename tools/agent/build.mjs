@@ -61,10 +61,10 @@ export function refusals(text) {
 const json = t => { try { return JSON.parse(t.slice(t.indexOf('{'))) } catch { return null } }
 
 /// Two builds in one checkout cancel each other: the compiler gives up the older. That one waits here until the newer is through, and then has its turn; asked again at once it would cancel the newer.
-/// The compiler reads every game first. One that somebody deletes or writes at that moment stops the build of all others, so it is asked again, twice at most.
+/// The compiler reads every game first. One that somebody deletes or writes at that moment stops the build of all others, so it is asked again, twice at most; so is one that says itself that it wants to be, because sources changed under it.
 export async function turn(run, signal) {
   for (let i = 0; ; i++) {
-    const r = await run(); if (r.code && i < 2 && !signal?.aborted && /store_error: cannot read this file/.test(r.all)) { await sleep(300); continue }
+    const r = await run(); if (r.code && i < 2 && !signal?.aborted && /store_error: cannot read this file|were invalidated during build; rerun the build/.test(r.all)) { await sleep(300); continue }
     const by = r.code && i < 5 && /superseded by a newer owner(?: \(pid (\d+))?/.exec(r.all); if (!by) return r
     for (const t0 = Date.now(); Date.now() - t0 < 300000 && !signal?.aborted; await sleep(200)) try { process.kill(+by[1] || NaN, 0) } catch (e) { if (e.code !== 'EPERM') break }
     if (signal?.aborted) return r
@@ -134,11 +134,11 @@ export function madeOf(g, web, root = ROOT) {
   const all = members(root), own = all.find(p => p.dir === `games/${g}`), mine = own ? needed(all, own).map(p => p.dir) : [`games/${g}`, 'engine', 'organs']
   return [...new Set(web ? [...mine.filter(d => !/^(engine|organs)\//.test(d)), 'engine', 'organs'] : mine)].sort()
 }
-/// Changes whenever a file that can matter to a build of `g` changes: for a native one those of the packages it is made of, so an edit elsewhere in the engine builds nothing. With `whole` it is made of what the files hold, else of their times and sizes: a few milliseconds less, but
+/// Changes whenever a file that can matter to a build of `g` changes: for a native one those of the packages it is made of, so an edit elsewhere in the engine builds nothing, nor does one of a scene, a screen, a sound or an effect: a program reads its assets when it starts. With `whole` it is made of what the files hold, else of their times and sizes: a few milliseconds less, but
 /// another one after every checkout, merge or `touch`.
 function stamp(g, whole, web) {
   const h = createHash('sha256'), add = f => { if (whole) { const b = readFileSync(f); h.update(`${rel(f)}:${b.length}\n`).update(b) } else { const s = statSync(f); h.update(`${f}:${s.mtimeMs}:${s.size}\n`) } }
-  const walk = d => { for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) if (e.isDirectory()) { if (e.name !== 'third_party') walk(join(d, e.name)) } else if (e.isFile()) add(join(d, e.name)) }
+  const walk = d => { for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) if (e.isDirectory()) { if (e.name !== 'third_party' && (web || e.name !== 'assets')) walk(join(d, e.name)) } else if (e.isFile()) add(join(d, e.name)) }
   for (const d of madeOf(g, web)) if (existsSync(join(ROOT, d))) walk(join(ROOT, d))
   for (const f of ['package.lock', 'workspace.blood', 'tools/build-web.sh', 'tools/wasm-ld.sh', 'tools/wasm-ld-threads.sh', 'tools/wasm/held.mjs']) add(join(ROOT, f))
   if (!web && inNode(g)) for (const d of ['tools/node', 'tools/wasm']) walk(join(ROOT, d))
@@ -165,19 +165,23 @@ const QUICK = ['--dev', '--opt', '2']
 /// source has changed since, so an unchanged game starts at once even when every compiler slot is taken. Tells `ctx.progress`
 /// that it builds, and every 10 s that it still does: on a busy machine it may wait minutes for other builds.
 /// With `ctx.quick` it makes what one looks at while working, in the session's folder `try`: after a changed line in seconds, not in half a minute or a whole one. The code plays the same, tick for tick, and
-/// is neither small nor fast. Those builds use what the compiler has kept of each function.
+/// is neither small nor fast. Those builds use what the compiler has kept of each function. A full build that is still true to its sources is taken as it is; `ctx.tried` hears of the others.
 export async function build(ctx, g, web) {
   game(g); const t0 = Date.now(); let waits = ''; const heard = d => { if (d.includes('tools/blood: waiting')) { waits = ', had to wait for compilers of others'; tell() } }
   const tell = () => { if (!ctx.signal?.aborted) ctx.progress?.(`building ${g}${web ? ' for the browser' : ''}${Date.now() - t0 < 1000 ? '' : `: ${Math.round((Date.now() - t0) / 1000)} s${waits}`}`) }, timer = setInterval(tell, 10000)
-  const kind = web ? 'web' : ctx.quick ? 'try' : 'native'
-  try { return await lock(`${ctx.session.name}-${g}-${kind}`, async () => {
+  const kind = web ? 'web' : ctx.quick ? 'try' : 'native', file = inNode(g) ? `${g}.wasm` : g, at = web ? ctx.session.path('web', g, 'game.wasm').slice(0, -10) : ctx.session.path('bin', file), whole = () => web ? ['index.html', 'host.js', 'game.wasm', 'wgsl.wasm'].every(f => existsSync(join(at, f))) : existsSync(at)
+  const stamps = k => { const f = ctx.session.path('stamps', `${g}-${k}`); return existsSync(f) ? readFileSync(f, 'utf8').split('\n') : [] }
+  try {
+    if (ctx.quick && whole() && stamps(web ? 'web' : 'native')[0] === stamp(g, false, web)) return web ? at : home(ctx, g, at)
+    if (ctx.quick) ctx.tried?.()
+    return await lock(`${ctx.session.name}-${g}-${kind}`, async () => {
     if (web && ctx.quick) {
       const r = await turn(() => exec(join(ROOT, 'tools/build-web.sh'), [g, '--quick'], { ...ctx, heard, env: { ...ctx.env, BONES_SESSION: ctx.session.name } }), ctx.signal)
       if (r.code) throw unbuilt(g, ' for the web', r)
       return join(ctx.session.dir, 'try', g)
     }
-    const mark = ctx.session.path('stamps', `${g}-${kind}`), now = stamp(g, false, web), was = existsSync(mark) ? readFileSync(mark, 'utf8').split('\n') : [], exe = ctx.session.path(ctx.quick ? 'try/bin' : 'bin', inNode(g) ? `${g}.wasm` : g), dir = ctx.session.path('web', g, 'game.wasm').slice(0, -10)
-    const there = web ? ['index.html', 'host.js', 'game.wasm', 'wgsl.wasm'].every(f => existsSync(join(dir, f))) : existsSync(exe), done = () => web ? dir : home(ctx, g, exe)
+    const mark = ctx.session.path('stamps', `${g}-${kind}`), now = stamp(g, false, web), was = stamps(kind), exe = ctx.quick ? ctx.session.path('try/bin', file) : at, dir = at
+    const there = ctx.quick ? existsSync(exe) : whole(), done = () => web ? dir : home(ctx, g, exe)
     if (there && was[0] === now) return done()
     const held = stamp(g, true, web), keep = () => { writeFileSync(mark, `${now}\n${held}`); return done() }
     if (there && was[1] === held) return keep()

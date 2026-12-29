@@ -63,6 +63,7 @@ pub fn Dungeon.part_named(d: Dungeon, name: str) -> i32 {
 }
 fn Dungeon.hang_doors(mut d: Dungeon, r: Recipe, mut dice: seed.Dice) {
     d.parts = make(d.style)
+    if d.grand { more_parts(d.style, mut d.parts) }
     let (frame, leaf, plate) = (d.part_named("frame"), d.part_named("leaf"), d.part_named("lock"))
     for i in 0..d.gates.len() {
         let g = d.gates[i]
@@ -306,9 +307,14 @@ fn Dungeon.fill_room(mut d: Dungeon, mut f: Floor, i: u64) {
     let a = d.extent(i)
     let role = d.areas[i].role.clone()
     // A word of somebody's own is a bare room.
-    if !known(["entrance", "goal", "treasury"], role) && !known(roles_of(d.style), role) { return }
+    let court = d.grand && role == "court"
+    if !court && !known(["entrance", "goal", "treasury"], role) && !known(roles_of(d.style), role) { return }
     let size = (a.wide() * a.long()).to_f32() / 50.0
-    for w in wishes(d.style, role) {
+    // A hall twice as large wants no twice as many fires, and what holds a gallery up needs no pillars beside it.
+    let held = d.blocks.any({ q => q.area.to_u64() == i })
+    if d.grand { size = size.min(3.2) }
+    for w in if court { court_wishes(d.style) } else { wishes(d.style, role) } {
+        if held && w.part == "pillar" { continue }
         let part = d.part_named(if w.part == "pillar" && a.high > 5.0 && d.style == "crypt" { "tall pillar" } else { w.part })
         if part < 0 { continue }
         let n = (w.many * size + 0.35 + 0.3 * f.dice.unit()).floor().max(if w.many >= 1.0 { 1.0 } else { 0.0 }).to_u32()
@@ -324,9 +330,9 @@ fn Floor.set(mut f: Floor, d: Dungeon, s: u32, x: i32, z: i32, v: u8) { if d.are
 fn Floor.of(f: Floor, d: Dungeon, s: u32, x: i32, z: i32) -> u8 { if d.area_of(s, x, z) < 0 { 2 } else { f.used[s.to_u64()][(z * d.n + x).to_u64()] } }
 /// Where corners are rounded or cut there is no room for a thing.
 fn Floor.round_corners(mut f: Floor, d: Dungeon) {
-    if d.style == "crypt" || d.style == "bunker" { return }
+    if !d.grand && (d.style == "crypt" || d.style == "bunker") { return }
     for i in 0..d.areas.len() {
-        if !(d.areas[i].kind is .Room) || d.areas[i].name != "" { continue }
+        if !(d.areas[i].kind is .Room) || d.areas[i].name != "" || d.areas[i].round { continue }
         let a = d.extent(i)
         for z in a.z0..a.z1 { for x in a.x0..a.x1 {
             if d.area_of(a.storey, x, z) != i.to_i32() { continue }
@@ -446,11 +452,13 @@ fn Dungeon.cover(d: Dungeon, part: u64) -> (i32, i32) {
 fn Dungeon.berths(d: Dungeon, f: Floor, area: u64, wide: i32, deep: i32, solid: bool) -> Vec<Berth> {
     let a = d.extent(area)
     let out: Vec<Berth> = []
+    let beds = d.blocks.any({ q => q.area.to_u64() == area && q.high == KERB })
     for z in a.z0..a.z1 { for x in a.x0..a.x1 { for k in 0..4u32 {
         let (dx, dz) = way_of(k)
         let (ux, uz) = (dz.abs(), dx.abs())
         let good = true
         for i in 0..wide { if d.area_of(a.storey, x + ux * i - dx, z + uz * i - dz) >= 0 { good = false } }
+        if good && beds && d.is_low(a.storey, x - dx, z - dz) { good = false }
         if !good { continue }
         let t = tiles_of(Berth { x, z, dx, dz }, wide, deep)
         if d.fits(f, area, t.0, t.1, t.2, t.3, solid) { out.push(Berth { x, z, dx, dz }) }
@@ -472,6 +480,14 @@ fn Dungeon.at_wall(mut d: Dungeon, mut f: Floor, area: u64, part: u64, b: Berth,
     let half = wide.to_f32() * 0.5
     let (x, z) = (b.x.to_f32() + (if b.dz != 0 { half } else if b.dx > 0 { 0.0 } else { 1.0 }), b.z.to_f32() + (if b.dx != 0 { half } else if b.dz > 0 { 0.0 } else { 1.0 }))
     let g = d.gap()
+    if d.areas[area].round {
+        // The wall is not where the tiles end.
+        let a = d.extent(area)
+        let (at, mid) = (v2(x, z), v2((a.x0 + a.x1).to_f32() * 0.5, (a.z0 + a.z1).to_f32() * 0.5))
+        let (p, n) = (on_round(a, at), mid.sub(at).normalize_or_zero())
+        d.stand(mut f, area, part, v3(p.x + n.x * g, floor_of(a.storey), p.y + n.y * g), std.f32.atan2(n.x, n.y), tiles_of(b, wide, deep))
+        return
+    }
     let pos = v3(x + b.dx.to_f32() * g, floor_of(d.areas[area].storey), z + b.dz.to_f32() * g)
     d.stand(mut f, area, part, pos, std.f32.atan2(b.dx.to_f32(), b.dz.to_f32()), tiles_of(b, wide, deep))
 }
@@ -675,18 +691,26 @@ fn Dungeon.hang_lamps(mut d: Dungeon, mut f: Floor, area: u64, r: Recipe) {
     let size = (a.wide() * a.long()).to_f32()
     if d.style == "bunker" || d.style == "station" {
         let (nx, nz) = (std.num.max((a.wide() + 1) / 5, 1), std.num.max((a.long() + 1) / 5, 1))
+        // One in the middle: a great hall has piers beside that.
+        if d.areas[area].round { nx = odd(nx); nz = odd(nz) }
         for j in 0..nz { for i in 0..nx {
             if !f.dice.chance(r.light) { continue }
-            let p = v3(a.x0.to_f32() + (i.to_f32() + 0.5) / nx.to_f32() * a.wide().to_f32(), floor_of(a.storey) + a.high, a.z0.to_f32() + (j.to_f32() + 0.5) / nz.to_f32() * a.long().to_f32())
-            if d.area_at(p.sub(v3(0.0, 1.0, 0.0))) != area.to_i32() { continue }
+            let p = v3(a.x0.to_f32() + (i.to_f32() + 0.5) / nx.to_f32() * a.wide().to_f32(), floor_of(a.storey), a.z0.to_f32() + (j.to_f32() + 0.5) / nz.to_f32() * a.long().to_f32())
+            // An older level asks under the ceiling, which in a high hall of a lower storey is the storey above.
+            if (if d.grand { d.area_at(p) } else { d.area_at(p.add(v3(0.0, a.high - 1.0, 0.0))) }) != area.to_i32() { continue }
+            let .Some(up) = d.roof_over(area, p) else { continue }
+            p.y += up
             d.placed.push(Placed { part: part.to_u32(), at: math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(if a.long() > a.wide() { std.f32.PI * 0.5 } else { 0.0 }), p), area: area.to_u32() })
-            d.light(area, p.add(flame), glow, false)
+            // A great hall is lit from its high ceiling.
+            d.light(area, p.add(flame), if d.grand && up > 5.0 { glow.scale(if area == d.goal.area.to_u64() { 3.2 } else { 2.0 }) } else { glow }, false)
         } }
         return
     }
     // The goal's hall is the brightest: few lamps there, but strong ones.
     let goal = area == d.goal.area.to_u64()
     let n = (size.min(if goal { 154.0 } else { 132.0 }) / 22.0 * r.light + 0.5).to_u32()
+    // The way to the goal is the lighter one.
+    if d.grand && !goal && !d.on_way(area) && !d.decks.any({ q => q.area.to_u64() == area }) { n = (n + 1) / 2 }
     if n == 0 && r.light > 0.0 && f.dice.chance(r.light * 2.0) { n = 1 }
     let have: Vec<math.Vec3> = []
     for _i in 0..n {
@@ -713,23 +737,28 @@ fn Dungeon.hang_lamps(mut d: Dungeon, mut f: Floor, area: u64, r: Recipe) {
 /// A lamp at each side of the goal's doors, on the side from which one comes: they are seen from afar.
 fn Dungeon.light_doors(mut d: Dungeon, mut f: Floor, r: Recipe) {
     if r.light <= 0.0 { return }
+    for g in d.gates.clone() { if g.a == d.goal.area || g.b == d.goal.area { d.light_gate(mut f, g, g.a == d.goal.area) } }
+    if !d.grand { return }
+    for q in d.way_on() { let g = d.gates[q.0]; if g.a != d.goal.area && g.b != d.goal.area && d.areas[q.1.to_u64()].kind is .Room { d.light_gate(mut f, g, g.b == q.1) } }
+}
+/// Lamps at both sides of a gate, on its side `b` or on the other.
+fn Dungeon.light_gate(mut d: Dungeon, mut f: Floor, g: Gate, b: bool) {
     let part = d.part_named("lamp").to_u64()
-    for g in d.gates.clone() {
-        if g.a != d.goal.area && g.b != d.goal.area { continue }
-        let (area, s, out) = (if g.a == d.goal.area { g.b } else { g.a }, d.areas[g.area.to_u64()].storey, if g.a == d.goal.area { 1.0f32 } else { -1.0f32 })
-        let (dx, dz) = ((g.yaw.sin() * out).round().to_i32(), (g.yaw.cos() * out).round().to_i32())
-        for side in [-1.0f32, 1.0f32] {
-            let off = side * (g.wide * 0.5 + 0.5)
-            let (x, z) = ((g.pos.x + dx.to_f32() + dz.to_f32().abs() * off).floor().to_i32(), (g.pos.z + dz.to_f32() + dx.to_f32().abs() * off).floor().to_i32())
-            if d.area_of(s, x, z) != area.to_i32() || d.area_of(s, x - dx, z - dz) >= 0 || f.of(d, s, x, z) == 2 { continue }
-            if d.style == "bunker" || d.style == "station" {
-                // Theirs hang from the ceiling: one before the door is enough.
-                if side > 0.0 { continue }
-                let p = v3(g.pos.x + dx.to_f32() * 1.2, floor_of(s) + d.areas[area.to_u64()].high, g.pos.z + dz.to_f32() * 1.2)
-                d.placed.push(Placed { part: part.to_u32(), at: math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(g.yaw), p), area })
-                d.light(area.to_u64(), p.add(d.parts[part].flame), d.parts[part].light, false)
-            } else { d.at_wall(mut f, area.to_u64(), part, Berth { x, z, dx, dz }, 1, 1) }
-        }
+    let (area, s, out) = (if b { g.b } else { g.a }, d.areas[g.area.to_u64()].storey, if b { 1.0f32 } else { -1.0f32 })
+    let (dx, dz) = ((g.yaw.sin() * out).round().to_i32(), (g.yaw.cos() * out).round().to_i32())
+    for side in [-1.0f32, 1.0f32] {
+        let off = side * (g.wide * 0.5 + 0.5)
+        let (x, z) = ((g.pos.x + dx.to_f32() + dz.to_f32().abs() * off).floor().to_i32(), (g.pos.z + dz.to_f32() + dx.to_f32().abs() * off).floor().to_i32())
+        if d.area_of(s, x, z) != area.to_i32() || d.area_of(s, x - dx, z - dz) >= 0 || f.of(d, s, x, z) == 2 { continue }
+        if d.style == "bunker" || d.style == "station" {
+            // Theirs hang from the ceiling: one before the door is enough.
+            if side > 0.0 { continue }
+            let p = v3(g.pos.x + dx.to_f32() * 1.2, floor_of(s), g.pos.z + dz.to_f32() * 1.2)
+            let .Some(up) = d.roof_over(area.to_u64(), p) else { continue }
+            p.y += up
+            d.placed.push(Placed { part: part.to_u32(), at: math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(g.yaw), p), area })
+            d.light(area.to_u64(), p.add(d.parts[part].flame), d.parts[part].light, false)
+        } else { d.at_wall(mut f, area.to_u64(), part, Berth { x, z, dx, dz }, 1, 1) }
     }
 }
 /// Lamps at both ends of stairs.

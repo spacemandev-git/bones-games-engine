@@ -480,8 +480,8 @@ export const MAKE = {
       const near = readdirSync(dirname(f)).filter(x => x.endsWith('.scene')).sort()[0], s = a.scene ? sceneOf(a.scene) : near ? join(dirname(f), near) : (() => { throw new Refusal('there is no scene next to the film', 'name one with --scene') })()
       if (dirname(s) !== dirname(f)) throw new Refusal('the film and its scene must be in the same folder'); const env = { ...await blocksOf(ctx, s), ...staged(s), FILM: basename(f, '.film') }
       if (a.do === 'critic') { const r = await program(ctx, 'scene_view', [], { ...HEADLESS, BONES_LAZY: '1', BONES_SIZE: '64x64', ...env, CRITIC: '1' }); return answer(r) }
-      const { OPS } = await import('./ops.mjs'); if (a.do === 'sheet') return OPS.sheet.run(ctx, { game: 'scene_view', env, times: a.times ?? '0.5,2,4,6,8,10', size: '640x360', out: a.out })
-      const [t] = vec(a.times ?? '1', 1); return OPS.screenshot.run(ctx, { game: 'scene_view', env, frame: Math.max(1, Math.round(t * 60)), size: '1280x720', out: a.out })
+      const { OPS } = await import('./ops.mjs'); if (a.do === 'sheet') return OPS.sheet.run({ ...ctx, quick: false }, { game: 'scene_view', env, times: a.times ?? '0.5,2,4,6,8,10', size: '640x360', out: a.out })
+      const [t] = vec(a.times ?? '1', 1); return OPS.screenshot.run({ ...ctx, quick: false }, { game: 'scene_view', env, frame: Math.max(1, Math.round(t * 60)), size: '1280x720', out: a.out })
     }
   }
 }

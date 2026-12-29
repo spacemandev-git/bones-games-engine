@@ -471,6 +471,7 @@ test('a build is asked again when another game was deleted or written while the 
   const gone = { code: 1, all: '[load] rejected store_error: cannot read this file (games/other/other.blood)' }; let n = 0
   assert.equal((await turn(async () => n++ ? { code: 0, all: 'built' } : gone)).code, 0); assert.equal(n, 2)
   n = 0; assert.equal((await turn(async () => { n++; return gone })).code, 1); assert.equal(n, 3)
+  n = 0; assert.equal((await turn(async () => n++ ? { code: 0, all: 'built' } : { code: 1, all: 'error: cached source presentations were invalidated during build; rerun the build' })).code, 0); assert.equal(n, 2)
 })
 test('tests are asked for a second time only where the compiler lost track of them', () => {
   const wide = { name: 'selection', why: 'over 500 tests; pass --all-reaching' }, gap = { name: 'selection', why: 'incomplete K2 dependency evidence' }
