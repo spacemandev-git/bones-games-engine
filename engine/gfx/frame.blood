@@ -205,6 +205,8 @@ pub struct Frame {
     soft: bool = false
     /// `rhi.Caps.short`: lamps throw no shadows then, and nothing looks at the picture before.
     short: bool = false
+    /// The step below Low is on, see `lean`.
+    pub thrifty: bool = false
     cmp: rhi.Sampler
     linear: rhi.Sampler
     blank: rhi.Texture
@@ -774,7 +776,7 @@ pub fn Frame.rebase(mut f: Frame, m: math.Mat4) {
 /// Whether this picture has one sample a pixel, see `Post.one_sample`. While a game runs it goes over when every pipeline that draws its scene is there for that, and back likewise.
 fn Frame.picks_one(mut f: Frame) -> bool needs { rhi.Host } {
     let p = f.look()
-    let want = p.taa && p.one_sample
+    let want = p.one_sample
     if want == f.chain.one { return want }
     let ready = rhi.single(want)
     if ready || f.index == 0 || f.book.asked { want } else { f.chain.one }
@@ -793,9 +795,13 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, given: Camera, env: 
     f.out_h = std.num.max(h, 1)
     let (rw, rh) = steady_size((share_of(f.out_w, f.scale), share_of(f.out_h, f.scale)), (f.w, f.h), (f.out_w, f.out_h))
     let one = f.picks_one()
-    // On one sample a picture without `taa` would be bare steps, so it goes on until the four are there again.
-    let taa = f.look().taa || one
+    let taa = f.look().taa
     let swap = taa != f.chain.taa.on || one != f.chain.one
+    if one && !taa && f.mirrors != (env.mirror > 0.0) {
+        // Where the finished scene goes depends on it, see `Chain.direct`.
+        f.mirrors = !f.mirrors
+        swap = true
+    }
     if taa != f.chain.taa.on {
         if f.chain.taa.on { f.chain.taa.free() } else { f.chain.taa.on = true }
     }
@@ -937,7 +943,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, given: Camera, env: 
     let slices = if camera.wide > 0.0 { camera.slices(aspect) } else { (scale, 1.0 - scale * CLUSTER_NEAR.log2()) }
     for v in [env.fog_density * f.mist, env.fog_falloff, env.fog_base, env.fog_max, env.wind.x, env.gust, env.wind.z, 1.0, rw.to_f32(), rh.to_f32(), 1.0 / rw.to_f32(), 1.0 / rh.to_f32()] { u.push(v) }
     for v in [if f.lit_up { (n - shaped).to_u32() } else { 0 }, f.index, [i for i in lit if !f.slots[i].light.shaped()].len().to_u32(), shaped.to_u32()] { u.push(std.f32.from_bits(v)) }
-    for v in [env.wetness.clamp(0.0, 1.0), (env.sun_width * 0.01745329).tan(), if f.index == 0 { 0.0 } else { f.post.ao.clamp(0.0, 1.0) * f.crease }, turn, slices.0, slices.1, std.f32.max(env.contact, 0.0), env.mirror.clamp(0.0, 1.0)] { u.push(v) }
+    for v in [env.wetness.clamp(0.0, 1.0), (env.sun_width * 0.01745329).tan(), if f.index == 0 { 0.0 } else { f.look().ao.clamp(0.0, 1.0) * f.crease }, turn, slices.0, slices.1, std.f32.max(env.contact, 0.0), env.mirror.clamp(0.0, 1.0)] { u.push(v) }
     for c in f.cascades { u.push(c.size) }
     for c in f.cascades { u.push(c.depth) }
     rhi.write_f32(f.uni, 0, u)
@@ -1136,9 +1142,13 @@ fn push_light(mut l: Vec<f32>, g: Light) {
 }
 fn Frame.send_look(mut f: Frame, proj: math.Mat4, turn: f32, back: math.Mat4, dt: f32) needs { rhi.Host } {
     let p = f.look()
+    f.chain.beat = if f.thrifty { (f.chain.beat + 1) % METER_REST } else { METER_REST - 1 }
+    f.chain.thrifty = f.thrifty
+    // Below 0: the brightness counted last stays, for the pictures after this one look at it again.
+    let pace = if f.chain.beat + 1 < METER_REST { -dt } else { dt }
     let (w, h) = (f.chain.w.to_f32(), f.chain.h.to_f32())
     let (t, g) = (p.temperature * 0.22, p.tint * 0.15)
-    let u: Vec<f32> = [w, h, 1.0 / w, 1.0 / h, f.out_w.to_f32(), f.out_h.to_f32(), (f.index % 64).to_f32() * 5.588238, p.motion_blur, p.auto_exposure, p.min_ev, p.max_ev, dt, p.highlights, p.shadows, p.adapt_bright, p.adapt_dark, p.bloom, p.bloom_spread, p.vignette, p.grain]
+    let u: Vec<f32> = [w, h, 1.0 / w, 1.0 / h, f.out_w.to_f32(), f.out_h.to_f32(), (f.index % 64).to_f32() * 5.588238, p.motion_blur, p.auto_exposure, p.min_ev, p.max_ev, pace, p.highlights, p.shadows, p.adapt_bright, p.adapt_dark, p.bloom, p.bloom_spread, p.vignette, p.grain]
     push4(mut u, math.Vec3.new((t + g * 0.5).exp2(), (-g).exp2(), (g * 0.5 - t).exp2()), p.saturation)
     push4(mut u, p.lift, p.contrast)
     push4(mut u, p.gamma, p.sharpness(f.chain.w == f.out_w && f.chain.h == f.out_h) * (if p.quick { -1.0 } else { 1.0 }))
@@ -1248,7 +1258,7 @@ fn Frame.level_cover(f: Frame, mut c: rhi.Cmd) {
 pub fn Frame.skip_late(f: Frame, mut c: rhi.Cmd) {
     // Nobody will read the mean of the samples that a late pass would have found in `bones_scene_color`.
     if f.weight <= 0.0 && !f.track.on { drop_mean(mut c, f.ms_color.view().id) }
-    if f.weight <= 0.0 && f.chain.one { f.plain_scene(mut c) }
+    if f.weight <= 0.0 && f.chain.one && f.chain.taa.on { f.plain_scene(mut c) }
     f.chain.copy_deep(mut c, f.scene_depth.view(), 0)
 }
 /// Whether something may read `scene_depth` once the scene is drawn. That `group(true)` is bound or the texture copied, `drop_deep` sees for itself.
@@ -1275,7 +1285,8 @@ pub fn Frame.finish(mut f: Frame, mut c: rhi.Cmd) needs { rhi.Host } {
         f.send_taa(way, moves)
     }
     // A mirror reads the last picture in that very pass, so the new one cannot end in its place.
-    let resolved = !f.track.on && end_on_tile(mut c, f.ms_color.view().id, f.chain.hdr[0].view(), !f.mirrors && (!look.fine_edges || f.weight > 0.0), spare)
+    let ended = !f.track.on && end_on_tile(mut c, f.ms_color.view().id, f.chain.hdr[0].view(), !f.chain.one && !f.mirrors && (!look.fine_edges || f.weight > 0.0), spare)
+    let resolved = ended || f.chain.direct
     // Its groups hold the depth for whatever step may want it; which of them do, `reads_deep` knows.
     rhi.heed(f.scene_depth, .None)
     f.chain.join(look, !f.mirrors && f.chain.way(look, f.whole()).tone)
@@ -1289,7 +1300,7 @@ pub fn Frame.finish(mut f: Frame, mut c: rhi.Cmd) needs { rhi.Host } {
     f.chain.settle(look, f.env.exposure, f.index <= 1)
     // The look may have changed since `begin`, and something may only now read the samples one by one.
     f.chain.prepare(look, f.looks_back, f.whole())
-    if !resolved && !f.chain.taa.on && f.chain.made[RESOLVE].id == 0 { f.chain.made[RESOLVE] = f.chain.make(RESOLVE, false) }
+    if !resolved && !f.chain.taa.on && !f.chain.one && f.chain.made[RESOLVE].id == 0 { f.chain.made[RESOLVE] = f.chain.make(RESOLVE, false) }
     f.chain.finish(mut c, look, f.looks_back, f.whole(), resolved)
     f.keeps_deep = look.ao > 0.0 || f.looks_back
     // `labels` outlives frames without a request, so that the flow may lead back over them.
