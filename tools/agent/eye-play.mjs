@@ -88,7 +88,7 @@ export async function capture(ctx, a, info, dir, keep, { target, session, film, 
         if (name !== 'title' || problems.length) previous = ui
         const reads = !a.web && extra.BONES_EPISODE ? (await link.ask('senses near')).reads : undefined
         const mask = objects ? await labels(link, s) : undefined
-        keep(name, path, { tick: s.tick, menu: s.notes?.menu, problems, reads, varied: s.varied, nearby: near(info, s), camera: s.camera, gpuErrors: s.gpuErrors }, mask)
+        keep(name, path, { tick: s.tick, menu: s.notes?.menu, problems, unseen: s.notes?.unseen, reads, varied: s.varied, nearby: near(info, s), camera: s.camera, gpuErrors: s.gpuErrors }, mask)
         return s
       }
       await f(link, shot)

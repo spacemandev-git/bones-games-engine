@@ -20,10 +20,11 @@ fn Grid.at(g: Grid, p: math.Vec3) -> f32 {
     let (a, b, c, e) = (g.d[i..i + 2], g.d[i + g.nx..i + g.nx + 2], g.d[j..j + 2], g.d[j + g.nx..j + g.nx + 2])
     mixf(mixf(mixf(a[0], a[1], u), mixf(b[0], b[1], u), v), mixf(mixf(c[0], c[1], u), mixf(e[0], e[1], u), v), w)
 }
-/// How far a place is from part `part`, or from all when that is negative.
-fn Recipe.of(r: Recipe, part: i32, p: math.Vec3, least: f32) -> f32 { if part >= 0 { r.distance(part.to_u64(), p, least) } else { r.distance_all(p, 0xffffffff, least) } }
-/// By how much a distance may be wrong: a mark moves the surface at once by its whole depth.
-fn Recipe.slack(r: Recipe, k: u64, least: f32) -> f32 { let o: f32 = 0.001; for t in r.parts[k].stamps { if t.deep >= least { o = o.max(0.001 + t.deep) } }; if least <= 1.0 { for c in r.cloths { if c.part == k { o += c.most * 1.2 } } }; o }
+/// By how much a distance may be wrong at places up to `way` from `p`: a mark moves the surface at once by its whole depth.
+fn Recipe.slack(r: Recipe, k: u64, least: f32, p: math.Vec3, way: f32) -> f32 { let o: f32 = 0.001; for t in r.parts[k].stamps { if t.deep >= least && 0.001 + t.deep > o && t.touches(r.parts[k].fold(p), way) { o = o.max(0.001 + t.deep) } }; if least <= 1.0 { for c in r.cloths { if c.part == k { o += c.most * 1.2 } } }; o }
+/// The same for a few cells, where that of the whole part is `all`: only marks deeper than 3 cm are looked for place by place, for distances to bent shapes are not so true
+/// that they could do with less.
+fn Recipe.slack_near(r: Recipe, k: u64, least: f32, p: math.Vec3, way: f32, all: f32) -> f32 { if all <= 0.03 { all } else { r.slack(k, least, p, way).max(0.03) } }
 /// The box that a part fills, looked for in steps of 16 cells, and whether that is only its right half: the left one is the same mirrored.
 fn Recipe.filled(r: Recipe, k: u64, cell: f32, least: f32) -> (math.Vec3, math.Vec3, bool) {
     let s = r.parts[k]
@@ -31,7 +32,7 @@ fn Recipe.filled(r: Recipe, k: u64, cell: f32, least: f32) -> (math.Vec3, math.V
     for t in s.stamps { if t.only != 0.0 { half = false } }
     // Cloth never falls the same on both sides.
     if least <= 1.0 && r.cloths.any({ c => c.part == k }) { half = false }
-    let (lo, hi, step, slack) = (s.lo, s.hi, cell * 16.0, r.slack(k, least))
+    let (lo, hi, step, slack) = (s.lo, s.hi, cell * 16.0, r.slack(k, least, math.Vec3.ZERO, 1.0e9))
     if half { lo.x = 0.0 }
     let (a, b) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
     let n = hi.sub(lo).scale(1.0 / step)
@@ -45,47 +46,17 @@ fn Recipe.filled(r: Recipe, k: u64, cell: f32, least: f32) -> (math.Vec3, math.V
     if half && a.x <= cell * 3.0 { half = false; a.x = -b.x }
     (a.max(s.lo), b.min(s.hi), half)
 }
-/// Whether the shape reaches the rim of the grid, or so near to it that no face could be laid there: on the lower sides that takes two rows.
-fn Grid.cut_off(g: Grid) -> bool {
-    for z in 0..g.nz { for y in 0..g.ny {
-        let row = (z * g.ny + y) * g.nx
-        if g.d[row] < 0.0 || g.d[row + 1] < 0.0 || g.d[row + g.nx - 1] < 0.0 { return true }
-        if z < 2 || y < 2 || z + 1 == g.nz || y + 1 == g.ny { for x in 0..g.nx { if g.d[row + x] < 0.0 { return true } } }
-    } }
-    false
-}
-/// Fills a grid. Places far from the surface take the distance of a neighbour: four cells away at most, and for one part, where only the side counts, sixteen.
-fn fill(mut g: Grid, r: Recipe, part: i32, least: f32) needs { std.tasks.Tasks } {
+/// Fills a grid with the distances of all parts together. Places far from the surface take the distance of a neighbour, four cells away at most.
+fn fill(mut g: Grid, r: Recipe, least: f32) needs { std.tasks.Tasks } {
     let (nx, ny, cell, o) = (g.nx, g.ny, g.cell, g.o)
-    let slack = if part >= 0 { r.slack(part.to_u64(), least) } else { 0.012 }
-    let wide: u64 = if part >= 0 { 16 } else { 4 }
-    par.chunks(mut g.d, nx * ny * wide) { b, mut out => {
+    par.chunks(mut g.d, nx * ny * 4) { b, mut out => {
         let deep = out.len() / (nx * ny)
-        for yy in 0..(ny + wide - 1) / wide { for xx in 0..(nx + wide - 1) / wide {
-            let (x0, y0) = (xx * wide, yy * wide)
-            if wide > 4 {
-                let half = wide.to_f32() * 0.5 - 0.5
-                let m = r.of(part, o.add(v3(x0.to_f32() + half, y0.to_f32() + half, (b * wide).to_f32() + half).scale(cell)), least)
-                if m.abs() > cell * 21.0 + slack {
-                    for k in 0..deep { for j in y0..std.num.min(y0 + wide, ny) { for i in x0..std.num.min(x0 + wide, nx) { out[(k * ny + j) * nx + i] = m } } }
-                    continue
-                }
-            }
-            for z in 0..(deep + 3) / 4 { for w in 0..wide / 4 { for v in 0..wide / 4 {
-                let (x, y) = (x0 + v * 4, y0 + w * 4)
-                if x >= nx || y >= ny { continue }
-                let m = r.of(part, o.add(v3(x.to_f32() + 1.5, y.to_f32() + 1.5, (b * wide + z * 4).to_f32() + 1.5).scale(cell)), least)
-                let far = m.abs() > cell * 5.2 + slack
-                for c in 0..8u64 {
-                    let (i0, j0, k0) = (x + (c & 1) * 2, y + (c >> 1 & 1) * 2, z * 4 + (c >> 2) * 2)
-                    if i0 >= nx || j0 >= ny || k0 >= deep { continue }
-                    // Halves once more, where only the side counts.
-                    let (d, off) = (m, far)
-                    if !far && part >= 0 { d = r.of(part, o.add(v3(i0.to_f32() + 0.5, j0.to_f32() + 0.5, (b * wide + k0).to_f32() + 0.5).scale(cell)), least); off = d.abs() > cell * 2.6 + slack }
-                    for k in k0..std.num.min(k0 + 2, deep) { for j in j0..std.num.min(j0 + 2, ny) { for i in i0..std.num.min(i0 + 2, nx) {
-                        out[(k * ny + j) * nx + i] = if off { d } else { r.of(part, o.add(v3(i.to_f32(), j.to_f32(), (b * wide + k).to_f32()).scale(cell)), least) }
-                    } } }
-                }
+        for w in 0..(ny + 3) / 4 { for v in 0..(nx + 3) / 4 {
+            let (x, y) = (v * 4, w * 4)
+            let m = r.distance_all(o.add(v3(x.to_f32() + 1.5, y.to_f32() + 1.5, (b * 4).to_f32() + 1.5).scale(cell)), 0xffffffff, least)
+            let far = m.abs() > cell * 5.2 + 0.012
+            for k in 0..deep { for j in y..std.num.min(y + 4, ny) { for i in x..std.num.min(x + 4, nx) {
+                out[(k * ny + j) * nx + i] = if far { m } else { r.distance_all(o.add(v3(i.to_f32(), j.to_f32(), (b * 4 + k).to_f32()).scale(cell)), 0xffffffff, least) }
             } } }
         } }
     } }
