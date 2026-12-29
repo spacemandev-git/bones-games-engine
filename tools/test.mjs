@@ -74,6 +74,11 @@ if (flags.changed) {
   const moved = [...git('diff', '--name-only', base), ...git('ls-files', '-o', '--exclude-standard')], all = moved.some(f => /^(package\.lock|workspace\.blood|tools\/(blood|test\.(sh|mjs)|test\/(rules|store|suite)\.mjs))$/.test(f))
   const near = closure([...pkgs.values()].filter(p => moved.some(f => f.startsWith(p.dir + '/') && !f.endsWith('.md'))).map(p => p.name), users)
   if (!all) { whole = false; some = some.filter(p => near.has(p.name)); others = others.filter(s => suites[s].of.some(o => o === '*' ? near.size || moved.some(f => f.startsWith('tools/')) : near.has(o) || moved.some(f => f.startsWith(o))) || moved.includes(`tools/test/suites/${suites[s].file}.mjs`)) }
+  // Where nothing but games has changed, a suite can say what is left of it: only these games, or nothing. What it passes then is kept under a name of its own.
+  if (!all && moved.every(f => f.startsWith('games/'))) others = others.flatMap(n => {
+    const s = suites[n], run = s.games?.([...near].filter(g => pkgs.get(g).dir.startsWith('games/')).sort()); if (!s.games || run === true) return [n]; if (!run) return []
+    const own = `${n} of ${run.slice(s.run.length).join(' ')}`; suites[own] = { ...s, run }; return [own]
+  })
 }
 if (flags['no-gpu']) { others = others.filter(s => !suites[s].card || suites[s].bare); for (const s of others) if (suites[s].bare) Object.assign(suites[s], { run: suites[s].bare, card: false }) }
 if (!some.length && !others.length) { console.log('nothing to test'); process.exit(0) }
@@ -184,7 +189,7 @@ const run = j => {
   return new Promise(done => { p.on('error', done); p.on('close', done) }).then(() => work(j))
 }
 /// A suite in parts has a colon in its names, which no file of Windows may have.
-const file = j => j.name.replace(':', '-')
+const file = j => j.name.replace(/[^\w.-]+/g, '-').slice(0, 80)
 const work = j => new Promise(done => {
   j.log = join(OUT, `${file(j)}.log`); const fd = openSync(j.log, 'w'), at = j.at = Date.now()
   const p = spawn(j.run[0], j.run.slice(1), { env: { BONES_HEADLESS: '1', ...process.env, BONES_CARD_LOCK: undefined, BLOOD_DB: undefined, BONES_STORE: `test-${j.db ?? file(j)}`, BLOOD_NO_VERDICT_CACHE: '1' }, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); j.pid = p.pid; running.add(j)

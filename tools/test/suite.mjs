@@ -5,6 +5,7 @@
 //   reads   what else its result depends on: the same, `*.blood` for every file with that ending, and `!` before the beginning of a path that does not count.
 //           A pass is kept until one of these files changes. Without `reads` that is any file at all. `node tools/test/audit.mjs NAME` finds what is missing here
 //   guess   seconds, for the order; `limit` the minutes after which it is stopped
+//   games   (names) => what is left of it with `--changed` where only these games differ, and those that use them: a longer `run`, `true` for all of it, or nothing
 //   card    it opens a graphics card or a browser; `bare` is what it can do without one
 //   db      the store of the compiler, where suites share one: they go one after another then, and what one worked out the next need not
 //   extra   only by name or with `all`; `alone` after everything else, with nothing beside it

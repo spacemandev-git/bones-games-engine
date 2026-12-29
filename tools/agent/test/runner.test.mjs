@@ -68,6 +68,17 @@ test('a suite in parts: each is kept alone, by its own name or all by that of th
     assert.match(readFileSync(join(at, 'build/test/jobs.json'), 'utf8'), /^\{"job":"two:left","from":\d+,"to":[\d.]+,"code":0\}$/m)
   } finally { rmSync(join(at, 'tools/test/suites/two.mjs')); quiet() }
 })
+test('--changed after a line in one game: a suite does that game alone or nothing, and all of it once something else has changed too', () => {
+  const suite = (n, how) => put(`tools/test/suites/${n}.mjs`, `const run = ['sh', '-c', 'echo ${n} $* >> ran', 'sh']\nexport default { run, of: ['*'], reads: ['games/'], guess: 1${how} }\n`), files = ['sizes', 'papers', 'plain']
+  suite('sizes', ", games: l => [...run, ...l]"); suite('papers', ', games: () => null'); suite('plain', '')
+  pack('one', [], 'test "rolls" { }\n', 'games/one'); pack('two', ['one'], 'test "turns" { }\n', 'games/two'); pack('three', [], 'test "stands" { }\n', 'games/three'); git('add', '.'); git('commit', '-qm', 'games')
+  try {
+    const was = readFileSync(join(at, 'games/one/one.blood'), 'utf8'), low = readFileSync(join(at, 'engine/low/low.blood'), 'utf8'); put('games/one/one.blood', was + '// a word\n')
+    let r = run(['--changed=HEAD']); assert.equal(r.code, 0, r.out); assert.deepEqual(r.ran, ['one.rolls', 'plain', 'sizes one two', 'two.turns']); assert.match(r.out, /\(sizes of one two plain\)|\(plain sizes of one two\)/)
+    assert.deepEqual(run(['--changed=HEAD']).ran, []); assert.deepEqual(run(['sizes']).ran, ['sizes'], 'one game is not all of them')
+    put('engine/low/low.blood', low + '// a word\n'); r = run(['--changed=HEAD', '--fresh']); assert.deepEqual(r.ran.filter(l => /^(sizes|papers|plain)/.test(l)), ['papers', 'plain', 'sizes']); put('engine/low/low.blood', low)
+  } finally { for (const f of files) rmSync(join(at, `tools/test/suites/${f}.mjs`)); rmSync(join(at, 'games'), { recursive: true }); git('add', '-A'); git('commit', '-qm', 'without them') }
+})
 test('what was edited while it ran is not kept', () => {
   put('engine/low/low.blood', readFileSync(join(at, 'engine/low/low.blood'), 'utf8') + '// three\n'); say('high.up', 'edit'); let r = run(); assert.equal(r.code, 0, r.out); assert.match(r.out, /not kept, for files changed meanwhile: [^;]*engine\/low/); quiet()
   r = run(); assert.deepEqual(r.ran, ['high.up', 'low.disk', 'low.pure'])
