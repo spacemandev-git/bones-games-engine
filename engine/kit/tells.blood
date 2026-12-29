@@ -1,0 +1,282 @@
+namespace kit
+
+// What a game tells its maker, see engine/telemetry: the question on the title, the page "What is sent", and what the kit measures by itself. Without `KitDesc.tells` none of it is there, and a
+// browser build leaves it out (`held.tells`).
+
+struct Telling {
+    /// A round was played since the game was opened: from now on the title may ask.
+    played: bool = false
+    /// `KIT_MENU=ask` or `sent` shows the question or the page to somebody who looks at pictures of it, whatever was answered.
+    forced: bool = false
+    /// Seconds for which the question has stood there.
+    since: f32 = 0.0
+    /// The page is open, and the last letter as it was then, in short lines.
+    open: bool = false
+    letter: Vec<str> = []
+    /// What was told last, so that only changes are.
+    began: bool = false
+    w: u32 = 0
+    h: u32 = 0
+    touch: bool = false
+    card: str = ""
+    /// When the memory was asked for last, and what the machine has.
+    looked: f64 = -100.0
+    room: u32 = 0
+    tier: u32 = 99
+    lean: bool = false
+    scale: f32 = 0.0
+    faults: u32 = 0
+    /// The picture before was not in front of anybody, so the time up to this one says nothing.
+    away: bool = false
+}
+/// A yes or no that comes sooner was meant for the screen before.
+const UNASKED: f32 = 0.6
+
+//# Setting up
+@inline(never) fn Kit.open_tells(mut k: Kit) needs { plat.Plat } {
+    let (tool, tells, title) = (k.agent.on, k.desc.tells.clone(), k.desc.title.clone())
+    k.tell = telemetry.Telemetry.open(tells, title, tool)
+    let look = app.env("KIT_MENU") ?? ""
+    k.telling.forced = look == "ask" || look == "sent"
+    k.telling.open = look == "sent"
+    if look == "sent" { k.telling.letter = lines_of(k.tell.last()) }
+}
+@inline(never) fn Kit.close_tells(mut k: Kit) needs { plat.Plat } { k.tell.close() }
+
+//# In every frame
+@inline(never) fn Kit.pump_tells(mut k: Kit) needs { rhi.Host, plat.Plat } {
+    // A film shows a round that was played long ago.
+    k.tell.hush(k.reel.is_some())
+    let c = k.app.cost
+    if !k.showing || k.app.covered || !k.app.shown { c.veiled = true }
+    if !k.telling.began && !(c.veiled || c.away) {
+        k.telling.began = true
+        k.tell.started(plat.Plat.now_ms().to_f32())
+        c.veiled = true
+    }
+    k.telling.heed(mut k.tell, c, k.quality)
+    if k.telling.began && k.app.time - k.telling.looked >= 10.0 {
+        // The card has a name once a picture stands. Many browsers never say it.
+        if k.telling.looked < 0.0 || k.telling.card.is_empty() {
+            k.telling.card = rhi.card()
+            k.telling.room = plat.Plat.memory(1)
+            k.telling.w = 0
+        }
+        k.telling.looked = k.app.time
+        let mb = plat.Plat.memory(0)
+        if mb > 0 { k.tell.gauge("bones.memory", mb.to_f32()) }
+    }
+    // Natively only a phone says where its notch and its round corners are.
+    let phone = if std.os.target() is .Wasm { false } else { k.app.edges.is_some() }
+    k.telling.seen_by(mut k.tell, k.app.w, k.app.h, k.ui.touch, phone)
+    let n = rhi.Host.error_count()
+    if n > k.telling.faults { k.tell.trouble("gpu", (n - k.telling.faults).to_u64()) }
+    k.telling.faults = n
+    k.tell.pump()
+}
+/// How the game runs, from what the frame before cost. It allocates nothing as long as the quality stays.
+fn Telling.heed(mut t: Telling, mut tell: telemetry.Telemetry, c: app.Cost, q: app.Quality) {
+    let away = c.veiled || c.away
+    // The first picture after a pause of that kind comes late by all of it.
+    if !away && !t.away { tell.frame(c.gap, c.page, c.gpu) }
+    t.away = away
+    // Steps that a player could see. The share of the pixels goes up and down in small ones all the time.
+    if q.tier == t.tier && q.lean == t.lean && (q.scale - t.scale).abs() < 0.15 { return }
+    t.tier = q.tier
+    t.lean = q.lean
+    t.scale = q.scale
+    tell.quality(q.tier, q.scale, q.why.text())
+}
+fn Telling.seen_by(mut t: Telling, mut tell: telemetry.Telemetry, w: u32, h: u32, touch: bool, phone: bool) {
+    if t.w == w && t.h == h && t.touch == touch { return }
+    t.w = w
+    t.h = h
+    t.touch = touch
+    tell.machine(telemetry.Machine { card: t.card.clone(), w, h, memory: t.room, touch, phone })
+}
+
+//# The question and the page
+/// Draws the question or the page instead of the title or the settings; false when it is neither's turn.
+@inline(never) fn Kit.tell_screens(mut k: Kit) -> bool needs { plat.Plat } {
+    if k.menu == .Play || k.saved { k.telling.played = true }
+    if k.menu != .Title && k.menu != .Settings {
+        k.telling.open = false
+        return false
+    }
+    if k.telling.open {
+        k.telling.page(mut k.ui, k.tell)
+        return true
+    }
+    if k.menu != .Title || !(k.telling.forced || k.telling.played && k.tell.asks()) {
+        k.telling.since = 0.0
+        return false
+    }
+    let said = k.telling.ask(mut k.ui, k.app.dt)
+    if k.telling.open { k.open_sent() }
+    if said is .Some(yes) { k.answer_tells(yes) }
+    true
+}
+fn Kit.answer_tells(mut k: Kit, yes: bool) needs { plat.Plat } {
+    k.telling.forced = false
+    k.tell.answer(yes)
+    // Nothing was taken before the yes, so the quality and the memory of this moment are news.
+    k.telling.tier = 99
+    k.telling.looked = -100.0
+}
+/// The switch in the settings, before they are drawn and after.
+@inline(never) fn Kit.show_switch(mut k: Kit) { k.settings.tells = if k.tell.offers() { .Some(k.tell.said() == .Some(true)) } else { .None } }
+@inline(never) fn Kit.heed_switch(mut k: Kit) needs { plat.Plat } {
+    if k.settings.tells is .Some(on) && on != (k.tell.said() == .Some(true)) { k.answer_tells(on) }
+    if std.mem.replace(mut k.settings.reads_tells, false) { k.open_sent() }
+}
+fn Kit.open_sent(mut k: Kit) {
+    k.telling.letter = lines_of(k.tell.last())
+    k.telling.open = true
+}
+/// The two answers look alike and neither is offered first: Enter and the gamepad press nothing until the player has gone to one. Leaving it unanswered is a no, for it is asked once;
+/// the settings can say otherwise.
+fn Telling.ask(mut t: Telling, mut u: ui.Ui, dt: f32) -> Option<bool> {
+    let narrow = u.narrow()
+    let out: Option<bool> = if u.back { .Some(false) } else { .None }
+    u.dialog("ask", ui.Area { w: .Px(std.f32.min(u.w - u.safe.left - u.safe.right - 24.0, if narrow { 440.0 } else { 540.0 })), max_h: u.h - u.safe.top - u.safe.bottom - 16.0, scroll: true, pad: if narrow || u.h < 560.0 { 20.0 } else { 28.0 }, gap: 14.0 })
+    if t.since == 0.0 { u.focus_none() }
+    u.heading("@ui.tell_ask", true)
+    u.text("@ui.tell_why")
+    u.space(4.0)
+    u.open("answers", ui.Area { gap: 12.0, columns: if narrow { 0 } else { 2 } })
+    let w = ui.Size.Percent(100.0)
+    if u.button_as("@ui.tell_yes", ui.Button { w }) { out = .Some(true) }
+    if u.button_as("@ui.tell_no", ui.Button { w }) { out = .Some(false) }
+    u.close()
+    if u.button_as("@ui.tell_what", ui.Button { w, tone: .Quiet }) { t.open = true }
+    u.close()
+    let read = t.since >= UNASKED
+    t.since += dt
+    if !read { t.open = false }
+    if read && !t.open { out } else { .None }
+}
+/// Everything that may leave the machine.
+fn Telling.page(mut t: Telling, mut u: ui.Ui, tell: telemetry.Telemetry) {
+    let narrow = u.narrow()
+    let leave = u.back
+    u.dialog("sent", ui.Area { w: .Px(if narrow { std.f32.min(u.w - 24.0, 520.0) } else { 720.0 }), h: .Px(std.f32.min(u.h - u.safe.top - u.safe.bottom - 24.0, 600.0)), pad: if narrow { 16.0 } else { 28.0 }, gap: 12.0 })
+    u.open("sent head", ui.Area { dir: .Row, justify: .Between })
+    u.heading("@ui.tell_what", true)
+    if u.icon_button("close", .Close) { leave = true }
+    u.close()
+    u.open("sent body", ui.Area { h: .Grow(1.0), scroll: true, gap: 10.0, pad: 4.0 })
+    u.text(if tell.said() == .Some(true) { "@ui.tell_on" } else { "@ui.tell_off" })
+    let to = u.strings.fill("ui.tell_to", [("where", tell.to())])
+    u.text(to)
+    let all = tell.page()
+    if all.any({ l => !l.own }) {
+        u.rule()
+        u.heading("@ui.tell_game", true)
+        for l in all { if !l.own { sent_line(mut u, l) } }
+    }
+    u.rule()
+    u.heading("@ui.tell_engine", true)
+    for l in all { if l.own { sent_line(mut u, l) } }
+    u.rule()
+    u.heading("@ui.tell_last", true)
+    if t.letter.is_empty() { u.small("@ui.tell_none") }
+    t.show_letter(mut u)
+    u.close()
+    if u.button_as("@ui.back", ui.Button { tone: .Accent }) { leave = true }
+    u.close()
+    if leave {
+        t.open = false
+        t.letter = []
+        t.since = 0.0
+    }
+}
+/// What it says to the player, and below it the names under which it is sent.
+fn sent_line(mut u: ui.Ui, l: telemetry.Line) {
+    u.open("sent ${l.name}", ui.Area { gap: 1.0 })
+    let key = "ui.tell_${l.name.replace(".", "_")}"
+    u.text(if l.own { "@$key" } else { l.words.clone() })
+    u.small(if l.facts.is_empty() { l.name.clone() } else { "${l.name}: ${std.text.join(l.facts, ", ")}" })
+    u.close()
+}
+/// So many lines of the letter are one text.
+const TOGETHER: u64 = 12
+/// Three letters are up to 60 kB: only what is near the window of the page is set, the rest keeps its height.
+fn Telling.show_letter(t: Telling, mut u: ui.Ui) {
+    let view = u.rect_of("sent body")
+    u.open("letter", ui.Area {})
+    let i: u64 = 0
+    while i * TOGETHER < t.letter.len() {
+        let name = "letter $i"
+        let far: Option<f32> = if u.rect_of(name) is .Some(r) && view is .Some(v) && r.h > 0.0 && (r.y > v.y + v.h * 2.0 || r.y + r.h < v.y - v.h) { .Some(r.h) } else { .None }
+        if far is .Some(h) { u.reserve(name, .Grow(1.0), .Px(h)) } else {
+            u.open(name, ui.Area {})
+            u.small(std.text.join(t.letter.slice(i * TOGETHER, std.num.min((i + 1) * TOGETHER, t.letter.len())), "\n"))
+            u.close()
+        }
+        i += 1
+    }
+    u.close()
+}
+/// What stands between two brackets stays on one line up to this many letters.
+const SHORT: u64 = 72
+/// A letter as it is, with nothing added but new lines and room before them, so that a person can read it.
+fn lines_of(json: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    let deep: u64 = 0
+    let (i, from) = (0u64, 0u64)
+    let quoted = false
+    while i < json.len() {
+        let c = json.byte(i)
+        i += 1
+        if quoted {
+            if c == '\\' { i += 1 } else if c == '"' { quoted = false }
+            continue
+        }
+        if c == '"' { quoted = true } else if c == '{' || c == '[' {
+            if short_end(json, i - 1) is .Some(end) { i = end } else {
+                deep += 1
+                line.push(json[from..i])
+                out.push(std.mem.take(mut line))
+                line = room(deep)
+                from = i
+            }
+        } else if c == '}' || c == ']' {
+            line.push(json[from..i - 1])
+            if !line.trim().is_empty() { out.push(std.mem.take(mut line)) }
+            deep = if deep > 0 { deep - 1 } else { 0 }
+            line = room(deep)
+            from = i - 1
+        } else if c == ',' && i < json.len() && json.byte(i) <= '9' && json.byte(i) >= '-' && i - from < SHORT - 20 {
+            // A number behind a comma is one of a list: they share a line until it is full.
+        } else if c == ',' || c == '\n' {
+            line.push(json[from..if c == '\n' { i - 1 } else { i }])
+            if !line.trim().is_empty() { out.push(std.mem.take(mut line)) }
+            line = room(deep)
+            from = i
+        }
+    }
+    line.push(json[std.num.min(from, json.len())..json.len()])
+    if !line.trim().is_empty() { out.push(line) }
+    // A text of the interface takes `<` for the beginning of a mark.
+    [l.replace("<", "<<") for l in out]
+}
+/// Spaces that no line break takes away.
+fn room(deep: u64) -> str {
+    let t = ""
+    for _ in 0..std.num.min(deep, 10) { t.push("\u{a0}\u{a0}") }
+    t
+}
+/// Behind the bracket that closes the one at `at`, if that is near.
+fn short_end(json: str, at: u64) -> Option<u64> {
+    let (deep, quoted, i) = (0u64, false, at)
+    while i < json.len() && i < at + SHORT {
+        let c = json.byte(i)
+        i += 1
+        if quoted { if c == '\\' { i += 1 } else if c == '"' { quoted = false } } else if c == '"' { quoted = true } else if c == '{' || c == '[' { deep += 1 } else if c == '}' || c == ']' {
+            deep -= 1
+            if deep == 0 { return .Some(i) }
+        }
+    }
+    .None
+}
