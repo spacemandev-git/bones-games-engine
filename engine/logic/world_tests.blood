@@ -79,8 +79,8 @@ test "damaged saves of a world end, and nobody becomes their own parent" {
     assert w.attach(b, a) && w.attach(c, a)
     let ok = Ids.new()
     assert from_bytes(mut ok, to_bytes(w)) == 0 && ok.children(a) == [b, c]
-    w.kin[a.slot.to_u64()].parent = b
-    w.kin[c.slot.to_u64()].next = b
+    w.tie(a.slot, Kin { parent: b, ..w.kin_of(a.slot) })
+    w.tie(c.slot, Kin { next: b, ..w.kin_of(c.slot) })
     let mended = Ids.new()
     assert from_bytes(mut mended, to_bytes(w)) == 1 && mended.children(a).len() == 0 && mended.count == 3
     // A column that claims billions of entries where the second entity is unreadable.
@@ -92,4 +92,48 @@ test "damaged saves of a world end, and nobody becomes their own parent" {
     bytes[4 + (bytes.len() - 4) / 2] ^= 1
     let back: Column<u32> = Column.new()
     assert from_bytes(mut back, bytes) > 0
+}
+/// Everything a world can answer, after each of many random deeds, as one number.
+@overflow(wrap) fn random_life(seed: u64, most: u32) -> u64 {
+    let r = Rng.new(seed, "life")
+    let w = Ids.new()
+    let (a, b, c): (Column<f32>, Column<u32>, Column<str>) = (Column.new(), Column.new(), Column.new())
+    let (sum, mark): (u64, u32) = (0, 0)
+    for turn in 0..400u32 {
+        for _ in 0..r.below(most) {
+            let e = w.spawn()
+            if turn % 50 < 25 || r.below(4) > 0 { a.set(e, e.slot.to_f32()) }
+            if turn % 50 < 25 || r.below(3) == 0 { b.set(e, turn) }
+            if r.below(9) == 0 { c.set(e, "${turn}") }
+        }
+        let all = w.all()
+        if all.len() == 0 { continue }
+        let n = all.len().to_u32()
+        for _ in 0..r.below(most) {
+            let (e, f) = (all[r.below(n).to_u64()], all[r.below(n).to_u64()])
+            match r.below(8) {
+                0 | 1 | 2 => w.kill(e)
+                3 => sum += if w.attach(e, f) { 1 } else { 0 }
+                4 => w.detach(e)
+                5 => b.drop(e)
+                6 => a.edit(e) { mut x => x += 0.5 }
+                _ => b.set(e, turn)
+            }
+        }
+        w.each2(mut a, b) { k, mut x, y => x += (k.to_u32() ^ y).to_f32() }
+        if turn % 3 == 0 { w.each(mut b) { k, mut x => x = x.wrapping_mul(31) ^ k.to_u32() } }
+        for list in [w.flush(), w.all(), w.with(a), w.with2(b, a), w.with3(a, b, c), a.changed(w, mark), b.changed(w, mark), w.children(all[0])] { for e in list { sum = mix(sum, e.slot.to_u64() << 32 | e.gen.to_u64()) } }
+        // Before turn 60 nobody has asked for a mark; a mark of one column says nothing about the other.
+        if turn > 60 && turn % 7 == 0 { mark = a.mark() }
+        for h in [hash(w), hash(a), hash(b), hash(c)] { sum = mix(sum, h) }
+        if turn % 100 == 99 {
+            for bytes in [to_bytes(w), to_bytes(a), to_bytes(b)] { for x in bytes { sum = mix(sum, x.to_u64()) } }
+            assert from_bytes(mut w, to_bytes(w)) == 0 && from_bytes(mut a, to_bytes(a)) == 0
+        }
+    }
+    sum
+}
+test "a random life gives the same answers, marks and saves as with the plain lists of 0.9" {
+    // The numbers come from 0.9.0, where every slot had its links and its mark: a change here breaks saves and recordings.
+    assert [random_life(1, 12), random_life(2, 90), random_life(3, 3)] == [0, 0, 0]
 }
