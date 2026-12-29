@@ -64,8 +64,10 @@ export const slashed = a => sep === '\\' && a.includes(ROOT) ? a.replaceAll(sep,
 export const bare = text => [[ROOT, ''], ...HOME ? links() : []].reduce((t, [d, as]) => [d + sep, d.replaceAll(sep, '/') + '/'].reduce((t, x) => t.replaceAll(x, as && as + '/'), t), text)
 /** The game whose folder this is; undefined for the engine and for a folder with several. */
 export const theOne = () => HOME ? links().find(x => x[0] === HOME)?.[1].slice(6) : undefined
-/** An answer for somebody who stands in the folder of the game: its files by their names there. */
-export const said = text => HOME ? links().filter(x => x[1].startsWith('games/')).reduce((t, [d, as]) => t.replace(new RegExp(`(?<![\\w./-])${as}/`, 'g'), under(d, HOME) && d !== HOME ? relative(HOME, d).replaceAll(sep, '/') + '/' : ''), text) : text
+/** The games in that folder. */
+export const theirs = () => links().filter(x => x[1].startsWith('games/')).map(x => x[1].slice(6))
+/** An answer for somebody who stands in the folder of the game: its files by their names there, and a way to its page that works there. */
+export const said = text => HOME ? links().filter(x => x[1].startsWith('games/')).reduce((t, [d, as]) => t.replace(new RegExp(`(?<![\\w./-])${as}/`, 'g'), under(d, HOME) && d !== HOME ? relative(HOME, d).replaceAll(sep, '/') + '/' : ''), text.replaceAll('tools/build-web.sh ', 'tools/bones pack ')) : text
 
 /// Where a path leads, through all links, also when the end of it is not there yet.
 export function real(p) { const f = resolve(p); try { return realpathSync(f) } catch { return dirname(f) === f ? f : join(real(dirname(f)), relative(dirname(f), f)) } }

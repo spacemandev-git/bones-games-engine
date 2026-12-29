@@ -1,6 +1,6 @@
 // A game may live in any folder, with one engine beside it for many games. The engine is only read; what is written goes into build/ of the game's folder and into the cache of the user.
 // Blood takes no package from outside the folder of its workspace, neither by a path nor through a link. So the game gets a workspace of its own in ~/.cache/bones/place: links to everything in the
-// engine, games/NAME for the game and build for its build/. All tools work there as they do in the engine's own folder, and tools/blood compiles in a copy of hard links beside it (alone.mjs).
+// engine, games/NAME for the game and build for its build/. All tools work there as they do in the engine's own folder, and tools/blood compiles for all such games in one copy of hard links (alone.mjs).
 // tools/bones loads this file before core.mjs, which asks BONES_PLACE where it stands. Without it everything is as it was: the game lies in games/ of the engine.
 import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'; import { homedir } from 'node:os'; import { basename, dirname, join, resolve, sep } from 'node:path'

@@ -1,6 +1,6 @@
 // `bones COMMAND …`: turns words into arguments of an operation and prints the answer. Exit codes: 0 fine, 1 no or a finding, 2 wrong usage.
 import { OPS, checked } from './ops.mjs'
-import { ROOT, VERSION, Session, Refusal, rel, nearest, said, theOne } from './core.mjs'
+import { HOME, ROOT, VERSION, Session, Refusal, rel, nearest, said, theOne, theirs } from './core.mjs'
 import { USAGE as SHARE } from './share.mjs'
 import { USAGE as MEASURE } from './measure.mjs'
 import { hasGuide } from './guide.mjs'
@@ -29,6 +29,7 @@ function unknown(name, op, k, shown, words, i) {
 /// The arguments, with the game in whose folder they were said when they name none.
 export function meantGame(name, args) {
   const [first, s] = Object.entries(OPS[name].args).find(([, s]) => s.pos === 0) ?? [], mine = first === 'game' && s.required || /^(check|test|lint)$/.test(name) ? theOne() : undefined
+  if (HOME && !mine && /^(check|test|lint)$/.test(name) && args?.[first] === undefined) throw new Refusal(`${name} of which game?`, `name one: ${theirs().join(', ') || 'there is none in ' + HOME}`)
   return mine && args?.[first] === undefined ? { ...args, [first]: mine } : args
 }
 export function parse(name, words) {
