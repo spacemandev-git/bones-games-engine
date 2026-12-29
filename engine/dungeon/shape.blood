@@ -27,7 +27,7 @@ struct Zone { area: u32, storey: u32, y: f32, high: f32, tiles: Vec<(i32, i32)>,
 /// `l` is how far along the outline it is, for pictures.
 @derive(Copy) struct Bend { d: f32, v: f32, k: u32, c: f32, l: f32 = 0.0 }
 
-struct Build { d: Dungeon, look: Look, zones: Vec<Zone>, zone_at: Vec<Vec<u16>>, meshes: Vec<geo.Mesh>, side: i32, solid: geo.Mesh, rough: bool, wall: math.Vec3, trim: math.Vec3, bends: Vec<f32> = [] }
+struct Build { d: Dungeon, look: Look, zones: Vec<Zone>, zone_at: Vec<Vec<u16>>, meshes: Vec<geo.Mesh>, side: i32, solid: geo.Mesh, rough: bool, wall: math.Vec3, trim: math.Vec3, bends: Vec<f32> = [], low: Vec<Vec<f32>> = [] }
 fn v2(x: f32, y: f32) -> math.Vec2 { math.Vec2 { x, y } }
 
 /// Draws the level. It takes a tenth of a second or so and does not change it.
@@ -35,6 +35,7 @@ pub fn Dungeon.shape(d: Dungeon, look: Look) -> Shape {
     let side = d.n / PIECE + 1
     let b = Build { d: d.clone(), look, zones: [], zone_at: [Vec.filled(t.len(), 0u16) for t in d.tiles], meshes: [geo.Mesh { material: (i % KINDS.to_u64()).to_u32() } for i in 0..(side * side).to_u64() * d.tiles.len() * KINDS.to_u64()], side, solid: geo.Mesh { name: "solid" }, rough: d.style == "mine", wall: math.Vec3.ONE, trim: math.Vec3.ONE }
     b.find_zones()
+    b.find_low()
     for i in 0..b.zones.len() {
         let z = b.zones[i]
         // Stairs belong to both their storeys.
@@ -46,6 +47,8 @@ pub fn Dungeon.shape(d: Dungeon, look: Look) -> Shape {
         b.floors(i)
         b.walls(i)
     }
+    for q in d.blocks { if look.storey < 0 || q.storey.to_i32() == look.storey { b.tops(q) } }
+    for e in d.decks { if (look.storey < 0 || d.areas[e.area.to_u64()].storey.to_i32() == look.storey) && (look.cut <= 0.0 || look.cut > HIGH + 1.0) { b.deck(e) } }
     for f in d.flights { if look.storey < 0 || d.areas[f.area.to_u64()].storey.to_i32() == look.storey || d.areas[f.area.to_u64()].storey.to_i32() + 1 == look.storey { b.steps(f) } }
     if look.cut > 0.0 { b.caps() }
     let (m, t) = materials(d.style)
@@ -91,7 +94,7 @@ fn Build.find_zones(mut b: Build) {
         } }
         if whole[a.to_u64()] < 0 {
             whole[a.to_u64()] = b.zones.len().to_i32()
-            b.zones.push(Zone { area: a.to_u32(), storey: s, y: floor_of(s), high: q.high, tiles: [], floor: true, ceil: true, hall: q.kind is .Hall, gate: q.kind is .Gate })
+            b.zones.push(Zone { area: a.to_u32(), storey: s, y: floor_of(s), high: q.high, tiles: [], floor: true, ceil: !q.open, hall: q.kind is .Hall, gate: q.kind is .Gate })
         }
         b.zones[whole[a.to_u64()].to_u64()].tiles.push((x, z))
         b.zone_at[s.to_u64()][k] = (whole[a.to_u64()] + 1).to_u16()
@@ -150,7 +153,12 @@ fn Build.floors(mut b: Build, i: u64) {
     let z = Zone { tiles: b.zones[i].tiles.clone(), ..b.zones[i] }
     let s = z.storey
     let open = b.look.cut > 0.0
-    for t in z.tiles {
+    let whole = z.tiles.len()
+    let halves = b.half_open(i)
+    for h in halves { z.tiles.push((h.x, h.z)) }
+    for t in b.piers(i, halves) { z.tiles.push(t) }
+    for at in 0..z.tiles.len() {
+        let t = z.tiles[at]
         let (x, k) = t
         let (x0, z0) = (x.to_f32(), k.to_f32())
         let shade: Vec<f32> = []
@@ -159,7 +167,7 @@ fn Build.floors(mut b: Build, i: u64) {
             for e in [(-1i32, -1i32), (0i32, -1i32), (-1i32, 0i32), (0i32, 0i32)] { if b.beside(i, x + c.0 + e.0, k + c.1 + e.1) < 0 { near += 1.0 } }
             shade.push(if near == 0.0 { 1.0 } else if near == 1.0 { 0.62 } else { 0.52 })
         }
-        if z.floor {
+        if at >= whole + halves.len() {} else if at >= whole { b.lay(s, FLOOR, halves[at - whole].piece(tile_at(x, k), false), z.y, grey(0.6)) } else if z.floor {
             let wet = b.d.wet(s, x, k)
             let y = z.y - (if wet { 0.28f32 } else { 0.0f32 })
             let q = [v3(x0, y, z0 + 1.0), v3(x0 + 1.0, y, z0 + 1.0), v3(x0 + 1.0, y, z0), v3(x0, y, z0)]
@@ -243,6 +251,9 @@ fn Build.rims(b: Build, i: u64) -> Vec<Vec<Rim>> {
                 let q = b.zones[o.to_u64()]
                 lo = (q.y - z.y).max(0.0)
                 hi = (q.y + q.high - z.y).min(z.high)
+            } else if b.low_at(z.storey, x + dx, y + dz) > 0.0 {
+                lo = b.low_at(z.storey, x + dx, y + dz)
+                hi = z.high
             }
             loop_.push(Rim { a, b: c, n: m, lo, hi })
             // On: round the corner of the room, straight ahead, or round a corner of the rock.
@@ -280,7 +291,7 @@ fn rounded(r: Vec<Rim>, steps: u32, far: f32) -> Vec<Rim> {
         let j = (i + 1) % n
         let d = r[i].b.sub(r[i].a).normalize_or_zero()
         // The wall turns towards the room, and has a metre of its own on each side.
-        turns.push(r[j].b.sub(r[j].a).normalize_or_zero().dot(r[i].n) > 0.5 && d.dot(r[j].n) < -0.5 && r[i].hi == 0.0 && r[j].hi == 0.0)
+        turns.push(r[j].b.sub(r[j].a).normalize_or_zero().dot(r[i].n) > 0.9 && d.dot(r[j].n) < -0.9 && r[i].hi == 0.0 && r[j].hi == 0.0)
     }
     for i in 0..n { let j = (i + 1) % n; if turns[i] && turns[j] && r[j].a.distance(r[j].b) < far * 2.0 - 0.01 { turns[j] = false } }
     let out: Vec<Rim> = []
@@ -306,6 +317,7 @@ fn rounded(r: Vec<Rim>, steps: u32, far: f32) -> Vec<Rim> {
 fn Build.outline(b: Build, z: Zone) -> Vec<Bend> {
     let h = z.high
     if z.gate { return [Bend { d: 0.0, v: 0.0, k: TRIM, c: 0.6 }, Bend { d: 0.0, v: 0.6, k: TRIM, c: 0.95 }, Bend { d: 0.0, v: h, k: TRIM, c: 0.8 }] }
+    if b.d.areas[z.area.to_u64()].open && !z.flight { return b.sky_line(h) }
     let out: Vec<Bend> = []
     match b.d.style {
         "bunker" => {
@@ -367,7 +379,7 @@ fn Build.walls(mut b: Build, i: u64) {
     let top = if b.look.cut > 0.0 { if z.flight { if b.look.storey == s.to_i32() { b.look.cut } else { RISE + b.look.cut } } else { b.look.cut.min(z.high) } } else { z.high }
     for whole in b.rims(i) {
         // Rock is bent metre by metre; other walls run through from corner to corner.
-        let found = if b.rough && !z.gate { whole.clone() } else { straightened(whole) }
+        let found = if b.d.grand && b.d.areas[z.area.to_u64()].name == "" && !z.gate && !z.flight && whole.len() > 12 { b.eased(z, whole.clone()) } else if b.rough && !z.gate { whole.clone() } else { straightened(whole) }
         let r = if z.gate || z.flight || b.d.areas[z.area.to_u64()].name != "" { found.clone() } else { match b.d.style { "mine" => rounded(found, 4, 1.0), "sewer" => if z.hall { found.clone() } else { rounded(found, 4, 1.0) }, "station" => rounded(found, 1, 0.5), _ => found.clone() } }
         let n = r.len()
         for j in 0..n { if r[j].hi > r[j].lo {
@@ -649,6 +661,9 @@ fn Build.steps(mut b: Build, f: Flight) {
 fn Build.caps(mut b: Build) {
     let n = b.d.n
     let c = grey(0.10)
+    let halves: Vec<Half> = []
+    let cut_at: Vec<u32> = []
+    for i in 0..b.zones.len() { for h in b.half_open(i) { halves.push(h); cut_at.push(b.zones[i].storey) } }
     for s in 0..b.zone_at.len().to_u32() {
         if b.look.storey >= 0 && s.to_i32() != b.look.storey { continue }
         let y = floor_of(s) + b.look.cut
@@ -659,15 +674,26 @@ fn Build.caps(mut b: Build) {
             x1 = std.num.max(x1, x)
             z1 = std.num.max(z1, z)
         } } }
+        let part = [h for h in 0..halves.len() if cut_at[h] == s]
+        let taken: Vec<bool> = Vec.filled((n * n).to_u64(), false)
+        for h in part {
+            let (x, z) = (halves[h].x, halves[h].z)
+            if taken[(z * n + x).to_u64()] { continue }
+            taken[(z * n + x).to_u64()] = true
+            // What all of them leave of the tile.
+            let left = tile_at(x, z)
+            for o in part { if halves[o].x == x && halves[o].z == z { left = halves[o].piece(left, true) } }
+            b.lay(s, PLAIN, left, y, c)
+        }
         for z in z0 - 2..z1 + 3 {
             let x = x0 - 2
             while x < x1 + 3 {
-                if b.zone(s, x, z) >= 0 {
+                if !b.capped(s, x, z, taken) {
                     x += 1
                     continue
                 }
                 let from = x
-                while x < x1 + 3 && b.zone(s, x, z) < 0 { x += 1 }
+                while x < x1 + 3 && b.capped(s, x, z, taken) { x += 1 }
                 let (l, r, t) = (from.to_f32(), x.to_f32(), z.to_f32())
                 b.flat(s, PLAIN, [v3(l, y, t + 1.0), v3(r, y, t + 1.0), v3(r, y, t), v3(l, y, t)], math.Vec3.Y, [c, c, c, c])
             }

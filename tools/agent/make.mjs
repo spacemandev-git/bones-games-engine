@@ -30,13 +30,14 @@ export function source(kind, w) {
   if (/[/\\]/.test(w) || end && w.endsWith(end)) { const f = inside(w, ROOT, 'file'); if (!existsSync(f) || !statSync(f).isFile()) throw new Refusal(`there is no file ${w}`, 'check the path; it counts from the workspace'); return f }
   const f = dir && /^[\w-]+$/.test(w) && join(ROOT, 'library', dir, w + end); return f && existsSync(f) ? f : undefined
 }
-/// Runs a program of ours in a fresh folder of the session, so that sessions never share files. Returns { code, text, made }.
+/// Runs a program of ours in a fresh folder of the session, so that sessions never share files. Returns { code, text, made }. The one that draws screens writes only where it is told,
+/// and stands in the workspace: from there it finds the letters of the themes, engine/ui/packs, as a game does.
 export async function program(ctx, g, args = [], env = {}, timeout = 300000) {
   native(g)
   const exe = await build(ctx, g, false), dir = join(ctx.session.dir, 'work', `${g}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`); mkdirSync(join(dir, 'build'), { recursive: true })
   const clean = Object.fromEntries(Object.keys(process.env).filter(k => /^(BONES_|VFX)/.test(k)).map(k => [k, undefined])), assets = join(ROOT, 'games', g, 'assets')
   const [run, ...first] = inNode(g) ? [process.execPath, join(ROOT, 'tools/node/run.mjs'), exe] : [exe]
-  const r = await exec(run, [...first, ...args.map(slashed)], { ...ctx, cwd: dir, timeout, env: { ...clean, ...(existsSync(assets) ? { BONES_ASSETS: assets } : {}), ...env } })
+  const r = await exec(run, [...first, ...args.map(slashed)], { ...ctx, cwd: g === 'ui_tool' ? ROOT : dir, timeout, env: { ...clean, ...(existsSync(assets) ? { BONES_ASSETS: assets } : {}), ...env } })
   const made = readdirSync(join(dir, 'build')).map(f => join(dir, 'build', f))
   // Pictures move to where all pictures of a session are; the rest of the folder goes.
   const kept = made.map(f => { const to = ctx.session.path('shots', `${basename(dir)}-${basename(f)}`); copyFileSync(f, to); return to }); rmSync(dir, { recursive: true, force: true })
@@ -479,8 +480,8 @@ export const MAKE = {
       const near = readdirSync(dirname(f)).filter(x => x.endsWith('.scene')).sort()[0], s = a.scene ? sceneOf(a.scene) : near ? join(dirname(f), near) : (() => { throw new Refusal('there is no scene next to the film', 'name one with --scene') })()
       if (dirname(s) !== dirname(f)) throw new Refusal('the film and its scene must be in the same folder'); const env = { ...await blocksOf(ctx, s), ...staged(s), FILM: basename(f, '.film') }
       if (a.do === 'critic') { const r = await program(ctx, 'scene_view', [], { ...HEADLESS, BONES_LAZY: '1', BONES_SIZE: '64x64', ...env, CRITIC: '1' }); return answer(r) }
-      const { OPS } = await import('./ops.mjs'); if (a.do === 'sheet') return OPS.sheet.run(ctx, { game: 'scene_view', env, times: a.times ?? '0.5,2,4,6,8,10', size: '640x360', out: a.out })
-      const [t] = vec(a.times ?? '1', 1); return OPS.screenshot.run(ctx, { game: 'scene_view', env, frame: Math.max(1, Math.round(t * 60)), size: '1280x720', out: a.out })
+      const { OPS } = await import('./ops.mjs'); if (a.do === 'sheet') return OPS.sheet.run({ ...ctx, quick: false }, { game: 'scene_view', env, times: a.times ?? '0.5,2,4,6,8,10', size: '640x360', out: a.out })
+      const [t] = vec(a.times ?? '1', 1); return OPS.screenshot.run({ ...ctx, quick: false }, { game: 'scene_view', env, frame: Math.max(1, Math.round(t * 60)), size: '1280x720', out: a.out })
     }
   }
 }

@@ -18,10 +18,13 @@ const KINDS = {
 }
 const WORKS = ['kit', 'phys', 'anim', 'cast', 'figure', 'logic', 'par'], PLAIN = ['agent', 'app', 'geo', 'gfx', 'input', 'mixer', 'seq', 'sky', 'ui', 'vehicle', 'vfx'], OUTSIDE = ['plat', 'rhi']
 
-/// The part of a text that is for one kind.
-export function pick(text, kind) {
+/// A shared world that is walked with clicks (`--walk click`) instead of keys: what differs from it.
+const CLICK = { works: ['nav'], reads: true }
+
+/// The part of a text that is for one kind, or for one of several marks.
+export function pick(text, ...marks) {
   let on = true
-  return text.split('\n').filter(l => { const m = l.match(/^\/\/\?(.*)$/); if (m) { const of = m[1].trim(); on = !of || of.split(/\s+/).includes(kind) } return !m && on }).join('\n')
+  return text.split('\n').filter(l => { const m = l.match(/^\/\/\?(.*)$/); if (m) { const of = m[1].trim(); on = !of || of.split(/\s+/).some(w => marks.includes(w)) } return !m && on }).join('\n')
 }
 const CAPS = '[.Net, .Clock, .Env, .Stdio, .Random, .Fs, .Process, .Scheduler]'
 const manifest = (name, { works = [], plain = [], net, serves, reads }) => `/// \`${name}\`: say here what the game is.
@@ -37,11 +40,11 @@ Package {
     ffi: Ffi { symbols: ["bones_start", "bones_frame"] }
 }
 `
-/// The files of an empty game of this kind: [name, text].
-export function empty(name, kind) {
-  const k = KINDS[kind], title = name.split('_').filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ')
-  const text = f => pick(readFileSync(join(HERE, f), 'utf8'), kind).replace(/\bNAME(?=\b|_)/g, name).replaceAll('TITLE', title).replaceAll('KIND', kind).replaceAll('VEHICLE', k.what).replaceAll('TOGETHER', k.what).replaceAll('NETstd', k.net ? 'plat.Net, std' : 'std').replaceAll('NETpar', k.net ? 'plat.Net, par' : 'par')
+/// The files of an empty game of this kind: [name, text]. `walk`: 'click' for a shared world walked with clicks.
+export function empty(name, kind, walk = 'keys') {
+  const k = { ...KINDS[kind], ...walk === 'click' ? CLICK : {} }, marks = [kind, `${kind}_${walk}`], title = name.split('_').filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ')
+  const text = f => pick(readFileSync(join(HERE, f), 'utf8'), ...marks).replace(/\bNAME(?=\b|_)/g, name).replaceAll('TITLE', title).replaceAll('KIND', kind).replaceAll('VEHICLE', k.what).replaceAll('TOGETHER', k.what).replaceAll('NETstd', k.net ? 'plat.Net, std' : 'std').replaceAll('NETpar', k.net ? 'plat.Net, par' : 'par')
   return [['package.blood', manifest(name, k)], [name + '.blood', text(k.main + '.blood')], ['start.blood', text('start.blood')], ...(k.files ?? []).map(f => [f.replace(/^.*_/, '') + '.blood', text(f + '.blood')]), [name + '_tests.blood', text((k.tests ?? 'tests') + '.blood')], ...k.scene ? [['assets/world.scene', text(k.scene + '.scene')]] : [], ...k.level ? [['assets/world.level', text(k.level + '.level')]] : []]
 }
 /// Writes them. `scene` may change the text of a scene on its way.
-export function writeEmpty(to, name, kind, scene = t => t) { for (const [f, t] of empty(name, kind)) { mkdirSync(dirname(join(to, f)), { recursive: true }); writeFileSync(join(to, f), f.endsWith('.scene') ? scene(t) : t) } }
+export function writeEmpty(to, name, kind, scene = t => t, walk) { for (const [f, t] of empty(name, kind, walk)) { mkdirSync(dirname(join(to, f)), { recursive: true }); writeFileSync(join(to, f), f.endsWith('.scene') ? scene(t) : t) } }

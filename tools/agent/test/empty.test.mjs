@@ -37,6 +37,13 @@ test('who walks off the ground falls and comes back before the world ends', () =
   assert.match(files.flight['my_game.blood'], /> 1450\.0 \{ g\.k\.start\(\) \}/); assert.match(files.flight['assets/world.scene'], /max=1500,/)
 })
 test('parts of a text are for the kinds they name', () => { assert.equal(pick('a\n//? x y\nb\n//? z\nc\n//?\nd', 'y'), 'a\nb\nd'); assert.equal(pick('a\n//? x y\nb\n//? z\nc\n//?\nd', 'z'), 'a\nc\nd') })
+test('a shared world can be walked with clicks: the same files, and nothing of the keys', () => {
+  const f = Object.fromEntries(empty('my_game', 'world', 'click')), k = files.world
+  assert.deepEqual(Object.keys(f), Object.keys(k)); assert.match(f['package.blood'], /name: "nav"/); assert.doesNotMatch(k['package.blood'], /name: "nav"/)
+  for (const [n, t] of Object.entries(f)) { none(t, /^\/\/\?|\b(NAME|TITLE|KIND)\b/m, n); none(t, /\n\n\n|[ \t]\n/, n) }
+  assert.match(f['rules.blood'], /net\.Path/); none(f['rules.blood'], /net\.Mover|seventh/, 'rules'); none(k['rules.blood'], /net\.Path|nav\./, 'rules of the keys'); assert.match(f['link.blood'], /\.Key \{ seed/)
+  for (const w of ['cottage', 'smithy']) assert.match(f['assets/world.scene'], new RegExp(`kind=${w}`)); none(k['assets/world.scene'], /building/, 'the scene of the keys')
+})
 test('the command says what to read, tells of itself in one line, and takes light from an idea', () => {
   const plain = bones('new', name, '--kind', 'race'); assert.equal(plain.status, 0, plain.stderr); assert.equal(plain.stdout.match(/^.*--empty.*$/gm).length, 1); assert.match(plain.stdout, /bones new NAME --kind race --empty/); rmSync(dir, { recursive: true })
   const r = bones('new', name, '--empty'); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /an empty game of kind third\nnext: these are the files that bones guide third prints/); assert.doesNotMatch(r.stdout, /--empty/); rmSync(dir, { recursive: true })
