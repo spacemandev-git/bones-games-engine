@@ -11,6 +11,8 @@ const all = d => readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirect
 const access = how => { for (const f of [engine, ...all(engine)]) { const s = lstatSync(f); if (!s.isSymbolicLink()) chmodSync(f, how ? s.mode | 0o200 : s.mode & 0o555) } }
 const state = () => all(engine).map(f => `${f} ${lstatSync(f).mtimeMs}`).join('\n'), bones = (cwd, ...a) => exec(join(engine, 'tools/bones'), a, { cwd, env, timeout: 1200000 })
 const ok = async (cwd, ...a) => { const r = await bones(cwd, ...a); assert.equal(r.code, 0, `bones ${a.join(' ')}\n${r.all}`); return r.all }, no = async (re, cwd, ...a) => { const r = await bones(cwd, ...a); assert.notEqual(r.code, 0, `bones ${a.join(' ')} was not refused\n${r.all}`); assert.match(r.all, re) }
+/// `tools/test.sh --no-gpu` says so, for machines that have none: then nothing is opened, and what is checked, tested, taken and packed there is looked at all the same.
+const card = !process.env.BONES_NO_CARD
 let was
 before(() => {
   mkdirSync(engine); for (const n of readdirSync(ROOT)) if (!/^(build|\.git|bones-worktrees)$/.test(n)) cpSync(join(ROOT, n), join(engine, n), { recursive: true, verbatimSymlinks: true, filter: f => !/[\\/](\.blood|build)$/.test(f) })
@@ -34,15 +36,15 @@ test('no path leads a verb out of the folder of the game', async () => {
   rmSync(join(fox, 'assets/out')); assert.ok(![T, games, fox].some(d => readdirSync(d).some(n => /evil/.test(n)))); assert.equal(state(), was)
 })
 test('from the folder of a game it is checked, tested, played by itself and shown, natively and in a browser', { timeout: 2400000 }, async () => {
-  const went = await ok(fox, 'go'); assert.match(went, /^PASS fox/m); assert.doesNotMatch(went, /my build/, 'a full path is left whole'); assert.match(await ok(fox, 'go', '--web'), /^PASS fox/m)
-  await Promise.all([ok(fox, 'test'), ok(fox, 'lint'), ok(games, 'check', 'fox'), ok(T, 'check', './my games/fox'), ok(fox, 'screenshot'), ok(fox, 'playtest')])
+  if (card) { const went = await ok(fox, 'go'); assert.match(went, /^PASS fox/m); assert.doesNotMatch(went, /my build/, 'a full path is left whole'); assert.match(await ok(fox, 'go', '--web'), /^PASS fox/m) }
+  await Promise.all([ok(fox, 'test'), ok(fox, 'lint'), ok(games, 'check', 'fox'), ok(T, 'check', './my games/fox'), ...card ? [ok(fox, 'screenshot'), ok(fox, 'playtest')] : []])
 })
 test('a game is played there, takes models and figures, and is packed; what is written lies in it', { timeout: 1800000 }, async () => {
-  await ok(fox, 'run'); assert.match(await ok(fox, 'play', 'fox', 'hold W 1s'), /^tick \d+ \(1\.0 s\)/); await ok(fox, 'look'); await ok(fox, 'state'); await ok(fox, 'stop')
+  if (card) { await ok(fox, 'run'); assert.match(await ok(fox, 'play', 'fox', 'hold W 1s'), /^tick \d+ \(1\.0 s\)/); await ok(fox, 'look'); await ok(fox, 'state'); await ok(fox, 'stop') }
   await ok(fox, 'assets', 'use', 'barrel', 'fox'); await ok(fox, 'character', 'export', 'ranger', '--out', 'ranger.glb')
-  await Promise.all([ok(fox, 'character', 'adopt', 'build/ranger.glb', '--save', 'assets/ranger.map'), ok(fox, 'model', 'look', 'assets/barrel.txt'), ok(fox, 'sculpt', 'look', 'ram'), ok(fox, 'level', 'new', 'crypt', '--game', 'fox')])
-  for (const f of ['assets/ranger.map', 'assets/barrel.txt', 'assets/crypt.level', 'build/ranger.glb']) assert.ok(existsSync(join(fox, f)), f)
-  await ok(fox, 'pack'); assert.ok(existsSync(join(fox, 'build/release/fox/web/game.wasm'))); await ok(games, 'character', 'new', 'hare'); assert.ok(existsSync(join(games, 'hare/workspace.blood')))
+  await Promise.all([...card ? [ok(fox, 'character', 'adopt', 'build/ranger.glb', '--save', 'assets/ranger.map'), ok(fox, 'model', 'look', 'assets/barrel.txt'), ok(fox, 'sculpt', 'look', 'ram')] : [], ok(fox, 'level', 'new', 'crypt', '--game', 'fox')])
+  for (const f of [...card ? ['assets/ranger.map'] : [], 'assets/barrel.txt', 'assets/crypt.level', 'build/ranger.glb']) assert.ok(existsSync(join(fox, f)), f)
+  await ok(fox, 'pack'); assert.ok(existsSync(join(fox, 'build/release/fox/web/game.wasm'))); if (card) { await ok(games, 'character', 'new', 'hare'); assert.ok(existsSync(join(games, 'hare/workspace.blood'))) }
 })
 /// Calls these tools, one after the other, at a server that began in `cwd`, and gives what they said.
 async function served(cwd, calls, root = engine) {
@@ -59,7 +61,8 @@ test('over MCP the folder in which the server began is the game, or the one wher
 })
 test('two games build at once in one build of the engine; a broken one and one of the same name stop nobody', { timeout: 1200000 }, async () => {
   for (const d of [fox, crab]) appendFileSync(join(d, `${d.split(/[\\/]/).pop()}.blood`), '// edited\n'); for (const r of await Promise.all([ok(fox, 'build'), ok(crab, 'build'), ok(crab, 'check')])) assert.doesNotMatch(r, /left out/)
-  assert.deepEqual(readdirSync(join(T, 'cache/place')).filter(n => /^engine-\w+$/.test(n)).length, 1)
+  // The case over MCP has worked with this checkout as an engine too, and that one has a build of its own.
+  const place = join(T, 'cache/place'), held = readdirSync(place).filter(n => /^engine-[\w-]+$/.test(n)).map(n => Object.keys(JSON.parse(readFileSync(join(place, n, 'owners'), 'utf8'))).sort()); assert.deepEqual(held.filter(l => l.includes('games/fox') || l.includes('games/crab')), [['games/crab', 'games/fox']])
   appendFileSync(join(crab, 'crab.blood'), 'fn broken( {\n'); await no(/crab\.blood:\d+.*syntax_error/, crab, 'check'); appendFileSync(join(fox, 'fox.blood'), '// again\n'); assert.match(await ok(fox, 'check'), /games\/crab does not load .* left out/)
   const twin = join(T, 'else/fox'); await ok(join(T, 'else'), 'new', 'fox', '--empty', '--idea', 'another fox'); await ok(twin, 'check'); assert.ok(!existsSync(join(twin, 'assets/barrel.txt')))
 })

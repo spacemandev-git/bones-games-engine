@@ -50,7 +50,7 @@ test('a release has the fonts of a game once, and their licences where a player 
   check(await run('deps: []')); assert.ok(existsSync(join(out, 'assets/Text.ttf')) && !existsSync(join(out, 'assets/game.pack')))
 })
 test('what cannot be cut is refused with what to do', async () => {
-  for (const [a, why] of [[['cut', `${dir}/a.json`, `${dir}/no.ttf`, '--range', '20'], /not a TrueType or OpenType file/], [['cut', `${dir}/whole.ttf`, '../no.ttf', '--range', '20'], /cannot be written/], [['cut', `${dir}/whole.ttf`, 'engine/no.ttf', '--range', '20'], /under games\/ or build\//],
+  for (const [a, why] of [[['cut', `${dir}/a.json`, `${dir}/no.ttf`, '--range', '20'], /not a TrueType or OpenType file/], [['cut', `${dir}/whole.ttf`, '../no.ttf', '--range', '20'], /the font to write .* is outside the workspace/], [['cut', `${dir}/whole.ttf`, 'engine/no.ttf', '--range', '20'], /under games\/ or build\//],
     [['cut', `${dir}/whole.ttf`, `${dir}/no.ttf`], /say what to keep/], [['cut', `${dir}/whole.ttf`, `${dir}/no.ttf`, '--script', 'Klingon'], /no such script/], [['cut', '/etc/passwd', `${dir}/no.ttf`, '--range', '20'], /outside the workspace\nDo: copy the font into build\//], [['cut', `${dir}/whole.ttf`, 'games/no_such_game/assets/no.ttf', '--range', '20'], /there is no game no_such_game/], [['cut', `${dir}/whole.ttf`, `${dir}/no.ttf`, '--text', '/etc/passwd'], /outside/]]) {
     const r = await bones(...a); assert.notEqual(r.code, 0, a.join(' ')); assert.match(r.all, why)
   }
