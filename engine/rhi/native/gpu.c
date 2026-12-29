@@ -303,6 +303,8 @@ uint32_t bones_gpu_caps(uint32_t *o, size_t n) { if (!D) lim = (WGPULimits){ .ma
   uint32_t k = sizeof v / 4; for (uint32_t i = 0; i < k && i < n; i++) o[i] = v[i]; return k; }
 uint32_t bones_gpu_error(uint8_t *o, size_t n) { uint32_t k = errn < n ? errn : (uint32_t)n; memcpy(o, err, k); errn = 0; return k; }
 uint32_t bones_gpu_error_count(void) { return errcount; }
+uint32_t bones_gpu_card(uint8_t *o, size_t n) { WGPUAdapterInfo i = { 0 }; if (!A || wgpuAdapterGetInfo(A, &i) != WGPUStatus_Success) return 0;
+  const size_t k = !i.device.data ? 0 : i.device.length < n ? i.device.length : n; if (k) memcpy(o, i.device.data, k); wgpuAdapterInfoFreeMembers(i); return (uint32_t)k; }
 uint32_t bones_gpu_note(const uint8_t *p, size_t n) { if (n > 15 && (!memcmp(p, "without WebGPU ", 15) || !memcmp(p, "shader refused:", 15))) { static uint32_t said[64]; uint32_t h = 2166136261u, i = 0; for (size_t k = 0; k < n; k++) h = (h ^ p[k]) * 16777619u; h |= 1; while (i < 63 && said[i] && said[i] != h) i++; if (said[i] != h) { said[i] = h; fprintf(stderr, "[bones] %.*s\n", (int)n, (const char *)p); } return 0; }
   const char *e = getenv("BONES_MODELS"); if (!e || *e != '1') return 0; if (n) fprintf(stderr, "[model] %.*s\n", (int)(n > 4000 ? 4000 : n), (const char *)p); return 1; }
 // Where the card takes no count from a buffer, what the program itself writes into one made for that is kept here too, by slot, and the draw is told outright, as webgl.js does it.
