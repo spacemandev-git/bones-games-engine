@@ -1,0 +1,122 @@
+namespace logic
+
+@derive(Eq, State) pub struct Stack { pub item: str = "", pub count: u32 = 0 }
+/// What someone carries: a number of places, each with some of one item.
+@derive(Eq, State, std.Default) pub struct Inventory {
+    pub places: u32 = 16
+    /// Everything stays in the place where it lies, as in a bag that players sort themselves: an empty place is then a `Stack` with a count of 0.
+    pub fixed: bool = false
+    pub stacks: Vec<Stack> = []
+}
+/// Why a deal was not made.
+@derive(Eq) pub enum NoDeal {
+    /// So many of it are missing.
+    Lacks { item: str, count: u32 }
+    /// So many of it find no place.
+    Full { item: str, count: u32 }
+}
+/// Puts in up to `count`, at most `stack` to a place. Answers how many did not fit.
+pub fn Inventory.put(mut v: Inventory, item: str, count: u32, stack: u32) -> u32 {
+    let left = count
+    for s in mut v.stacks {
+        if s.count > 0 && s.item == item && s.count < stack {
+            let n = std.num.min(stack - s.count, left)
+            s.count += n
+            left -= n
+        }
+    }
+    if stack == 0 { return left }
+    for s in mut v.stacks {
+        if s.count > 0 || left == 0 { continue }
+        s = Stack { item: item.clone(), count: std.num.min(stack, left) }
+        left -= s.count
+    }
+    while left > 0 && v.stacks.len() < v.places.to_u64() {
+        let n = std.num.min(stack, left)
+        v.stacks.push(Stack { item: item.clone(), count: n })
+        left -= n
+    }
+    left
+}
+pub fn Inventory.count(v: Inventory, item: str) -> u32 {
+    let n: u32 = 0
+    for s in v.stacks { if s.item == item { n += std.num.min(s.count, std.u32.MAX - n) } }
+    n
+}
+/// Takes out exactly `count`, from the last place first, or nothing at all.
+pub fn Inventory.take(mut v: Inventory, item: str, count: u32) -> bool {
+    if v.count(item) < count { return false }
+    let left = count
+    let k = v.stacks.len()
+    while k > 0 && left > 0 {
+        k -= 1
+        if v.stacks[k].item == item {
+            let n = std.num.min(v.stacks[k].count, left)
+            v.stacks[k].count -= n
+            left -= n
+        }
+    }
+    if v.fixed { for s in mut v.stacks { if s.count == 0 { s.item = "" } } } else { v.stacks.retain { s => s.count > 0 } }
+    true
+}
+fn Inventory.take_all(mut v: Inventory, list: [Stack]) fails { NoDeal } {
+    for s in list { if !v.take(s.item, s.count) { fail .Lacks { item: s.item.clone(), count: s.count - v.count(s.item) } } }
+}
+fn Inventory.put_all(mut v: Inventory, list: [Stack], stack: |str| -> u32 from {}) fails { NoDeal } {
+    for s in list {
+        let left = v.put(s.item, s.count, stack(s.item))
+        if left > 0 { fail .Full { item: s.item.clone(), count: left } }
+    }
+}
+/// Takes these and gives those in one step, or changes nothing and says why. What is taken makes room for what is given.
+/// `stack` tells how many of a thing lie in one place.
+///
+///     bag.deal([logic.Stack { item: "ore", count: 3 }], [logic.Stack { item: "bar", count: 1 }]) { item => if item == "ore" { 50 } else { 10 } }?
+pub fn Inventory.deal(mut v: Inventory, take: [Stack], give: [Stack], stack: |str| -> u32 from {}) fails { NoDeal } {
+    let after = v.clone()
+    after.take_all(take)?
+    after.put_all(give, stack)?
+    v = after
+}
+/// Two bags change things: `from_a` goes to `b` and `from_b` to `a`, all of it or nothing.
+pub fn trade(mut a: Inventory, mut b: Inventory, from_a: [Stack], from_b: [Stack], stack: |str| -> u32 from {}) fails { NoDeal } {
+    let (x, y) = (a.clone(), b.clone())
+    x.take_all(from_a)?
+    y.take_all(from_b)?
+    x.put_all(from_b, stack)?
+    y.put_all(from_a, stack)?
+    a = x
+    b = y
+}
+/// Moves up to `count` from one place of a `fixed` bag to another: into an empty one, or onto the same thing, up to `stack`. All of it onto
+/// another thing changes the two. False, and nothing moves, where that cannot be: places and numbers may come from a player as they are.
+pub fn Inventory.shift(mut v: Inventory, from: u32, to: u32, count: u32, stack: u32) -> bool {
+    let (a, b) = (from.to_u64(), to.to_u64())
+    if !v.fixed || a == b || a >= v.stacks.len() || to >= v.places || count == 0 || stack == 0 || v.stacks[a].count == 0 { return false }
+    while v.stacks.len() <= b { v.stacks.push(Stack {}) }
+    let (s, t) = (v.stacks[a].clone(), v.stacks[b].clone())
+    if t.count > 0 && t.item != s.item {
+        if count < s.count { return false }
+        v.stacks.swap(a, b)
+        return true
+    }
+    let n = std.num.min(std.num.min(count, s.count), stack - std.num.min(stack, t.count))
+    if n == 0 { return false }
+    v.stacks[b] = Stack { item: s.item.clone(), count: t.count + n }
+    v.stacks[a] = if n == s.count { Stack {} } else { Stack { item: s.item, count: s.count - n } }
+    true
+}
+
+/// One step over several parts of the rules, done as a whole or not at all: when `f` fails, `x` is as it was before.
+///
+///     logic.all_or_nothing(mut hero) { mut h => {
+///         h.bag.deal([], [logic.Stack { item: "sword", count: 1 }], { _ => 1 })?
+///         h.purse.pay(40)?                 // too little money: the sword is not in the bag either
+///     } }?
+///
+/// It works on a copy of `x`: hand over the one player whom it concerns, not the world.
+pub fn all_or_nothing<T: std.Clone>(mut x: T, f: |mut T| -> () fails E) fails E {
+    let after = x.clone()
+    f(mut after)?
+    x = after
+}
