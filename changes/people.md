@@ -11,6 +11,7 @@
 - `cast.adopt`: a file whose finger joints are called `fingers` or `curl`, as Bones writes them, comes back with all fingers. The middle one stayed straight.
 - `cast.adopt`: the brows of a figure that Bones wrote no longer swing like a tail.
 - `cast.adopt`: the skirt and the cloak of a figure that Bones wrote come back on the joints they left with. A ranger had 197 joints instead of 141, over the limit, and its cloak swung like a tail.
+- A person who bends, crouches or sits down leans back as far as the lap needs, and keeps the forearms above a skirt that lies on the knees. Belly and thighs went into each other there, and with them whatever was worn between: a shirt came 23 mm through a vest in `pick_up`, trousers 43 mm in `stand_up`. Such moves look a little more upright now, most of all on heavy people.
 - `bones character check`: works on a figure from a file, where it crashed, and says what it cannot know of one.
 - `bones character sheet --view top` and `behind`: show a person from above and from behind. Both showed the front.
 - `anim.describe`: a word that belongs to another part of the body says to which.
