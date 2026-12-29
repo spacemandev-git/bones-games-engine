@@ -29,6 +29,7 @@ if (process.platform === 'win32') {
       if (by === 'blood' && E.BONES_PLACE && resolve(String(how.cwd ?? '.')) === E.BONES_PLACE) { const r = child.spawnSync(process.execPath, [join(import.meta.dirname, 'agent/alone.mjs'), '--place', ...args], { encoding: 'utf8' }); if (r.status) throw Error(r.stderr); how.cwd = r.stdout.trim(); args = args.map((a, i) => args[i - 1] === '-o' ? resolve(E.BONES_PLACE, a) : a) }
       // A detached program has no console at all, so the first one that it starts itself opens one, in front of everything. test.mjs ends a job with all it started, detached or not.
       // `outlives: true` is for the one program that goes on when its starter has ended, the host of a page: all others end with it here. It starts only through this file, so nothing of it opens a console.
-      const { outlives = false, ...set } = how; return own(by, [...before, ...args], { windowsHide: true, ...set, detached: outlives }, ...rest) } }
+      // It is passed on: where one engine starts another, that one has a file like this too, and both are in the way.
+      return own(by, [...before, ...args], { windowsHide: true, ...how, detached: !!how.outlives }, ...rest) } }
   syncBuiltinESMExports()
 }
