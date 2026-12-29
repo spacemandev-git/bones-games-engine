@@ -31,7 +31,7 @@ Anybody can write a link, so a build for players takes from its address only how
 Clang and LLD 23.1.0 to 23.1.7 can make wrong code of a loop, and builds for players refuse them. Take 23.1.8 or newer: `brew upgrade llvm lld` on a Mac, the [release of LLVM](https://github.com/llvm/llvm-project/releases) on Linux, MSYS2 on [Windows](docs/WINDOWS.md#build-on-windows-itself). Was your game built with one of those? Build and publish it again.
 
 ### Names that are gone
-`tools/blood check` finds all of them.
+`tools/blood check` finds those in code, `bones check` those in scenes and recipes.
 
 | Before | After |
 | --- | --- |
@@ -45,7 +45,8 @@ Clang and LLD 23.1.0 to 23.1.7 can make wrong code of a loop, and builds for pla
 | `anim.contact_sheet` | `tools/bones character film WHO --move walk` |
 | `anim.morph` · `lobby.Lobby.ticks` · `cast.close_hand` | `anim.morph_mesh` · `tick` · `anim.shape_hand` |
 | `fluid.CoatDesc.BLOOD` · `StrandDesc.fur` | `CoatDesc {}` · `StrandDesc {}` |
-| `tools/card-free.sh` | `node tools/quiet.mjs` |
+| `tools/card-free.sh` | `node tools/quiet.mjs`; `BONES_MEASURING=1` in place of an empty `BONES_CARD_LOCK` |
+| `games/first_game`, `show_space`, `show_pixels` | [Your first game](docs/FIRST_GAME.md), and the [games of 0.9](https://github.com/spacemandev-git/bones-games-engine/tree/v0.9.0/games) |
 
 A few more that nothing used stand in the [changelog](CHANGELOG.md) under Removed.
 
@@ -54,14 +55,17 @@ A few more that nothing used stand in the [changelog](CHANGELOG.md) under Remove
 | Yours has | What changed | To have it as before |
 | --- | --- | --- |
 | `k.burst` with an effect that goes on, such as `fire` | it is one event: the effect plays for its own seconds and fades | `let f = k.emit("fire", vfx.Place { pos })`, until `k.fx.stop(f)` |
-| `Input.wheel` times a number of yours | a notch is 1 on every machine; on a Mac it was anything from 0.04 to 4 | look once whether your number still fits. `Input.steps` counts whole notches |
+| `Input.wheel` times a number of yours | a notch is 1 on every machine; on a Mac it was anything from 0.04 to 4 | look once whether your number still fits. `Input.steps` counts whole notches, and an action on `Wheel` is pressed once for each |
 | the `x` of `EV_WHEEL` | above 0 to the right in browsers too | take out a sign that you turned for browsers, or read `Input.wheel_x` |
 | `foliage.Forest.compute` in a frame of your own | it changes the forest | `fn Game.draw(mut g: Game)` where it was `g: Game` |
 | a shader of your own that moves points | its mesh is always drawn, also out of sight, unless you say how far | `// @reach 1.2` in the shader, in metres of the mesh |
 | `cast.from_text(…)?.finish()?` | it takes the steps that nobody took; before, the figure had no body | nothing to do |
 | a file of yours named like a sign of the engine, `assets/coin.png` | the sign is shown; `bones check` says so | another name, or `screens.picture` |
-| `plat.Ask` | it needs `plat.Plat` alone | take `plat.Net` out if nothing else asks for it |
-| a phone's first visit | it begins with the step below Low and climbs within seconds | `KitDesc.lean = false` |
+| a phone's first visit | it begins with the step below Low and stays there, only the picture gets larger; later visits go up | `KitDesc.lean = false` |
+| something new in the middle of play, in a browser: a model with a shader of its own, a burst | the pictures go on, and it appears a moment later | `BONES_WHOLE=1` in the address, to compare |
+| a level that you ask right after opening it, in a browser | it is built in pieces: `spawn_of` answers with the middle of the world and `way` with nothing until it stands | ask once `Level.ready` is true, or `Level.follow` says so |
+| the open leaf of a house door | people and loose things pass through it | a shut door is a wall as before |
+| two things with a face in exactly the same plane | the other one may show, or change as the camera moves | move one by a millimetre |
 | `one_sample: true` without `taa` | it did nothing, now it draws one sample a pixel: much faster on phones, thin lines a little rougher | take it out |
 | a weak graphics card | a step below Low comes by itself, with a line in the log | `KitDesc.lean = false` |
 | `look real` with `sex=female` | a woman's face, and `hair crop` parted at the side | `face female=0` |
@@ -76,6 +80,7 @@ A few more that nothing used stand in the [changelog](CHANGELOG.md) under Remove
 ### Files made anew
 - **Materials** of `model export --atlas` and `sculpt export` have the name of the model or of your text, no longer `atlas` or `skin`. Code that looks for them by name asks for the new one.
 - **Levels of detail** that save less than an eighth are left out: ask `gltf.levels(bytes)` how many there are, instead of taking number 2.
+- **Large parts of `sculpt`** whose net has more than three million points get wider cells, and it says so.
 - **`glow=` in `sculpt`** keeps its colour and comes out stronger. Marks `around=` an axis that slopes a little to the left are no longer mirrored: turn numbers back that you had turned round.
 
 ### Saves and recordings
@@ -84,7 +89,7 @@ Saves of 0.9 load as they are. Recordings (`BONES_RECORD`) of a game with an `In
 | Before | After |
 | --- | --- |
 | writing into `column.gen` | `column.set(e, x)`, `column.drop(e)`; `gen` is only to read |
-| a quest's goal `- Find the key [has_key]` | the same works. Before you change its words or order give it a name, `- @key Find the key [has_key]`; a goal whose words began with `@` has its first word as its name now. For saves of 0.9 call `Journey.recall` after loading |
+| a quest's goal `- Find the key [has_key]` | the same works. Before you change its words or order give it a name, `- @key Find the key [has_key]`; a goal whose words began with `@` has its first word as its name now, and two words in a condition, `[has ore]`, are a question to your game. For saves of 0.9 call `Journey.recall` after loading |
 | a talk that greets again: `{met = 1}` above `? [met]` | the line with `[met]` above the one that sets it |
 
 ### A shared world on a server
@@ -100,7 +105,7 @@ fn main() -> u8 {
 }
 ```
 - **`--origins` keeps out other web pages, no longer native games**, which send no `Origin`. Keep players out in `World.admit`.
-- `AccountsDesc.workers: 0` counts as 1. A server of 0.9 does not read recordings of 0.10.
+- `AccountsDesc.workers: 0` counts as 1. `--proxy-from` with an address of IPv6 is refused in words; it never matched. A server of 0.9 does not read recordings of 0.10.
 - **Residents**: `event:robbed:Bob` is `event:robbed:17` now, the number of the visitor; what one visitor said is in no talk with another unless `village.gossip = true`; the habit waits up to 20 s for the thinker, `village.late` for fewer. A `Tape` of 0.9 is refused. With `--thinker`: update soon, for a visitor whose name was part of another's was told their words.
 
 ## From 0.8 to 0.9

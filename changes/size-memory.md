@@ -1,2 +1,2 @@
 ### Fixed
-- A page on an iPhone took ever more memory while the size of its picture was found, 280 MB more over five steps, and a phone closes pages that take too much. Two things held the old pictures. `host.js` kept all that a game gave back while any shader was in the making; now it keeps only what the work waiting for that shader names. And Safari frees a picture only when it next clears up, seconds later; `host.js` now brings that about right after large pictures have gone. Nothing to do.
+- A page on an iPhone took ever more memory while the size of its picture was found, 280 MB more over five steps, and a phone closes pages that take too much. The old pictures now go at once. Nothing to do.

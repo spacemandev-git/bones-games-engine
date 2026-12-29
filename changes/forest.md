@@ -1,3 +1,6 @@
+### Changed
+- `foliage.Forest.compute` takes the forest as `mut`: `pub fn draw(mut g: Game)` where it was `g: Game`.
+
 ### Faster
 - Trees and bushes take about half as many draws: the far ones of all kinds share one a ring, in the picture and in the shadow maps. Nothing looks different. A desktop card takes as long as before.
 

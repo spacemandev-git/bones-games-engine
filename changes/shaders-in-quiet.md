@@ -1,3 +1,0 @@
-### Faster
-- On an iPhone the trees, the grass and the clouds of a game follow its first picture sooner on a first visit: a build now also lists the shaders of the pictures behind the first one, and the hidden frames that help with the first go on with them, what is seen first before the rest. The list of the first picture also holds the buttons for fingers and the grass now, which the page made alone before.
-- On an iPhone a game no longer has to stand still when its first effect plays, or anything else is drawn for the first time: once it runs, a hidden frame makes the shaders that no picture has asked for yet, one after the other, at every visit, and goes when it is done.

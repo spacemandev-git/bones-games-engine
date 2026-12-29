@@ -1,3 +1,0 @@
-### Faster
-- On a phone's first visit a game with a level brings its world to the graphics card while the shaders are still being made. The pictures it drew while the level's files were on their way, which nobody saw, stood before the world in the page's line; they are left out there.
-- A game with a sky starts sooner: the shapes of single clouds are made only when a game places one (`sky.placed`), and no longer at every start. Pictures are the same to the bit. Together with levels that are built in pieces, later visits of `start_third` on an Android phone show the game after 4.0 s, before 4.9 s.

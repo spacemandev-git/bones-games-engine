@@ -26,7 +26,7 @@ Say this to the user early instead of working around it in silence:
 - Only browsers of the Chromium family, with WebGPU and a graphics card, leave out of the light shader what a scene does not use. Safari and Firefox draw with all of it, and Firefox compiles shaders anew at every visit.
 - An art style (`style art=…`) loses something: small red flowers become dark blobs where a look draws lines, people in the dark stay dark, and `one-bit` flickers more in motion. What each look loses is in the README of `style`.
 - `one_sample` makes thin bright lines flicker: not for wires and blades of grass.
-- `plat.Ask`, a game that asks a site over HTTPS, was tried on Linux and in Chromium only; on Linux it needs the player's libcurl.
+- `plat.Ask`, a game that asks a site over HTTPS, was tried on Linux, Windows, in Chromium and on one Android phone, not as an app on an iPhone; on Linux it needs the player's libcurl.
 - `worlds.Endless` has one height for each place: no caves, no overhangs, one level of water. It is exact up to about 100 km from the middle. A dungeon's hole through the ground is cut by your game (`games/isle_demo` shows how).
 - `phys`: 5,000 awake bodies are a sensible most, fewer in browsers on one thread. `steady` costs its group twice the time.
 - Beside three.js: ahead in some scenes, behind in others, and a small page starts later and is twice as large. Never promise a factor (`docs/PERFORMANCE.md#beside-threejs`).

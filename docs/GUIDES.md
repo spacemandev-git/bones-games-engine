@@ -788,7 +788,7 @@ A game of `kit` already has sticks and buttons for the thumbs, keeps clear of th
 | `start_third`, first picture: first visit | 5.4 to 6 s | 4.4 to 5.4 s |
 | later visits | 0.9 to 1.1 s | 3.7 to 4.4 s |
 
-So a flat game runs on both, and 3D runs with small pictures on the weaker one. Do not promise a first visit under 5 s. Other phones are untried.
+Without the step below Low and its light `start_third` showed 36 pictures a second on the first and 13 on the second. So a flat game runs on both, and 3D runs with small pictures on the weaker one. Do not promise a first visit under 5 s. Other phones are untried.
 **On a real phone on the cable**: `bones phone start NAME --web --system android` (or `ios`), and the same again after an edit, or `--follow` for after every save. `phone picture`, `play` and `log` take `--web` too. This is a quick build; `--full` is what players get, and what you measure.
 **Try it** on the PC first: `bones screenshot NAME --web`, then the page with `?BONES_SIZE=1280x590&BONES_QUALITY=0`. By a link it has to come over https, or it draws without WebGPU: put the folder of `bones pack NAME` on any host. Look at the densest place, and at night, for five minutes: a warm phone gets slower. To compare, name a word for each switch of yours in `web_settings` and open the page with and without it.
 

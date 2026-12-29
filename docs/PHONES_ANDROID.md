@@ -15,7 +15,7 @@ tools/bones phone stop my_game --system android
 tools/bones phone store my_game --system android       # the .aab for Google Play; nothing is uploaded
 ```
 Everything lands in `build/phone/android/my_game`. `install`, `start` and `play` make a quick build and send only what changed; `--full` makes what players get and installs all of it. Pictures and touches happen only while the game is in front. A game that runs there also answers `bones state`, `look`, `play` and `log`, as one on the PC does. `--env NAME=value` gives it a setting that it reads with `app.env`;
-only an `.apk` to try listens to that. A game started this way gives its sound to the tool and not to the loudspeaker: to hear it, tap its icon.
+only an `.apk` to try listens to that. A game started this way is in the tool's hand: it opens straight in play, a finger does not move the hero, and its sound goes to the tool and not to the loudspeaker. To play it yourself, end the app on the phone and start it by its icon.
 
 A phone with **USB debugging** on is taken as it is. Without one the tool makes an emulator called `bones` and starts it without a window; `adb emu kill` ends it. With several, `--device` names one.
 

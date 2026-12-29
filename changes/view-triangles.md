@@ -1,7 +1,7 @@
 ### Added
 - `gfx.Level.shape`: how far the surface of a simpler level lies from the finest one, apart from what is painted on it. Shadow maps go by this alone, so they take the simpler level sooner.
 - `gfx.Batch.add_tiles`: takes one model apart into many pieces, each with its own levels, while its materials and pictures lie on the card once: for a ground, a path, a wall.
-- `model.Levels`: works out the simpler levels of a model once (`Levels.of`), can be kept with `kept`, and gives them back in no time (`Levels.models`), each with its measured `error` and `shape`. They are as bright as the model itself; levels of `model.lods` get darker where a model has baked shade.
+- `model.Levels`: works out the simpler levels of a model once (`Levels.of`), can be kept with `kept`, and gives them back in no time (`Levels.models`), each with its measured `error` and `shape`. Each part keeps the colour that it has near by. Whoever keeps levels puts `model.LEVELS_MADE` into the key.
 - `town.Town.levels`: a part of a house for near by, for a street away and for afar, to give to `gfx.Batch.add_levels`.
 
 ### Faster
