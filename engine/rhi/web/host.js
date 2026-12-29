@@ -28,6 +28,11 @@ const needs = (adapter, mode) => {
 // crowded with other work answers came after 16 to 26 seconds, and all was well then.
 // What a browser without a graphics card draws WebGL with has a name. Where one of these stands there is no card to wait for, and no fast processor passes for a slow card (webgl.js measures the nameless).
 const byHand = () => { try { const gl = (globalThis.OffscreenCanvas ? new OffscreenCanvas(1, 1) : document.createElement('canvas')).getContext('webgl2'), of = k => String(gl.getParameter(k)); let n = of(gl.RENDERER); if (/^WebKit/.test(n)) { const e = gl.getExtension('WEBGL_debug_renderer_info'); if (e) n = of(e.UNMASKED_RENDERER_WEBGL) } gl.getExtension('WEBGL_lose_context')?.loseContext(); return /swiftshader|llvmpipe|softpipe|basic render/i.test(n) } catch { return false } }
+// WebKit makes the pipelines of a page one after the other, but every frame of the page has a line of its own to its graphics process, and the system keeps finished shaders for all. So hidden frames, each
+// with a card of its own, can make them side by side, and the page's card then has them at once: 40 in 5.9 s and not in 11.5 on an iPhone (iOS 26.5), and 86 ms for the page to make all again. The frames are
+// empty and the page's script does all: they need no file from the site, wherever it lies, and nothing its content policy could forbid. `go` takes frame and card away.
+const aide = async mode => { const f = document.createElement('iframe'); let D; f.style.display = 'none'; const go = () => { D?.destroy(); f.remove() }
+  try { document.body.append(f); const a = await within(f.contentWindow.navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }), 4000); D = await within(a.requestDevice(needs(a, mode)), 4000); D.addEventListener('uncapturederror', e => e.preventDefault()); return { D, go } } catch (e) { go(); throw e } }
 // `page.tried` when that is known: nobody asks for WebGPU any more.
 const BARE = 99
 // Told where somebody tests, for no player reads it: agents have tuned games for half an hour for a browser that no player has.
@@ -38,6 +43,8 @@ const FONTS = []
 const PACKED = null
 // The name of the list of what the first picture on a phone is drawn with, which tools/web-first.mjs fills in; '' when there is none.
 const FIRST = ''
+// So many empty frames make shaders beside the page on a phone's first visit (`aide`).
+const AIDES = 3
 // The name of what the build made beforehand, which tools/web-kept.mjs fills in; '' when there is none.
 const AHEAD = ''
 /*video*/ // A build of a game that plays videos says true, and brings video.js; from any other the lines that begin so are gone (tools/web-video.mjs).
@@ -544,11 +551,23 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const laid = new Map(), words = new WeakMap(), lay = entries => { const k = JSON.stringify(entries); let l = laid.get(k); if (!l) { l = D.createBindGroupLayout({ entries }); laid.set(k, l); words.set(l, k) } return l }
   const STAGES = ['vertex', 'fragment', 'compute'], spelled = (layout, d, nth) => JSON.stringify([layout, ...STAGES.map(k => d[k] && [nth(k), d[k].entryPoint, d[k].buffers, d[k].targets, d[k].constants]), d.primitive, d.depthStencil, d.multisample])
   const newcomer = !old && !mode && apple() && handheld() && !page.kept('~drawn') && [...params.keys()].every(k => !/^(BONES|KIT)_/.test(k) || /^BONES_(WORKER|THREADS|PROFILE|OVERLAY|SIZE|KEPT)$/.test(k)), listed = FIRST && newcomer ? page.fetch('game.first?v=' + FIRST).then(async r => { if (!r.ok) throw Error('it is not there'); return JSON.parse(await new Response(new Blob([await r.arrayBuffer()]).stream().pipeThrough(new DecompressionStream('gzip'))).text()) }) : null
-  let lead = null; const sooner = []; listed?.catch(e => console.warn('[bones] game.first is left out: ' + (e.message || e))); const forward = ({ layouts, texts, lines, pipes }) => {
-    const codes = texts.map(t => t.map(i => lines[i]).join('\n')), nth = new Map(codes.map((t, i) => [t, i])), mods = [], all = new Map(); lead = { nth, all }; const asked = new Set(sooner.splice(0).map(key_of)) // the game was quicker than the list
-    for (const p of pipes) { const key = spelled(p.layout.map(i => JSON.stringify(layouts[i])), p, k => p[k].text); if (asked.has(key)) continue; const d = { layout: D.createPipelineLayout({ bindGroupLayouts: p.layout.map(i => lay(layouts[i])) }) }; for (const k of ['primitive', 'depthStencil', 'multisample']) if (p[k]) d[k] = p[k]; for (const k of STAGES) if (p[k]) { const { text, ...s } = p[k]; d[k] = { ...s, module: mods[text] ??= D.createShaderModule({ code: codes[text] }) } }
-      const made = D[p.compute ? 'createComputePipelineAsync' : 'createRenderPipelineAsync'](d); made.catch(() => {}); all.set(key, made) } }
-  if (listed) card(() => { if (!D.webgl) listed.then(forward).catch(() => {}) })
+  const aides = Array.from({ length: listed && typeof document !== 'undefined' ? AIDES : 0 }, () => aide(mode)), dismiss = () => { for (const a of aides) a.then(h => h.go(), () => {}) }; for (const a of aides) a.catch(() => {}) // without them the page makes all itself
+  let lead = null; const sooner = []; listed?.catch(e => { dismiss(); console.warn('[bones] game.first is left out: ' + (e.message || e)) }); const forward = ({ layouts, texts, lines, pipes }) => {
+    const codes = texts.map(t => t.map(i => lines[i]).join('\n')), nth = new Map(codes.map((t, i) => [t, i])), all = new Map(), jobs = []; lead = { nth, all }; const asked = new Set(sooner.splice(0).map(key_of)) // the game was quicker than the list
+    const maker = (D, lay) => { const mods = []; return async p => { const d = { layout: D.createPipelineLayout({ bindGroupLayouts: p.layout.map(lay) }) }; for (const k of ['primitive', 'depthStencil', 'multisample']) if (p[k]) d[k] = p[k]; for (const k of STAGES) if (p[k]) { const { text, ...s } = p[k]; d[k] = { ...s, module: mods[text] ??= D.createShaderModule({ code: codes[text] }) } }
+      return D[p.compute ? 'createComputePipelineAsync' : 'createRenderPipelineAsync'](d) } }
+    for (const p of pipes) { const key = spelled(p.layout.map(i => JSON.stringify(layouts[i])), p, k => p[k].text); if (asked.has(key)) continue; const j = { p, size: codes[(p.compute ?? p.fragment ?? p.vertex).text].length }, made = new Promise((yes, no) => { j.yes = yes; j.no = no }); made.catch(() => {}); all.set(key, made); jobs.push(j) }
+    // The page's own card makes each in the end: at once where no frame helps, or when a frame has it, or when that frame failed or was four seconds without finishing anything. A frame always has a second one
+    // waiting, for the game works on this thread, too. The longest go first; until a frame has made something the page makes the shortest itself. A frame with nothing left to do goes.
+    const own = maker(D, i => lay(layouts[i])), finish = j => own(j.p).then(j.yes, j.no); if (!aides.length) { jobs.forEach(finish); return } jobs.sort((a, b) => b.size - a.size)
+    const crew = new Set(), load = h => { let n = 0; for (const j of h.out) n += j.size; return n }; let coming = aides.length, mine = 0, proven = false
+    const leave = h => { crew.delete(h); clearTimeout(h.bell); h.go() }, lose = h => { const [j, ...rest] = h.out; h.out.clear(); leave(h); if (j) finish(j); jobs.unshift(...rest); deal() }, watch = h => { clearTimeout(h.bell); if (h.out.size) h.bell = setTimeout(lose, 4000, h) }
+    const deal = () => { for (let h; jobs.length && (h = [...crew].filter(h => h.out.size < 2).sort((a, b) => load(a) - load(b))[0]);) { const j = jobs.shift(), at = h; at.out.add(j); if (at.out.size === 1) watch(at); at.make(j.p).then(() => { if (at.out.delete(j)) { proven = true; finish(j); watch(at); deal() } }, () => { if (at.out.delete(j)) { finish(j); lose(at) } }) }
+      for (const h of crew) if (!h.out.size) leave(h)
+      const alone = !crew.size && !coming; if (!crew.size || !proven) while (jobs.length && (alone || mine < 2)) { mine++; finish(jobs[alone ? 'shift' : 'pop']()).then(() => { mine--; deal() }) } }
+    for (const a of aides) a.then(h => { coming--; if (!jobs.length || quit) return h.go(); const lays = []; h.out = new Set(); h.make = maker(h.D, i => lays[i] ??= h.D.createBindGroupLayout({ entries: layouts[i] })); crew.add(h); deal() }, () => { coming--; deal() })
+    deal() }
+  if (listed) card(() => { D.lost.then(dismiss); if (D.webgl) dismiss(); else listed.then(forward).catch(() => {}) })
   // A copy of the canvas (`toBlob`) has the alpha the game drew, which is 1 in all that `gfx` and `ui` draw.
   let framed = false; const glass = () => { if (!framed) { framed = true; ctx.configure({ device: D, format: form[5], usage: 0x17, alphaMode: GLASS }) } return ctx } // a SCREEN for one frame
   const T = Array.from({ length: 9 }, () => [null]), free = Array.from({ length: 9 }, () => [])
