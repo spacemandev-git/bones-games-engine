@@ -10,6 +10,7 @@
 ### Fixed
 - `cast.adopt`: a file whose finger joints are called `fingers` or `curl`, as Bones writes them, comes back with all fingers. The middle one stayed straight.
 - `cast.adopt`: the brows of a figure that Bones wrote no longer swing like a tail.
+- `cast.adopt`: the skirt and the cloak of a figure that Bones wrote come back on the joints they left with. A ranger had 197 joints instead of 141, over the limit, and its cloak swung like a tail.
 - `bones character check`: works on a figure from a file, where it crashed, and says what it cannot know of one.
 - `bones character sheet --view top` and `behind`: show a person from above and from behind. Both showed the front.
 - `anim.describe`: a word that belongs to another part of the body says to which.
