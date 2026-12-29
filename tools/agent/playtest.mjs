@@ -487,9 +487,9 @@ async function climb(w, goal, find, distance, m, seed) {
 }
 
 /// Plays a run once more in a new process and draws it: every tick for `seconds`, then every sixth for as long again, then
-/// about one a second to the end, so that a GPU error late in the run is seen on a slow machine too.
+/// about one a second to the end, so that a GPU error late in the run is seen on a slow machine too. A build for trying is looked at briefly: how fast it is says little.
 /// Returns the time of each tick [[tick, ms]], how many were drawn in a row, the GPU errors [{ t, n }], the log and the last state.
-async function film(w, h, ticks, seconds = 8) {
+async function film(w, h, ticks, seconds = w.brief ? 3 : 8) {
   const r = await Run.open(w, { events: [], t: 0 }, { fresh: true, timed: true }), errors = [], lit = shown(h.events); let t0 = Date.now(), last = 0, row = 0, drawn = 0, state
   try {
     await r.link.ask('profile start')
@@ -526,7 +526,7 @@ function inBrowser(w, best, model, buttons, report) {
 }
 
 export async function playtest(ctx, g, o = {}) {
-  const w = { session: ctx.session, signal: ctx.signal, game: g, exe: o.exe, env: o.env || {}, runs: new Set(), ticks: 0, cues: {}, findings: [], falls: 0, jams: 0, closest: { d: Infinity }, look: 0, copies: o.copies, blind: o.draw === false, web: o.web, starts: [] }, t0 = Date.now(), limit = (o.seconds || 60) * 60, laps = []
+  const w = { session: ctx.session, signal: ctx.signal, game: g, exe: o.exe, env: o.env || {}, runs: new Set(), ticks: 0, cues: {}, findings: [], falls: 0, jams: 0, closest: { d: Infinity }, look: 0, copies: o.copies, blind: o.draw === false, brief: ctx.quick, web: o.web, starts: [] }, t0 = Date.now(), limit = (o.seconds || 60) * 60, laps = []
   if (o.paths) w.paths = []; const say = t => { w.lap = t; laps.push([t, Date.now() - t0]); ctx.progress?.(t) }; let crowded = o.crowded ?? gpuBusy(); w.say = say; w.lab = new Lab(w, o.jobs ?? Lab.room())
   w.report = (kind, text, h, hint, state, web) => { const same = w.findings.find(f => f.kind === kind && (kind !== 'goal not reached' || f.text === text)); if (same) { same.more = (same.more || 0) + 1; return } w.findings.push({ kind, text, hint, web, proof: state && proof(state), history: { events: [...h.events].filter(e => e.t < h.t), t: h.t } }) }
   // The same moment is met again whenever a run goes back to before it. Of several jumps the widest is shown.
