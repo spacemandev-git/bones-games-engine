@@ -5,7 +5,8 @@
 //   node tools/release.mjs patch | minor | major [--date=YYYY-MM-DD]
 //                                         not while a paper still has an open mark, TODO and a bracket: a number that is still to be measured;
 //                                         turns "Unreleased" and the files in changes/ into the next version, commits and tags it; pushing stays yours
-//   node tools/release.mjs notes [X.Y.Z]  the text of one version, for its release page; `notes Unreleased` is the next one in full
+//   node tools/release.mjs notes [X.Y.Z]  the text of one version; `notes Unreleased` is the next one in full. --page: for its release page, where GitHub takes
+//                                         125,000 characters at most: a longer one ends after a whole entry and says where the rest stands
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'; import { execFileSync } from 'node:child_process'; import { join } from 'node:path'
 const root = join(import.meta.dirname, '..'), REPO = 'https://github.com/spacemandev-git/bones-games-engine', LOG = 'CHANGELOG.md', DIR = 'changes'
 // The version once more, for games: it stands in the key of every result that is kept from an earlier run.
@@ -54,6 +55,13 @@ function joined(text, files) {
   return [intro, ...[...by].sort(([a], [b]) => KINDS.indexOf(a) - KINDS.indexOf(b)).map(([kind, body]) => `### ${kind}\n${body}`)].filter(Boolean).join('\n\n')
 }
 
+/** The text of a version as its release page can hold it. */
+function page(text, v, most = 124000) {
+  if (text.length <= most) return text
+  const cut = text.slice(0, text.lastIndexOf('\n- ', most)).replace(/\n+### [^\n]*\s*$/, ''), left = entries(text) - entries(cut)
+  return `${cut}\n\n**${left} more entries**, for which this page has no room, stand in [${LOG}](${REPO}/blob/${v === 'Unreleased' ? 'main' : `v${v}`}/${LOG}).`
+}
+
 function check() {
   const all = parts(read(LOG)), [next, ...done] = all, wrong = [], v = version(), lock = JSON.parse(read('package-lock.json')), files = changes()
   if (next?.name !== 'Unreleased') return [`${LOG}: the first heading must be "## [Unreleased]"`]
@@ -100,6 +108,6 @@ const [what, more] = process.argv.slice(2).filter(a => !a.startsWith('--')), now
 if (what === 'check') { const w = check(); if (w.length) fail(...w); const { by } = kinds(joined(parts(read(LOG))[0].text, changes())), n = changes().length
   console.log(`ok: ${version()}`); const todo = open(); if (todo.length) console.log(`Before a release: ${todo.length} number${todo.length > 1 ? 's' : ''} still to be measured (git grep -n 'TODO(' -- '*.md' '*.txt' 'site/*.html')`); if (by.size) console.log(`The next version, with ${n} file${n === 1 ? '' : 's'} from ${DIR}/ (in full: node tools/release.mjs notes Unreleased):`)
   for (const [kind, body] of by) console.log(`\n### ${kind}\n${body.split('\n').filter(l => l.startsWith('- ')).map(l => l.length > 120 ? l.slice(0, 119) + '…' : l).join('\n')}`) }
-else if (what === 'notes') { const p = parts(read(LOG)).find(p => p.name === (more ?? version())); if (!p) fail(`${LOG} has no version ${more}`); console.log(p.name === 'Unreleased' ? joined(p.text, changes()) : p.text) }
+else if (what === 'notes') { const p = parts(read(LOG)).find(p => p.name === (more ?? version())); if (!p) fail(`${LOG} has no version ${more}`); const text = p.name === 'Unreleased' ? joined(p.text, changes()) : p.text; console.log(process.argv.includes('--page') ? page(text, p.name) : text) }
 else if (['patch', 'minor', 'major'].includes(what)) release(what, process.argv.find(a => a.startsWith('--date='))?.slice(7) ?? today)
-else { console.error('usage: node tools/release.mjs check | patch | minor | major [--date=YYYY-MM-DD] | notes [X.Y.Z | Unreleased]'); process.exit(2) }
+else { console.error('usage: node tools/release.mjs check | patch | minor | major [--date=YYYY-MM-DD] | notes [X.Y.Z | Unreleased] [--page]'); process.exit(2) }

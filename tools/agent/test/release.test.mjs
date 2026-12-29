@@ -41,6 +41,11 @@ test('the version that stands in the keys of kept results goes along with a rele
   r.put('engine/kept/kept.blood', r.get('engine/kept/kept.blood').replace('0.0.9', '0.1.0')); r.commit('three'); const p = r.tool('patch'); assert.equal(p.code, 0, p.all)
   assert.equal(r.get('engine/kept/kept.blood'), 'namespace kept\n\npub const ENGINE: str = "0.1.1"\n'); assert.equal(r.git('status', '--porcelain'), '')
 }))
+test('the text for a release page fits there, ends after a whole entry and says how many are left', () => released(r => {
+  const line = i => `- Entry ${i}: ${'x'.repeat(90)}.`, all = Array.from({ length: 1500 }, (_, i) => line(i)); r.put('changes/x.md', `### Added\n${all.slice(0, 1100).join('\n')}\n### Fixed\n${all.slice(1100).join('\n')}\n`); r.commit('two')
+  const yes = r.tool('minor'); assert.equal(yes.code, 0, yes.all); assert.ok(r.tool('notes', '0.2.0').out.length > 125000); const { out } = r.tool('notes', '0.2.0', '--page'); assert.ok(out.length < 125000, `${out.length}`)
+  const n = out.match(/^- Entry/gm).length; assert.ok(n > 1000); assert.ok(out.includes(`\n${line(n - 1)}\n\n**${1500 - n} more entries**`)); assert.ok(out.includes(`(${REPO}/blob/v0.2.0/CHANGELOG.md)`)); assert.equal(r.tool('notes', '0.1.0', '--page').out, r.tool('notes', '0.1.0').out)
+}))
 test('what git would refuse is said before anything is written', () => released(r => {
   r.put('changes/one.md', '### Fixed\n- One.\n'); r.commit('two'); const at = r.git('rev-parse', 'HEAD'), whole = () => { assert.equal(r.git('status', '--porcelain'), ''); assert.equal(r.git('rev-parse', 'HEAD'), at) }
   r.git('config', 'user.useConfigOnly', 'true'); const nobody = r.run('env', ...Object.keys(me).filter(k => /NAME|EMAIL/.test(k)).flatMap(k => ['-u', k]), 'node', 'tools/release.mjs', 'patch')
