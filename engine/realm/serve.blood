@@ -32,10 +32,16 @@ pub struct RealmDesc {
     pub stats: str = ""
     /// Status as JSON instead of words.
     pub json: bool = false
-    /// Header in which a proxy names the visitor's address, such as X-Forwarded-For, and where that proxy calls from.
+    /// Header in which a proxy names the visitor's address, such as X-Forwarded-For, and where that proxy calls from: addresses and ranges such as 172.16.0.0/12 with
+    /// commas between them, or "any" when a host does not say. With "any", whoever reaches the TCP port past the proxy can say that they are anybody.
     pub proxy: str = ""
     pub proxy_from: str = "127.0.0.1"
-    /// Web pages that may connect, such as https://play.example.org; none named: every page. Keeps browsers of others away, not programs.
+    /// How many addresses at the end of that header are not the visitor's: one for each further proxy, or for a host that adds its own.
+    pub proxy_skip: u64 = 0
+    /// Where TCP and UDP listen, when not both as `lan` says: an IPv4 address of this machine, 0.0.0.0 for every network, or a name.
+    pub tcp_bind: str = ""
+    pub udp_bind: str = ""
+    /// Web pages that may connect, such as https://play.example.org; none named: every page. Native games come in either way: this keeps pages of others away, not programs.
     pub origins: Vec<str> = []
     /// Where browsers reach the UDP port, for a direct line beside their WebSocket: "203.0.113.5" or a name, with `:PORT` when a router gives it another; "stun:NAME:PORT"
     /// asks that server how the internet sees this one; "none": no such lines, WebSockets only. "": the public addresses that this machine has itself.
@@ -61,9 +67,11 @@ const USAGE: str = "settings, on the command line or in the environment (--playe
   --stats FILE      a line of numbers every second
   --json            status as JSON
   --proxy HEADER    believe this header about who is calling, such as X-Forwarded-For
-  --proxy-from ADDRESS  but only from this address (127.0.0.1)
+  --proxy-from LIST  but only from these addresses and ranges, such as 10.0.0.2,172.16.0.0/12, or from any (127.0.0.1)
+  --proxy-skip N    so many addresses at the end of that header are of further proxies
+  --tcp-bind WHERE, --udp-bind WHERE  an address of this machine to listen on, or its name (as --lan says)
   --address WHERE   where browsers reach the UDP port: an address or a name, stun:NAME:PORT to ask, none for WebSockets only
-  --origins LIST    web pages that may connect, with commas between them (every page)
+  --origins LIST    web pages that may connect, with commas between them (every page); native games always may
   --record FOLDER   write down what goes into the world, to play it again: data about people
   --record-words    names, chat and whatever people wrote as well
   --record-minutes N, --record-mb N, --record-days N  how much is kept of a run (60, 500), and how long older runs (7)
@@ -77,7 +85,7 @@ const STATUS_NS: u64 = 10000000000
 /// Takes settings over `d`: first the environment, then the command line. Says what makes no sense.
 pub fn RealmDesc.settle(move d: RealmDesc, args: [str]) -> Result<RealmDesc, str> needs { std.sys.Env } {
     let set: Vec<(str, str)> = []
-    for name in ["port", "lan", "players", "per-address", "snapshot-every", "data", "stats", "json", "proxy", "proxy-from", "origins", "address", "record", "record-words", "record-minutes", "record-mb", "record-days"] {
+    for name in ["port", "lan", "players", "per-address", "snapshot-every", "data", "stats", "json", "proxy", "proxy-from", "proxy-skip", "tcp-bind", "udp-bind", "origins", "address", "record", "record-words", "record-minutes", "record-mb", "record-days"] {
         if std.sys.Env.var("REALM_${std.text.ascii_upper_str(name.replace("-", "_"))}") is .Some(v) { if !v.is_empty() { set.push((name.clone(), v)) } }
     }
     let k: u64 = 0
@@ -95,10 +103,29 @@ pub fn RealmDesc.settle(move d: RealmDesc, args: [str]) -> Result<RealmDesc, str
     }
     for s in set {
         let n = std.num.parse_u64(s.1) ?? 0
-        if s.0 == "lan" { d.lan = s.1 != "0" } else if s.0 == "json" { d.json = s.1 != "0" } else if s.0 == "data" { d.data = s.1.clone() } else if s.0 == "stats" { d.stats = s.1.clone() } else if s.0 == "record" { d.record.folder = s.1.clone() } else if s.0 == "record-words" { d.record.words = s.1 != "0" } else if s.0 == "replay" { d.replay.from = s.1.clone() } else if s.0 == "replay-near" { d.replay.near = true } else if s.0 == "replay-json" { d.replay.json = true } else if s.0 == "origins" { d.origins = [o.trim().clone() for o in s.1.split(",") if !o.trim().is_empty()] } else if s.0 == "address" { d.address = s.1.clone() } else if s.0 == "proxy" { d.proxy = std.text.ascii_lower_str(s.1) } else if s.0 == "proxy-from" && ws.address(s.1) is .Some(_) { d.proxy_from = s.1.clone() } else if n == 0 { return .Err("--${s.0} ${s.1} makes no sense.\n$USAGE") } else if s.0 == "port" && n < 65536 { d.port = n.to_u16() } else if s.0 == "players" && n <= 60000 { d.players = n } else if s.0 == "record-minutes" { d.record.minutes = n } else if s.0 == "record-mb" { d.record.megabytes = n } else if s.0 == "record-days" { d.record.days = n } else if s.0 == "replay-run" { d.replay.run = n } else if s.0 == "replay-to" && n < 4294967296 { d.replay.to = n.to_u32() } else if s.0 == "replay-thing" && n < 4294967296 { d.replay.thing = n.to_u32() } else if s.0 == "per-address" { d.per_address = n } else if s.0 == "snapshot-every" && n <= 10 { d.snapshot_every = n.to_u32() } else { return .Err("--${s.0} ${s.1} makes no sense.\n$USAGE") }
+        if s.0 == "lan" { d.lan = s.1 != "0" } else if s.0 == "json" { d.json = s.1 != "0" } else if s.0 == "data" { d.data = s.1.clone() } else if s.0 == "stats" { d.stats = s.1.clone() } else if s.0 == "record" { d.record.folder = s.1.clone() } else if s.0 == "record-words" { d.record.words = s.1 != "0" } else if s.0 == "replay" { d.replay.from = s.1.clone() } else if s.0 == "replay-near" { d.replay.near = true } else if s.0 == "replay-json" { d.replay.json = true } else if s.0 == "origins" { d.origins = [o.trim().clone() for o in s.1.split(",") if !o.trim().is_empty()] } else if s.0 == "address" { d.address = s.1.clone() } else if s.0 == "proxy" { d.proxy = std.text.ascii_lower_str(s.1) } else if s.0 == "proxy-from" && ws.ranges(s.1) is .Ok(_) { d.proxy_from = s.1.clone() } else if s.0 == "tcp-bind" { d.tcp_bind = s.1.clone() } else if s.0 == "udp-bind" { d.udp_bind = s.1.clone() } else if s.0 == "proxy-skip" && (n > 0 || s.1 == "0") { d.proxy_skip = n } else if n == 0 { return .Err("--${s.0} ${s.1} makes no sense.\n$USAGE") } else if s.0 == "port" && n < 65536 { d.port = n.to_u16() } else if s.0 == "players" && n <= 60000 { d.players = n } else if s.0 == "record-minutes" { d.record.minutes = n } else if s.0 == "record-mb" { d.record.megabytes = n } else if s.0 == "record-days" { d.record.days = n } else if s.0 == "replay-run" { d.replay.run = n } else if s.0 == "replay-to" && n < 4294967296 { d.replay.to = n.to_u32() } else if s.0 == "replay-thing" && n < 4294967296 { d.replay.thing = n.to_u32() } else if s.0 == "per-address" { d.per_address = n } else if s.0 == "snapshot-every" && n <= 10 { d.snapshot_every = n.to_u32() } else { return .Err("--${s.0} ${s.1} makes no sense.\n$USAGE") }
     }
+    if d.believes_any() && d.proxy.is_empty() { return .Err("--proxy-from any needs --proxy HEADER.") }
     if d.game.is_empty() || d.tick_rate == 0 || d.tick_rate > 60 { return .Err("A realm needs the name of its game, and 1 to 60 ticks a second.") }
     .Ok(d)
+}
+/// Whether a header counts, whoever sends it.
+fn RealmDesc.believes_any(d: RealmDesc) -> bool { d.proxy_from.split(",").any({ p => p.trim() == "any" || p.trim().ends_with("/0") }) }
+/// Whether UDP is reached from elsewhere than this machine, and TCP.
+fn RealmDesc.open_to(d: RealmDesc, bind: Option<u32>) -> bool { if bind is .Some(ip) { ip >> 24 != 127 } else { d.lan } }
+fn RealmDesc.binds(d: RealmDesc) -> (Option<u32>, Option<u32>) needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { std.sys.IoError } {
+    let all: Vec<Option<u32>> = []
+    for (flag, said) in [("tcp", d.tcp_bind.clone()), ("udp", d.udp_bind.clone())] { if said.is_empty() { all.push(.None) } else { match ws.listen_on(said) {
+        .Ok(ip) => all.push(.Some(ip))
+        .Err(why) => fail std.sys.IoError { kind: .Invalid, path: "--$flag-bind: $why" }
+    } } }
+    (all[0], all[1])
+}
+/// In words for the owner.
+fn RealmDesc.where(d: RealmDesc) -> str {
+    let all = if d.lan { "every network" } else { "this machine" }
+    if d.tcp_bind.is_empty() && d.udp_bind.is_empty() { return all }
+    "${if d.tcp_bind.is_empty() { all } else { d.tcp_bind }} for TCP and ${if d.udp_bind.is_empty() { all } else { d.udp_bind }} for UDP"
 }
 fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
 
@@ -242,8 +269,9 @@ fn run<W: World>(move d: RealmDesc, mut w: W) needs { std.sys.Net, std.sys.Poll,
         defer std.tasks.Task.join_ok(move camera)
         defer reels.shut()
         let store = Store.start(kept, desk)?
-        say("${r.desc.game} ${r.desc.version} on port ${r.port()} of ${if r.desc.lan { "every network" } else { "this machine" }}, ${r.desc.tick_rate} ticks a second, up to ${r.desc.players} players, ${store.len()} records\nkey ${r.key()}")
+        say("${r.desc.game} ${r.desc.version} on port ${r.port()} of ${r.desc.where()}, ${r.desc.tick_rate} ticks a second, up to ${r.desc.players} players, ${store.len()} records\nkey ${r.key()}")
         say("realm: ${r.lines.words()}")
+        if r.desc.believes_any() { say("realm: whoever connects is believed what ${r.desc.proxy} says about who is calling. See to it that only your proxy reaches the TCP port: anybody else can take any address, and gets round limits and bans") }
         r.record(w, mut store, reels)
         while r.turn(mut w, mut store)? {
             if r.gate.accounts { r.logins(mut w, mut store, mut accounts, bell) }
@@ -317,19 +345,24 @@ pub struct Realm {
 }
 pub fn Realm.open(move d: RealmDesc) -> Realm needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
     let gate = Gate.new(d, secret_of(d.data)?, key_of(std.sys.Random.bytes(32)?), (std.crypto.SipKey.random()?, std.crypto.SipKey.random()?))
-    let sockets = open_sockets(d)?
+    let binds = d.binds()?
+    let sockets = open_sockets(d, binds)?
     sockets.cork()
-    let lines = lines_of(d, sockets.port())?
+    let lines = lines_of(d, sockets.port(), binds.1)?
     let now = std.sys.Clock.now()
     Realm { lines, due: now + 1000000000 / d.tick_rate.to_u64(), desc: d, gate, sockets, told: now, noted: now }
 }
 /// Threads for the sockets on so many cores: two stay free for the system, whose own work for the network they would only wait for.
 fn hands(cores: u64) -> u64 { std.num.clamp(cores.saturating_sub(2), 1, 8) }
 /// The server before us may still be saying goodbye, and somebody's outgoing connection may hold the port for a moment.
-fn open_sockets(d: RealmDesc) -> ws.Server needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+fn open_sockets(d: RealmDesc, binds: (Option<u32>, Option<u32>)) -> ws.Server needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
     let tries: u32 = 0
+    let from = match ws.ranges(d.proxy_from) {
+        .Ok(all) => all
+        .Err(why) => fail std.sys.IoError { kind: .Invalid, path: "--proxy-from: $why" }
+    }
     loop {
-        let desc = ws.ServerDesc { threads: hands(std.tasks.Tasks.width()), port: d.port, lan: d.lan, udp: d.udp, connections: d.players + 256, per_address: d.per_address, proxy: d.proxy.clone(), proxy_from: ws.address(d.proxy_from) ?? ws.LOOPBACK, page: "${d.game} ${d.version}\n", max_message: net.MTU, rate: SOCKET_RATE, origins: d.origins.clone() }
+        let desc = ws.ServerDesc { threads: hands(std.tasks.Tasks.width()), port: d.port, lan: d.lan, udp: d.udp, connections: d.players + 256, per_address: d.per_address, proxy: d.proxy.clone(), proxy_from: 0, proxy_ranges: from.clone(), proxy_skip: d.proxy_skip, tcp_bind: binds.0, udp_bind: binds.1, page: "${d.game} ${d.version}\n", max_message: net.MTU, rate: SOCKET_RATE, origins: d.origins.clone() }
         return ws.Server.open(move desc) catch { std.sys.IoError { kind, .. } => {
             if tries >= 20 { fail std.sys.IoError { kind, path: "port ${d.port}" } }
             if tries == 0 { say("realm: port ${d.port}: ${kind.message()}; trying for ten seconds") }

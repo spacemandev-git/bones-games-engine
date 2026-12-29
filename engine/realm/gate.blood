@@ -53,6 +53,17 @@ fn is_line(way: u64) -> bool { way & SOCKET == 0 && way & LINE != 0 }
 const QUESTION: u64 = 256
 /// Largest part of a snapshot that a session sends in one packet: when one gets lost, the others can be read.
 const SNAPSHOT: u64 = 1024
+/// First byte of a packet that says "I do not know you", before the number of the session: a server that began again has forgotten everybody. It is not sealed,
+/// for the keys are gone too, so it is a hint and no more: whoever sees the packets of a player could forge it, and all that comes of it is that the player
+/// calls anew and proves again who they are. It is smaller than what it answers, so nobody can be flooded with it.
+const FORGOTTEN: u8 = 0xc7
+/// Such answers in a tick.
+const FORGOTTEN_A_TICK: u64 = 1024
+fn forgotten(id: u32) -> Vec<u8> {
+    let b: Vec<u8> = [FORGOTTEN]
+    b.push_u32_le(id)
+    b
+}
 /// Visitors one thread takes at a time.
 const TEAM: u64 = 16
 /// Inputs of a visitor that may always be waiting, against the unevenness of the way.
@@ -196,6 +207,7 @@ struct Gate {
     door_left: u64
     shaken: u64 = 0
     welcomes: u64 = 0
+    unknown: u64 = 0
     came: u64 = 0
     out: Vec<(u64, Vec<u8>)> = []
     hang_up: Vec<(u64, str)> = []
@@ -265,7 +277,11 @@ fn Gate.heard(mut g: Gate, now: u64, from: u64, move data: Vec<u8>) {
         .Welcome { session, hello } => g.welcome(now, share, from, move session, hello)
         .Drop => {
             g.refused.nonsense += 1
-            // Somebody from before the server began again, or no visitor at all. Over UDP nobody can be told so.
+            // Somebody from before the server began again, or no visitor at all.
+            if id != 0 && g.unknown < FORGOTTEN_A_TICK {
+                g.unknown += 1
+                g.out.push((from, forgotten(id)))
+            }
             if from & SOCKET != 0 && (id != 0 || data.len() != QUESTION) { g.hang_up.push((from, "nobody here knows you")) }
         }
     }
@@ -502,6 +518,7 @@ fn Gate.away<W: World>(mut g: Gate, mut w: W, mut store: Store, now: u64, uid: u
 fn Gate.step<W: World>(mut g: Gate, mut w: W, mut store: Store, now: u64) needs { std.tasks.Tasks } {
     let t0 = std.perf.now_ns()
     g.welcomes = 0
+    g.unknown = 0
     par.chunks(mut g.guests, TEAM) { _, mut team => for v in mut team { v.hear() } }
     for i in 0..g.guests.len() { g.attend(mut w, mut store, i, now) }
     let t1 = std.perf.now_ns()
