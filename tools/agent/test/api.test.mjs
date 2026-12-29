@@ -64,8 +64,8 @@ test('a type by its name is told as one writes with it, within one reading, and 
   const kit = api(['kit.Kit'], false, false); assert.ok(kit.length <= 3000, `kit.Kit takes ${kit.length} letters`)
   // What the short page of a game kind shows in use is named; the rest keeps its signature as far as one reading goes, the most used first,
   // and so does a call that only a part of the whole game shows: nobody may have asked for that part.
-  for (const call of ['.light(l: gfx.Light)', '.hit(name: str, b: Hit) -> u32', 'ticks: u64 = 0', 'on the page with its use (bones guide third, first or side):', 'A call or field in full: bones api kit.Kit.NAME']) assert.ok(kit.includes(call), call)
-  assert.match(kit, /on the page with its use[^]*\bended\b[^]*\bhear_at\b/); assert.doesNotMatch(kit, /\.hear_at\(name: str/)
+  for (const call of ['.burst(name: str, pos: math.Vec3) -> vfx.Playing', '.hit(name: str, b: Hit) -> u32', 'ticks: u64 = 0', 'on the page with its use (bones guide third, first or side):', 'A call or field in full: bones api kit.Kit.NAME']) assert.ok(kit.includes(call), call)
+  assert.match(kit, /on the page with its use[^]*\bended\b[^]*\blight\b[^]*\bhear_at\b/); assert.doesNotMatch(kit, /\.hear_at\(name: str/)
   // A call counts where it is made on a name that is said to be its type: `l.take(..)` of a level is no use of `Kit.take`, and a string's
   // `join` none of `Kit.join`. Counted bare, such names stood here with their signatures, and what games call on a kit did not.
   const of = n => all().by.kit.items.find(x => x.name === n); assert.ok(of('Level.take').games > of('Kit.take').games, `Level.take ${of('Level.take').games}, Kit.take ${of('Kit.take').games}`); assert.ok(of('Kit.light').games > of('Kit.join').games)
