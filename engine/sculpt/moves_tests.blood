@@ -1,0 +1,78 @@
+namespace sculpt
+
+// Creatures that move: legs that keep their feet where they stand, gaits, clips.
+const DOG: str = """
+sculpt dog scale=2
+mat hide #808080
+bone hips (0,0.6,0.2) (0,0.6,-0.2)
+bone tail (0,0.6,0.3) (0,0.6,0.6) of=hips
+bone arm (0.14,0.58,-0.3) (0.17,0.32,-0.22) of=hips pair
+bone fore (0.17,0.32,-0.22) (0.17,0.05,-0.3) of=arm pair
+bone paw (0.17,0.05,-0.3) (0.17,0.02,-0.4) of=fore pair
+bone thigh (0.14,0.58,0.3) (0.17,0.34,0.2) of=hips pair
+bone shin (0.17,0.34,0.2) (0.17,0.05,0.34) of=thigh pair
+bone foot (0.17,0.05,0.34) (0.17,0.02,0.24) of=shin pair
+leg a arm fore paw
+leg b thigh shin foot
+gait walk time=1 stride=0.24 duty=0.6 lift=0.08
+  0 move=(0,-0.03,0) tail=(0,9,0)
+  0.5 tail=(0,-9,0)
+clip attack 1
+  0.4! hips=(-8,0,0) move=(0,-0.04,-0.05) a_r=(0,0.2,-0.1)
+  1 rest
+clip die 1 free
+  1 hips=(0,0,90) move=(0,-0.4,0)
+part body hide
+  box (0,0.6,0) size=(0.24,0.2,0.7) round=0.03
+part legs hide mirror
+  limb (0.14,0.58,-0.3) (0.17,0.32,-0.22) (0.17,0.05,-0.3) r=0.03
+  limb (0.14,0.58,0.3) (0.17,0.34,0.2) (0.17,0.05,0.34) r=0.03
+"""
+fn dog() -> Made needs { std.tasks.Tasks } fails { Bad } { let r = read(DOG, .None, [])?; r.make(How { map: 64, most: 1200, quick: true }) }
+/// Where a node is in a clip.
+fn at_time(m: geo.Model, clip: str, t: f32, name: str) -> math.Vec3 {
+    let w = model.pose(m, clip, t)
+    for i in 0..m.nodes.len() { if m.nodes[i].name == name { return w[i].transform_point3(math.Vec3.ZERO) } }
+    math.Vec3.ZERO
+}
+test "a gait: a standing foot goes back as evenly as the ground, one in the air comes forward above it, and the round closes" {
+    provide { std.tasks.PoolTasks } {
+        let o = dog()?
+        assert o.said.is_empty()
+        assert [c.name.clone() for c in o.model.clips] == ["walk", "attack", "die"]
+        for (foot, first) in [("paw_r", 0.0f32), ("foot_l", 0.0), ("paw_l", 0.5), ("foot_r", 0.5)] {
+            let start = at_time(o.model, "walk", (first + 0.02) % 1.0, foot)
+            for k in 1..11u32 {
+                let t = k.to_f32() * 0.05 + 0.02
+                let p = at_time(o.model, "walk", (first + t) % 1.0, foot)
+                // 0.24 in 0.6 s, on a thing twice as large as told.
+                assert (p.y - 0.1).abs() < 0.003 && (p.z - start.z - (t - 0.02) * 0.8).abs() < 0.005
+            }
+            assert at_time(o.model, "walk", (first + 0.8) % 1.0, foot).y > 0.22
+        }
+        assert at_time(o.model, "walk", 0.0, "paw_r").distance(at_time(o.model, "walk", 0.9999, "paw_r")) < 0.002
+    }
+}
+test "a clip: feet hold on while the body leans, one is lifted, a blow comes on time, and `free` lets all go" {
+    provide { std.tasks.PoolTasks } {
+        let m = dog()?.model
+        for foot in ["paw_l", "foot_r", "foot_l"] { for k in 0..=10u32 { assert at_time(m, "attack", k.to_f32() * 0.1, foot).distance(at_time(m, "", 0.0, foot)) < 0.004 } }
+        assert (at_time(m, "attack", 0.4, "paw_r").y - 0.5).abs() < 0.004
+        assert at_time(m, "attack", 1.0, "hips").distance(at_time(m, "", 0.0, "hips")) < 0.001
+        assert at_time(m, "die", 1.0, "foot_r").distance(at_time(m, "", 0.0, "foot_r")) > 0.3
+    }
+}
+test "what cannot move is said with its line" { provide { std.tasks.PoolTasks } {
+    let head = "sculpt a\nmat m #808080\nbone hips (0,1,0) (0,0.8,0)\nbone thigh (0.1,0.9,0) (0.1,0.5,-0.05) of=hips pair\nbone shin (0.1,0.5,-0.05) (0.1,0.1,0) of=thigh pair\nbone foot (0.1,0.1,0) (0.1,0,-0.1) of=shin pair"
+    for (more, said) in [
+        ("leg a thigh shn foot", "line 7: `leg a`: there is no bone `shn`; did you mean `shin`?")
+        ("leg a thigh foot shin", "line 7: `leg a`: `foot` has to hang on `thigh`, and `shin` on `foot` (of=)")
+        ("gait walk", "line 7: `gait` needs legs first: `leg a thigh shin foot`")
+        ("leg a thigh shin foot\ngait walk order=a_r,b_l", "line 8: `order=`: there is no leg `b_l`; did you mean `a_l`?")
+        ("clip hit 0.5\n  0.7 hips=(1,0,0)", "line 8: `hit` lasts 0.5 s, and this is at 0.7")
+        ("clip hit 0.5\n  0.2 hipps=(1,0,0)", "line 8: there is no joint `hipps`; did you mean `hips`?")
+    ] { assert why("$head\n$more") == said }
+    // A step that is longer than the leg.
+    let r = read("$head\nleg a thigh shin foot\ngait walk stride=1.2\npart p m\n  box (0,1,0) size=0.1", .None, [])?
+    assert r.slipping().len() == 1 && r.slipping()[0].starts_with("line 8: in `walk` the foot of `a_")
+} }

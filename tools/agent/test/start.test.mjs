@@ -3,8 +3,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { spawnSync } from 'node:child_process'
+import { readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { started, reached, opened, pass } from '../web-start.mjs'
+import { alive, Session } from '../core.mjs'; import { start, ahead, unwanted, forget } from '../link.mjs'
 
 /// A page whose text and game are what `see` says. `quick`: long before the four minutes that a page is waited for.
 const page = see => Object.assign(new EventEmitter(), { evaluate: async () => see() }), quick = async f => { const t0 = Date.now(), said = await f(); assert.ok(Date.now() - t0 < 60000, 'at once'); return said }
@@ -37,4 +39,13 @@ test('ticks that nobody sees are played fast until the last of them is answered,
     const after = ['one', 'two', 'three', 'four'].map(t => { link.send(t); return link.fast }); assert.deepEqual(after, [true, false, true, false], 'only the drawn step goes at the pace of the screen'); assert.equal(said.length, 4)
     pass('5 state '); assert.ok(!link.fast); window.bones = { noLink: 'built without' }; assert.equal(opened(), 'built without')
   } finally { delete globalThis.window }
+})
+test('a run that was begun ahead is handed to whoever asks with the same words, and one that nobody took is ended', { skip: process.platform === 'win32' }, async () => {
+  const session = new Session('test-ahead-' + process.pid), o = { exe: '/bin/sleep', args: ['60'], env: { A: '1' } }, ended = async p => { for (let i = 0; alive(p.r.pid) && i < 200; i++) await new Promise(ok => setTimeout(ok, 10)); return !alive(p.r.pid) }
+  const mine = []; const took = p => { mine.push(p); return p }
+  try {
+    ahead(session, 'agent_demo', o); ahead(session, 'agent_demo', o); const other = took(start(session, 'agent_demo', { ...o, env: { A: '2' } })), begun = readdirSync(join(session.dir, 'logs')).length, one = took(start(session, 'agent_demo', { ...o })); assert.equal(readdirSync(join(session.dir, 'logs')).length, begun, 'nothing new is begun'); assert.notEqual(one.r.pid, other.r.pid)
+    const left = +spawnSync('pgrep', ['-P', String(process.pid), 'sleep'], { encoding: 'utf8' }).stdout.split('\n').find(p => p && +p !== one.r.pid && +p !== other.r.pid); assert.ok(alive(left)); unwanted(session); assert.ok(await ended({ r: { pid: left } })); assert.ok(alive(one.r.pid), 'who took one keeps it')
+    const again = took(start(session, 'agent_demo', o)); assert.notEqual(again.r.pid, one.r.pid)
+  } finally { unwanted(session); for (const p of mine) forget(p.r); rmSync(session.dir, { recursive: true, force: true }) }
 })

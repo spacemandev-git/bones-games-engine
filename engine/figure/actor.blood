@@ -12,17 +12,17 @@ namespace cast
     /// The face; blinks, glances and the strain of moves are added. For speech: `mood.over(speech.at(t))`.
     pub face: anim.Face = anim.Face {}
 }
-struct Playing { clip: anim.Anim, t: f32 = 0.0, w: f32 = 0.0, fade: f32 = 0.24, out: f32 = 0.24, ending: bool = false, upper: bool = false, under: bool = false, face: Option<anim.Face> = .None, path: Track = Track {} }
+struct Playing { clip: anim.Anim, t: f32 = 0.0, w: f32 = 0.0, fade: f32 = 0.24, out: f32 = 0.24, ending: bool = false, upper: bool = false, under: bool = false, last: bool = false, face: Option<anim.Face> = .None, path: Track = Track {} }
 /// A move of an actor as it is just now: see `Actor.moves`.
 pub struct Doing {
     pub name: str
-    /// Seconds since it began, and how long it is. One that goes round counts on.
+    /// Seconds since it began, and how long it is. One that goes round counts on; one whose middle goes round tells where in it it is.
     pub t: f32
     pub long: f32
     pub looped: bool
     /// How much of it is seen, 0..1, while it fades in and out.
     pub weight: f32
-    /// It is on its way out.
+    /// It is on its way out, or was told to stop and plays its end.
     pub ending: bool
 }
 /// What a held pose covers. The legs go on by themselves under all but `All`.
@@ -145,6 +145,8 @@ pub fn Actor.tint(mut a: Actor, material: str, colour: math.Vec3) fails { Bad } 
     if colour != math.Vec3.ONE { a.tints.push((material.clone(), colour.extend(1.0))) }
 }
 fn Actor.tint_all<B: geo.Crowd>(a: Actor, mut batch: B, level: u64) {
+    // A cast may have given its models away, as a portrait does.
+    if a.tints.len() == 0 { return }
     let names = a.cast.models[level].material_names
     for t in a.tints { for i in 0..names.len() { if names[i] == t.0 { batch.tint(a.models[level], i.to_u32(), t.1) } } }
 }
@@ -217,6 +219,8 @@ pub fn Actor.joint(a: Actor, name: str) -> anim.Xf {
 }
 /// Plays a move of `anim.move_names()` over the walking. `upper` uses only chest, arms and head, so the legs go on.
 /// Looping moves last until `stop`, and so do those whose recipe says `stay`, such as "death"; the next move starts from there.
+/// Sitting down, sitting and getting up, or digging in, digging and leaning back, is one move: "loop 0.8 2.4" in its recipe goes round between these times until `stop`,
+/// which plays the rest of the round and then the end.
 pub fn Actor.play(mut a: Actor, name: str, upper: bool) fails { Bad } {
     let c = anim.clip(a.cast.rig, name) catch { anim.Bad { why } => { fail Bad { why } } }
     // Who carries something in the right hand waves with the left.
@@ -256,7 +260,8 @@ pub fn Actor.hold_clip(mut a: Actor, move c: anim.Anim, zone: Zone, weight: f32)
 pub fn Actor.release(mut a: Actor, zone: Zone) { for h in mut a.held { if zone.covers(h.zone) { h.ending = true } } }
 fn Zone.covers(p: Zone, q: Zone) -> bool { p == q || p == .All || p == .Upper && q != .All || p == .Arms && (q == .ArmL || q == .ArmR) }
 
-pub fn Actor.stop(mut a: Actor) { for p in mut a.playing { p.ending = true } }
+/// Ends what is played: it fades. A move whose middle goes round first plays its end; `stop` once more fades that too.
+pub fn Actor.stop(mut a: Actor) { for p in mut a.playing { if p.clip.goes_round() && !p.last && !p.under { p.last = true } else { p.ending = true } } }
 /// The move being played, or "".
 pub fn Actor.doing(a: Actor) -> str {
     for p in a.playing { if !p.ending && !p.under { return p.clip.name.clone() } }
@@ -264,7 +269,7 @@ pub fn Actor.doing(a: Actor) -> str {
 }
 /// All moves that are to be seen just now, the latest last, also those that fade: for a sound, a spark or the next move at the right moment.
 pub fn Actor.moves(a: Actor) -> Vec<Doing> {
-    [Doing { name: p.clip.name.clone(), t: p.t, long: p.clip.duration, looped: p.clip.looped, weight: anim.smooth(0.0, 1.0, p.w), ending: p.ending } for p in a.playing]
+    [Doing { name: p.clip.name.clone(), t: p.t, long: p.clip.duration, looped: p.clip.looped, weight: anim.smooth(0.0, 1.0, p.w), ending: p.ending || p.last } for p in a.playing]
 }
 /// Leads the tool along a path while the move lasts that was played last: `0 at 0.26 1.62 -0.02 up 0.35 0.55 -0.75; 0.3 at 0.02 1.40 0.56 up 0 0.25 0.97`.
 /// Numbers are right, up and forward, of a person whose hips are 0.93 m high; `at` is the hand that leads, `up` where the tool points. `one` takes the other hand off
@@ -301,9 +306,9 @@ fn swing_beside(s: anim.Shell, r: anim.Rig, drapes: [Drape], mut pose: [anim.Xf]
 }
 /// A step of a move, laid over the pose. `shown` is what later moves leave of it to be seen.
 fn over(r: anim.Rig, mut p: Playing, mut pose: [anim.Xf], mut world: [anim.Xf], mut who: anim.Walker, mask: [f32], late: [f32], mut spare: [anim.Xf], shown: f32, dt: f32) {
-    let t0 = p.t
-    p.t += dt
-    if !p.clip.looped && !p.clip.stays && p.t > p.clip.duration - p.out { p.ending = true }
+    let (t, go) = p.clip.next(p.t, dt, p.last || p.ending)
+    p.t = t
+    if !p.clip.looped && !p.clip.stays && (p.last || !p.clip.goes_round()) && p.t > p.clip.duration - p.out { p.ending = true }
     p.w = (p.w + (if p.ending { -dt / p.out } else { dt / p.fade })).clamp(0.0, 1.0)
     p.clip.sample(p.t, mut spare)
     let w = anim.smooth(0.0, 1.0, p.w)
@@ -314,7 +319,6 @@ fn over(r: anim.Rig, mut p: Playing, mut pose: [anim.Xf], mut world: [anim.Xf], 
         anim.overlay(r, mut pose, mut world, spare, share, 1.0, 0.8)
     } else {
         anim.cross_fade(r, mut pose, mut world, spare, w)
-        let go = p.clip.root_step(t0, p.t)
         let step = anim.rot(math.Quat.from_rotation_y(who.yaw), v3(go.x, 0.0, go.z)).scale(w * shown)
         // The planted feet come along, or the legs would drag behind once the move is over.
         who.feet.carry(who.at, step, go.yaw * w * shown)
@@ -375,7 +379,7 @@ pub fn Actor.layer(mut a: Actor, dt: f32, ground: |f32, f32| -> f32 from {}) {
     let r = a.cast.rig
     let spare: Vec<anim.Xf> = if a.held.len() + a.playing.len() > 0 { r.rest.clone() } else { [] }
     for h in mut a.held {
-        h.t += dt
+        h.t = h.clip.next(h.t, dt, h.ending).0
         h.w = (h.w + (if h.ending { -dt } else { dt }) / HOLD_FADE).clamp(0.0, 1.0)
         h.clip.sample(h.t, mut spare)
         anim.overlay(r, mut a.pose, mut a.world, spare, h.mask, anim.smooth(0.0, 1.0, h.w) * h.most, 0.85)
@@ -404,6 +408,7 @@ pub fn Actor.layer(mut a: Actor, dt: f32, ground: |f32, f32| -> f32 from {}) {
     }
     let moved: f32 = 0.0
     for p in a.playing { if !p.upper { moved = std.f32.max(moved, anim.smooth(0.0, 0.3, p.w)) } }
+    a.cast.shell.sit_back(r, mut a.pose, mut a.world, moved)
     a.cast.shell.rest_on(r, mut a.pose, mut a.world, moved, a.walker.place(), ground)
     // What a move does with the arms suits a slim body: others need them further out.
     let busy: f32 = 0.0
@@ -555,7 +560,11 @@ fn Actor.look(mut a: Actor, act: Act, at: anim.Xf, dt: f32) {
     // Who greets somebody looks at them; who falls or lies does not.
     let c = if r.of(anim.CHEST) >= 0 { r.of(anim.CHEST).to_u64() } else { a.head.to_u64() }
     let upright = anim.smooth(0.55, 0.85, anim.rot(a.world[c].q.mul(r.stand[c].conjugate()), math.Vec3.Y).y)
-    let much = a.gaze_w * (1.0 - busy) * upright
+    // A move may want head and eyes for itself.
+    let own: f32 = 0.0
+    for p in a.playing { if p.clip.gaze_off { own = std.f32.max(own, anim.smooth(0.0, 1.0, p.w)) } }
+    for h in a.held { if h.clip.gaze_off { own = std.f32.max(own, anim.smooth(0.0, 1.0, h.w)) } }
+    let much = a.gaze_w * (1.0 - std.f32.max(busy, own)) * upright
     anim.gaze(r, mut a.pose, mut a.world, a.turn.z * (1.0 - a.aim.z), a.turn.x, a.turn.y, much)
     if a.nod.length_sq() > 1.0e-6 && much > 0.0 {
         let j = a.head.to_u64()
@@ -567,6 +576,8 @@ fn Actor.look(mut a: Actor, act: Act, at: anim.Xf, dt: f32) {
     let h = a.world[a.head.to_u64()]
     let d = h.inverse().point(want).sub(v3(0.0, 0.08, 0.0)).normalize_or_zero()
     let (x, y) = (std.f32.atan2(d.x, std.f32.max(-d.z, 0.05)).clamp(-0.55, 0.55), d.y.clamp(-0.35, 0.35))
+    x *= 1.0 - own
+    y *= 1.0 - own
     let dart = anim.saccade(a.cast.seed, a.time)
     x += dart.x
     y += dart.y

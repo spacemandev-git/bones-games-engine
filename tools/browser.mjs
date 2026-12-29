@@ -1,5 +1,5 @@
 // Finds Chromium and starts it without a window and with WebGPU, for every tool that needs a browser.
-import { readdirSync, readFileSync, realpathSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'; import { join, sep } from 'node:path'; import { homedir, tmpdir } from 'node:os'; import { spawnSync } from 'node:child_process'; import { createServer } from 'node:http'; import { started } from './agent/web-start.mjs'
+import { readdirSync, readFileSync, realpathSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'; import { join, sep } from 'node:path'; import { homedir, tmpdir } from 'node:os'; import { createServer } from 'node:http'; import { started } from './agent/web-start.mjs'; import { quiet } from './quiet.mjs'
 const mac = process.platform === 'darwin', win = process.platform === 'win32', cache = process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), mac ? 'Library/Caches/ms-playwright' : '.cache/ms-playwright')
 const places = ['chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing', 'chrome-mac/Chromium.app/Contents/MacOS/Chromium', 'chrome-linux/chrome', 'chrome-linux64/chrome', 'chrome-linux-arm64/chrome']
 // Windows: Edge is always there. Direct3D 12 needs no flags; those for Vulkan leave WebGPU without an adapter. The profile is a new folder in TEMP.
@@ -29,15 +29,13 @@ export const profile = () => { const dir = mkdtempSync(join(tmpdir(), 'bones-bro
 /** BROWSER=webkit or firefox: Playwright's build of that engine instead of Chromium, for tools that ask nothing of Chromium alone. */
 export const ENGINE = process.env.BROWSER || 'chromium'
 const SOFTWARE = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']
-/** Waits while somebody measures on the graphics card, where BONES_CARD_LOCK says how to know: tools/card-free.sh. */
-export const cardFree = () => { if (process.env.BONES_CARD_LOCK) spawnSync('sh', [join(import.meta.dirname, 'card-free.sh')], { stdio: 'inherit' }) }
 /** `more` goes to Chromium as it is, `headed` opens a window. With `old` a browser for pages that use WebGL2 instead of WebGPU: through Vulkan, Chromium without a window loses WebGL after half a second.
  *  `old` = 'software' has no graphics card at all: the processor draws, as in a container or a test machine.
  *  `home` is a folder in which the browser and the graphics driver keep what they stored, for a second visit; then a context comes back.
  *  A video decoded on the card takes the context of WebGL along when there is no window, so with `old` the processor decodes. */
 export async function launch(old = false, more = [], headed = false, home = '') {
   if (!driver()) { console.error(NO_DRIVER.join('. Do: ')); process.exit(1) }
-  if (old !== 'software') cardFree()
+  if (old !== 'software') await quiet()  // while somebody measures
   const { chromium, firefox, webkit } = await import('playwright-core')
   if (ENGINE !== 'chromium') { const e = { firefox, webkit }[ENGINE], how = { headless: !headed }; return home ? e.launchPersistentContext(join(home, 'profile'), { ...how, viewport: { width: 1280, height: 800 } }) : e.launch(how) }
   const hidden = headed ? [] : ['--headless=new']

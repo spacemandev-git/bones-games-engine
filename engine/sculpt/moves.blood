@@ -1,0 +1,250 @@
+namespace sculpt
+
+// Movement for what has joints of its own, `bone`, as clips in the file: `anim.Own` plays them by their names (idle walk run attack hit die …).
+//
+//     leg a arm fore paw                 a leg from its three joints; with arm_r and arm_l it is two, a_r and a_l
+//     gait walk time=1 stride=0.5        they step by themselves, on the spot: the ground goes by with stride/(duty*time) metres a second
+//       0.25 tail1=(0,8,0)               what else moves meanwhile
+//     clip attack 1.2
+//       0.3 hips=(-10,0,0) move=(0,-0.1,0.1)
+//       0.42! hips=(14,0,0) a_r=(0,0.3,-0.4)
+//       1.2 rest
+//
+// Feet stay where they stand, however the body above them turns and goes: knees give way. A leg with a turned joint of its own in a clip swings freely in it,
+// but for its foot. Every joint, foot and way goes softly from one moment that names it to the next.
+
+/// A leg: which bones hold it at the hip, the knee and the foot.
+struct Leg { name: str, hip: u64, knee: u64, foot: u64 }
+/// What a clip says at a time: turns of joints in degrees, feet by the name of their leg and `move` in metres from where they rest. `hard`: it arrives at full speed.
+struct Moment { t: f32, hard: bool = false, hold: bool = false, rest: bool = false, sets: Vec<(str, math.Vec3)> = [] }
+/// `steps`: for each leg when in the round it sets down, 0 to 1; empty for a clip that is no gait.
+struct Move { name: str, long: f32, round: bool = false, free: bool = false, moments: Vec<Moment> = [], steps: Vec<f32> = [], stride: f32 = 0.0, duty: f32 = 0.6, lift: f32 = 0.0, bob: f32 = 0.0, line: u64 = 0 }
+/// Values of one name over time.
+struct Line_ { name: str, at: Vec<(f32, math.Vec3, bool)> = [] }
+
+const FRAMES: f32 = 24.0
+
+/// The words `leg`, `gait`, `clip` and the lines below them.
+fn Recipe.moves_line(mut r: Recipe, l: Line) fails { Bad } {
+    let k = l.w[0]
+    if r.body.is_some() { fail Bad { why: "`$k` is for joints made with `bone`; a `body` brings its own moves" } }
+    if k == "leg" {
+        let found = false
+        for end in ["", "_r", "_l"] {
+            let at: Vec<u64> = []
+            for w in l.w[2..5] { for i in 0..r.bones.len() { if r.bones[i].name == "$w$end" { at.push(i) } } }
+            if at.len() < 3 { continue }
+            let name = "${l.w[1]}$end"
+            if r.bones.any({ b => b.name == name }) { fail Bad { why: "`leg ${l.w[1]}`: a joint is called `$name` already, and clips could not tell them apart" } }
+            if r.legs.any({ g => g.name == name }) { fail Bad { why: "there is a leg `$name` already" } }
+            if r.bones[at[1]].parent != at[0].to_i32() || r.bones[at[2]].parent != at[1].to_i32() { fail Bad { why: "`leg ${l.w[1]}`: `${l.w[3]}` has to hang on `${l.w[2]}`, and `${l.w[4]}` on `${l.w[3]}` (of=)" } }
+            r.legs.push(Leg { name, hip: at[0], knee: at[1], foot: at[2] })
+            found = true
+        }
+        if !found { let known = [b.name.clone() for b in r.bones]; for w in l.w[2..5] { if !has(known, w) && !has(known, "${w}_r") { fail Bad { why: "`leg ${l.w[1]}`: there is no bone `$w`${meant(w, known)}" } } }; fail Bad { why: "`leg ${l.w[1]}`: its three joints have to stand on the same side" } }
+        return
+    }
+    if k == "moment" {
+        if r.moves.is_empty() { fail Bad { why: "a line that begins with a time stands under `clip` or `gait`" } }
+        let (n, t) = (r.moves.len() - 1, l.w[1].replace("!", ""))
+        let m = Moment { t: number(t)?, hard: l.w[1].ends_with("!"), hold: l.has("hold"), rest: l.has("rest") }
+        for w in l.w[2..l.w.len()] { let i = w.find("=") ?? 0; if i > 0 { m.sets.push((w[0..i].clone(), at3(numbers(w[i + 1..w.len()])?)?)) } }
+        let all = r.moves[n].moments
+        if m.t < 0.0 || m.t > r.moves[n].long + 0.0001 { fail Bad { why: "`${r.moves[n].name}` lasts ${r.moves[n].long} s, and this is at ${m.t}" } }
+        if all.len() > 0 && all[all.len() - 1].t > m.t { fail Bad { why: "times go on: ${m.t} stands after ${all[all.len() - 1].t}" } }
+        r.moves[n].moments.push(move m)
+        return
+    }
+    let name = l.w[1].clone()
+    if r.moves.any({ m => m.name == name }) || r.poses.any({ p => p.name == name }) { fail Bad { why: "there is a clip or pose `$name` already" } }
+    if r.bones.is_empty() { fail Bad { why: "`$k` moves joints, and there is no `bone` yet" } }
+    if k == "clip" {
+        let long = number(l.w[2])?
+        if !(long >= 0.05 && long <= 60.0) { fail Bad { why: "`clip $name` lasts 0.05 to 60 seconds" } }
+        r.moves.push(Move { name, long, round: l.has("loop"), free: l.has("free"), line: l.no })
+        return
+    }
+    if r.legs.is_empty() { fail Bad { why: "`gait` needs legs first: `leg a thigh shin foot`" } }
+    let m = Move { name: name.clone(), long: l.num("time", 1.0)?, round: true, duty: l.num("duty", 0.6)?, bob: l.num("bob", 0.0)?, line: l.no }
+    let reach: f32 = 1.0e9
+    for g in r.legs { reach = reach.min(r.bones[g.hip].at.y - r.bones[g.foot].at.y) }
+    m.stride = l.num("stride", reach.abs() * 0.6)?
+    m.lift = l.num("lift", reach.abs() * 0.15)?
+    if !(m.long >= 0.05 && m.long <= 60.0) { fail Bad { why: "`gait $name time=` is 0.05 to 60 seconds" } }
+    if !(m.duty > 0.1 && m.duty < 0.95) { fail Bad { why: "`duty=` is the share of the time that a foot is on the ground, 0.1 to 0.95: over 0.5 for a walk" } }
+    let order = l.text("order")
+    if order.is_empty() {
+        // Right and left in turn, and each pair against the one before it: two legs walk, four trot, six go by threes.
+        let (pairs, i): (Vec<str>, u64) = ([], 0)
+        for g in r.legs {
+            let own = g.name.replace("_r", "").replace("_l", "")
+            let at: u64 = 0
+            while at < pairs.len() && pairs[at] != own { at += 1 }
+            if at == pairs.len() { pairs.push(own) }
+            i = at + if g.name.ends_with("_l") { 1 } else { 0 }
+            m.steps.push(if i % 2 == 0 { 0.0 } else { 0.5 })
+        }
+    } else {
+        let groups = order.split(",")
+        m.steps = Vec.filled(r.legs.len(), -1.0f32)
+        for i in 0..groups.len() { for w in groups[i].split("+") {
+            let found = false
+            for j in 0..r.legs.len() { let q = r.legs[j].name; if q == w || q == "${w}_r" || q == "${w}_l" { m.steps[j] = i.to_f32() / groups.len().to_f32(); found = true } }
+            if !found { fail Bad { why: "`order=`: there is no leg `$w`${meant(w, [g.name.clone() for g in r.legs])}" } }
+        } }
+        for j in 0..r.legs.len() { if m.steps[j] < 0.0 { fail Bad { why: "`order=` leaves out the leg `${r.legs[j].name}`: groups that set down together with + between them, one group after the other with commas" } } }
+    }
+    r.moves.push(move m)
+}
+/// Everything that a clip names, with its values over time.
+fn Move.lines(m: Move) -> Vec<Line_> {
+    let o: Vec<Line_> = []
+    for q in m.moments { for s in q.sets { if !o.any({ l => l.name == s.0 }) { o.push(Line_ { name: s.0.clone() }) } } }
+    for l in mut o {
+        for q in m.moments {
+            for s in q.sets { if s.0 == l.name { l.at.push((q.t, s.1, q.hard)) } }
+            if q.sets.any({ s => s.0 == l.name }) { continue }
+            if q.rest { l.at.push((q.t, math.Vec3.ZERO, q.hard)) } else if q.hold { l.at.push((q.t, if l.at.len() > 0 { l.at[l.at.len() - 1].1 } else { math.Vec3.ZERO }, false)) }
+        }
+        let n = l.at.len()
+        if m.round {
+            // Round and round: from its last moment on to its first.
+            if l.at[0].0 > 0.0 || l.at[n - 1].0 < m.long { let (a, z) = (l.at[0], l.at[n - 1]); l.at.push((a.0 + m.long, a.1, a.2)); let all: Vec<(f32, math.Vec3, bool)> = [(z.0 - m.long, z.1, false)]; for q in l.at { all.push(q) }; l.at = move all }
+        } else if l.at[0].0 > 0.0 { let all: Vec<(f32, math.Vec3, bool)> = [(0.0, math.Vec3.ZERO, false)]; for q in l.at { all.push(q) }; l.at = move all }
+    }
+    o
+}
+fn Line_.value(l: Line_, t: f32) -> math.Vec3 {
+    let n = l.at.len()
+    if t <= l.at[0].0 { return l.at[0].1 }
+    for i in 1..n { if t <= l.at[i].0 {
+        let (a, b) = (l.at[i - 1], l.at[i])
+        let k = unit((t - a.0) / (b.0 - a.0).max(1.0e-6))
+        return a.1.mix(b.1, if b.2 { k * k } else { k * k * (3.0 - 2.0 * k) })
+    } }
+    l.at[n - 1].1
+}
+/// How far foot `i` is from its place in a gait: on the ground it goes back as evenly as the ground does, in the air it comes forward.
+fn Move.step(m: Move, i: u64, t: f32) -> math.Vec3 {
+    let u = t / m.long - m.steps[i]
+    u -= u.floor()
+    if u < m.duty { return v3(0.0, 0.0, m.stride * (u / m.duty - 0.5)) }
+    let k = (u - m.duty) / (1.0 - m.duty)
+    v3(0.0, m.lift * (k * 3.1415927).sin(), m.stride * (0.5 - k * k * (3.0 - 2.0 * k)))
+}
+/// The value for joint or leg `name`: its own, or that of both sides, the other way round on the left. `turns`: degrees and not places.
+fn both_sides(all: [Line_], name: str, t: f32, turns: bool) -> Option<math.Vec3> {
+    for l in all { if l.name == name { return .Some(l.value(t)) } }
+    for l in all { if name == "${l.name}_r" { return .Some(l.value(t)) }; if name == "${l.name}_l" { let v = l.value(t); return .Some(if turns { v3(v.x, -v.y, -v.z) } else { v3(-v.x, v.y, v.z) }) } }
+    .None
+}
+/// The pose of a clip at a time: how each joint is turned against the one that holds it, how far all of it has gone, and by how much a foot that stands misses its place.
+fn Recipe.moment(r: Recipe, m: Move, all: [Line_], t: f32) -> (Vec<math.Quat>, math.Vec3, f32, u64) {
+    let n = r.bones.len()
+    let gone = both_sides(all, "move", t, false) ?? math.Vec3.ZERO
+    if m.bob != 0.0 { gone.y += m.bob * 0.5 * ((t / m.long * 2.0 - (1.0 - m.duty)) * 6.2831853).cos() }
+    let (own, wide, at): (Vec<math.Quat>, Vec<math.Quat>, Vec<math.Vec3>) = ([], [], [])
+    let turned = [both_sides(all, b.name, t, true) for b in r.bones]
+    let (miss, worst) = (0.0f32, 0u64)
+    for i in 0..n {
+        let b = r.bones[i]
+        let up = b.parent
+        let base = if up >= 0 { wide[up.to_u64()] } else { math.Quat.IDENTITY }
+        let q = if turned[i] is .Some(v) { turn_of([v.x, v.y, v.z]) } else { math.Quat.IDENTITY }
+        at.push(if up >= 0 { at[up.to_u64()].add(base.mul_vec3(b.at.sub(r.bones[up.to_u64()].at))) } else { b.at.add(gone) })
+        wide.push(base.mul(q))
+        for j in 0..r.legs.len() {
+            let g = r.legs[j]
+            if i != g.hip && i != g.knee && i != g.foot { continue }
+            if m.free || turned[g.hip].is_some() || turned[g.knee].is_some() { continue }
+            // Where the foot stands or steps.
+            let off = both_sides(all, g.name, t, false) ?? math.Vec3.ZERO
+            if m.steps.len() > 0 { off = off.add(m.step(j, t)) }
+            let (a0, b0, c0) = (r.bones[g.hip].at, r.bones[g.knee].at, r.bones[g.foot].at)
+            let goal = c0.add(off)
+            if i == g.hip {
+                let (l1, l2, way) = (b0.distance(a0), c0.distance(b0), goal.sub(at[i]))
+                let d = way.length().clamp((l1 - l2).abs() + 0.0005, (l1 + l2) * 0.9995)
+                if off.y <= 0.0001 && way.length() - d > miss { miss = way.length() - d; worst = j }
+                let u = way.normalize_or_zero()
+                // The whole leg first, as it is bent at rest, then the knee in its own plane.
+                let whole = math.Quat.from_rotation_arc(base.mul_vec3(c0.sub(a0)).normalize_or_zero(), u).mul(base)
+                let knee = whole.mul_vec3(b0.sub(a0))
+                let side = knee.sub(u.scale(knee.dot(u)))
+                if side.length() < l1 * 0.02 { side = whole.mul_vec3(v3(0.0, 0.0, -1.0)); side = side.sub(u.scale(side.dot(u))) }
+                let c = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)).clamp(-1.0, 1.0)
+                let to = u.scale(c).add(side.normalize_or_zero().scale((1.0 - c * c).max(0.0).sqrt()))
+                wide[i] = math.Quat.from_rotation_arc(knee.normalize_or_zero(), to).mul(whole)
+            } else if i == g.knee {
+                wide[i] = math.Quat.from_rotation_arc(base.mul_vec3(c0.sub(b0)).normalize_or_zero(), goal.sub(at[i]).normalize_or_zero()).mul(base)
+            } else {
+                // A foot stays level, however the shin above it leans.
+                wide[i] = q
+            }
+        }
+        own.push(base.conjugate().mul(wide[i]).normalize_or_identity())
+    }
+    (move own, gone, miss, worst)
+}
+/// The clips of the text for a model whose joints begin at node `first`.
+fn Recipe.clips(r: Recipe, first: u64) -> Vec<geo.Clip> {
+    let o: Vec<geo.Clip> = []
+    for m in r.moves {
+        let (all, n) = (m.lines(), (m.long * FRAMES).round().max(1.0).to_u64())
+        let times = [m.long * i.to_f32() / n.to_f32() for i in 0..=n]
+        // Its own moments too, or a blow would be cut off between two pictures.
+        for q in m.moments { if !times.any({ t => (t - q.t).abs() < 0.004 }) { times.push(q.t) } }
+        // And when a foot sets down or lifts, or it would slide a little there.
+        for s in m.steps { for u in [s, s + m.duty] { let at = (u - u.floor()) * m.long; if !times.any({ t => (t - at).abs() < 0.001 }) { times.push(at) } } }
+        times.sort_by({ x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } })
+        let shown = [r.moment(m, all, if m.round && t >= m.long { 0.0 } else { t }) for t in times]
+        let c = geo.Clip { name: m.name.clone(), duration: m.long, tracks: [] }
+        for i in 0..r.bones.len() {
+            let rows: Vec<Vec<f32>> = []
+            for s in shown {
+                let q = s.0[i]
+                let v: Vec<f32> = [q.x, q.y, q.z, q.w]
+                // The short way round from the one before.
+                if rows.len() > 0 { let b = rows[rows.len() - 1]; if v[0] * b[0] + v[1] * b[1] + v[2] * b[2] + v[3] * b[3] < 0.0 { v = [-q.x, -q.y, -q.z, -q.w] } }
+                rows.push(v)
+            }
+            if rows.any({ v => v[3].abs() < 0.9999999 }) { c.tracks.push(sparse((first + i).to_u32(), .Rotation, times, rows, 0.0006)) }
+            if r.bones[i].parent < 0 && shown.any({ s => s.1 != math.Vec3.ZERO }) { c.tracks.push(sparse((first + i).to_u32(), .Translation, times, [{ let p = r.bones[i].at.add(s.1); [p.x, p.y, p.z] } for s in shown], 0.0002)) }
+        }
+        // A clip without any movement still lasts.
+        if c.tracks.is_empty() { c.tracks.push(geo.Track { node: first.to_u32(), path: .Rotation, times: [0.0, m.long], values: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] }) }
+        o.push(move c)
+    }
+    o
+}
+/// Only the moments that a straight line between their neighbours would miss by more than `most`.
+fn sparse(node: u32, path: geo.Path, times: [f32], rows: [Vec<f32>], most: f32) -> geo.Track {
+    let o = geo.Track { node, path, times: [times[0]], values: rows[0].clone() }
+    let a: u64 = 0
+    while a + 1 < times.len() {
+        let b = a + 1
+        while b + 1 < times.len() {
+            let fits = true
+            for i in a + 1..=b {
+                let k = (times[i] - times[a]) / (times[b + 1] - times[a])
+                for c in 0..rows[i].len() { if (rows[i][c] - mixf(rows[a][c], rows[b + 1][c], k)).abs() > most { fits = false } }
+            }
+            if !fits { break }
+            b += 1
+        }
+        o.times.push(times[b])
+        for x in rows[b] { o.values.push(x) }
+        a = b
+    }
+    o
+}
+/// Feet that should stand and cannot: they would slide.
+fn Recipe.slipping(r: Recipe) -> Vec<str> {
+    let o: Vec<str> = []
+    for m in r.moves {
+        let (all, bad, at, leg) = (m.lines(), 0.0f32, 0.0f32, 0u64)
+        for i in 0..=48u32 { let t = m.long * i.to_f32() / 48.0; let s = r.moment(m, all, t); if s.2 > bad { bad = s.2; at = t; leg = s.3 } }
+        if bad > 0.003 { o.push("line ${m.line}: in `${m.name}` the foot of `${r.legs[leg].name}` slides: at ${hundredths(at)} s its leg is ${said(bad)} too short for its place. ${if m.steps.len() > 0 { "A shorter stride=, or a body that goes lower: `0 move=(0,-0.05,0)` below it" } else { "Move the body less, lift that foot, or say `free` behind the clip" }}") }
+    }
+    o
+}

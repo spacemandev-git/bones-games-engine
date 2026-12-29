@@ -2,67 +2,139 @@ namespace studio
 
 fn word(a: [str], i: u64) -> str { if a.len() > i { a[i].clone() } else { "" } }
 /// `sculpt make FILE OUT.glb MAP MOST`: the thing in a sculpt text as a .glb, and what is wrong with it.
-/// `sculpt make FILE OUT.glb MAP MOST PIECE`: only what the line `wear PIECE …` names, with the joints it uses.
-/// `exact` after that: the maps as PNG, not as JPEG.
+/// `sculpt make FILE OUT.glb MAP MOST PIECE`: only what the line `wear PIECE …` names, with the joints it uses; `PIECE,PIECE` or `all`: each into a file of its own,
+/// `{piece}` in OUT.glb is its name.
+/// `exact` after that: the maps as PNG, not as JPEG. `web`: in few bytes, for a page; MAP 0 is then the smallest that is sharp.
+/// The ninth word of `make` and `look`, WITH: a state of the text, or numbers for it.
 /// `sculpt look FILE OUT.png MAP MOST CLIP PART`: a sheet of pictures, and what one sees that is wrong. `sculpt words WORD`: the language.
+/// `sculpt view FILES OUT.png MAP MOST CLIP PART VIEWS FOV PICTURES FIT SIZE WITH`: sculpt texts and .glb files, a row each, as a reference sees them; with `;` in WITH a row for each state.
 fn sculpts(a: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     if word(a, 1) == "words" {
         say(sculpt.words_told(word(a, 2)))
         return 0
     }
+    if a.len() > 3 && a[1] == "view" { return sculpt_views(a) }
     if a.len() < 4 || (a[1] != "make" && a[1] != "look") {
         say("sculpt make FILE OUT.glb MAP MOST, sculpt look FILE OUT.png MAP MOST CLIP PART, or sculpt words WORD")
         return 1
     }
     try {
-        let map = number(word(a, 4), 2048.0).clamp(16.0, 4096.0).to_u32()
-        let (r, o) = sculpted(a[2], sculpt.How { map, most: number(word(a, 5), 20000.0).clamp(100.0, 200000.0).to_u64(), quick: a[1] == "look" && map < 2048 }, if a[1] == "make" { word(a, 6) } else { "" })?
-        say("${o.triangles} triangles${if o.most.is_empty() { "" } else { ", ${o.most}" }}, a texel is ${(o.texel * r.size() * 100000.0).round() / 100.0} mm, ${(o.used * 100.0).round().to_i32()} % of the map is used")
-        // What whoever judges the finished file would name as well: a hole one looks into, faces that look inwards, two colours in one plane.
-        for f in model.form_cut(o.levels()[0], a[2], true, r.cuts()).faults { say(f.text.clone()) }
         if a[1] == "make" {
-            for s in o.lost { say("L${s[1..s.len()]}") }
-            for s in o.said { say(s) }
-            if !o.fewer.is_empty() { say(o.fewer) }
-            let exact = word(a, 7) == "exact"
-            if word(a, 6).is_empty() { save(a[3], glb(o.levels(), exact)?) } else {
-                let all = o.levels()
-                sculpt.bare_levels(mut all)
-                let note = "${(r.piece(word(a, 6))?).1}${r.girths(all[0])}"
-                save(a[3], gltf.noted(glb(all, exact)?, "gear", "\"$note\""))
-                say("worn: $note")
-            }
-        } else {
-            // `cuff@150` looks at the cuff from 150 degrees farther round, `cuff@150l` at the left one.
-            let at = word(a, 7)
-            let i = at.find("@") ?? at.len()
-            let round = if i < at.len() { at[i + 1..at.len()].clone() } else { "" }
-            let seen = r.look(o, sculpt.Show { clip: word(a, 6), at: at[0..i].clone(), turn: number(round.replace("l", ""), 0.0), left: round.ends_with("l") })?
-            for s in seen.lines { say(s) }
-            save(a[3], model.png(seen.sheet))
+            makes(a)?
+            return 0
         }
+        let map = number(word(a, 4), 2048.0).clamp(16.0, 4096.0).to_u32()
+        let (r, o) = sculpted(a[2], sculpt.How { map, most: most_of(a), quick: map < 2048 }, word(a, 8))?
+        seen_of(r, o, a[2])
+        // `cuff@150` looks at the cuff from 150 degrees farther round, `cuff@150l` at the left one.
+        let at = word(a, 7)
+        let i = at.find("@") ?? at.len()
+        let round = if i < at.len() { at[i + 1..at.len()].clone() } else { "" }
+        let seen = r.look(o, sculpt.Show { clip: word(a, 6), at: at[0..i].clone(), turn: number(round.replace("l", ""), 0.0), left: round.ends_with("l") })?
+        for s in seen.lines { say(s) }
+        save(a[3], model.png(seen.sheet))
         0
     } catch { sculpt.Bad { why } => {
         say(why)
         1
     } }
 }
-/// The recipe in the file `path` and the finished thing, with the body and the things it names.
-fn sculpted(path: str, how: sculpt.How, piece: str = "") -> (sculpt.Recipe, sculpt.Made) needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { sculpt.Bad } {
-    let text = read(path)
-    if text.is_empty() { fail sculpt.Bad { why: "cannot read $path" } }
+fn sculpt_views(a: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    try {
+        let map = number(word(a, 4), 1024.0).clamp(16.0, 4096.0).to_u32()
+        let q = Sheet { views: seen_from(word(a, 8))?, fov: number(word(a, 9), 22.0), each: word(a, 11) == "each" }
+        for p in word(a, 10).split(",") { if !p.is_empty() {
+            let m = image.decode(std.sys.Fs.read(p) ?? [], image.Caps {}) catch { _ => fail sculpt.Bad { why: "cannot read the picture $p: it has to be a PNG, JPEG or WebP" } }
+            q.refs.push(m)
+        } }
+        let size = word(a, 12).split("x")
+        q.h = number(size[size.len() - 1], 0.0).to_u32()
+        if size.len() > 1 { q.w = number(size[0], 0.0).to_u32() }
+        let moment = word(a, 6).split(" ")
+        let all: Vec<Shown> = []
+        for path in word(a, 2).split(",") { for with in (if path.ends_with(".glb") { "" } else { word(a, 13) }).split(";") {
+            let steps = path.replace("\\", "/").split("/")
+            let s = Shown { name: "${steps[steps.len() - 1].split(".")[0]}${if with.trim().is_empty() { "" } else { " ${with.trim()}" }}", m: geo.Model {}, at: word(a, 7), clip: moment[0].clone(), t: if moment.len() > 1 { number(moment[1], 0.0) } else { 0.0 } }
+            if path.ends_with(".glb") { s.m = from_file(path, std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail sculpt.Bad { why: "cannot read $path" } })? } else {
+                let (_r, o) = sculpted(path, sculpt.How { map, most: most_of(a), quick: map < 2048 }, with)?
+                for l in o.lost { say("${s.name}: $l") }
+                for l in o.said { say("${s.name}: $l") }
+                s.m = o.model.clone()
+            }
+            let names = [c.name.clone() for c in s.m.clips]
+            if s.clip.is_empty() { if names.contains("stand") { s.clip = "stand" } } else if !names.contains(s.clip) {
+                fail sculpt.Bad { why: "${s.name} has no clip or stance `${s.clip}`${if names.is_empty() { "" } else { "; it has ${std.text.join(names, ", ")}" }}" }
+            }
+            let n: u64 = 0
+            for g in s.m.meshes { n += g.triangle_count() }
+            say("${s.name}: $n triangles")
+            all.push(s)
+        } }
+        save(a[3], model.png(q.drawn(all)?))
+        say("Seen through a lens of ${q.fov} degrees${if all.len() > 1 && !q.each { ", all on one scale" } else { "" }}. Faults are not looked for here: a look at one text without a view tells them.")
+        0
+    } catch { sculpt.Bad { why } => {
+        say(why)
+        1
+    } }
+}
+fn most_of(a: [str]) -> u64 { number(word(a, 5), 20000.0).clamp(100.0, 200000.0).to_u64() }
+/// What there is to say about a thing as it was made.
+fn seen_of(r: sculpt.Recipe, o: sculpt.Made, path: str) needs { std.sys.Stdio } {
+    say("${o.triangles} triangles${if o.most.is_empty() { "" } else { ", ${o.most}" }}, a texel is ${(o.texel * r.size() * 100000.0).round() / 100.0} mm, ${(o.used * 100.0).round().to_i32()} % of the map is used")
+    // What whoever judges the finished file would name as well: a hole one looks into, faces that look inwards, two colours in one plane.
+    for f in model.form_cut(o.levels()[0], path, true, r.cuts()).faults { say(f.text) }
+}
+/// `sculpt make`: one file, or one for each piece.
+fn makes(a: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { sculpt.Bad } {
+    let whole = recipe_in(a[2], word(a, 8))?
+    let pieces = if word(a, 6) == "all" { whole.pieces() } else { word(a, 6).split(",") }
+    if pieces.is_empty() { fail sculpt.Bad { why: "the text has no piece: `wear helmet PART PART slot=head hides=hair,ears`" } }
+    if pieces.len() > 1 && !a[3].contains("{piece}") { fail sculpt.Bad { why: "${pieces.len()} pieces are as many files: write {piece} into the name, such as build/suit_{piece}.glb" } }
+    let (web, exact, map) = (word(a, 7) == "web", word(a, 7) == "exact", number(word(a, 4), 2048.0).to_u32())
+    for p in pieces {
+        let (r, note) = if p.is_empty() { (whole.clone(), "") } else { whole.piece(p.trim())? }
+        let how = sculpt.How { map: if map == 0 { 1024 } else { std.num.clamp(map, 16, 4096) }, most: most_of(a), joined: web }
+        let o = r.make(how)
+        // A small thing is as sharp with a smaller map: made once more, for then its colours and edges are worked out for that one.
+        let less = how.map
+        while map == 0 && less > 256 && o.texel * r.size() * (how.map / less * 2).to_f32() <= model_files.SHARP { less /= 2 }
+        if less < how.map { how.map = less; o = r.make(how) }
+        if a[3].contains("{piece}") { say("== ${p.trim()}") }
+        seen_of(r, o, a[2])
+        for s in o.lost { say("L${s[1..s.len()]}") }
+        for s in o.said { say(s) }
+        if !o.fewer.is_empty() { say(o.fewer) }
+        let all = o.levels()
+        if !note.is_empty() {
+            sculpt.bare_levels(mut all)
+            note.push(r.girths(all[0]))
+        }
+        let bytes = glb(all, exact, web)?
+        say(gltf.weight(bytes) catch { gltf.Error { message } => fail sculpt.Bad { why: message.clone() } })
+        if !note.is_empty() {
+            bytes = gltf.noted(bytes, "gear", "\"$note\"")
+            say("worn: $note")
+        }
+        save(a[3].replace("{piece}", p.trim()), bytes)
+        if o.lost.len() > 0 { say("written, but ${o.lost.len()} ${if o.lost.len() == 1 { "thing the text asks for is" } else { "things the text asks for are" }} not there: see the lines with L above") }
+    }
+}
+/// The recipe in the file `path` and the finished thing.
+fn sculpted(path: str, how: sculpt.How, with: str) -> (sculpt.Recipe, sculpt.Made) needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { sculpt.Bad } {
+    let r = recipe_in(path, with)?
+    let o = r.make(how)
+    (move r, move o)
+}
+/// The recipe in the file `path`, in the state `with`, and the body and the things it names.
+fn recipe_in(path: str, with: str) -> sculpt.Recipe needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { sculpt.Bad } {
+    let (name, files) = model.read_recipe(path, home(), sculpt.grammar(), [])
+    let text = sculpt.laid_out(name, files, with)?
     let q = sculpt.asked(text)
     let body: Option<geo.Model> = .None
     if q.body.ends_with(".glb") { body = .Some(model_in(q.body)?) } else if !q.body.is_empty() { body = .Some(body_of(q.body, q.face)?) }
     let things = [(t.clone(), model_in(t)?) for t in q.things]
-    let r = sculpt.read(text, move body, move things)?
-    if piece.is_empty() {
-        let o = r.make(how)
-        return (move r, move o)
-    }
-    let one = r.piece(piece)?
-    let o = one.0.make(how)
-    (move r, move o)
+    sculpt.read(text, move body, move things)?
 }
 /// The body that a line `body age=45 build=strong` asks for, in the words of `bones character`: bare, with its skeleton.
 fn body_of(said: str, face: str) -> geo.Model fails { sculpt.Bad } {
@@ -83,9 +155,9 @@ fn from_file(path: str, bytes: [u8]) -> geo.Model fails { sculpt.Bad } {
 }
 /// Quality of the maps as JPEG: at 42 decibels nobody tells them from the PNG, which is two and a half times as large.
 const PHOTO: u32 = 92
-/// The file for other programs and for games, all levels in one: it faces +Z. `exact`: maps as PNG, for who paints on.
-fn glb(all: [geo.Model], exact: bool = false) -> Vec<u8> fails { sculpt.Bad } {
+/// The file for other programs and for games, all levels in one: it faces +Z. `exact`: maps as PNG, for who paints on. `web`: small numbers, and maps for a page.
+fn glb(all: [geo.Model], exact: bool = false, web: bool = false) -> Vec<u8> fails { sculpt.Bad } {
     let o = all.to_vec()
     for l in mut o { gltf.turn(mut l) }
-    gltf.write_lods(o, false, true, if exact { 0 } else { PHOTO }) catch { gltf.Error { message } => fail sculpt.Bad { why: message.clone() } }
+    gltf.write_lods(o, web, true, if exact { 0 } else if web { model_files.WEB } else { PHOTO }) catch { gltf.Error { message } => fail sculpt.Bad { why: message.clone() } }
 }

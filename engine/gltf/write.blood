@@ -23,7 +23,7 @@ struct Writer {
     small: bool = false
     /// Colours and texture coordinates in 16 bits each, indices in 8, where they fit.
     lean: bool = false
-    /// Quality of opaque pictures as JPEG, 0 for PNG.
+    /// Quality of opaque pictures as JPEG, 0 for PNG alone.
     jpeg: u32 = 0
 }
 /// The view for data of this kind and stride. All meshes share it, so that a model of many parts is hardly larger than one of few.
@@ -130,6 +130,24 @@ fn Writer.coords(mut w: Writer, uv: [f32]) -> u64 {
     for f in uv { if !(f >= 0.0 && f <= 1.0) { inside = false } }
     if inside { w.shorts(uv, 2) } else { w.floats(uv, 2, "VEC2", .Vertex, false) }
 }
+/// The four weights of each corner, which sum to one: floats, or in a small file a byte each whose sum is 255 to the last one.
+fn Writer.weights(mut w: Writer, v: [f32]) -> u64 {
+    if !w.small { return w.floats(v, 4, "VEC4", .Vertex, false) }
+    let view = w.view(.Vertex, 4)
+    let start = w.views[view].data.len()
+    for i in 0..v.len() / 4 {
+        let (q, most, left) = ([0i32; 4], 0u64, 255i32)
+        for c in 0..4u64 {
+            q[c] = (v[i * 4 + c] * 255.0).round().to_i32()
+            left -= q[c]
+            if q[c] > q[most] { most = c }
+        }
+        // What rounding leaves goes where it is least against what is there.
+        q[most] += left
+        for c in 0..4u64 { w.views[view].data.push_byte(q[c].to_u8()) }
+    }
+    w.accessor(view, start, "\"componentType\":5121,\"normalized\":true,\"count\":${v.len() / 4},\"type\":\"VEC4\"")
+}
 const QUANTIZED: str = "KHR_mesh_quantization"
 priv fn nums(v: [f32]) -> str {
     let s = "["
@@ -156,11 +174,12 @@ priv fn section(mut out: std.bytes.Bytes, key: str, l: List) {
 
 /// Writes a model as a binary glTF 2.0 file that `check` finds no error in. Textures are stored as PNG.
 /// Fails with what to fix when the model itself is broken.
-/// `small`: a third fewer bytes for each corner, for games. Places stay exact; normals, colours and texture coordinates are rounded by less than shows.
+/// `small`: a third fewer bytes for each corner, for games. Places stay exact; normals, colours, texture coordinates and the weights of a skin are rounded by less than shows.
 /// Programs that read the file must know KHR_mesh_quantization, as this package and most others do.
 /// `lean`: vertex colours, and texture coordinates inside of the picture, in 16 bits instead of 32, right to a hundred-thousandth, and indices in 8 bits for meshes of up to 255 vertices. That asks for no
 /// extension, so every program reads it.
-/// `jpeg`: 1 to 100 stores pictures without holes as JPEG of that quality, which every program reads as well. Painted maps of 2048 take two fifths of their PNG at 93.
+/// `jpeg`: 1 to 100 stores pictures without holes as JPEG of that quality, which every program reads as well, or as PNG where that is smaller, as for a glow that is nearly all black.
+/// Painted maps of 2048 take two fifths of their PNG at 93.
 /// Meshes of one node, as `read` hands them out, become one mesh with a material for each part of it.
 pub fn write(m: geo.Model, small: bool = false, lean: bool = false, jpeg: u32 = 0) -> Vec<u8> fails { Error } { emit(m, [], small, lean, [], jpeg)? }
 /// Where nodes and meshes go in the file. A child that only shows one more mesh of its node, as `read` makes them, is no node there.
@@ -240,10 +259,14 @@ fn emit(m: geo.Model, far: Vec<u64>, small: bool, lean: bool, lights: [Light], j
             continue
         }
         let plain = image.Image { w: t.w, h: t.h, pixels: t.pixels.clone() }
+        // Holes count only where a material looks at them.
         let holes = false
-        if jpeg > 0 { for i in 0..t.pixels.len() / 4 { if t.pixels[i * 4 + 3] != 255 { holes = true } } }
-        let photo = jpeg > 0 && !holes
-        let file = try { if photo { image.jpeg_encode(plain, std.num.min(jpeg, 100))? } else { image.png_encode(plain)? } } catch { _ => fail Error { message: "texture ${images.n} is too large to write" } }
+        if jpeg > 0 && m.materials.any({ k => !(k.alpha is .Opaque) && k.albedo_tex == textures.n.to_i32() }) { for i in 0..t.pixels.len() / 4 { if t.pixels[i * 4 + 3] != 255 { holes = true } } }
+        let (file, photo) = try {
+            let whole = image.png_encode(plain)?
+            let less = if jpeg > 0 && !holes { image.jpeg_encode(plain, std.num.min(jpeg, 100))? } else { [] }
+            if !less.is_empty() && less.len() < whole.len() { (move less, true) } else { (move whole, false) }
+        } catch { _ => fail Error { message: "texture ${images.n} is too large to write" } }
         let v = w.picture(file)
         let i = images.add("{\"bufferView\":$v,\"mimeType\":\"image/${if photo { "jpeg" } else { "png" }}\"}")
         textures.add("{\"sampler\":0,\"source\":$i$ready}")
@@ -431,7 +454,7 @@ fn Writer.primitive(mut w: Writer, m: geo.Model, g: geo.Mesh) -> (str, str) {
         for j in js { if top < 256 { w.views[view].data.push_byte(j.to_u8()) } else { w.views[view].data.push_u16_le(j.to_u16()) } }
         let comp: u32 = if top < 256 { 5121 } else { 5123 }
         a.push(",\"JOINTS_0\":${w.accessor(view, start, "\"componentType\":$comp,\"count\":$n,\"type\":\"VEC4\"")}")
-        a.push(",\"WEIGHTS_0\":${w.floats(ws, 4, "VEC4", .Vertex, false)}")
+        a.push(",\"WEIGHTS_0\":${w.weights(ws)}")
     }
     let view = w.view(.Index)
     let start = w.views[view].data.len()

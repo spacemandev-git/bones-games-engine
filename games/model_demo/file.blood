@@ -20,42 +20,76 @@ fn model_thumb(a: [str], choice: style.Choice) -> u8 needs { std.sys.Fs, std.sys
 }
 /// `export RECIPE OUT.glb "name=value …" "1,0.4,0.15" ATLAS PICTURE.png [--list] [--choice=FILE]` and the words of `How`: writes a model file, reads it back and
 /// says what changed on the way. An empty OUT.glb writes nothing. `--list`: what the file holds, by node. Recipes face -Z and glTF files +Z, so the model is
-/// turned half round.
+/// turned half round. Several recipes with commas become one file, each a part of its own with the name of its recipe.
 fn export_model(given: [str], choice: style.Choice) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } {
     let a = given.to_vec()
     let (how, list) = (model_files.How.taken(mut a), model_files.taken(mut a, "--list"))
     while a.len() < 7 { a.push("") }
-    if text_of(a[1]).is_empty() {
-        say("cannot read ${a[1]}")
-        return 1
+    let (paths, shares) = (a[1].split(","), model_files.shares_in(a[4]))
+    let (all, shape, art): (Vec<geo.Model>, u64, Option<style.Art>) = ([], 0, .None)
+    // By level, then by recipe.
+    let far: Vec<Vec<geo.Model>> = [[] for _s in shares]
+    let anew: Vec<geo.Model> = []
+    for path in paths {
+        if text_of(path).is_empty() {
+            say("cannot read $path")
+            return 1
+        }
+        let k = built(path, a[3], "", choice) catch { model.Bad { text } => {
+            say(if paths.len() > 1 { "$path: $text" } else { text })
+            return 1
+        } }
+        let wrong = how.part(mut k)
+        if !wrong.is_empty() {
+            say(wrong)
+            return 1
+        }
+        let m = k.finish(how.bake())
+        anew = From { path: path.clone(), set: a[3].clone(), choice: choice.clone(), how: how.clone() }.levels(k, m, how.bake(), shares)
+        shape += k.laid_triangles()
+        if paths.len() == 1 { art = k.art.clone() } else {
+            // Each is thinned out by its own size, so that a crate does not lose its lid because a hall stands beside it.
+            m.name = stem_of(path)
+            if a[5].is_empty() { gltf.within_white(mut m) }
+            let few = if anew.is_empty() { model_files.thinned(m, shares, how) } else { move anew }
+            for i in 0..few.len() { far[i].push(few[i].clone()) }
+            anew = []
+        }
+        all.push(move m)
     }
-    let k = built(a[1], a[3], "", choice) catch { model.Bad { text } => {
-        say(text)
-        return 1
-    } }
-    let wrong = how.part(mut k)
-    if !wrong.is_empty() {
-        say(wrong)
-        return 1
+    let m = all[0].clone()
+    if all.len() > 1 {
+        let name = if a[2].is_empty() { "kit" } else { stem_of(a[2]) }
+        try {
+            m = gltf.together(all, name)?
+            for l in far { anew.push(gltf.together(l, name)?) }
+        } catch { gltf.Error { message } => {
+            say(message)
+            return 1
+        } }
     }
-    let m = k.finish(how.bake())
-    let anew = From { path: a[1].clone(), set: a[3].clone(), choice: choice.clone(), how: how.clone() }.levels(k, m, how.bake(), model_files.shares_in(a[4]))
-    let f = model_files.file_of(m, a[4], a[5], k.art, how, k.laid_triangles(), anew)
-    if k.art is .Some(q) { say(model_files.style_said(q, .File)) }
+    let named = if all.len() > 1 { gltf.parts(m) } else { [] }
+    let f = model_files.file_of(m, a[4], a[5], art, how, shape, anew)
+    if art is .Some(q) { say(model_files.style_said(q, .File)) }
     if !f.text.is_empty() { say(f.text) }
     if f.bytes.len() == 0 { return 1 }
+    if named.len() > 0 { say("${named.len()} parts${if a[5].is_empty() { "" } else { ", all on one set of maps" }}: ${std.text.join(named, ", ")}. A scene takes one with `model file=${name_of(a[2])} part=${named[0]}`, a game with `gltf.part`") }
     if !a[2].is_empty() { save(a[2], f.bytes) }
     if list { say(gltf.outline(f.bytes, []) catch { e => e.message }) }
     if !f.good && f.back.len() == 0 { return 1 }
     if !a[6].is_empty() { save(a[6], model.png(side_by_side(f.model, f.back))) }
     if f.good { 0 } else { 1 }
 }
-/// `nodes FILE.glb [all]`: what a file holds, by node.
+/// `nodes FILE.glb [all]`: what a file holds, by node, and what a .glb weighs.
 fn model_nodes(path: str, all: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    say(gltf.outline(std.sys.Fs.read(path) ?? [], [], if all { 100_000 } else { 60 }) catch { e => {
-        say("$path: ${e.message}")
+    let bytes = std.sys.Fs.read(path) ?? []
+    try {
+        say(gltf.outline(bytes, [], if all { 100_000 } else { 60 })?)
+        if path.ends_with(".glb") { say(gltf.weight(bytes)?) }
+    } catch { gltf.Error { message } => {
+        say("$path: $message")
         return 1
-    } })
+    } }
     0
 }
 /// `look` and `view` of a finished .glb file, which has no recipe: the picture and what is in it. `words`: OUT.png, for `view` also the angle and the zoom, and the marks.
@@ -100,5 +134,13 @@ fn side_by_side(m: geo.Model, back: [geo.Model]) -> geo.Image needs { std.tasks.
         let _ = model.write_text(mut o, if i == 0 { "recipe" } else if n == 2 { "file" } else { "file level ${i - 1}" }, (i * c).to_f32() + 8.0, 8.0, 16.0, math.Vec3.ONE)
     }
     o
+}
+fn name_of(path: str) -> str { let steps = path.split("/"); steps[steps.len() - 1].clone() }
+/// The name of a file without folder and ending: `barrel` of `library/models/barrel.txt`.
+fn stem_of(path: str) -> str {
+    let n = name_of(path)
+    let end = n.len()
+    for i in 1..n.len() { if n.byte(i) == '.' { end = i } }
+    n[0..end].clone()
 }
 fn text_of(path: str) -> str needs { std.sys.Fs } { std.text.from_utf8(read(path)) ?? "" }

@@ -9,7 +9,8 @@ clear() { $box rm -f $me; $box volume rm $me; $box rmi $me; } >/dev/null 2>&1
 trap 'clear || :' EXIT; trap 'exit 130' INT TERM
 # Starts it and leaves its key and its port in `key` and `port`.
 start() { $box start $me >/dev/null; key=; i=0; while [ $i -lt 100 ] && [ -z "$key" ]; do sleep 0.1; i=$((i + 1)); key=$($box logs $me 2>&1 | sed -n 's/^key //p' | tail -1); done; port=$($box port $me 24700/tcp | head -1 | sed 's/.*://'); }
-stop() { $box stop -t 60 $me >/dev/null; ended=$($box inspect -f '{{.State.ExitCode}}' $me); $box logs $me 2>&1 | tail -1; }
+# Stops it and leaves how it ended in `ended` and its last line in `said`.
+stop() { $box stop -t 60 $me >/dev/null; ended=$($box inspect -f '{{.State.ExitCode}}' $me); said=$($box logs $me 2>&1 | tail -1); }
 fail() { bad=1; echo "FAIL $1: $2"; $box logs $me 2>&1 | tail -20; }
 for base; do
   clear || :; $box build -q --build-arg BASE="$base" -t $me "$from" >/dev/null || { echo "FAIL $base: the image does not build"; bad=1; continue; }
@@ -17,7 +18,7 @@ for base; do
   [ -n "$key" ] || { fail "$base" "it did not start"; continue; }
   page=$(curl -fsS -m 5 "http://127.0.0.1:$port/" || :); case $page in "$g "*) ;; *) fail "$base" "its page says '$page'"; continue ;; esac
   $box exec $me realm-data list /data/world >/dev/null || { fail "$base" "realm-data cannot look into the running world"; continue; }
-  said=$(stop); [ "$ended $said" = "0 realm: saved, goodbye" ] || { fail "$base" "it ended with $ended: $said"; continue; }
+  stop; [ "$ended $said" = "0 realm: saved, goodbye" ] || { fail "$base" "it ended with $ended: $said"; continue; }
   start; [ "$key" = "$first" ] || { fail "$base" "started again it has another key"; continue; }
   echo "ok   $base: $page"
 done

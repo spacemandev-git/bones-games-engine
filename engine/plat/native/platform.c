@@ -251,6 +251,9 @@ uint32_t bones_plat_audio_queued(void) { SDL_AudioStream *a = GET(au); return a 
 uint32_t bones_plat_audio_late(void) { SDL_AudioStream *a = GET(au); static int n; if (a && !n) { SDL_AudioSpec s; int k = 0; n = SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(a), &s, &k) && s.freq > 0 && k > 0 ? (int)((int64_t)k * 2 * 48000 / s.freq) : 960; if (n > 9600) n = 9600; } return a ? (uint32_t)n : 0; }
 // BONES_SOUND=out.f32 keeps what a game without a window plays: 48000 pairs of floats per second.
 void bones_plat_audio_push(const float *p, size_t n) { static FILE *f; static int asked; if (!asked++ && headless && getenv("BONES_SOUND")) f = fopen(getenv("BONES_SOUND"), "wb"); if (f) fwrite(p, 4, n, f); if (GET(au)) SDL_PutAudioStreamData(au, p, (int)(n * 4)); }
+// What the interface says to a screen reader (engine/ui/reader.blood). `app.App.tell` calls it only in browsers yet: a bridge to the reader of a system begins here, and what the reader does goes
+// into `bones_plat_poll` as event 19.
+void bones_plat_tell(const uint8_t *p, size_t n) { (void)p; (void)n; }
 void bones_plat_log(const uint8_t *p, size_t n) { fprintf(stderr, "%.*s\n", (int)n, p); }
 // Windows also starts a full path with a drive or a backslash.
 static int full_path(const uint8_t *p, size_t n) {
