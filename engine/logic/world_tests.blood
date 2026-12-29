@@ -79,8 +79,8 @@ test "damaged saves of a world end, and nobody becomes their own parent" {
     assert w.attach(b, a) && w.attach(c, a)
     let ok = Ids.new()
     assert from_bytes(mut ok, to_bytes(w)) == 0 && ok.children(a) == [b, c]
-    w.kin[a.slot.to_u64()].parent = b
-    w.kin[c.slot.to_u64()].next = b
+    w.tie(a.slot, Kin { parent: b, ..w.kin_of(a.slot) })
+    w.tie(c.slot, Kin { next: b, ..w.kin_of(c.slot) })
     let mended = Ids.new()
     assert from_bytes(mut mended, to_bytes(w)) == 1 && mended.children(a).len() == 0 && mended.count == 3
     // A column that claims billions of entries where the second entity is unreadable.
@@ -92,4 +92,115 @@ test "damaged saves of a world end, and nobody becomes their own parent" {
     bytes[4 + (bytes.len() - 4) / 2] ^= 1
     let back: Column<u32> = Column.new()
     assert from_bytes(mut back, bytes) > 0
+}
+/// What a slot should hold, kept the plain way beside the world. `wrote`: whether `a` was written since the last mark.
+@derive(Copy) struct Seat { e: Entity = Entity {}, up: Entity = Entity {}, a: Option<f32> = .None, b: Option<u32> = .None, wrote: bool = false }
+/// `Ids` as every version wrote it: the links of all slots, used or not.
+@derive(State) struct SavedIds { gen: Vec<u32>, free: Vec<u32>, dying: Vec<Entity>, kin: Vec<Kin>, count: u32 }
+
+test "many random deeds leave what plain lists would hold" {
+    // Few, so that slots lie empty, and many, over several stretches of 64 and pages of 256.
+    for (seed, most) in [(1u64, 5u32), (2, 60)] {
+        let r = Rng.new(seed, "life")
+        let (w, a, b): (Ids, Column<f32>, Column<u32>) = (Ids.new(), Column.new(), Column.new())
+        let (have, mark): (Vec<Seat>, u32) = ([], 0)
+        for turn in 0..150u32 {
+            for _ in 0..r.below(most) + 1 {
+                let s = Seat { e: w.spawn() }
+                if turn % 50 < 25 || r.below(4) > 0 { s.a = .Some(turn.to_f32()) }
+                if turn % 50 < 25 || r.below(20) == 0 { s.b = .Some(turn) }
+                if s.a is .Some(x) {
+                    a.set(s.e, x)
+                    s.wrote = true
+                }
+                if s.b is .Some(x) { b.set(s.e, x) }
+                if s.e.slot.to_u64() == have.len() { have.push(s) } else { have[s.e.slot.to_u64()] = s }
+            }
+            let all = w.all()
+            assert all == [s.e for s in have if !s.e.is_none()]
+            let doomed: Vec<Entity> = []
+            for _ in 0..r.below(most) {
+                let (e, f) = (all[r.below(all.len().to_u32()).to_u64()], all[r.below(all.len().to_u32()).to_u64()])
+                let k = e.slot.to_u64()
+                match r.below(6) {
+                    0 | 1 => {
+                        w.kill(e)
+                        doomed.push(e)
+                    }
+                    2 => if w.attach(e, f) { have[k].up = f }
+                    3 => {
+                        b.drop(e)
+                        have[k].b = .None
+                    }
+                    4 => {
+                        w.detach(e)
+                        have[k].up = Entity {}
+                    }
+                    _ => {
+                        a.edit(e) { mut x => x += 0.5 }
+                        if have[k].a is .Some(x) {
+                            have[k].a = .Some(x + 0.5)
+                            have[k].wrote = true
+                        }
+                    }
+                }
+            }
+            w.each2(mut a, b) { k, mut x, y => x += (k.to_u32() + y).to_f32() }
+            w.each(mut b) { _, mut y => y += 1 }
+            for k in 0..have.len() {
+                if have[k].b is .Some(y) {
+                    if have[k].a is .Some(x) {
+                        have[k].a = .Some(x + (k.to_u32() + y).to_f32())
+                        have[k].wrote = true
+                    }
+                    have[k].b = .Some(y + 1)
+                }
+            }
+            // Who is killed takes along whoever hangs below.
+            let dead = w.flush()
+            let gone = [s.e for s in have if !s.e.is_none() && falls(have, doomed, s.e)]
+            dead.sort_by { (x: Entity, y: Entity) -> Ordering => x.slot.cmp(y.slot) }
+            assert dead == gone
+            for e in gone { have[e.slot.to_u64()] = Seat {} }
+            assert w.with(a) == [s.e for s in have if s.a.is_some()] && w.with(b) == [s.e for s in have if s.b.is_some()]
+            assert w.with2(b, a) == [s.e for s in have if s.a.is_some() && s.b.is_some()] && w.with3(a, b, a) == w.with2(a, b)
+            assert a.changed(w, mark) == [s.e for s in have if s.a.is_some() && s.wrote]
+            for s in have { if !s.e.is_none() { assert w.parent(s.e) == s.up && a.at(s.e) == (s.a ?? 0.0) && b.at(s.e) == (s.b ?? 0) && a.has(s.e) == s.a.is_some() } }
+            // For the first turns nobody asks for a mark, and all counts as changed.
+            if turn > 40 && turn % 7 == 0 {
+                mark = a.mark()
+                for k in 0..have.len() { have[k].wrote = false }
+            }
+            if turn % 40 == 39 {
+                let was = to_bytes(w)
+                assert was == to_bytes(SavedIds { gen: w.gen.clone(), free: w.free.clone(), dying: [], kin: w.links(), count: w.count })
+                assert from_bytes(mut w, was.clone()) == 0 && to_bytes(w) == was && from_bytes(mut a, to_bytes(a)) == 0
+                // What was loaded is all new to whoever holds an older mark.
+                for k in 0..have.len() { have[k].wrote = true }
+            }
+        }
+    }
+}
+/// Whether `e` or somebody above it is in `doomed`.
+fn falls(have: [Seat], doomed: Vec<Entity>, e: Entity) -> bool {
+    let at = e
+    while !at.is_none() {
+        if doomed.contains(at) { return true }
+        at = have[at.slot.to_u64()].up
+    }
+    false
+}
+test "a flat world makes no links and no history" {
+    let (w, a): (Ids, Column<u32>) = (Ids.new(), Column.new())
+    let all = [w.spawn() for _ in 0..1000u64]
+    for e in all { a.set(e, 1) }
+    w.kill(all[3])
+    let _ = w.flush()
+    w.each(mut a) { _, mut x => x += 1 }
+    assert w.kin.list.len() == 0 && a.rev.list.len() == 0
+    // The first use makes only the pages it touches.
+    let _ = a.mark()
+    a.set(all[999], 5)
+    assert a.changed(w, 2) == [all[999]] && w.attach(all[998], all[0]) && w.children(all[0]) == [all[998]]
+    assert [p.len() for p in a.rev.list] == [0, 0, 0, 256] && [p.len() for p in w.kin.list] == [256, 0, 0, 256]
 }

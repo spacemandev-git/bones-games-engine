@@ -77,7 +77,7 @@ BONES_HEADLESS=1 LAND="alpine valley with a lake and snowy peaks" MAP=build/map.
 Prints the recipe and draws a relief map. Edit the printed text, then `RECIPE=file`. `SAMPLES=512` builds faster while you try things.
 
 ## Planets
-In a scene, under `sky look=space`: `planet earthlike seed=4 radius=300 clouds=0.5 air #6fa8ff night_lights`, `planet gas bands=9 storm`, `rings`, `moon craters orbit=700`, `asteroids belt n=400`, `nebula #a8506a #5a98b8 dense=0.6`, `stars milky_way`; nine worlds by name (`mars`, `saturn`). From code the same lines in `k.space("…")`. All from a seed, in browsers too. `tools/bones guide space` tells the way, `games/show_space` has six worlds to fly around.
+In a scene, under `sky look=space`: `planet earthlike seed=4 radius=300 clouds=0.5 air #6fa8ff night_lights`, `planet gas bands=9 storm`, `rings`, `moon craters orbit=700`, `asteroids belt n=400`, `nebula #a8506a #5a98b8 dense=0.6`, `stars milky_way`; nine worlds by name (`mars`, `saturn`). From code the same lines in `k.space("…")`. All from a seed, in browsers too. `tools/bones guide space` tells the way.
 
 ## Surfaces
 

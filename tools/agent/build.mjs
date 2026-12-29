@@ -45,8 +45,13 @@ function brief(list) {
 /// Pulls the compiler's refusals out of its plain output.
 /// The libraries that Git does not hold, where a native build looks for them: those that are not there.
 export function lacking(root = ROOT) { const own = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos-arm64' : 'linux'; return [`engine/rhi/third_party/wgpu/${own}`, `engine/plat/third_party/sdl3/${own}`].filter(d => !existsSync(join(root, d))) }
-/// Said before anything is compiled: the compiler finds it only after minutes, and in its own words.
-export function native(root = ROOT) { const l = lacking(root); if (l.length) throw new Refusal(`the graphics driver and the window library are not in this checkout yet: ${l.join(' and ')} ${l.length > 1 ? 'are' : 'is'} missing`, 'sh tools/fetch-native.sh   (once for a checkout; fetches and builds them), then the same command again') }
+/// The programs of ours that draw no window. On Windows they are built as WebAssembly and run by Node (tools/node): to link a program of Windows takes Microsoft's SDK, which few people have.
+const PLAIN = ['model_demo', 'studio', 'sprite_tool', 'style_tool', 'world_tool']
+export const inNode = g => process.platform === 'win32' && (PLAIN.includes(g) || !!g?.startsWith('survey_of_')) // see surveyed() in make.mjs
+/// Said before anything is compiled: the compiler finds it only after minutes, and in its own words. Not for a program `g` that is linked without them.
+export function native(g, root = ROOT) {
+  const all = members(root), own = all.find(p => p.dir === `games/${g}`), l = inNode(g) || own && !needed(all, own).some(p => /^engine\/(rhi|plat)$/.test(p.dir)) ? [] : lacking(root);
+  if (l.length) throw new Refusal(`the graphics driver and the window library are not in this checkout yet: ${l.join(' and ')} ${l.length > 1 ? 'are' : 'is'} missing`, 'sh tools/fetch-native.sh   (once for a checkout; fetches and builds them), then the same command again') }
 export function refusals(text) {
   // Headers and libraries that are fetched, not kept in git: what a C compiler says of that helps nobody.
   if (/third_party[^\n]*(No such file|not found|does not exist)|(No such file|not found)[^\n]*third_party|'(webgpu|SDL3)\/[^'\n]+' file not found|(cannot find|unable to find|library not found for)[^\n]*(wgpu|SDL3)/i.test(text)) return ['the graphics driver and the window library are not in this checkout yet\n    fix: sh tools/fetch-native.sh   (once for a checkout; fetches and builds them)']
@@ -132,6 +137,7 @@ function stamp(g, whole, web) {
   const all = members(), own = all.find(p => p.dir === `games/${g}`)
   for (const d of web || !own ? ['engine', 'organs', `games/${g}`] : needed(all, own).map(p => p.dir).sort()) if (existsSync(join(ROOT, d))) walk(join(ROOT, d))
   for (const f of ['package.lock', 'workspace.blood', 'tools/build-web.sh', 'tools/wasm-ld.sh', 'tools/wasm-ld-threads.sh', 'tools/wasm/held.mjs']) add(join(ROOT, f))
+  if (!web && inNode(g)) for (const d of ['tools/node', 'tools/wasm']) walk(join(ROOT, d))
   if (web) {
     for (const d of ['tools/wasm', 'library/models', 'library/styles', 'games/wgsl_lab']) walk(join(ROOT, d))
     for (const f of ['tools/bake.sh', 'tools/wgsl-wasm.sh', 'tools/web-fonts.mjs', 'tools/web-styles.mjs', 'tools/library-files.mjs', 'tools/web-version.mjs', 'tools/web-app.mjs', 'tools/wasm-ld-deep.sh']) add(join(ROOT, f))
@@ -166,14 +172,14 @@ export async function build(ctx, g, web) {
       if (r.code) throw unbuilt(g, ' for the web', r)
       return join(ctx.session.dir, 'try', g)
     }
-    const mark = ctx.session.path('stamps', `${g}-${kind}`), now = stamp(g, false, web), was = existsSync(mark) ? readFileSync(mark, 'utf8').split('\n') : [], exe = ctx.session.path(ctx.quick ? 'try/bin' : 'bin', g), dir = ctx.session.path('web', g, 'game.wasm').slice(0, -10)
+    const mark = ctx.session.path('stamps', `${g}-${kind}`), now = stamp(g, false, web), was = existsSync(mark) ? readFileSync(mark, 'utf8').split('\n') : [], exe = ctx.session.path(ctx.quick ? 'try/bin' : 'bin', inNode(g) ? `${g}.wasm` : g), dir = ctx.session.path('web', g, 'game.wasm').slice(0, -10)
     const there = web ? ['index.html', 'host.js', 'game.wasm', 'wgsl.wasm'].every(f => existsSync(join(dir, f))) : existsSync(exe), done = () => web ? dir : home(ctx, g, exe)
     if (there && was[0] === now) return done()
     const held = stamp(g, true, web), keep = () => { writeFileSync(mark, `${now}\n${held}`); return done() }
     if (there && was[1] === held) return keep()
     rmSync(mark, { force: true }); tell()
     if (!web) {
-      const r = await turn(() => compiler({ ...ctx, heard }, ['build', `${g}.main`, ...(ctx.quick ? QUICK : []), '-o', exe]), ctx.signal)
+      const r = await turn(() => inNode(g) ? exec(join(ROOT, 'tools/node/build.sh'), [g, exe], { ...ctx, heard }) : compiler({ ...ctx, heard }, ['build', `${g}.main`, ...(ctx.quick ? QUICK : []), '-o', exe]), ctx.signal)
       if (r.code) throw unbuilt(g, '', r)
       return keep()
     }
@@ -196,12 +202,12 @@ export function kindOf(words) {
   if (!hits.length) throw new Refusal(`there is no kind "${words}"`, `pick one of:\n${Object.entries(kinds()).map(([k, t]) => `  ${k}: ${t}`).join('\n')}`)
   return hits.sort((a, b) => b.length - a.length)[0]
 }
-/// Copies games/start_KIND, or without a kind games/starter with engine/agent wired in, under a new name. `empty`: a game of that kind with nothing in it yet.
-export function create(name, kind, settings = [], lighting = [], empty = false) {
+/// Copies games/start_KIND, or without a kind games/starter with engine/agent wired in, under a new name. `empty`: a game of that kind with nothing in it yet; `walk`: 'click' for a shared world without keys.
+export function create(name, kind, settings = [], lighting = [], empty = false, walk) {
   if (typeof name !== 'string' || !/^[a-z][a-z0-9_]{1,30}$/.test(name)) throw new Refusal(`"${name}" cannot be a game name`, 'use small letters, digits and _, starting with a letter')
   if (existsSync(join(ROOT, 'games', name)) || existsSync(join(ROOT, 'engine', name)) || existsSync(join(ROOT, 'organs', name)) || ['math', 'image', 'std', 'main'].includes(name)) throw new Refusal(`the name "${name}" is taken`, `pick another; games: ${games().join(', ')}`)
   const to = join(ROOT, 'games', name)
-  if (empty) { writeEmpty(to, name, kindOf(kind), t => tuneScene(t, lighting)); return rel(to) }
+  if (empty) { writeEmpty(to, name, kindOf(kind), t => tuneScene(t, lighting), walk); return rel(to) }
   if (kind !== undefined) {
     const old = 'start_' + kindOf(kind), word = new RegExp(`\\b${old}(?=\\b|_tests\\b)`, 'g')
     const source = settings.length && tuneStarter(readFileSync(join(ROOT, 'games', old, old + '.blood'), 'utf8'), settings)

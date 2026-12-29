@@ -53,7 +53,7 @@ pub struct Screens {
     /// Inside a window, whose rows of boxes stand one below the other on a phone, and inside such a row, where a box takes all the width.
     windowed: bool = false
     stacked: bool = false
-    /// Tabs that got a line of their own above their row, where large letters leave no room beside them.
+    /// Tabs that got a line of their own above their row, where large or wide letters leave no room beside them.
     raised: u32 = std.u32.MAX
     /// The screen that is being shown.
     now: str = ""
@@ -69,6 +69,12 @@ pub struct Screens {
     caps: Vec<(str, str)> = []
     /// What `moves` and `drops` of the slots shown now say.
     drops: Vec<(str, str)> = []
+    /// Of each screen the `over` that the player points at, and the row it stands in.
+    points: Vec<(str, str, u64)> = []
+    /// The list whose rows are shown now.
+    listed: str = ""
+    /// The parts of the screen shown last that the game draws itself: the name behind `look=`, the node, and the row it stands in.
+    looks: Vec<(str, u64, u64)> = []
 }
 /// Takes the text of a screen, again after every change.
 pub fn Screens.put(mut s: Screens, name: str, text: str) {
@@ -88,6 +94,8 @@ pub fn Screens.picture(mut s: Screens, name: str, i: Image) {
     } }
     s.pictures.push((name.clone(), i))
 }
+/// Pictures that lie together in one: `icon=things:sword` is the part `sword` of the sheet `things`, at that place in pixels.
+pub fn Screens.sheet(mut s: Screens, name: str, i: Image, parts: [(str, Rect)]) { for p in parts { s.picture("$name:${p.0}", Image { u: i.u + p.1.x, v: i.v + p.1.y, w: p.1.w, h: p.1.h, ..i }) } }
 fn Screens.at(s: Screens, name: str) -> Option<u64> {
     for i in 0..s.forms.len() { if s.forms[i].name == name { return .Some(i) } }
     .None
@@ -106,6 +114,20 @@ pub fn Screens.shut(mut s: Screens, name: str) {
 pub fn Screens.toggle(mut s: Screens, name: str) { if s.is_open(name) { s.shut(name) } else { s.open(name) } }
 /// The row of the button or thing with `does=name` that was pressed, 0 for one in no list. Each press is told once.
 pub fn Screens.did(mut s: Screens, name: str) -> Option<u64> { if s.take(name) is .Some(d) { .Some(d.row) } else { .None } }
+/// The row of the place with `over=name` that the pointer or the focus is on now, for what a game shows of it elsewhere. A finger is on it only while it presses.
+pub fn Screens.over(s: Screens, name: str) -> Option<u64> {
+    for p in s.points { if p.1 == name { return .Some(p.2) } }
+    .None
+}
+/// Chooses a row of what has `picks=name` in that screen, from 0, as if the player had pressed it; `did` hears nothing of it.
+pub fn Screens.choose(mut s: Screens, screen: str, name: str, row: u64) { s.sets(screen, name, .Row(row.to_f64())) }
+/// Writes into the field, or opens the tab or takes the choice, that has `sets=name` in that screen: `write("chat", "line", "")` empties it.
+pub fn Screens.write(mut s: Screens, screen: str, name: str, text: str) { s.sets(screen, name, .Text(text.clone())) }
+fn Screens.sets(mut s: Screens, screen: str, name: str, move v: Value) {
+    let was = std.mem.replace(mut s.now, screen.clone())
+    s.keep(name, v)
+    s.now = was
+}
 /// From where to where a thing with `moves=name` was put.
 pub fn Screens.moved(mut s: Screens, name: str) -> Option<(u64, u64)> { if s.take(name) is .Some(d) { .Some((d.row, d.to)) } else { .None } }
 fn Screens.take(mut s: Screens, name: str) -> Option<Did> {
@@ -121,6 +143,11 @@ pub fn Screens.room(s: Screens, mut u: Ui, name: str) -> bool {
     } }
     false
 }
+/// Draws each part with `look=NAME` of the screen shown just before yourself, in place of the theme: a button, a place of a grid, a field, a switch, an option, tabs, a window or any other box.
+/// All else about it stays as the file says it, see `Ui.look_last`. `own` tells how it stands, what it says and in which row; `w=` and `h=` in the file are its size.
+///
+///     s.look(mut u, "orb") { c, own => c.circle(own.r.cx(), own.r.cy(), own.r.h * 0.5, Paint { fill: blue.mix(gold, own.hover) }) }
+pub fn Screens.look(s: Screens, mut u: Ui, name: str, draw: |mut Canvas, mut Own| -> ()) { for l in s.looks { if l.0 == name { u.look_at(l.1, l.2, draw) } } }
 /// What a switch, slider, field or choice of the screen says now, as a number; `yes` is 1.
 pub fn Screens.num(s: Screens, screen: str, name: str) -> f64 {
     for k in s.kept { if k.form == screen && k.name == name { return k.value.number() ?? 0.0 } }
@@ -195,10 +222,12 @@ pub fn Screens.show_empty(mut s: Screens, mut u: Ui, name: str) {
 fn Screens.draw(mut s: Screens, mut u: Ui, name: str) {
     let .Some(i) = s.at(name) else { return }
     let f = std.mem.replace(mut s.forms[i], Form {})
+    s.looks.clear()
     if f.key != 0 && u.keys.contains(f.key) && !u.typing || u.buttons.contains(f.pad) {
         s.toggle(name)
         u.keys.retain { k => k != f.key }
     }
+    s.points.retain { p => p.0 != name }
     if !f.window || s.is_open(name) {
         s.now = name.clone()
         s.rows.clear()
@@ -421,6 +450,15 @@ pub fn lower(t: str) -> str {
     if t.ends_with("%") { return .Percent((std.num.parse_f64(t[0..t.len() - 1]) ?? 100.0).to_f32()) }
     if a_number(t) is .Some(v) { .Px(v.to_f32()) } else { usual }
 }
+/// The size behind `w=` or `h=`: a number, a value of the game, `fill` or a part such as `50%`.
+@inline(never) fn Screens.measure(s: Screens, u: Ui, i: FormItem, key: str, usual: Size) -> Size {
+    let .Some(a) = i.arg(key) else { return usual }
+    // Not by way of its words: those of 1200 are "1,200".
+    if a.say.len() == 1 { if s.amount(u, a).number() is .Some(n) { return .Px(n.to_f32()) } }
+    measure_of(s.word(u, i, key), usual)
+}
+/// Whether `w=` and `h=` give this part its size. What is as wide as it is high has `size=`.
+fn sized(w: Word) -> bool { w is .Text | .Small | .Heading | .Title | .Number | .Bar | .Button | .Option | .Toggle | .Slider | .Choice | .Field | .Tabs | .Prompt | .Rule }
 fn side_named(t: str) -> Option<Side> { match t { "start" => .Some(.Start), "center" => .Some(.Center), "end" => .Some(.End), "stretch" => .Some(.Stretch), "between" => .Some(.Between), _ => .None } }
 @inline(never) fn FormItem.flag(i: FormItem, name: str) -> bool { i.args.any { a => a.key.is_empty() && !a.said && a.say[0].text == name } }
 /// The box that a holder asks for.
@@ -428,8 +466,8 @@ fn side_named(t: str) -> Option<Side> { match t { "start" => .Some(.Start), "cen
     let look = s.word(u, i, "look")
     Area {
         dir: if i.word is .Row || i.flag("row") { Dir.Row } else { Dir.Column }, gap: s.size(u, i, "gap", gap), pad: s.size(u, i, "pad", 0.0)
-        w: measure_of(s.word(u, i, "w"), .Fit), h: measure_of(s.word(u, i, "h"), .Fit), align: side_named(s.word(u, i, "align")), justify: side_named(s.word(u, i, "spread")) ?? .Start
-        look: match look { "panel" => .Panel, "card" => .Card, "well" => .Well, "dusk" => .Dusk, _ => .None }, dx: s.size(u, i, "dx", 0.0), dy: s.size(u, i, "dy", 0.0)
+        w: s.measure(u, i, "w", .Fit), h: s.measure(u, i, "h", .Fit), align: side_named(s.word(u, i, "align")), justify: side_named(s.word(u, i, "spread")) ?? .Start
+        look: match look { "panel" => .Panel, "card" => .Card, "well" => .Well, "dusk" => .Dusk, "" => .None, _ => .Panel }, dx: s.size(u, i, "dx", 0.0), dy: s.size(u, i, "dy", 0.0)
         appear: i.flag("appears"), late: s.size(u, i, "late", 0.0)
     }
 }
@@ -437,7 +475,7 @@ const PLACES: [Anchor; 9] = [Anchor.TopLeft, Anchor.Top, Anchor.TopRight, Anchor
 fn Row.id(r: Row) -> u32 { if r.at > 0 { r.at } else { r.also } }
 /// The list that a line names, without quotes.
 fn FormItem.list(i: FormItem) -> str {
-    for a in i.args { if a.key.is_empty() && !a.said && !(a.say[0].text is "row" | "appears" | "keep") { return if a.say[0].name.is_empty() { a.say[0].text.clone() } else { a.say[0].name.clone() } } }
+    for a in i.args { if a.key.is_empty() && !a.said && !(a.say[0].text is "row" | "appears" | "keep") && !(a.say[0].text == "fixed" && at_word(i.word) < 9) { return if a.say[0].name.is_empty() { a.say[0].text.clone() } else { a.say[0].name.clone() } } }
     ""
 }
 /// Shows the items from `from` to `to`.
@@ -474,18 +512,41 @@ fn Screens.inner(mut s: Screens, mut u: Ui, f: Form, at: u32, columns: u64 = 0) 
     if columns > 0 && s.stacked { cells = std.num.min(cells, std.num.max((n / columns + 1) * columns, 4 * columns)) }
     let shown: u64 = 0
     let across = i.word is .Column | .List | .Panel | .Card
+    let was = std.mem.replace(mut s.listed, named.clone())
     for r in 0..cells {
         s.rows.push(if r < n { rows[r] } else { Row { at: 0, n: r, empty: true } })
         // What tells of the chosen thing has nothing to say of an empty place.
         if (only.is_none() || only == .Some(r) && !s.rows[s.rows.len() - 1].empty) && shown < most && (i.only.is_empty() || s.holds(u, i.only)) {
             shown += 1
-            if kids > 1 { u.open("row", if across && only.is_some() { Area { gap: 8.0 } } else if across { Area { dir: .Row, gap: 10.0 } } else { Area { gap: 4.0, align: .Some(.Center) } }) }
+            let beside = kids > 1 && !(across && s.option_alone(u, f, at + 1, end))
+            if beside { u.open("row", if across && only.is_some() { Area { gap: 8.0 } } else if across { Area { dir: .Row, gap: 10.0 } } else { Area { gap: 4.0, align: .Some(.Center) } }) }
             s.run(mut u, f, at + 1, end)
-            if kids > 1 { u.close() }
+            if beside { u.close() }
         }
         let _ = try s.rows.pop()
     }
-    if shown == 0 && i.arg("empty") is .Some(a) { u.quiet(s.words(mut u, a)) }
+    s.listed = was
+    if shown == 0 && i.arg("empty") is .Some(a) {
+        // In a grid the words are no thing in its first place: they have all of its width.
+        if columns > 0 {
+            let n = u.top().to_u64()
+            u.nodes[n].area.columns = 0
+        }
+        u.quiet(s.words(mut u, a))
+    }
+}
+/// Whether an `option` is all that is shown between `from` and `to`, as where a list has one for each state of its things: it has the line for itself.
+fn Screens.option_alone(s: Screens, u: Ui, f: Form, from: u32, to: u32) -> bool {
+    let (k, only) = (from, false)
+    while k < to {
+        let q = f.items[k.to_u64()]
+        if !(q.word is .Tip) && (q.when.is_empty() || s.holds(u, q.when)) {
+            if only || !(q.word is .Option) { return false }
+            only = true
+        }
+        k = std.num.max(q.end, k + 1)
+    }
+    only
 }
 fn Screens.keep(mut s: Screens, name: str, move v: Value) {
     if s.kept_at(name) is .Some(i) { s.kept[i].value = v } else { s.kept.push(Kept { form: s.now.clone(), name: name.clone(), value: v }) }
@@ -537,6 +598,8 @@ fn Screens.part(mut s: Screens, mut u: Ui, f: Form, at: u32) {
         p.name = a.raw()
         p.n = s.amount(u, a).number() ?? 0.0
     }
+    let (first, as_written) = (u.nodes.len(), u.as_written)
+    if i.arg("case").is_some() { u.as_written = s.word(u, i, "case") == "as-written" }
     match i.word {
         .TopLeft | .Top | .TopRight | .Left | .Center | .Right | .BottomLeft | .Bottom | .BottomRight | .Row | .Column | .List | .Panel | .Card | .Grid | .Tree | .Window | .Mark | .Wheel | .Own => s.hold(mut u, f, at, p)
         .Text | .Small | .Heading | .Number | .Title | .Icon | .Picture => s.wording(mut u, f, at, p)
@@ -551,15 +614,28 @@ fn Screens.part(mut s: Screens, mut u: Ui, f: Form, at: u32) {
         .Rule => u.rule()
         .Space => u.space(p.n.max(4.0).to_f32())
         .Spring => u.spring()
-        .Draw => u.reserve(p.name, measure_of(s.word(u, i, "w"), .Px(100.0)), measure_of(s.word(u, i, "h"), .Px(100.0)))
+        .Draw => u.reserve(p.name, s.measure(u, i, "w", .Px(100.0)), s.measure(u, i, "h", .Px(100.0)))
         .Tip => s.tip(mut u, f, at)
-        .Field => if held.ui_fields() { s.typed(mut u, i, p) }
+        .Field => if held.ui_fields() { s.typed(mut u, i, p.does) }
         .Table => s.table(mut u, f, at, p.name)
         .Abilities => if held.ui_abilities() { s.ability(mut u, i) }
         // These stand in a `mark`, which shows them itself.
         .Col | .Marker | .Says => {}
     }
+    u.as_written = as_written
+    if sized(i.word) && first < u.nodes.len() {
+        u.nodes[first].area.w = s.measure(u, i, "w", u.nodes[first].area.w)
+        u.nodes[first].area.h = s.measure(u, i, "h", u.nodes[first].area.h)
+    }
+    let look = s.word(u, i, "look")
+    if !look.is_empty() && !among(BOX_LOOKS, look) && first < u.nodes.len() {
+        let row = if s.rows.len() > 0 { s.rows[s.rows.len() - 1].n } else { 0 }
+        // Before a window stands what dims the picture behind it; of tabs it is each by itself.
+        if i.word is .Tabs { for k in first + 1..u.nodes.len() { if u.nodes[k].kind is .Tab { s.looks.push((look.clone(), k, k - first - 1)) } } } else { s.looks.push((look, if i.word is .Window { first + 1 } else { first }, row)) }
+    }
 }
+/// The looks of a box that every theme has.
+const BOX_LOOKS: [str; 4] = ["panel", "card", "well", "dusk"]
 /// What holds others.
 @inline(never) fn Screens.hold(mut s: Screens, mut u: Ui, f: Form, at: u32, p: Said) {
     let i = f.items[at.to_u64()]
@@ -568,6 +644,10 @@ fn Screens.part(mut s: Screens, mut u: Ui, f: Form, at: u32) {
             let at_: u64 = 0
             for k in 0..9u64 { if word_at(k) == i.word { at_ = k } }
             u.spot(FORM_WORDS[at_], PLACES[at_], s.area(u, i, 8.0))
+            if i.flag("fixed") {
+                let n = u.top().to_u64()
+                u.nodes[n].area.yields = false
+            }
             s.inner(mut u, f, at)
             u.close()
         }
@@ -575,7 +655,7 @@ fn Screens.part(mut s: Screens, mut u: Ui, f: Form, at: u32) {
             let a = s.area(u, i, if i.word is .Row { 12.0 } else if i.word is .List { 6.0 } else { 8.0 })
             let was = s.stacked
             s.stacked = false
-            if i.word is .Row && s.windowed && u.narrow() && u.access.text_scale > 1.1 && at + 1 < i.end && (f.items[at.to_u64() + 1].word is .Tabs) {
+            if i.word is .Row && s.windowed && u.narrow() && at + 1 < i.end && (f.items[at.to_u64() + 1].word is .Tabs) && (u.access.text_scale > 1.1 || u.tabs_wide([s.words(mut u, q) for q in f.items[at.to_u64() + 1].args if q.key.is_empty()]) > (u.w - 56.0) * 0.8) {
                 s.item(mut u, f, at + 1)
                 s.raised = at + 1
             }
@@ -764,7 +844,7 @@ fn Screens.mark(mut s: Screens, mut u: Ui, f: Form, at: u32) {
             let k = at + 1
             while k < i.end {
                 let q = f.items[k.to_u64()]
-                if q.when.is_empty() || s.holds(u, q.when) { s.over(mut u, q, Mark { kind: .Bar, at: place, over: over.clone(), up, id: "$k ${r.n}", form: s.now.clone(), row: r.n }) }
+                if q.when.is_empty() || s.holds(u, q.when) { s.marks_of(mut u, q, Mark { kind: .Bar, at: place, over: over.clone(), up, id: "$k ${r.n}", form: s.now.clone(), row: r.n }) }
                 k = std.num.max(q.end, k + 1)
             }
         }
@@ -772,7 +852,7 @@ fn Screens.mark(mut s: Screens, mut u: Ui, f: Form, at: u32) {
     }
 }
 /// One line of a `mark`.
-fn Screens.over(mut s: Screens, mut u: Ui, q: FormItem, move m: Mark) {
+fn Screens.marks_of(mut s: Screens, mut u: Ui, q: FormItem, move m: Mark) {
     let first = ""
     let said = ""
     for a in q.args { if a.key.is_empty() { if a.said { said = s.words(mut u, a) } else if !(a.say[0].text is "small") { first = s.word(u, q, "") } } }
@@ -819,14 +899,22 @@ fn Screens.over(mut s: Screens, mut u: Ui, q: FormItem, move m: Mark) {
             let size = s.size(u, i, "size", if u.bare() { 30.0 } else { 20.0 })
             // A coin is golden and a heart red unless the file says otherwise.
             let tone: str = if !p.tone.is_empty() { p.tone } else { match word { "coin" | "trophy" | "star" => "warn", "heart" => "danger", _ => "" } }
-            if s.sign(word) is .None { u.space(size) } else if s.pictured(word) is .Some(q) { u.picture(q, size, size * q.h / std.f32.max(q.w, 0.001)) } else if u.bare() { u.icon_rimmed(icon_named(word), size, if tone.is_empty() { u.theme.mark } else { u.dye(tone) }, u.theme.edge.alpha(0.9), 0.78) } else { u.icon(icon_named(word), size, if tone.is_empty() { u.theme.accent } else { u.dye(tone) }) }
+            if s.sign(word) is .None { u.space(size) } else if s.pictured(word) is .Some(q) { s.hung(mut u, q, size, size * q.h / std.f32.max(q.w, 0.001), p.tone) } else if u.bare() { u.icon_rimmed(icon_named(word), size, if tone.is_empty() { u.theme.mark } else { u.dye(tone) }, u.theme.edge.alpha(0.9), 0.78) } else { u.icon(icon_named(word), size, if tone.is_empty() { u.theme.accent } else { u.dye(tone) }) }
         }
         .Picture => {
             let w = s.size(u, i, "w", 96.0)
             let word = s.icon_word(u, i, p.name)
-            if s.pictured(word) is .Some(q) { u.picture(q, w, s.size(u, i, "h", w)) } else if !(s.sign(word) is .None) { u.icon(icon_named(word), w, u.dye(p.tone)) }
+            if s.pictured(word) is .Some(q) { s.hung(mut u, q, w, s.size(u, i, "h", w), p.tone) } else if !(s.sign(word) is .None) { u.icon(icon_named(word), w, u.dye(p.tone)) }
         }
         _ => {}
+    }
+}
+/// A picture, dyed where the line gives it a tone.
+fn Screens.hung(s: Screens, mut u: Ui, q: Image, w: f32, h: f32, tone: str) {
+    u.picture(q, w, h)
+    if !tone.is_empty() {
+        let n = u.nodes.len() - 1
+        u.nodes[n].color = u.dye(tone)
     }
 }
 /// What shows how much there is.
@@ -836,9 +924,8 @@ fn Screens.over(mut s: Screens, mut u: Ui, q: FormItem, move m: Mark) {
         .Bar => {
             let of = s.size(u, i, "of", 1.0)
             let own = if i.arg("text") is .Some(a) { s.words(mut u, a) } else if of == 1.0 { "" } else { Value.Num(p.n.ceil()).shown("0", u.strings.language()) }
-            u.bar(p.name, p.n.to_f32() / std.f32.max(of, 0.0001), s.sign(p.icon), if p.tone.is_empty() { .Accent } else { tone_named(p.tone) }, own, s.size(u, i, "w", if u.narrow() { 170.0 } else { 240.0 }))
+            u.bar(p.name, p.n.to_f32() / std.f32.max(of, 0.0001), s.sign(p.icon), if p.tone.is_empty() { .Accent } else { tone_named(p.tone) }, own, if u.narrow() { 170.0 } else { 240.0 })
             s.wear(mut u, p.icon)
-            if s.word(u, i, "w") is "fill" { u.nodes[u.nodes.len() - 1].area.w = .Grow(1.0) }
         }
         .Gauge => {
             let of = s.size(u, i, "of", 1.0)
@@ -863,7 +950,7 @@ fn Screens.over(mut s: Screens, mut u: Ui, q: FormItem, move m: Mark) {
     let i = f.items[at.to_u64()]
     match i.word {
         .Button => {
-            let hit = u.button_as(if p.text.is_empty() { "##${p.does}" } else { p.text }, Button { tone: if p.tone.is_empty() { .Normal } else { tone_named(p.tone) }, icon: if p.icon == "coin" { Icon.Cent } else { s.sign(p.icon) }, off: p.off, w: measure_of(s.word(u, i, "w"), .Fit) })
+            let hit = u.button_as(if p.text.is_empty() { "##${p.does}" } else { p.text }, Button { tone: if p.tone.is_empty() { .Normal } else { tone_named(p.tone) }, icon: if p.icon == "coin" { Icon.Cent } else { s.sign(p.icon) }, off: p.off })
             s.wear(mut u, p.icon)
             if hit { s.act(p.does) }
         }
@@ -877,6 +964,13 @@ fn Screens.over(mut s: Screens, mut u: Ui, q: FormItem, move m: Mark) {
             let c = if empty { Cell { size: s.size(u, i, "size", 64.0) } } else { s.cell_of(u, i, word) }
             if !empty && s.picked(picks, row) { c.chosen = true }
             let hit = u.cell("slot", c)
+            let n = u.last()
+            u.nodes[n].told = s.told_name(word)
+            if !empty && (u.hot == u.nodes[n].id || u.nav && u.focus == u.nodes[n].id) {
+                if u.right { s.act(s.word(u, i, "right")) }
+                let over = s.word(u, i, "over")
+                if !over.is_empty() { s.points.push((s.now.clone(), over, row)) }
+            }
             if !moves.is_empty() {
                 // With keys the first press chooses, and the next takes up what is chosen.
                 if !empty && (before || !u.accept) { u.carries(moves, row) }
@@ -896,7 +990,7 @@ fn Screens.over(mut s: Screens, mut u: Ui, q: FormItem, move m: Mark) {
             let row = if s.rows.len() > 0 { s.rows[s.rows.len() - 1].n } else { 0 }
             let picks = s.word(u, i, "picks")
             let chosen = s.picked(picks, row)
-            let hit = u.option(p.text, if i.arg("right") is .Some(a) { s.words(mut u, a) } else { "" }, s.sign(p.icon), chosen)
+            let hit = u.option_as(p.text, if i.arg("right") is .Some(a) { s.words(mut u, a) } else { "" }, s.sign(p.icon), chosen, p.off)
             s.wear(mut u, p.icon)
             if hit {
                 if !picks.is_empty() { s.keep(picks, Value.Row(row.to_f64())) }
@@ -906,13 +1000,34 @@ fn Screens.over(mut s: Screens, mut u: Ui, q: FormItem, move m: Mark) {
         _ => {}
     }
 }
+/// What a reader is told of the slot that is shown now: the `name` of the thing in it, or its list and number, or for one in no list its word.
+fn Screens.told_name(s: Screens, word: str) -> str {
+    let k = s.rows.len()
+    if k == 0 { return word.clone() }
+    while k > 0 {
+        k -= 1
+        let r = s.rows[k]
+        if r.empty { break }
+        for at in [r.at, r.also] { if at > 0 { if s.facts.find(at, "name") is .Some(i) {
+            let t = s.facts.all[i.to_u64()].text.clone()
+            if !t.is_empty() { return t }
+        } } }
+    }
+    "${s.listed} ${s.rows[s.rows.len() - 1].n + 1}"
+}
+/// `secret` hides what is typed, `focus` has the cursor when the field comes up.
+fn Arg.of_field(a: Arg) -> bool { !a.said && a.say.len() == 1 && a.say[0].name.is_empty() && a.say[0].text is "secret" | "focus" }
 /// A line to write in.
-fn Screens.typed(mut s: Screens, mut u: Ui, i: FormItem, p: Said) {
+fn Screens.typed(mut s: Screens, mut u: Ui, i: FormItem, does: str) {
     let key = s.word(u, i, "sets")
     let v = s.held(key, .Text("")).shown("", "en")
-    let done = u.field(key, mut v, p.text)
+    // What stands in it while it is empty is no flag.
+    let says = ""
+    for a in i.args { if a.key.is_empty() && !a.of_field() { says = s.words(mut u, a) } }
+    let done = u.any_field(key, mut v, says, i.flag("secret"))
+    if i.flag("focus") { u.focus_new() }
     s.keep(key, .Text(v))
-    if done { s.act(if p.does.is_empty() { key } else { p.does }) }
+    if done { s.act(if does.is_empty() { key } else { does }) }
 }
 /// What sets a value of the screen.
 @inline(never) fn Screens.control(mut s: Screens, mut u: Ui, f: Form, at: u32, p: Said) {

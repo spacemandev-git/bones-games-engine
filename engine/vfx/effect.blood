@@ -41,8 +41,10 @@ pub fn Gradient.map(g: Gradient, f: |math.Vec3| -> math.Vec3 from {}) -> Gradien
 @derive(Copy, Eq) pub enum Kind { Sprites, Trails, Meshes, Slash, Beam, Bolt, Decal, Light, Flash, Shake }
 /// Where particles are born, in the effect's own space (+Y is the direction it was placed with).
 @derive(Copy, Eq) pub enum Shape { Point, Sphere, Cone, Ring, Disc, Box, Line, Mesh }
-/// What a particle, strip, mesh or decal looks like. All are drawn by formula.
-@derive(Copy, Eq) pub enum Look { Glow, Smoke, Fireball, Flame, Spark, Star, Ring, Glyph, Rune, Leaf, Chip, Bubble, Drop, Snow, Wisp, Splash, Swirl, Heat, Shock, Orb, Rock, Shard, Petal, Scorch, Crack, Splat, Blade, Energy, Dust }
+/// What a particle, strip, mesh or decal looks like. All are drawn by formula. The last six are plain shapes for marks and signs, one tone from edge to edge: with `detail` 2 the lines of `hoop`,
+/// `dashes` and `cross` are half as wide, and `erode` softens their edge inwards, so that a disc of `erode 1` is a round soft grain. An arrow points along the flight of a sprite that faces
+/// `motion`, and on a decal forwards, to the effect's -Z.
+@derive(Copy, Eq) pub enum Look { Glow, Smoke, Fireball, Flame, Spark, Star, Ring, Glyph, Rune, Leaf, Chip, Bubble, Drop, Snow, Wisp, Splash, Swirl, Heat, Shock, Orb, Rock, Shard, Petal, Scorch, Crack, Splat, Blade, Energy, Dust, Disc, Hoop, Dashes, Square, Cross, Arrow }
 /// How a sprite turns: to the camera, along its motion, flat on the effect's plane, or upright.
 @derive(Copy, Eq) pub enum Facing { Camera, Motion, Flat, Upright }
 /// What makes a child layer spawn from its parent's particles.
@@ -53,7 +55,7 @@ pub fn Gradient.map(g: Gradient, f: |math.Vec3| -> math.Vec3 from {}) -> Gradien
 const KINDS: [(str, Kind); 10] = [("sprites", Kind.Sprites), ("trails", Kind.Trails), ("meshes", Kind.Meshes), ("slash", Kind.Slash), ("beam", Kind.Beam), ("bolt", Kind.Bolt), ("decal", Kind.Decal), ("light", Kind.Light), ("flash", Kind.Flash), ("shake", Kind.Shake)]
 const SHAPES: [(str, Shape); 8] = [("point", Shape.Point), ("sphere", Shape.Sphere), ("cone", Shape.Cone), ("ring", Shape.Ring), ("disc", Shape.Disc), ("box", Shape.Box), ("line", Shape.Line), ("mesh", Shape.Mesh)]
 /// The index in this table is the code the shaders switch on.
-const LOOKS: [(str, Look); 29] = [("glow", Look.Glow), ("smoke", Look.Smoke), ("fireball", Look.Fireball), ("flame", Look.Flame), ("spark", Look.Spark), ("star", Look.Star), ("ring", Look.Ring), ("glyph", Look.Glyph), ("rune", Look.Rune), ("leaf", Look.Leaf), ("chip", Look.Chip), ("bubble", Look.Bubble), ("drop", Look.Drop), ("snow", Look.Snow), ("wisp", Look.Wisp), ("splash", Look.Splash), ("swirl", Look.Swirl), ("heat", Look.Heat), ("shock", Look.Shock), ("orb", Look.Orb), ("rock", Look.Rock), ("shard", Look.Shard), ("petal", Look.Petal), ("scorch", Look.Scorch), ("crack", Look.Crack), ("splat", Look.Splat), ("blade", Look.Blade), ("energy", Look.Energy), ("dust", Look.Dust)]
+const LOOKS: [(str, Look); 35] = [("glow", Look.Glow), ("smoke", Look.Smoke), ("fireball", Look.Fireball), ("flame", Look.Flame), ("spark", Look.Spark), ("star", Look.Star), ("ring", Look.Ring), ("glyph", Look.Glyph), ("rune", Look.Rune), ("leaf", Look.Leaf), ("chip", Look.Chip), ("bubble", Look.Bubble), ("drop", Look.Drop), ("snow", Look.Snow), ("wisp", Look.Wisp), ("splash", Look.Splash), ("swirl", Look.Swirl), ("heat", Look.Heat), ("shock", Look.Shock), ("orb", Look.Orb), ("rock", Look.Rock), ("shard", Look.Shard), ("petal", Look.Petal), ("scorch", Look.Scorch), ("crack", Look.Crack), ("splat", Look.Splat), ("blade", Look.Blade), ("energy", Look.Energy), ("dust", Look.Dust), ("disc", Look.Disc), ("hoop", Look.Hoop), ("dashes", Look.Dashes), ("square", Look.Square), ("cross", Look.Cross), ("arrow", Look.Arrow)]
 const FACINGS: [(str, Facing); 4] = [("camera", Facing.Camera), ("motion", Facing.Motion), ("flat", Facing.Flat), ("upright", Facing.Upright)]
 const EVENTS: [(str, Event); 3] = [("death", Event.Death), ("trail", Event.Trail), ("hit", Event.Hit)]
 const COLLIDES: [(str, Collide); 3] = [("none", Collide.None), ("ground", Collide.Ground), ("scene", Collide.Scene)]
@@ -135,6 +137,8 @@ pub struct Layer {
     pub bounce: f32 = 0.3
     // Looks
     pub look: Look = Look.Glow
+    /// The picture a decal shows in the place of a look, by the number that `Vfx.add_picture` gave. 0: none. `color` tints it by day and `glow` makes it shine; `angle 0` lays its top forwards.
+    pub picture: u32 = 0
     pub facing: Facing = Facing.Camera
     /// Radius in metres.
     pub size: Range = Range { lo: 0.1, hi: 0.1 }
@@ -171,6 +175,10 @@ pub struct Layer {
     pub front: f32 = 0.0
     /// Seconds of path a trail shows.
     pub trail: f32 = 0.3
+    /// Whether it throws a shadow, as debris and lit smoke do. Smoke without one still shades itself, unless another layer of the effect throws one.
+    pub shadow: bool = true
+    /// Meshes as they were modelled, upright in the effect and turned about its axis by `angle`: no two shapes and tones for the pieces, one glow all over, only `vary` tells them apart. For marks and signs.
+    pub even: bool = false
     // Slash, beam and bolt
     /// Degrees swept by a slash, and its blade width in metres.
     pub arc: Range = Range { lo: -100.0, hi: 100.0 }
@@ -192,7 +200,9 @@ pub struct Effect {
     pub duration: f32 = 1.0
     /// Loops emit until `Vfx.stop`.
     pub looping: bool = false
-    /// The setting it is reviewed in: `day`, `dusk` or `night`.
+    /// Metres per second at which `Vfx.shoot` sends it off unless told otherwise. 0: no shot.
+    pub shot: f32 = 0.0
+    /// The setting it is reviewed in: `day`, `dusk`, `night`, or `airless`, which is the Moon with its weight, see `stage_nature`.
     pub stage: str = "dusk"
     /// Seconds each review covers; 0 works it out.
     pub show: f32 = 0.0
@@ -233,6 +243,7 @@ pub fn Effect.slowed(e: Effect, k: f32) -> Effect {
     let r = e.clone()
     r.duration *= k
     r.show *= k
+    r.shot /= k
     for l in mut r.layers { l = l.slowed(k) }
     r
 }
@@ -265,6 +276,7 @@ pub fn Effect.scaled(e: Effect, k: f32) -> Effect {
     let r = e.clone()
     r.view *= k
     r.view_height *= k
+    r.shot *= k
     for l in mut r.layers { l = l.scaled(k) }
     r
 }

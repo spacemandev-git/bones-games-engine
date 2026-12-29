@@ -18,6 +18,8 @@ pub struct Studio {
     empty: image.Image = image.Image { w: 0, h: 0, pixels: [] }
     empty_of: str = ""
     plate: Plate = Plate {}
+    /// The sky is that of the stage `airless`.
+    black: bool = false
 }
 /// Uses the screen of an open app; `w` by `h` must be its size.
 pub fn Studio.new(w: u32, h: u32, d: VfxDesc) -> Studio needs { rhi.Host } {
@@ -30,22 +32,41 @@ pub fn Studio.new(w: u32, h: u32, d: VfxDesc) -> Studio needs { rhi.Host } {
     let fx = Vfx.new(frame, d)
     Studio { frame, fx, batch, tile, block, post, w, h, roll: rhi.buffer(256, rhi.BUF_COPY_DST | rhi.BUF_COPY_SRC) }
 }
-/// The light of a stage: `day`, `dusk`, `night` without a moon, `moonlight`.
+/// The sky that belongs to `stage_env("airless")`: `gfx.Sky { wgsl: vfx.BLACK_SKY }`. As good as black all round, where the usual one glows about the sun.
+/// `Environment.skylight` takes its eightieth part back for the shade on surfaces.
+pub const BLACK_SKY: str = "fn sky(d: vec3f) -> vec3f { return bones.sky_zenith.rgb * 0.0125; }"
+/// The light of a stage: `day`, `dusk`, `night` without a moon, `moonlight`, `airless` as on the Moon: a black sky, hard shadows, no haze, and shade that one can
+/// just see into. In a game of one's own `airless` wants `BLACK_SKY` and no automatic exposure.
 pub fn stage_env(stage: str) -> gfx.Environment {
     match stage {
         "day" => gfx.Environment { sun_dir: math.Vec3.new(-0.55, 0.62, 0.45), sun_color: math.Vec3.new(5.2, 4.7, 4.0), zenith: math.Vec3.new(0.20, 0.34, 0.62), horizon: math.Vec3.new(0.52, 0.62, 0.74), ground: math.Vec3.new(0.16, 0.15, 0.13), fog_density: 0.004 },
         "night" => gfx.Environment { sun_dir: math.Vec3.new(-0.4, 0.7, 0.3), sun_color: math.Vec3.new(0.05, 0.07, 0.12), zenith: math.Vec3.new(0.006, 0.010, 0.024), horizon: math.Vec3.new(0.014, 0.020, 0.040), ground: math.Vec3.new(0.006, 0.007, 0.010), fog_density: 0.004 },
         // As a game shows a night: the moon throws shadows, and one sees where one goes.
         "moonlight" => gfx.Environment { sun_dir: math.Vec3.new(-0.4, 0.7, 0.3), sun_color: math.Vec3.new(0.30, 0.38, 0.55), zenith: math.Vec3.new(0.020, 0.035, 0.070), horizon: math.Vec3.new(0.05, 0.07, 0.11), ground: math.Vec3.new(0.015, 0.016, 0.020), fog_density: 0.004 },
+        // Shade gets about a twentieth of the sun's light, as from ground that lies in the sun.
+        "airless" => gfx.Environment { sun_dir: math.Vec3.new(-0.62, 0.42, 0.40), sun_color: math.Vec3.new(6.0, 5.8, 5.5), zenith: MOON_SHADE, horizon: MOON_SHADE, ground: MOON_SHADE, skylight: 80.0, sun_width: 0.2, fog_density: 0.0, wind: math.Vec3.ZERO, gust: 0.0 }
         _ => gfx.Environment { sun_dir: math.Vec3.new(-0.75, 0.22, -0.35), sun_color: math.Vec3.new(1.5, 0.85, 0.5), zenith: math.Vec3.new(0.05, 0.075, 0.15), horizon: math.Vec3.new(0.20, 0.17, 0.19), ground: math.Vec3.new(0.045, 0.04, 0.045), fog_density: 0.006 },
     }
 }
+const MOON_SHADE: math.Vec3 = math.Vec3 { x: 0.100, y: 0.096, z: 0.092 }
+/// Air and weight of a stage: `airless` is the Moon, all others are the Earth.
+pub fn stage_nature(stage: str) -> geo.Nature { if stage == "airless" { geo.Nature { air: 0.0, weight: 0.165 } } else { geo.Nature {} } }
 /// Portals and slashes read best upright, muzzle and jet effects sideways.
 pub fn stage_place(e: Effect) -> Place {
     if e.name.starts_with("portal") { return Place { pos: math.Vec3.new(0.0, 1.45, 0.0), dir: math.Vec3.new(0.12, 0.0, 1.0) } }
     if e.name.starts_with("muzzle") || e.name.starts_with("jet") { return Place { pos: math.Vec3.new(-0.9, 1.1, 0.0), dir: math.Vec3.new(1.0, 0.04, 0.1) } }
     Place {}
 }
+/// Plays an effect where it is best seen. A shot flies past from left to right.
+pub fn Vfx.stage(mut v: Vfx, k: Known) -> Playing {
+    if k.id.to_u64() >= v.known.len() { return Playing {} }
+    let e = v.known[k.id.to_u64()].effect.clone()
+    if e.shot <= 0.0 { return v.play(k, stage_place(e)) }
+    let half = e.flown() * 0.5
+    v.shoot(k, Place { pos: math.Vec3.new(-half, 1.2, 0.0) }, math.Vec3.new(half, 1.2, 0.0), 0.0)
+}
+/// Metres that a shot flies there: as far as it gets in its `duration`, but no further than the view is wide.
+fn Effect.flown(e: Effect) -> f32 { (e.shot * e.duration).clamp(1.0, 7.0) }
 
 pub fn Studio.push_set(mut s: Studio) {
     s.batch.clear()
@@ -107,8 +128,11 @@ fn Studio.run_to(mut s: Studio, env: gfx.Environment, cam: gfx.Camera, now: u64,
 pub struct Shots { pub times: Vec<f32>, pub frames: Vec<image.Image>, pub empty: image.Image, pub camera: gfx.Camera }
 /// `count` moments that tell the story: dense at the start of one-shots, even over loops.
 pub fn moments(e: Effect, count: u32) -> Vec<f32> {
-    let total = if e.show > 0.0 { e.show } else if e.looping { std.f32.max(e.duration, 2.0) } else { std.f32.min(e.length(), 6.0) }
-    let bend: f32 = if e.looping { 1.0 } else { 1.7 }
+    let last: f32 = 0.0
+    let there = e.in_nature(stage_nature(e.stage))
+    for l in there.layers { if l.life.hi < FOREVER { last = std.f32.max(last, l.life.hi) } }
+    let total = if e.show > 0.0 { e.show } else if e.shot > 0.0 { std.f32.min(e.flown() / e.shot + last, 6.0) } else if e.looping { std.f32.max(e.duration, 2.0) } else { std.f32.min(there.length(), 6.0) }
+    let bend: f32 = if e.looping || e.shot > 0.0 { 1.0 } else { 1.7 }
     let out: Vec<f32> = []
     for i in 0..count {
         let t = ((i + 1).to_f32() / count.to_f32()).pow(bend) * total
@@ -126,8 +150,9 @@ pub fn Studio.aim(mut s: Studio, e: Effect, times: [f32]) -> gfx.Camera needs { 
         let xs: Vec<f32> = []
         let ys: Vec<f32> = []
         s.fx.forget()
+        s.fx.live_in(stage_nature(e.stage))
         let k = s.fx.define(e)
-        let _ = s.fx.play(k, place)
+        let _ = s.fx.stage(k)
         let env = stage_env("day")
         let now: u64 = 0
         for t in times {
@@ -173,6 +198,11 @@ pub fn Studio.shoot(mut s: Studio, e: Effect, times: [f32], cam: gfx.Camera) -> 
         s.roll_len = n + 1
     }
     s.fx.forget()
+    s.fx.live_in(stage_nature(e.stage))
+    if s.black != (e.stage == "airless") {
+        s.black = !s.black
+        s.frame.set_sky(if s.black { gfx.Sky { wgsl: BLACK_SKY } } else { gfx.Sky {} })
+    }
     let set = "${e.stage} ${show_vec(cam.eye)} ${show_vec(cam.target)} ${cam.fov}"
     let fresh = set != s.empty_of
     if fresh {
@@ -180,7 +210,7 @@ pub fn Studio.shoot(mut s: Studio, e: Effect, times: [f32], cam: gfx.Camera) -> 
         s.photo(n)
     }
     let k = s.fx.define(e)
-    let _ = s.fx.play(k, stage_place(e))
+    let _ = s.fx.stage(k)
     let now: u64 = 0
     for i in 0..n {
         let to = (times[i.to_u64()] * 60.0).round().to_u64()

@@ -14,6 +14,8 @@ pub const TIMER: u32 = 13
     /// The processor moves the particles, as it does where there are no compute shaders: for tests.
     pub by_hand: bool = false
 }
+/// A picture for decals: how much longer its longer side is than its width and than its height, and what draws with it.
+struct Own { tex: rhi.Texture, fit: (f32, f32), group: rhi.Group = rhi.Group {} }
 @derive(Copy) struct Solid { vb: rhi.Buffer, ib: rhi.Buffer, count: u32 }
 struct Pipes {
     sim: rhi.Pipeline = rhi.Pipeline {}
@@ -115,6 +117,8 @@ pub struct Vfx {
     pub time: f64 = 0.0
     /// Layers that did not fit in `particles` or `trails` and were left out.
     pub dropped: u32 = 0
+    /// Air and weight of this world, see `live_in`.
+    nature: geo.Nature = geo.Nature {}
     particles: u32
     timer: u32
     can: bool = true
@@ -129,8 +133,8 @@ pub struct Vfx {
     def_words: Vec<f32> = []
     def_sent: u32 = 0
     /// A bit for every look of an effect defined so far, by its code in `LOOKS`, and those whose part of the shaders has joined.
-    looks: u32 = 0
-    joined: u32 = 0
+    looks: u64 = 0
+    joined: u64 = 0
     /// Some effect has a lamp, which throws shadows; and the frames until the shaders of a scene get the part for those.
     lamps: bool = false
     calm: u32 = 60
@@ -171,6 +175,18 @@ pub struct Vfx {
     surfaces: Vec<Vec<f32>> = []
     land_stale: bool = true
     solids: Vec<Solid>
+    /// See `add_picture`; and whether their groups name the buffers there are now.
+    own: Vec<Own> = []
+    tied: bool = false
+    /// Marks in a row that show the same picture: which, 0 for looks, and how many.
+    mark_runs: Vec<(u32, u32)> = []
+    /// Grids whose smoke throws no shadow, a bit for each.
+    mute: u64 = 0
+    /// Shots that have reached their goal, see `arrivals`.
+    arrived: Vec<Arrival> = []
+    /// Something hangs on what is drawn, see `carry`; and the records of the last tick then.
+    holds: bool = false
+    last: Vec<f32> = []
     strip_list: Vec<(u32, bool)> = []
     mark_count: u32 = 0
     flash: math.Vec4 = math.Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }
@@ -263,7 +279,7 @@ pub fn Vfx.bare(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
     let sort_l = own_layout(can, [rhi.Slot.uniform_dynamic(0, c), rhi.Slot.read(1, c), rhi.Slot.storage(2, c), rhi.Slot.storage(3, c), rhi.Slot.read(4, c)])
     // With what a frame has, four storage buffers for the pixels: some old phones have no more.
     let draw_l = rhi.layout([rhi.Slot.read(0, VF), rhi.Slot.texture(1, VF, .D3), rhi.Slot.sampler(2, VF), rhi.Slot.texture(3, VF, .D2Array), rhi.Slot.texture(4, VF, .D2Array), rhi.Slot.read(5, VF), rhi.Slot.read(6, VF), rhi.Slot.read(7, rhi.VERTEX), rhi.Slot.uniform(8, VF)])
-    let mesh_l = rhi.layout([rhi.Slot.read(0, VF), rhi.Slot.read(5, VF), rhi.Slot.read(6, VF)])
+    let mesh_l = rhi.layout([rhi.Slot.read(0, VF), rhi.Slot.read(5, VF), rhi.Slot.read(6, VF), rhi.Slot.uniform(8, rhi.VERTEX)])
     let veil_l = rhi.layout([rhi.Slot.read(0, VF), rhi.Slot.texture(1, rhi.FRAGMENT, .D3), rhi.Slot.sampler(2, rhi.FRAGMENT)])
     let flash_l = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT)])
 
@@ -317,7 +333,7 @@ fn groups_of(b: Buffers, l: Layouts, noise: rhi.Texture, puffs: [rhi.Texture; 2]
         trail: draw_group(l.draw, look, b.pool, b.runs, b.hist)
         strip: draw_group(l.draw, look, b.strips, b.pairs, b.runs)
         decal: draw_group(l.draw, look, b.marks, b.pairs, b.runs)
-        mesh: rhi.group(l.mesh, [rhi.Bind.buffer(0, b.defs), rhi.Bind.buffer(5, b.pool), rhi.Bind.buffer(6, b.runs)])
+        mesh: rhi.group(l.mesh, [rhi.Bind.buffer(0, b.defs), rhi.Bind.buffer(5, b.pool), rhi.Bind.buffer(6, b.runs), rhi.Bind.range(8, b.small, 512, 16)])
         veil: rhi.group(l.veil, [rhi.Bind.buffer(0, b.bounds), rhi.Bind.view(1, rhi.view(shade, d3)), rhi.Bind.sampler(2, tile)])
         flash: rhi.group(l.flash, [rhi.Bind.buffer(0, b.flash)])
     }
@@ -327,6 +343,7 @@ fn Vfx.fit(mut v: Vfx) needs { rhi.Host } {
     let need = std.num.min(std.num.max(v.blocks.top * BLOCK, v.sort_blocks() * 256), v.particles)
     if need <= v.b.held { return }
     v.begun = true
+    v.tied = false
     let (old, all) = (v.b, v.g)
     while v.b.held < need { v.b.held *= 2 }
     v.b.held = std.num.min(v.b.held, v.particles)
@@ -464,22 +481,33 @@ fn solid_mesh(m: geo.Mesh) -> Solid needs { rhi.Host } {
 
 /// Teaches the GPU an effect. The answer is what `play` takes. Check `Effect.problems` first: broken layers stay silent.
 pub fn Vfx.define(mut v: Vfx, e: Effect) -> Known {
-    v.known.push(Entry { effect: e.clone(), first: v.def_count })
-    for l in e.layers {
+    let here = e.in_nature(v.nature)
+    v.known.push(Entry { said: e.clone(), effect: here.clone(), first: v.def_count })
+    for l in here.layers {
         v.looks_back = v.looks_back || (l.collide is .Scene)
         v.lamps = v.lamps || (l.kind is .Light)
         if v.def_count < MAX_DEFS {
             for x in l.record() { v.def_words.push(x) }
-            let look = code_of(LOOKS, l.look).to_u32()
-            v.looks = v.looks | (1u32 << look)
+            let look = l.look_code()
+            v.looks = v.looks | (1u64 << look)
             if l.kind is .Sprites && l.adds() {
-                if look != 0 { v.looks = v.looks | (1u32 << OTHER_LOOKS) }
-                if l.soft > 0.0 { v.looks = v.looks | (1u32 << FADES) }
+                if look != 0 { v.looks = v.looks | (1u64 << OTHER_LOOKS) }
+                if l.soft > 0.0 { v.looks = v.looks | (1u64 << FADES) }
             }
             v.def_count += 1
         }
     }
     Known { id: (v.known.len() - 1).to_u32() }
+}
+/// Air and weight of the world that the effects play in, those known already and all that come: where there is no air dust flies in arcs and smoke does not rise.
+/// Call it when that world begins, not in every tick.
+pub fn Vfx.live_in(mut v: Vfx, n: geo.Nature) {
+    if n == v.nature { return }
+    v.nature = n
+    for i in 0..v.known.len() {
+        let e = v.known[i].said.clone()
+        v.recast(Known { id: i.to_u32() }, e)
+    }
 }
 /// Teaches another effect in the place of a known one, as when its file has come: loops that play already go over to it and keep their handles, and so does what
 /// has only just begun.
@@ -488,12 +516,15 @@ pub fn Vfx.recast(mut v: Vfx, k: Known, e: Effect) {
     if n >= v.known.len() { return }
     let looped = v.known[n].effect.looping
     let fresh = v.define(e).id.to_u64()
-    v.known[n] = Entry { effect: e.clone(), first: v.known[fresh].first }
+    v.known[n] = Entry { said: e.clone(), effect: v.known[fresh].effect.clone(), first: v.known[fresh].first }
     for i in 0..v.all.len() {
         let old = v.all[i].clone()
         if !old.live || old.dying || old.known != n || old.stopped.is_some() || !(looped || old.ticks < 3) { continue }
-        let h = v.play(k, old.place)
+        let h = v.begin(k, old.place, e.looping || old.flight.is_some())
         if v.at(h) is .Some(j) {
+            // What is left of the way of a shot begins where it is.
+            v.all[j].flight = if old.flight is .Some(f) { .Some(Flight { from: old.place.pos, ..f }) } else { .None }
+            v.all[j].held = old.held
             let next = v.all[j].clone()
             v.all[i] = Instance { age: old.age, ..next }
             v.all[j] = Instance { age: h.age, dying: true, ..old }
@@ -518,6 +549,8 @@ pub fn Vfx.clear(mut v: Vfx) {
     v.ticks.clear()
     v.records.clear()
     v.lists.clear()
+    v.arrived.clear()
+    v.last.clear()
     v.wipe = true
 }
 /// Keeps what plays, but trusts nothing that is on the graphics card: for a state of the game that was copied and comes back
@@ -540,6 +573,9 @@ pub fn Vfx.keep(mut v: Vfx, move now: Vfx) {
     v.back = now.back
     v.fore = now.fore
     v.solids = now.solids
+    v.own = now.own
+    v.tied = now.tied
+    v.last.clear()
     v.renew()
 }
 /// `clear`, and forgets every definition too.
@@ -576,6 +612,60 @@ pub fn Vfx.add_surface(mut v: Vfx, m: geo.Mesh) -> u32 needs { rhi.Host } {
     v.land_stale = true
     (v.surfaces.len() - 1).to_u32()
 }
+/// Registers a picture for decals, such as a sign that lies on the ground: a layer shows it with the returned number, `picture N`, and fades, turns and pulses it as it does a look. It keeps its
+/// proportions, with the layer's `size` for half of its longer side, and bends over the ground. A picture of 512 by 512 takes 1.4 MB.
+pub fn Vfx.add_picture(mut v: Vfx, m: geo.Image) -> u32 needs { rhi.Host } {
+    let long = std.num.max(m.w, m.h)
+    let mips: u32 = 1
+    while long >> mips > 0 { mips += 1 }
+    let tex = rhi.texture(rhi.TextureDesc { w: m.w, h: m.h, mips, format: if m.srgb { rhi.Format.RGBA8_SRGB } else { rhi.Format.RGBA8 }, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    let (w, h, p) = (m.w, m.h, covered(m))
+    for level in 0..mips {
+        rhi.write_texture(tex, rhi.Region { mip: level, w, h }, w * 4, p)
+        p = halved(p, w, h)
+        w = std.num.max(w / 2, 1)
+        h = std.num.max(h / 2, 1)
+    }
+    v.own.push(Own { tex, fit: (long.to_f32() / m.w.to_f32(), long.to_f32() / m.h.to_f32()) })
+    v.tied = false
+    v.own.len().to_u32()
+}
+/// The colours of a picture times their coverage, so that what is empty does not darken what is beside it.
+fn covered(m: geo.Image) -> Vec<u8> {
+    let out = m.pixels.clone()
+    for i in 0..out.len() / 4 {
+        let a = out[i * 4 + 3]
+        if a == 255 { continue }
+        let k = a.to_f32() / 255.0
+        for c in 0..3u64 {
+            let x = out[i * 4 + c].to_f32() / 255.0
+            out[i * 4 + c] = ((if a == 0 { 0.0f32 } else if m.srgb { geo.to_srgb(geo.from_srgb(x) * k) } else { x * k }) * 255.0 + 0.5).to_u8()
+        }
+    }
+    out
+}
+/// The next smaller level.
+fn halved(p: [u8], w: u32, h: u32) -> Vec<u8> {
+    let (nw, nh) = (std.num.max(w / 2, 1), std.num.max(h / 2, 1))
+    let out: Vec<u8> = Vec.with_capacity((nw * nh * 4).to_u64())
+    for y in 0..nh { for x in 0..nw { for c in 0..4u32 {
+        let sum: u32 = 2
+        for k in 0..4u32 { sum += p[((std.num.min(y * 2 + k / 2, h - 1) * w + std.num.min(x * 2 + k % 2, w - 1)) * 4 + c).to_u64()].to_u32() }
+        out.push((sum / 4).to_u8())
+    } } }
+    out
+}
+/// Ties the pictures to the buffers there are now: the group of all decals, with the picture in the place of the smoke.
+fn Vfx.tie(mut v: Vfx) needs { rhi.Host } {
+    if v.tied || v.own.is_empty() || v.g.decal.id == 0 { return }
+    v.tied = true
+    let arr = rhi.ViewDesc { dim: .D2Array }
+    for o in mut v.own {
+        if o.group.id != 0 { rhi.destroy_group(o.group) }
+        let look = [rhi.Bind.buffer(0, v.b.defs), rhi.Bind.view(1, rhi.view(v.noise, rhi.ViewDesc { dim: .D3 })), rhi.Bind.sampler(2, v.tile), rhi.Bind.view(3, rhi.view(o.tex, arr)), rhi.Bind.view(4, rhi.view(v.puffs[1], arr)), rhi.Bind.range(8, v.b.small, 512, 16)]
+        o.group = draw_group(v.l.draw, look, v.b.marks, v.b.pairs, v.b.runs)
+    }
+}
 /// 512 points spread evenly over a mesh, each with its normal.
 fn scatter(m: geo.Mesh) -> Vec<f32> {
     let sum: Vec<f32> = []
@@ -602,22 +692,54 @@ fn scatter(m: geo.Mesh) -> Vec<f32> {
 }
 
 /// Starts an effect. One-shot effects end by themselves; loops run until `stop`.
-pub fn Vfx.play(mut v: Vfx, k: Known, place: Place) -> Playing {
+pub fn Vfx.play(mut v: Vfx, k: Known, place: Place) -> Playing { if k.id.to_u64() < v.known.len() { v.begin(k, place, v.known[k.id.to_u64()].effect.looping) } else { Playing {} } }
+/// Sends an effect off to fly from `from` straight to `to`, at `speed` metres per second or, with 0, as fast as its text says with `shot`. Its +Y points along the way, it emits
+/// until it is there, and then `arrivals` tells. What shall be seen of the shot itself has `life 1000` and `ride 1`: it leaves whole and is gone where it hits. The way takes as many
+/// ticks as it takes, whether they are drawn or not. `stop` or `kill` end a shot on its way, and it never arrives.
+pub fn Vfx.shoot(mut v: Vfx, k: Known, from: Place, to: math.Vec3, speed: f32) -> Playing {
     if k.id.to_u64() >= v.known.len() { return Playing {} }
+    let way = to.sub(from.pos)
+    let h = v.begin(k, Place { dir: if way.dot(way) > 0.0 { way } else { from.dir }, ..from }, true)
+    if v.at(h) is .Some(i) { v.all[i].flight = .Some(Flight { from: from.pos, to, speed: if speed > 0.0 { speed } else { v.known[k.id.to_u64()].effect.shot } }) }
+    h
+}
+/// The shots that have reached their goal since the last call. Ask after `tick`, or once a frame.
+pub fn Vfx.arrivals(mut v: Vfx) -> Vec<Arrival> { std.mem.take(mut v.arrived) }
+/// Moves a shot on by a tick. The last piece of the way is emitted along as well.
+fn Vfx.fly(mut v: Vfx, i: u64) {
+    let .Some(f) = v.all[i].flight else { return }
+    if v.all[i].stopped.is_some() || v.all[i].dying { return }
+    let way = f.to.sub(f.from)
+    let far = way.length()
+    let gone = f.speed * v.all[i].ticks.to_f32() * DT.to_f32()
+    if f.speed > 0.0 && gone < far {
+        v.all[i].place.pos = f.from.add(way.scale(gone / far))
+        return
+    }
+    v.all[i].place.pos = f.to
+    v.end(i, v.all[i].ticks + 1)
+    // Whoever never asks keeps no more than these.
+    if v.arrived.len() >= 1024 { v.arrived = v.arrived.slice(512, v.arrived.len()) }
+    v.arrived.push(Arrival { shot: Playing { slot: i.to_u32() + 1, age: v.all[i].age }, known: Known { id: v.all[i].known.to_u32() }, at: f.to, way: v.all[i].place.basis().1 })
+}
+fn Vfx.begin(mut v: Vfx, k: Known, place: Place, lasts: bool) -> Playing {
     v.begun = true
     let e = v.known[k.id.to_u64()].effect.clone()
     let first = v.known[k.id.to_u64()].first
-    let end: f64 = if e.looping { 1000000000.0 } else { e.duration.to_f64() }
-    let it = Instance { id: v.next_age, age: v.next_age, known: k.id.to_u64(), place, was: place.pos, ends: if e.looping { 1000000000.0 } else { e.length().to_f64() + 0.1 } }
+    let end: f64 = if lasts { 1000000000.0 } else { e.duration.to_f64() }
+    let it = Instance { id: v.next_age, age: v.next_age, known: k.id.to_u64(), place, was: place.pos, lasts, ends: if lasts { 1000000000.0 } else { e.length().to_f64() + 0.1 } }
     v.next_age += 1
     // Children find their parent's first run by layer.
     let run_of: Vec<i64> = Vec.filled(e.layers.len(), -1i64)
     let shares: Vec<(f64, f64)> = if v.can { [] } else { v.shares(e, end) }
-    let smoky = false
+    let (smoky, casts) = (false, false)
     for i in 0..e.layers.len() {
         let l = e.layers[i]
         if !l.on_gpu() || first + i.to_u32() >= MAX_DEFS { continue }
-        if l.kind is .Sprites && l.lit > 0.0 && l.cover.peak() > 0.0 && (l.look is .Smoke | .Fireball | .Dust) { smoky = true }
+        if l.clouds() {
+            smoky = smoky || (l.look is .Smoke | .Fireball | .Dust)
+            casts = casts || l.shadow
+        }
         let brood: f32 = 0.0
         for c in e.layers { if c.from == l.name { brood = std.f32.max(brood, c.life.hi) } }
         let hold = if brood > 0.0 { l.life.hi + brood } else { l.life.hi }
@@ -652,7 +774,7 @@ pub fn Vfx.play(mut v: Vfx, k: Known, place: Place) -> Playing {
                 continue
             }
             if run_of[i] < 0 { run_of[i] = it.runs.len().to_i64() }
-            let own = if e.looping { 1000000000.0f64 } else { l.ends(e.duration).to_f64() + 0.1 }
+            let own = if lasts { 1000000000.0f64 } else { l.ends(e.duration).to_f64() + 0.1 }
             it.runs.push(Run { slot, layer: i, steady, base: (base ?? 0) * BLOCK, blocks, cap, share: part, lives, parent, level, trail: trail ?? 0, ends: if parent >= 0 { it.runs[parent.to_u64()].ends + l.life.hi.to_f64() } else { own } })
         }
     }
@@ -662,6 +784,7 @@ pub fn Vfx.play(mut v: Vfx, k: Known, place: Place) -> Playing {
         if r.parent >= 0 { it.runs[r.parent.to_u64()].ends = std.num.max(it.runs[r.parent.to_u64()].ends, r.ends) }
     }
     it.smoky = smoky
+    it.mute = !casts
     if (smoky || e.shines()) && v.shade_free.len() > 0 { it.shade = v.shade_free.pop() ?? -1 }
     v.changed = true
     for i in 0..v.all.len() {
@@ -681,19 +804,33 @@ fn Vfx.at(v: Vfx, h: Playing) -> Option<u64> {
     if v.all[i].live && !v.all[i].dying && v.all[i].age == h.age { .Some(i) } else { .None }
 }
 pub fn Vfx.alive(v: Vfx, h: Playing) -> bool { v.at(h).is_some() }
-/// Moves or turns a playing effect. Emission is spread along the way.
-pub fn Vfx.move_to(mut v: Vfx, h: Playing, p: Place) { if v.at(h) is .Some(i) { v.all[i].place = Place { seed: v.all[i].place.seed, ..p } } }
+/// Moves or turns a playing effect: from its next tick on it is there. Emission is spread along the way. A shot keeps to its way and takes only size and tint.
+pub fn Vfx.move_to(mut v: Vfx, h: Playing, p: Place) {
+    if v.at(h) is .Some(i) {
+        v.all[i].place = Place { seed: v.all[i].place.seed, ..p }
+        v.all[i].held = false
+    }
+}
+/// The same for what hangs on a thing that is drawn, as the flame on a torch in somebody's hand: `p` is where that is in the picture that comes next. Call it before `upload` in every
+/// picture, and particles with `ride 1` keep to the thing, however fast it moves; with `move_to` they are a tick or two behind.
+pub fn Vfx.carry(mut v: Vfx, h: Playing, p: Place) {
+    if v.at(h) is .Some(i) {
+        v.move_to(h, p)
+        v.all[i].held = true
+    }
+}
 /// Ends emission; what is in the air lives out its life.
 pub fn Vfx.stop(mut v: Vfx, h: Playing) {
-    if v.at(h) is .Some(i) && v.all[i].stopped.is_none() {
-        let e = v.known[v.all[i].known].effect.clone()
-        v.all[i].stopped = .Some(v.all[i].ticks)
-        let tail: f32 = 0.1
-        for l in e.layers { tail += if l.from.is_empty() { 0.0 } else { l.life.hi } }
-        let life: f32 = 0.0
-        for l in e.layers { if l.life.hi < FOREVER { life = std.f32.max(life, l.life.hi + l.over) } }
-        v.all[i].ends = std.num.min(v.all[i].ends, v.all[i].ticks.to_f64() * DT + (std.f32.max(life, 1.0) + tail).to_f64())
-    }
+    if v.at(h) is .Some(i) && v.all[i].stopped.is_none() { v.end(i, v.all[i].ticks) }
+}
+fn Vfx.end(mut v: Vfx, i: u64, tick: u64) {
+    let e = v.known[v.all[i].known].effect.clone()
+    v.all[i].stopped = .Some(tick)
+    let tail: f32 = 0.1
+    for l in e.layers { tail += if l.from.is_empty() { 0.0 } else { l.life.hi } }
+    let life: f32 = 0.0
+    for l in e.layers { if l.life.hi < FOREVER { life = std.f32.max(life, l.life.hi + l.over) } }
+    v.all[i].ends = std.num.min(v.all[i].ends, tick.to_f64() * DT + (std.f32.max(life, 1.0) + tail).to_f64())
 }
 /// Removes an effect at once.
 pub fn Vfx.kill(mut v: Vfx, h: Playing) { if v.at(h) is .Some(i) { v.all[i].dying = true } }
@@ -746,6 +883,7 @@ pub fn Vfx.tick(mut v: Vfx) -> bool {
     for i in 0..v.all.len() { if v.all[i].live {
         // Glow is added up only while another effect has smoke for it to fall on.
         v.all[i].shining = v.all[i].shade >= 0 && clouds > (if v.all[i].smoky { 1 } else { 0 }) && v.known[v.all[i].known].effect.shines()
+        v.fly(i)
         v.emit(i, mut words)
     } }
     v.records.push(words)
@@ -831,7 +969,7 @@ fn Vfx.emit(mut v: Vfx, i: u64, mut words: Vec<f32>) {
     let was = v.all[i].was
     let (x, y, z) = p.basis()
     let known = v.all[i].known
-    let end: f64 = if v.known[known].effect.looping { 1000000000.0 } else { v.known[known].effect.duration.to_f64() }
+    let end: f64 = if v.all[i].lasts { 1000000000.0 } else { v.known[known].effect.duration.to_f64() }
     if v.all[i].stopped is .Some(s) { end = std.num.min(end, s.to_f64() * DT) }
     let t = (v.all[i].ticks + 1).to_f64() * DT
     for k in 0..v.all[i].runs.len() {
@@ -850,10 +988,10 @@ fn Vfx.emit(mut v: Vfx, i: u64, mut words: Vec<f32>) {
         let seed = hash(p.seed ^ hash(r.slot_seed(k)))
         let glows = v.all[i].shining && glowing(l)
         let shown = (if l.kind is .Sprites { 1.0f32 } else { -1.0f32 }) * (if glows { v.all[i].shade.to_f32() + 2.0 } else { 1.0 })
-        let shade: f32 = if v.all[i].smoky && (l.kind is .Sprites) && l.lit > 0.0 && l.cover.peak() > 0.0 { v.all[i].shade.to_f32() } else { -1.0 }
-        let open = if l.life.hi >= FOREVER { opened(t.to_f32()) } else { 1.0f32 }
+        let shade: f32 = if v.all[i].smoky && l.clouds() && (l.shadow || v.all[i].mute) { v.all[i].shade.to_f32() } else { -1.0 }
+        let open = if l.life.hi >= FOREVER { v.all[i].opens(t.to_f32()) } else { 1.0f32 }
         let dim = open
-        if l.life.hi >= FOREVER && v.all[i].stopped is .Some(q) { dim *= std.f32.max(1.0 - (v.all[i].ticks - q).to_f32() / 60.0, 0.0) }
+        if l.life.hi >= FOREVER { dim *= v.all[i].fades(if v.all[i].flight.is_some() { v.all[i].ticks + 1 } else { v.all[i].ticks }) }
         put(mut words, r.slot.to_u64() * RUN_FLOATS, [
             std.f32.from_bits(v.known[known].first + r.layer.to_u32()), std.f32.from_bits(r.base), std.f32.from_bits(r.cap), std.f32.from_bits(from),
             std.f32.from_bits(born), std.f32.from_bits(up), std.f32.from_bits(if r.fresh { 1 } else { 0 }), std.f32.from_bits(if r.trail == 0xffffffffu32 { r.trail } else { r.trail * TRAIL_POINTS }),
@@ -885,8 +1023,8 @@ fn Vfx.join_looks(mut v: Vfx) needs { rhi.Host } {
     if fresh == 0 { return }
     let web = std.os.target() is .Wasm
     let all = !web && v.joined != 0
-    for i in 0u32..32u32 { if all || fresh >> i & 1 == 1 { if look_part(i) is .Some(name) { rhi.part_gently(name) } } }
-    v.joined = if all { 0xffffffff } else { v.joined | fresh }
+    for i in 0u32..64u32 { if all || fresh >> i & 1 == 1 { if look_part(i) is .Some(name) { rhi.part_gently(name) } } }
+    v.joined = if all { 0xffffffffffffffff } else { v.joined | fresh }
 }
 /// The part of `LOOK` or `GLOW` that draws a look, by the look's code. None for those that every shader has.
 fn look_part(code: u32) -> Option<str> {
@@ -927,11 +1065,12 @@ pub fn Vfx.upload(mut v: Vfx) needs { rhi.Host } {
     for l in v.lists { if l.1.len() > 0 { rhi.write_u32(v.b.blocks, l.0.to_u64() * 4, l.1) } }
     v.lists.clear()
     let n = v.ticks.len()
+    v.hold()
     for i in 0..n {
-        // The newest tick sits first: everything drawn reads its records.
-        let at = (n - 1 - i).to_u32() * MAX_RUNS
+        // The newest tick sits first: everything drawn reads its records. What is carried is drawn elsewhere than it is moved, and then those of the move lie behind all others.
+        let at = if v.holds && i == n - 1 { n } else { n - 1 - i }.to_u32() * MAX_RUNS
         if v.records[i].len() > 0 { rhi.write_f32(v.b.runs, at.to_u64() * RUN_FLOATS * 4, v.records[i]) }
-        if at == 0 {
+        if i == n - 1 {
             // Runs that have ended since the last upload: particles that missed their last ticks must not find them.
             let used = (v.records[i].len() / RUN_FLOATS).to_u32()
             if used < v.run_shown { rhi.write_f32(v.b.runs, used.to_u64() * RUN_FLOATS * 4, Vec.filled((v.run_shown - used).to_u64() * RUN_FLOATS, 0.0f32)) }
@@ -942,21 +1081,47 @@ pub fn Vfx.upload(mut v: Vfx) needs { rhi.Host } {
             rhi.write_u32(v.b.steps, (i * LEVELS + level) * 256, w)
         }
     }
+    if v.holds { rhi.write_f32(v.b.runs, 0, v.carried()) }
+    v.tie()
     let slots = v.grids_used()
     v.veils = slots
     // No more sprites than the sort is started for.
     let room = v.sort_blocks() * 256
     rhi.write_u32(v.b.small, 0, [std.num.max(v.blocks.top, 1), room, 0, 0])
-    rhi.write_u32(v.b.small, 512, [0, room, slots, v.ago.to_bits()])
+    rhi.write_u32(v.b.small, 512, [0, room, slots, v.back().to_bits()])
     v.records.clear()
     v.send_strips()
     v.send_marks()
     v.send_flash()
 }
-fn Vfx.grids_used(v: Vfx) -> u32 {
+fn Vfx.grids_used(mut v: Vfx) -> u32 {
     let slots: u32 = 0
-    if v.blocks.top > 0 { for i in v.all { if i.live && i.shade >= 0 && (i.smoky || i.shining) { slots = std.num.max(slots, i.shade.to_u32() + 1) } } }
+    v.mute = 0
+    if v.blocks.top > 0 { for i in v.all { if i.live && i.shade >= 0 && (i.smoky || i.shining) {
+        slots = std.num.max(slots, i.shade.to_u32() + 1)
+        if i.smoky && i.mute { v.mute = v.mute | (1u64 << i.shade.to_u32()) }
+    } } }
     slots
+}
+/// Looks whether something is carried, and keeps the records of the newest tick then. After eight ticks at once there is no room for them twice.
+fn Vfx.hold(mut v: Vfx) {
+    v.holds = v.all.any { i => i.live && i.held && i.ticks > 0 }
+    if v.holds && v.records.len() > 0 { v.last = v.records[v.records.len() - 1].clone() }
+    v.holds = v.holds && v.last.len() > 0 && v.records.len() < MAX_TICKS.to_u64()
+}
+/// Seconds that sprites are drawn before the last tick. What is carried is shifted by them, so they are never none.
+fn Vfx.back(v: Vfx) -> f32 { if v.holds { std.f32.max(v.ago, 0.0001) } else { v.ago } }
+/// The newest records, in which every carried effect has come from so far away that what rides along is drawn where the effect is now. See `was_at`.
+fn Vfx.carried(v: Vfx) -> Vec<f32> {
+    let o = v.last.clone()
+    let k = 1.0 / (60.0 * v.back())
+    for it in v.all { if it.live && it.held && it.ticks > 0 { for r in it.runs {
+        let at = r.slot.to_u64() * RUN_FLOATS
+        if r.gone || at + RUN_FLOATS > o.len() { continue }
+        let now = [it.place.pos.x, it.place.pos.y, it.place.pos.z]
+        for q in 0..3u64 { o[at + 24 + q] = o[at + 15 + q * 4] - (o[at + 15 + q * 4] - now[q]) * k }
+    } } }
+    o
 }
 /// The ground, then the surfaces to spawn on, as `SIM` reads them.
 fn Vfx.land(mut v: Vfx) -> Vec<f32> {
@@ -1114,7 +1279,7 @@ fn Vfx.solids_of(v: Vfx, mut c: rhi.Cmd, p: rhi.Pipeline, told: bool) {
         if !it.live || it.ticks == 0 { continue }
         for r in it.runs {
             let l = v.known[it.known].effect.layers[r.layer]
-            if !(l.kind is .Meshes) || r.gone || p.id == 0 { continue }
+            if !(l.kind is .Meshes) || r.gone || p.id == 0 || !told && !l.shadow { continue }
             if !bound {
                 c.pipeline(p)
                 if told { gfx.twin(mut c, p) { rhi.Twin { still: true, wgsl: "${COMMON}${MESH_IO}${MESH}${MESH_LABEL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, fs_entry: "known_fs", layouts: [v.l.mesh], cull: .None, buffers: mesh_vertices() } } } }
@@ -1135,7 +1300,8 @@ pub fn Vfx.cast(v: Vfx, mut c: rhi.Cmd) {
     if v.veils == 0 || v.p.veil.id == 0 { return }
     c.pipeline(v.p.veil)
     c.group(1, v.g.veil)
-    c.draw(36, v.veils)
+    if v.mute == 0 { return c.draw(36, v.veils) }
+    for s in 0..v.veils { if v.mute >> s & 1 == 0 { c.draw_range(36, 1, 0, s) } }
 }
 /// Debris. Inside `Frame.begin_opaque`.
 pub fn Vfx.draw(v: Vfx, mut c: rhi.Cmd) { v.solids_of(mut c, v.p.mesh, true) }
@@ -1196,8 +1362,16 @@ fn Vfx.record(v: Vfx, mut c: rhi.Cmd, p: Late) {
     }
     if v.mark_count > 0 && p.decal.id != 0 {
         c.pipeline(p.decal)
-        c.group(1, v.g.decal)
-        c.draw(36, v.mark_count)
+        let at: u32 = 0
+        for r in v.mark_runs {
+            let n = r.0.to_u64()
+            let g = if n == 0 { v.g.decal } else if n <= v.own.len() { v.own[n - 1].group } else { rhi.Group {} }
+            if g.id != 0 {
+                c.group(1, g)
+                c.draw_range(36, r.1, 0, at)
+            }
+            at += r.1
+        }
     }
     if v.most > 0 {
         let how = if v.mixed || v.parted || v.p.glow.id == 0 { p.sprite } else { v.p.glow }

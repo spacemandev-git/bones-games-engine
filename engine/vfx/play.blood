@@ -50,7 +50,8 @@ fn Place.turn(p: Place, local: math.Vec3) -> math.Vec3 { Place { pos: math.Vec3.
 /// An effect the GPU knows.
 @derive(Copy, Eq) pub struct Known { pub id: u32 }
 
-struct Entry { effect: Effect, first: u32 }
+/// `said` is the effect as it was taught, `effect` as it is in this world.
+struct Entry { said: Effect, effect: Effect, first: u32 }
 /// One layer of one playing effect on the GPU.
 @derive(Copy) struct Run {
     slot: u32
@@ -77,6 +78,10 @@ struct Entry { effect: Effect, first: u32 }
 }
 fn Run.part(r: Run, n: u32) -> u32 { if r.share == 1.0 { n } else { (n.to_f64() * r.share).ceil().to_u32() } }
 @derive(Copy) struct Edge { a: math.Vec3, b: math.Vec3, tick: u64 }
+/// A shot on its way.
+@derive(Copy) struct Flight { from: math.Vec3, to: math.Vec3, speed: f32 }
+/// A shot has reached its goal: which one, what it was, where, and the way it came, of length 1. An effect of the hit that leaves a wall is played with `dir: a.way.neg()`.
+@derive(Copy) pub struct Arrival { pub shot: Playing, pub known: Known, pub at: math.Vec3, pub way: math.Vec3 }
 struct Instance {
     id: u32
     age: u32
@@ -91,6 +96,14 @@ struct Instance {
     stopped: Option<u64> = .None
     ends: f64
     shade: i32 = -1
+    /// Emits until it is stopped: a loop, or a shot on its way.
+    lasts: bool = false
+    /// See `Vfx.shoot`.
+    flight: Option<Flight> = .None
+    /// Hangs on something that is drawn, see `Vfx.carry`.
+    held: bool = false
+    /// None of its smoke throws a shadow. It still shades itself.
+    mute: bool = false
     /// Has smoke that light falls on; adds its glow to that of others.
     smoky: bool = false
     shining: bool = false
@@ -204,6 +217,10 @@ fn Effect.adds(e: Effect) -> bool {
 }
 /// Drops, films of water, glass, heat and rings that bend light show the scene through themselves: the looks whose shader reads its picture.
 fn Layer.sees_through(l: Layer) -> bool { l.look is .Drop | .Splash | .Heat | .Shock | .Shard }
+/// What the shaders switch on: the place of its look in `LOOKS`, or behind them all a picture of one's own.
+fn Layer.look_code(l: Layer) -> u32 { if l.picture > 0 { PICTURED } else { code_of(LOOKS, l.look).to_u32() } }
+/// Whether it belongs to a cloud: what light falls on and what hides something shades itself and throws a shadow.
+fn Layer.clouds(l: Layer) -> bool { l.kind is .Sprites && l.lit > 0.0 && l.cover.peak() > 0.0 }
 /// The definition record the shaders read; see `COMMON`.
 fn Layer.record(l: Layer) -> Vec<f32> {
     let o: Vec<f32> = Vec.filled(DEF_FLOATS, 0.0f32)
@@ -215,9 +232,9 @@ fn Layer.record(l: Layer) -> Vec<f32> {
     put(mut o, 16, [l.offset.x, l.offset.y, l.offset.z, l.shell, l.gravity, l.drag, l.wind, l.inherit])
     put(mut o, 24, [l.noise, l.noise_scale, l.noise_speed, l.vortex, l.pull, l.pull_at.x, l.pull_at.y, l.pull_at.z])
     put(mut o, 32, [l.swirl.lo, l.swirl.hi, l.bounce, l.ride, l.angle.lo, l.angle.hi, l.spin.lo, l.spin.hi])
-    put(mut o, 40, [code_of(LOOKS, l.look).to_f32(), code_of(FACINGS, l.facing).to_f32(), l.aspect, l.stretch, l.ramp, l.lit, l.soft, l.detail])
+    put(mut o, 40, [l.look_code().to_f32(), code_of(FACINGS, l.facing).to_f32(), l.aspect, l.stretch, l.ramp, l.lit, l.soft, l.detail])
     put(mut o, 48, [collide, code_of(EVENTS, l.on).to_f32(), std.num.max(l.count, 1).to_f32(), trail_step, l.early(), 0.0, l.flicker, 1.0])
-    put(mut o, 56, [l.front, 0.0, l.vary, 0.0, l.surface.to_f32(), 0.0, 0.0, 0.0])
+    put(mut o, 56, [l.front, if l.even { 1.0 } else { 0.0 }, l.vary, 0.0, l.surface.to_f32(), 0.0, 0.0, 0.0])
     for i in 0..32u64 {
         let t = i.to_f32() / 31.0
         let (c, g) = (l.color.at(t), l.glow.at(t))

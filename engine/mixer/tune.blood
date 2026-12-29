@@ -1,0 +1,801 @@
+namespace mixer
+
+// A song as a text that one can write, read and change:
+//
+//   tune harbour_morning                     what it is called
+//   key D major                              time 4/4, tempo 92, swing 0.1, hall 1.8, level -3.5 go the same way
+//   play intro, A A B A                      what stands before the comma is heard once, the rest goes round; `play A B once` ends
+//   voice melody flute mf                    a name, an instrument, how loud; then `as lead`, `low D4`, `pan -0.3`, `short`, `wide`, `tuned -5`
+//   voice horn brass with danger             sounds while the game has the layer `danger` on; also `without danger`, `from 0.5`, `to 0.4` (intensity)
+//   part A                                   `part A f` plays all of it louder
+//   chords  D | Bm | G Em | A7               `D/F#` has another bass; `.` lets a chord go on, `%` is the bar before
+//   melody  F#5h E5q D | B4q. C#5e D5h | ... letters with octave and length: w h q e s, `.` dotted, `t` in threes; both stay until they change
+//   bass    1h 5,                            steps of the chord of the moment: 1 its root, 3, 5, 7, 8; `,` an octave down, `'` up. A line that is shorter than its part repeats
+//   pad     *w                               the whole chord, moving as little as possible; `D4+F#4` is a chord of one's own
+//   snare   .... X..o                        a bar of drums in equal steps: X loud, x plain, o soft
+//
+// `r` rests, `~` lets a note go on, `!` behind a note stresses it, pp p mp mf f ff set how loud, `<` and `>` lead from one to the next.
+
+/// A voice of a written song: `part` is what it does, for stingers and changes of song. It sounds from intensity `from` to `to`, and only with or without a layer that the game turns on.
+pub struct Seat { pub name: str, pub part: Part = Part.Lead, pub from: f32 = 0.0, pub to: f32 = 1.0, pub with: str = "", pub without: str = "" }
+fn one_of(list: [str], w: str) -> bool {
+    for x in list { if x == w { return true } }
+    false
+}
+fn Seat.plays(s: Seat, intensity: f32, layers: [str]) -> bool { intensity >= s.from && intensity <= s.to && (s.with.is_empty() || one_of(layers, s.with)) && (s.without.is_empty() || !one_of(layers, s.without)) }
+/// The layers of a written song that a game can turn on, by name.
+pub fn Song.layers(s: Song) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in s.voices { for n in [v.with.clone(), v.without.clone()] { if !n.is_empty() && !out.contains(n) { out.push(n.clone()) } } }
+    out
+}
+/// Ticks of a quarter note: every length that can be written is a whole number of them.
+const TICK: u32 = 48
+const MARKS: [(str, f32); 8] = [("pp", 0.36), ("p", 0.46), ("mp", 0.58), ("mf", 0.7), ("f", 0.84), ("ff", 1.0), ("ppp", 0.28), ("fff", 1.0)]
+fn mark_of(w: str) -> Option<f32> {
+    for m in MARKS { if m.0 == w { return .Some(m.1) } }
+    .None
+}
+const SEVEN: str = "CDEFGAB"
+fn letter_of(c: u8) -> Option<u32> {
+    for i in 0..7u64 { if SEVEN.byte(i) == c { return .Some(i.to_u32()) } }
+    .None
+}
+/// A letter with its sign at `i`: which of the seven it is, how many half tones above C, and where it ends.
+fn pitch_at(w: str, i: u64) -> Option<(u32, i32, u64)> {
+    if i >= w.len() { return .None }
+    let .Some(l) = letter_of(w.byte(i)) else { return .None }
+    let pc = MAJOR[l.to_u64()].to_i32()
+    if i + 1 < w.len() && w.byte(i + 1) == '#' { .Some((l, pc + 1, i + 2)) } else if i + 1 < w.len() && w.byte(i + 1) == 'b' { .Some((l, pc - 1, i + 2)) } else { .Some((l, pc, i + 1)) }
+}
+fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+/// The key of a note such as `F#4`, which must be all of the word.
+fn key_of(w: str) -> Option<u32> {
+    let .Some((_, pc, i)) = pitch_at(w, 0) else { return .None }
+    if i + 1 != w.len() || !digit(w.byte(i)) { return .None }
+    let k = pc + 12 * ((w.byte(i) - '0').to_i32() + 1)
+    if k < 0 || k > 127 { .None } else { .Some(k.to_u32()) }
+}
+const SCALES: [(str, [u32; 7]); 9] = [("major", MAJOR), ("minor", MINOR), ("dorian", DORIAN), ("lydian", LYDIAN), ("mixolydian", MIXOLYDIAN), ("phrygian", [0, 1, 3, 5, 7, 8, 10]), ("harmonic", [0, 2, 3, 5, 7, 8, 11]), ("hijaz", HIJAZ), ("octatonic", OCTATONIC)]
+/// The third, the fifth and what else a chord has, in half tones above its root; 0 for none. The last is its ninth.
+const CHORDS: [(str, [i32; 4]); 24] = [("", [4, 7, 0, 0]), ("m", [3, 7, 0, 0]), ("maj", [4, 7, 0, 0]), ("min", [3, 7, 0, 0]), ("7", [4, 7, 10, 0]), ("maj7", [4, 7, 11, 0]), ("M7", [4, 7, 11, 0]), ("m7", [3, 7, 10, 0]), ("min7", [3, 7, 10, 0]), ("mM7", [3, 7, 11, 0]), ("dim", [3, 6, 0, 0]), ("dim7", [3, 6, 9, 0]), ("m7b5", [3, 6, 10, 0]), ("aug", [4, 8, 0, 0]), ("+", [4, 8, 0, 0]), ("sus4", [5, 7, 0, 0]), ("sus2", [2, 7, 0, 0]), ("7sus4", [5, 7, 10, 0]), ("6", [4, 7, 9, 0]), ("m6", [3, 7, 9, 0]), ("9", [4, 7, 10, 14]), ("maj9", [4, 7, 11, 14]), ("m9", [3, 7, 10, 14]), ("add9", [4, 7, 0, 14])]
+const PITCHED: str = "warm, strings, glass, choir, sweep, tremolo, organ, accordion, harp, electric, piano, marimba, musicbox, vibes, staccato, clav, blip, broken, koto, oud, flute, clarinet, fiddle, ney, bamboo, piccolo, brass, mute, synth, super, pulse, moan, upright, round, driving, slap, machine, chip, tuba"
+const DRUMS: str = "kick, snare, brush, hat, open, tom, rim, taiko, bodhran, clap, tambourine, dum, tek, riq, frame, chime, block, ride, foot, chipkick, chipsnare, chiphat, chiptom, deepkick, gated, heart, knock, scrape, bassdrum, field, cymbals"
+/// The recipe of a drum by its name: those that the moods use.
+fn drum(name: str) -> str { (match name { "bodhran" => drums_of(.Tavern).0, "clap" => drums_of(.Tavern).1, "tambourine" => drums_of(.Tavern).2, "dum" => drums_of(.Desert).0, "tek" => drums_of(.Desert).1, "riq" => drums_of(.Desert).2, "frame" => drums_of(.Desert).3, "chime" => drums_of(.Garden).2, "block" => drums_of(.Garden).4, "ride" => drums_of(.Noir).2, "foot" => drums_of(.Noir).4, "chipkick" => drums_of(.Retro).0, "chipsnare" => drums_of(.Retro).1, "chiphat" => drums_of(.Retro).2, "chiptom" => drums_of(.Retro).3, "deepkick" => drums_of(.Neon).0, "gated" => drums_of(.Neon).1, "heart" => drums_of(.Horror).0, "knock" => drums_of(.Horror).4, "scrape" => drums_of(.Horror).2, "bassdrum" => drums_of(.March).0, "field" => drums_of(.March).1, "cymbals" => drums_of(.March).2, _ => Option<str>.None }) ?? usual_drum(name) }
+/// What an instrument does if its voice does not say.
+fn usual(inst: str) -> Part {
+    match inst { "warm" | "strings" | "glass" | "choir" | "sweep" | "tremolo" => .Pad, "upright" | "round" | "driving" | "slap" | "machine" | "chip" | "tuba" => .Bass, "harp" | "electric" | "piano" | "marimba" | "musicbox" | "staccato" | "clav" | "blip" | "broken" | "koto" | "oud" | "organ" | "accordion" | "vibes" => .Arp, _ => .Lead }
+}
+fn part_of(w: str) -> Option<Part> { match w { "pad" => .Some(.Pad), "arp" => .Some(.Arp), "bass" => .Some(.Bass), "lead" => .Some(.Lead), "counter" => .Some(.Counter), "drums" => .Some(.Drums), _ => .None } }
+
+/// How a voice was asked for.
+struct Desk { inst: str, drum: bool, vel: f32, low: u32, tuned: i32, short: bool, role: Part }
+/// What stands under `part`: its lines by voice, one bar after another.
+struct Bar { line: u64, words: Vec<str> }
+struct Sheet { name: str, line: u64, vel: f32 = 1.0, chords: Vec<Bar> = [], rows: Vec<Row> = [] }
+struct Row { voice: u64, bars: Vec<Bar> = [] }
+struct Reader { song: Song, desks: Vec<Desk> = [], parts: Vec<Sheet> = [], letter: u32 = 0, scale: [u32; 7], faults: Vec<str> = [], swing: f32 = 0.0, play: Vec<str> = [], play_line: u64 = 0, own: Vec<Recipe> = [] }
+fn Reader.no(mut r: Reader, line: u64, why: str) {
+    let said = if line == 0 { why.clone() } else { "line $line: $why" }
+    if r.faults.len() < 12 && !r.faults.contains(said) { r.faults.push(said) }
+}
+
+fn words_of(line: str) -> Vec<str> { [p.clone() for p in line.replace("\t", " ").replace("\r", " ").replace("|", " | ").split(" ") if !p.is_empty()] }
+/// The line without what stands behind a `#` of its own; the sign of a note has a letter before it.
+fn plain_line(line: str) -> str {
+    for i in 0..line.len() { if line.byte(i) == '#' && (i == 0 || line.byte(i - 1) == ' ' || line.byte(i - 1) == '\t') { return line[0..i].clone() } }
+    line.clone()
+}
+fn some_name(w: str) -> bool {
+    for i in 0..w.len() {
+        let c = w.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || i > 0 && digit(c)) { return false }
+    }
+    !w.is_empty()
+}
+const KEYWORDS: [str; 12] = ["tune", "key", "time", "tempo", "swing", "hall", "level", "play", "voice", "part", "chords", "sound"]
+
+/// Reads a tune: its text form stands at the top of `tune.blood`, a page of it with examples in the package's README. On mistakes the error has a line for each, with what would be right.
+pub fn Song.parse(text: str) -> Result<Song, str> {
+    let song = Song { desc: SongDesc {}, tempo: 100.0, name: "tune" }
+    let r = Reader { song, scale: MAJOR }
+    let lines = text.lines()
+    r.recipes(lines)
+    let no: u64 = 0
+    for raw in lines {
+        no += 1
+        let w = words_of(plain_line(raw))
+        for x in w { if x.len() > 1 && x.byte(1) == 'b' && letter_of(x.byte(0)) is .Some(_) { r.song.flat = true } }
+        if w.is_empty() || w[0] == "sound" || kind_of(w[0]) is .Some(_) && !r.known(w[0]) { continue }
+        r.line(no, w)
+    }
+    if r.parts.is_empty() && r.faults.is_empty() { r.no(0, "the tune has no part; write 'part A' and below it a line for each voice") }
+    if r.song.voices.is_empty() && r.faults.is_empty() { r.no(0, "the tune has no voice; write for example 'voice melody flute' before the first part") }
+    for i in 0..r.parts.len() { r.write(i) }
+    r.lay_order()
+    if !r.faults.is_empty() { return .Err(std.text.join(r.faults, "\n")) }
+    .Ok(std.mem.replace(mut r.song, Song { desc: SongDesc {}, tempo: 100.0 }))
+}
+fn Reader.known(r: Reader, name: str) -> bool { r.song.voices.any { v => v.name == name } }
+/// Instruments of its own: `sound NAME` and its layers, as in an `.sfx` file.
+fn Reader.recipes(mut r: Reader, lines: [str]) {
+    let i: u64 = 0
+    while i < lines.len() {
+        if (words_of(lines[i]).get_cloned(0) ?? "") != "sound" {
+            i += 1
+            continue
+        }
+        // Empty lines before it keep the numbers right.
+        let block = std.text.repeat("\n", i)
+        block.push(lines[i])
+        i += 1
+        while i < lines.len() && kind_of(words_of(lines[i]).get_cloned(0) ?? "") is .Some(_) {
+            block.push("\n${lines[i]}")
+            i += 1
+        }
+        match Recipe.parse(block) {
+            .Ok(x) => r.own.push(x.clone())
+            .Err(why) => r.no(0, why)
+        }
+    }
+}
+fn number_in(w: str, lo: f64, hi: f64) -> Option<f32> {
+    let x = std.num.parse_f64(w) catch { std.Malformed { .. } => return .None }
+    if x >= lo && x <= hi { .Some(x.to_f32()) } else { .None }
+}
+fn Reader.line(mut r: Reader, no: u64, w: [str]) {
+    let one = if w.len() > 1 { w[1].clone() } else { "" }
+    if r.parts.is_empty() || w[0] == "part" || w[0] == "voice" || w[0] == "play" { match w[0] {
+        "tune" => { if some_name(one) { r.song.name = one } else { r.no(no, "a tune wants a name of letters, digits and _, such as 'tune old_harbour'") } }
+        "key" => r.key(no, w)
+        "time" => match one {
+            "2/4" => r.metre(2.0, 1.0), "3/4" => r.metre(3.0, 1.0), "4/4" => r.metre(4.0, 1.0), "5/4" => r.metre(5.0, 1.0), "7/4" => r.metre(7.0, 1.0), "3/8" => r.metre(1.5, 1.5), "6/8" => r.metre(3.0, 1.5), "9/8" => r.metre(4.5, 1.5), "12/8" => r.metre(6.0, 1.5)
+            _ => r.no(no, "'${brief(one)}' is no time that can be played; use 2/4, 3/4, 4/4, 5/4, 7/4, 3/8, 6/8, 9/8 or 12/8")
+        }
+        "tempo" => { if number_in(one, 40.0, 220.0) is .Some(x) { r.song.tempo = x } else { r.no(no, "tempo wants quarter notes in a minute, 40 to 220, not '${brief(one)}'") } }
+        "swing" => { if number_in(one, 0.0, 0.25) is .Some(x) { r.swing = x } else { r.no(no, "swing wants 0 to 0.25, how much of a beat the eighths between the beats come late; 0.167 is jazz") } }
+        "hall" => { if number_in(one, 0.1, 8.0) is .Some(x) { r.song.hall = x } else { r.no(no, "hall wants the seconds that the room rings, 0.1 to 8; a room 0.5, a church 4") } }
+        "level" => { if number_in(one, -40.0, 20.0) is .Some(x) { r.song.level = x } else { r.no(no, "level wants decibels, -40 to 20; 'bones sound level FILE' measures and writes it") } }
+        "play" => {
+            r.play = w[1..w.len()].to_vec()
+            r.play_line = no
+        }
+        "voice" => r.voice(no, w)
+        "part" => {
+            if !some_name(one) || one_of(KEYWORDS, one) || one == "once" { return r.no(no, "a part wants a name, such as 'part A'") }
+            if r.parts.any({ p => p.name == one }) { return r.no(no, "part $one is there already; to hear it twice write 'play $one $one'") }
+            let p = Sheet { name: one, line: no }
+            if w.len() > 2 { if mark_of(w[2]) is .Some(v) { p.vel = v / 0.7 } else { r.no(no, "behind the name of a part stands how loud it is, pp p mp mf f ff, not '${brief(w[2])}'") } }
+            r.parts.push(move p)
+        }
+        _ => r.no(no, if r.known(w[0]) || w[0] == "chords" { "'${w[0]}' stands before the first part; write 'part A' above it" } else { "'${brief(w[0])}' is no word of a tune; use tune, key, time, tempo, swing, hall, level, play, voice, sound or part" })
+    }
+        return
+    }
+    let at = r.parts.len() - 1
+    if w[0] == "chords" {
+        let bars = r.bars(no, w)
+        for b in bars { r.parts[at].chords.push(Bar { line: b.line, words: b.words.clone() }) }
+        return
+    }
+    let voice = r.song.voices.len()
+    for i in 0..r.song.voices.len() { if r.song.voices[i].name == w[0] { voice = i } }
+    if voice == r.song.voices.len() { return r.no(no, if one_of(KEYWORDS, w[0]) { "'${w[0]}' belongs above the first part" } else if w[0].ends_with(":") { "no ':' behind the name of a voice; write '${brief(w[0]).replace(":", "")}' alone" } else if r.song.voices.is_empty() { "there is no voice yet; add 'voice ${brief(w[0])} INSTRUMENT' at the top" } else { "no voice is called '${brief(w[0])}'; there are ${std.text.join([v.name.clone() for v in r.song.voices], ", ")}, or add 'voice ${brief(w[0])} INSTRUMENT' at the top" }) }
+    let bars = r.bars(no, w)
+    // The same voice again goes on where its line ended.
+    let row = r.parts[at].rows.len()
+    for i in 0..r.parts[at].rows.len() { if r.parts[at].rows[i].voice == voice { row = i } }
+    if row == r.parts[at].rows.len() { r.parts[at].rows.push(Row { voice }) }
+    for b in bars { r.parts[at].rows[row].bars.push(Bar { line: b.line, words: b.words.clone() }) }
+}
+fn Reader.metre(mut r: Reader, bar: f32, pulse: f32) {
+    r.song.bar = bar
+    r.song.pulse = pulse
+}
+fn Reader.key(mut r: Reader, no: u64, w: [str]) {
+    let one = if w.len() > 1 { w[1].clone() } else { "" }
+    let mode = if w.len() > 2 { w[2].clone() } else { "major" }
+    let at = pitch_at(one, 0)
+    let .Some((l, pc, end)) = at else { return r.no(no, "key wants a letter and a scale, such as 'key D minor' or 'key F# dorian'") }
+    if end != one.len() { return r.no(no, "'${brief(one)}' is no key; write the letter alone and then the scale, such as 'key ${one[0..end]} minor'") }
+    for s in SCALES { if s.0 == mode {
+        r.scale = s.1
+        r.letter = l
+        r.song.desc.key = ((pc + 12) % 12).to_u32()
+        return
+    } }
+    r.no(no, "'${brief(mode)}' is no scale; there are ${std.text.join([s.0.clone() for s in SCALES], ", ")}")
+}
+/// The words of a line, bar by bar.
+fn Reader.bars(mut r: Reader, no: u64, w: [str]) -> Vec<Bar> {
+    let out: Vec<Bar> = []
+    let now: Vec<str> = []
+    let count: u64 = 0
+    for i in 1..w.len() + 1 {
+        if i < w.len() && w[i] != "|" {
+            now.push(w[i].clone())
+            continue
+        }
+        // A line may begin and end with the sign.
+        if now.is_empty() && (i == 1 || i == w.len()) { continue }
+        count += 1
+        if now.is_empty() { r.no(no, "bar $count is empty; write r for a silent bar") }
+        if now.len() == 1 && now[0] == "%" {
+            if out.is_empty() { r.no(no, "% stands for the bar before it on the same line, and there is none") } else { now = out[out.len() - 1].words.clone() }
+        }
+        out.push(Bar { line: no, words: std.mem.take(mut now) })
+    }
+    if out.is_empty() { r.no(no, "'${w[0]}' has no notes behind it; write them, or leave the line out") }
+    out
+}
+fn Reader.voice(mut r: Reader, no: u64, w: [str]) {
+    let one = if w.len() > 1 { w[1].clone() } else { "" }
+    if !some_name(one) || one_of(KEYWORDS, one) || kind_of(one) is .Some(_) { return r.no(no, "a voice wants a name and an instrument, such as 'voice melody flute'; '${brief(one)}' cannot be its name${if some_name(one) { ", for lines that begin with this word mean something else" } else { "" }}") }
+    if r.known(one) { return r.no(no, "there is a voice $one already") }
+    if !r.parts.is_empty() { return r.no(no, "voices stand above the first part") }
+    if w.len() < 3 { return r.no(no, "voice $one wants an instrument: $PITCHED; or a drum: $DRUMS") }
+    let inst = w[2].clone()
+    let own: Option<Recipe> = Option.None
+    for q in r.own { if q.name == inst { own = .Some(q.clone()) } }
+    let is_drum = own.is_none() && instrument(inst).is_empty()
+    // Kept under the name that the text gives it.
+    let recipe = own ?? made(if is_drum { drum(inst) } else { instrument(inst) })
+    if recipe.layers.is_empty() {
+        r.no(no, "no instrument is called '${brief(inst)}'; there are $PITCHED; drums: $DRUMS; or one of your own: 'sound ${brief(inst)}' and its layers, as in an .sfx file")
+        // It goes on with another one, so that the lines of this voice are read too and not told as faults.
+        recipe = made(instrument("piano"))
+        is_drum = false
+    }
+    let seat = Seat { name: one.clone(), part: if is_drum { .Drums } else { part_of(one) ?? usual(inst) } }
+    let desk = Desk { inst: inst.clone(), drum: is_drum, vel: 0.7, low: 0, tuned: 0, short: false, role: seat.part }
+    recipe.name = inst.clone()
+    let q = Instrument { recipe: move recipe, drum: is_drum }
+    let (pan, wide): (Option<f32>, Option<bool>) = (.None, .None)
+    let i: u64 = 3
+    while i < w.len() {
+        let next = if i + 1 < w.len() { w[i + 1].clone() } else { "" }
+        let two = true
+        match w[i] {
+            "as" => match part_of(next) {
+                .Some(p) => {
+                    seat.part = p
+                    if p == .Drums {
+                        desk.drum = true
+                        q.drum = true
+                    }
+                }
+                .None => r.no(no, "'as' wants pad, arp, bass, lead, counter or drums, not '${brief(next)}'")
+            }
+            "low" => { if key_of(next) is .Some(k) { desk.low = k } else { r.no(no, "'low' wants the lowest note of the voice, such as 'low D3', not '${brief(next)}'") } }
+            "pan" => { if number_in(next, -1.0, 1.0) is .Some(x) { pan = .Some(x) } else { r.no(no, "'pan' wants -1 for left to 1 for right, not '${brief(next)}'") } }
+            "from" => { if number_in(next, 0.0, 1.0) is .Some(x) { seat.from = x } else { r.no(no, "'from' wants an intensity, 0 to 1, not '${brief(next)}'") } }
+            "to" => { if number_in(next, 0.0, 1.0) is .Some(x) { seat.to = x } else { r.no(no, "'to' wants an intensity, 0 to 1, not '${brief(next)}'") } }
+            "with" => { if some_name(next) { seat.with = next } else { r.no(no, "'with' wants the name of a layer, such as 'with danger'") } }
+            "without" => { if some_name(next) { seat.without = next } else { r.no(no, "'without' wants the name of a layer, such as 'without danger'") } }
+            "tuned" => { if number_in(next, -24.0, 24.0) is .Some(x) { desk.tuned = x.round().to_i32() } else { r.no(no, "'tuned' wants half tones, -24 to 24, not '${brief(next)}'") } }
+            _ => {
+                two = false
+                if w[i] == "wide" { wide = .Some(true) } else if w[i] == "narrow" { wide = .Some(false) } else if w[i] == "short" { desk.short = true } else if mark_of(w[i]) is .Some(v) { desk.vel = v } else { r.no(no, "'${brief(w[i])}' says nothing about a voice; use pp p mp mf f ff, as, low, pan, from, to, with, without, tuned, wide, narrow or short") }
+            }
+        }
+        i += if two { 2 } else { 1 }
+    }
+    if seat.from > seat.to { r.no(no, "voice $one never sounds: it goes from ${seat.from} to ${seat.to}") }
+    // Where a voice stands in the mix by what it does, as in `band`; the marks of the text go on top.
+    let (gain, side, release, both, low) = match seat.part { .Pad => (0.33f32, 0.0f32, 0.55f32, true, 52u32), .Arp => (0.36f32, 0.4f32, 0.25f32, false, 55u32), .Bass => (0.56f32, 0.0f32, 0.07f32, false, 33u32), .Lead => (0.6f32, -0.12f32, 0.14f32, false, 67u32), .Counter => (0.28f32, 0.0f32, 0.35f32, true, 60u32), _ => drum_place(desk.inst) }
+    q.gain = gain
+    q.pan = pan ?? side
+    q.release = if desk.short { std.f32.min(release, 0.12) } else { release }
+    q.wide = wide ?? both
+    if desk.low == 0 { desk.low = low }
+    desk.role = seat.part
+    r.song.voices.push(move seat)
+    r.song.instruments.push(move q)
+    r.desks.push(move desk)
+}
+/// Loudness and side of a drum; the rest is for voices with a pitch.
+fn drum_place(name: str) -> (f32, f32, f32, bool, u32) {
+    let (g, p) = match name { "kick" | "taiko" | "bodhran" | "dum" | "frame" | "deepkick" | "heart" | "bassdrum" => (1.0f32, 0.0f32), "chipkick" => (0.7f32, 0.0f32), "snare" | "brush" | "clap" | "tek" | "gated" | "field" => (0.7f32, 0.08f32), "chipsnare" => (0.45f32, 0.08f32), "hat" | "tambourine" | "riq" | "chiphat" => (0.28f32, 0.45f32), "open" | "ride" | "foot" | "cymbals" => (0.26f32, 0.45f32), "tom" | "chiptom" => (0.75f32, -0.35f32), _ => (0.4f32, -0.45f32) }
+    (g, p, 0.15, false, 60)
+}
+
+/// A chord by its letters, as the scale bent to it.
+fn Reader.chord(r: Reader, w: str) -> Result<Harmony, str> {
+    let .Some((l, pc, end)) = pitch_at(w, 0) else { return .Err("'${brief(w)}' is no chord; begin with a capital letter, such as Am, F#m7, Bb or G/B") }
+    let slash = w.find("/") ?? w.len()
+    let kind = w[end..std.num.max(slash, end)].clone()
+    let found: Option<[i32; 4]> = Option.None
+    for c in CHORDS { if c.0 == kind { found = .Some(c.1) } }
+    let .Some(t) = found else { return .Err("'${brief(w)}': '${brief(kind)}' is no kind of chord; there are ${std.text.join([c.0.clone() for c in CHORDS if !c.0.is_empty()], ", ")}") }
+    let h = r.plain()
+    h.degree = (l + 7 - r.letter) % 7
+    let root = pc - h.root.to_i32()
+    let set: fn([i32; 7], u32, i32) -> [i32; 7] = { scale, step, want =>
+        // In the octave in which the scale has this step.
+        let (s, i) = (scale, (step % 7).to_u64())
+        let up = want - s[i]
+        s[i] += up - (up + 126) / 12 * 12 + 120
+        s
+    }
+    h.scale = set(h.scale, h.degree, root)
+    h.scale = set(h.scale, h.degree + 2, root + t[0])
+    h.scale = set(h.scale, h.degree + 4, root + t[1])
+    if t[2] > 0 {
+        let step: u32 = if t[2] == 9 && kind != "dim7" { 5 } else { 6 }
+        h.scale = set(h.scale, h.degree + step, root + t[2])
+        h.tones |= 1u32 << step
+    }
+    if t[3] > 0 {
+        h.scale = set(h.scale, h.degree + 1, root + t[3])
+        h.tones |= 2
+    }
+    if slash < w.len() {
+        let under = w[slash + 1..w.len()]
+        let at = pitch_at(under, 0)
+        let .Some((_, low, stop)) = at else { return .Err("'${brief(w)}': behind the / stands the bass note, such as G/B") }
+        if stop != under.len() { return .Err("'${brief(w)}': behind the / stands one note without octave, such as G/B") }
+        h.under = .Some(((low + 12) % 12).to_u32())
+    }
+    .Ok(h)
+}
+/// The key itself as a harmony.
+fn Reader.plain(r: Reader) -> Harmony {
+    let s: [i32; 7] = [0; 7]
+    for i in 0..7u64 { s[i] = r.scale[i].to_i32() }
+    Harmony { degree: 0, scale: s, root: r.song.desc.key }
+}
+/// Whether a pitch class belongs to the chord, and whether to the scale as the chord bends it.
+fn Harmony.has(h: Harmony, key: u32) -> bool {
+    for i in 0..7u32 { if h.tones >> i & 1 == 1 && (h.note((h.degree + i).to_i32(), 60) + 120 - key) % 12 == 0 { return true } }
+    h.under is .Some(u) && key % 12 == u
+}
+fn Harmony.near(h: Harmony, key: u32) -> bool {
+    for i in 0..7i32 { if (h.note(i, 60) + 120 - key) % 12 == 0 { return true } }
+    h.has(key)
+}
+/// The key of step `n` of the chord, 1 its root, for a voice whose root lies at `low` or within the octave above it.
+fn Harmony.step(h: Harmony, n: i32, low: u32, bass: bool) -> i32 {
+    let root = h.note(h.degree.to_i32(), 48)
+    let at = low.to_i32() + ((root.to_i32() - low.to_i32()) % 12 + 12) % 12
+    if bass && n == 1 { if h.under is .Some(u) { return low.to_i32() + ((u.to_i32() - low.to_i32()) % 12 + 12) % 12 } }
+    at + h.note(h.degree.to_i32() + n - 1, 48).to_i32() - root.to_i32()
+}
+/// The chord in close position at `low` or up to an octave and a half above, as near as possible to `last`.
+fn Harmony.close(h: Harmony, low: u32, last: [i32]) -> Vec<i32> {
+    let steps = [i for i in 0..7i32 if h.tones >> i.to_u32() & 1 == 1]
+    // Of five notes the root is left to the bass.
+    if steps.len() > 4 { let _ = steps.remove(0) ?? 0 }
+    let n = steps.len()
+    let (best, pick): (i32, Vec<i32>) = (1000000, [])
+    for first in 0..n { for oct in 0..2i32 {
+        let v: Vec<i32> = []
+        for k in 0..n {
+            let key = h.note(h.degree.to_i32() + steps[(first + k) % n], 48).to_i32() % 12
+            let floor = if k == 0 { low.to_i32() + oct * 12 } else { v[k - 1] + 1 }
+            v.push(floor + ((key - floor) % 12 + 12) % 12)
+        }
+        let cost: i32 = 0
+        for k in 0..n { cost += (v[k] - last[std.num.min(k, last.len() - 1)]).abs() }
+        if v[n - 1] > low.to_i32() + 21 { cost += 40 }
+        // Half tones side by side are harsh: another note at the bottom parts them.
+        for k in 1..n { if v[k] - v[k - 1] == 1 { cost += 9 } }
+        if cost < best {
+            best = cost
+            pick = v
+        }
+    } }
+    pick
+}
+/// How long a bar is, in ticks.
+fn Reader.ticks(r: Reader) -> u32 { (r.song.bar * TICK.to_f32()).round().to_u32() }
+fn beats_text(ticks: u32) -> str {
+    let n = ticks.to_u64() * 100 / TICK.to_u64()
+    if n % 100 == 0 { "${n / 100}" } else if n % 10 == 0 { "${n / 100}.${n / 10 % 10}" } else { "${n / 100}.${n / 10 % 10}${n % 10}" }
+}
+/// The chords of a part: all of them in equal steps of time, and as its places in `Song.harmonies`.
+fn Reader.harmony(mut r: Reader, i: u64, bars: u64) -> Vec<u32> {
+    let each: u64 = 1
+    for b in r.parts[i].chords {
+        let n = b.words.len()
+        while each % n != 0 && each < 48 { each += 1 }
+    }
+    let out: Vec<u32> = []
+    let last: u32 = 0
+    for k in 0..r.parts[i].chords.len() {
+        let (no, w) = (r.parts[i].chords[k].line, r.parts[i].chords[k].words.clone())
+        if w.len() > 12 || r.ticks().to_u64() % w.len() != 0 {
+            r.no(no, "a bar cannot be cut into ${w.len()} equal chords; use 1, 2, 3 or 4, with . for one that goes on")
+            continue
+        }
+        for x in w {
+            if x != "." {
+                match r.chord(x) {
+                    .Ok(h) => {
+                        last = r.song.harmonies.len().to_u32()
+                        for j in 1..r.song.harmonies.len() { if r.song.harmonies[j].alike(h) { last = j.to_u32() } }
+                        if last == r.song.harmonies.len().to_u32() {
+                            r.song.harmonies.push(h)
+                            r.song.called.push(x.clone())
+                        }
+                    }
+                    .Err(why) => r.no(no, why)
+                }
+            }
+            for _ in 0..each / w.len() { out.push(last) }
+        }
+    }
+    if out.is_empty() { return [0 for _ in 0..bars] }
+    out
+}
+fn Harmony.alike(a: Harmony, b: Harmony) -> bool {
+    for i in 0..7u64 { if a.scale[i] != b.scale[i] { return false } }
+    a.degree == b.degree && a.tones == b.tones && a.under == b.under
+}
+/// Where the hand is: what a line keeps from note to note.
+struct Pen { key: i32, len: u32, vel: f32, from: u64 = 0, grows: bool = false, last: Vec<u64> = [], voiced: Vec<i32> = [], octave: Option<i32> = Option<i32>.None }
+fn Reader.write(mut r: Reader, i: u64) {
+    if r.song.harmonies.is_empty() {
+        r.song.harmonies = [r.plain()]
+        r.song.called = ["-"]
+    }
+    let bars = r.parts[i].chords.len()
+    let (name, line) = (r.parts[i].name.clone(), r.parts[i].line)
+    if bars == 0 { for q in r.parts[i].rows { bars = std.num.max(bars, q.bars.len()) } }
+    if bars == 0 { return r.no(line, "part $name has nothing in it; write a line for each voice, such as 'melody C5q D5 E5 F5'") }
+    if bars > 256 { return r.no(line, "part $name has $bars bars; 256 is the most") }
+    let chords = r.harmony(i, bars)
+    let seed: u32 = 17
+    for k in 0..name.len() { seed = seed * 31 % 65521 + name.byte(k).to_u32() }
+    let w = Writer { r: Rng.new(seed), st: style(.Calm), key: 0, swing: r.swing }
+    for q in 0..r.parts[i].rows.len() {
+        let (v, have) = (r.parts[i].rows[q].voice, r.parts[i].rows[q].bars.len())
+        if have == 0 { continue }
+        if bars % have != 0 {
+            r.no(r.parts[i].rows[q].bars[0].line, "${r.song.voices[v].name} has $have ${if have == 1 { "bar" } else { "bars" }}, and part $name has $bars; write $bars, or a number that goes into it: it then repeats")
+            continue
+        }
+        r.row(i, q, bars, chords, mut w)
+    }
+    sorting.by(mut w.notes) { x, y => if x.at < y.at { Ordering.Less } else if x.at > y.at { Ordering.Greater } else { Ordering.Equal } }
+    r.song.sections.push(Section { name, bars: bars.to_u32(), notes: std.mem.take(mut w.notes), chords })
+}
+/// One voice through one part.
+fn Reader.row(mut r: Reader, i: u64, q: u64, bars: u64, chords: [u32], mut w: Writer) {
+    let v = r.parts[i].rows[q].voice
+    let (have, whole, desk) = (r.parts[i].rows[q].bars.len(), r.ticks(), r.desks[v].clone())
+    // Notes as ticks first: a crescendo and a note that goes on change what is written already.
+    let notes: Vec<(u32, u32, i32, f32)> = []
+    let pen = Pen { key: 0, len: TICK, vel: desk.vel }
+    for b in 0..bars {
+        if b % have == 0 { pen = Pen { key: pen.key, len: TICK, vel: desk.vel, voiced: pen.voiced.clone(), from: notes.len() } }
+        let (no, words, start) = (r.parts[i].rows[q].bars[b % have].line, r.parts[i].rows[q].bars[b % have].words.clone(), b.to_u32() * whole)
+        let faults = r.faults.len()
+        let full = if desk.drum { r.beats(no, words, start, desk, mut pen, mut notes) } else { r.bar(no, words, start, desk, chords, bars, mut pen, mut notes) }
+        if full != whole && r.faults.len() == faults {
+            let off = if full < whole { "${beats_text(whole - full)} too few" } else { "${beats_text(full - whole)} too many" }
+            r.no(no, "bar ${b % have + 1} of ${r.song.voices[v].name} has ${beats_text(full)} beats, and a bar has ${beats_text(whole)}: $off. A note without a length has that of the one before it: '${brief(std.text.join(words, " "))}'")
+        }
+        // The rest of a line that repeats would only say the same again.
+        if r.faults.len() > faults && b + 1 >= have { return }
+    }
+    let stretch: f32 = if desk.short { 0.5 } else if desk.role == .Pad || desk.role == .Counter { 1.0 } else { 0.94 }
+    for n in notes {
+        if n.2 < 21 || n.2 > 115 { return r.no(r.parts[i].rows[q].bars[0].line, "${r.song.voices[v].name} goes to a note that no instrument here plays (A0 to G8 is what there is); mind the octave behind the letter") }
+        w.put(n.0.to_f32() / TICK.to_f32(), n.1.to_f32() / TICK.to_f32() * stretch, n.2.to_u32(), n.3 * r.parts[i].vel, desk.role, v.to_u32())
+    }
+}
+/// A bar of drums: equal steps, and marks between them.
+fn Reader.beats(mut r: Reader, no: u64, words: [str], start: u32, desk: Desk, mut pen: Pen, mut notes: Vec<(u32, u32, i32, f32)>) -> u32 {
+    let steps: u32 = 0
+    for w in words { if mark_of(w).is_none() && w != "r" { steps += w.len().to_u32() } }
+    let whole = r.ticks()
+    if words.len() == 1 && words[0] == "r" { return whole }
+    if steps == 0 || whole % steps != 0 {
+        r.no(no, "a bar of drums is cut into equal steps, here ${beats_text(whole)} beats into $steps; write ${(whole / 24)} or ${(whole / 12)} signs in a bar: X loud, x plain, o soft, . nothing")
+        return whole
+    }
+    let at: u32 = 0
+    for w in words {
+        if mark_of(w) is .Some(v) {
+            pen.vel = v
+            continue
+        }
+        for k in 0..w.len() {
+            let c = w.byte(k)
+            let v: f32 = match c { 'X' => 1.2, 'x' => 1.0, 'o' => 0.62, '.' => 0.0, _ => -1.0 }
+            if v < 0.0 {
+                r.no(no, "'${brief(w)}' is no rhythm; a drum has X loud, x plain, o soft and . nothing")
+                return whole
+            }
+            if v > 0.0 { notes.push((start + at * (whole / steps), 24, 60 + desk.tuned, std.f32.min(pen.vel * v, 1.0))) }
+            at += 1
+        }
+    }
+    whole
+}
+/// A bar of notes. Gives back how many ticks they fill.
+fn Reader.bar(mut r: Reader, no: u64, words: [str], start: u32, desk: Desk, chords: [u32], bars: u64, mut pen: Pen, mut notes: Vec<(u32, u32, i32, f32)>) -> u32 {
+    let (at, whole) = (0u32, r.ticks())
+    for w in words {
+        if mark_of(w) is .Some(v) {
+            // What lies between the two marks goes from the one to the other.
+            if pen.grows {
+                let n = notes.len() - pen.from
+                for k in pen.from..notes.len() { notes[k].3 += (v - pen.vel) * (k - pen.from).to_f32() / n.to_f32() }
+            }
+            pen.grows = false
+            pen.vel = v
+            pen.from = notes.len()
+            continue
+        }
+        if w == "<" || w == ">" {
+            pen.grows = true
+            pen.from = notes.len()
+            continue
+        }
+        // Behind the notes: length, dot, stress.
+        let end = w.len()
+        let loud = end > 1 && w.byte(end - 1) == '!'
+        if loud { end -= 1 }
+        let (tail, len) = length_at(w[0..end])
+        end = tail
+        if len > 0 { pen.len = len }
+        let body = w[0..end].clone()
+        if body.is_empty() {
+            r.no(no, "'${brief(w)}' is a length alone; it stands right behind its note, without a space: r${brief(w)}, D4${brief(w)}")
+            return whole
+        }
+        // `r` or `~` alone in its bar is all of it.
+        let len = if (body == "r" || body == "~") && words.len() == 1 && len == 0 { whole } else { pen.len }
+        if body == "r" {
+            pen.last = []
+            at += len
+            continue
+        }
+        if body == "~" {
+            if pen.last.is_empty() { r.no(no, "~ lets the note before it go on, and here is none; write r for a rest") }
+            for k in pen.last { notes[k].1 += len }
+            at += len
+            continue
+        }
+        // More than any bar holds: do not read on.
+        if at > whole * 4 { return at }
+        let slot = std.num.min((start + at).to_u64() * chords.len() / (bars * whole.to_u64()), chords.len() - 1)
+        let h = r.song.harmonies[chords[slot].to_u64()]
+        let keys: Vec<i32> = []
+        if body == "*" {
+            if pen.voiced.is_empty() { pen.voiced = [desk.low.to_i32() + 2, desk.low.to_i32() + 7, desk.low.to_i32() + 11] }
+            keys = h.close(desk.low, pen.voiced)
+            pen.voiced = keys.clone()
+        } else { for p in body.split("+") { match r.pitch(p, h, desk, mut pen) {
+            .Ok(k) => keys.push(k)
+            .Err(why) => {
+                r.no(no, why)
+                return whole
+            }
+        } } }
+        pen.last = []
+        for k in keys {
+            pen.last.push(notes.len())
+            // Many notes at once are no louder than one: a chord is one touch of the hand.
+            let share: f32 = if keys.len() > 1 { 0.86 } else { 1.0 }
+            notes.push((start + at, len, k + desk.tuned, std.f32.min(pen.vel * share * (if loud { 1.2 } else { 1.0 }), 1.0)))
+        }
+        at += len
+    }
+    at
+}
+/// Where the length behind a note begins, and its ticks; 0 if there is none.
+fn length_at(w: str) -> (u64, u32) {
+    let end = w.len()
+    if end == 0 { return (end, 0) }
+    let last = w.byte(end - 1)
+    let by = if last == '.' || last == 't' { 1u64 } else { 0u64 }
+    if end <= by { return (end, 0) }
+    let base: u32 = match w.byte(end - 1 - by) { 'w' => TICK * 4, 'h' => TICK * 2, 'q' => TICK, 'e' => TICK / 2, 's' => TICK / 4, _ => 0 }
+    if base == 0 { return (end, 0) }
+    (end - 1 - by, if last == '.' { base * 3 / 2 } else if last == 't' { base * 2 / 3 } else { base })
+}
+/// One note: letters, or a step of the chord.
+fn Reader.pitch(r: Reader, w: str, h: Harmony, desk: Desk, mut pen: Pen) -> Result<i32, str> {
+    if w.is_empty() { return .Err("a + stands between two notes, such as D4+F#4") }
+    if digit(w.byte(0)) {
+        let (n, i) = (0i32, 0u64)
+        while i < w.len() && digit(w.byte(i)) && i < 3 {
+            n = n * 10 + (w.byte(i) - '0').to_i32()
+            i += 1
+        }
+        let up: i32 = 0
+        while i < w.len() && (w.byte(i) == ',' || w.byte(i) == '\'') {
+            up += if w.byte(i) == ',' { -12 } else { 12 }
+            i += 1
+        }
+        if n < 1 || n > 15 || i < w.len() { return .Err("'${brief(w)}' is no step of a chord; write 1 to 15, then , for an octave down or ' for one up, then the length: 5,q") }
+        return .Ok(h.step(n, desk.low, desk.role == .Bass) + up)
+    }
+    let .Some((_, pc, i)) = pitch_at(w, 0) else {
+        let c = w.byte(0)
+        // Small a to g, in the order of SEVEN.
+        let at: u64 = if c >= 'c' && c <= 'g' { (c - 'c').to_u64() } else if c == 'b' { 6 } else { 5 }
+        return .Err(if c >= 'a' && c <= 'g' { "'${brief(w)}': notes are capital letters, such as ${SEVEN[at..at + 1]}4q" } else { "'${brief(w)}' is no note; write a letter with its octave and length such as F#4q, a step of the chord such as 5e, * for the chord, r for a rest or ~ to go on" })
+    }
+    if i < w.len() && digit(w.byte(i)) {
+        pen.octave = .Some((w.byte(i) - '0').to_i32())
+        i += 1
+    }
+    let .Some(o) = pen.octave else { return .Err("'${brief(w)}': the first note of a line wants its octave, such as ${w[0..i]}4; C4 is the middle C") }
+    if i < w.len() { return .Err("'${brief(w)}': '${brief(w[i..w.len()].clone())}' is no length; w whole, h half, q quarter, e eighth, s sixteenth, then . or t") }
+    pen.key = pc + 12 * (o + 1)
+    .Ok(pen.key)
+}
+/// The order of the parts.
+fn Reader.lay_order(mut r: Reader) {
+    let no = r.play_line
+    if r.play.is_empty() {
+        r.song.order = [k for k in 0..r.song.sections.len()]
+        return
+    }
+    let cut = false
+    for raw in r.play {
+        let w = raw.replace(",", "")
+        if w == "once" {
+            r.song.once = true
+            continue
+        }
+        if !w.is_empty() {
+            let at = r.parts.len()
+            for i in 0..r.parts.len() { if r.parts[i].name == w { at = i } }
+            if at == r.parts.len() {
+                r.no(no, "play names a part '${brief(w)}', and there is none; there are ${std.text.join([p.name.clone() for p in r.parts], ", ")}")
+                continue
+            }
+            r.song.order.push(at)
+        }
+        if raw.ends_with(",") {
+            if cut { r.no(no, "play has one comma: before it stands what is heard once, behind it what goes round") }
+            cut = true
+            r.song.again = r.song.order.len()
+        }
+    }
+    if r.song.once && cut { r.no(no, "play cannot both go round behind a comma and end with 'once'; leave out one of them") }
+    if r.song.order.len() <= r.song.again { r.no(no, "play wants the names of parts, such as 'play A A B A' or 'play intro, A B'") }
+}
+
+/// The voice that plays a note a stinger asks for: one that does the same in this song, and drums by what they are.
+fn Song.seated(s: Song, q: Note) -> Option<Note> {
+    if s.voices.is_empty() { return .Some(q) }
+    let (best, off) = (s.voices.len(), 100u32)
+    for i in 0..s.voices.len() {
+        let drum = s.instruments[i].drum
+        if drum != (q.part == .Drums) { continue }
+        let name = s.instruments[i].recipe.name.clone()
+        let d: u32 = if !drum { if s.voices[i].part == q.part { 0 } else if s.voices[i].part == .Lead { 1 } else { 2 } } else if q.inst == KICK && (name.contains("kick") || name.contains("taiko") || name.contains("drum")) || q.inst == SNARE && (name.contains("snare") || name.contains("clap")) || q.inst == OPEN && (name.contains("hat") || name.contains("ride") || name.contains("cymbals")) || q.inst == TOM && (name.contains("tom") || name.contains("taiko")) { 0 } else { 1 }
+        if d < off {
+            best = i
+            off = d
+        }
+    }
+    if best == s.voices.len() { .None } else { .Some(Note { inst: best.to_u32(), ..q }) }
+}
+/// Seconds of what is heard once, and of one round.
+pub fn Song.seconds(s: Song) -> (f32, f32) {
+    let (once, round) = (0.0f32, 0.0f32)
+    for i in 0..s.order.len() {
+        // A part ends with the block in which its last beat does.
+        let n = (s.sections[s.order[i]].bars.to_f64() * s.bar.to_f64() * (60.0 / s.tempo.to_f64() * 48000.0)).to_u64()
+        let t = ((n + BLOCK - 1) / BLOCK * BLOCK).to_f32() / SR
+        if i < s.again { once += t } else { round += t }
+    }
+    if s.order.is_empty() { for x in s.sections { round += x.bars.to_f32() * s.bar * 60.0 / s.tempo } }
+    (once, round)
+}
+fn Song.told(s: Song) -> str {
+    let (once, round) = s.seconds()
+    let metre = if s.pulse == 1.5 { "${(s.bar * 2.0).round().to_u64()}/8" } else { "${s.bar.round().to_u64()}/4" }
+    let h = s.harmonies[0]
+    let mode = "own scale"
+    for x in SCALES { if in_scale(x.1, h.scale[1].to_u32()) && [0u64, 1, 2, 3, 4, 5, 6].all({ i => x.1[i].to_i32() == h.scale[i] }) { mode = x.0.clone() } }
+    let out = "${s.name}: ${tone_name(s.desc.key, s.flat)} $mode, $metre, ${fixed(s.tempo, 0)} bpm, ${if once > 0.0 { "${fixed(once, 1)} s once, then " } else { "" }}${fixed(round, 1)} s${if s.once { ", ends" } else { " a round" }}, level ${if s.level < 0.0 { "-" } else { "" }}${fixed(s.level.abs(), 1)} dB\n  play: "
+    for i in 0..s.order.len() { out.push("${s.sections[s.order[i]].name}${if i + 1 == s.again { ", then" } else { "" }} ") }
+    out.push("\n")
+    for x in s.sections {
+        out.push("  ${x.name}: ${x.bars} bars, ${x.notes.len()} notes, ")
+        let last: u32 = 9999
+        for k in 0..x.chords.len() {
+            if k > 0 && k % (x.chords.len() / x.bars.to_u64()) == 0 { out.push("| ") }
+            if x.chords[k] != last || k % (x.chords.len() / x.bars.to_u64()) == 0 { out.push("${s.called[x.chords[k].to_u64()]} ") }
+            last = x.chords[k]
+        }
+        let (strange, first) = s.strangers(x)
+        out.push("${if strange > 0 { ", $strange outside the key: $first" } else { "" }}\n")
+    }
+    for i in 0..s.voices.len() {
+        let v = s.voices[i]
+        out.push("  ${v.name}: ${s.instruments[i].recipe.name}${if v.from > 0.0 { ", from intensity ${fixed(v.from, 2)}" } else { "" }}${if v.to < 1.0 { ", to ${fixed(v.to, 2)}" } else { "" }}${if v.with.is_empty() { "" } else { ", with ${v.with}" }}${if v.without.is_empty() { "" } else { ", without ${v.without}" }}\n")
+    }
+    out
+}
+
+/// What stands out in the notes of a written song, for those who cannot hear: one line for each finding, with its place. Not every one is a mistake.
+pub fn Song.doubts(s: Song) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in s.sections {
+        let (each, chords) = (s.bar * x.bars.to_f32() / x.chords.len().to_f32(), x.chords.len())
+        for i in 0..x.notes.len() {
+            let a = x.notes[i]
+            if s.instruments[a.inst.to_u64()].drum { continue }
+            let h = s.harmonies[x.chords[std.num.min((std.f32.max(a.at + 0.05, 0.0) / each).to_u64(), chords - 1)].to_u64()]
+            // Two notes a half tone or a ninth apart, for longer than notes that only pass by, that the chord does not ask for.
+            for k in i + 1..x.notes.len() {
+                let b = x.notes[k]
+                if b.at >= a.at + a.len { break }
+                if s.instruments[b.inst.to_u64()].drum { continue }
+                let (gap, both) = ((a.key.to_i32() - b.key.to_i32()).abs(), std.f32.min(a.at + a.len, b.at + b.len) - b.at)
+                if (gap == 1 || gap == 13) && both > 1.2 && !(h.has(a.key) && h.has(b.key)) && s.together(a, b) && out.len() < 12 { out.push("part ${x.name}, bar ${bar_of(s, b.at)}: ${name_of_key(a.key, s.flat)} of ${s.voices[a.inst.to_u64()].name} against ${name_of_key(b.key, s.flat)} of ${s.voices[b.inst.to_u64()].name} for ${fixed(both, 1)} beats") }
+            }
+        }
+        // A few are colour, many a wrong key.
+        let (strange, first) = s.strangers(x)
+        if strange * 20 > x.notes.len() { out.push("part ${x.name}: $strange of ${x.notes.len()} notes are neither in the key nor in their chord, first $first") }
+    }
+    let same = s.repeats()
+    if same > 0.8 { out.push("${(same * 100.0).round().to_u64()} of 100 bars were heard before in the same round: it will tire soon") }
+    out
+}
+/// How many notes of a part are neither in the key nor in the chord of their moment, and which is the first.
+fn Song.strangers(s: Song, x: Section) -> (u64, str) {
+    let (each, n, first): (f32, u64, str) = (s.bar * x.bars.to_f32() / x.chords.len().to_f32(), 0, "")
+    for a in x.notes {
+        if s.instruments[a.inst.to_u64()].drum || s.harmonies[0].near(a.key) || s.harmonies[x.chords[std.num.min((std.f32.max(a.at + 0.05, 0.0) / each).to_u64(), x.chords.len() - 1)].to_u64()].near(a.key) { continue }
+        n += 1
+        if first.is_empty() { first = "${name_of_key(a.key, s.flat)} of ${s.voices[a.inst.to_u64()].name} in bar ${bar_of(s, a.at)}" }
+    }
+    (n, first)
+}
+fn bar_of(s: Song, at: f32) -> u64 { (std.f32.max(at + 0.05, 0.0) / s.bar).to_u64() + 1 }
+const FLATS: [str; 12] = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
+fn tone_name(k: u32, flat: bool) -> str { if flat { FLATS[(k % 12).to_u64()].clone() } else { NOTES[(k % 12).to_u64()].clone() } }
+fn name_of_key(k: u32, flat: bool) -> str { "${tone_name(k, flat)}${(k / 12).to_i64() - 1}" }
+/// Whether two voices can sound at the same time.
+fn Song.together(s: Song, a: Note, b: Note) -> bool {
+    let (i, k) = (a.inst.to_u64(), b.inst.to_u64())
+    let x = s.voices[i]
+    let y = s.voices[k]
+    x.from <= y.to && y.from <= x.to && (x.with.is_empty() || x.with != y.without) && (y.with.is_empty() || y.with != x.without)
+}
+/// Which part of the bars of one round, 0 to 1, has the same notes as an earlier one, drums and bass left out.
+pub fn Song.repeats(s: Song) -> f32 {
+    let (seen, all, again): (Vec<str>, f32, f32) = ([], 0.0, 0.0)
+    for k in s.again..s.order.len() {
+        let x = s.sections[s.order[k]]
+        for b in 0..x.bars {
+            let text = ""
+            for q in x.notes { if q.part != .Drums && q.part != .Bass && bar_of(s, q.at) == b.to_u64() + 1 { text.push("${((q.at - b.to_f32() * s.bar) * 8.0).round().to_i64()}:${q.key} ") } }
+            if seen.contains(text) { again += 1.0 } else { seen.push(text) }
+            all += 1.0
+        }
+    }
+    if all > 0.0 { again / all } else { 0.0 }
+}
+/// Bytes that the instruments of this song take once all are made. It makes them, which takes up to a second.
+pub fn Player.weight(mut p: Player) -> u64 {
+    while p.prepare() > 0 {}
+    let n: u64 = 0
+    for z in p.zones { n += z.data.d.len() * 2 }
+    n
+}
+/// How loud a tune is to be: its loudest 400 ms, by the same measure that holds a sound to -14 and a loop to -21 LUFS. The songs that `compose` writes lie there too, with everything on.
+pub const TUNE_LUFS: f32 = -17.0
+/// The loudest 400 ms of a clip in LUFS (ITU-R BS.1770-4): the one measure for sounds, loops and tunes.
+pub fn Clip.loudest(c: Clip) -> f32 {
+    let top: f32 = -180.0
+    for b in k_blocks(c) { top = std.f32.max(top, lufs_of(b)) }
+    top
+}
+/// The song with one of its voices alone, to measure what it adds.
+pub fn Song.alone(s: Song, voice: u64) -> Song {
+    let q = s.clone()
+    for i in 0..q.instruments.len() { if i != voice { q.instruments[i].gain = 0.0 } }
+    q
+}

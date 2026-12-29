@@ -93,3 +93,41 @@ fn newer_wins(leaves: bool, first: u64, gap: u64) -> bool needs { std.tasks.Task
 test "of two logins of one account the newer one stays, whichever is answered first" {
     provide { std.tasks.PoolTasks } { for leaves in [false, true] { for first in [2u64, 3] { for gap in [0u64, 2] { assert newer_wins(leaves, first, gap) } } } }
 }
+/// A club with ids of its own, on the card that somebody shows, whatever number their login has.
+struct Club { log: Vec<str> = [], resting: bool = false }
+fn card(who: Login) -> u32 { if who.extra.is_empty() { 0 } else { who.extra[0].to_u32() } }
+impl World for Club {
+    fn known(w: Club, store: Store, who: Login) -> u32 { card(who) }
+    fn later(w: Club, why: str) -> bool { why.contains("break") }
+    fn admit(mut w: Club, mut store: Store, who: Login) -> Result<u32, str> {
+        w.log.push("?${card(who)}")
+        if w.resting { .Err("We are having a break.") } else if card(who) == 13 { .Err("Not you.") } else { .Ok(card(who)) }
+    }
+    fn enter(mut w: Club, mut s: net.Server, mut store: Store, uid: u32) { w.log.push("+$uid") }
+    fn leave(mut w: Club, mut s: net.Server, mut store: Store, uid: u32) { w.log.push("-$uid") }
+    fn mail(mut w: Club, mut s: net.Server, mut store: Store, uid: u32, m: net.Mail) {}
+    fn tick(mut w: Club, mut s: net.Server, mut store: Store, tick: u32) {}
+}
+test "a full world with ids of its own lets somebody take over from themselves, and a no of the world can be one for now" {
+    provide { std.tasks.PoolTasks } {
+        let (g, idle, club, store) = (town(1, 10), Diary {}, Club {}, blank())
+        g.accounts = true
+        let bots: Vec<Bot> = Vec.from_fn(5) { k => Bot.new(g, HOME + k, 1, 1) }
+        for t in 0..8u64 { turn(mut g, mut idle, mut bots, 1000 + t * 50) }
+        assert g.guests.len() == 5
+        // Each login has another number, as those of guests do. The first two show the same card.
+        for (k, n) in [(0u64, 7u8), (1, 7), (2, 8), (3, 13), (4, 9)] {
+            let i = g.guests.find_index({ v => v.from == HOME + k }) ?? 9
+            g.guests[i].login = .Some(Login { uid: FIRST_GUEST + k.to_u32(), guest: true, extra: [n] })
+            if k == 3 { for j in 0..g.guests.len() { g.out_of_world(mut club, mut store, j) } }
+            club.resting = k == 4
+            g.admit(mut club, mut store, i, 2000)
+            assert g.inside == if k < 3 { 1 } else { 0 }
+        }
+        // The second one leaves before they are asked about again, and who finds it full is not asked about at all.
+        assert std.text.join(club.log, " ") == "?7 +7 -7 ?7 +7 -7 ?13 ?9" && g.refused.full == 1 && g.refused.by_world == 2
+        for t in 0..4u64 { turn(mut g, mut idle, mut bots, 2050 + t * 50) }
+        assert [b.how() for b in bots] == [.Some(GATE_IN), .Some(GATE_IN), .Some(GATE_LATER), .Some(GATE_NO), .Some(GATE_LATER)]
+        assert bots[0].told.any({ m => m.call == CALL_GATE && m.data[0] == GATE_TWICE })
+    }
+}
