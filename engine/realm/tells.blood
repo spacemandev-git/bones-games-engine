@@ -1,0 +1,163 @@
+namespace realm
+
+// `--tell URL`: the server tells a Collector how it does, as OpenTelemetry writes it down. All of it is here, in `post.blood`, and in the few times that `Gate`, `Store` and `Province` note for it.
+//
+// What is told are numbers about the server and words that stand in this file. Never a name, a number of a player, what they write, where they call from or a path: `trouble` takes a word of
+// `TROUBLES` and not a sentence of the log, for those name people and folders.
+
+/// What can go wrong, as `kind` of `realm.trouble`: the disk refuses, or is slow; the last changes were lost at the end; the machine's clock went back; a road to a neighbour closed; the network failed.
+const TROUBLES: [str; 6] = ["disk", "disk_slow", "unsaved", "clock", "road", "network"]
+/// One login, one save and one change of zone in so many is told as a stretch of time. All of them count in the spread.
+const ONE_IN: u32 = 100
+/// How long the end of the server waits for its last letters.
+const LAST_MS: u64 = 500
+/// The log hears of a silent Collector once, and again only after so long.
+const SAID_MS: u64 = 3600000
+
+/// From when to when, in milliseconds of `Clock.now`.
+@derive(Copy) struct Stretch { from: f64, to: f64 }
+/// Somebody who came in: when they had shaken hands, when it was known who they are (0: nobody asked), and when they were in the world. Not who.
+@derive(Copy) struct CameIn { came: u64, known: u64, inside: u64 }
+
+struct Teller {
+    on: bool = false
+    t: telemetry.Telemetry
+    /// A letter is with the other thread.
+    away: bool = false
+    /// Sums that only grow, as far as they are told.
+    sent: u64 = 0
+    got: u64 = 0
+    lost: u64 = 0
+    refused: u64 = 0
+    unsaved: u64 = 0
+    /// What was wrong at the last tick.
+    disk: str = ""
+    clock: bool = false
+    roads: u64 = 0
+    /// Nobody took the last letter, and when the log heard so.
+    silent: bool = false
+    said: u64 = 0
+    /// A line for the server's log. Whoever prints them empties it.
+    news: Vec<str> = []
+}
+/// `zone`: the name of this one, in a world that has several.
+fn Teller.new(d: RealmDesc, zone: str = "") -> Teller needs { std.sys.Clock, std.sys.Random } fails { std.os.Errno } {
+    if d.tell.is_empty() { return Teller { t: telemetry.Telemetry.none() } }
+    let r = std.sys.Random.bytes(24)?
+    let chance = [std.bytes.load_u64_le(r, 0), std.bytes.load_u64_le(r, 8), std.bytes.load_u64_le(r, 16)]
+    Teller { on: true, t: telemetry.Telemetry.serve(telemetry.ServerDesc { to: d.tell.clone(), game: d.game.clone(), version: "${d.version}", zone: zone.clone(), chance }, wall_ms()) }
+}
+/// Milliseconds since 1970.
+fn wall_ms() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64() / 1000000.0 }
+
+fn now_ms() -> f64 needs { std.sys.Clock } { std.sys.Clock.now().to_f64() / 1000000.0 }
+
+/// After every tick, once the store was pumped. Never waits. `wall`: milliseconds since 1970, `now`: those of `Clock.now`. `roads`: neighbours that can be reached, of a zone; `journeys`: who arrived over there since the last tick.
+fn Teller.tick(mut a: Teller, mut r: Realm, mut store: Store, desk: PostDesk, wall: f64, now: f64, roads: Option<u64> = .None, journeys: [Stretch] = []) {
+    if !a.on { return }
+    a.t.at(wall)
+    a.t.measure("realm.tick", r.took.to_f32() / 1000.0)
+    if r.late { a.t.count("realm.late") }
+    a.stretches(mut r, mut store, wall - now)
+    for s in journeys { a.stretch("realm.journey", s, wall - now) }
+    a.troubles(store, roads)
+    if r.gate.server.tick % r.desc.tick_rate == 0 { a.second(r, store, roads) }
+    while desk.back.try_recv() is .Ok(x) { a.hear(x, now.to_u64(), r.desc.tell) }
+    a.send(desk, false)
+}
+/// Who came in and what was saved. Their times are of a clock that never jumps, and the letters want the time of day: `shift` is what lies between.
+fn Teller.stretches(mut a: Teller, mut r: Realm, mut store: Store, shift: f64) {
+    for e in std.mem.take(mut r.gate.entered) {
+        let (from, to) = (e.came.to_f64() + shift, e.inside.to_f64() + shift)
+        a.t.measure("realm.login", (to - from).to_f32())
+        let s = a.t.begin_at(from, "realm.login", "", telemetry.Span {}, ONE_IN)
+        if e.known != 0 {
+            let check = a.t.begin_at(from, "realm.login.check", "", s)
+            a.t.end_at(e.known.to_f64() + shift, check)
+            a.t.measure("realm.login.check", (e.known - e.came).to_f32())
+        }
+        a.t.end_at(to, s)
+    }
+    for s in std.mem.take(mut store.saves) { a.stretch("realm.save", s, shift) }
+}
+fn Teller.stretch(mut a: Teller, name: str, s: Stretch, shift: f64) {
+    a.t.measure(name, (s.to - s.from).to_f32())
+    let k = a.t.begin_at(s.from + shift, name, "", telemetry.Span {}, ONE_IN)
+    a.t.end_at(s.to + shift, k)
+}
+/// What goes on for long is told once, when it begins.
+fn Teller.troubles(mut a: Teller, store: Store, roads: Option<u64>) {
+    let disk = match store.state {
+        .Fine => ""
+        .Late { .. } => "disk_slow"
+        .Failing { .. } => "disk"
+    }
+    if disk != a.disk && !disk.is_empty() { a.trouble(disk) }
+    a.disk = disk
+    if store.stands && !a.clock { a.trouble("clock") }
+    a.clock = store.stands
+    if roads is .Some(n) {
+        if n < a.roads { a.trouble("road") }
+        a.roads = n
+    }
+}
+fn Teller.trouble(mut a: Teller, kind: str) { if a.on && TROUBLES.any({ k => k == kind }) { a.t.error("realm.trouble", "kind=$kind") } }
+/// Once a second: how many are here, and what was added to the sums.
+fn Teller.second(mut a: Teller, r: Realm, store: Store, roads: Option<u64>) {
+    a.t.gauge("realm.players", r.gate.inside.to_f32())
+    if roads is .Some(n) { a.t.gauge("realm.roads", n.to_f32()) }
+    let (no, w) = (r.gate.refused, r.gate.ways().n)
+    a.sent = a.add("realm.sent", a.sent, r.traffic.sent)
+    a.got = a.add("realm.received", a.got, r.traffic.got)
+    // Of UDP, for a WebSocket loses nothing. Some that counted as lost come after all.
+    a.lost = a.add("realm.lost", a.lost, w[0].saturating_sub(w[1]))
+    a.refused = a.add("realm.refused", a.refused, no.full + no.crowded + no.by_world + no.by_login + r.sockets.full + r.sockets.crowded)
+    a.unsaved = a.add("realm.unsaved", a.unsaved, store.failed)
+}
+/// Tells what a sum has grown by, and gives what is told of it now.
+fn Teller.add(mut a: Teller, name: str, told: u64, sum: u64) -> u64 {
+    if sum <= told { return told }
+    a.t.count(name, sum - told)
+    sum
+}
+fn Teller.send(mut a: Teller, desk: PostDesk, all: bool) {
+    if a.away { return }
+    let l = a.t.due(all) ?? return
+    let number = l.number
+    if desk.out.try_send(move l) is .Ok(_) { a.away = true } else { a.t.landed(number, NOBODY) }
+}
+/// What became of a letter. The first that nobody takes is a line for the log, and those after it are not.
+fn Teller.hear(mut a: Teller, x: Landed, now: u64, to: str) {
+    a.away = false
+    a.t.landed(x.number, x.status, x.retry)
+    let well = x.status >= 200 && x.status < 300
+    if !well && !a.silent && (a.said == 0 || now > a.said + SAID_MS) {
+        a.said = std.num.max(now, 1)
+        a.news.push("no letters to $to: ${silence_of(x.status)}. The world goes on without them, and it is tried again now and then")
+    }
+    a.silent = !well
+}
+fn silence_of(status: i32) -> str {
+    if status == NOBODY { "nobody answers there" } else if status == NO_WORD { "no answer in time" } else if status == NONSENSE { "what answers there is no Collector" } else if status == TOO_FAR { "that name leads out into the internet, and letters are for your own network" } else { "it answers $status" }
+}
+/// The end of the server: what waits goes out now, as far as somebody takes it within `LAST_MS`. `kind`: what ended it, if it should not have.
+fn Teller.bye(mut a: Teller, mut r: Realm, mut store: Store, desk: PostDesk, kind: str = "") needs { std.sys.Clock } {
+    if !a.on { return }
+    let until = std.sys.Clock.now() + LAST_MS * 1000000
+    let wall = wall_ms()
+    a.t.at(wall)
+    a.stretches(mut r, mut store, wall - now_ms())
+    a.second(r, store, .None)
+    if !kind.is_empty() { a.trouble(kind) }
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= until { return }
+        if !a.away { a.send(desk, true) }
+        if !a.away { return }
+        let .Ok(x) = desk.back.recv_timeout(until - now) else { return }
+        a.away = false
+        a.t.landed(x.number, x.status, x.retry)
+        // Whoever does not answer to one will not to the next.
+        if x.status < 0 { return }
+    }
+}

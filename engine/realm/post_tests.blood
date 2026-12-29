@@ -1,0 +1,144 @@
+namespace realm
+
+test "a Collector is near and speaks plain HTTP, or the server does not start" {
+    provide { std.sys.Host } {
+        for good in ["http://127.0.0.1:4318", "http://127.0.0.1:4318/", "http://localhost:4318", "http://otel-collector:4318", "http://my_box.lan:80", "http://10.1.2.3:4318", "http://172.20.0.2:4318", "http://192.168.1.9:4318", "http://100.64.3.4:4318"] {
+            let d = RealmDesc { game: "town" }.settle(["--tell", good.clone()])
+            match d {
+                .Ok(d) => { assert d.tell == good }
+                .Err(why) => { assert why == "" }
+            }
+        }
+        for bad in ["https://127.0.0.1:4318", "127.0.0.1:4318", "http://127.0.0.1", "http://8.8.8.8:4318", "http://0.0.0.0:4318", "http://127.0.0.1:4318/otlp", "http://me:secret@127.0.0.1:4318", "http://127.0.0.1:0", "http://127.0.0.1:70000", "http://:4318", "http://a b:4318", "http://a\r\nX-Y:4318", "http://"] {
+            assert RealmDesc { game: "town" }.settle(["--tell", bad.clone()]) is .Err(why) && why.starts_with("--tell is the address of a Collector") && !why.contains("secret")
+            // Also when it stands in the program.
+            assert RealmDesc { game: "town", tell: bad.clone() }.settle([]) is .Err(_)
+        }
+        assert RealmDesc { game: "town" }.settle([]) is .Ok(d) && d.tell.is_empty()
+    }
+}
+fn of(answer: str) -> Landed { answer_of(7, std.bytes.of_str(answer)) }
+test "what an answer says" {
+    assert of("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").status == 200
+    let later = of("HTTP/1.1 503 Service Unavailable\r\nretry-after:  30\r\n\r\nRetry-After: 9")
+    assert (later.number, later.status, later.retry) == (7u64, 503i32, 30u32)
+    // Nobody makes us wait for ever, and a date is no number.
+    assert of("HTTP/1.0 429 No\r\nRetry-After: 99999999999\r\n\r\n").retry == 3600
+    assert of("HTTP/1.0 429 No\r\nRetry-After: Fri, 01 Jan 2027 00:00:00 GMT\r\n\r\n").retry == 0
+    assert of("HTTP/1.1 200 OK\r\n\r\nRetry-After: 9").retry == 0
+    for odd in ["SSH-2.0-OpenSSH_9.9\r\n", "HTTP/1.1", "HTTP/1.1 abc\r\n\r\n", "HTTP/1.1 999 What\r\n\r\n", "HTTP/1.1 2000\r\n\r\n", "HTTP/2 200\r\n\r\n", "\u{0}\u{1}"] { assert of(odd).status == NONSENSE }
+    assert of("").status == NO_WORD
+}
+
+/// How a Collector of these tests is.
+enum Manner {
+    /// Says this and hangs up. `whole`: once it has read all of the letter.
+    Says { text: str, whole: bool = true }
+    /// Takes the connection and never says a word.
+    Silent
+    /// Talks without end.
+    Babbles
+}
+/// A small Collector on a port of its own: gives what it was sent, one text for each connection.
+fn collect(l: std.os.Fd, how: Manner, stop: std.sync.Atomic<bool>) -> Vec<str> needs { std.sys.Net, std.sys.Clock } {
+    let all: Vec<str> = []
+    while !stop.load(.Acquire) {
+        let c = std.sys.Net.accept_nonblocking(l) catch { std.sys.IoError { .. } => {
+            std.sys.Clock.sleep(std.time.millis(1))
+            continue
+        } }
+        let got = std.bytes.Bytes.new()
+        while !stop.load(.Acquire) {
+            let n = std.sys.Net.recv_upto(c, mut got, 65536) catch { std.sys.IoError { kind, .. } => if kind == .WouldBlock { 1 } else { 0 } }
+            if n == 0 { break }
+            match how {
+                .Says { text, whole } => { if !whole || is_all(got) {
+                    std.sys.Net.send(c, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => {} }
+                    break
+                } }
+                .Silent => {}
+                .Babbles => { let _ = try std.sys.Net.send(c, std.bytes.of_str("bla bla bla ")) }
+            }
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+        all.push(std.text.from_utf8_lossy(got))
+        std.sys.Net.close_quiet(move c)
+    }
+    all
+}
+/// Whether the head and as much behind it as it says are there.
+fn is_all(b: [u8]) -> bool {
+    let t = std.text.from_utf8_lossy(b)
+    let head = t.find("\r\n\r\n") ?? return false
+    let at = t.find("Content-Length: ") ?? return false
+    let end = at + "Content-Length: ".len()
+    t.len() >= head + 4 + (std.num.parse_u64(t[end..end + (t[end..t.len()].find("\r\n") ?? 0)]) ?? 0)
+}
+fn letter(number: u64, body: str) -> telemetry.Letter { telemetry.Letter { number, path: "/v1/metrics", body: body.clone() } }
+/// Hands a letter to the thread of the letters and waits for what became of it. `quit`: the server ends while it is under way.
+fn sent_to(how: Manner, body: str, quit: bool = false) -> (Landed, Vec<str>) needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+    defer std.sys.Net.close_quiet(move l)
+    std.sys.Net.set_nonblocking(l, true)?
+    let to = "http://127.0.0.1:${std.sys.Net.local_port(l)?}"
+    let line = PostLine.new()
+    defer PostLine.close(move line)
+    let desk = line.desk()
+    let stop = std.sync.Atomic.new(false)
+    let out = Landed { number: 0, status: 0 }
+    let came: Vec<str> = []
+    scope {
+        let there = fork { collect(l, how, stop) }
+        let postman = fork { take_letters(to, desk) }
+        let _ = desk.out.try_send(letter(5, body))
+        if quit { line.quit.store(true, .Release) }
+        out = desk.back.recv() catch { std.sync.ChannelClosed {} => Landed { number: 0, status: 0 } }
+        desk.shut()
+        std.tasks.Task.join_ok(move postman)
+        stop.store(true, .Release)
+        came = std.tasks.Task.join_ok(move there)
+    }
+    (out, came)
+}
+test "a letter arrives whole, and its answer comes back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Larger than what a socket takes at once.
+        let body = "{\"n\":\"${std.text.repeat("0123456789", 60000)}\"}"
+        let (x, came) = sent_to(.Says { text: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}" }, body)?
+        assert (x.number, x.status) == (5u64, 200i32)
+        assert came.len() == 1 && came[0].starts_with("POST /v1/metrics HTTP/1.1\r\nHost: 127.0.0.1:") && came[0].contains("\r\nContent-Type: application/json\r\n") && came[0].ends_with("\r\n\r\n$body")
+    }
+}
+test "a Collector that is busy, talks nonsense, talks without end or hangs up: each is an answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let busy = sent_to(.Says { text: "HTTP/1.1 503 Busy\r\nRetry-After: 20\r\n\r\n" }, "{}")?
+        assert (busy.0.status, busy.0.retry) == (503i32, 20u32)
+        assert sent_to(.Says { text: "220 mail.example.org ESMTP\r\n", whole: false }, "{}")?.0.status == NONSENSE
+        assert sent_to(.Babbles, "{}")?.0.status == NONSENSE
+        assert sent_to(.Says { text: "" }, "{}")?.0.status == NO_WORD
+    }
+}
+test "nobody at the address, and one who never says a word while the server ends" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        assert sent_to(.Silent, "{}", true)?.0.status == NO_WORD
+        // A port that was free a moment ago.
+        let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+        let port = std.sys.Net.local_port(l) catch { std.sys.IoError { .. } => 0 }
+        std.sys.Net.close_quiet(move l)
+        assert port != 0
+        let quit = std.sync.Atomic.new(false)
+        assert Box { host: "127.0.0.1", port }.post(0x7f000001, letter(1, "{}"), quit).status == NOBODY
+    }
+}
+test "the log hears once that nobody takes the letters" {
+    let a = Teller { on: true, t: telemetry.Telemetry.none() }
+    let to = "http://127.0.0.1:4318"
+    for k in 1..=100u64 { a.hear(Landed { number: k, status: NOBODY }, k * 60000 / 100, to) }
+    assert a.news.len() == 1 && a.news[0].contains("no letters to http://127.0.0.1:4318: nobody answers there")
+    // It comes and goes: still no second line within the hour.
+    for k in 1..=20u64 { a.hear(Landed { number: k, status: if k % 2 == 0 { 200 } else { 503 } }, 60000 + k * 60000, to) }
+    assert a.news.len() == 1
+    a.hear(Landed { number: 1, status: 200 }, 7200000, to)
+    a.hear(Landed { number: 2, status: 404 }, 7260000, to)
+    assert a.news.len() == 2 && a.news[1].contains("it answers 404")
+}
