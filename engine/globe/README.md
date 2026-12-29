@@ -1,7 +1,7 @@
 # globe
 
 A whole planet from orbit down to a doorway: positions exact to a fraction of a millimetre, an Earth-like world from a seed, map
-data from files, runways, and buildings from floor plans.
+data from files, and runways.
 
 ```
 let p = globe.Planet.new(globe.PlanetDesc { seed: 1 })             // p.height(place), p.ground(place, least), p.map(1024)
@@ -19,7 +19,6 @@ frame.into(point64).small()                                        // a globe.Lo
 let m = p.patch(at, 1025, 4.0)                                     // geo.Heights for engine/city, engine/terrain, physics
 v.holes = [globe.Hole { at, length, width }]                       // where those draw the ground instead
 let a = globe.Runway { at, bearing: 58.0 }.build(p)                // meshes, lamps, holes; add its pad() to the planet first
-let h = globe.Plan.read(text)?.build()                             // h.model a node per room; h.rooms, h.faults, h.walk, h.route
 ```
 
 A camera target one metre from the eye rounds away at an orbit's height: put it as far off as the eye is high.
@@ -34,9 +33,6 @@ heights raw island.raw 385 385 -1000 1600 27.32 97.4 27.68 97.8          # 16 bi
 imagery tiles imagery/{z}/{x}/{y}.png 9 13 27.32 97.4 27.68 97.8         # {-y} for rows from the south
 city town.osm 27.5436 97.6852                                            # for city.read_map
 ```
-
-**Floor plans** are lines too: `wall 30 0,0 1200,0`, `door 600,0 100`, `window`, `room Desk 200,200 oak`, `stairs`, `item`
-(`plan.blood`). `h.faults` says which rooms are open to outside or to each other, have no door or cannot be reached.
 
 ## Numbers
 
@@ -62,7 +58,6 @@ The clouds from space were not timed apart. In a browser tiles are made one afte
 - Holes are boxes, eight at most. A tile holds a sample every 10 m at level 14, 2.4 m at 16.
 - Imagery is laid on as it is, with its own shadows. Only the web map's spherical projection is read.
 - Clouds from above fade out between 70 and 25 km; those of `sky` take over with the same cover but other shapes.
-- Plans have straight walls, flat roofs and flights of stairs without landings.
 
 ## Papers
 
