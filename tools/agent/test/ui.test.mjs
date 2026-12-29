@@ -46,6 +46,11 @@ test('a field and a list of one name are told apart, and names asked for in a lo
   }
   write({ 'a.blood': game('struct Game { quests: Quests }', 'g.quests', 'for w in ["take", "menu"] { if g.screens.did(w) is .Some(i) { } }\n    if g.screens.over("seen") is .Some(i) { }'), 'assets/log.ui': ui }); const { head, lost } = screenNames(G); assert.doesNotMatch(head, /^actions/m); assert.deepEqual(lost, [])
 })
+test('the looks that a game draws itself are known to its screens', () => {
+  const code = `namespace a\nstruct Game { screens: kit.Screens }\nfn Game.go(mut g: Game) {\n    g.screens.look(mut g.k, "orb") { c, own => c.circle(own.r.cx(), own.r.cy(), 9.0, blue) }\n    g.screens.look(mut g.k, "ring") { c, own => c.rect(own.r, blue) }\n}\n`
+  write({ 'a.blood': code, 'assets/bag.ui': 'left\n  button "Eat" does=eat look=orb\n' }); const { head, lost } = screenNames(G)
+  assert.match(head, /^looks orb ring$/m); assert.equal(lost.length, 1); assert.match(lost[0], /a\.blood:5 screen: no screen has look=ring/)
+})
 test('a screen is looked at and checked in a theme of the game, from a file', async () => {
   write({ 'assets/mine.theme': 'theme Mine\nsurface #203018\naccent #ffcc33\n', 'assets/bad.theme': 'theme Bad\naccent golden\n', 'assets/a.ui': 'window "A"\n  text "One"\n' }); const at = f => `games/${G}/assets/${f}`, out = 'build/ui-theme-test.png'
   const r = await UI.ui.run(ctx, { do: 'look', what: at('a.ui'), theme: `${at('mine.theme')},Comic`, out }), p = load(join(ROOT, out)); rmSync(join(ROOT, out)); assert.ok(r.ok, r.text); assert.ok(p.w > 2560)

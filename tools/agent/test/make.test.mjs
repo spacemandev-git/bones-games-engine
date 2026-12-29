@@ -300,6 +300,16 @@ test('a character comes from words, is drawn, checked, and a slip is named with 
   const r = await c({ do: 'random', what: '2', look: 'facet', seed: 5, save: 'build/make-test/folk.txt' }); assert.ok(!r.bad, r.text); assert.equal(r.pictures, 1); assert.match(readFileSync(join(dir, 'folk.txt'), 'utf8'), /=== [\s\S]*look facet[\s\S]*=== /)
   assert.match((await c({ do: 'text', what: 'ranger' })).text, /cloak/); assert.ok((await c({ do: 'film', what: 'nobody_here' })).bad)
 })
+test('a figure from a file is kept with its levels, checked, filmed in moves of one\'s own and looked at beside another', async () => {
+  const c = args => tool('character', args), glb = 'build/make-test/three.glb', kept = 'build/make-test/three.cast'
+  const e = await c({ do: 'export', what: 'look facet; hair crop; wear tshirt; wear jeans', lods: true, save: glb }); assert.ok(!e.bad, e.text)
+  const k = await c({ do: 'keep', what: glb, save: kept }); assert.ok(!k.bad, k.text); assert.match(k.text, /^kept build\/make-test\/three\.cast: 3 levels, \d+ joints/); assert.match(k.text, /cast\.from_store/)
+  const s = await c({ do: 'sheet', what: `${glb},${kept}`, view: 'three:0,three:2,top,behind' }); assert.ok(!s.bad, s.text); assert.equal(s.pictures, 1)
+  const h = await c({ do: 'check', what: kept }); assert.match(h.text, /\d+ \/ \d+ \/ \d+ triangles near, middle and far, \d+ joints/); assert.match(h.text, /not for files/); assert.doesNotMatch(h.text, /the studio failed/)
+  writeFileSync(join(dir, 'moves.txt'), '=== bow\n0 idle; 0.5 spine lean 40; 1 idle\n=== salute\n0 idle; 0.4 arm_r up 80; 1 idle\n')
+  const m = await c({ do: 'film', what: kept, move: 'build/make-test/moves.txt:salute', frames: 2 }); assert.ok(!m.bad, m.text); assert.match(m.text, /moves of the file: bow 1\.0 s, salute 1\.0 s/)
+  assert.match((await c({ do: 'sheet', what: `${glb},ranger` })).text, /cannot be mixed/)
+})
 test('a character leaves as a file and is taken in again under other names', async () => {
   const c = args => tool('character', args), glb = 'build/make-test/guest.glb', e = await c({ do: 'export', what: 'look facet\nhair crop\nwear tshirt\nwear jeans', move: 'wave', save: glb }); assert.ok(!e.bad, e.text); assert.match(e.text, /1 clips/)
   // Walking and running are no clips of a person: said so, with what to do, before anything is built. Lines of a recipe may stand on one line.

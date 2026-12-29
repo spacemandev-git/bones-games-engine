@@ -3,8 +3,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { answerRules, brief, example, find, LIMIT, meetings, parse, pattern, vocabulary, whole } from '../mechanics.mjs'
-import { answer } from '../idea.mjs'
+import { answerRules, brief, example, find, LIMIT, meetings, parse, pattern, section, vocabulary, whole } from '../mechanics.mjs'
+import { answer, beside } from '../idea.mjs'
+import { guide } from '../guide.mjs'
 import { STARTERS } from '../needs.mjs'
 import { items } from '../docs.mjs'
 import { ROOT } from '../core.mjs'
@@ -60,4 +61,30 @@ test('a plan with rules in it keeps to its length and names their calls', () => 
   const { text, rules } = answer('A little platform game where I can turn back time after I die, gravity can be turned upside down, and each room remembers what I broke')
   assert.deepEqual(rules, ['rewind', 'flip', 'rooms']); assert.ok(text.length <= LIMIT, `${text.length} letters`); assert.match(text, /rule\.Past\.of/); assert.match(text, /rule\.Rooms/); assert.match(text, /name: "rule"/)
   for (let i = 0; i < all.length; i++) { const said = [0, 1, 2].map(k => all[(i + k * 5) % all.length].hear[0]).join('. '), t = answer(`A third person game in a forest. ${said}`).text; assert.ok(t.length <= LIMIT, `${t.length} letters: ${said}`) }
+})
+test('a "not" is heard alike however it is spelled', () => {
+  const ways = { can: ["can't", 'can not', 'cannot', 'cant'], do: ["don't", 'do not', 'dont'], does: ["doesn't", 'does not', 'doesnt'], did: ["didn't", 'did not'], is: ["isn't", 'is not'], will: ["won't", 'will not'], must: ["mustn't", 'must not'] }, wrong = []; let tried = 0
+  for (const s of all.flatMap(e => [...e.hear, ...(e.miss ?? [])])) for (const w of Object.values(ways)) {
+    const said = new RegExp(`\\b(${w.join('|')})\\b(?! only)`, 'gi'); if (!said.test(s)) continue
+    tried++; const got = w.map(x => find(s.replace(said, x)).hits.map(h => h.name).join(' ')); if (new Set(got).size > 1) wrong.push(`${s}: ${got.join(' / ')}`)
+  }
+  assert.ok(tried > 20); assert.deepEqual(wrong, [])
+  // Who can not only jump can jump.
+  assert.deepEqual(find('you can not only jump but jump a second time in the air').hits.map(h => h.name), find('you can jump a second time in the air').hits.map(h => h.name))
+})
+test('no plan is longer than its limit, however many rules and wishes meet, and each rule stays named', () => {
+  const long = 'A third person game in a village by the sea with a shop, a quest, weather, day and night, people who talk, fishing, a map, a boat to drive, zombies, a leaderboard and coins to collect'
+  for (let i = 0; i < all.length; i++) for (const n of [1, 4, 6]) {
+    const said = Array.from({ length: n }, (_, k) => all[(i + k * 7) % all.length].hear[0]).join('. ')
+    for (const idea of [`${long}. ${said}`, `A third person game in a forest. ${said}`]) { const { text, rules } = answer(idea); assert.ok(text.length <= LIMIT, `${text.length} letters: ${said}`); if (rules.length) assert.ok(text.includes('bones guide mechanic ' + rules.join(' ')), said) }
+  }
+  // The part of a plan keeps to the room it is given, down to the names alone.
+  for (const room of [1300, 600, 300, 200]) { const t = section(all.slice(0, 4), room); assert.ok(t.length <= room, `${t.length} letters, not ${room}`) }
+})
+test('rules without a kind of game are answered together with what else was asked', async () => {
+  const ask = async idea => (await guide.run({}, { idea })).text
+  const shop = await ask('You can turn back time, but each time it costs ten coins.'); assert.match(shop, /^What you asked for, as rules\n/); assert.match(shop, /What else you asked for\n- money, a shop, upgrades: `facts\.add/); assert.ok(shop.length <= LIMIT)
+  // The scene of a rule is only named, a word that the rule has said already asks for nothing, and one loose word is no wish.
+  for (const s of ['whoever is caught becomes a hunter too', 'the ice arrow slows them for a few seconds']) assert.doesNotMatch(beside(s, find(s).hits), /What else you asked for/)
+  assert.equal(beside('I steal the crown', []), '')
 })

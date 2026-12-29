@@ -1,0 +1,65 @@
+namespace terrain
+
+/// Impacts of all ages over the whole land, as on a moon: many small ones, few large ones, each size covering about as much ground as the next. Radii
+/// from `smallest` to `largest` metres (0.5..50000); samples that lie too far apart for the smallest leave those out. `many` 0..1 is how much
+/// of the ground they take, `worn` 0..1 how far the oldest are gone: 0 leaves all as sharp as on the first day. `crater` digs a single one where you want it.
+@derive(Copy) pub struct Craters { pub many: f32 = 0.6, pub smallest: f32 = 8.0, pub largest: f32 = 300.0, pub worn: f32 = 0.8, pub seed: u32 = 0 }
+
+/// The ground along the way out from the middle of a crater of radius 1, `d` from there. A fresh one is a bowl with a sharp rim, an old one a shallow dish.
+fn bowl(d: f32, fresh: f32) -> f32 {
+    let sharp = if d < 1.0 { d * d * 0.42 - 0.34 } else { 0.08 * (-(d - 1.0) * 3.2).exp() * (1.0 - smooth(1.5, 2.1, d)) }
+    let dish = -0.20 * (1.0 - smooth(0.0, 1.3, d))
+    lerp(dish * (0.25 + 0.75 * fresh), sharp, fresh)
+}
+impl Shape for Craters {
+    fn at(k: Craters, x: f32, z: f32, h: f32, base: u32) -> f32 {
+        let (sum, size, seed) = (0.0f32, k.largest, base + 1310)
+        while size >= k.smallest * 0.999 {
+            // One place for a crater in each square. The squares are so wide that none reaches beyond the next one.
+            let side = size * 2.4
+            let (gx, gz) = ((x / side).floor(), (z / side).floor())
+            let edge: Option<f32> = .None
+            let own: f32 = 0.0
+            for i in -1..2i32 { for j in -1..2i32 {
+                let (cx, cz) = (gx.to_i32() + j, gz.to_i32() + i)
+                let a = hash(cx, cz, seed)
+                if unit(a) >= k.many { continue }
+                let (b, c) = (hash(cx, cz, seed + 1), hash(cx, cz, seed + 2))
+                let radius = std.f32.max(size * (0.5 + 0.5 * unit(b)), k.smallest)
+                let (px, pz) = ((cx.to_f32() + 0.2 + 0.6 * unit(c)) * side - x, (cz.to_f32() + 0.2 + 0.6 * unit(hash(cx, cz, seed + 3))) * side - z)
+                let far = (px * px + pz * pz).sqrt() / radius
+                if far > 2.5 { continue }
+                let rough = edge ?? fbm(x / size * 1.4, z / size * 1.4, seed + 4, 3, 0.5)
+                edge = .Some(rough)
+                let d = far * (1.0 + 0.10 * rough)
+                let fresh = 1.0 - k.worn * unit(hash(cx, cz, seed + 5)).sqrt()
+                // What a new one is dug into is gone.
+                own = lerp(own, own * 0.2, (1.0 - smooth(0.9, 1.3, d)) * fresh) + bowl(d, fresh) * radius
+            } }
+            sum += own
+            size *= 0.5
+            seed += 17
+        }
+        h + sum
+    }
+}
+
+test "craters of all sizes and ages lie where the seed says, and stay in their bounds" {
+    let make = Recipe { size: 2048.0, samples: 513, rain: 0.0, steps: [.Level(Level { height: 50.0 }), .Craters(Craters { largest: 200.0 })] }
+    assert make.problem() == ""
+    let (m, again) = provide { std.tasks.PoolTasks } { (build(make)?, build(make)?) }
+    let (lo, hi): (f32, f32) = (9999.0, -9999.0)
+    for i in 0..m.heights.h.len() {
+        assert m.heights.h[i] == again.heights.h[i]
+        lo = std.f32.min(lo, m.heights.h[i])
+        hi = std.f32.max(hi, m.heights.h[i])
+    }
+    assert lo < 50.0 - 15.0 && lo > 50.0 - 200.0 && hi > 52.0 && hi < 50.0 + 60.0
+    // No steps in the ground between one sample and the next, wherever two squares meet.
+    let n: u64 = 513
+    for z in 0..n { for x in 1..n { assert (m.heights.h[z * n + x] - m.heights.h[z * n + x - 1]).abs() < 8.0 } }
+    // Age takes the depth away, and none at all leaves the land alone.
+    assert bowl(0.0, 1.0) < bowl(0.0, 0.2) && bowl(1.0, 1.0) > bowl(1.0, 0.2)
+    let k = Craters { many: 0.0 }
+    assert k.at(12.0, 34.0, 5.0, 1) == 5.0
+}
