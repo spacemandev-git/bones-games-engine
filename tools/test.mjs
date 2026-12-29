@@ -1,7 +1,8 @@
-// tools/test.sh [NAME…] [--changed[=REF]] [--fresh] [--no-gpu] [--jobs=N] [--list] [-v]: every test to run before a commit, side by side in one checkout.
+// tools/test.sh [NAME…] [--quick[=REF]] [--changed[=REF]] [--fresh] [--no-gpu] [--jobs=N] [--list] [-v]: every test to run before a commit, side by side in one checkout.
 //   NAME       a package (geo, engine/geo, games/fuzz) or a suite: a file of tools/test/suites (check, lint, host, net, docs, playtest, …); all of them without one, but for the suites that
 //              run only by name: same (one simulation natively and in wasm), threads (several in a browser), graft-room, share, dogfight, webgl, kinds, native and web (tools/check-all.sh). `all` is really everything
 //   --changed  only what differs from main (or REF), committed or not, and the packages that depend on it
+//   --quick    after an edit, in seconds: the tests of the packages that differ from the last commit (or REF), without those that use them, and the suites marked `quick`: types, what is written wrong
 //   --fresh    also what has passed before with the same content, and every case of `cast`. Without it such passes are taken from the store that all checkouts of this machine share
 //   --export FILE, --import FILE  hand kept passes to another machine: writes what has passed of this content, or takes such a file in. Alone they run nothing
 //   --no-gpu   leaves out what opens a graphics card or a browser          --jobs=N  compilers at once; without it as many as cores and memory allow
@@ -23,10 +24,12 @@ const WIN = process.platform === 'win32', ROOT = join(import.meta.dirname, '..')
 process.chdir(ROOT)
 // Blood keeps its cache under 10 GB by itself, and a full run needs more: it would delete libraries (`~/.cache/blood/v1/pkgs`) that the next job still reads. The next build outside a run tidies up.
 process.env.BLOOD_CACHE_MAX_GB ??= '0'
+// The name that an agent works under is not part of a test: kept passes would count for that agent alone, and two servers of one name stop each other's games.
+delete process.env.BONES_SESSION
 const stop = (why, code = 2) => { console.error(why); process.exit(code) }
 const flags = {}, names = []
 for (let i = 2; i < process.argv.length; i++) { const a = process.argv[i], m = /^--?([a-z-]+)(?:=(.+))?$/.exec(a); if (!m) names.push(a.replace(/\/$/, '')); else flags[m[1]] = m[2] ?? (/^(im|ex)port$/.test(m[1]) ? process.argv[++i] ?? stop(`--${m[1]} needs a file`) : true) }
-for (const f of Object.keys(flags)) if (!['changed', 'no-gpu', 'jobs', 'list', 'v', 'fresh', 'import', 'export'].includes(f)) stop(readFileSync(import.meta.filename, 'utf8').split('\n').filter((l, i) => i < 11).map(l => l.slice(3)).join('\n'), f === 'help' || f === 'h' ? 0 : 2)
+for (const f of Object.keys(flags)) if (!['changed', 'quick', 'no-gpu', 'jobs', 'list', 'v', 'fresh', 'import', 'export'].includes(f)) stop(readFileSync(import.meta.filename, 'utf8').split('\n').filter((l, i) => i < 12).map(l => l.slice(3)).join('\n'), f === 'help' || f === 'h' ? 0 : 2)
 
 const co = new rules.Checkout(ROOT), { pkgs, drawing, timed, pure, env } = rules.packages(co), host = rules.machine(co, env)
 if (flags['no-gpu']) for (const p of pkgs.values()) p.tests = p.tests.filter(t => !drawing.has(t))
@@ -46,6 +49,7 @@ if (flags.import) {
   let r; try { r = store.unbundle(resolve(from, flags.import), host.name) } catch (e) { stop(`cannot read ${flags.import}: ${e.message}`) }
   if (!r) stop(`${flags.import} is damaged, or no file of --export`); console.log(`${r.n} passes taken in from ${r.from}${r.left ? `; ${r.left} count only on ${r.from}` : ''}`)
 }
+if (flags.quick) flags.changed = flags.quick === true ? 'HEAD' : flags.quick
 const alone = !names.length && !flags.changed && !flags.fresh && !flags.list
 /// Writes for --export what has passed of the content that is here now.
 function hand() {
@@ -71,7 +75,14 @@ if (flags.changed) {
   if (!base) stop(`cannot compare with ${flags.changed === true ? 'main' : flags.changed}`)
   const moved = [...git('diff', '--name-only', base), ...git('ls-files', '-o', '--exclude-standard')], all = moved.some(f => /^(package\.lock|workspace\.blood|tools\/(blood|test\.(sh|mjs)|test\/(rules|store|suite)\.mjs))$/.test(f))
   const near = closure([...pkgs.values()].filter(p => moved.some(f => f.startsWith(p.dir + '/') && !f.endsWith('.md'))).map(p => p.name), users)
+  // An edit is followed by many more, so what uses the package waits for --changed.
+  if (flags.quick) { whole = false; some = some.filter(p => moved.some(f => f.startsWith(p.dir + '/') && !f.endsWith('.md'))); others = others.filter(s => suites[s].quick && suites[s].of.some(o => o === '*' ? moved.length : near.has(o) || moved.some(f => f.startsWith(o)))) } else
   if (!all) { whole = false; some = some.filter(p => near.has(p.name)); others = others.filter(s => suites[s].of.some(o => o === '*' ? near.size || moved.some(f => f.startsWith('tools/')) : near.has(o) || moved.some(f => f.startsWith(o))) || moved.includes(`tools/test/suites/${suites[s].file}.mjs`)) }
+  // Where nothing but games has changed, a suite can say what is left of it: only these games, or nothing. What it passes then is kept under a name of its own.
+  if (!all && !flags.quick && moved.every(f => f.startsWith('games/'))) others = others.flatMap(n => {
+    const s = suites[n], run = s.games?.([...near].filter(g => pkgs.get(g).dir.startsWith('games/')).sort()); if (!s.games || run === true) return [n]; if (!run) return []
+    const more = run.filter(a => !s.run.includes(a)).join(' '), own = `${n} of ${more && more.length < 200 ? more : `less, ${rules.sha(...run).slice(0, 6)}`}`; suites[own] = { ...s, run }; return [own]
+  })
 }
 if (flags['no-gpu']) { others = others.filter(s => !suites[s].card || suites[s].bare); for (const s of others) if (suites[s].bare) Object.assign(suites[s], { run: suites[s].bare, card: false }) }
 if (!some.length && !others.length) { console.log('nothing to test'); process.exit(0) }
@@ -182,7 +193,8 @@ const run = j => {
   return new Promise(done => { p.on('error', done); p.on('close', done) }).then(() => work(j))
 }
 /// A suite in parts has a colon in its names, which no file of Windows may have.
-const file = j => j.name.replace(':', '-')
+const file = j => j.name.replace(/[^\w.-]+/g, '-').slice(0, 80)
+const GONE = /store_error: cannot read this file \(games\/(test_\w+_\d+|docs_\w+)\//
 const work = j => new Promise(done => {
   j.log = join(OUT, `${file(j)}.log`); const fd = openSync(j.log, 'w'), at = j.at = Date.now()
   const p = spawn(j.run[0], j.run.slice(1), { env: { BONES_HEADLESS: '1', ...process.env, BONES_CARD_LOCK: undefined, BLOOD_DB: undefined, BONES_STORE: `test-${j.db ?? file(j)}`, BLOOD_NO_VERDICT_CACHE: '1' }, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); j.pid = p.pid; running.add(j)
@@ -190,6 +202,8 @@ const work = j => new Promise(done => {
   p.on('error', e => { j.code = 127; writeFileSync(j.log, String(e)) })
   p.on('close', code => {
     clearTimeout(timer); running.delete(j); j.code ??= code ?? 128; j.s = (Date.now() - at) / 1000
+    // Other suites make games and take them away again. The compiler lists a folder first and reads it then, so it may miss one in between: that says nothing about anything.
+    if (j.code && !j.late && (j.turns ?? 0) < 5 && GONE.test(read(j))) { queue.unshift({ ...j, turns: (j.turns ?? 0) + 1, code: undefined }); jobs.splice(jobs.indexOf(j), 1, queue[0]); if (flags.v) console.log(`turn ${j.name}: a game of another test went away while the compiler read it`); return done() }
     // 75: only what measures time was at fault. So is whoever was stopped.
     const slow = (j.late || j.code === 75 && !j.tests) && !j.second, why = j.late ? `stopped after ${Math.round(j.s)} s\n${tail(read(j), 12)}` : j.judge ? j.judge(j, read(j)) : j.code ? tail(read(j), 25) || silent(j) : ''
     if (slow) { again.push({ ...j, name: `${j.name}-again`, db: j.db ?? j.name, of: j.name, second: true, late: undefined, code: undefined }); if (flags.v) console.log(`slow ${j.name} ${j.s.toFixed(0)} s, once more at the end`) }
@@ -218,7 +232,7 @@ await new Promise(done => {
   }; next()
 })
 for (const j of jobs.filter(j => j.alone)) await run(j)
-for (let j; (j = queue.shift() ?? again.shift());) { jobs.push(j); await run(j) }
+for (let j; (j = queue.shift() ?? again.shift());) { if (!jobs.includes(j)) jobs.push(j); await run(j) }
 
 for (const j of jobs) if (!j.tests && !j.second && !j.late && !j.code) { const n = `suite ${j.name}`; times[n] = Math.round(times[n] ? (times[n] * 2 + j.s * 1000) / 3 : j.s * 1000) }
 store.times(times); writeFileSync(join(OUT, 'jobs.json'), jobs.map(j => JSON.stringify({ job: j.name, from: j.at - t0, to: j.at - t0 + j.s * 1000, code: j.code, tests: j.tests?.length })).join('\n') + '\n')

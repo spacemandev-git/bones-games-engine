@@ -5,6 +5,8 @@
 //   reads   what else its result depends on: the same, `*.blood` for every file with that ending, and `!` before the beginning of a path that does not count.
 //           A pass is kept until one of these files changes. Without `reads` that is any file at all. `node tools/test/audit.mjs NAME` finds what is missing here
 //   guess   seconds, for the order; `limit` the minutes after which it is stopped
+//   games   (names) => what is left of it with `--changed` where only these games differ, and those that use them: a longer `run`, `true` for all of it, or nothing
+//   quick   it takes a few seconds and finds what an edit breaks at once, so `--quick` runs it too
 //   card    it opens a graphics card or a browser; `bare` is what it can do without one
 //   db      the store of the compiler, where suites share one: they go one after another then, and what one worked out the next need not
 //   extra   only by name or with `all`; `alone` after everything else, with nothing beside it
@@ -17,7 +19,8 @@ export async function suites() {
     return parts ? Object.entries(parts).map(([p, own]) => [`${file}:${p}`, { ...s, ...own, file }]) : [[file, { ...s, file }]] }))
   return Object.fromEntries(all.flat())
 }
-export const node = (f, ...a) => ['node', '--test', '--test-force-exit', `tools/agent/test/${f}.test.mjs`, ...a]
+/// Tests of Node: `f` in tools/agent/test and more files. tools/test/node.mjs ends with 75 where only time was at fault.
+export const node = (f, ...a) => ['node', 'tools/test/node.mjs', `tools/agent/test/${f}.test.mjs`, ...a]
 /// Not every package under agent_demo: those two test the tools, which only these can break.
 export const played = ['tools/agent', 'engine/agent', 'engine/app', 'engine/input', 'engine/plat', 'engine/rhi', 'games/agent_demo']
 /// What makes a browser build, and what plays a game from outside.

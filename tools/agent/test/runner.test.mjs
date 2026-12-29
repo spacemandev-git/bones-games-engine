@@ -41,6 +41,10 @@ test('what has passed is run again when something it depends on changes, and onl
   assert.deepEqual(run([], { BONES_GPU: 'low' }).ran, [...ALL, 'words']); assert.deepEqual(run([], { FAKE_VERSION: 'blood 9.9.10' }).ran, [...ALL, 'words']); assert.deepEqual(run([], { BONES_SLOTS: '2' }).ran, [])
   assert.deepEqual(run(['--fresh']).ran, [...ALL, 'words']); assert.deepEqual(run(['low']).ran, [])
 })
+test('who asks is not part of a pass: another session has it too, and no suite hears the name', () => {
+  run(); assert.deepEqual(run([], { BONES_SESSION: 'somebody' }).ran, []); put('tools/test/suites/words.mjs', readFileSync(join(at, 'tools/test/suites/words.mjs'), 'utf8').replace('echo words', 'echo words$BONES_SESSION'))
+  assert.ok(run([], { BONES_SESSION: 'somebody' }).ran.includes('words'))
+})
 test('a failure is never kept, and what passed beside it is', () => {
   put('engine/low/low.blood', readFileSync(join(at, 'engine/low/low.blood'), 'utf8') + '// two\n'); say('low.disk', 'fail'); let r = run(); assert.equal(r.code, 1); assert.match(r.out, /FAIL cpu1[^]*low\.disk\n +fail cases=1/); assert.match(r.out, /^FAILED \(1\)/m)
   r = run(); assert.equal(r.code, 1); assert.deepEqual(r.ran, ['low.disk']); quiet(); r = run(); assert.equal(r.code, 0); assert.deepEqual(r.ran, ['low.disk']); assert.deepEqual(run().ran, [])
@@ -48,8 +52,9 @@ test('a failure is never kept, and what passed beside it is', () => {
 })
 test('a suite that opens a card waits while somebody measures, and everything runs all the same', { skip: process.platform === 'win32' }, () => {
   const lock = join(at, 'build/measuring'), other = spawn('sleep', ['600']); cpSync(join(ROOT, 'tools/card-free.sh'), join(at, 'tools/card-free.sh')); put('tools/test/suites/cards.mjs', `export default { run: ['sh', '-c', '[ ! -e build/measuring ] && echo cards >> ran'], of: ['docs/'], reads: [], guess: 1, card: true }\n`)
-  mkdirSync(lock, { recursive: true }); writeFileSync(join(lock, `me-too.${other.pid}`), ''); const gone = spawn('sh', ['-c', `sleep 3; rm -r '${lock}'`])
-  try { const r = run(['--fresh'], { BONES_CARD_LOCK: lock, BONES_CARD_LOOK: '0.05' }); assert.equal(r.code, 0, r.out); assert.deepEqual(r.ran, ['cards', ...ALL, 'words']); assert.match(r.out, /waiting: me-too\.\d+ measures/) } finally { other.kill(); gone.kill(); rmSync(join(at, 'tools/test/suites/cards.mjs')); rmSync(join(at, 'tools/card-free.sh')); run() }
+  mkdirSync(lock, { recursive: true }); writeFileSync(join(lock, `me-too.${other.pid}`), ''); // Between two looks at the lock the script calls `sleep`, having said that it waits: this one ends the measurement.
+  put('build/bin/sleep', `#!/bin/sh\nrm -rf '${lock}'\n`, 0o755)
+  try { const r = run(['--fresh'], { BONES_CARD_LOCK: lock, PATH: `${join(at, 'build/bin')}:${process.env.PATH}` }); assert.equal(r.code, 0, r.out); assert.deepEqual(r.ran, ['cards', ...ALL, 'words']); assert.match(r.out, /waiting: me-too\.\d+ measures/) } finally { other.kill(); rmSync(join(at, 'build/bin'), { recursive: true }); rmSync(join(at, 'tools/test/suites/cards.mjs')); rmSync(join(at, 'tools/card-free.sh')); run() }
 })
 test('too slow is not wrong: one more try, alone, and the last line says so', () => {
   say('low.pure', 'slow'); let r = run(['--fresh']); assert.equal(r.code, 0, r.out); assert.equal(r.ran.filter(t => t === 'low.pure').length, 2); assert.match(r.out, /too slow beside the others, passed alone: low\.pure/)
@@ -63,6 +68,26 @@ test('a suite in parts: each is kept alone, by its own name or all by that of th
     r = run(['two']); assert.equal(r.code, 0, r.out); assert.deepEqual(r.ran, ['right']); assert.deepEqual(run(['two:left', '--fresh']).ran, ['left']); assert.ok(JSON.parse(readFileSync(join(at, 'store/times.json'), 'utf8'))['suite two:right'] > 0)
     assert.match(readFileSync(join(at, 'build/test/jobs.json'), 'utf8'), /^\{"job":"two:left","from":\d+,"to":[\d.]+,"code":0\}$/m)
   } finally { rmSync(join(at, 'tools/test/suites/two.mjs')); quiet() }
+})
+test('--changed after a line in one game: a suite does that game alone or nothing, and all of it once something else has changed too', () => {
+  const suite = (n, how) => put(`tools/test/suites/${n}.mjs`, `const run = ['sh', '-c', 'echo ${n} $* >> ran', 'sh']\nexport default { run, of: ['*'], reads: ['games/'], guess: 1${how} }\n`), files = ['sizes', 'papers', 'plain']
+  suite('sizes', ", games: l => [...run, ...l]"); suite('papers', ', games: () => null'); suite('plain', '')
+  pack('one', [], 'test "rolls" { }\n', 'games/one'); pack('two', ['one'], 'test "turns" { }\n', 'games/two'); pack('three', [], 'test "stands" { }\n', 'games/three'); git('add', '.'); git('commit', '-qm', 'games')
+  try {
+    const was = readFileSync(join(at, 'games/one/one.blood'), 'utf8'), low = readFileSync(join(at, 'engine/low/low.blood'), 'utf8'); put('games/one/one.blood', was + '// a word\n')
+    let r = run(['--changed=HEAD']); assert.equal(r.code, 0, r.out); assert.deepEqual(r.ran, ['one.rolls', 'plain', 'sizes one two', 'two.turns']); assert.match(r.out, /\(sizes of one two plain\)|\(plain sizes of one two\)/)
+    assert.deepEqual(run(['--changed=HEAD']).ran, []); assert.deepEqual(run(['sizes']).ran, ['sizes'], 'one game is not all of them')
+    put('engine/low/low.blood', low + '// a word\n'); r = run(['--changed=HEAD', '--fresh']); assert.deepEqual(r.ran.filter(l => /^(sizes|papers|plain)/.test(l)), ['papers', 'plain', 'sizes']); put('engine/low/low.blood', low)
+  } finally { for (const f of files) rmSync(join(at, `tools/test/suites/${f}.mjs`)); rmSync(join(at, 'games'), { recursive: true }); git('add', '-A'); git('commit', '-qm', 'without them') }
+})
+test('--quick: the tests of what was edited and the suites marked so, not of what uses it', () => {
+  put('tools/test/suites/fast.mjs', `export default { run: ['sh', '-c', 'echo fast >> ran'], of: ['*'], reads: ['engine/'], guess: 1, quick: true }\n`); git('add', '.'); git('commit', '-qm', 'fast'); const f = 'engine/low/low.blood', was = readFileSync(join(at, f), 'utf8')
+  try { put(f, was + '// quick\n'); const r = run(['--quick']); assert.equal(r.code, 0, r.out); assert.deepEqual(r.ran, ['fast', 'low.disk', 'low.pure']); put(f, was); assert.match(run(['--quick']).out, /^nothing to test/) }
+  finally { put(f, was); rmSync(join(at, 'tools/test/suites/fast.mjs')); git('add', '-A'); git('commit', '-qm', 'without it') }
+})
+test('a game that another test took away while the compiler read it is no fault: the job has another turn, but not for ever', () => {
+  const says = "echo '[load] rejected store_error: cannot read this file (games/test_empty_change_4711/a.blood)'", suite = left => put('tools/test/suites/reads.mjs', `export default { run: ['sh', '-c', "echo reads >> ran; [ $(wc -l < ran) -gt ${left} ] || { ${says}; exit 1; }"], of: ['docs/'], reads: [], guess: 1 }\n`)
+  try { suite(2); let r = run(['reads']); assert.equal(r.code, 0, r.out); assert.equal(r.ran.length, 3); suite(99); r = run(['reads']); assert.equal(r.code, 1); assert.equal(r.ran.length, 6); assert.match(r.out, /FAIL reads[^]*cannot read this file/) } finally { rmSync(join(at, 'tools/test/suites/reads.mjs')) }
 })
 test('what was edited while it ran is not kept', () => {
   put('engine/low/low.blood', readFileSync(join(at, 'engine/low/low.blood'), 'utf8') + '// three\n'); say('high.up', 'edit'); let r = run(); assert.equal(r.code, 0, r.out); assert.match(r.out, /not kept, for files changed meanwhile: [^;]*engine\/low/); quiet()

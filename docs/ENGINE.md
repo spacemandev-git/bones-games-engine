@@ -17,7 +17,8 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | After a new checkout, a merge or an update: the libraries in `package.lock` | `tools/blood pkg fetch` (a message about a "dependency path" that "cannot be verified" means this) |
 | Type check everything (1 s; a minute or two the first time) | `tools/blood check` |
 | Lint | `tools/blood lint` (ignore lines from `blood/v1/pkgs`) |
-| Before a commit: tests of what you changed and of what uses it, check, lint, side by side | `tools/test.sh --changed` (one game: 7 min); without `--changed` everything that has not passed yet with the same content (all of it, in a new checkout: 22 min; nothing: 2 s) |
+| After an edit: types, the tests of the packages you edited, what is written wrong | `tools/test.sh --quick` (2 to 15 s) |
+| Before a commit: tests of what you changed and of what uses it, check, lint, side by side | `tools/test.sh --changed` (one game: 40 s); without `--changed` everything that has not passed yet with the same content (all of it, in a new checkout: 22 min; nothing: 2 s) |
 | Everything again, whatever passed before: for a release, or when you doubt a pass | `tools/test.sh --fresh` |
 | Hand over what you tested on another machine, with your branch | there `tools/test.sh --export FILE`, here `tools/test.sh --import FILE` (new, not yet tried between two real machines) |
 | Tests of some packages, or suites | `tools/test.sh geo net host`; `tools/blood test engine/NAME -k TEXT` for one test |
@@ -44,7 +45,7 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Play in a window | `build/GAME` after `tools/shot.sh` or `tools/blood build GAME.main -o build/GAME` |
 
 `tools/test.sh` keeps what passed, for all checkouts of a machine (`~/.cache/bones/tests`), and does not run it again until a file, a tool or a setting it depends on changes; the last line says how much that was and since when.
-The times above are from a Linux machine with 20 cores with others at work, load 35 to 70; of the 7 minutes the tests took half a one, the rest `docs` and `size`. A failure is never kept. After a merge, test the merged result once: only what neither side has tested with the same content runs. From a machine of another kind only tests count that reach no file, clock or driver.
+The times above are from a Linux machine with 20 cores with others at work, load 35 to 70; but for `--quick` and `--changed`, which had about half of it. Where only games have changed, a suite does these games alone, or nothing if none of them is part of it (`games` in `tools/test/suite.mjs`). A failure is never kept. After a merge, test the merged result once: only what neither side has tested with the same content runs. From a machine of another kind only tests count that reach no file, clock or driver.
 A program that `tools/bones` keeps is not built again after a change to `tools/bake.sh` or `tools/wasm/held/*.o` alone: build it once by hand.
 "Too slow" is not "wrong": what only measures time is tried once more, alone, and the last line names it. When another package changes, only a sample of `cast`'s characters and clothes runs; `figure` by name, `all` and `--fresh` run every one.
 No suite tries the text recipes inside the examples of our guides, only the code round them: build such a recipe once yourself.
