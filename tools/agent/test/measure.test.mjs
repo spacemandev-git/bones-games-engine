@@ -68,6 +68,6 @@ test('the guard names what got worse and by how much', () => {
   assert.deepEqual(worse(was, now(105, 4.7)), []); assert.deepEqual(worse(was, now(50, 1)), []); const [b, ...more] = worse(was, now(120, 4)); assert.deepEqual([b.name, b.was, b.now, b.by, b.more, more.length], ['a: draws', 100, 120, 20, 5, 0]); assert.deepEqual(worse(was, now(100, 5, 1)).map(b => b.name), ['a: ms of the processor', 'a: passes'])
   // Every number stands in what the profiler really says.
   const frame = [0, 0, 5, 12345, 2500000, 9, 3, 40, [1.5, 2], [[0, 0, 4000, 0]]], raw = { frames: [frame, frame], names: ['step'], slots: { 0: 'scene', 1: 'post' }, rss: 1e8 }, text = profiled(digest(raw), 'x', raw), got = Object.fromEntries(Object.entries(READ).map(([n, r]) => [n, read(text, r)]))
-  assert.deepEqual(got, { draws: 12000, triangles: 2500000, passes: 9, 'heap allocations': 40, 'ms of the processor': 5, 'ms of the graphics card': 3.5 }, text)
+  assert.deepEqual(got, { draws: 12345, triangles: 2500000, passes: 9, 'heap allocations': 40, 'ms of the processor': 5, 'ms of the graphics card': 3.5 }, text)
   assert.deepEqual(Object.values(JSON.parse(readFileSync(join(ROOT, 'tools/test/numbers.json'), 'utf8'))).filter(k => Object.keys(k).length > 12), [])
 })
