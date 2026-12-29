@@ -104,11 +104,11 @@ const last = n => n.split('.').at(-1), ownerOf = x => x.name.includes('.') ? x.n
 /// Games that only test, measure or make things say nothing about what a game needs.
 const TESTS = /test|fuzz|bench|_lab|_tool|_api|tables|walkers|visitor|planted|session_cost|^same$|^graft_/
 /// Which names a text uses: `.name` for what follows a dot, `pkg.name` for what a package's name stands before, `pkg.Name {` for
-/// what is filled in by hand.
+/// what is filled in by hand, `pkg.Name {field` with which fields.
 /// Which names a source uses: `.name`, `first.name`, `first.name.next`, and `before>name` for a name with what stands before its dot.
 /// `holds` learns what a name is said to be: `k: kit.Kit` and `let l = kit.Level.open(` make `k` a name for kit.Kit and `l` one for kit.Level.
 function uses(text, into, holds, pkg) {
-  const seen = new Set(); for (const m of text.matchAll(/(?<![\w.])(\w+)?((?:\.[A-Za-z_]\w*)+)/g)) { const parts = m[2].slice(1).split('.'); let before = m[1]; for (const p of parts) { seen.add('.' + p); if (before) seen.add(before + '>' + p); before = p } if (m[1]) { seen.add(m[1] + '.' + parts[0]); if (parts[1]) seen.add(`${m[1]}.${parts[0]}.${parts[1]}`) } } for (const m of text.matchAll(/(?<![\w.])(\w+\.[A-Z]\w*) \{/g)) seen.add(m[1] + ' {')
+  const seen = new Set(); for (const m of text.matchAll(/(?<![\w.])(\w+)?((?:\.[A-Za-z_]\w*)+)/g)) { const parts = m[2].slice(1).split('.'); let before = m[1]; for (const p of parts) { seen.add('.' + p); if (before) seen.add(before + '>' + p); before = p } if (m[1]) { seen.add(m[1] + '.' + parts[0]); if (parts[1]) seen.add(`${m[1]}.${parts[0]}.${parts[1]}`) } } for (const m of text.matchAll(/(?<![\w.])(\w+\.[A-Z]\w*) \{/g)) { seen.add(m[1] + ' {'); const at = m.index + m[0].length; for (const { text: t } of members(text.slice(at, close(text, at - 1) - 1))) { const f = /^\w+(?=:)/.exec(t); if (f) seen.add(`${m[1]} {${f[0]}`) } }
   for (const k of seen) into.set(k, (into.get(k) ?? 0) + 1)
   if (holds) for (const m of text.matchAll(/\b([a-z_]\w*)(?:: (?:mut |move )?| = )((?:[a-z]\w*\.)?[A-Z]\w*)\b/g)) { const t = m[2].includes('.') ? m[2] : pkg ? `${pkg}.${m[2]}` : ''; if (t) { if (!holds.has(t)) holds.set(t, new Set()); holds.get(t).add(m[1]) } }
 }
@@ -381,7 +381,7 @@ function full(x, most = FULL) {
     // In full when it fits. Else what games use most keeps its comment, in the order of the source, and the rest is told shortly: fields a third, calls the rest.
     cut = wide + out.join('\n').length > most; const told = new Set(), level = new Map(fns.map(y => [y, cut ? 1 : 3]))
     if (cut) {
-      const { games } = all(), often = f => games.get('.' + f.name) ?? 0; let size = shown.reduce((n, f) => n + (f.dim ? f.name : field(f, 24)).length + 2, 0)
+      const { games } = all(), often = f => (games.get(`${name} {${f.name}`) ?? 0) * 1000 + (games.get('.' + f.name) ?? 0); let size = shown.reduce((n, f) => n + (f.dim ? f.name : field(f, 24)).length + 2, 0)
       for (const f of [...shown].filter(f => f.doc && !f.dim).sort((a, b) => often(b) - often(a))) { const more = first(f.doc, 90).length + 12; if (size + more > (every.length ? most / 3 : most - 400)) break; told.add(f); size += more }
       size = out.join('\n').length + size + fns.reduce((n, y) => n + last(y.name).length + 2, 0)
       const by = [...fns].sort((a, b) => b.games - a.games || b.use - a.use), raise = (l, to) => { for (const y of l) { const more = row(y, to).length + 3 - (to === 2 ? last(y.name).length + 2 : row(y, 2).length + 3); if (level.get(y) === to - 1 && size + more <= most - 300) { level.set(y, to); size += more } } }

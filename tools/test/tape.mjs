@@ -3,7 +3,7 @@
 // engine/rhi/host.blood declares: a call missing there would read a text from memory that holds something else by now.
 import { readFileSync } from 'node:fs'; import { join } from 'node:path'
 const root = join(import.meta.dirname, '../..'), read = f => readFileSync(join(root, f), 'utf8')
-const host = read('engine/rhi/web/host.js'), table = /\bHOLDS = \{([^}]*)\}/.exec(host)?.[1], answers = /\bANSWERS = \{(.*)\}\n/.exec(host)?.[1]
+const host = read('engine/rhi/web/host.js'), table = /\blet tape = .*?\bHOLDS = \{([^}]*)\}/.exec(host)?.[1], answers = /\bANSWERS = \{(.*)\}\n/.exec(host)?.[1]
 if (!table || !answers) throw Error('host.js: HOLDS or ANSWERS not found')
 const holds = Object.fromEntries([...table.matchAll(/(\w+): \[([\d, ]+)\]/g)].map(m => [m[1], m[2].split(',').map(Number)])), answered = new Set([...answers.matchAll(/(\w+): (?:\([^)]*\)|\w+) =>/g)].map(m => m[1]))
 // The arguments as the wasm module hands them over: a slice is an address and a length, everything else one value. KIND: how HOLDS may write a slice of such

@@ -15,7 +15,7 @@ const REFUSED = {
 const LABELS = 'pictures that name what they show (`Frame.labels`), which need WebGPU', WORDS = 'made here, but with other words put into its text'
 /// Made neither way here. What is called `known…` and nothing else tells the same as `LABELS`.
 const APART = {
-  'engine/gfx/labels.blood': LABELS, 'engine/gfx/twin.blood': LABELS, 'engine/sky/sky.blood:front_rim': LABELS,
+  'engine/gfx/known.blood': LABELS, 'engine/gfx/labels.blood': LABELS, 'engine/gfx/twin.blood': LABELS, 'engine/sky/sky.blood:front_rim': LABELS,
   'engine/gfx/textures.blood:dent_astc': '`dent` with another swizzle, for a picture packed for phones',
   'engine/press/kernel.blood': 'textures are packed only where there are compute shaders', 'engine/press/read.blood': 'for native tools and tests', 'engine/rays/shaders.blood': 'rays traced by the card, native only',
   'engine/mat/screen.blood': WORDS, 'engine/mat/surface.blood': WORDS, 'engine/terrain/wgsl.blood:bake': WORDS, 'engine/water/clip_wgsl.blood:main': WORDS,
@@ -71,7 +71,9 @@ async function open(computes, software = 0) {
 const few = [...new Map([...await open(false), ...await open(false, 1)].map(m => [`${m[1]}\n${m[0]}`, m])).values()], whole = await open(true)
 /// Every way into a shader that stands in the engine's sources: file, name, whether it computes, and how its text goes on, up to where Blood puts something in.
 const files = execFileSync('git', ['ls-files', '-co', '--exclude-standard', 'engine'], { encoding: 'utf8' }).split('\n').filter(f => /\.(blood|wgsl)$/.test(f) && !/_tests\.blood$|^engine\/(wgsl\/|rhi\/weighs)/.test(f)), ways = []
-for (const f of files) { const s = readFileSync(f, 'utf8'); for (const m of s.matchAll(/@(vertex|fragment|compute)\b[^"\n]*?\bfn (\w+)\(/g)) ways.push({ f, name: m[2], computes: m[1] === 'compute', text: bare(s.slice(m.index, m.index + 400).split(/[$"\\]/)[0].replace(/\/[^\n]*$/, '')).trim() }) }
+/// What `rhi.shader` keeps only for who says one of the words (engine/rhi/wanted.blood): not in the text by which a way is found, and then each for itself.
+const IF = /\/\/#if ([^\n"$]*)\n([^]*?)\/\/#end if/g, asked = []
+for (const f of files) { const all = readFileSync(f, 'utf8'), s = all.replace(IF, ''); if (!/^engine\/rhi\//.test(f)) for (const [, words, t] of all.matchAll(IF)) asked.push({ f, words, text: bare(t.split(/[$"\\]/)[0].replace(/\/[^\n]*$/, '')).trim() }); for (const m of s.matchAll(/@(vertex|fragment|compute)\b[^"\n]*?\bfn (\w+)\(/g)) ways.push({ f, name: m[2], computes: m[1] === 'compute', text: bare(s.slice(m.index, m.index + 400).split(/[$"\\]/)[0].replace(/\/[^\n]*$/, '')).trim() }) }
 const holds = (list, w) => list.some(([, e, t]) => e === w.name && t.includes(w.text))
 
 /// Where a shader stands: file and entry point.
@@ -86,6 +88,7 @@ for (const l of LOOKS) if (/^game\b/m.test(readFileSync(join(LIB, `${l}.style`),
 bad.push(...worse)
 if (!sprites) bad.push('without WebGPU no particle of `vfx` comes to be drawn: engine/motes in wgsl.wasm answers with nothing')
 const unknown = new Map(); for (const w of ways) if (!/^known(_|$)/.test(w.name) && !holds(few, w) && !holds(whole, w)) { const k = [`${w.f}:${w.name}`, w.f].find(k => APART[k]); if (k) used.add(k); else unknown.set(w.f, [...unknown.get(w.f) ?? [], w.name]) }
+for (const { f, words, text } of asked) if (![...few, ...whole].some(([, , t]) => t.includes(text))) bad.push(`${f}: nobody makes a shader with the part \`//#if ${words}\`, ${text.slice(0, 60)} …. Make one in games/webgl2_lab/lab.blood`)
 for (const [f, e] of unknown) bad.push(`${f}: nobody makes ${e.join(', ')}. Make it in games/webgl2_lab/lab.blood, or say in tools/test/webgl2.mjs why not`)
 for (const k of [...Object.keys(REFUSED), ...Object.keys(APART)]) if (!used.has(k)) bad.push(`tools/test/webgl2.mjs excuses ${k}, and there is no need`)
 for (const b of bad) console.error(b)
