@@ -55,14 +55,15 @@ done
 chmod -R u+w "$o"
 node tools/library-files.mjs "games/$g/assets" "$o"
 tools/bake.sh "games/$g/assets" "$o"
-# Things to wear travel zipped, and the page opens them (`file_open` in engine/rhi/web/host.js).
-find "$o" -name '*.worn' -exec sh -c 'for f; do gzip -9nc "$f" > "$f.gz" && mv "$f.gz" "$f"; done' _ {} +
+# Things to wear and what the levels worked out beforehand travel zipped, for few hosts zip files of unknown kinds; the page opens them (`file_open` in engine/rhi/web/host.js).
+find "$o" \( -name '*.worn' -o -name '*.scene.baked' \) -exec sh -c 'for f; do gzip -9nc "$f" > "$f.gz" && mv "$f.gz" "$f"; done' _ {} +
 # A model that is worn went into its ready thing, and this build has nothing that could read it.
 case " $BONES_WITHOUT " in *" models "*) find "$o" -name '*.worn' | while read -r f; do case $f in *.txt.worn | *.txt.*.worn) ;; *) rm -f "${f%.worn}" ;; esac; done ;; esac
 rm -f "$o"/fonts/*.ttf; [ -d "games/$g/assets/fonts" ] && cp -R "games/$g/assets/fonts" "$o/" || true
 node tools/web-fonts.mjs "$g" "$o"
 node tools/web-styles.mjs "$g" "$o"
 [ -n "${BONES_COMMENTS:-}" ] || node tools/wasm/lean.mjs --page "$o"
+[ -n "${BONES_PACKED:-}" ] || node tools/web-kept.mjs "$o" # plays the finished game, so all its files have to be there; tools/pack.sh does it with the files that it packs
 node tools/web-version.mjs "$o" # last, for it counts what the lines above wrote
 chmod -R u+rwX,go+rX "$o" # programs in Blood write files for their own user only; a web server is often another
 echo "DELIVERY: $o ($(wc -c < "$o/game.wasm" | tr -d ' ') bytes of wasm$([ -z "$threads" ] || echo ", for several threads"))"
