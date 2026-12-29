@@ -32,6 +32,53 @@ pub struct Grasp {
     /// Swells the light of a staff, 1 is at rest.
     pub light: f32 = 1.0
 }
+/// Something long in both hands: a pick, a pole, a rifle. One hand has it, as it has whatever a game draws at `Actor.joint("grip_r")` with +Y along the thing, and the
+/// other stays on it in every move, pose and walk, as far as the arm reaches. `Actor.lead` takes it along a path.
+@derive(Copy) pub struct BothHands {
+    /// The hand that has it: 0 left, 1 right.
+    pub hand: u64 = 1
+    /// Metres along the thing from that hand to the other one; below 0 towards its lower end.
+    pub other: f32 = -0.30
+    /// How much the other hand is on it just now.
+    on: f32 = 0.0
+}
+/// How far a hand is closed, or below 0 when the move says it.
+fn Actor.grip(a: Actor, s: u64) -> f32 {
+    if a.cast.grip[s] >= 0.0 { return a.cast.grip[s] }
+    if a.both is .Some(t) { if s == t.hand || t.on > 0.5 { return 0.9 } }
+    -1.0
+}
+/// Where a thing in that hand lies in the bind pose.
+fn Actor.grip_place(a: Actor, s: u64) -> anim.Xf {
+    for q in a.cast.sockets { if q.name == ["grip_l", "grip_r"][s] { return a.cast.rig.place(a.cast.rig.world, q.joint).mul(q.at) } }
+    a.cast.fists[s]
+}
+fn Actor.hold_both(mut a: Actor, move t: BothHands, dt: f32) {
+    let r = a.cast.rig
+    let (s, o) = (std.num.min(t.hand, 1), 1 - std.num.min(t.hand, 1))
+    let (h, firm, both) = (Hold {}, 0.0f32, true)
+    for p in a.playing { if p.path.points.len() > 0 {
+        h = p.path.at(p.t).0
+        firm = h.firm * anim.smooth(0.0, 1.0, p.w)
+        both = p.ending || h.now == .Hilt
+    } }
+    if firm > 0.0 {
+        let chest = r.of(anim.CHEST).to_u64()
+        let place = a.facing(s, h.at.scale(r.hip_height / 0.93).add(a.world[chest].p.sub(r.world[chest].p)), h.up)
+        let x = a.wrist_for(s, place, a.cast.fists[s])
+        anim.hand_to(r, mut a.pose, mut a.world, s.to_u32(), x.p, .Some(x.q), firm)
+        clear_elbow(r, mut a.pose, mut a.world, a.cast.limbs, s, firm, mut a.swung)
+    }
+    t.on = (t.on + (if both { dt } else { -dt }) / 0.18).clamp(0.0, 1.0)
+    let thing = a.riding(a.hand(s), a.grip_place(s))
+    let x = a.wrist_for(o, up_bar(thing, t.other, math.Quat.IDENTITY), a.grip_place(o))
+    let w = anim.smooth(0.0, 1.0, t.on)
+    if w > 0.0 {
+        anim.hand_to(r, mut a.pose, mut a.world, o.to_u32(), x.p, .Some(x.q), w)
+        clear_elbow(r, mut a.pose, mut a.world, a.cast.limbs, o, w, mut a.swung)
+    }
+    a.both = .Some(t)
+}
 /// `x`, which lies at that place in the bind pose, carried along by joint `j`.
 fn Actor.riding(a: Actor, j: u64, x: anim.Xf) -> anim.Xf {
     let b = a.cast.rig.world[j]
@@ -88,8 +135,9 @@ fn Actor.weapon_at(a: Actor, w: u64) -> anim.Xf {
     let j = a.cast.weapons[w].joint.to_u64()
     a.world[j].mul(a.cast.rig.world[j].inverse()).mul(a.cast.weapons[w].home)
 }
-fn Actor.carry(mut a: Actor, at: anim.Xf) {
+fn Actor.carry(mut a: Actor, at: anim.Xf, dt: f32) {
     let n = a.cast.weapons.len()
+    if a.both is .Some(t) && a.grasp.out.is_empty() && a.cast.rig.is_humanoid() { a.hold_both(t, dt) }
     // Nothing to carry, or no `Fighter` that says how.
     if n == 0 || a.grasp.out.len() < n { return }
     let r = a.cast.rig
