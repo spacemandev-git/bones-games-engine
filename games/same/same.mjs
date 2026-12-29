@@ -13,9 +13,11 @@ const TICKS = { heap: 120, arena: 60, rubble: 300, logic: 1260, water: 320, nav:
 
 function wasm(name, how, ticks, every) {
   const m = new WebAssembly.Module(readFileSync('build/web/same/game.wasm'))
-  const none = {}
-  for (const i of WebAssembly.Module.imports(m)) (none[i.module] ??= {})[i.name] = () => { throw new Error(`${i.name} is not there`) }
-  const e = new WebAssembly.Instance(m, none).exports
+  // The file that players get brings no memory of its own, so that threads can share it. Here nobody helps: one thread does it all.
+  const given = {}, memory = new WebAssembly.Memory({ initial: 512, maximum: 65536, shared: true })
+  for (const i of WebAssembly.Module.imports(m)) (given[i.module] ??= {})[i.name] = i.kind === 'memory' ? memory : () => { throw new Error(`${i.name} is not there`) }
+  const e = new WebAssembly.Instance(m, given).exports
+  e.__wasm_call_ctors?.()
   const nameOf = id => { let s = ''; for (let i = 0n, c; (c = e.same_name(id, i)); i++) s += String.fromCharCode(Number(c)); return s }
   let id = 0n
   while (nameOf(id) !== name) if (nameOf(id++) === '') throw new Error(`no scenario called ${name}`)
@@ -24,7 +26,7 @@ function wasm(name, how, ticks, every) {
   e.same_drop(h0)
   const [h, all] = run(ticks)
   for (let i = 0; i <= Math.floor(ticks / every); i++) console.log(`${i * every} ${BigInt.asUintN(64, e.same_at(h, BigInt(i)))}`)
-  console.error((all - setup) / Math.max(ticks, 1), e.memory.buffer.byteLength)
+  console.error((all - setup) / Math.max(ticks, 1), (e.memory ?? memory).buffer.byteLength)
 }
 const args = process.argv.slice(2)
 if (args[0] === 'wasm') { wasm(args[1], args[2], +args[3], +args[4]); process.exit(0) }
