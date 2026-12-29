@@ -144,8 +144,10 @@ static void make_target(void) { TexRec *r = T[TEX].n > 1 ? T[TEX].p[1] : calloc(
 static int painted;
 // Android takes a window away at any moment, and wgpu ends the program when it shall set up one that is gone. Such a surface shows nothing until `bones_gpu_move` brings another.
 #if defined(__ANDROID__)
+void bones_pipes_keep(void); static void pipes_keep(void) { bones_pipes_keep(); } // pipes_android.c
 static int gone(void) { WGPUSurfaceCapabilities k = { 0 }; int none = wgpuSurfaceGetCapabilities(S, A, &k) != WGPUStatus_Success || !k.formatCount; wgpuSurfaceCapabilitiesFreeMembers(k); return none; }
 #else
+static void pipes_keep(void) {}
 static int gone(void) { return 0; }
 #endif
 static void config_surface(void) { if (!S || gone()) return; WGPUSurfaceConfiguration c = { .device = D, .format = SF, .usage = WGPUTextureUsage_RenderAttachment | (painted ? 0 : WGPUTextureUsage_CopyDst), .width = W, .height = H, .alphaMode = WGPUCompositeAlphaMode_Auto, .presentMode = WGPUPresentMode_Fifo }; wgpuSurfaceConfigure(S, &c); }
@@ -216,7 +218,7 @@ static int32_t open_card(uint32_t kind, void *display, void *window, uint32_t w,
   if (!wgpuInstanceEnumerateAdapters(i, NULL, NULL)) return -1; // asked for a surface now, wgpu would end the program
   WGPUSurface s = surface_of(kind, display, window); int32_t r = s ? start(s, w, h) : -12; if (!r) greet(); return r; }
 // The old window goes, or a new one comes: device, pipelines and pictures stay as they are.
-int32_t bones_gpu_move(uint32_t kind, void *display, void *window) { if (S) { if (D) wgpuSurfaceUnconfigure(S); wgpuSurfaceRelease(S); S = NULL; } if (!window) return 0;
+int32_t bones_gpu_move(uint32_t kind, void *display, void *window) { if (S) { if (D) wgpuSurfaceUnconfigure(S); wgpuSurfaceRelease(S); S = NULL; } if (!window) { pipes_keep(); return 0; }
   if (!D || lost || !(S = surface_of(kind, display, window))) return -12; if (gone()) { wgpuSurfaceRelease(S); S = NULL; return -12; } config_surface(); return 0; }
 // A size of nothing (a window rolled up) keeps the last one.
 void bones_gpu_resize(uint32_t w, uint32_t h) { if (!D || !w || !h || (fit(w) == W && fit(h) == H)) return; W = fit(w); H = fit(h); config_surface(); make_target(); }
@@ -592,6 +594,6 @@ void bones_gpu_write_buffer_f32(uint32_t b, uint32_t off, const float *p, size_t
 void bones_gpu_write_buffer_u32(uint32_t b, uint32_t off, const uint32_t *p, size_t n) { bones_gpu_write_buffer(b, off, (const uint8_t *)p, n * 4); }
 void bones_gpu_write_texture_f32(uint32_t t, const uint32_t *r, size_t rn, const float *p, size_t n) { bones_gpu_write_texture(t, r, rn, (const uint8_t *)p, n * 4); }
 // Before anything opens a window, so that the platform has a card to open it for.
-static void idle(void) { if (D && !lost) { mark(); poll_gpu(1); } }
+static void idle(void) { if (D && !lost) { mark(); poll_gpu(1); pipes_keep(); } }
 __attribute__((constructor)) static void hand_over(void) { bones_plat_card(open_card, bones_gpu_resize, bones_gpu_size, bones_gpu_lost, bones_gpu_present); bones_plat_card_move(bones_gpu_move); bones_plat_card_idle(idle); }
 // The calls whose names begin with `bones_gpu_video_` are in film.c.
