@@ -8,7 +8,7 @@ import { ROOT, Refusal, nearest } from './core.mjs'
 import { empty } from './empty.mjs'
 
 /// The parts. `code`: lines of the game's own file; `scene`: entities of its scene; `also`: what the page tells beside its game;
-/// `rows`: rows of the page's table by their first cell; `words`: what an idea says when it needs the part.
+/// `play`: rows of the page about play; `rows`: rows of the page's table by their first cell; `words`: what an idea says when it needs the part.
 export const PARTS = [
   { name: 'person', about: 'another person: walks up and down, stands and waves when the hero comes near. Ready people, a look of your own, people of the scene who talk',
     code: /friend|Another person|anim\.HumanDesc/, scene: /^entity friend/, also: /talker|LOOK|Game\.dress/, rows: ['another person'], words: /friend|villager|npc|people|person|keeper|guard|talk|merchant|child|baker|smith|witch|knight/ },
@@ -31,7 +31,7 @@ export const PARTS = [
   { name: 'things', about: 'things in the world: plain shapes, a prefab and its copies, ready models, your own models, houses, water', scene: /prefab wall|of=wall|^entity (lamp|well|yard)/, rows: ['a thing in the world'], words: /house|wall|tree|rock|barrel|crate|box|tower|bridge|water|lake|river|model|garden|village|castle|cave|room/ },
   { name: 'land', about: 'the land and what grows on it; the ground under a point, the way on foot round walls, whether a wall hides something', scene: /terrain |cover |plants |along the line/, also: /level\.height|level\.way|level\.hides/, rows: [], words: /hill|mountain|island|forest|meadow|desert|path|maze|hide|sneak|stealth/ },
   { name: 'camera', about: 'the camera line, where it looks at the start, a shake, where the player looks from', code: /camera:|rig\.face|rig\.heading|hero\.hidden/, also: /shake|view\.eye/, rows: [], words: /camera|shake|zoom|aim|shoot/ },
-  { name: 'foes', about: 'traps and moving platforms of the scene, and what touches them', also: /tagged\(/, rows: [], words: /foe|enemy|enemies|trap|spike|platform|monster|danger|hurt|chase|patrol|guard/ },
+  { name: 'foes', about: 'somebody who comes after you, a warning, a blow that is felt, lives; traps and moving platforms of the scene', rows: [], play: /comes after|warning|blow|trap|lives/, words: /foe|enemy|enemies|trap|spike|platform|monster|danger|hurt|chase|patrol|guard/ },
 ]
 /// Other words for a part.
 const SAME = { inventory: 'screens', abilities: 'screens', wheel: 'screens', cooldown: 'screens', bars: 'screens', bag: 'screens', shop: 'screens', skills: 'screens', window: 'screens', people: 'person', npc: 'person', friend: 'person', animals: 'animal', pet: 'animal', dog: 'animal', move: 'moves', pose: 'moves', gesture: 'moves', pickup: 'carry', pickups: 'carry', take: 'carry', gate: 'door', hold: 'door', rule: 'rules', tests: 'rules', test: 'rules', sound: 'sounds', music: 'sounds', song: 'sounds', effect: 'effects', decal: 'effects', sparks: 'effects', smoke: 'effects', lamp: 'light', lamps: 'light', lights: 'light', sky: 'light', hour: 'light', weather: 'light', hud: 'words', text: 'words', note: 'words', ui: 'words', save: 'end', best: 'end', score: 'end', key: 'keys', input: 'keys', mouse: 'keys', thing: 'things', models: 'things', model: 'things', scene: 'things', ground: 'land', terrain: 'land', way: 'land', shake: 'camera', view: 'camera', traps: 'foes', enemies: 'foes', enemy: 'foes', platforms: 'foes' }
@@ -110,6 +110,7 @@ export function part(kind, p, own = 'my_game') {
   if (scene) out.push('`assets/world.scene`:', fence('text', scene))
   if (p.tests) out.push(`\`${own}_tests.blood\`:`, fence('blood', s.tests))
   for (const r of p.rows) out.push(`**${r}**: ${s.rows.get(r)}`)
+  if (p.play) out.push('The shade of the empty game hunts, warns and strikes already: `Round.hunt`, `Game.lurk` and the lines behind `let to =`. Another foe, in the same places:', ...[...page('play').matchAll(/^\| (?!You want|---)(.+?) \| (.+) \|$/gm)].filter(m => p.play.test(m[1])).map(m => `**${m[1]}**: ${m[2]}`))
   return { name: p.name, about: p.about, text: out.join('\n').replaceAll(s.name, own) }
 }
 /// The parts that some words name: by their names, by other words for them, and the nearest for a word that is neither.
@@ -148,6 +149,8 @@ export function rest(kind, had, calls) {
 export function wanted(idea, most = PARTS.length) {
   const w = idea.toLowerCase(); return PARTS.map(p => [p, (w.match(new RegExp(`\\b(?:${p.words.source})`, 'g')) ?? []).length]).filter(x => x[1]).sort((a, b) => b[1] - a[1]).slice(0, most).map(x => x[0])
 }
+/// What must be there before a game counts as done: the rules of play, as the pages of all kinds end with them. All of it: `bones guide play`.
+export const rules = () => /^## Before it counts as done\n([^]*?)\n\n## /m.exec(page('play'))[1]
 /// What every game adds for the playtest and for its maker: the lines of the whole game that say where to walk and what to reach.
 const goals = s => pick(s.main, /agent\.(marker|goal)\(/).split('\n').filter(l => !/^fn |^}$/.test(l)).map(l => l.slice(4)).join('\n')
 /// The short page of a kind: its empty game whole, the lines for the playtest, and the parts by name. `own` is the game's name, `made` says that it stands there already,
@@ -183,6 +186,10 @@ ${goals(s).replaceAll(s.name, own)}
 All you need in one call: \`tools/bones guide ${kind} animal door light\`; every further call brings its wrapping again. Behind each stands how many letters it is; all ${PARTS.length} in one call are ${parts(kind, PARTS.map(p => p.name), own).length}.
 ${sizes.join('\n')}
 
-They are cut from one whole game, "${s.title}": \`tools/bones guide ${kind} --whole\` is that game on one page (${page(kind).trim().length} letters), \`node skills/bones/game.mjs ${kind} ${s.name}\` writes it.
+## Before it counts as done
+${rules()}
+How each is made, with its calls, and what makes a game dull: \`tools/bones guide play\`.
+
+The parts are cut from one whole game, "${s.title}": \`tools/bones guide ${kind} --whole\` is that game on one page (${page(kind).trim().length} letters), \`node skills/bones/game.mjs ${kind} ${s.name}\` writes it.
 For one call that is not here: \`tools/bones api kit.Level.take\`, several names in one call; by what it does: \`tools/bones api --find "shake the camera"\`.`
 }
