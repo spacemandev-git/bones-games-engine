@@ -2,10 +2,13 @@
 ///
 ///   RECIPE=file    recipes: one, or several with a line `=== name` before each. In a .blood file the text between """ counts
 ///   WHO=ranger     a ready character or creature instead
-///   FILE=a.glb     a rigged model from elsewhere instead; MAP=file says which joint is which, HEIGHT=1.8 how tall it is
+///   FILE=a.glb     a rigged model from elsewhere instead, with all its levels, or a kept figure, a.cast; MAP=file says which joint is which, HEIGHT=1.8
+///                  how tall it is. Several with | between, and as many in MAP
 ///   OWN=1          with FILE: it keeps its own skeleton and clips, and a move is the name of one or what it is for: idle, walk, run, attack, hit, die
-///   LEARN=a.glb    the first character does the moves of this file, by their names or, as `learned`, the one that LEARN_CLIP names or the first; LEARN_MAP=a.map
-///   EXPORT=a.glb   writes the first character as glTF, with the clips in MOVES
+///   LEARN=a.glb    the first character does the moves of this file, by their names or, as `learned`, the one that LEARN_CLIP names or the first; LEARN_MAP=a.map. A .txt
+///                  holds recipes of `anim.describe`: one, or several with a line `=== name` before each
+///   EXPORT=a.glb   writes the first character as glTF, with the clips in MOVES; LODS=1: with all levels
+///   KEEP=a.cast    writes it as a kept figure, with the moves its file brought along; JPEG=92 is how well its colours are kept, 0 for exactly
 ///   OUT=file.png   draws every view of CELLS side by side, each as large as BONES_SIZE, and quits
 ///   CELLS=front:0:walk:0.5,back   view : level : move : seconds; `portrait` alone will do. `N/front` is the Nth recipe
 ///                  in place of a move, for judging a face: `face.laugh` or `face.smile*0.5+look_x*-1` (the words of `anim.Face.named`, `*` before a
@@ -117,39 +120,62 @@ fn Game.load(mut g: Game, list: [(str, str)]) -> str needs { rhi.Host } {
     }
     ""
 }
-/// Takes in a model from elsewhere and tells what became of its joints.
-fn Game.take_in(mut g: Game, path: str) needs { rhi.Host, plat.Plat } {
-    let name = ""
-    for w in path.split("/") { name = w.clone() }
-    // A browser has the file only some frames later; the window asks again.
-    let size = plat.Plat.file_size(g.asked)
-    if size == -1 && g.out.is_empty() { return }
-    let why = try {
-        if size < 0 { fail cast.Bad { why: "cannot read ${name}" } }
-        let bytes: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
-        let _ = plat.Plat.file_read(g.asked, mut bytes)
-        let m = model_in(path, bytes)?
-        let got = cast.adopt(m, name, cast.Adopt { map: file(setting("MAP", "")), height: number(setting("HEIGHT", "0"), 0.0) })?
-        for l in got.map.lines() { app.log("map\t${l}") }
-        for n in got.notes { app.log("note\t${n}") }
-        for a in got.moves { app.log("clip\t${a.name}\t${a.duration}") }
-        let c = got.cast
-        app.log("size\t${c.height}\t${c.rig.len()}\t${c.triangles(0)}")
-        g.models.push([g.batch.add(k) for k in c.models])
-        g.casts.push(c.clone())
-        g.kin.push(Kin { wild: false, at: 0 })
-        g.names.push(name.clone())
-        g.clips = got.moves.clone()
-        ""
-    } catch {
-        cast.Bad { why } => why
-        gltf.Error { message } => "${name}: ${message}"
+/// Takes in the models from elsewhere, one after the other, and tells what became of their joints.
+fn Game.take_in(mut g: Game) needs { rhi.Host, plat.Plat } {
+    let files = [f.clone() for f in setting("FILE", "").split("|")]
+    let maps = [f.clone() for f in setting("MAP", "").split("|")]
+    while g.asked != NOTHING {
+        let at = g.casts.len()
+        let path = files[at].clone()
+        let name = ""
+        for w in path.split("/") { name = w.clone() }
+        // A browser has the file only some frames later; the window asks again.
+        let size = plat.Plat.file_size(g.asked)
+        if size == -1 && g.out.is_empty() { return }
+        let why = try {
+            if size < 0 { fail cast.Bad { why: "cannot read ${name}" } }
+            let bytes: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
+            let _ = plat.Plat.file_read(g.asked, mut bytes)
+            let got = if path.ends_with(".cast") { kept_in(bytes)? } else { cast.adopt_lods(levels_in(path, bytes)?, name, cast.Adopt { map: if at < maps.len() { file(maps[at]) } else { "" }, height: number(setting("HEIGHT", "0"), 0.0) })? }
+            for l in got.map.lines() { app.log("map\t${l}") }
+            for n in got.notes { app.log("note\t${n}") }
+            for a in got.moves { app.log("clip\t${a.name}\t${a.duration}") }
+            let c = got.cast
+            app.log("size\t${c.height}\t${c.rig.len()}\t${std.text.join(["${c.triangles(i)}" for i in 0..c.models.len()], " / ")}")
+            g.models.push([g.batch.add(k) for k in c.models])
+            g.kin.push(Kin { wild: false, at })
+            g.names.push(name.clone())
+            if at == 0 { g.clips = got.moves.clone() }
+            g.casts.push(c.clone())
+            ""
+        } catch {
+            cast.Bad { why } => why
+            gltf.Error { message } => "${name}: ${message}"
+        }
+        g.asked = if why.is_empty() && at + 1 < files.len() { plat.Plat.file_open(files[at + 1]) } else { NOTHING }
+        if !why.is_empty() { give_up(why) }
     }
-    g.asked = NOTHING
-    if !why.is_empty() { give_up(why) }
 }
-/// A model of any kind, with the pictures that lie beside it.
-fn model_in(path: str, bytes: [u8]) -> geo.Model needs { plat.Plat } fails { gltf.Error } {
+/// A figure that `KEEP` wrote.
+fn kept_in(bytes: [u8]) -> cast.Adopted fails { cast.Bad } {
+    let o = cast.open(bytes)?
+    while !o.step()? {}
+    let k = o.finish()
+    cast.Adopted { cast: k.cast.clone(), map: "", moves: k.moves.clone() }
+}
+/// Every level of a model of any kind, the finest first, as many as a figure has.
+fn levels_in(path: str, bytes: [u8]) -> Vec<geo.Model> needs { plat.Plat } fails { gltf.Error } {
+    let out: Vec<geo.Model> = [model_in(path, bytes)?]
+    let e = std.text.ascii_lower_str(std.path.extension(path) ?? "")
+    if e != "glb" && e != "gltf" { return out }
+    for l in 1..std.num.min(gltf.levels(bytes)?, 3) {
+        let got = gltf.read(bytes, gltf.Options { level: l, files: beside(path, bytes)? })?
+        out.push(move got.model)
+    }
+    out
+}
+/// The pictures and other files that a model names and that lie beside it.
+fn beside(path: str, bytes: [u8]) -> Vec<gltf.File> needs { plat.Plat } fails { gltf.Error } {
     let files: Vec<gltf.File> = []
     for w in gltf.depends_any(path, bytes)? {
         let places: Vec<str> = [w.clone()]
@@ -159,6 +185,11 @@ fn model_in(path: str, bytes: [u8]) -> geo.Model needs { plat.Plat } fails { glt
             break
         } }
     }
+    files
+}
+/// A model of any kind, with the pictures that lie beside it.
+fn model_in(path: str, bytes: [u8]) -> geo.Model needs { plat.Plat } fails { gltf.Error } {
+    let files = beside(path, bytes)?
     let weight = bytes.len()
     for f in files { weight += f.bytes.len() }
     let got = gltf.read_any(path, bytes, gltf.Options { files })?
@@ -170,7 +201,7 @@ fn model_in(path: str, bytes: [u8]) -> geo.Model needs { plat.Plat } fails { glt
 fn Game.learn(mut g: Game, path: str) needs { plat.Plat } {
     let why = try {
         let .Some(bytes) = app.load_now(path) else { fail cast.Bad { why: "cannot read ${path}" } }
-        let got = g.casts[0].learn(model_in(path, bytes)?, file(setting("LEARN_MAP", "")))?
+        let got = if path.ends_with(".txt") { told_in(g.casts[0].rig, std.text.from_utf8_lossy(bytes))? } else { g.casts[0].learn(model_in(path, bytes)?, file(setting("LEARN_MAP", "")))? }
         let want = setting("LEARN_CLIP", got.moves[0].name)
         for l in got.map.lines() { app.log("map\t${l}") }
         for n in got.notes { app.log("note\t${n}") }
@@ -190,6 +221,40 @@ fn Game.learn(mut g: Game, path: str) needs { plat.Plat } {
     }
     if !why.is_empty() { give_up(why) }
 }
+/// The moves that a text tells, as recipes of `anim.describe`.
+fn told_in(rig: anim.Rig, text: str) -> cast.Learned fails { cast.Bad } {
+    let out = cast.Learned { moves: [], map: "" }
+    for q in recipes(text, "move") {
+        let clip = anim.describe(rig, q.1) catch { anim.Bad { why } => { fail cast.Bad { why: "${q.0}: ${why}" } } }
+        clip.name = q.0.clone()
+        out.moves.push(move clip)
+    }
+    if out.moves.is_empty() { fail cast.Bad { why: "the file tells no move: write a recipe such as \"0 idle; 0.4 arm_r up 80; 1 idle\"" } }
+    out
+}
+/// A person with all levels as a .glb file, the clips in each.
+fn levels_of(c: cast.Cast, moves: [str]) -> Vec<u8> fails { cast.Bad, gltf.Error } {
+    let near = c.export(moves)?
+    let out: Vec<geo.Model> = []
+    for i in 0..c.models.len() {
+        let m = if i == 0 { near.clone() } else { c.models[i].clone() }
+        if i > 0 { m.clips = near.clips.clone() }
+        m.name = c.name.clone()
+        gltf.turn(mut m)
+        out.push(m)
+    }
+    gltf.write_lods(out)?
+}
+/// Writes the first character as a file that a game loads: `cast.open`.
+fn Game.keep_in(mut g: Game, path: str) needs { plat.Plat } {
+    if g.kin[0].wild {
+        give_up("only people and figures from files are kept: an animal is made from its text in a moment")
+        return
+    }
+    let bytes = cast.keep(g.casts[0].clone(), g.clips, asset.Compact { jpeg: number(setting("JPEG", "92"), 92.0).to_u32() })
+    if plat.Plat.file_write(path, bytes) != 0 { give_up("cannot write ${path}") }
+    app.log("kept\t${g.casts[0].models.len()}\t${g.casts[0].rig.len()}\t${g.clips.len()}\t${bytes.len()}")
+}
 /// A character as a .glb file. The engine faces -Z, files face +Z: skeleton and clips are turned. The skin stays in its bind pose, so `cast.adopt`, `take`
 /// and a level read such a file as they read one that faces -Z.
 fn file_of(m: geo.Model) -> Vec<u8> fails { gltf.Error } {
@@ -204,7 +269,7 @@ fn Game.send_out(mut g: Game, path: str) needs { plat.Plat } {
         let wild = g.kin[0].wild
         if wild && moves.is_empty() { for n in ["stand", "walk", "run"] { moves.push(n.clone()) } }
         let m = if wild { g.beasts[0].export(moves)? } else { g.casts[0].export(moves)? }
-        let bytes = file_of(m)?
+        let bytes = if !wild && setting("LODS", "") == "1" { levels_of(g.casts[0], moves)? } else { file_of(m)? }
         if plat.Plat.file_write(path, bytes) != 0 { fail cast.Bad { why: "cannot write ${path}" } }
         app.log("wrote\t${if wild { g.beasts[0].triangles(0) } else { g.casts[0].triangles(0) }}\t${m.skeletons[0].joints.len()}\t${m.clips.len()}\t${bytes.len()}")
         ""
@@ -306,8 +371,8 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat } {
     let list: Vec<(str, str)> = []
     let from = setting("FILE", "")
     if !from.is_empty() {
-        g.asked = plat.Plat.file_open(from)
-        if setting("OWN", "") == "1" { g.take_own(from) } else { g.take_in(from) }
+        g.asked = plat.Plat.file_open(from.split("|")[0])
+        if setting("OWN", "") == "1" { g.take_own(from) } else { g.take_in() }
     } else if app.env("RECIPE") is .Some(path) {
         g.text = file(path)
         list = recipes(g.text, "it")
@@ -330,6 +395,12 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat } {
         g.app.quit = true
         return g
     }
+    let keep = setting("KEEP", "")
+    if !keep.is_empty() && !g.kin.is_empty() {
+        g.keep_in(keep)
+        g.app.quit = true
+        return g
+    }
     if (g.kin.is_empty() && g.asked == NOTHING) || (!why.is_empty() && !g.out.is_empty()) {
         g.app.quit = true
         return g
@@ -340,6 +411,10 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat } {
             let why = try {
                 if k.wild {
                     check_beast(g.beasts[k.at], g.names[i], list[i].1.contains("painted") || list[i].1.contains("real"), setting("MOVES", ""))
+                    continue
+                }
+                if i >= list.len() {
+                    check(g.casts[k.at], g.casts[k.at], g.names[i], 0.0, "")
                     continue
                 }
                 check(cast.build(list[i].0, list[i].1, cast.Options { seed: i.to_u32() + 1, whole: true })?, g.casts[k.at], g.names[i], cast.from_text(list[i].0, list[i].1, cast.Options {})?.heads(), setting("MOVES", ""))
@@ -432,6 +507,14 @@ fn shot(a: cast.Actor, view: str) -> Shot {
         "other" => s.turn = -90.0
         "back" => s.turn = 180.0
         "three" => s.turn = 38.0
+        "behind" => {
+            s.turn = 142.0
+            s.up = 0.24
+        }
+        "top" => {
+            s.turn = 30.0
+            s.up = 1.30
+        }
         "portrait" => {
             s.turn = 26.0
             s.to = eyes.add(math.Vec3.new(0.0, -head * 0.08, 0.0))
@@ -572,7 +655,7 @@ fn Game.live(mut g: Game) needs { rhi.Host, plat.Plat } {
             }
         }
     } }
-    if g.asked != NOTHING { if setting("OWN", "") == "1" { g.take_own(setting("FILE", "")) } else { g.take_in(setting("FILE", "")) } }
+    if g.asked != NOTHING { if setting("OWN", "") == "1" { g.take_own(setting("FILE", "")) } else { g.take_in() } }
     if g.kin.is_empty() { return }
     if !g.guest.is_empty() {
         g.live_own()
