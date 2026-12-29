@@ -4,6 +4,9 @@
 - `ui`: a quiet button that lies straight on the world is drawn in the theme's colour for marks with a rim, as `scene_text` is, so it can be read on any ground. In a panel it is as before.
 - `ui`: the slider for the size of the interface goes from 50 % to 150 % and acts when it is let go. A size below 70 % is no longer forgotten.
 
+### Removed
+- The theme `old`, how Bones 0.7 drew the screens. A game with `theme: "old"` or `"old Timber"` says that there is no such theme and gets the first one: name one of today's, or leave the line out for the one that suits the game. In a theme of your own take out the line `old false` or `old true`, which `ui.Theme.text` wrote.
+
 ### Added
 - `.ui`: `right=NAME` for the places of a grid, told by `did(NAME)`, and `over=NAME`, told by the new `ui.Screens.over(NAME)`: which row the pointer is on.
 - `ui.Screens.choose(screen, name, row)` and `ui.Screens.write(screen, name, text)`: the game chooses the first row of a list, or empties the field of a chat.
