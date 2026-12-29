@@ -148,14 +148,15 @@ Tried on 29 December 2026. Most of it was before the last faults were mended; wh
 | The tests of packages that need no card, 4441, built as WebAssembly and run in Node (`baea80921`, before the last mends) | 4181 passed, 90 failed, 170 cannot be judged this way |
 
 Of the 90 that failed, 74 failed on Linux too. 13 failed only because they were built for the browser, which leaves those parts out on purpose: ten of the package `agent` pass in Blood's interpreter, three about gamepads in `ui` pass as a native program on this PC.
-The last three are the pages of `games/ui_demo`. Why they failed there is not known; as native programs they pass after the last mends, see above.
+The last three are the pages of `games/ui_demo`: in a browser that demo has no words for "no gamepad answers" (`ui.pad_none`). Nothing else on its pages was wrong, in any theme or language, and as native programs they pass.
 Of the 170, 111 need sockets, processes, signals or temporary folders, 46 call C, and 13 were not started, for they need real threads or start programs of others.
 
-**A game in a folder of its own, with this PC's card** (`tools/agent/test/place.test.mjs`, long cases, `e28d20bb8`). It ran once.
+**A game in a folder of its own, with this PC's card** (`tools/agent/test/place.test.mjs`, long cases).
 
-- Passed: a new game, the paths that are refused, `bones go` and `go --web` (without the headers both play in the browser), a game made over MCP, and an engine that is untouched at the end.
-- Mended after that and not tried again: of several commands that started at the same moment in one session, one could end with `EPERM: operation not permitted, rename … by.json`. `bones check` failed so, and the lint, test, picture and playtest beside it were not judged.
-- Open: `bones play` with `hold W 1s` ended once at tick 67 and not at 61. Seven tries after that were right. What comes behind it in that case did not run: taking models and figures, and `pack`.
+- Passed (`e28d20bb8`): a new game, the paths that are refused, a game made over MCP, and an engine that is untouched at the end.
+- Passed after a mend (`4ec9e00ce`): `bones go` and `go --web` (without the headers both play in the browser), then test, lint, two checks, a picture and a playtest, all started at the same moment. Before, one of them could end with `EPERM: operation not permitted, rename … by.json`.
+- Passed after a mend (`84b813c55`): `run`, `play`, `look`, `state` and `stop`, taking a model and a figure, looking at them, and a new level. Before, a page ended together with `bones run` where the tools of one engine had started those of another, and `play` began a new game without a word.
+- Not possible there: `bones pack` for Linux, which is what it packs when no system is named. It needs libraries and programs of Linux.
 - Not possible without the headers: two native builds at once.
 
 **Native programs of `baea80921` on the Radeon RX 6600M**, built on another PC, one after the other. This was before the last mends, and has not been repeated since.
