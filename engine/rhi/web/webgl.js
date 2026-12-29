@@ -97,7 +97,7 @@ export async function open(canvas, plainly = false, timed = false) {
     for (const e of l) { if (e.ns < 0 && e.q && !torn && gl.getQueryParameter(e.q, G.QUERY_RESULT_AVAILABLE)) e.ns = gl.getQueryParameter(e.q, G.QUERY_RESULT)
       const i = e.w.beginningOfPassWriteIndex - c.first, a = Math.max(Math.round(e.at * 1e6), end + 1); if (e.ns >= 0 && i >= 0 && e.w.endOfPassWriteIndex - c.first < c.n) { t[i] = BigInt(a); t[e.w.endOfPassWriteIndex - c.first] = BigInt(end = a + e.ns) } loose(e) } }
   // Buffers live in memory; the graphics card gets what changed when it is next needed, once for each way it is used.
-  const buffer = ({ size, usage }) => { const b = { size, usage, m: new Uint8Array(size + 255 & ~255), ways: {}, destroy() { for (const k of b.waits) gl.deleteBuffer(k.p); b.waits = []; for (const w of Object.values(b.ways)) w.t ? gl.deleteTexture(w.t) : gl.deleteBuffer(w.b); b.ways = {}; for (const s of b.seats ?? []) { gl.deleteVertexArray(s.v); s.v = null } b.seats = null }, waits: [], mapAsync: () => clocks(b), getMappedRange: () => near(b).m.slice(0, size).buffer, unmap() {} }
+  const buffer = ({ size, usage }) => { const b = { size, usage, m: new Uint8Array(size + 255 & ~255), ways: {}, destroy() { for (const k of b.waits) gl.deleteBuffer(k.p); b.waits = []; for (const w of Object.values(b.ways)) w.t ? gl.deleteTexture(w.t) : gl.deleteBuffer(w.b); b.ways = {}; for (const s of b.seats) { gl.deleteVertexArray(s.v); s.v = null; for (const o of [s.ib, ...s.b]) o.seats.delete(s) } }, seats: new Set(), waits: [], mapAsync: () => clocks(b), getMappedRange: () => near(b).m.slice(0, size).buffer, unmap() {} }
     // A compute shader is to work out how much is drawn (forests, grass, clusters of triangles, water that splashes): better told while the game loads than at the first picture.
     if ((usage & 0x180) === 0x180) lack('how much is drawn is worked out by a compute shader, and WebGL2 has none'); return b }
   // `far`: a texture drawn on the graphics card holds what is newest, and the memory gets it only when something else than a shader asks.
@@ -129,7 +129,7 @@ export async function open(canvas, plainly = false, timed = false) {
   // Made when first used: only then is it known whether it is a cube, or a list of one picture.
   const bind = t => { t.kind ??= t.solid ? G.TEXTURE_3D : t.cube ? G.TEXTURE_CUBE_MAP : t.list ? G.TEXTURE_2D_ARRAY : G.TEXTURE_2D; const flat = t.kind === G.TEXTURE_2D
     if (t.t) gl.bindTexture(t.kind, t.t); else { t.t = gl.createTexture(); gl.bindTexture(t.kind, t.t); if (flat || t.cube) gl.texStorage2D(t.kind, t.mips, t.f[0], t.w, t.h); else gl.texStorage3D(t.kind, t.mips, t.f[0], t.w, t.h, t.n); t.lo = 0; t.hi = t.mips - 1 } return t.kind }
-  const measured = (at, { t, mip }) => { const w = Math.max(1, t.w >> mip), h = Math.max(1, t.h >> mip), n = t.solid ? Math.max(1, t.n >> mip) : t.n, all = (n * 65536 + h) * 65536 + w; if (at.was !== all) { at.was = all; gl.uniform3ui(at, w, h, n) } }
+  const measured = (at, { t, mip }) => { const w = Math.max(1, t.w >> mip), h = Math.max(1, t.h >> mip), n = t.solid ? Math.max(1, t.n >> mip) : t.n, all = (n * 65536 + h) * 65536 + w; if (at && at.was !== all) { at.was = all; gl.uniform3ui(at, w, h, n) } }
   const range = (t, lo, hi) => { if (t.lo !== lo) gl.texParameteri(t.kind, G.TEXTURE_BASE_LEVEL, t.lo = lo); if (t.hi !== hi) gl.texParameteri(t.kind, G.TEXTURE_MAX_LEVEL, t.hi = hi) }
   const turned = b => { const o = b.slice(); for (let i = 0; i + 3 < o.length; i += 4) { const r = o[i]; o[i] = o[i + 2]; o[i + 2] = r } return o }
   // One mip of one layer in blocks. WebGL neither draws into such a texture nor reads it, so that a list that grows can only be written again: hence what was written is kept.
@@ -237,12 +237,14 @@ export async function open(canvas, plainly = false, timed = false) {
       if (p.b !== b || p.from !== from || p.sig !== a.sig) { p.b = b; p.from = from; p.sig = a.sig; gl.bindBuffer(G.ARRAY_BUFFER, b); if (a.whole) gl.vertexAttribIPointer(i, a.n, a.type, a.stride, from); else gl.vertexAttribPointer(i, a.n, a.type, a.norm, a.stride, from) }
       if (s.steps[i] !== a.inst) gl.vertexAttribDivisor(i, s.steps[i] = a.inst) }
     for (let i = 0, x = used ^ s.lit; x >> i; i++) if (x >> i & 1) used >> i & 1 ? gl.enableVertexAttribArray(i) : gl.disableVertexAttribArray(i); s.lit = used }
-  const seat = (attrs, verts, base, first, ib) => { if (!ib || attrs.steps) { gl.bindVertexArray(vao); place(common, attrs, verts, base, first); if (ib) gl.bindBuffer(G.ELEMENT_ARRAY_BUFFER, up(ib, G.ELEMENT_ARRAY_BUFFER)); return }
+  // Corners that lie elsewhere in every picture would make arrays without end: after `SEATS` for one buffer of indices no more are kept.
+  const SEATS = 512, seat = (attrs, verts, base, first, ib) => { const shared = () => { gl.bindVertexArray(vao); place(common, attrs, verts, base, first); if (ib) gl.bindBuffer(G.ELEMENT_ARRAY_BUFFER, up(ib, G.ELEMENT_ARRAY_BUFFER)) }; if (!ib || attrs.steps) return shared()
     const all = ib.meshes ??= new Map(), l = all.get(base) ?? all.set(base, []).get(base); let s
     for (const x of l) { if (x.attrs !== attrs || !x.v) continue; let same = true; for (let i = 0; i < attrs.of.length; i++) { const v = verts[attrs.of[i]]; if (x.b[i] !== v?.b || x.o[i] !== v.o) { same = false; break } } if (same) { s = x; break } }
     if (s) { gl.bindVertexArray(s.v); for (const b of s.b) up(b, G.ARRAY_BUFFER); up(ib, G.ELEMENT_ARRAY_BUFFER); return }
-    s = Object.assign(seated(gl.createVertexArray()), { attrs, b: attrs.of.map(k => verts[k]?.b), o: attrs.of.map(k => verts[k]?.o) }); gl.bindVertexArray(s.v); place(s, attrs, verts, base, 0); gl.bindBuffer(G.ELEMENT_ARRAY_BUFFER, up(ib, G.ELEMENT_ARRAY_BUFFER))
-    for (let i = l.length; i--;) if (!l[i].v) l.splice(i, 1); l.push(s); for (const b of new Set([ib, ...s.b])) (b.seats ??= []).push(s) }
+    if (ib.seats.size >= SEATS) return shared()
+    s = Object.assign(seated(gl.createVertexArray()), { attrs, ib, b: attrs.of.map(k => verts[k]?.b), o: attrs.of.map(k => verts[k]?.o) }); gl.bindVertexArray(s.v); place(s, attrs, verts, base, 0); gl.bindBuffer(G.ELEMENT_ARRAY_BUFFER, up(ib, G.ELEMENT_ARRAY_BUFFER))
+    for (let i = l.length; i--;) if (!l[i].v) l.splice(i, 1); l.push(s); for (const b of [ib, ...s.b]) b.seats.add(s) }
   const pass = d => {
     const colors = d.colorAttachments.map(a => a.view), z = d.depthStencilAttachment, all = [...colors, z?.view].filter(Boolean), t = all[0].t, W = Math.max(1, t.w >> all[0].mip), H = Math.max(1, t.h >> all[0].mip)
     // What changed since the last draw: the pipeline, groups (a bit for each), a vertex buffer, or where in them the draw begins. Only that is bound anew.
