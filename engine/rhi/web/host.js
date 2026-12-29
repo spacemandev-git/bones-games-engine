@@ -1059,7 +1059,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     // Questions to a site: plat/ask.blood, with the rules and the numbers of plat/native/ask.c. A browser does not say why a site cannot be reached, so -4 never comes.
     net_ask: (u, un, m, mn, h, hn, b, bn, most, ms) => { if (sites.size > 15) return 0
       const a = { state: 0, off: new AbortController }, url = str(u, un), method = str(m, mn), body = bn ? u8(b, bn).slice() : undefined, headers = new Headers, end = n => { if (a.state) return; a.state = n; clearTimeout(bell); a.off.abort(); came() }; sites.set(++question, a); most = Math.min(most >>> 0, 1 << 26)
-      try { if (!SITE.test(url) || !/^(GET|POST|PUT|DELETE)$/.test(method) || body && method === 'GET') throw 0; for (const l of str(h, hn).split('\n')) if (l) { const [, k, v] = /^([\w!#$%&'*+.^`|~-]+): *([ -~]*[!-~]) *$/.exec(l); if (OURS.test(k)) throw 0; headers.append(k, v) } } catch { a.state = -1; return question }
+      try { if (!SITE.test(url) || !/^(GET|POST|PUT|DELETE)$/.test(method) || body && method === 'GET') throw 0; for (const l of str(h, hn).split('\n')) if (l) { const [, k, v] = /^([\w!#$%&'*+.^\x60|~-]+): *([ -~]*[!-~]) *$/.exec(l); if (OURS.test(k)) throw 0; headers.append(k, v) } } catch { a.state = -1; return question }
       if (body && !headers.has('content-type')) headers.set('content-type', 'application/octet-stream')
       const bell = setTimeout(() => end(-5), ms >>> 0)
       fetch(url, { method, headers, body, redirect: 'manual', cache: 'no-store', signal: a.off.signal }).then(async r => { if (r.type === 'opaqueredirect') return end(-7); const parts = []; let n = 0

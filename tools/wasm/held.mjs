@@ -111,9 +111,10 @@ export function sources(game, base = root) {
 /** Lists of things to wear, and the files that such a list names. */
 export const isGear = f => /\/assets\/(.*\/)?gear\.txt$/.test(f)
 export const worn = text => text.split('\n').map(l => /^[^#=]*.*? = file\s+(\S+)/.exec(l.replace(/\/\/.*$/, ''))?.[1]).filter(Boolean)
-/** The first file of the game that names each part; no entry for a part that none names. */
-export function named(game, base = root) {
-  const why = {}, all = sources(game, base)
+/** The first file of the game that names each part; no entry for a part that none names. `list` is there for the test, which lists as Windows does on every machine. */
+export function named(game, base = root, list = sources) {
+  // Windows writes \ between folders, and all that follows asks for `/assets/` and the like.
+  const why = {}, all = list(game, base)?.map(f => f.replaceAll('\\', '/'))
   let mods = ''
   // What a build shall hold though no file names it: BONES_WITH="gear" tools/build-web.sh GAME.
   for (const p of (process.env.BONES_WITH ?? '').split(/\s+/).filter(Boolean)) if (p in PARTS) why[p] = 'BONES_WITH'; else throw new Error(`BONES_WITH: no part is called ${p}; there are ${Object.keys(PARTS).join(', ')}`)
