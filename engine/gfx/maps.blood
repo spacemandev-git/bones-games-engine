@@ -51,12 +51,8 @@ fn steady_size(new: (u32, u32), old: (u32, u32), full: (u32, u32)) -> (u32, u32)
 }
 
 /// What a shadow map shows: a sum over the words of the pass that drew it and all they stand for, or 0 where something in it may move without them. And the frame that drew it.
-/// `haste` is how far anything in it moved as a whole in one picture, when the map was looked through last, `stir` how far any point of it did, and `wild`: something moved of which nobody knows how far. Plants in the wind do not count.
-/// `rest` is the sum over all but where moving things are, and `drift` how far these may have moved since the map was drawn.
-@derive(Copy) struct Shown { sum: u64 = 0, at: u32 = 0, haste: f32 = 0.0, stir: f32 = 0.0, wild: bool = false, rest: u64 = 0, drift: f32 = 0.0 }
-/// The map of a lamp in which things hardly move is drawn in one picture of so many, each map in another one. `DRIFT` metres are the most by which its shadows may be behind.
-const TURNS: u32 = 4
-const DRIFT: f32 = 0.004
+/// `own` is the sum over what says of itself whether it stands still, and `lively` whether some of that moved when the map was looked through last: plants in the wind do not count. `haste` is how far anything in it moved in one picture.
+@derive(Copy) struct Shown { sum: u64 = 0, at: u32 = 0, own: u64 = 0, lively: bool = false, haste: f32 = 0.0 }
 /// A map is drawn again after so many frames though it would show the same, and the maps of a frame not all at once: a draw whose pipeline came late, or a picture that came
 /// after its thing, may be missing in it.
 const MAP_AGE: u32 = 50
@@ -73,37 +69,31 @@ fn Frame.rest_maps(mut f: Frame, mut c: rhi.Cmd) {
         while at < c.words.len() && c.words[at] != 12 { at = command_end(c.words, at) }
         at = std.num.min(at + 1, c.words.len())
         let .Some(i) = view else { continue }
-        let sum = f.sum_of(c, from, at, i, false)
-        let (haste, stir, wild) = (0.0f32, 0.0f32, false)
+        let sum = f.sum_of(c, from, at, i)
+        let own: u64 = 1
+        let haste: f32 = 0.0
         for s in c.stills { if s.from >= from && s.to <= at {
-            wild = wild || s.rest == 0
+            own = if own == 0 || s.stamp == 0 { 0 } else { std.num.max(mixed(own, s.stamp), 1) }
             haste = haste.max(s.haste)
-            stir = stir.max(s.stir)
         } }
-        let same = sum != 0 && was[i].sum == sum && f.moment - was[i].at < MAP_AGE + (i % 8).to_u32() * 3
-        // Whoever walks by a lamp would stand in the shadow of where they were, and flicker: so only what hardly moves waits for its turn.
-        let rest = if same || i < CASCADES.to_u64() || i == ROOF_VIEW.to_u64() { 0 } else { f.sum_of(c, from, at, i, true) }
-        let drift = was[i].drift + stir
-        let waits = rest != 0 && was[i].rest == rest && drift <= DRIFT && (f.moment + i.to_u32()) % TURNS != 0
-        if same || waits {
-            f.shown[i] = Shown { haste: 0.0, stir: 0.0, wild: false, drift: if waits { drift } else { was[i].drift }, ..was[i] }
+        if sum != 0 && was[i].sum == sum && f.moment - was[i].at < MAP_AGE + (i % 8).to_u32() * 3 {
+            f.shown[i] = Shown { lively: false, haste: 0.0, ..was[i] }
             c.cut(from, at)
             at = from
-        } else { f.shown[i] = Shown { sum, at: f.moment, haste, stir, wild, rest } }
+        } else { f.shown[i] = Shown { sum, at: f.moment, own, lively: own == 0 || own != was[i].own, haste } }
     }
     c.judged = c.words.len()
 }
-/// The sum over the shadow pass from word `from` up to `to`, of view `i`: 0 unless all in it is `still`. `loose`: moving things may be anywhere, if it is known how far they moved; who does not know that must show the very same.
-fn Frame.sum_of(f: Frame, c: rhi.Cmd, from: u64, to: u64, i: u64, loose: bool) -> u64 {
+/// The sum over the shadow pass from word `from` up to `to`, of view `i`: 0 unless all in it is `still`.
+fn Frame.sum_of(f: Frame, c: rhi.Cmd, from: u64, to: u64, i: u64) -> u64 {
     // It begins as `begin_shadow` does: 8 words for the pass, 5 for the group.
     let done = from + 13
     if done >= to || c.words[from + 8] != 3 || c.words[from + 9] != 0 || c.words[from + 10] != f.cast_group.id { return 0 }
     let sum: u64 = 1
     for s in c.stills { if s.from == done && s.to < to {
-        let stamp = if loose && s.rest != 0 { s.rest } else { s.stamp }
-        if stamp == 0 { return 0 }
+        if s.stamp == 0 { return 0 }
         done = s.to
-        sum = mixed(sum, stamp)
+        sum = mixed(sum, s.stamp)
     } }
     if done + 1 != to { return 0 }
     let vp: Vec<f32> = []
