@@ -42,6 +42,8 @@ test('a package fits one reading, and says what it leaves out', () => {
 test('a name is told in full, a field leads to its type, and a wrong name to the nearest', () => {
   const looks = [...readFileSync(join(ROOT, 'engine/ui/theme.blood'), 'utf8').matchAll(/^theme (\w+)/gm)].map(m => m[1]), told = api(['kit.KitDesc.theme'], false, false); assert.ok(looks.length > 3); for (const t of looks) assert.ok(told.includes('`' + t + '`'), t)
   const two = api(['kit.KitDesc', 'Ui.title_screen']); assert.match(two, /\n {4}mouse_look: bool = true {2}\/\/ The mouse turns the camera/); assert.match(two, /\n {4}players: u32 = 1 {2}\/\/ Up to 4 play/); assert.match(two, /fn Ui\.title_screen\(mut u: Ui, name: str/); assert.match(two, /In a game: .*title_screen\(/)
+  // Shortened, a struct that games write out keeps the sentences of the fields they set most: `mouse_look` in half of them. `lean`, which none of them sets, goes first.
+  assert.match(two, /\blean: bool = true(?!  \/\/)/)
   assert.match(api(['KitDesc.camera']), /^# kit\.KitDesc/); assert.match(api(['g.k.ui.title_screen']), /^# ui\.Ui\.title_screen/); assert.match(api(['ui.Theme']), /ui\.ButtonLook: Flat \| Gradient/); assert.match(api(['begin']), /is the name of \d+ things/); assert.match(api(['math.Vec3']), /a library of Blood/)
   for (const [bad, good] of [['Ui.title_scren', /ui\.Ui\.title_screen\(/], ['phys.World.raycast', /phys\.World\.ray\(/], ['kit.KitDescr', /kit\.KitDesc /], ['std.Vec', /blood guide std/], ['zzzzqqqq', /--find/]]) assert.throws(() => api([bad]), e => e.refusal && good.test(e.message), bad)
   assert.match(api(['kit.KitDesc', 'kit.nothing_like']), /there is no public name "kit\.nothing_like"/)
@@ -68,8 +70,11 @@ test('a type by its name is told as one writes with it, within one reading, and 
   const kit = api(['kit.Kit'], false, false); assert.ok(kit.length <= 3000, `kit.Kit takes ${kit.length} letters`)
   // What the short page of a game kind shows in use is named; the rest keeps its signature as far as one reading goes, the most used first,
   // and so does a call that only a part of the whole game shows: nobody may have asked for that part.
-  for (const call of ['.burst(name: str, pos: math.Vec3) -> vfx.Playing', '.shake(name: str, power: f32)', 'ticks: u64 = 0', 'on the page with its use (bones guide third, first or side):', 'A call or field in full: bones api kit.Kit.NAME']) assert.ok(kit.includes(call), call)
-  assert.match(kit, /on the page with its use[^]*\bended\b[^]*\blight\b[^]*\bhear_at\b/); assert.doesNotMatch(kit, /\.hear_at\(name: str/)
+  for (const call of ['.burst(name: str, pos: math.Vec3) -> vfx.Playing', 'ticks: u64 = 0', 'on the page with its use (bones guide third, first or side):', 'A call or field in full: bones api kit.Kit.NAME']) assert.ok(kit.includes(call), call)
+  assert.match(kit, /on the page with its use[^]*\bended\b[^]*\bhear_at\b/); assert.doesNotMatch(kit, /\.hear_at\(name: str/)
+  // Which calls those are changes with the games, so the rule is asked and no example: of the calls that the page does not show, the fifteen that games use most have their signature.
+  const page = kit.slice(kit.indexOf('on the page with its use')), most = all().by.kit.items.filter(x => x.kind === 'fn' && x.name.startsWith('Kit.') && !new RegExp(`\\b${x.name.slice(4)}\\b`).test(page)).sort((a, b) => b.games - a.games || b.use - a.use).slice(0, 15).map(x => x.name.slice(4))
+  assert.deepEqual(most.filter(n => !new RegExp(`\\n  (?:Kit)?\\.${n}\\(`).test(kit)), [])
   // A call counts where it is made on a name that is said to be its type: `l.take(..)` of a level is no use of `Kit.take`, and a string's
   // `join` none of `Kit.join`. Counted bare, such names stood here with their signatures, and what games call on a kit did not.
   const of = n => all().by.kit.items.find(x => x.name === n); assert.ok(of('Level.take').games > of('Kit.take').games, `Level.take ${of('Level.take').games}, Kit.take ${of('Kit.take').games}`); assert.ok(of('Kit.light').games > of('Kit.join').games)
