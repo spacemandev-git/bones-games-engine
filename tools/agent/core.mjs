@@ -2,7 +2,7 @@
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { mkdirSync, lstatSync, readdirSync, readFileSync, existsSync, realpathSync, writeFileSync, openSync, closeSync, rmSync, statSync, renameSync, linkSync } from 'node:fs'
 import { join, resolve, dirname, relative, isAbsolute, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { createHash } from 'node:crypto'; import { fileURLToPath } from 'node:url'
 import { loadavg, availableParallelism } from 'node:os'
 
 export const ROOT = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '../..'))
@@ -21,10 +21,25 @@ export function nearest(word, list) {
   return [...new Set(list)].map(n => [n, score(n)]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1] || a[0].length - b[0].length).slice(0, 3).map(x => x[0])
 }
 
+/// The session of a command that names none: the one that this assistant has used in this checkout within two hours, else `main`, for a variable set in one shell is gone in the next. Whoever has used
+/// several (its helpers have theirs) gets `main` too, and is told; so is whoever shares a session with another assistant. Assistants are told apart by what their shells know of the conversation.
+/// Beside the builds of a session lies who used it and when (by.json).
+export function here(env = process.env, base = join(ROOT, 'build/agent'), say = console.error, now = Date.now()) {
+  const id = env.CLAUDE_CODE_SESSION_ID || env.CODEX_THREAD_ID || '', who = id ? createHash('sha256').update(id).digest('hex').slice(0, 12) : 'somebody', file = n => join(base, n, 'by.json')
+  const by = n => { try { return JSON.parse(readFileSync(file(n), 'utf8')) } catch { return {} } }, ago = t => `${Math.max(1, Math.round((now - t) / 60000))} min ago`
+  let name = env.BONES_SESSION; if (name && !SESSION.test(name)) return name
+  if (!name) {
+    const mine = (existsSync(base) ? readdirSync(base) : []).filter(n => n !== 'main' && now - by(n)[who] < 7200000).sort(); name = mine.length === 1 ? mine[0] : 'main'
+    if (mine.length > 1) say(`note: BONES_SESSION is not set, and you have used ${mine.slice(0, 4).join(', ')}${mine.length > 4 ? ` and ${mine.length - 4} more` : ''} here: this is session main, with builds, runs and pictures of its own`)
+  }
+  const users = by(name), other = Math.max(0, ...Object.entries(users).filter(([w]) => w !== who).map(x => x[1])); if (now - other < 1800000) say(`note: another assistant works in session ${name} of this checkout too (${ago(other)}): you share builds, runs and pictures. BONES_SESSION=NAME gives you your own`)
+  const next = Object.fromEntries(Object.entries({ ...users, [who]: now }).filter(x => now - x[1] < 7200000)), f = file(name); mkdirSync(dirname(f), { recursive: true }); writeFileSync(`${f}.${process.pid}`, JSON.stringify(next)); renameSync(`${f}.${process.pid}`, f); return name
+}
+
 const SESSION = /^[A-Za-z0-9_-]{1,40}$/
 /// Files of one assistant. `BONES_SESSION` names it; every name gets its own builds, runs, scripts and pictures.
 export class Session {
-  constructor(name = process.env.BONES_SESSION || 'main') {
+  constructor(name = here()) {
     if (!SESSION.test(name)) throw new Refusal(`"${name}" is not a session name`, 'use letters, digits, - and _ in BONES_SESSION')
     this.name = name; this.dir = join(ROOT, 'build/agent', name)
   }

@@ -1,9 +1,10 @@
 // Compiler front end: check, test, lint, build, with answers cut down to file, line, reason and fix.
-import { existsSync, readFileSync, rmSync, cpSync, writeFileSync, readdirSync, statSync, linkSync, renameSync, mkdirSync, copyFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, cpSync, writeFileSync, readdirSync, statSync, linkSync, renameSync, mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { join, dirname, basename } from 'node:path'
 import { ROOT, Refusal, exec, lock, game, games, rel, sleep } from './core.mjs'
-import { sources } from '../wasm/held.mjs'
+import { members, needed } from './alone.mjs'; import { sources } from '../wasm/held.mjs'
 import { signature } from './docs.mjs'
 import { near } from './api.mjs'
 import { tuneScene, tuneStarter } from './gameplay.mjs'
@@ -67,62 +68,19 @@ export async function check(ctx, g) {
   if (g) game(g)
   const t0 = Date.now(), left = await typed(ctx, g && `games/${g}`); return `ok: ${g || 'everything'} type checks (${((Date.now() - t0) / 1000).toFixed(1)} s)${left ? `, ${left}` : ''}`
 }
-/// Where a diagnostic of the compiler lies: [file, line].
-const placeOf = d => { const m = /\bat ((?:engine|games|organs|grafts|tools)\/[^\s:]+):(\d+)/.exec(d) ?? /\(((?:engine|games|organs|grafts|tools)\/[^\s():]+)\)()/.exec(d); return m ? [m[1], m[2]] : null }
-/// Before it looks at one game the compiler reads what every game of the checkout starts with. One whose start needs a file that does not parse
-/// (a game from `new` with its own file half written), or whose `package.blood` is broken, so stops the check of every other game, and the answer
-/// names only that one. These are the faults that stopped it, when all of them lie in other games, grafts or tools than `dir`:
-/// [{ folder, file, line, why }], the cause of each folder; else none.
-export function strangers(j, dir) {
-  if (j?.stage !== 'load' || !dir?.startsWith('games/') || !j.diagnostics?.length) return []
-  const at = j.diagnostics.map(d => [placeOf(d), d]); if (at.some(([p]) => !p || p[0].startsWith(dir + '/') || /^(engine|organs)\//.test(p[0]))) return []
-  // What does not parse is the cause; names that are missing beside it only follow from it.
-  const first = new Map(), rank = d => / syntax_error: /.test(d) ? 0 : 1; for (const [p, d] of at.sort((a, b) => rank(a[1]) - rank(b[1]))) { const folder = p[0].split('/').slice(0, 2).join('/'); if (!first.has(folder)) first.set(folder, { folder, file: p[0], line: p[1], why: /^(?:\[\w+\] )?(?:rejected|unsupported) (\w+)/.exec(d)?.[1] ?? 'error' }) }
-  return [...first.values()]
+/// What tools/blood says when it left out other packages, which do not load and are not needed (tools/agent/alone.mjs).
+const leftOut = r => /^tools\/blood: (.+?): left out, and done in a copy/m.exec(r.err)?.[1].replace(/\. Not needed for \S+$/, '') ?? ''
+/// Runs the compiler. Windows starts it without tools/blood (tools/windows.mjs), so what that does after a failure is done here.
+async function compiler(ctx, args) {
+  const r = await exec(BLOOD, args, ctx); if (!r.code || process.platform !== 'win32') return r
+  const told = mkdtempSync(join(tmpdir(), 'bones-told-')); try { writeFileSync(join(told, 'out'), r.out); writeFileSync(join(told, 'err'), r.err); const again = await exec(process.execPath, [join(ROOT, 'tools/agent/alone.mjs'), told, ...args], ctx); return existsSync(join(told, 'again')) ? again : r } finally { rmSync(told, { recursive: true, force: true }) }
 }
-/// Why a build failed. When every fault lies in another game than `g`, that is said, with what to do: the first line of the compiler's answer names
-/// a file that the maker of `g` never opened. `strangers` on the refusal are those folders, for who can go on without the build.
-function unbuilt(g, how, r) { const list = refusals(r.all); return foreign(`${g} does not build${how}`, list, `games/${g}`) ?? new Refusal(`${g} does not build${how}\n${list.slice(0, 8).join('\n')}`) }
-/// The refusal for shortened errors that all lie in other games, grafts or tools than `dir`; none when one of them is its own or the engine's.
-function foreign(what, list, dir) {
-  const at = list.map(x => /^((?:engine|games|organs|grafts|tools)\/[^\s:]+):\d+/.exec(x)?.[1]); if (!at.length || !at.every(f => f && !/^(engine|organs)\//.test(f) && !f.startsWith(dir + '/'))) return null
-  const folders = [...new Set(at.map(f => f.split('/').slice(0, 2).join('/')))], syntax = list.filter(x => x.includes(' syntax_error: ')), shown = syntax.length ? syntax : list, name = dir.split('/').at(-1)
-  const e = new Refusal(`${what}, because ${folders.join(' and ')} ${folders.length > 1 ? 'do' : 'does'} not load: the compiler reads every game before it builds one\n${shown.slice(0, 8).join('\n')}`, `mend that, or move ${folders.length > 1 ? 'those folders' : 'its folder'} out of ${folders[0].split('/')[0]}/ for the time. bones check ${name} looks at ${name} alone meanwhile`)
-  e.strangers = folders; return e
-}
-/// The copy of the checkout in which one game is checked alone: one place for a checkout, so that the compiler's store for it is used again.
-export const ALONE = 'build/agent/alone'
-/// Games that a package names in its `deps`, and those that these name.
-function gamesOf(dir, root, seen = new Set()) {
-  let text = ''; try { text = readFileSync(join(root, dir, 'package.blood'), 'utf8') } catch {}
-  for (const [, n] of text.matchAll(/Dep \{ name: "(\w+)"/g)) if (!seen.has(n) && existsSync(join(root, 'games', n, 'package.blood'))) { seen.add(n); gamesOf(`games/${n}`, root, seen) }
-  return [...seen]
-}
-/// Makes that copy anew: the engine, the organs, this game and the games it needs, as hard links to the files as they are now. A file that was
-/// deleted is gone from it, one that an editor replaced is the new one, and nothing is ever checked that is not in the checkout at this moment.
-/// The compiler only reads there; what it may write (the lock of packages) is a copy of its own. Gives the number of files.
-export function linked(dir, root = ROOT) {
-  const to = join(root, ALONE); rmSync(to, { recursive: true, force: true }); mkdirSync(to, { recursive: true }); let n = 0
-  const walk = (from, into) => { mkdirSync(into, { recursive: true }); for (const e of readdirSync(from, { withFileTypes: true })) { if (e.isDirectory()) { if (!/^(third_party|node_modules|build|\.git)$/.test(e.name)) walk(join(from, e.name), join(into, e.name)) } else if (e.isFile()) { try { linkSync(join(from, e.name), join(into, e.name)) } catch { copyFileSync(join(from, e.name), join(into, e.name)) } n++ } } }
-  for (const d of ['engine', 'organs', 'tools/model_files', dir, ...gamesOf(dir, root).map(g => `games/${g}`)]) if (existsSync(join(root, d))) walk(join(root, d), join(to, d))
-  if (existsSync(join(root, 'package.lock'))) copyFileSync(join(root, 'package.lock'), join(to, 'package.lock'))
-  const toolchain = /toolchain: "([^"]+)"/.exec(readFileSync(join(root, 'workspace.blood'), 'utf8'))?.[1]
-  writeFileSync(join(to, 'workspace.blood'), `Workspace { ${toolchain ? `toolchain: "${toolchain}", ` : ''}members: ["engine/*", "games/*", "organs/*"${existsSync(join(to, 'tools/model_files')) ? ', "tools/model_files"' : ''}] }\n`); return n
-}
+/// Why a build failed.
+const unbuilt = (g, how, r) => new Refusal(`${g} does not build${how}\n${refusals(r.all).slice(0, 8).join('\n')}`)
 /// Refuses with the errors when `dir`, or the workspace without one, does not type check.
 /// Gives '' as a rule, and a few words when another game had to be left out for it.
 async function typed(ctx, dir) {
-  let r = await turn(() => exec(BLOOD, ['--json', 'check', '--all-errors', ...(dir ? [dir] : [])], kept(ctx, 'check')), ctx.signal), j = json(r.out), left = ''; if (r.code === 0 && j?.ok !== false) return left
-  // Another game stops the check before this one was looked at: said at once, and this one is then checked without it. Only then: a copy at
-  // another place has a store of its own, so the first such check of a checkout takes as long as a check after a new clone.
-  const others = strangers(j, dir)
-  if (others.length) {
-    const what = others.map(o => `${o.file}:${o.line} (${o.why})`).join(', '), name = dir.split('/')[1]
-    ;(ctx.say ?? ctx.progress)?.(`another game does not load, and the compiler stops there before it looks at ${name}: ${what}. It is left out: ${name} is checked alone, in a copy under ${ALONE}. The first such check of a checkout takes about a minute, later ones under half of one.`)
-    await lock('alone', async () => { linked(dir); r = await turn(() => exec(BLOOD, ['--json', 'check', '--all-errors', dir], { ...ctx, cwd: join(ROOT, ALONE), env: process.env.BLOOD_DB ? { BLOOD_DB: `${process.env.BLOOD_DB}-alone` } : {} }), ctx.signal) }, { signal: ctx.signal }); j = json(r.out)
-    left = `alone: ${others.map(o => `${o.folder} does not load (${o.file}:${o.line})`).join(', ')} and was left out`
-    if (r.code === 0 && j?.ok !== false) return left
-  }
+  const r = await turn(() => compiler(kept(ctx, 'check'), ['--json', 'check', '--all-errors', ...(dir ? [dir] : [])]), ctx.signal), j = json(r.out), out = leftOut(r), left = out && `alone: ${out} and was left out`; if (r.code === 0 && j?.ok !== false) return left
   // A view that is handed back is refused twice for one line.
   const told = j?.diagnostics?.length ? j.diagnostics.map(shorten) : refusals(r.all), spot = x => /^(\S+:\d+):\d+ (\w+):/.exec(x) ?? [], live = new Set(told.map(spot).filter(m => m[2] === 'live_view').map(m => m[1]))
   const all = told.filter(x => { const m = spot(x); return m[2] !== 'view_escapes' || !live.has(m[1]) }), syntax = all.filter(x => x.includes(' syntax_error: '))
@@ -135,9 +93,9 @@ const none = j => j?.refusals?.length > 0 && j.refusals.every(x => x.why === 'no
 /// While other games are built at the same moment it may lose track of which tests belong to a game (Blood 0.0.25), and then asks for those of the whole workspace. A second question gets the right answer.
 export const lost = j => !!j?.refusals?.length && j.refusals.every(x => x.name === 'selection' && /^over \d+ tests; pass --all-reaching$|^incomplete .* dependency evidence$/.test(x.why))
 export async function test(ctx, pkg, name) {
-  const once = async more => { const r = await turn(() => exec(BLOOD, ['--json', 'test', ...(pkg ? [pkg] : []), ...more], { ...kept(ctx, pkg?.startsWith('games/') ? `tests-${pkg.slice(6)}` : 'tests'), timeout: 900000, limit: 8 << 20 }), ctx.signal); return [r, json(r.out)] }
+  const once = async more => { const r = await turn(() => compiler({ ...kept(ctx, pkg?.startsWith('games/') ? `tests-${pkg.slice(6)}` : 'tests'), timeout: 900000, limit: 8 << 20 }, ['--json', 'test', ...(pkg ? [pkg] : []), ...more]), ctx.signal); return [r, json(r.out)] }
   const ask = async (...more) => { const a = await once(more); return pkg && lost(a[1]) ? once(more) : a }
-  const where = pkg || 'the workspace', broken = j => { if (lost(j) && pkg) throw new Refusal(`the compiler could not tell which tests belong to ${where}, so none ran. Do it again when no other build runs`); if (j?.refusals?.length && !none(j)) { const list = refusals(j.refusals.map(x => x.why).join('\n')); throw (pkg?.startsWith('games/') ? foreign(`the tests of ${where} cannot be built, so none ran`, list, pkg) : null) ?? new Refusal(`${where} does not compile, so no test ran\n${list.slice(0, 12).join('\n')}`) } }
+  const where = pkg || 'the workspace', broken = j => { if (lost(j) && pkg) throw new Refusal(`the compiler could not tell which tests belong to ${where}, so none ran. Do it again when no other build runs`); if (j?.refusals?.length && !none(j)) { const list = refusals(j.refusals.map(x => x.why).join('\n')); throw new Refusal(`${where} does not compile, so no test ran\n${list.slice(0, 12).join('\n')}`) } }
   const [r, j] = await ask(...(name ? ['-k', name] : [])); broken(j)
   if (none(j) || j && !j.choices?.length && !j.diagnostics?.length && r.code !== 1) {
     if (name && !pkg) throw new Refusal(`no test has "${name}" in its title, so none ran`)
@@ -161,12 +119,13 @@ export async function lint(ctx, pkg) {
   return list.length ? `${list.length} finding${list.length > 1 ? 's' : ''}\n` + list.slice(0, 30).map(x => `${x.at} ${x.name}: ${x.why}${x.fix ? `\n    fix: ${x.fix}` : ''}`).join('\n') + (list.length > 30 ? `\n… ${list.length - 30} more; name a package to narrow it` : '') : 'ok: no findings'
 }
 
-/// Changes whenever a file that can matter to a build of `g` changes. With `whole` it is made of what the files hold, else of their times and sizes: a few milliseconds less, but
+/// Changes whenever a file that can matter to a build of `g` changes: for a native one those of the packages it is made of, so an edit elsewhere in the engine builds nothing. With `whole` it is made of what the files hold, else of their times and sizes: a few milliseconds less, but
 /// another one after every checkout, merge or `touch`.
 function stamp(g, whole, web) {
   const h = createHash('sha256'), add = f => { if (whole) { const b = readFileSync(f); h.update(`${rel(f)}:${b.length}\n`).update(b) } else { const s = statSync(f); h.update(`${f}:${s.mtimeMs}:${s.size}\n`) } }
   const walk = d => { for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) if (e.isDirectory()) { if (e.name !== 'third_party') walk(join(d, e.name)) } else if (e.isFile()) add(join(d, e.name)) }
-  for (const d of ['engine', 'organs', join('games', g)]) if (existsSync(join(ROOT, d))) walk(join(ROOT, d))
+  const all = members(), own = all.find(p => p.dir === `games/${g}`)
+  for (const d of web || !own ? ['engine', 'organs', `games/${g}`] : needed(all, own).map(p => p.dir).sort()) if (existsSync(join(ROOT, d))) walk(join(ROOT, d))
   for (const f of ['package.lock', 'workspace.blood', 'tools/build-web.sh', 'tools/wasm-ld.sh', 'tools/wasm-ld-threads.sh', 'tools/wasm/held.mjs']) add(join(ROOT, f))
   if (web) {
     for (const d of ['tools/wasm', 'library/models', 'library/styles', 'games/wgsl_lab']) walk(join(ROOT, d))
@@ -187,13 +146,11 @@ function home(ctx, g, exe) {
 }
 /// How a program is built that somebody only wants to try: with machine code kept for each function, optimised a little.
 const QUICK = ['--dev', '--opt', '2']
-/// Two builds in one store of the compiler can cancel each other, so sessions take turns.
-const alone = (f, signal) => lock('compiler', f, { signal })
 /// Builds into the session's own folder and returns the program, or the folder of the web build. Does nothing when no
 /// source has changed since, so an unchanged game starts at once even when every compiler slot is taken. Tells `ctx.progress`
 /// that it builds, and every 10 s that it still does: on a busy machine it may wait minutes for other builds.
 /// With `ctx.quick` it makes what one looks at while working, in the session's folder `try`: after a changed line in seconds, not in half a minute or a whole one. The code plays the same, tick for tick, and
-/// is neither small nor fast. Those builds use what the compiler has kept of each function and may run side by side.
+/// is neither small nor fast. Those builds use what the compiler has kept of each function.
 export async function build(ctx, g, web) {
   game(g); const t0 = Date.now(); let begun = false
   const tell = () => { if (!ctx.signal?.aborted) ctx.progress?.(`building ${g}${web ? ' for the browser' : ''}${Date.now() - t0 < 1000 ? '' : `: ${Math.round((Date.now() - t0) / 1000)} s${begun ? '' : ', waiting for another build to end'}`}`) }, timer = setInterval(tell, 10000)
@@ -211,13 +168,13 @@ export async function build(ctx, g, web) {
     if (there && was[1] === held) return keep()
     rmSync(mark, { force: true }); tell()
     if (!web) {
-      const run = () => { begun = true; return exec(BLOOD, ['build', `${g}.main`, ...(ctx.quick ? QUICK : []), '-o', exe], ctx) }, r = await turn(() => ctx.quick ? run() : alone(run, ctx.signal), ctx.signal)
+      const r = await turn(() => { begun = true; return compiler(ctx, ['build', `${g}.main`, ...(ctx.quick ? QUICK : []), '-o', exe]) }, ctx.signal)
       if (r.code) throw unbuilt(g, '', r)
       return keep()
     }
     // A removed asset must not survive in a session's delivery.
     rmSync(dir, { recursive: true, force: true })
-    const r = await turn(() => alone(() => { begun = true; return exec(join(ROOT, 'tools/build-web.sh'), [g, dir], { ...ctx, env: { ...ctx.env, BONES_AGENT: '1' } }) }, ctx.signal), ctx.signal)
+    const r = await turn(() => { begun = true; return exec(join(ROOT, 'tools/build-web.sh'), [g, dir], { ...ctx, env: { ...ctx.env, BONES_AGENT: '1' } }) }, ctx.signal)
     if (r.code) throw unbuilt(g, ' for the web', r)
     return keep()
   }, { signal: ctx.signal }) } finally { clearInterval(timer) }

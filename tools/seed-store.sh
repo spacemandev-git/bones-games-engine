@@ -5,7 +5,8 @@
 set -eu
 slot=${1:-}; name=null; [ -z "$slot" ] || name="\"$slot\""; ws=${BLOOD_CACHE_DIR:-$HOME/.cache/blood}/v1/ws; here=$(pwd -P)
 [ -f workspace.blood ] && [ -d "$ws" ] || exit 0
-own() { grep -ls "\"slot\":$name,\"physical_path\":\"$here\"" "$ws"/*/origin; }
+# Blood empties the store of a folder that was made again at the same place, so the folder's own number has to be the same.
+id=$(ls -di . | awk '{ print $1 }'); own() { grep -lsE "\"slot\":$name,\"physical_path\":\"$here\",.*\"low\":$id[,}]" "$ws"/*/origin; }
 ! own >/dev/null || exit 0
 if command -v lockf >/dev/null; then lock="lockf -k -s -t 0"; elif command -v flock >/dev/null; then lock="flock -n"; else exit 0; fi
 mine=$(git rev-parse HEAD:engine 2>/dev/null) || exit 0
