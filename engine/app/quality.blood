@@ -54,6 +54,8 @@ pub struct Quality {
     /// would be made twice.
     paged: bool = false
     owed: u32 = 0
+    /// A phone or tablet in a browser: each tier takes memory, of which such a page has little, and stops the picture. See `highest`.
+    hand: bool = false
     /// With `BONES_PROFILE=1` it logs once a second, and at every change of the pixels, how things stand; `spoken` is the scale told last, `silent` the seconds since.
     talks: bool = false
     spoken: f32 = 0.0
@@ -124,6 +126,8 @@ struct Mind {
     more_at: f32 = 0.0
     more_wait: f32 = 30.0
     more: f32 = -1000.0
+    /// When what is drawn with below Low, or on Low again, was asked for.
+    asked: f32 = 0.0
     /// Below Low the size of the picture settles, see size.blood.
     size: Size = Size {}
     /// It went from below Low to Low in this visit: once is enough.
@@ -155,6 +159,8 @@ struct Mind {
     opening: bool = true
     /// It fell in them once without the card being the reason.
     stumbled: bool = false
+    /// The highest tier of this visit.
+    peak: u32 = 0
     /// Where it goes back to in one step when a disturbance is over, and the calm seconds that takes. Each time it was too early they are four times as many.
     held: Held = Held {}
     patience: f32 = 1.5
@@ -189,9 +195,9 @@ const LEAN: u32 = 4
 const LEAN_LINES: u32 = 900
 /// Low takes a card about twice as long as the step below it: half of Low is light.
 const LEANER: f32 = 2.0
-/// The longest that a picture may take where 30 a second are aimed for, in ms: twice `SIXTY`. And below Low a mean gap of more than the second is too far from 60 to be worth the unevenness.
+/// The longest that a picture may take where 30 a second are aimed for, in ms: twice `SIXTY`. And below Low a mean gap of more than the second, one picture in four late on a fast screen, is too far from 60 to be worth the unevenness.
 const THIRTY: f32 = 34.8
-const NEAR_SIXTY: f32 = 22.0
+const NEAR_SIXTY: f32 = 19.0
 /// Where the processor draws: ms that a picture may take, a little under a thirtieth of a second so that most pictures make 30 a second, and millions of pixels it begins with and keeps at least, 576 x 324 and 320 x 180.
 const SOFT_GOAL: f32 = 31.0
 const SOFT_FIRST: f32 = 0.187
@@ -207,7 +213,7 @@ const IDLE: f32 = 0.35
 const SURE: f32 = 0.5
 /// Seconds of late frames in which something was built that are forgiven in a row. A machine that is still late after them is slow.
 const FORGIVEN: f32 = 3.0
-/// So many seconds after the start it no longer waits for what is not compiled.
+/// So many seconds after the start, or after going below Low, it no longer waits for what is not compiled.
 const UNREADY: f32 = 30.0
 
 /// Calm seconds before it tries what the timers advise against, and how many times as long it waits after each time that this failed.
@@ -216,6 +222,8 @@ const SHYER: f32 = 6.0
 /// Being slow is the fault of such a climb for so many seconds, and it has proved itself after so many.
 const TRIAL: f32 = 60.0
 const PROVEN: f32 = 300.0
+/// Calm seconds with all pixels before a phone goes to a higher tier.
+const PLAIN: f32 = 30.0
 /// No graphics card slows its clock to less than this when it has time to spare.
 const SLOWEST: f32 = 0.45
 
@@ -237,6 +245,9 @@ pub fn Quality.start() -> Quality needs { plat.Plat } {
         if q.tier > most { q = Quality { saved: last, paged: web, ..Quality.at(most) } }
         q.most = most
     }
+    q.hand = env("BONES_HANDHELD") is .Some(_)
+    // The first visit of a phone stays on Low.
+    if q.hand && last == 9 { q.most = 0 }
     let s = env("BONES_QUALITY") ?? ""
     let k = std.num.parse_u64(s) ?? 9
     if k < TIERS.to_u64() { q.hold(k.to_u32()) } else if plat.Plat.headless() != 0 && s != "auto" { q.hold(2) }
@@ -258,7 +269,7 @@ pub fn Quality.allow_lean(mut q: Quality) needs { plat.Plat } {
     q.may_lean = word != "0"
     if word == "1" && q.fixed && q.tier == 0 { q.lean = true }
     if q.auto && q.may_lean && (word == "1" || q.saved == LEAN || q.saved > LEAN && env("BONES_LIGHT").is_some()) {
-        if q.tier > 0 { q = Quality { saved: q.saved, paged: q.paged, talks: q.talks, most: q.most, may_lean: true, w: q.w, h: q.h, ..Quality.at(0) } }
+        if q.tier > 0 { q = Quality { saved: q.saved, paged: q.paged, talks: q.talks, most: q.most, hand: q.hand, may_lean: true, w: q.w, h: q.h, ..Quality.at(0) } }
         q.lean = true
         // As large as it was when it last held for a while, not as large as it once tried to be.
         let kept: [u8; 48] = [0u8; 48]
@@ -332,8 +343,16 @@ fn Quality.lines_of(q: Quality, n: u32) -> u32 {
     let l = q.lines[n.to_u64()]
     if !q.lean || n > 0 || q.soft { l } else if l == 0 { LEAN_LINES } else { std.num.min(l, LEAN_LINES) }
 }
-/// The highest tier to climb to from here. Below Low it is Low first.
-fn Quality.highest(q: Quality) -> u32 { if q.lean { 0 } else { q.most } }
+/// The highest tier to climb to from here. Below Low it is Low first. On a phone it is the next one, once this one has had all its pixels in a long calm and the timers show room for as many there; one that it came
+/// down from is not tried again in this visit.
+fn Quality.highest(q: Quality) -> u32 {
+    if q.lean { return 0 }
+    if !q.hand { return q.most }
+    let k = q.tier.to_u64()
+    let gpu = std.f32.max(q.m.gpu, q.m.past_gpu)
+    let plain = q.tier >= q.m.peak && q.m.calm >= PLAIN && q.now() >= std.f32.min(q.finest[k], q.px) * 0.97 && gpu > 0.0 && gpu * q.m.dearer[k] < q.goal() * FULL
+    if plain && q.tier < q.most { q.tier + 1 } else { q.tier }
+}
 /// The same after a new tier: when that changes the canvas, it waits for it.
 fn Quality.refit(mut q: Quality) {
     let (n, short) = (q.lines_of(q.tier), std.num.min(q.w, q.h))
@@ -429,7 +448,7 @@ fn Quality.step(mut q: Quality, c: Cost, w: u32, h: u32) {
     q.m.longer = 0.0
     let read = c.gpu != q.m.told
     q.m.told = c.gpu
-    let waits = !q.ready && q.m.t < UNREADY
+    let waits = !q.ready && q.m.t - q.m.asked < UNREADY
     q.ready = true
     // A processor that draws may well need a second for a picture that is too large for it.
     if waits || c.veiled || c.gap > (if q.soft { 5000.0 } else { 1000.0 }) { return q.pause(0.3) }
@@ -525,7 +544,7 @@ fn Quality.look(mut q: Quality) -> Quarter {
 fn Quality.judge(mut q: Quality, l: Quarter) {
     let goal = q.goal()
     if q.m.trial.kind != 0 && q.learn(l) { return }
-    if q.m.used > 0.0 && l.gap < q.m.used * 0.8 {
+    if q.m.used > 0.0 && l.gap < std.f32.max(q.m.used * 0.8, if q.lean { goal * 1.03 } else { 0.0 }) {
         // Whatever held it up is gone.
         q.m.used = 0.0
         q.m.no_pixels = std.f32.min(q.m.no_pixels, q.m.t + 20.0)
@@ -687,6 +706,7 @@ fn Quality.change(mut q: Quality, tier: u32, drawn: f32, why: Why, l: Quarter, u
     q.m.trial = Trial { kind: if tier == q.tier { PIXELS } else { TIER }, tier: q.tier, drawn: q.now(), gap: l.gap, page: l.page, gpu: l.gpu, unsure }
     q.why = why
     let rest: f32 = if tier == q.tier { 0.2 } else { 0.7 }
+    q.m.peak = std.num.max(q.m.peak, std.num.max(tier, q.tier))
     q.tier = tier
     q.drawn = drawn
     q.refit()
@@ -787,6 +807,7 @@ fn Quality.step_below(mut q: Quality, lean: bool, why: Why) {
     q.m.held = Held {}
     q.m.trial = Trial {}
     q.m.size = Size { at: q.m.t }
+    q.m.asked = q.m.t
     q.m.thirty = false
     q.m.used = 0.0
     q.m.no_pixels = -1.0

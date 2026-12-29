@@ -45,8 +45,6 @@ const PACKED = null
 const FIRST = ''
 // So many empty frames make shaders beside the page on a phone's first visit (`aide`).
 const AIDES = 3
-// The name of what the build made beforehand, which tools/web-kept.mjs fills in; '' when there is none.
-const AHEAD = ''
 /*video*/ // A build of a game that plays videos says true, and brings video.js; from any other the lines that begin so are gone (tools/web-video.mjs).
 /*video*/ const VIDEO = false
 // The game's file is linked for several threads, and runs on one just as well. tools/build-web.sh writes false here for a game without parallel work.
@@ -180,6 +178,7 @@ const face = canvas => {
   // A relay that gives out the game says so in the page (`relay --serve`), and what friends open to get here. Behind such an address `#CODE` is a room:
   // whoever comes first opens it, everybody else joins. The number of this tab keeps their place when the page is loaded anew.
   const said = n => document.querySelector(`meta[name=bones-${n}]`)?.content, relay = said('relay'), code = relay && /^#([A-Za-z0-9-]{4,24})$/.exec(location.hash)?.[1], home = { BONES_PAGE: said('page') || location.origin + location.pathname }
+  if (handheld()) home.BONES_HANDHELD = '1' // no word of an address: how the quality climbs there, see `Quality.highest`
   // The first picture on a phone is one of the step below Low, whose shaders are made sooner; what the phone can do beyond that shows within seconds.
   try { if (handheld() && localStorage.getItem(`bones:${location.pathname}:quality`) === null) home.BONES_LIGHT = '1' } catch { }
   try { if (sessionStorage[LOST + location.pathname]) home.BONES_LIGHT = matchMedia('(pointer: coarse)').matches ? '0' : '1' } catch { } // see `anew`
@@ -446,21 +445,16 @@ const reached = (code, names, { l, by, whole } = pieces(code)) => { if (whole ||
 // Results that took long to make, for the next visit (`kept_get`, `kept_put` in plat/plat.blood): a cache for each page and build, so that a new build never reads what an old one made.
 // Read while the page waits for its graphics card; written after the start, by a worker of its own (`stow`). A game is never stopped by it: whatever a browser refuses, as private
 // windows and full disks do, only means that nothing is kept. Not where tools and tests run (BONES_HEADLESS), nor with BONES_KEPT=0 in the address.
-const larder = (page, step) => { const { params } = page, have = new Map(), known = new Set(), used = new Set(), off = params.get('BONES_KEPT') === '0'; let keeps = false; try { keeps = BUILD && !off && params.get('BONES_HEADLESS') !== '1' && !!globalThis.caches && /^http/.test(page.base) } catch { }
-  // `game` hears of the file that is played: without it nobody knows whether game.kept belongs to it.
-  let game; const played = new Promise(r => { game = r }), fill = all => { for (const [k, b] of all) if (!known.has(k)) { known.add(k); have.set(k, b) } }
-  const ahead = !off && AHEAD ? baked(page, played).then(all => { fill(all); step('made beforehand') }).catch(e => console.warn(`[bones] game.kept is left out, ${e.message || e}; the game makes its things itself`)) : null
-  const rest = () => setTimeout(() => have.clear(), 120000), soonest = what => Promise.race([Promise.all([what, ahead]), new Promise(r => setTimeout(r, ahead ? 1500 : 400))]) // a store or a line that hangs holds up nobody
-  // A result is given out once, and its memory is free. -1: not there, and wanted; -2: not wanted. An empty one is forgotten: it was damaged.
-  const take = (k, room) => { const b = have.get(k); if (!b) return known.has(k) || !keeps ? -2 : -1; if (room >= b.length) { have.delete(k); used.add(k) } return b }
-  if (!keeps) return { game, ready: () => soonest(), take, put: () => {}, rest }
-  const dir = new URL('kept/', page.base).href, mine = `bones ${new URL('.', page.base).pathname} `, name = mine + BUILD; let visit = 1, wait = [], going = false, bell
-  const stored = (async () => { if (!await caches.has(name)) return; const c = await caches.open(name), r = await c.match(dir + 'index'), x = r && await r.json(); if (!x) return; visit = x.visit + 1
-    fill((await Promise.all(Object.entries(x.all).map(async ([k, [n]]) => { const r = await c.match(dir + k), b = r && new Uint8Array(await r.arrayBuffer()); return b?.length === n ? [[k, b]] : [] }))).flat()); step('kept results') })().catch(() => {})
+const larder = (page, step) => { const none = { ready: Promise.resolve(), take: () => -2, put: () => {}, rest: () => {} }, { params } = page
+  try { if (!BUILD || params.get('BONES_KEPT') === '0' || params.get('BONES_HEADLESS') === '1' || !globalThis.caches || !/^http/.test(page.base)) return none } catch { return none }
+  const dir = new URL('kept/', page.base).href, mine = `bones ${new URL('.', page.base).pathname} `, name = mine + BUILD, have = new Map(), known = new Set(), used = new Set(); let visit = 1, wait = [], going = false, bell
+  const ready = (async () => { if (!await caches.has(name)) return; const c = await caches.open(name), r = await c.match(dir + 'index'), x = r && await r.json(); if (!x) return; visit = x.visit + 1
+    await Promise.all(Object.entries(x.all).map(async ([k, [n]]) => { const r = await c.match(dir + k), b = r && new Uint8Array(await r.arrayBuffer()); if (b?.length === n && !known.has(k)) { known.add(k); have.set(k, b) } })); step('kept results') })().catch(() => {})
   const soon = () => { if (going) bell ||= setTimeout(() => { bell = 0; try { page.stow({ name, mine, dir, visit, used: [...used], put: wait }) } catch { } wait = [] }, 1000) }
-  return { game, ready: () => soonest(stored), take,
+  // A result is given out once, and its memory is free. -1: not there, and wanted; -2: not wanted. An empty one is forgotten: it was damaged.
+  return { ready, take: (k, room) => { const b = have.get(k); if (!b) return known.has(k) ? -2 : -1; if (room >= b.length) { have.delete(k); used.add(k) } return b },
     put: (k, b) => { if (!b.length) { have.delete(k); known.delete(k); return } if (known.has(k)) return; known.add(k); used.add(k); wait.push([k, b.buffer]); soon() },
-    rest: () => { going = true; soon(); rest() } } }
+    rest: () => { going = true; soon(); setTimeout(() => have.clear(), 120000) } } }
 // Starts that worker and ends it when all is written. Always on the page, also for a game in a worker: there Firefox now and then never comes back from `new Worker`.
 const clerk = () => { let w, owed = 0, broken = false; return job => { if (broken) return; try { if (!w) { const u = URL.createObjectURL(new Blob([`(${stow})()`], { type: 'text/javascript' })); w = new Worker(u); w.onmessage = () => { URL.revokeObjectURL(u); if (!--owed) { w.terminate(); w = null } }; w.onerror = e => { e.preventDefault(); broken = true } }
   owed++; w.postMessage(job, job.put.map(p => p[1])) } catch { broken = true } } }
@@ -479,11 +473,6 @@ const stow = () => { const load = async (c, at) => { try { return await (await c
     const all = []; for (const n of others) { const y = await load(await caches.open(n), new URL(n.split(' ')[1] + 'kept/index', dir).href); all.push([y?.when ?? 0, y ? weigh(y) : 0, n]) }
     let sum = weigh(x) + all.reduce((a, e) => a + e[1], 0); for (const [t, n, o] of all.sort((a, b) => a[0] - b[0])) if (!t || sum > Math.min(256 << 20, quota / 5)) { sum -= n; await caches.delete(o) } }
   onmessage = async ({ data }) => { try { await (navigator.locks ? navigator.locks.request('bones kept', () => work(data)) : work(data)) } catch { } postMessage(0) } }
-// What the build made beforehand (game.kept, tools/web-kept.mjs), for the first visit too: a map of keys and bytes. It counts only for the very game.wasm it came from, which carries the same name.
-const baked = async (page, game) => { const r = await page.fetch('game.kept' + BUILD); if (!r.ok) throw Error('it is not there'); const b = new Uint8Array(await new Response(new Blob([await r.arrayBuffer()]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()), v = new DataView(b.buffer), str = (at, n) => String.fromCharCode(...b.subarray(at, at + n)), [own] = WebAssembly.Module.customSections(await game, 'bones.kept')
-  if (str(0, 40) !== 'BONESKPT' + AHEAD || !own || String.fromCharCode(...new Uint8Array(own)) !== AHEAD) throw Error('it belongs to another build'); const n = v.getUint32(40, true), all = new Map(); let at = 44 + n * 40
-  for (let i = 44; i < 44 + n * 40; i += 40) { const size = v.getUint32(i + 32, true); let x = b.slice(at, at += size); if (x.length < size) throw Error('it is cut off')
-    if (v.getUint32(i + 36, true)) { const m = size >> 2, y = x, w = new Int32Array(m); let last = 0; for (let k = 0; k < m; k++) { const z = y[k] | y[m + k] << 8 | y[2 * m + k] << 16 | y[3 * m + k] << 24; w[k] = last = last + (z >>> 1 ^ -(z & 1)) | 0 } x = y.slice(); x.set(new Uint8Array(w.buffer)) } all.set(str(i, 32), x) } return all }
 // The game: the graphics card, the game's file and its frames. `page` is what `face` made, or stands for it in a worker.
 const play = async (wasmUrl, canvas, stopped, page) => {
   const { params, home } = page, mode = params.get('BONES_GPU') // low: only what every browser has. none: no GPU
@@ -497,7 +486,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const step = n => { if (starting) { perf?.step(n); steps.delete(n); steps.set(n, secs()) } }, away = () => { if (page.hidden()) step('page hidden') }
   const started = whole => { if (!starting) return; starting = false; if (whole) { remember(); note(); if (chrome()) foretell() } fill(); shelf.rest(); if (secs() > 10) console.info(`[bones] a long start, ${whole ? '' : 'not over after '}${secs()} s: ${[...steps].map(([n, t]) => n + ' ' + t).join(', ')}${slow ? `; longest wait for a pipeline, with those before it, ${(slow / 1000).toFixed(1)} s, ${slowest}` : ''}`) }
   away(); page.on.hidden = away; setTimeout(started, 60000)
-  const shelf = larder(page, step), file = page.compile; page.compile = url => file(url).then(m => { shelf.game(m); return m })
+  const shelf = larder(page, step)
   /*video*/ const films = VIDEO ? import('./video.js' + BUILD) : null
   // Chrome on Linux with an NVIDIA card finds no adapter the first time it is asked, and may start its GPU process anew
   // between the adapter and the device. Asking again helps. After two refusals the way without WebGPU is fetched meanwhile.
@@ -1132,7 +1121,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // The last finished frame, for tools: { w, h, rgba }. After one that was drawn into the canvas itself it is the next, which a page without pictures draws for this.
   const picture = async () => { wants++; for (let n = 1; stale && !quit && n < 150; n++) { await new Promise(r => setTimeout(r, 20)); if (stale && n % 25 === 0) round(performance.now()) } if (behind) await calm; const w = W, h = H, row = Math.ceil(w / 64) * 256, b = D.createBuffer({ size: row * h, usage: 9 }), E = D.createCommandEncoder(); E.copyTextureToBuffer({ texture: T[TEX][1].t }, { buffer: b, bytesPerRow: row }, [w, h]); post(E); send(); wants--
     await mapped(b); const red = turned ? 0 : 2, p = new Uint8Array(b.getMappedRange()), rgba = new Uint8ClampedArray(w * h * 4); for (let y = 0, o = 0; y < h; y++) for (let i = y * row, end = i + w * 4; i < end; i += 4, o += 4) { rgba[o] = p[i + red]; rgba[o + 1] = p[i + 1]; rgba[o + 2] = p[i + 2 - red]; rgba[o + 3] = 255 } b.destroy(); return { w, h, rgba } }
-  await shelf.ready()
+  await Promise.race([shelf.ready, new Promise(r => setTimeout(r, 400))]) // a store that hangs holds up nobody
   const failed = e => { let gone = false; try { page.keep(EARLY, BUILD + ' plain'); gone = page.kept(EARLY) === BUILD + ' plain' } catch { } if (page.stage || !gone) throw e; location.reload(); return new Promise(() => {}) }; let game
   // A memory that cannot grow. At nine tenths the maker is told: the game's allocator is asked for a tenth in one piece, and gets it back.
   // A game that stops there may have wanted more than was left; nobody can tell from outside. So the page loads itself anew, with one thread: a fault of the game's own then shows again.
