@@ -507,10 +507,10 @@ async function film(w, h, ticks, goals = [], seconds = 8) {
   } finally { r.close() }
 }
 
-/// Does each pad button do something where its key does? Then the left stick, if the player walks. A key that moves the player and has a button of its own, as one that puts them at the start, is no walking.
+/// Does each pad button do something where its key does? Then the left stick, if the player walks. A key that moves the player and has a button of its own, as one that puts them at the start, is no walking; the directional pad (11 to 14) is.
 async function pads(w, m, buttons) {
   const bad = [], tries = m.controls.filter(c => c.alive && c.proof && buttons[c.name] !== undefined).map(c => ({ name: c.name, key: keyName(c.key), pad: PAD + buttons[c.name], label: padName(buttons[c.name]), ...c.proof }))
-  const walk = m.best && [m.best, ...m.movers].find(c => buttons[c.name] === undefined)
+  const walk = m.best && [m.best, ...m.movers].find(c => !(buttons[c.name] < 11))
   if (tries.length && walk) tries.push({ name: 'walking', key: keyName(walk.key), pad: AXIS + (Math.abs(walk.move[0]) > Math.abs(walk.move[1]) ? walk.move[0] < 0 ? 0 : 1 : walk.move[1] < 0 ? 2 : 3), label: 'left stick', ...walk.proof })
   await pool(tries, 4, async c => { const { hold = 18 } = c, [x, y] = await Promise.all([watch(w, c.base, () => c.with, hold + 42), watch(w, c.base, t => t < hold ? [...c.with, c.pad] : c.with, hold + 42)]); if (same(x, y)) bad.push(c) })
   return { bad, count: tries.length }
