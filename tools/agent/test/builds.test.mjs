@@ -116,7 +116,7 @@ test('the copy with only the needed packages is what the checkout is at this mom
   rmSync(join(d, ALONE), { recursive: true }); assert.equal(readFileSync(join(d, 'engine/kit/kit.blood'), 'utf8'), 'kit')
 }))
 test('a build stopped by a package it does not need is done without that one, any other failure stays as it was said', { skip: process.platform === 'win32' }, temp(d => {
-  small(d); mkdirSync(`${d}/tmp`); for (const f of ['tools/blood', 'tools/agent', 'tools/windows.mjs', 'package.json']) cpSync(join(ROOT, f), join(d, f), { recursive: true })
+  small(d); mkdirSync(`${d}/tmp`); for (const f of ['tools/blood', 'tools/agent', 'tools/windows.mjs', 'tools/quiet.mjs', 'package.json']) cpSync(join(ROOT, f), join(d, f), { recursive: true })
   // Reads all that lies there before it builds, as the real one does.
   put(d, { '.blood/bin/blood': '#!/bin/sh\necho "$PWD" >> "$HOME/ran"\nfor f in games/zz_bad games/mine; do ! grep -qs "fn f( {" $f/*.blood || { echo "[load] rejected syntax_error: x at $f/$(basename $f).blood:1:7" >&2; exit 3; }; done\nfor a; do [ "$p" != -o ] || echo built > "$a"; p=$a; done; echo "ok: $*"\necho "$BLOOD_CACHE_MAX_GB" > "$HOME/most"\n' })
   const run = (...a) => { rmSync(`${d}/ran`, { force: true }); const r = spawnSync(join(d, 'tools/blood'), a, { cwd: d, env: { ...process.env, HOME: d, TMPDIR: `${d}/tmp`, BONES_STORE: '', BLOOD_DB: `${d}/db`, BONES_CARD_LOCK: '', BONES_IN_SLOT: '', BONES_ALONE: '', BLOOD_CACHE_MAX_GB: '' }, encoding: 'utf8' }); return { ...r, ran: readFileSync(`${d}/ran`, 'utf8').trim().split('\n').length } }

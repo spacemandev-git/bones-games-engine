@@ -45,7 +45,7 @@ const SIZE = { type: 'string', about: 'such as 1280x720' }
 const FULL = { type: 'boolean', about: 'of the build that players get; the quick one shows the same' }
 const ENV = { type: 'object', about: 'settings of the game; it reads them with app.env (in a browser: from the page\'s address). For a late moment give it one of its own, app.env("START") in the first tick, then --env START=boss' }
 const PLAY = { type: 'string', about: `input to play first. ${HELP}` }
-const SCRIPT = { type: 'string', about: 'file with such input: steps or "frame kind code x y" lines' }
+const SCRIPT = { type: 'string', about: 'a file with such input' }
 const OUT = { type: 'string', about: 'a PNG under build/' }
 
 let shots = 0
@@ -312,7 +312,7 @@ export const OPS = {
   stop: { about: 'Stops a running game, or all of this session.', args: { game: { type: 'string', pos: 0, about: 'game or run id; all when left out' } }, run: async (ctx, a) => { const l = Runs.list(ctx.session).filter(r => !a.game || a.game === 'all' || r.game === a.game || r.id === a.game); if (!l.length && a.game && a.game !== 'all') throw new Refusal(`${a.game} is not running`, 'see: bones status'); for (const r of l) Runs.stop(ctx.session, r); for (const t0 = Date.now(); l.some(r => r.part && alive(r.pid)) && Date.now() - t0 < 10000;) await sleep(20); return { text: l.length ? `stopped ${l.map(r => r.id).join(', ')}` : 'nothing was running' } } },
   play: {
     about: 'Plays input. On the running game when there is one, else on a fresh one that is closed afterwards. Returns the state after it, what the game logged (`app.log`) and a picture.',
-    args: { game: { ...LIVE, about: 'game name; the running one when left out' }, input: { type: 'string', pos: 1, about: HELP }, script: { ...SCRIPT, about: `${SCRIPT.about}; a gamepad in such lines: docs/CONTROLLERS.md` }, frame: { type: 'number', about: 'stop at this frame instead of the end of the input' }, fresh: { type: 'boolean', about: 'start a new game even if one runs' }, env: ENV, web: WEB, size: SIZE, out: OUT },
+    args: { game: { ...LIVE, about: 'game name; the running one when left out' }, input: { type: 'string', pos: 1, about: HELP }, script: { ...SCRIPT, about: `${SCRIPT.about}: steps, or lines "frame kind code x y"; a gamepad in such lines: docs/CONTROLLERS.md` }, frame: { type: 'number', about: 'stop at this frame instead of the end of the input' }, fresh: { type: 'boolean', about: 'start a new game even if one runs' }, env: ENV, web: WEB, size: SIZE, out: OUT },
     run: async (ctx, a) => {
       const found = a.fresh || a.env ? null : Runs.find(ctx.session, a.game), r = a.web && !found?.web ? null : found; if (!r && !a.game) throw new Refusal('no game is running', 'name one: bones play GAME "hold W 2s"'); if (a.input === undefined && a.script === undefined) throw new Refusal('there is no input to play', HELP)
       // A thing to click is found while the game runs, so then a fresh one is played as a running one is.
