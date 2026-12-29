@@ -30,4 +30,4 @@ if held { let _ = past.back(mut world) }               // time runs back
 - **The same keys give the same game**: chance comes from a `logic.Rng` that you hand over, time is counted in ticks of 1/60 second.
 - Guards that see and hear, facts, inventory and timers are in [logic](../logic/README.md), as before.
 
-`Dep { name: "rule", caps: [.Scheduler] }`. The examples are the package `games/mechanics`; how a rule gets its words is told in [library/mechanics](../../library/mechanics/README.md).
+`Dep { name: "rule", caps: [] }`. The examples are the package `games/mechanics`; how a rule gets its words is told in [library/mechanics](../../library/mechanics/README.md).

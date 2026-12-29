@@ -12,7 +12,7 @@ const KINDS = {
   race: { main: 'drive', scene: 'drive', tests: 'drive_tests', what: 'A car' }, boat: { main: 'drive', scene: 'drive', tests: 'drive_tests', what: 'A boat' }, flight: { main: 'drive', scene: 'drive', tests: 'drive_tests', what: 'An aeroplane' },
   split: { main: 'split', scene: 'hero' },
   coop: { main: 'together', scene: 'hero', files: ['together_rules', 'body'], tests: 'together_tests', net: true, what: 'two' }, party: { main: 'together', scene: 'hero', files: ['together_rules', 'body'], tests: 'together_tests', net: true, what: 'up to eight' },
-  world: { main: 'world', scene: 'hero', files: ['world_rules', 'world_link', 'world_server', 'body'], tests: 'world_tests', net: true, serves: true },
+  world: { main: 'world', scene: 'hero', files: ['world_rules', 'world_link', 'world_server', 'world_alone', 'body'], tests: 'world_tests', net: true, serves: true },
   blocks: { main: 'blocks', works: ['voxel'] }, tiles: { main: 'tiles', tests: 'hero_tests', plain: ['sprite'] },
   rogue: { main: 'levels', level: 'rogue', tests: 'levels_tests', plain: LEVELS, reads: true }, platform: { main: 'levels', level: 'platform', tests: 'levels_tests', plain: LEVELS, reads: true },
 }

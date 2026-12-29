@@ -37,6 +37,8 @@ const PLAN_SECS: u64 = 10800
 /// For a game in which nobody else can have the name.
 pub fn Who.named(name: str) -> Who { Who { id: std.hash.fnv1a(std.bytes.of_str(name)), name: name.clone() } }
 pub fn Who.nobody() -> Who { Who {} }
+/// The number for `Note.by`: somebody with a name and no number is not known again.
+fn Who.key(w: Who) -> u64 { if w.id == 0 && !w.name.is_empty() { SEVERAL } else { w.id } }
 /// Whom a habit has answered lately, how often, at which tick, and with which lines.
 @derive(logic.State, std.Default) struct Greeted { id: u64 = 0, times: u32 = 0, at: u64 = 0, lines: Vec<u32> = [] }
 /// Why somebody is awake.
@@ -65,6 +67,8 @@ pub fn Who.nobody() -> Who { Who {} }
     /// The question that is out, 0: none, and the tick it went.
     asked: u64 = 0
     asked_at: u64 = 0
+    /// Whose words may be in the answer to it, as in `Note.by`.
+    asked_by: u64 = 0
     /// What became of the last answer, for the next note.
     trouble: str = ""
     /// World time of the next `every`; the hour at the last turn; when somebody last spoke to them.
@@ -114,6 +118,8 @@ pub struct Village {
     pub thinking: bool = false
     /// One visitor, and all from one address together, get at most one part in so many of the thoughts that talk may have. 1: for a game with one player.
     pub parts: u64 = 4
+    /// Whether a thinker that talks with one visitor is told what others said. Off: nobody hears from a resident what somebody else told it.
+    pub gossip: bool = false
     pub rate: u64
     step: u64
     seed: u64
@@ -195,7 +201,7 @@ pub fn Village.happen(mut v: Village, i: u64, event: u32, who: Who, words: str) 
     let rank: u32 = if event.to_u64() >= EVENTS.len() { 4 } else if event == FULFILLED || event == ENDANGERED { 3 } else if event == SPOKEN_TO { 2 } else { 1 }
     if event == SPOKEN_TO {
         v.folk[i].spoken = now
-        v.note(i, "talk:${who.id}", "$by said: $text", .Heard, 2)
+        v.noted(i, Note { key: "talk:${who.id}", text: "$by said: $text", from: .Heard, weight: 2, by: if who.id == 0 { SEVERAL } else { who.id } })
         let waits = v.folk[i].owes_at != 0
         let same = v.folk[i].owes.id == who.id
         if v.folk[i].greets(who.id, v.hours.tick, v.rate) {
@@ -210,7 +216,13 @@ pub fn Village.happen(mut v: Village, i: u64, event: u32, who: Who, words: str) 
         } else if !waits || !same { v.nod(i, who) }
     } else if rank >= 3 {
         let what: str = if text.is_empty() { name.clone() } else { text.clone() }
-        v.note(i, "event:$name:${if rank == 3 { what.clone() } else { by.clone() }}", if rank == 3 { "$name: $what" } else if by.is_empty() { what } else { "$what ($by)" }, .Seen, if rank == 4 { 6 } else { 4 })
+        // Everybody may know what was done and by whom; the words that came with it are theirs.
+        if rank == 3 { v.note(i, "event:$name:$what", "$name: $what", .Seen, 4) } else if who.key() == 0 { v.note(i, "event:$name:", what, .Seen, 6) } else {
+            let done = "$name ($by)"
+            let open = done.len()
+            if !text.is_empty() { done.push(": $text") }
+            v.noted(i, Note { key: "event:$name:${if who.id == 0 { by.clone() } else { "${who.id}" }}", text: done, weight: 6, by: who.key(), open })
+        }
         v.say_about(i, name, by)
     } else if event != EVERY { v.say_about(i, name, by) }
     // Danger ends what a thinker planned: the habit knows what to do at once.
@@ -251,10 +263,15 @@ fn one_line(s: str) -> str {
     for c in s.chars() { if c < 32 || c == 127 { o.push(" ") } else if !turns(c) { std.text.push_char(mut o, c) } }
     o
 }
-/// Remembers something the world knows.
+/// Remembers something the world knows, and that anybody may be told.
 pub fn Village.note(mut v: Village, i: u64, key: str, text: str, from: Source, weight: u32) {
+    v.noted(i, Note { key: key.clone(), text: text.clone(), from, weight })
+}
+fn Village.noted(mut v: Village, i: u64, move n: Note) {
     let (now, room) = (v.now(), v.sheets[i].memory)
-    v.folk[i].journal.put(Note { key: key.clone(), text: text.clone(), at: now, place: v.folk[i].place, from, weight }, room, now)
+    n.at = now
+    n.place = v.folk[i].place
+    v.folk[i].journal.put(n, room, now)
     v.folk[i].changed = true
 }
 /// A line of their own about a topic, if they have one: seldom the one they said last.
@@ -389,7 +406,7 @@ fn Village.end_plan(mut v: Village, i: u64, done: bool) {
     let then = std.mem.take(mut v.folk[i].then)
     let why: str = if v.folk[i].deed.went == .Failed { v.folk[i].trouble.clone() } else { "" }
     v.note(i, "event:plan", "${if done { "done" } else { "not done" }}: ${v.folk[i].plan}${if done || why.is_empty() { "" } else { " ($why)" }}", .Seen, 1)
-    if done { for n in then { v.note(i, n.key, n.text, .Thought, n.weight) } }
+    if done { for n in then { v.noted(i, n.clone()) } }
     v.folk[i].plan = ""
     v.plans[i] = .None
     v.folk[i].act = NONE
