@@ -39,8 +39,8 @@ struct Order { key: str, what: str, name: str, slot: str, hides: str, over: bool
 /// A piece in the making: woven by `job` or brought by `file`, then `models`, then what it covers, then its models go to the graphics card one at a time.
 struct Sewing { order: Order, job: Option<cast.Job> = Option.None, mine: Vec<str> = [], file: Option<Arrival> = Option.None, hanging: Hanging = Hanging {}, models: Vec<geo.Model> = [], feels: Option<Covering> = Option.None, piece: Piece = Piece {}, hides: Hidden = Hidden {}, fault: str = "", read: bool = false, fitted: u64 = 0 }
 /// Models from near to far, and what carries them: palette entries of the wearer, each with the way from where the piece was made to where it is worn, both at rest. The third is the joint
-/// of the piece itself when it swings and the wearer has none for it. `lifts` are entries for plates on the shoulders: which, the joint of the shoulder, and where the arm begins at rest. All who wear it have a copy, so the rest is in `Hidden`.
-struct Piece { models: Vec<u32> = [], by: Vec<(u32, math.Mat4, u32)> = [], rigid: bool = false, grip: [f32; 2] = [-1.0; 2], lifts: Vec<(u32, u32, math.Vec3)> = [] }
+/// of the piece itself when it swings and the wearer has none for it. `lifts` are entries for plates on the shoulders: which, the joint of the shoulder, and where the arm begins at rest. `lids`: how far those of a head with eyes of its own turn to close. All who wear it have a copy, so the rest is in `Hidden`.
+struct Piece { models: Vec<u32> = [], by: Vec<(u32, math.Mat4, u32)> = [], rigid: bool = false, grip: [f32; 2] = [-1.0; 2], lifts: Vec<(u32, u32, math.Vec3)> = [], lids: Option<math.Vec2> = Option.None }
 /// What else is known of a piece. `cloth` has the springs of what swings, such as a cloak. `mask` is what it hides of the body wherever it is itself, `under` what lies under it at each distance, `shell` what lies under it round the head, `reach` where it is itself: see covered.blood.
 struct Hidden { mask: u32 = 0, under: Vec<Vec<Vec<u64>>> = [], shell: Vec<f32> = [], reach: Vec<Reach> = [], cloth: Option<cast.Cast> = Option.None }
 /// What an actor has on.
@@ -64,6 +64,8 @@ struct Worn {
     ahead: u32 = 0
     /// How the hands were held before there was something in them.
     grip: Option<[f32; 2]> = Option.None
+    /// Whether the lids close as those of a head that is worn.
+    lent: bool = false
 }
 
 //# Gear
@@ -380,6 +382,7 @@ fn Actor.take_on(mut a: Actor, mut k: Kit) {
     a.raw = true
     a.wears.on = move on
     a.close_hands()
+    a.fit_lids()
 }
 /// Slots whose things show nothing of the body when they are gone; elsewhere one's own clothes go only where the new ones reach.
 const LOOSE: [str; 7] = ["head", "face", "neck", "waist", "back", "main hand", "off hand"]
@@ -447,6 +450,18 @@ fn Actor.close_hands(mut a: Actor) {
     if a.wears.grip.is_none() && now == own { return }
     a.wears.grip = .Some(own)
     a.hold(now[0], now[1])
+}
+/// The lids close as far as those of the head that is worn have to, and as their own do when it is gone.
+fn Actor.fit_lids(mut a: Actor) {
+    let lids: Option<math.Vec2> = .None
+    for q in a.wears.on { if q.2.lids is .Some(l) { lids = .Some(l) } }
+    for c in mut a.dressed {
+        if lids.is_none() && !a.wears.lent { return }
+        let to = lids ?? (if c.cast.lids.x > 0.0 { c.cast.lids } else { let own = anim.FaceRig.new(c.cast.rig); math.Vec2 { x: own.shut, y: own.shut_low } })
+        c.features.shut = to.x
+        c.features.shut_low = to.y
+    }
+    a.wears.lent = lids.is_some()
 }
 /// Lets the cloth of what is worn follow the pose, `dt` seconds after the last time.
 fn Actor.sway(mut a: Actor, at: Tread, pose: [anim.Xf], world: [anim.Xf], dt: f32) {
@@ -905,15 +920,20 @@ const SEATS: [(str, str); 8] = [("head", ""), ("face", "on_face"), ("neck", "on_
 fn seated(mut a: Arrival, o: Order) -> Piece fails { logic.Unworn } {
     let w = a.wish
     if !a.models[0].skeletons.is_empty() {
+        let eyes = has_eyes(a.models[0])
+        if eyes && o.rig.find("lid_l") >= 0 && (o.rig.find("lid_low_l") < 0 || o.rig.find("lid_fold_l") < 0) { fail logic.Unworn { why: "it is a head with eyes that turn and close, and who wears it is low-poly with few joints in the face, as people in crowds are: its eyes would stay half open. Give who wears it all of them, `body … bones=all` in the recipe, or a face that has them, `look painted` or `look real`" } }
         let grow = grown(a.models[0], o, w.size)
-        let p = bound_to(a.models[0], o, grow)?
+        let head: Option<HeadFit> = if eyes { head_fit(a.models[0], o) } else { .None }
+        let p = bound_to(a.models[0], o, grow, head)?
         // All levels are drawn with one palette, and those of many files number their joints each in its own way, or have lost some.
         for i in 1..a.models.len() {
             if a.models[i].skeletons.is_empty() { fail logic.Unworn { why: "its level of detail ${i + 1} hangs on no joints, as the first does" } }
-            let own = bound_to(a.models[i], o, grow)?
+            let own = bound_to(a.models[i], o, grow, head)?
             let place = [p.entry(j) for j in own.by]
             for g in mut a.models[i].meshes { for j in mut g.joints { j = place[j.to_u64()] } }
         }
+        // Two degrees more: a thin light line is seen from afar.
+        if eyes && anim.lids_of(a.models[0]) is .Some(l) { p.lids = .Some(math.Vec2 { x: l.x + 2.0, y: l.y }) }
         return p
     }
     let seat = seat_of(o, w.at)?
@@ -929,6 +949,16 @@ fn seated(mut a: Arrival, o: Order) -> Piece fails { logic.Unworn } {
     let mid = lo.add(hi).scale(0.5)
     let body = w.at.is_empty() && mid.distance(seat.2) < mid.length()
     Piece { by: [(seat.0, if body { math.Mat4.from_scale(math.Vec3.splat(w.size)) } else { there }, NONE)], rigid: true, grip }
+}
+/// Whether a model brings balls of eyes on the joints that turn them, as a sculpted head with `moves` does. A helmet or a mask does not.
+fn has_eyes(m: geo.Model) -> bool {
+    if m.skeletons.is_empty() { return false }
+    let eyes = [m.nodes[j.to_u64()].name == "eye_l" || m.nodes[j.to_u64()].name == "eye_r" for j in m.skeletons[0].joints]
+    m.meshes.any({ g => {
+        let some = false
+        for i in 0..g.weights.len() { if g.weights[i] > 0.9 && eyes[g.joints[i].to_u64()] { some = true } }
+        some
+    } })
 }
 fn moved(size: f32, up: f32, turn: f32) -> math.Mat4 { math.Mat4.from_scale_rotation_translation(math.Vec3.splat(size), math.Quat.from_rotation_y(turn), math.Vec3.new(0.0, up, 0.0)) }
 /// A hand closes round what is in it.
@@ -976,6 +1006,29 @@ fn grown(m: geo.Model, o: Order, size: f32) -> f32 {
     } }
     size
 }
+/// The joint of the head that another hangs on, or is; -1 without.
+fn head_over(m: geo.Model, joint: i32) -> i32 {
+    let at = joint
+    while at >= 0 && m.nodes[at.to_u64()].name != "head" { at = m.nodes[at.to_u64()].parent }
+    at
+}
+/// How a head with eyes of its own is made to fit: its size across and otherwise, and how far it moves up and back, so that its eyes come to lie where
+/// the wearer's joints turn them. Not everybody's head grows with the legs, and those of low-poly people have their eyes elsewhere. Nothing when
+/// either has no such eye, or they are too far apart for one head.
+@derive(Copy) struct HeadFit { size: math.Vec3, by: math.Vec3 }
+fn head_fit(m: geo.Model, o: Order) -> Option<HeadFit> {
+    let mine = o.rig.find("eye_r")
+    if mine < 0 { return .None }
+    for n in m.nodes { if n.name == "eye_r" && n.parent >= 0 && m.nodes[n.parent.to_u64()].name == "head" {
+        let (e, to) = (n.local.translation, o.rig.rest[mine.to_u64()].p)
+        let far = std.f32.hypot(e.y, e.z)
+        if far < 0.01 || e.x.abs() < 0.005 { return .None }
+        let (wide, tall) = (to.x / e.x, std.f32.hypot(to.y, to.z) / far)
+        if wide < tall * 0.8 || wide > tall * 1.25 { return .None }
+        return .Some(HeadFit { size: math.Vec3.new(wide, tall, tall), by: math.Vec3.new(0.0, to.y - e.y * tall, to.z - e.z * tall) })
+    } }
+    .None
+}
 /// Where in the palette of a piece this one stands; one that no level had yet comes to its end.
 fn Piece.entry(mut p: Piece, j: (u32, math.Mat4, u32)) -> u32 {
     for i in 0..p.by.len() { if p.by[i] == j { return i.to_u32() } }
@@ -983,7 +1036,8 @@ fn Piece.entry(mut p: Piece, j: (u32, math.Mat4, u32)) -> u32 {
     p.by.len().to_u32() - 1
 }
 /// Hangs a model with a skeleton on the joints of the same names. Somebody of another size gets it larger or smaller round each joint, `grow` times.
-fn bound_to(m: geo.Model, o: Order, grow: f32) -> Piece fails { logic.Unworn } {
+/// `head`: the head and all on it as this says instead.
+fn bound_to(m: geo.Model, o: Order, grow: f32, head: Option<HeadFit> = Option.None) -> Piece fails { logic.Unworn } {
     let s = m.skeletons[0].clone()
     let world: Vec<math.Mat4> = []
     for n in m.nodes { world.push(if n.parent < 0 { n.local.to_mat4() } else { world[n.parent.to_u64()].mul(n.local.to_mat4()) }) }
@@ -999,7 +1053,14 @@ fn bound_to(m: geo.Model, o: Order, grow: f32) -> Piece fails { logic.Unworn } {
         }
         if mine < 0 { mine = hips.to_i32() } else { met += 1 }
         let from = if at >= 0 { world[at.to_u64()].w_axis } else { math.Vec4.new(0.0, o.rig.world[hips].p.y / grow, 0.0, 1.0) }
-        let here = math.Mat4.from_translation(o.rig.world[mine.to_u64()].p).mul(math.Mat4.from_scale(math.Vec3.splat(grow))).mul(math.Mat4.from_translation(math.Vec3.new(-from.x, -from.y, -from.z)))
+        let (size, on) = (math.Vec3.splat(grow), o.rig.world[mine.to_u64()].p)
+        if head is .Some(h) { let skull = head_over(m, at); if skull >= 0 {
+            // All that is on it goes along in one piece, so a face keeps its shape on somebody whose lips and brows are elsewhere.
+            size = h.size
+            on = o.rig.world[o.rig.of(anim.HEAD).to_u64()].p.add(h.by)
+            from = world[skull.to_u64()].w_axis
+        } }
+        let here = math.Mat4.from_translation(on).mul(math.Mat4.from_scale(size)).mul(math.Mat4.from_translation(math.Vec3.new(-from.x, -from.y, -from.z)))
         p.by.push((mine.to_u32(), here.mul(world[s.joints[i].to_u64()]).mul(s.inverse_bind[i]), NONE))
     }
     if met == 0 { fail logic.Unworn { why: "none of its joints is called as ours are (head, chest, hand_r, …): bind it to the skeleton that `tools/bones character` exports" } }

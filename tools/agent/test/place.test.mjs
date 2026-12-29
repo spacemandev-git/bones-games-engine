@@ -44,12 +44,18 @@ test('a game is played there, takes models and figures, and is packed; what is w
   for (const f of ['assets/ranger.map', 'assets/barrel.txt', 'assets/crypt.level', 'build/ranger.glb']) assert.ok(existsSync(join(fox, f)), f)
   await ok(fox, 'pack'); assert.ok(existsSync(join(fox, 'build/release/fox/web/game.wasm'))); await ok(games, 'character', 'new', 'hare'); assert.ok(existsSync(join(games, 'hare/workspace.blood')))
 })
-test('over MCP the folder in which the server began is the game', { timeout: 600000 }, async () => {
-  const p = spawn(join(engine, 'tools/bones'), ['mcp'], { cwd: fox, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'inherit'] }); try {
-    const said = new Promise((yes, not) => { let b = ''; p.on('close', () => not(Error('it ended'))); p.stdout.setEncoding('utf8').on('data', d => { b += d; for (const l of b.split('\n').slice(0, -1)) { const m = JSON.parse(l); if (m.id === 2) yes(m) } }) })
-    for (const m of [{ id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } } }, { method: 'notifications/initialized' }, { id: 2, method: 'tools/call', params: { name: 'check', arguments: {} } }]) p.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n')
-    assert.match((await said).result.content[0].text, /^ok: fox type checks/)
-  } finally { p.kill() }
+/// Calls these tools, one after the other, at a server that began in `cwd`, and gives what they said.
+async function served(cwd, calls, root = engine) {
+  const p = spawn(join(root, 'tools/bones'), ['mcp'], { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'inherit'] }), wait = new Map(); let b = '', fail; const over = new Promise((_, no) => { fail = no }); p.on('close', () => fail(Error('it ended'))); over.catch(() => {})
+  p.stdout.setEncoding('utf8').on('data', d => { b += d; const l = b.split('\n'); b = l.pop(); for (const m of l.map(x => JSON.parse(x))) wait.get(m.id)?.(m) })
+  const ask = (id, method, params) => { p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); return Promise.race([over, new Promise(yes => wait.set(id, yes))]) }
+  try { await ask(1, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } }); const said = []; for (const [i, [name, args]] of calls.entries()) said.push((await ask(i + 2, 'tools/call', { name, arguments: args })).result.content[0].text); return said } finally { p.kill() }
+}
+test('over MCP the folder in which the server began is the game, or the one where games are made', { timeout: 600000 }, async () => {
+  assert.match((await served(fox, [['check', {}]]))[0], /^ok: fox type checks/)
+  // Also beside an engine that one may write to: this checkout.
+  const at = join(T, 'work'), before = readdirSync(join(ROOT, 'games')); mkdirSync(at); const [, checked] = await served(at, [['new', { name: 'newt', empty: true, idea: 'a newt climbs' }], ['check', { game: 'newt' }]], ROOT)
+  assert.match(checked, /^ok: newt type checks/); assert.ok(existsSync(join(at, 'newt/workspace.blood'))); assert.deepEqual(readdirSync(join(ROOT, 'games')), before)
 })
 test('two games build at once in one build of the engine; a broken one and one of the same name stop nobody', { timeout: 1200000 }, async () => {
   for (const d of [fox, crab]) appendFileSync(join(d, `${d.split(/[\\/]/).pop()}.blood`), '// edited\n'); for (const r of await Promise.all([ok(fox, 'build'), ok(crab, 'build'), ok(crab, 'check')])) assert.doesNotMatch(r, /left out/)
