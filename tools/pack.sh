@@ -134,7 +134,7 @@ TEXT
 esac
 
 BONES_PACKED=1 tools/build-web.sh "$g" >&2
-mkdir "$out/web"; for f in game.wasm host.js perf.js perf-overlay.js isolate.js webgl.js wgsl.wasm video.js; do [ ! -f "build/web/$g/$f" ] || cp "build/web/$g/$f" "$out/web/"; done; cp -R "$out/assets/." "$out/web/"; licences "$out/web/licences"; node tools/web-kept.mjs "$out/web" >&2
+mkdir "$out/web"; for f in game.wasm host.js perf.js perf-overlay.js isolate.js webgl.js wgsl.wasm video.js; do [ ! -f "build/web/$g/$f" ] || cp "build/web/$g/$f" "$out/web/"; done; cp -R "$out/assets/." "$out/web/"; licences "$out/web/licences"; node tools/web-kept.mjs "$out/web" >&2; node tools/web-first.mjs "$out/web" >&2
 find "$out/web" \( -name '*.worn' -o -name '*.scene.baked' \) -exec sh -c 'for f; do gzip -9nc "$f" > "$f.gz" && mv "$f.gz" "$f"; done' _ {} + # as in tools/build-web.sh
 # What the page fetches before it starts: name and size, so the bar is right even when the host compresses.
 parts="[\"game.wasm\",$(bytes "$out/web/game.wasm")]"
