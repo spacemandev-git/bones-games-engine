@@ -6,11 +6,11 @@ import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ROOT } from '../core.mjs'
-import { kinds } from '../build.mjs'
+import { BARE, kinds } from '../build.mjs'
 import { empty, onMoon, pick } from '../empty.mjs'
 import { scratch, sweep } from './scratch.mjs'
 
-const all = Object.keys(kinds()), files = Object.fromEntries(all.map(k => [k, Object.fromEntries(empty('my_game', k))]))
+const all = [...Object.keys(kinds()), ...Object.keys(BARE)], files = Object.fromEntries(all.map(k => [k, Object.fromEntries(empty('my_game', k))]))
 const name = scratch(''), dir = join(ROOT, 'games', name), bones = (...a) => spawnSync(join(ROOT, 'tools/bones'), a, { encoding: 'utf8' })
 const none = (t, re, where) => { const m = re.exec(t); assert.ok(!m, `${where}: ${m?.[0]}`) }
 after(() => rmSync(dir, { recursive: true, force: true }))
@@ -25,8 +25,8 @@ test('every kind has an empty game, which names kit, and none of the marks of it
 test('the main file is short enough to read whole, and its head says where everything goes', () => {
   for (const k of all) {
     const t = files[k]['my_game.blood'], lines = t.split('\n'), head = lines.slice(0, lines.findIndex(l => l.startsWith('namespace')))
-    // The flat map draws its own figures, points and walls.
-    const [most, long] = k === 'tiles' ? [264, 13900] : [208, 10900]; assert.ok(lines.length < most && t.length < long, `${k}: ${lines.length} lines, ${t.length} characters`); assert.ok(head.length >= 8 && head.length <= 15, `${k}: ${head.length} lines`)
+    // The flat map and the board draw their own figures, points and walls.
+    const [most, long] = k === 'tiles' || k === 'board' ? [264, 13900] : [208, 10900]; assert.ok(lines.length < most && t.length < long, `${k}: ${lines.length} lines, ${t.length} characters`); assert.ok(head.length >= 8 && head.length <= 15, `${k}: ${head.length} lines`)
     for (const w of [/The rules/, /A thing/, /last screen/, /A sound|a sound/, /`bones test my_game`/, /`bones playtest my_game`/]) assert.match(head.join('\n'), w, k)
   }
 })
@@ -35,6 +35,10 @@ test('who walks off the ground falls and comes back before the world ends', () =
   for (const k of all) { const t = files[k]['assets/world.scene']; if (!t || k === 'flight') continue; const edge = +/max=(\d+)/.exec(t)[1], ground = +/terrain size=(\d+)/.exec(t)[1] / 2; assert.ok(edge >= ground + 20, `${k}: ground to ${ground}, world to ${edge}`) }
   // An aeroplane does not fall: it is turned back.
   assert.match(files.flight['my_game.blood'], /> 1450\.0 \{ g\.k\.start\(\) \}/); assert.match(files.flight['assets/world.scene'], /max=1500,/)
+})
+test('a kind with nothing finished to copy is an empty game with and without --empty, and its page says what to change', () => {
+  const r = bones('new', name, '--kind', 'board'); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /an empty game of kind board\nnext: bones guide board/); assert.equal(readFileSync(join(dir, name + '.blood'), 'utf8'), Object.fromEntries(empty(name, 'board'))[name + '.blood']); rmSync(dir, { recursive: true })
+  const said = bones('new', name, '--empty', '--idea', 'push crates onto marks, and take a move back'); assert.equal(said.status, 0, said.stderr); assert.match(said.stdout, /an empty game of kind board/); rmSync(dir, { recursive: true })
 })
 test('parts of a text are for the kinds they name', () => { assert.equal(pick('a\n//? x y\nb\n//? z\nc\n//?\nd', 'y'), 'a\nb\nd'); assert.equal(pick('a\n//? x y\nb\n//? z\nc\n//?\nd', 'z'), 'a\nc\nd') })
 test('a shared world can be walked with clicks: the same files, and nothing of the keys', () => {

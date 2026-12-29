@@ -1,90 +1,41 @@
-# Board puzzle · Three lamps
+# Game of moves · Cold store
 
-Light all three lamps in three moves. The outer switches flip two lamps each. The middle one flips only itself. Try Q, E, F.
+Push every crate onto a green plate; every move can be taken back.
 
 ```sh
-node skills/bones/game.mjs board my_board
-tools/bones check my_board
-tools/bones test my_board
-tools/bones screenshot my_board --play "press Q, press E"
-tools/bones playtest my_board --strategy scripted --play "press Q, press E, press F" --web
+node skills/bones/game.mjs board cold_store
+tools/bones check cold_store
+tools/bones test cold_store
+tools/bones screenshot cold_store --play "press right"
+tools/bones playtest cold_store --web
 ```
 
-Or use `tools/bones new my_board --kind third --empty`. Keep the manifest and start.blood, remove my_board_tests.blood and replace my_board.blood with this.
+The first command makes the whole game. Or take `tools/bones new cold_store --kind board --empty` and apply these ten changes in order. In `games/cold_store/cold_store.blood`, → replaces text and ↓ adds the next line. A written `\n` starts another line.
 
-```blood
-namespace my_board
+## What the playtester is told
+It cannot guess a solution. `Game.tell` says at the start of a round what to press for every level:
+- `g.k.agent.goal("level 1", solved)`: what must be reached, said every tick.
+- `g.k.agent.note("level 1 by", "wait 2s, press again, press right")`: how. The goal's name and `by`, then input as for `--play`, with the names of `k.bind` for keys. First what lays the field out anew, for it tried other keys. Its seed is always 1.
+- What is clicked needs a key too, such as a cursor moved by the arrows.
 
-const MASK: [u32; 3] = [3, 2, 6]
-const KEYS: [str; 3] = ["west", "middle", "east"]
-pub struct Game { pub k: kit.Kit, lights: u32 = 0, turns: u32 = 0, next: u64 = 3 }
+## Another game of moves
+Keep `Field`, `Field.play`, `Field.end`, `past` and `ask`. In place of `yard` put:
+| Game | In `Field` | A move |
+| --- | --- | --- |
+| cards | `deck: rule.Deck<u8>`, `luck: logic.Rng` | `Play(u64)`, the card in the hand |
+| chess, checkers, tic-tac-toe | `men: Vec<u8>`, `turns: rule.Turns` | from cell, to cell; the other side answers at the end of `Field.play` |
+| match three, 2048 | `cells: Vec<u8>`, `luck: logic.Rng` | swap two; all that falls and fills after it is the same move |
 
-pub fn init() -> Game needs { rhi.Host, plat.Plat } {
-    let k = kit.Kit.open(kit.KitDesc {
-        title: "Three lamps", tagline: "Light all three in three turns"
-        theme: "Midnight", sun: 16.0, mouse_look: false, touch_controls: false
-    })
-    for key in ["left", "right", "forward", "back"] { k.unbind(key) }
-    k.bind("west", "West", app.KEY_Q, kit.PAD_X)
-    k.bind("middle", "Middle", app.KEY_E, kit.PAD_Y)
-    k.bind("east", "East", app.KEY_F, kit.PAD_B)
-    k.ready()
-    k.sound("flip", "short wooden click")
-    Game { k }
-}
+`tools/bones guide mechanic NAME` prints a rule with its example: `deck`, `turns`, `offer`, `push`, `rewind`.
 
-fn flip(lights: u32, i: u64) -> u32 { lights ^ MASK[i] }
-test "one solution" { assert flip(flip(flip(0, 0), 1), 2) == 7 }
-
-pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat } {
-    if !g.k.begin() { return }
-    while g.k.tick() {
-        if g.k.ticks == 1 {
-            g.lights = 0
-            g.turns = 0
-            g.next = 3
-        }
-        for i in 0..3u64 { if g.k.actions.pressed(KEYS[i]) { g.next = i } }
-        if g.next < 3 {
-            g.lights = flip(g.lights, g.next)
-            g.next = 3
-            g.turns += 1
-            g.k.hear("flip")
-        }
-        g.k.agent.probe("lights", g.lights.to_f32())
-        let won = g.lights == 7
-        g.k.agent.goal("all lit", won)
-        if won || g.turns == 3 {
-            g.k.ended(if won { "All lit" } else { "Out of turns" }, "Try another order", won, [])
-        }
-    }
-    if !g.k.drawing() { return }
-    if g.k.playing() {
-        g.k.ui.dialog("board", ui.Area { gap: 14.0 })
-        g.k.ui.heading("Turn ${g.turns + 1} of 3")
-        g.k.ui.text("Edges flip pairs. Centre flips itself.")
-        g.k.ui.row(8.0)
-        for i in 0..3u64 {
-            let on = g.lights & (1u32 << i.to_u32()) != 0
-            let label = "${g.k.keys(KEYS[i])}  ${if on { "ON" } else { "off" }}"
-            if g.k.ui.button_as(label, ui.Button { tone: if on { .Accent } else { .Normal }, size: 1.2, w: .Px(106.0) }) { g.next = i }
-        }
-        g.k.ui.close()
-        g.k.ui.close()
-    }
-    g.k.show()
-}
-```
-
-- **Hero** The active switch is `g.next`. 3 means none.
-- **Place** Change MASK for another wiring. Each bit stands for a lamp.
-- **Light** Lower sun to 8 for dusk. Accent and Normal colour the switches.
-- **Camera** The board stays centred. Set `w: .Px(420.0)` in Area for a fixed width.
-- **Goal** Change 7 in the test and win rule to the target pattern.
-- **Foes** The turn limit plays against you. Raise 3 in the turns check for more tries.
-- **Words** Edit the heading, hint and tagline together.
-- **End** The sentence in ended is shown with the result.
-- **Sound** Change the words after "flip".
-- **Keys** Change the three binds. The buttons show the current bindings.
-
-More controls and layout in `tools/bones guide interface`.
+## The ten changes
+- **Hero** `0x2f7fd6` → `0xd6503a` changes the coat.
+- **Place** `#.@x._#` → `#@x~~_#`: a crate slides on ice. `way: "rr"` → `way: "r"`: each level says how it is solved.
+- **Light** `mouse_look: false,` → `sun: 24.0, mouse_look: false,`.
+- **Camera** `pitch -64 wide 9` → `pitch -54 wide 10`.
+- **Goal** `mine * 4 <= least * 5` → `mine <= least + 10`: when there are two stars.
+- **Foes** `if f.yard.held() { return .Won }` ↓ `if f.moves >= 60 { return .Stuck }`: moves run out.
+- **Words** `Push every crate onto a plate` → `Put the cold store in order`. `The red crate can never move again: take a move back` → `No way on from here: take a move back`
+- **End** `"All solved"` → `"The store is in order"`.
+- **Sound** `("fit", "soft bright bell")` → `("fit", "small brass bell")`.
+- **Keys** `app.KEY_Z` → `app.KEY_Q` takes back.

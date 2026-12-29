@@ -168,12 +168,11 @@ export function core(kind, own = 'my_game', made = false, read = null) {
   const sizes = PARTS.map(p => `- \`${p.name}\`: ${p.about} (${part(kind, p, own).text.length})`)
   return `# ${title} · a game of your own
 
-${how} The game runs as it stands. This page is all you read before you write, and no file of the engine: what else a small game needs is a part that you ask for by its name.
+${how} It runs as it stands. This page is all you read before you write; what else a small game needs are parts that you ask for by name.
 
 \`\`\`sh
 ${made ? `# games/${own} is made: the first two files below. Do not read them again` : `tools/bones new ${own} --kind ${kind} --empty   # writes games/${own}`}
-tools/bones go ${own}   # after every edit: check, tests, playtest, one picture in ten lines
-tools/bones check ${own}   # each alone: check, test, playtest, screenshot
+tools/bones go ${own}   # after every edit: check, test, playtest, screenshot; each also alone
 tools/bones screenshot ${own} --play "${walk}"
 \`\`\`
 
@@ -186,11 +185,11 @@ ${fence('assets/world.scene', 'text')}` : `${fence(main, 'blood', firstOf(files[
 \`${own}_tests.blood\` plays the rules: ${tests}. Change it with them.
 
 ## Parts, each with the lines for it and where they go
-All you need in one call: \`tools/bones guide ${kind} animal door light\`; a further call brings its wrapping again. Behind each stand its letters; all ${PARTS.length} in one call are ${parts(kind, PARTS.map(p => p.name), own).length}.
+All you need in one call: \`tools/bones guide ${kind} animal door light\`. Behind each stand its letters; all ${PARTS.length} in one call are ${parts(kind, PARTS.map(p => p.name), own).length}.
 ${sizes.join('\n')}
 
 ${done()}
 
-The parts are cut from one whole game, "${s.title}": \`tools/bones guide ${kind} --whole\` is that game on one page (${page(kind).trim().length} letters), \`node skills/bones/game.mjs ${kind} ${s.name}\` writes it.
+The parts are cut from one whole game, "${s.title}": \`tools/bones guide ${kind} --whole\` prints it (${page(kind).trim().length} letters), \`node skills/bones/game.mjs ${kind} ${s.name}\` writes it.
 A call that is not here: \`tools/bones api kit.Level.take\`, or several names; by what it does: \`tools/bones api --find "shake the camera"\`.`
 }

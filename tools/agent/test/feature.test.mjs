@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { ROOT } from '../core.mjs'
-import { kinds } from '../build.mjs'
+import { BARE, kinds } from '../build.mjs'
 import { empty, writeEmpty } from '../empty.mjs'
 import { addFeature } from '../feature.mjs'
 import { scratch } from './scratch.mjs'
@@ -15,7 +15,7 @@ const name = scratch('feature'), dir = join(ROOT, 'games', name), read = f => re
 after(() => rmSync(dir, { recursive: true, force: true }))
 
 test('a game for one player calls its features at each moment, and starts without any', () => {
-  for (const k of Object.keys(kinds())) {
+  for (const k of [...Object.keys(kinds()), ...Object.keys(BARE)]) {
     const f = Object.fromEntries(empty('my_game', k)), main = f['my_game.blood']; if (['coop', 'party', 'world'].includes(k)) { assert.equal(f['features.blood'], undefined, k); continue }
     for (const m of ['Open', 'Step', 'Draw', 'Hud']) assert.equal(main.split(`g.run_features(.${m})`).length, 2, `${k}: .${m}`)
     assert.match(main, /^ {4}features: Features = Features \{\}$/m, k); assert.match(f['.gitattributes'], /^features\.blood merge=union$/m, k)

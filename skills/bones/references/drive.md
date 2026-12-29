@@ -1,7 +1,7 @@
 # Driving the pieces
 
-One whole game of about a hundred lines that uses what games most often look up: a land from words with a hero on it, a page of its own, a sky, chance, quality, a stored function, the console. Copy from it.
-`tools/bones new my_moor --kind third --empty` makes the files around it; this replaces `my_moor.blood` (delete `my_moor_tests.blood`). With a scene file instead of a land made in code the order is the same: it stands in the file you just made.
+One whole game that uses what games most often look up. Copy from it.
+`tools/bones new my_moor --kind third --empty` makes the files around it; this replaces `my_moor.blood` (delete `my_moor_tests.blood`).
 
 ```blood
 /// Moor: touch five stones in a wide land.
@@ -67,7 +67,7 @@ fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
     if g.k.ticks == 1 { g.restart() }
     g.hero.step(mut g.world, g.k.move_world(), g.k.actions.held("run"), g.k.actions.pressed("jump"), true)
     g.world.step()                                          // the hero first, then the world; `level.step(mut k, feet)` does it for a level
-    if g.k.actions.pressed("jump") { g.k.app.log("jump at tick ${g.k.ticks}") }    // the terminal; in a browser the page's console, in the picture that shows the jump
+    if g.k.actions.pressed("jump") { g.k.app.log("jump at tick ${g.k.ticks}") }
     let feet = g.hero.body.pos
     for i in 0..g.stones.len() {
         if g.stones[i].taken || g.stones[i].at.distance(feet) > 1.2 { continue }
@@ -122,9 +122,9 @@ pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
 ```
 
 ## Instead of a page of your own
-For these people leave the engine and write a page with sliders and a tester. The game above has them.
+The game above has what people write such a page for.
 
-**Turn light, camera and colours while it runs**, and look, without building again. Scene files, and recipes in files, are read again when you save them.
+**Turn light, camera and colours while it runs**, and look, without building again.
 ```sh
 tools/bones run my_moor
 tools/bones play "wait 1s"                             # it stands still between two commands
@@ -133,32 +133,31 @@ tools/bones set warmth 0.4
 tools/bones look --out build/low_sun.png
 tools/bones stop my_moor
 ```
-For somebody at the screen the same value is a line on a page of the game: `let _ = g.k.ui.slider("Sun", mut g.k.desc.sun, -20.0, 90.0, 1.0)`.
+The same for a player, on a page of the game: `let _ = g.k.ui.slider("Sun", mut g.k.desc.sun, -20.0, 90.0, 1.0)`.
 
 **Test the page you deliver, with real keys.** After `tools/build-web.sh my_moor` write this to `build/keys.mjs` and run `node build/keys.mjs`:
 ```js
 import { visit } from '../tools/browser.mjs'
-const v = await visit('build/web/my_moor')                          // the finished page in a browser that has WebGPU, as players have it
-await v.page.keyboard.press('Enter')                                // from the title into the round
-console.log(await v.said(/round: 5 stones/))                        // waits for that line of the console
+const v = await visit('build/web/my_moor')
+await v.page.keyboard.press('Enter')
+console.log(await v.said(/round: 5 stones/))                // waits for that line of the console
 await v.page.keyboard.press('Space')
-console.log(await v.said(/jump at tick/))                           // written in the picture in which the key arrived
+console.log(await v.said(/jump at tick/))
 await v.page.keyboard.down('KeyW'); await v.page.waitForTimeout(1000); await v.page.keyboard.up('KeyW')
 await v.page.screenshot({ path: 'build/keys.png' })
-await v.close()                                                     // fails when the page or the graphics card reported an error
+await v.close()    // fails when the page or the graphics card reported an error
 ```
 
 ## What is asked most
 - **Keys** are `app.KEY_P`, `app.KEY_7`, `app.KEY_F1`, `app.KEY_LSHIFT`, `app.KEY_UP` and so on: [the table](../../../engine/input/README.md).
 - **The console.** `app.log(line)`, or `g.k.app.log(line)` where there is no `needs { plat.Plat }`, writes to the terminal, and in a browser to the page's console. For a state that a tester reads, one line in ten pictures is plenty. `app.mistake(line)` says that something in the game is wrong: `check`, `playtest` and `screenshot` report it.
-- **Chance.** Only `logic.Rng.new(k.seed, "a name for this use")`, never the clock. Tools get 1, players another number each time.
-- **Quality** climbs by itself while the picture is calm. `k.settings.quality = 1` after `ready` holds a step (0 low to 3 ultra), `k.quality.most = 1` lets it climb no further, `k.quality.pick([20.0, 40.0, 60.0, 80.0])` is a number for each step. Rules never ask for it.
-- **Storing a function.** A field may hold a named `fn`, as in `Kind` above; put such a table into a function, not into `Game`, which tools save and take back. An `enum` with a `match` does the same and can be saved.
+- **Chance.** Only `logic.Rng.new(k.seed, "a name for this use")`, never the clock.
+- **Quality** climbs by itself while the picture is calm. `k.settings.quality = 1` after `ready` holds a step (0 low to 3 ultra), `k.quality.pick([20.0, 40.0, 60.0, 80.0])` is a number for each step.
+- **Storing a function**: as in `Kind` above, in a table that a function gives, not in `Game`, which tools save. An `enum` with a `match` can be saved.
 - **A page over a round**: `k.lay_aside(true)`, draw it while `k.aside`, `k.lay_aside(false)`. For the pause menu `KitDesc.more_paused` and `k.picked_paused`.
-- **The sky changes**: `k.air_now` is the weather and sun of one picture. With `KitDesc.sky: false` set `k.env` yourself.
-- **A late moment at once**, one way for every tool: a setting of your own, asked where the round begins, `if app.env("START") == .Some("boss") { g.to_boss() }` (`needs { plat.Plat }`). Then `tools/bones screenshot my_moor --env START=boss`, `tools/bones playtest my_moor --quick --env START=boss --keys "Enter, wait 1s, shot boss"`; in a browser `?START=boss`.
+- **The sky changes**: `k.air_now` is the weather and sun of one picture.
+- **A late moment at once**: a setting of your own, asked where the round begins, `if app.env("START") == .Some("boss") { g.to_boss() }` (`needs { plat.Plat }`). Then `tools/bones screenshot my_moor --env START=boss`, for `playtest` too; in a browser `?START=boss`.
 - **A moment that no time names**: `tools/bones screenshot my_moor --until lost` plays on undrawn until a round is lost and films its closing screen. Also `won`, `"lives < 3"`, `"score changes"`, `"goal door"`, `"time >= 90"`; input of `--play` goes first.
-- **A goal that needs more than walking there**: the tester turns to the marker and tries each key, held up to 4 s too. What it cannot guess say beside the goal: `g.k.agent.note("safe by", "press 1, press 4, hold use 3s")`, the goal's name and `by`, then input as for `--play`.
+- **A goal that needs more than walking there**: the tester turns to the marker and tries each key, held up to 4 s too. What it cannot guess say beside the goal, by its name and `by`: `g.k.agent.note("safe by", "press 1, press 4, hold use 3s")`, input as for `--play`.
 - **Title and closing screen**: a tool starts in the round and goes on with the next. `tools/bones screenshot my_moor --menus --play "press Enter, …"` has both, with their buttons.
-- **The browser build** without a script: `tools/bones playtest my_moor --web` plays it there, `tools/bones screenshot my_moor --web` shows it.
 - **Anything else**: `tools/bones api kit`, `tools/bones api --find "shake the camera"`.

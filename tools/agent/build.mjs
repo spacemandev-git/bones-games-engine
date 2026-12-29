@@ -203,12 +203,14 @@ export async function build(ctx, g, web) {
 /// The complete small games to begin from: every folder games/start_KIND, with the line its package.blood begins with.
 export const kinds = () => Object.fromEntries(readdirSync(join(ROOT, 'games')).filter(g => /^start_[a-z0-9_]+$/.test(g) && existsSync(join(ROOT, 'games', g, 'package.blood')) && /^\s*entry:/m.test(readFileSync(join(ROOT, 'games', g, 'package.blood'), 'utf8'))).sort()
   .map(g => [g.slice(6), readFileSync(join(ROOT, 'games', g, 'package.blood'), 'utf8').split('\n')[0].replace(/^\/\/\/\s*(`\w+`:\s*)?/, '')]))
+/// Kinds of which there is only the empty game: nothing finished to copy.
+export const BARE = { board: 'moves on a field of cells, one after the other: crates, cards, chess, match three (an empty game, there is no other)' }
 /// Whether a game is made of sprites.
 export const flat = g => /name: "sprite"/.test(readFileSync(join(ROOT, 'games', g, 'package.blood'), 'utf8'))
 /// The kind somebody means by `first`, `first-person` or `First Person`.
 export function kindOf(words) {
-  const all = Object.keys(kinds()), w = String(words).toLowerCase().replace(/[^a-z0-9]/g, ''), hits = w ? all.filter(k => k === w || w.startsWith(k)) : []
-  if (!hits.length) throw new Refusal(`there is no kind "${words}"`, `pick one of:\n${Object.entries(kinds()).map(([k, t]) => `  ${k}: ${t}`).join('\n')}`)
+  const known = { ...kinds(), ...BARE }, all = Object.keys(known), w = String(words).toLowerCase().replace(/[^a-z0-9]/g, ''), hits = w ? all.filter(k => k === w || w.startsWith(k)) : []
+  if (!hits.length) throw new Refusal(`there is no kind "${words}"`, `pick one of:\n${Object.entries(known).map(([k, t]) => `  ${k}: ${t}`).join('\n')}`)
   return hits.sort((a, b) => b.length - a.length)[0]
 }
 /// The folder for a new game: games/NAME, or outside the engine the folder that is meant for it, which may hold a repository but no files yet.
@@ -224,7 +226,7 @@ export function room(name) {
 }
 /// Copies games/start_KIND, or without a kind games/starter with engine/agent wired in, under a new name. `empty`: a game of that kind with nothing in it yet; `walk`: 'click' for a shared world without keys; `moon`: that empty game lies on a moon.
 export function create(name, kind, settings = [], lighting = [], empty = false, walk, moon = false) {
-  if (kind !== undefined) kind = kindOf(kind)
+  if (kind !== undefined) kind = kindOf(kind); empty ||= kind in BARE
   const to = room(name), take = (from, but = /^$/) => { for (const f of files(from)) if (!but.test(basename(f)) && !/^assets[\\/]grafts[\\/]/.test(relative(from, f))) copy(f, join(to, relative(from, f))) } // grafts were made for that game, not for this one
   if (empty) { writeEmpty(to, name, kind ?? kindOf(kind), t => tuneScene(moon ? onMoon(t) : t, lighting), walk); return rel(to) }
   if (kind !== undefined) {
