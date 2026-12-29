@@ -148,7 +148,7 @@ Tried on 29 December 2026. Most of it was before the last faults were mended; wh
 | The tests of packages that need no card, 4441, built as WebAssembly and run in Node (`baea80921`, before the last mends) | 4181 passed, 90 failed, 170 cannot be judged this way |
 
 Of the 90 that failed, 74 failed on Linux too. 13 failed only because they were built for the browser, which leaves those parts out on purpose: ten of the package `agent` pass in Blood's interpreter, three about gamepads in `ui` pass as a native program on this PC.
-The last three are the pages of `games/ui_demo`: in a browser that demo has no words for "no gamepad answers" (`ui.pad_none`). Nothing else on its pages was wrong, in any theme or language, and as native programs they pass.
+The last three are the pages of `games/ui_demo`: the test draws them without `Ui.pads_page`, which brings a browser build its words for gamepads (`ui.pad_none`). The demo itself calls it. Nothing else on its pages was wrong, in any theme or language, and as native programs they pass.
 Of the 170, 111 need sockets, processes, signals or temporary folders, 46 call C, and 13 were not started, for they need real threads or start programs of others.
 
 **A game in a folder of its own, with this PC's card** (`tools/agent/test/place.test.mjs`, long cases).
