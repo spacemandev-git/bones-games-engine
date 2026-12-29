@@ -1,7 +1,8 @@
-// tools/test.sh [NAME…] [--changed[=REF]] [--fresh] [--no-gpu] [--jobs=N] [--list] [-v]: every test to run before a commit, side by side in one checkout.
+// tools/test.sh [NAME…] [--quick[=REF]] [--changed[=REF]] [--fresh] [--no-gpu] [--jobs=N] [--list] [-v]: every test to run before a commit, side by side in one checkout.
 //   NAME       a package (geo, engine/geo, games/fuzz) or a suite: a file of tools/test/suites (check, lint, host, net, docs, playtest, …); all of them without one, but for the suites that
 //              run only by name: same (one simulation natively and in wasm), threads (several in a browser), graft-room, share, dogfight, webgl, kinds, native and web (tools/check-all.sh). `all` is really everything
 //   --changed  only what differs from main (or REF), committed or not, and the packages that depend on it
+//   --quick    after an edit, in seconds: the tests of the packages that differ from the last commit (or REF), without those that use them, and the suites marked `quick`: types, what is written wrong
 //   --fresh    also what has passed before with the same content, and every case of `cast`. Without it such passes are taken from the store that all checkouts of this machine share
 //   --export FILE, --import FILE  hand kept passes to another machine: writes what has passed of this content, or takes such a file in. Alone they run nothing
 //   --no-gpu   leaves out what opens a graphics card or a browser          --jobs=N  compilers at once; without it as many as cores and memory allow
@@ -28,7 +29,7 @@ delete process.env.BONES_SESSION
 const stop = (why, code = 2) => { console.error(why); process.exit(code) }
 const flags = {}, names = []
 for (let i = 2; i < process.argv.length; i++) { const a = process.argv[i], m = /^--?([a-z-]+)(?:=(.+))?$/.exec(a); if (!m) names.push(a.replace(/\/$/, '')); else flags[m[1]] = m[2] ?? (/^(im|ex)port$/.test(m[1]) ? process.argv[++i] ?? stop(`--${m[1]} needs a file`) : true) }
-for (const f of Object.keys(flags)) if (!['changed', 'no-gpu', 'jobs', 'list', 'v', 'fresh', 'import', 'export'].includes(f)) stop(readFileSync(import.meta.filename, 'utf8').split('\n').filter((l, i) => i < 11).map(l => l.slice(3)).join('\n'), f === 'help' || f === 'h' ? 0 : 2)
+for (const f of Object.keys(flags)) if (!['changed', 'quick', 'no-gpu', 'jobs', 'list', 'v', 'fresh', 'import', 'export'].includes(f)) stop(readFileSync(import.meta.filename, 'utf8').split('\n').filter((l, i) => i < 12).map(l => l.slice(3)).join('\n'), f === 'help' || f === 'h' ? 0 : 2)
 
 const co = new rules.Checkout(ROOT), { pkgs, drawing, timed, pure, env } = rules.packages(co), host = rules.machine(co, env)
 if (flags['no-gpu']) for (const p of pkgs.values()) p.tests = p.tests.filter(t => !drawing.has(t))
@@ -48,6 +49,7 @@ if (flags.import) {
   let r; try { r = store.unbundle(resolve(from, flags.import), host.name) } catch (e) { stop(`cannot read ${flags.import}: ${e.message}`) }
   if (!r) stop(`${flags.import} is damaged, or no file of --export`); console.log(`${r.n} passes taken in from ${r.from}${r.left ? `; ${r.left} count only on ${r.from}` : ''}`)
 }
+if (flags.quick) flags.changed = flags.quick === true ? 'HEAD' : flags.quick
 const alone = !names.length && !flags.changed && !flags.fresh && !flags.list
 /// Writes for --export what has passed of the content that is here now.
 function hand() {
@@ -73,9 +75,11 @@ if (flags.changed) {
   if (!base) stop(`cannot compare with ${flags.changed === true ? 'main' : flags.changed}`)
   const moved = [...git('diff', '--name-only', base), ...git('ls-files', '-o', '--exclude-standard')], all = moved.some(f => /^(package\.lock|workspace\.blood|tools\/(blood|test\.(sh|mjs)|test\/(rules|store|suite)\.mjs))$/.test(f))
   const near = closure([...pkgs.values()].filter(p => moved.some(f => f.startsWith(p.dir + '/') && !f.endsWith('.md'))).map(p => p.name), users)
+  // An edit is followed by many more, so what uses the package waits for --changed.
+  if (flags.quick) { whole = false; some = some.filter(p => moved.some(f => f.startsWith(p.dir + '/') && !f.endsWith('.md'))); others = others.filter(s => suites[s].quick && suites[s].of.some(o => o === '*' ? moved.length : near.has(o) || moved.some(f => f.startsWith(o)))) } else
   if (!all) { whole = false; some = some.filter(p => near.has(p.name)); others = others.filter(s => suites[s].of.some(o => o === '*' ? near.size || moved.some(f => f.startsWith('tools/')) : near.has(o) || moved.some(f => f.startsWith(o))) || moved.includes(`tools/test/suites/${suites[s].file}.mjs`)) }
   // Where nothing but games has changed, a suite can say what is left of it: only these games, or nothing. What it passes then is kept under a name of its own.
-  if (!all && moved.every(f => f.startsWith('games/'))) others = others.flatMap(n => {
+  if (!all && !flags.quick && moved.every(f => f.startsWith('games/'))) others = others.flatMap(n => {
     const s = suites[n], run = s.games?.([...near].filter(g => pkgs.get(g).dir.startsWith('games/')).sort()); if (!s.games || run === true) return [n]; if (!run) return []
     const more = run.filter(a => !s.run.includes(a)).join(' '), own = `${n} of ${more && more.length < 200 ? more : `less, ${rules.sha(...run).slice(0, 6)}`}`; suites[own] = { ...s, run }; return [own]
   })

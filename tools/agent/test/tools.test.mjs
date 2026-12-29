@@ -317,7 +317,7 @@ test('the message limit counts bytes for complete and split lines and accepts th
 test('a suite that takes long on a busy machine has the time for it', () => {
   const list = (...a) => spawnSync(process.execPath, [join(ROOT, 'tools/test.mjs'), ...a, '--fresh', '--list', '-v'], { encoding: 'utf8' }).stdout
   const most = m => `(at most ${m * (process.platform === 'win32' ? 2 : 1)} minutes)\n`  // Windows gets twice the time
-  assert.equal(list('docs', 'host', 'kinds', '--no-gpu'), `kinds ${most(40)}docs ${most(30)}host ${most(15)}`); assert.equal(list('docs'), `docs ${most(40)}`)
+  assert.equal(list('docs:rest', 'host', 'kinds', '--no-gpu'), `kinds ${most(40)}docs:rest ${most(30)}host ${most(15)}`); assert.equal(list('docs:rest'), `docs:rest ${most(40)}`)
   const serial = list('--jobs=1')
   assert.ok(serial.match(/^cpu\d+ /gm).length > 1)
   for (const graft of ['frost_night', 'sky_whales']) assert.equal(serial.split(/\s+/).filter(s => s === graft).length, 1)

@@ -80,6 +80,11 @@ test('--changed after a line in one game: a suite does that game alone or nothin
     put('engine/low/low.blood', low + '// a word\n'); r = run(['--changed=HEAD', '--fresh']); assert.deepEqual(r.ran.filter(l => /^(sizes|papers|plain)/.test(l)), ['papers', 'plain', 'sizes']); put('engine/low/low.blood', low)
   } finally { for (const f of files) rmSync(join(at, `tools/test/suites/${f}.mjs`)); rmSync(join(at, 'games'), { recursive: true }); git('add', '-A'); git('commit', '-qm', 'without them') }
 })
+test('--quick: the tests of what was edited and the suites marked so, not of what uses it', () => {
+  put('tools/test/suites/fast.mjs', `export default { run: ['sh', '-c', 'echo fast >> ran'], of: ['*'], reads: ['engine/'], guess: 1, quick: true }\n`); git('add', '.'); git('commit', '-qm', 'fast'); const f = 'engine/low/low.blood', was = readFileSync(join(at, f), 'utf8')
+  try { put(f, was + '// quick\n'); const r = run(['--quick']); assert.equal(r.code, 0, r.out); assert.deepEqual(r.ran, ['fast', 'low.disk', 'low.pure']); put(f, was); assert.match(run(['--quick']).out, /^nothing to test/) }
+  finally { put(f, was); rmSync(join(at, 'tools/test/suites/fast.mjs')); git('add', '-A'); git('commit', '-qm', 'without it') }
+})
 test('what was edited while it ran is not kept', () => {
   put('engine/low/low.blood', readFileSync(join(at, 'engine/low/low.blood'), 'utf8') + '// three\n'); say('high.up', 'edit'); let r = run(); assert.equal(r.code, 0, r.out); assert.match(r.out, /not kept, for files changed meanwhile: [^;]*engine\/low/); quiet()
   r = run(); assert.deepEqual(r.ran, ['high.up', 'low.disk', 'low.pure'])
