@@ -66,6 +66,8 @@ async function hold() {
   const made = () => page.evaluate(() => { if (window.bones.link) window.bones.link.hold = false }).then(() => page.waitForFunction(() => !window.bones.busy(), null, { timeout: 60000 })).catch(() => console.log('page error: after 60 s shaders are still being made: this picture may show what stands in for them'))
   // A game that draws and never answers has not opened its link: whoever asks is told so, for else a request waits ten minutes.
   let heard = false, deaf = '', listening; const checkLink = () => unheard(() => page.evaluate(() => window.bones.frames), () => heard).then(why => { deaf = why; if (why) for (const n of [...asked.keys()]) say(n, { ok: false, error: why }) }, () => {})
+  // The letters of `bones run --web --tell` on their way, for `leave`.
+  const letters = { sent: 0, open: 0 }; if (set.BONES_TELL) { const ours = f => q => { if (q.url().startsWith(set.BONES_TELL)) f() }; page.on('request', ours(() => { letters.sent++; letters.open++ })); for (const e of ['requestfinished', 'requestfailed']) page.on(e, ours(() => letters.open--)) }
   // A scene that was edited in the running game goes into the game's own file, and into the copy that the page looks at again. Only a scene that is there already.
   const keep = (name, text) => { for (const at of [assets, dir]) if (at) try { const root = realpathSync(at), f = realpathSync(join(root, name)); if (f.startsWith(root + sep) && f.endsWith('.scene')) writeFileSync(f, text) } catch (e) { console.log(`${name} was not saved: ${e.message}`) } }
   await page.exposeFunction('bonesReply', async line => { const w = /^scene (\S+)\n([^]*)$/.exec(line); if (w) return keep(w[1], w[2]); heard = true; const m = /^\{"id":(\d+),/.exec(line); if (!m) return; const file = asked.get(+m[1])?.file; if (file && line.includes('"ok":true')) { await made(); await shoot(page, file) } answer(+m[1], line.slice(m[0].length)) })
@@ -80,17 +82,19 @@ async function hold() {
   if (!given) hangs(page, { done: () => !!over, say: t => console.log('[bones] ' + t) }).then(why => { if (why) { errors++; console.log('page error: ' + why); stop(why) } }, () => {})
 
   // Requests the page itself does not know: `frames N` waits for that picture or the last one of a game that ends by itself, `picture FILE` films a game without a link, `key down|up CODE`
-  // presses a key on the page's real keyboard. The game stands still from there to its next request, so that the key falls into that step.
+  // presses a key on the page's real keyboard. The game stands still from there to its next request, so that the key falls into that step. `leave` ends the game as `quit` does, and waits
+  // until what it tells at its end has arrived, 2 s at most: a browser that is closed at once takes that along.
   async function own(verb, arg) {
     if (verb === 'frames') { await page.waitForFunction(reached, [+arg, !!set.BONES_FRAMES], { timeout: 120000 }); return { ok: true, frames: await page.evaluate(() => window.bones.frames), gpuErrors: await page.evaluate(() => window.bones.errors()), errors } }
     if (verb === 'key') { const [way, code] = arg.split(' '), k = dom(+code); if (!k) throw Error(`no key has code ${code}`); await page.evaluate(() => { window.bones.link.hold = true }); await page.keyboard[way](k); return { ok: true } }
+    if (verb === 'leave') { const was = letters.sent, end = Date.now() + 2000; await page.evaluate(pass, `${++serial} quit `); for (let still = 0; still < 3 && Date.now() < end; await new Promise(r => setTimeout(r, 20))) still = letters.sent > was && !letters.open ? still + 1 : 0; return { ok: true } }
     // What has just been answered is drawn with two frames later.
     await made(); await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))); await made(); await shoot(page, arg); return { ok: true, w: width, h: height }
   }
   async function request(c, line) {
     const [, id, verb, arg] = /^(\d+) (\S+) ?(.*)$/.exec(line) || []; if (!id) return; const n = ++serial, no = e => say(n, { ok: false, error: e.message }); asked.set(n, { c, id, file: verb === 'shot' ? arg : '' })
     if (over) no({ message: over })
-    else if (verb === 'frames' || verb === 'picture' || (verb === 'key' && linked)) own(verb, arg).then(o => say(n, o), no)
+    else if (verb === 'frames' || verb === 'picture' || (verb === 'key' || verb === 'leave') && linked) own(verb, arg).then(o => say(n, o), no)
     else if (!linked) no({ message: noLink })
     else if (deaf) no({ message: deaf })
     else { if (!heard) listening ??= checkLink(); if (verb === 'shot') await made(); await page.evaluate(pass, `${n} ${verb} ${arg}`).catch(no) }
