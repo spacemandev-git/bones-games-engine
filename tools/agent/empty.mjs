@@ -13,7 +13,7 @@ const KINDS = {
   split: { main: 'split', scene: 'hero' },
   coop: { main: 'together', scene: 'hero', files: ['together_rules', 'body'], tests: 'together_tests', net: true, what: 'two' }, party: { main: 'together', scene: 'hero', files: ['together_rules', 'body'], tests: 'together_tests', net: true, what: 'up to eight' },
   world: { main: 'world', scene: 'hero', files: ['world_rules', 'world_link', 'world_server', 'world_alone', 'body'], tests: 'world_tests', net: true, serves: true },
-  blocks: { main: 'blocks', works: ['voxel'] }, tiles: { main: 'tiles', tests: 'hero_tests', plain: ['sprite'] },
+  blocks: { main: 'blocks', works: ['voxel'] }, board: { main: 'board', tests: 'board_tests', plain: ['rule'] }, tiles: { main: 'tiles', tests: 'hero_tests', plain: ['sprite'] },
   rogue: { main: 'levels', level: 'rogue', tests: 'levels_tests', plain: LEVELS, reads: true }, platform: { main: 'levels', level: 'platform', tests: 'levels_tests', plain: LEVELS, reads: true },
 }
 const WORKS = ['kit', 'phys', 'anim', 'cast', 'figure', 'logic', 'par'], PLAIN = ['agent', 'app', 'geo', 'gfx', 'input', 'mixer', 'seq', 'sky', 'ui', 'vehicle', 'vfx'], OUTSIDE = ['plat', 'rhi']

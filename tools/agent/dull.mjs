@@ -35,16 +35,17 @@ export function kept(text) { return { best: /\blogic\.save\(|\bstore\.|\bsave_st
 const sources = g => readdirSync(join(ROOT, 'games', g), { recursive: true }).filter(f => f.endsWith('.blood') && !/_tests\.blood$|(^|[\\/])start\.blood$/.test(f)).map(f => readFileSync(join(ROOT, 'games', g, f), 'utf8').replace(/^\s*\/\/.*$/gm, '')).join('\n')
 
 /// The lines of an answer: what was seen, what it does to a player, what to call.
-export function told({ idle, run, won, defeats, quiet, keys, sounds, has }) {
+export function told({ idle, run, won, defeats, quiet, keys, sounds, has, moves = false }) {
   const out = [], add = (what, how) => out.push(`${what}. ${how}`)
-  if (!idle.over && idle.watched >= IDLE) add(`nobody can lose: who does nothing goes on for ever (watched ${secs(idle.watched)})`, 'Let something come after the player: `kit.Chaser`, a floor that gives way, a rival. In a puzzle count the moves')
+  // A game of moves waits for the player, and its solution was told to the tester: how long that took says nothing.
+  if (moves) { /* nobody comes after the player */ } else if (!idle.over && idle.watched >= IDLE) add(`nobody can lose: who does nothing goes on for ever (watched ${secs(idle.watched)})`, 'Let something come after the player: `kit.Chaser`, a floor that gives way, a rival. In a puzzle count the moves')
   else if ((idle.first ?? idle.watched) > QUIET) add(idle.clock ? `only the clock is against the player: for ${secs(idle.over)} nothing happens to one who stands still` : `for ${secs(idle.first ?? idle.watched)} nothing happens to one who stands still`, 'Somebody or something acts by itself within ten seconds, in sight, and can be escaped')
-  if (won && won < SHORT && !defeats) add(`won at the first try in ${secs(won)} by walking straight from goal to goal`, 'A round is one to three minutes, and the first one is mostly lost: more to do, a danger that rises, a choice between safe and much')
+  if (!moves && won && won < SHORT && !defeats) add(`won at the first try in ${secs(won)} by walking straight from goal to goal`, 'A round is one to three minutes, and the first one is mostly lost: more to do, a danger that rises, a choice between safe and much')
   if (quiet[1] - quiet[0] > QUIET) add(`from ${secs(quiet[0])} to ${secs(quiet[1])} of the best run nothing was heard, hit or found`, 'Put something there, or make the way shorter')
   if (keys.length) add(`no answer to ${keys.map(c => `"${c.name}" (${keyName(c.key)})`).join(', ')}: it works, but nothing is heard or sprayed`, '`k.hear_at(name, feet)` and `k.hit("light", kit.Hit { pos })` in the tick of the press, also when it is refused')
   if (sounds < 3) add(`${sounds ? `${sounds} sound${sounds > 1 ? 's' : ''}` : 'no sound'} in the whole round`, 'Finding, losing, danger that comes near and the end each want their own')
   if (!has.best) add('no number is kept to beat', '`logic.save("best", best, 1)`, and the last screen names it: bones guide third end')
-  if (!has.luck) add('every round is the same', '`logic.Rng.new(k.seed, "places")` for where things stand or who comes; not needed on a race track or where levels follow each other')
+  if (!moves && !has.luck) add('every round is the same', '`logic.Rng.new(k.seed, "places")` for where things stand or who comes; not needed on a race track or where levels follow each other')
   return out
 }
 /// Watches the game that `w` plays; at most `most` ms of the clock. `base` is where play begins, `best` the run that won.
@@ -58,7 +59,9 @@ export async function dull(w, { base, model, best, won, most = 12000 }) {
   const calm = w.env.CALM !== undefined, wild = calm ? { ...w, env: { ...w.env, CALM: undefined }, copies: undefined, cues: {}, ends: undefined } : w; if (calm) { delete wild.env.CALM; wild.lab = new Lab(wild, 1) }
   let still; try { still = await see(base, IDLE, null, wild) } finally { if (calm) wild.lab.finish() }
   const ran = await see(base, best.t - base.t, best.events.filter(e => e.t >= base.t)), last = ran.at(-1)?.s.cues ?? {}
-  return told({ idle: { ...alone(still), watched: still.at(-1).t - still[0].t }, won: calm ? 0 : won, defeats: defeats(ran), quiet: gap(ran), keys: mute(model.controls, model.movers, model.idle, model.best), sounds: Object.keys(last).length, has: kept(sources(w.game)) })
+  return told({ idle: { ...alone(still), watched: still.at(-1).t - still[0].t }, won: calm ? 0 : won, defeats: defeats(ran), quiet: gap(ran), keys: mute(model.controls, model.movers, model.idle, model.best), sounds: Object.keys(last).length, has: kept(sources(w.game)), moves: byMoves(still[0].s) })
 }
+/// Whether a game goes by moves: no figure to walk with, and a goal whose note says what to press.
+export const byMoves = s => !s.player && Object.keys(s.notes ?? {}).some(n => / by$/.test(n))
 /// Under its own head, after the answer of a playtest that passed.
 export const dullText = list => list.length ? `\nHow it plays, no fault but what makes a game dull (bones guide play):\n${list.map(l => '- ' + l).join('\n')}` : ''
