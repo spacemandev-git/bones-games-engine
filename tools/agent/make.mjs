@@ -191,7 +191,7 @@ const makerOf = g => readdirSync(join(ROOT, 'games', g)).some(f => f.endsWith('.
 const surveyed = (ctx, g, args) => lock(`survey-${g}`, async () => {
   const name = `survey_of_${g}`.slice(0, 40), dir = join(ROOT, 'games', name), put = (f, t) => writeFileSync(join(dir, f), t); rmSync(dir, { recursive: true, force: true }); mkdirSync(dir)
   try {
-    put('package.blood', `Package {\n    name: "${name}"\n    entry: "${name}.main"\n    caps: [.Scheduler, .Fs, .Env, .Stdio]\n    deps: [Dep { name: "${g}", caps: [.Scheduler, .Fs], allow_ffi: true }, Dep { name: "world_tool", caps: [.Scheduler, .Fs, .Env, .Stdio] }, Dep { name: "survey", caps: [.Scheduler] }]\n}\n`)
+    put('package.blood', `Package {\n    name: "${name}"\n    entry: "${name}.main"\n    caps: [.Scheduler, .Fs, .Env, .Stdio, .Clock]\n    deps: [Dep { name: "${g}", caps: [.Scheduler, .Fs], allow_ffi: true }, Dep { name: "world_tool", caps: [.Scheduler, .Fs, .Env, .Stdio, .Clock] }, Dep { name: "survey", caps: [.Scheduler] }]\n}\n`)
     put(`main.blood`, `namespace ${name}\n\nfn main() -> u8 {\n    provide { std.sys.Host, std.tasks.PoolTasks } {\n        try { let _ = world_tool.run("${g}", std.os.args(), { _, some => for s in mut some { provide { std.tasks.Tasks.Deterministic } { s.look(${g}.survey_of(s.seed)) } } })? } catch { world_tool.Failed { why } => {\n            std.sys.Stdio.eprintln("error: $why")\n            return 1\n        } }\n        0\n    }\n}\n`)
     return await program(ctx, name, args)
   } finally { rmSync(dir, { recursive: true, force: true }) }
