@@ -103,29 +103,55 @@ pub fn Heights.kind(g: Heights, x: f32, z: f32) -> u32 {
     let s = 1.0 / (g.cell * g.cell + dx * dx + dz * dz).sqrt()
     (h, math.Vec3.new(-dx * s, g.cell * s, -dz * s))
 }
-/// First point where a ray (unit `dir`) goes under the ground within `max` metres.
+/// One number for all of the map: another one as soon as a single height, kind or place differs, and the same natively and in browsers. A server and a player compare it to know
+/// that they stand on the same land.
+pub fn Heights.sum(g: Heights) -> u64 {
+    let b = kept.write(g)
+    std.bytes.load_u64_le(b, b.len() - 8)
+}
+/// First point where a ray (unit `dir`) goes under the ground within `max` metres: on the flat triangles of `facet`, so where one sees it when `mesh` is drawn.
+/// `nrm` is the smooth one that the light falls on; `facet` gives that of the triangle. Outside the map its edge goes on level.
 pub fn Heights.ray(g: Heights, from: math.Vec3, dir: math.Vec3, max: f32) -> Option<Hit> {
+    let m = g.n.to_i32() - 1
+    // Place and way in cells. A cell of -1 or m lies outside, before or behind the map.
+    let (u, v) = ((from.x - g.origin_x) / g.cell, (from.z - g.origin_z) / g.cell)
+    let (du, dv) = (dir.x / g.cell, dir.z / g.cell)
+    let (i, j) = (cell_of(u, m), cell_of(v, m))
     let t: f32 = 0.0
-    let last: f32 = 0.0
-    let step = g.cell * 0.5
-    while t <= max {
-        let p = from.add(dir.scale(t))
-        if p.y <= g.height(p.x, p.z) {
-            let lo = last
-            let hi = t
-            for _i in 0..12 {
-                let mid = (lo + hi) * 0.5
-                let q = from.add(dir.scale(mid))
-                if q.y <= g.height(q.x, q.z) { hi = mid } else { lo = mid }
+    loop {
+        // Until the next line of the map.
+        let (tu, tv) = (line_after(u, du, i, m), line_after(v, dv, j, m))
+        let end = if tu <= tv { tu } else { tv }
+        let last = !(end < max)
+        if last { end = max }
+        let (a, d, b, e) = (g.sample(i, j), g.sample(i + 1, j), g.sample(i, j + 1), g.sample(i + 1, j + 1))
+        let low = from.y + dir.y * if dir.y < 0.0 { end } else { t }
+        if low <= a.max(b).max(d).max(e) {
+            // The way crosses the cut between the two triangles at `cut`.
+            let (fu, fv, turn) = (u - i.to_f32(), v - j.to_f32(), du + dv)
+            let cut = if turn == 0.0 { if fu + fv <= 1.0 { std.f32.INFINITY } else { std.f32.NEG_INFINITY } } else { (1.0 - fu - fv) / turn }
+            let near = turn >= 0.0
+            for (t0, t1, first) in [(t, cut.min(end), near), (cut.max(t), end, !near)] {
+                if !(t0 <= t1) { continue }
+                // Height over the triangle's plane at t0, and how fast it grows.
+                let (h0, hu, hv) = if first { (a, d - a, b - a) } else { (b + d - e, e - b, e - d) }
+                let over = from.y + dir.y * t0 - (h0 + hu * (fu + du * t0) + hv * (fv + dv * t0))
+                let rate = dir.y - hu * du - hv * dv
+                if over > 0.0 && !(over + rate * (t1 - t0) <= 0.0) { continue }
+                let at = if over > 0.0 { (t0 - over / rate).min(t1) } else { t0 }
+                let pos = from.add(dir.scale(at))
+                return .Some { value: Hit { t: at, pos, nrm: g.normal(pos.x, pos.z), ground: g.kind(pos.x, pos.z) } }
             }
-            let q = from.add(dir.scale(hi))
-            return .Some { value: Hit { t: hi, pos: q, nrm: g.normal(q.x, q.z), ground: g.kind(q.x, q.z) } }
         }
-        if t == max { return .None }
-        last = t
-        t = std.f32.min(t + step, max)
+        if last { return .None }
+        t = t.max(end)
+        if tu <= tv { i += if du > 0.0 { 1 } else { -1 } } else { j += if dv > 0.0 { 1 } else { -1 } }
     }
-    .None
+}
+fn cell_of(u: f32, m: i32) -> i32 { if u >= 0.0 { if u < m.to_f32() { u.to_i32() } else { m } } else { -1 } }
+/// How far along a ray leaves cell `i` of a row, never where no line follows.
+fn line_after(u: f32, du: f32, i: i32, m: i32) -> f32 {
+    if du > 0.0 && i < m { ((i + 1).to_f32() - u) / du } else if du < 0.0 && i >= 0 { (i.to_f32() - u) / du } else { std.f32.INFINITY }
 }
 /// A renderable mesh of the whole map, one vertex per sample.
 pub fn Heights.mesh(g: Heights) -> Mesh {

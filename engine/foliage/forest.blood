@@ -6,8 +6,14 @@ pub const TIMER_FOREST: u32 = 57
 pub const TIMER_GRASS: u32 = 58
 
 const VIEWS: u32 = 5
-/// Draws of one species in one view: three meshes, then impostors in rings from near to far. Shadows use one ring.
-const DRAWS: u32 = 8
+/// Rings of impostors in a view, from near to far. Shadows use the first alone.
+const RINGS: u32 = 5
+/// What one draw begins with, in bytes: as far apart as a dynamic uniform must be anywhere.
+const PART: u64 = 256
+/// The draws of a view: three meshes for each kind, then the rings, each with the cards of all kinds.
+fn draws_of(kinds: u32) -> u32 { kinds * 3 + RINGS }
+/// The draw that shows a kind at a level of detail: 0 to 2 are its meshes, 3 to 7 the rings.
+fn bucket(view: u32, kinds: u32, kind: u32, lod: u32) -> u32 { view * draws_of(kinds) + if lod < 3 { kind * 3 + lod } else { kinds * 3 + lod - 3 } }
 /// Enough blocks for a picture of 4096 x 2304.
 const DEEP_W: u32 = 256
 const DEEP_H: u32 = 144
@@ -33,9 +39,9 @@ pub struct Forest {
     kinds: u32
     counts: Vec<u32> = []
     // Shared geometry of all species and levels.
-    vb: rhi.Buffer
+    corners: rhi.Buffer
     ib: rhi.Buffer
-    /// Per species and level: index count, first index, base vertex.
+    /// Per species and level: index count, first index, first corner.
     ranges: Vec<(u32, u32, u32)>
     kind_buf: rhi.Buffer
     pictures: rhi.Texture
@@ -53,7 +59,8 @@ pub struct Forest {
     groups_zero: rhi.Buffer
     params: rhi.Buffer
     movers: rhi.Buffer
-    bases: Vec<u32> = []
+    /// Where each draw begins in `slots` and `corners`.
+    parts: rhi.Buffer = rhi.Buffer {}
     chunks: u32 = 0
     used: u32 = 0
     room: u32 = 0
@@ -62,9 +69,11 @@ pub struct Forest {
     repeat: rhi.Sampler
     clamp: rhi.Sampler
     layout: rhi.Layout
+    part_layout: rhi.Layout
     find_layout: rhi.Layout
     cull_layout: rhi.Layout
     group: rhi.Group = rhi.Group {}
+    part_group: rhi.Group = rhi.Group {}
     find_group: rhi.Group = rhi.Group {}
     cull_group: rhi.Group = rhi.Group {}
     /// Farthest depth of the last frame in blocks of 16 pixels.
@@ -87,22 +96,17 @@ pub struct Forest {
     held: Held
 }
 
-fn vertex_layout(with_slot: bool) -> Vec<rhi.VertexBuffer> {
-    let v: Vec<rhi.VertexBuffer> = [rhi.VertexBuffer { stride: 32, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_SNORM8X4, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_F32X2, offset: 16, location: 2 }, rhi.Attr { format: rhi.VF_UNORM8X4, offset: 24, location: 3 }, rhi.Attr { format: rhi.VF_UNORM8X4, offset: 28, location: 4 }] }]
-    if with_slot { v.push(rhi.VertexBuffer { stride: 4, instance: true, attrs: [rhi.Attr { format: rhi.VF_U32, offset: 0, location: 5 }] }) }
-    v
-}
 fn slot_layout() -> Vec<rhi.VertexBuffer> { [rhi.VertexBuffer { stride: 4, instance: true, attrs: [rhi.Attr { format: rhi.VF_U32, offset: 0, location: 0 }] }] }
 fn byte4(a: f32, b: f32, c: f32, d: f32) -> u32 { unorm8(a).to_u32() | unorm8(b).to_u32() << 8 | unorm8(c).to_u32() << 16 | unorm8(d).to_u32() << 24 }
 fn snorm(x: f32) -> u32 { ((x.clamp(-1.0, 1.0) * 127.0).round().to_i32() + 256).to_u32() & 255 }
 
 /// The pipeline that only fills depth, for fragment entries ending in `pre`, or the one that lights what is left.
-fn two_step(s: rhi.Shader, vs: str, fs: str, layouts: [rhi.Layout], move buffers: Vec<rhi.VertexBuffer>) -> rhi.Pipeline needs { rhi.Host } {
+fn two_step(s: rhi.Shader, vs: str, fs: str, layouts: [rhi.Layout]) -> rhi.Pipeline needs { rhi.Host } {
     let first = fs.ends_with("pre")
-    rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: vs.clone(), fs_entry: fs.clone(), layouts: [l for l in layouts], cull: .None, depth_format: gfx.DEPTH, depth_write: first || rhi.caps().software, depth_cmp: if first || rhi.caps().software { .Greater } else { .Equal }, samples: gfx.SAMPLES, alpha_to_coverage: first && !rhi.caps().compute, targets: [rhi.Target { format: gfx.HDR, mask: if first { 0 } else { 15 } }], buffers })
+    rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: vs.clone(), fs_entry: fs.clone(), layouts: [l for l in layouts], cull: .None, depth_format: gfx.DEPTH, depth_write: first || rhi.caps().software, depth_cmp: if first || rhi.caps().software { .Greater } else { .Equal }, samples: gfx.SAMPLES, alpha_to_coverage: first && !rhi.caps().compute, targets: [rhi.Target { format: gfx.HDR, mask: if first { 0 } else { 15 } }] })
 }
 
-/// Lays the meshes of all plants and levels into one vertex and one index list.
+/// Lays the meshes of all plants and levels into one list of corners, each as `CORNER` reads it, and one of indices.
 fn pack_meshes(plants: [Plant]) -> (Vec<u32>, Vec<u32>, Vec<(u32, u32, u32)>) {
     let v: Vec<u32> = []
     let ix: Vec<u32> = []
@@ -163,9 +167,10 @@ pub fn Forest.of_plants(f: gfx.Frame, move plants: Vec<Plant>, d: ForestDesc) ->
     }
     // Bare land has no plants, but no buffer and no picture may be empty.
     if n == 0 { for _i in 0..32u32 { kinds.push(0.0) } }
-    if v.is_empty() { v.push(0) }
+    if v.is_empty() { v = Vec.filled(8, 0u32) }
     let vert = rhi.VERTEX | rhi.FRAGMENT
-    let layout = rhi.layout([rhi.Slot.read(0, vert), rhi.Slot.read(1, vert), rhi.Slot.texture(2, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(3, rhi.FRAGMENT), rhi.Slot.texture(4, rhi.FRAGMENT, .D2Array), rhi.Slot.texture(5, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(6, rhi.FRAGMENT), rhi.Slot.uniform(7, vert)])
+    let layout = rhi.layout([rhi.Slot.read(0, rhi.VERTEX), rhi.Slot.read(1, vert), rhi.Slot.texture(2, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(3, rhi.FRAGMENT), rhi.Slot.texture(4, rhi.FRAGMENT, .D2Array), rhi.Slot.texture(5, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(6, rhi.FRAGMENT), rhi.Slot.uniform(7, vert), rhi.Slot.read(8, rhi.VERTEX), rhi.Slot.read(9, rhi.VERTEX)])
+    let part_layout = rhi.layout([rhi.Slot.uniform_dynamic(0, rhi.VERTEX)])
     let c = rhi.COMPUTE
     let whole = rhi.caps().compute
     // A card without compute shaders may refuse such a layout.
@@ -182,7 +187,7 @@ pub fn Forest.of_plants(f: gfx.Frame, move plants: Vec<Plant>, d: ForestDesc) ->
     let far = rhi.TextureDesc { w: FAR_SIZE, h: FAR_SIZE, layers: std.num.max(n, 2), mips: FAR_MIPS, format: kept, usage: use_ }
     let o = Forest {
         desc: d, kinds: n, ranges
-        vb: rhi.buffer_u32(v, rhi.BUF_VERTEX)
+        corners: rhi.buffer_u32(v, rhi.BUF_STORAGE)
         ib: rhi.buffer_u32(ix, rhi.BUF_INDEX)
         kind_buf: rhi.buffer_f32(kinds, rhi.BUF_STORAGE | rhi.BUF_COPY_SRC)
         pictures: rhi.texture(rhi.TextureDesc { w: d.picture, h: d.picture, layers: std.num.max(n, 1) * 4, mips, format: kept, usage: use_ })
@@ -194,17 +199,17 @@ pub fn Forest.of_plants(f: gfx.Frame, move plants: Vec<Plant>, d: ForestDesc) ->
         movers: rhi.buffer((PUSHERS + 2) * 16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
         repeat: rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 4 })
         clamp: rhi.sampler(rhi.SamplerDesc {})
-        layout, find_layout, cull_layout
+        layout, part_layout, find_layout, cull_layout
         deep
         deep_group: rhi.group(deep_layout, [rhi.Bind.texture(10, deep)])
         deepen: if whole { rhi.compute(cull, "deep_cs", [f.layout, deep_layout]) } else { rhi.Pipeline {} }
         find: if whole { rhi.compute(cull, "chunks_cs", [f.layout, find_layout]) } else { rhi.Pipeline {} }
         cull: if whole { rhi.compute(cull, "plants_cs", [f.layout, cull_layout]) } else { rhi.Pipeline {} }
         once: rhi.caps().software
-        near_draw: [two_step(draw, "vs", e, [f.layout, layout], vertex_layout(true)) for e in ["pre", "fs"]]
-        far_draw: [two_step(draw, "far_vs", e, [f.layout, layout], slot_layout()) for e in ["far_pre", "far_fs"]]
-        near_cast: rhi.pipeline(rhi.PipelineDesc { vs: cast, fs: cast, layouts: [f.cast_layout, layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: vertex_layout(true) })
-        far_cast: rhi.pipeline(rhi.PipelineDesc { vs: cast, fs: cast, vs_entry: "far_vs", fs_entry: "far_fs", layouts: [f.cast_layout, layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: slot_layout() })
+        near_draw: [two_step(draw, "vs", e, [f.layout, layout, part_layout]) for e in ["pre", "fs"]]
+        far_draw: [two_step(draw, "far_vs", e, [f.layout, layout, part_layout]) for e in ["far_pre", "far_fs"]]
+        near_cast: rhi.pipeline(rhi.PipelineDesc { vs: cast, fs: cast, layouts: [f.cast_layout, layout, part_layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0 })
+        far_cast: rhi.pipeline(rhi.PipelineDesc { vs: cast, fs: cast, vs_entry: "far_vs", fs_entry: "far_fs", layouts: [f.cast_layout, layout, part_layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0 })
         by_hand: !whole, hand: Hand { kinds }, held: Held.new()
     }
     o.paint(f, plants)
@@ -237,38 +242,38 @@ fn Halver.chain(h: Halver, mut c: rhi.Cmd, mut after: press.Scraps, t: rhi.Textu
 
 /// What photographs a species from 64 directions of the upper hemisphere.
 struct Oven { color: rhi.Texture, normal: rhi.Texture, depth: rhi.Texture, pipe: rhi.Pipeline, kind: rhi.Buffer, which: rhi.Buffer, sets: rhi.Buffer, group: rhi.Group }
-fn Forest.oven(o: Forest, pictures: rhi.Texture) -> Oven needs { rhi.Host } {
+/// `alone`: `pictures` holds those of one species at a time.
+fn Forest.oven(o: Forest, pictures: rhi.Texture, alone: bool) -> Oven needs { rhi.Host } {
     let big = FAR_SIZE * 2
     let use_ = rhi.TEX_BIND | rhi.TEX_RENDER
     let color = rhi.texture(rhi.TextureDesc { w: big, h: big, format: rhi.Format.RGBA8, usage: use_ })
     let normal = rhi.texture(rhi.TextureDesc { w: big, h: big, format: rhi.Format.RGBA8, usage: use_ })
     let depth = rhi.texture(rhi.TextureDesc { w: big, h: big, format: gfx.DEPTH, usage: rhi.TEX_RENDER })
-    let layout = rhi.layout([rhi.Slot.uniform(0, rhi.VERTEX | rhi.FRAGMENT), rhi.Slot.uniform(1, rhi.FRAGMENT), rhi.Slot.texture(2, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(3, rhi.FRAGMENT)])
+    let layout = rhi.layout([rhi.Slot.uniform(0, rhi.VERTEX | rhi.FRAGMENT), rhi.Slot.uniform(1, rhi.VERTEX | rhi.FRAGMENT), rhi.Slot.texture(2, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(3, rhi.FRAGMENT), rhi.Slot.read(4, rhi.VERTEX)])
     let s = rhi.shader("const SOFTWARE = false;\nconst F_PICTURE = ${o.desc.picture}.0;\n${PLANT}${PLANT_BAKE}")
     let t = rhi.Target { format: rhi.Format.RGBA8 }
-    let pipe = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "bake_vs", fs_entry: "bake_fs", layouts: [layout], cull: .None, depth_format: gfx.DEPTH, targets: [t, t], buffers: vertex_layout(false) })
+    let pipe = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "bake_vs", fs_entry: "bake_fs", layouts: [layout], cull: .None, depth_format: gfx.DEPTH, targets: [t, t] })
     let kind = rhi.buffer(64, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     let which = rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     let sets: Vec<u32> = []
-    for i in 0..o.kinds { for v in [i, 0, 0, 0] { sets.push(v) } }
-    Oven { color, normal, depth, pipe, kind, which, sets: rhi.buffer_u32(sets, rhi.BUF_COPY_SRC), group: rhi.group(layout, [rhi.Bind.buffer(0, kind), rhi.Bind.buffer(1, which), rhi.Bind.view(2, rhi.view(pictures, rhi.ViewDesc { dim: .D2Array })), rhi.Bind.sampler(3, o.repeat)]) }
+    for i in 0..o.kinds { for v in [if alone { 0 } else { i }, o.ranges[i.to_u64() * LODS].2, 0, 0] { sets.push(v) } }
+    Oven { color, normal, depth, pipe, kind, which, sets: rhi.buffer_u32(sets, rhi.BUF_COPY_SRC), group: rhi.group(layout, [rhi.Bind.buffer(0, kind), rhi.Bind.buffer(1, which), rhi.Bind.view(2, rhi.view(pictures, rhi.ViewDesc { dim: .D2Array })), rhi.Bind.sampler(3, o.repeat), rhi.Bind.buffer(4, o.corners)]) }
 }
 fn Oven.destroy(q: Oven) needs { rhi.Host } {
     for x in [q.color, q.normal, q.depth] { rhi.destroy_texture(x) }
     for x in [q.kind, q.which, q.sets] { rhi.destroy_buffer(x) }
 }
-/// Photographs species `k`, whose four pictures are number `set` in the oven's, into a layer of two textures.
-fn Forest.bake(o: Forest, mut c: rhi.Cmd, mut after: press.Scraps, q: Oven, halve: Halver, k: u32, set: u32, far_color: rhi.Texture, far_normal: rhi.Texture, layer: u32) needs { rhi.Host } {
-    c.copy_buffer(q.sets, set.to_u64() * 16, q.which, 0, 16)
+/// Photographs species `k` into a layer of two textures.
+fn Forest.bake(o: Forest, mut c: rhi.Cmd, mut after: press.Scraps, q: Oven, halve: Halver, k: u32, far_color: rhi.Texture, far_normal: rhi.Texture, layer: u32) needs { rhi.Host } {
+    c.copy_buffer(q.sets, k.to_u64() * 16, q.which, 0, 16)
     c.copy_buffer(o.kind_buf, k.to_u64() * 64, q.kind, 0, 64)
     let none = rhi.Color { view: q.color.view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 0.0f32)) }
     c.render([none, rhi.Color { view: q.normal.view(), ..none }], .Some(rhi.Depth { view: q.depth.view(), clear: .Some(0.0f32) }), 0)
     c.pipeline(q.pipe)
     c.group(0, q.group)
-    c.vertices(0, o.vb, 0)
     c.indices(o.ib)
     let r = o.ranges[k.to_u64() * LODS]
-    c.draw_indexed(r.0, 64, r.1, r.2.to_i32(), 0)
+    c.draw_indexed(r.0, 64, r.1, 0, 0)
     c.end()
     for (from, to) in [(q.color, far_color), (q.normal, far_normal)] {
         let v = one_mip(to, layer, 0)
@@ -292,12 +297,12 @@ fn Forest.paint(o: Forest, f: gfx.Frame, plants: [Plant]) needs { rhi.Host } {
         let plain = rhi.TextureDesc { w: size, h: size, layers: 4, mips, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST | rhi.TEX_RENDER }
         let four = rhi.texture(plain)
         let far = [rhi.texture(rhi.TextureDesc { w: FAR_SIZE, h: FAR_SIZE, layers: 1, mips: FAR_MIPS, ..plain }) for _i in 0..2u32]
-        let q = o.oven(four)
+        let q = o.oven(four, true)
         for k in 0..o.kinds {
             let c = rhi.Cmd.new()
             let after = press.Scraps {}
             send_pictures(mut c, mut after, plants[k.to_u64()], halve, four, 0)
-            o.bake(mut c, mut after, q, halve, k, 0, far[0], far[1], 0)
+            o.bake(mut c, mut after, q, halve, k, far[0], far[1], 0)
             let l = press.Load { from: four, srgb: false, w: size, h: size, mips }
             // Normals as if they were colour, for all three numbers are read.
             for i in 0..4u32 { p.record(mut c, mut after, press.Load { layer: i, ..l }, if i % 2 == 0 { press.Kind.Cutout } else { press.Kind.Colour }, p.format(false), o.pictures, k * 4 + i) }
@@ -312,12 +317,12 @@ fn Forest.paint(o: Forest, f: gfx.Frame, plants: [Plant]) needs { rhi.Host } {
         return
     }
     // A submission costs about as much as drawing a species, so each takes one.
-    let q = o.oven(o.pictures)
+    let q = o.oven(o.pictures, false)
     for k in 0..o.kinds {
         let c = rhi.Cmd.new()
         let after = press.Scraps {}
         send_pictures(mut c, mut after, plants[k.to_u64()], halve, o.pictures, k * 4)
-        o.bake(mut c, mut after, q, halve, k, k, o.far_color, o.far_normal, k)
+        o.bake(mut c, mut after, q, halve, k, o.far_color, o.far_normal, k)
         let _ = c.submit()
         after.destroy()
     }
@@ -411,51 +416,56 @@ pub fn Forest.place(mut o: Forest, mut s: Scatter) needs { rhi.Host } {
 fn Forest.goes_by_place(o: Forest) needs { rhi.Host } { rhi.write_f32(o.movers, PUSHERS * 16 + 28, [if o.held.on { 1.0 } else { 0.0 }]) }
 /// Makes the buffers for `room` plants in `chunk_room` chunks, and draws for as many of each kind as `most` says. What was there before goes.
 fn Forest.lay(mut o: Forest, room: u32, chunk_room: u32, most: [u32]) needs { rhi.Host } {
-    for b in [o.plant_buf, o.chunk_buf, o.list, o.bucket_buf, o.slots, o.args, o.args_zero] { if b.id != 0 { rhi.destroy_buffer(b) } }
-    for g in [o.group, o.find_group, o.cull_group] { if g.id != 0 { rhi.destroy_group(g) } }
+    for b in [o.plant_buf, o.chunk_buf, o.list, o.bucket_buf, o.slots, o.args, o.args_zero, o.parts] { if b.id != 0 { rhi.destroy_buffer(b) } }
+    for g in [o.group, o.part_group, o.find_group, o.cull_group] { if g.id != 0 { rhi.destroy_group(g) } }
     o.room = room
     let st = rhi.BUF_STORAGE | rhi.BUF_COPY_DST
     o.plant_buf = rhi.buffer(o.room.to_u64() * 16, st)
     o.chunk_buf = rhi.buffer(chunk_room.to_u64() * 32, st)
     let buckets: Vec<u32> = []
     let args: Vec<u32> = []
-    o.bases.clear()
+    let parts: Vec<u32> = []
     let at: u32 = 0
-    for view in 0..VIEWS { for k in 0..o.kinds { for lod in 0..DRAWS {
-        let all = most[k.to_u64()]
-        let top: u32 = if view == 0 { if lod == 0 { 4096 } else if lod == 1 { 16384 } else if lod == 2 { 65536 } else { all } } else if lod == 0 { 0 } else if lod < 3 { 16384 } else if lod == 3 { 262144 } else { 0 }
-        let cap = std.num.min(all, top)
+    for view in 0..VIEWS { for d in 0..draws_of(o.kinds) {
+        let mesh = d < o.kinds * 3
+        let (cap, r): (u32, (u32, u32, u32)) = (0, (6, o.last_quad(), 0))
+        if mesh {
+            let lod = (d % 3).to_u64()
+            cap = std.num.min(most[(d / 3).to_u64()], if view == 0 { [4096u32, 16384, 65536][lod] } else if lod == 0 { 0 } else { 16384 })
+            r = o.ranges[(d / 3).to_u64() * LODS + lod]
+        } else if view == 0 || d == o.kinds * 3 { for n in most { cap += if view == 0 { n } else { std.num.min(n, 262144) } } }
         buckets.push(at)
         buckets.push(cap)
-        o.bases.push(if o.by_hand { 0 } else { at })
+        // By hand the lists lie close together, and each draw says itself where its own begins.
+        for w in [if o.by_hand { 0 } else { at }, r.2] { parts.push(w) }
+        for _i in 2..PART / 4 { parts.push(0) }
         at += cap
-        let r = if lod < 3 { o.ranges[k.to_u64() * LODS + lod.to_u64()] } else { (6u32, o.last_quad(), 0u32) }
-        for w in [r.0, 0u32, r.1, r.2, 0u32] { args.push(w) }
-    } } }
-    if o.kinds == 0 {
-        buckets = [0, 0]
-        args = [0, 0, 0, 0, 0]
-        at = 1
-    }
+        for w in [r.0, 0u32, r.1, 0u32, 0u32] { args.push(w) }
+    } }
+    at = std.num.max(at, 1)
+    o.parts = rhi.buffer_u32(parts, rhi.BUF_UNIFORM)
+    o.part_group = rhi.group(o.part_layout, [rhi.Bind.range(0, o.parts, 0, 16)])
     if o.by_hand {
         // A plant is in the picture and in four shadow maps, in each at most twice while it changes its level.
-        o.slots = rhi.buffer(std.num.min(at, o.room * 10).to_u64() * 4, rhi.BUF_VERTEX | rhi.BUF_COPY_DST)
+        o.slots = rhi.buffer(std.num.min(at, o.room * 10).to_u64() * 4, st)
         o.args = rhi.buffer(args.len() * 4, rhi.BUF_INDIRECT | rhi.BUF_COPY_DST)
         o.hand.args = args
         o.hand.caps = [buckets[i * 2 + 1] for i in 0..buckets.len() / 2]
     } else {
         o.list = rhi.buffer(chunk_room.to_u64() * 4, st)
         o.bucket_buf = rhi.buffer_u32(buckets, rhi.BUF_STORAGE)
-        o.slots = rhi.buffer(at.to_u64() * 4, st | rhi.BUF_VERTEX)
+        o.slots = rhi.buffer(at.to_u64() * 4, st)
         o.args = rhi.buffer(args.len() * 4, st | rhi.BUF_INDIRECT)
         o.args_zero = rhi.buffer_u32(args, rhi.BUF_COPY_SRC)
         o.find_group = rhi.group(o.find_layout, [rhi.Bind.buffer(0, o.params), rhi.Bind.buffer(1, o.chunk_buf), rhi.Bind.buffer(2, o.list), rhi.Bind.buffer(3, o.groups)])
         o.cull_group = rhi.group(o.cull_layout, [rhi.Bind.buffer(0, o.params), rhi.Bind.buffer(1, o.chunk_buf), rhi.Bind.buffer(2, o.list), rhi.Bind.buffer(4, o.plant_buf), rhi.Bind.buffer(5, o.kind_buf), rhi.Bind.buffer(6, o.bucket_buf), rhi.Bind.buffer(7, o.args), rhi.Bind.buffer(8, o.slots), rhi.Bind.texture(9, o.deep)])
     }
     let array = rhi.ViewDesc { dim: .D2Array }
-    o.group = rhi.group(o.layout, [rhi.Bind.buffer(0, o.plant_buf), rhi.Bind.buffer(1, o.kind_buf), rhi.Bind.view(2, rhi.view(o.pictures, array)), rhi.Bind.sampler(3, o.repeat), rhi.Bind.view(4, rhi.view(o.far_color, array)), rhi.Bind.view(5, rhi.view(o.far_normal, array)), rhi.Bind.sampler(6, o.clamp), rhi.Bind.buffer(7, o.movers)])
+    o.group = rhi.group(o.layout, [rhi.Bind.buffer(0, o.plant_buf), rhi.Bind.buffer(1, o.kind_buf), rhi.Bind.view(2, rhi.view(o.pictures, array)), rhi.Bind.sampler(3, o.repeat), rhi.Bind.view(4, rhi.view(o.far_color, array)), rhi.Bind.view(5, rhi.view(o.far_normal, array)), rhi.Bind.sampler(6, o.clamp), rhi.Bind.buffer(7, o.movers), rhi.Bind.buffer(8, o.corners), rhi.Bind.buffer(9, o.slots)])
 }
+/// Where the two triangles of a card lie in the indices: behind the last mesh.
 fn Forest.last_quad(o: Forest) -> u32 {
+    if o.ranges.is_empty() { return 0 }
     let r = o.ranges[o.ranges.len() - 1]
     r.0 + r.1
 }
@@ -561,7 +571,7 @@ pub fn Forest.compute(o: Forest, f: gfx.Frame, mut c: rhi.Cmd) needs { rhi.Host 
     rhi.write_f32(o.params, 16, view_planes(f.view_proj))
     rhi.write_f32(o.params, 96, [std.f32.max(o.desc.shade, 0.01), if o.held.on { 1.0 } else { 0.0 }, 0.0, 0.0])
     c.copy_buffer(o.groups_zero, 0, o.groups, 0, 12)
-    c.copy_buffer(o.args_zero, 0, o.args, 0, o.bases.len() * 20)
+    c.copy_buffer(o.args_zero, 0, o.args, 0, (VIEWS * draws_of(o.kinds)).to_u64() * 20)
     c.compute(o.timer)
     c.group(0, f.group(false))
     c.pipeline(o.deepen)
@@ -577,28 +587,24 @@ pub fn Forest.compute(o: Forest, f: gfx.Frame, mut c: rhi.Cmd) needs { rhi.Host 
 }
 /// Shadow maps (views 1 to 4) that `PLANT_CULL` gives no plant of a level, whatever stands there: the farther a map, the coarser its casters, and nothing low is in the last two.
 fn never(view: u32, lod: u32, high: f32) -> bool { view > 0 && (lod < std.num.min(view, 3) || view > 2 && high < 3.0) }
+fn Forest.may_show(o: Forest, view: u32, kind: u32, lod: u32) -> bool { o.counts[kind.to_u64()] > 0 && !never(view, lod, o.plants[kind.to_u64()].high) }
+fn Forest.part(o: Forest, mut c: rhi.Cmd, b: u32) {
+    c.group_at(2, o.part_group, b * PART.to_u32())
+    c.draw_indexed_indirect(o.args, b.to_u64() * 20)
+}
 fn Forest.record(o: Forest, mut c: rhi.Cmd, view: u32, near: rhi.Pipeline, far: rhi.Pipeline) {
     if o.used == 0 { return }
     c.group(1, o.group)
     c.indices(o.ib)
     c.pipeline(near)
     let first = near.id == o.near_draw[0].id
-    if first { gfx.twin(mut c, near) { rhi.Twin { wgsl: "${WIND}${PLANT}${PLANT_IN}${PLANT_LABEL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, vs_entry: "known_vs", fs_entry: "known_fs", layouts: [o.layout], cull: .None, buffers: vertex_layout(true) } } } }
-    c.vertices(0, o.vb, 0)
-    for lod in 0..3u32 { for k in 0..o.kinds {
-        let b = (view * o.kinds + k) * DRAWS + lod
-        if o.counts[k.to_u64()] == 0 || never(view, lod, o.plants[k.to_u64()].high) { continue }
-        c.vertices(1, o.slots, o.bases[b.to_u64()].to_u64() * 4)
-        c.draw_indexed_indirect(o.args, b.to_u64() * 20)
-    } }
+    if first { gfx.twin(mut c, near) { rhi.Twin { wgsl: "${WIND}${PLANT}${PLANT_IN}${PLANT_LABEL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, vs_entry: "known_vs", fs_entry: "known_fs", layouts: [o.layout, o.part_layout], cull: .None } } } }
+    for lod in 0..3u32 { for k in 0..o.kinds { if o.may_show(view, k, lod) { o.part(mut c, bucket(view, o.kinds, k, lod)) } } }
     c.pipeline(far)
-    if first { gfx.twin(mut c, far) { rhi.Twin { wgsl: "${WIND}${PLANT}${PLANT_IN}${PLANT_LABEL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, vs_entry: "known_far_vs", fs_entry: "known_far", layouts: [o.layout], cull: .None, buffers: slot_layout() } } } }
-    for ring in 3..if view == 0 { DRAWS } else { 4 } { for k in 0..o.kinds {
-        let b = (view * o.kinds + k) * DRAWS + ring
-        if o.counts[k.to_u64()] == 0 || never(view, ring, o.plants[k.to_u64()].high) { continue }
-        c.vertices(0, o.slots, o.bases[b.to_u64()].to_u64() * 4)
-        c.draw_indexed_indirect(o.args, b.to_u64() * 20)
-    } }
+    if first { gfx.twin(mut c, far) { rhi.Twin { wgsl: "${WIND}${PLANT}${PLANT_IN}${PLANT_LABEL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, vs_entry: "known_far_vs", fs_entry: "known_far", layouts: [o.layout, o.part_layout], cull: .None } } } }
+    let any = false
+    for k in 0..o.kinds { any = any || o.may_show(view, k, 3) }
+    if any { for ring in 0..if view == 0 { RINGS } else { 1 } { o.part(mut c, bucket(view, o.kinds, 0, 3 + ring)) } }
 }
 /// Inside `Frame.begin_shadow(cascade)`. Plants throw no shadow from lamps: views past the sun's cascades draw nothing.
 pub fn Forest.cast(o: Forest, mut c: rhi.Cmd, cascade: u32) { if cascade < gfx.CASCADES { o.record(mut c, cascade + 1, o.near_cast, o.far_cast) } }

@@ -15,6 +15,8 @@ pub enum Pass {
     /// What the server gave at the last login: `Visit.ticket`. As good as the password for 30 days after
     /// each use, up to 180 days after the login that gave it, and cheap for the server.
     Ticket { ticket: Vec<u8> }
+    /// A note from the site where they have their account, about this one call: `Visit.wanted`, `Visit.answer`. Open the visit with an empty one, and it asks. See `Note`.
+    Signed { note: str }
 }
 
 const PASS_VERSION: u8 = 1
@@ -24,6 +26,7 @@ const KIND_FRESH: u8 = 2
 const KIND_CHANGE: u8 = 3
 const KIND_KEY: u8 = 4
 const KIND_TICKET: u8 = 5
+const KIND_SIGNED: u8 = 6
 /// Bytes of a password.
 const PASSWORD_MOST: u64 = 128
 /// Whose ticket (4) and 32 random bytes.
@@ -32,7 +35,7 @@ const TICKET: u64 = 36
 /// What a server reads of a pass.
 struct Hello {
     kind: u8
-    /// Name, or for a key and a ticket the public key or the ticket.
+    /// Name, or for a key and a ticket the public key or the ticket, or the body of a note.
     who: Vec<u8>
     /// Password, or signature.
     proof: Vec<u8> = []
@@ -51,6 +54,14 @@ pub fn Pass.hello(p: Pass, server: net.ServerKey, mark: [u8; 32], extra: [u8]) -
         .Change { name, password, wish } => fields(mut b, KIND_CHANGE, std.bytes.of_str(name), std.bytes.of_str(password), std.bytes.of_str(wish))
         .Key { seed, name } => fields(mut b, KIND_KEY, std.crypto.ed25519_public(seed), std.crypto.ed25519_sign_bytes(seed, to_sign(server, mark)), std.bytes.of_str(name))
         .Ticket { ticket } => fields(mut b, KIND_TICKET, ticket, [], [])
+        .Signed { note } => {
+            // Signature, length, body. One that is no note goes as an empty one, and the server says so.
+            let (body, sign) = note_parts(note) ?? (Vec.new<u8>(), Vec.filled(64, 0u8))
+            b.push(KIND_SIGNED)
+            b.push_bytes(sign)
+            b.push_u16_le(body.len().to_u16())
+            b.push_bytes(body)
+        }
     }
     b.push_bytes(extra)
     b
@@ -75,7 +86,12 @@ fn to_sign(server: net.ServerKey, mark: [u8; 32]) -> Vec<u8> {
 }
 /// None when it is no pass of this version.
 fn read_hello(data: [u8]) -> Option<Hello> {
-    if data.len() < 5 || data[0] != PASS_VERSION || data[1] > KIND_TICKET { return .None }
+    if data.len() < 5 || data[0] != PASS_VERSION || data[1] > KIND_SIGNED { return .None }
+    if data[1] == KIND_SIGNED {
+        if data.len() < 68 { return .None }
+        let end = 68 + std.bytes.load_u16_le(data, 66).to_u64()
+        return if end > data.len() { .None } else { .Some(Hello { kind: KIND_SIGNED, who: data[68..end].to_vec(), proof: data[2..66].to_vec(), extra: data[end..].to_vec() }) }
+    }
     let at: u64 = 2
     let parts: Vec<Vec<u8>> = []
     for _ in 0..3u32 {

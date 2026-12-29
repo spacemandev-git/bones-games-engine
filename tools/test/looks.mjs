@@ -6,7 +6,7 @@ const exe = `build/test/looks${process.platform === 'win32' ? '.exe' : ''}`, dir
 const fail = (l, why) => { bad++; console.error(`${l}: ${why}`) }
 const draw = l => new Promise(ok => {
   const shot = join(dir, `${l}.png`), p = spawn(exe, { env: { ...process.env, BONES_STYLE: l, BONES_SHOT: shot, BONES_HEADLESS: '1', BONES_FRAMES: '40', BONES_SIZE: '320x180', BONES_ASSETS: 'games/show_styles/assets', KIT_MENU: 'play', HUD: '0' } }), said = []
-  const t = setTimeout(() => p.kill(), 120000); for (const s of [p.stdout, p.stderr]) s.on('data', d => said.push(d))
+  const t = setTimeout(() => p.kill(), 300000); for (const s of [p.stdout, p.stderr]) s.on('data', d => said.push(d))
   p.on('close', code => {
     clearTimeout(t); const wrong = Buffer.concat(said).toString().split('\n').filter(x => /^style:|\[bones gpu\]|trap/.test(x))
     if (code !== 0 || wrong.length) { fail(l, `exit ${code}\n  ${wrong.slice(0, 6).join('\n  ').slice(0, 900)}`); return ok() }

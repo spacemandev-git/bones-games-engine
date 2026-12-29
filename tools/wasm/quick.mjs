@@ -12,7 +12,9 @@ import { packed, stamp, version } from '../web-version.mjs'
 
 const [g, , option] = process.argv.slice(2)
 if (!/^[a-z0-9_]+$/.test(g ?? '')) throw Error('expected a game name')
-const dir = 'build/try/' + g, mark = dir + '.json', assets = 'games/' + g + '/assets'
+// A session has previews of its own, or two that try one game write over each other's.
+if (!/^[\w-]{0,40}$/.test(process.env.BONES_SESSION ?? '')) throw Error('BONES_SESSION takes letters, digits, - and _')
+const dir = (process.env.BONES_SESSION ? `build/agent/${process.env.BONES_SESSION}/try/` : 'build/try/') + g, mark = dir + '.json', assets = 'games/' + g + '/assets'
 const files = d => existsSync(d) ? readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? files(join(d, e.name)) : [join(d, e.name)]) : []
 const hash = (...parts) => {
   const h = createHash('sha256')
@@ -69,7 +71,7 @@ async function quick() {
       const put = (from, to) => { mkdirSync(dirname(to), { recursive: true }); copyFileSync(from, to) }
       for (const f of files(assets)) {
         const name = relative(assets, f)
-        if (['game.wasm', 'game.threads.wasm', 'wgsl.wasm'].includes(name)) throw Error(name + ' is reserved for the browser build')
+        if (['game.wasm', 'wgsl.wasm'].includes(name)) throw Error(name + ' is reserved for the browser build')
         put(f, join(dir, name))
       }
       for (const f of extra) put(f, join(dir, f))
@@ -77,7 +79,7 @@ async function quick() {
       for (const f of ['webgl.js', 'perf.js', 'perf-overlay.js']) put('engine/rhi/web/' + f, join(dir, f))
       const host = readFileSync('engine/rhi/web/host.js', 'utf8').replace(/^const THREADS = true/m, 'const THREADS = false')
       writeFileSync(dir + '/host.js', packed(host, existsSync(dir + '/game.pack')))
-      writeFileSync(dir + '/index.html', paint(readFileSync('engine/rhi/web/index.html', 'utf8').replace('{const THREADS=true,', '{const THREADS=false,'), join(ROOT, 'games', g)))
+      writeFileSync(dir + '/index.html', paint(readFileSync('engine/rhi/web/index.html', 'utf8'), join(ROOT, 'games', g)))
     }
     const compile = async () => {
       const imports = join(ROOT, dir + '.imports')
@@ -96,7 +98,7 @@ async function quick() {
   }
   const index = join(dir, 'index.html')
   let html = readFileSync(index, 'utf8')
-  if (!html.includes('QUICK PREVIEW ONLY')) html = html.replace('<title>Bones</title>', '<title>' + warn + '</title><style>body:after{content:"QUICK PREVIEW ONLY";position:fixed;top:0;right:0;z-index:99999;color:black;background:orange;padding:3px;font:12px monospace;pointer-events:none}</style>')
+  if (!html.includes('QUICK PREVIEW ONLY')) html = html.replace('<title>Bones</title>', '<title>' + warn + '</title><style id="quick">body:after{content:"QUICK PREVIEW ONLY";position:fixed;top:0;right:0;z-index:99999;color:black;background:orange;padding:3px;font:12px monospace;pointer-events:none}</style>')
   if (!html.includes('QUICK PREVIEW ONLY')) throw Error('cannot label the preview page')
   writeFileSync(index, stamp(html, version(files(dir).filter(f => f !== index))))
   const outputs = Object.fromEntries(files(dir).map(f => [f, digest(f)]))
@@ -104,9 +106,9 @@ async function quick() {
   console.log(dir + ' (' + elapsed(start) + ', ' + (build || threads ? 'built' : 'kept') + ' game.wasm)')
 }
 console.error(warn)
-await lock('quick-' + g, async () => {
+await lock('quick-' + dir, async () => {
   try { await quick() } catch (e) {
-    for (const f of [mark, dir + '/game.wasm', dir + '/game.threads.wasm', dir + '/index.html']) rmSync(f, { force: true })
+    for (const f of [mark, dir + '/game.wasm', dir + '/index.html']) rmSync(f, { force: true })
     console.error(e.message); process.exitCode = 1
   }
 })

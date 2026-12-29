@@ -31,7 +31,7 @@ try {
   const p = await context.newPage(), now = { tier: '?', scale: '?', why: '', gpu: '', page: '' }, bad = []
   p.on('console', m => { const t = m.text(), q = /quality now: (\d) ([\d.]+) .*graphics ([\d.]+) ms and page ([\d.]+) ms of ([\d.]+): (.*)/.exec(t); if (q) Object.assign(now, { tier: +q[1], scale: +q[2], gpu: q[3], page: q[4], why: `${q[6]} (aims for ${q[5]} ms)` }); else if (m.type() === 'error' && !t.includes('404')) bad.push(t) })
   const cdp = await context.newCDPSession(p), t0 = Date.now()
-  await p.goto(`${at}/?BONES_PROFILE=1&BONES_BOT=1&BOT=1&${query}`); await p.waitForFunction(() => window.bones?.frames >= 2, null, { timeout: 60000 })
+  await p.goto(`${at}/?BONES_PROFILE=1&BOT=1&${query}`); await p.waitForFunction(() => window.bones?.frames >= 2, null, { timeout: 60000 })
   await p.evaluate(() => { window.seen = []; let last = performance.now(), f = bones.frames; const go = t => { if (bones.frames !== f) { f = bones.frames; seen.push(t - last); last = t } requestAnimationFrame(go) }; requestAnimationFrame(go) })
   console.log(`${game} ${size}, first picture after ${((Date.now() - t0) / 1000).toFixed(1)} s\n   s  load   tier   scale  fps  longest  graphics  page ms  machine`); const names = ['low', 'medium', 'high', 'ultra'], start = Date.now(); busy(); let sum = {}, s = 0
   for (const part of plan.split(',')) {
