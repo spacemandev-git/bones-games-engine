@@ -27,7 +27,7 @@ for a game that came from its own page; the README in the zip says so to players
 
 ## Make a game on Windows
 
-This needs neither Microsoft's headers nor administrator rights: Blood, Clang with LLD, Portable Git and Node, as in the list [below](#build-on-windows-itself), and `npm ci` and `sh tools/fetch-native.sh` once in the clone. Edge, which every Windows has, is the browser. In PowerShell:
+This needs neither Microsoft's headers nor administrator rights: Blood, Clang with LLD, Portable Git and Node, as in the list [below](#build-on-windows-itself), and `npm ci` once in the clone. Edge, which every Windows has, is the browser. In PowerShell:
 
     node tools/bones new fox --kind tiles       # in the clone, or in any folder of your own, by the full path of tools/bones; the path may hold blanks
     node tools/bones go fox                     # check, tests, playtest and a picture; --web asks for nothing more here
@@ -37,7 +37,7 @@ Tools cannot play a program for Windows, for games open their link to tools as a
 of its own and 0.7 GB for a small game: a playtest takes minutes where a native one takes seconds. The way that won last time is played first, so the next ones are shorter. `run NAME --window` asks for a program for Windows.
 
 Without Microsoft's headers no test can be linked. `bones test` then lets the compiler run the tests itself. That is slower and stops a long test, for instance one that plays whole rounds. The answer names each test that it could not judge: such a test has not passed.
-Where the headers are, all tests run as elsewhere.
+Where the headers are, all tests run as elsewhere once `sh tools/fetch-native.sh` has run.
 
 ## Build a game for Windows
 
