@@ -89,3 +89,9 @@ test('a web run that is stopped has told its last letter before the browser goes
   try { const p = start(session, 'agent_demo', { web: d, env: { BONES_TELL: at.url } }); Runs.keep(session, p.r); await closed(p.r); Runs.stop(session, p.r); await p.exited; assert.equal(at.letters, 1) } finally { for (const r of Runs.list(session)) Runs.stop(session, r); at.close(); rmSync(session.dir, { recursive: true, force: true }) }
 }))
 test('--tell takes a file only when the next word looks like one', () => { const op = { args: { game: { type: 'string', pos: 0 }, window: { type: 'boolean' } }, run() {} }; tellOption({ run: op }); const v = op.args.tell.value; for (const f of ['out.jsonl', 'build/told', '../x']) assert.ok(v.test(f), f); for (const f of ['my_game', '--window', '']) assert.ok(!v.test(f), f) })
+test('nobody who writes to an open Collector steers the terminal of whoever reads: such signs are shown, not sent', folder(async d => {
+  const evil = '\x1b]0;mine\x07\x1b[2J\nbroke off   never\x9b1m\u202e', a = game(`town${evil}`, { run: 'a', version: evil, card: evil }), logs = a.logs(['died', { by: evil }], [`x${evil}`, {}]), steers = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e]/
+  const t = report(summed(logs, a.metrics({ sum: [`n${evil}`, 5] }), a.traces([`s${evil}`, 5]))); assert.doesNotMatch(t, steers); assert.ok(!t.split('\n').includes('broke off   never\\u009b1m\\u202e')); assert.ok(t.includes('\\u001b]0;mine\\u0007'))
+  for (const l of words(...logs)) assert.doesNotMatch(l, /[\x00-\x1f\x7f-\x9f\u202e]/); const bad = structuredClone(logs[1]); bad.resourceLogs[0].scopeLogs[0].logRecords[0].timeUnixNano = evil; for (const l of faults('/v1/logs', bad)) assert.doesNotMatch(l, /[\x00-\x1f\x7f-\x9f\u202e]/)
+  const f = join(d, 'a.jsonl'); writeFileSync(f, JSON.stringify(logs[1]) + '\n'); const r = bones('telemetry', 'read', f, '--json'); assert.doesNotMatch(r.stdout, steers); assert.equal(JSON.parse(r.stdout).games[0].name, `town${evil}`)
+}))

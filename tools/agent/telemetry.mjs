@@ -9,6 +9,8 @@ Sums up what games and servers told: the files of bones run GAME --tell FILE, an
 How many starts, when the players began, how fast it runs on which card, stops, rounds, the game's own events and numbers, where it broke off, and what was left out.
   --json   the same with every row and every bucket, for programs`
 
+/// A text for a terminal: signs that steer one, or turn the order of letters round, stand there as they are written in JSON. Anybody can write to an open Collector.
+export const harmless = t => t.replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
 /// The three addresses that OTLP knows, and where in a letter its things lie.
 export const KINDS = { '/v1/logs': ['resourceLogs', 'scopeLogs', 'logRecords'], '/v1/metrics': ['resourceMetrics', 'scopeMetrics', 'metrics'], '/v1/traces': ['resourceSpans', 'scopeSpans', 'spans'] }
 const value = v => v?.stringValue ?? v?.boolValue ?? (v?.intValue !== undefined ? Number(v.intValue) : v?.doubleValue ?? '')
@@ -37,7 +39,7 @@ export function faults(path, x) {
       }
     }
   }
-  return [...bad]
+  return [...bad].map(harmless)
 }
 
 const num = x => !Number.isFinite(x) ? '?' : String(Math.abs(x) >= 100 ? Math.round(x) : +x.toPrecision(3)), said = f => Object.entries(f).map(([k, v]) => `${k}=${typeof v === 'number' ? num(v) : v}`).join(' '), unit = u => u && u !== '1' && !/^\{/.test(u) ? ' ' + u : ''
@@ -50,7 +52,7 @@ export function words(path, x) {
     else for (const p of (e.sum ?? e.histogram ?? e.gauge).dataPoints) { const f = said(facts(p.attributes)), n = Number(p.count), s = Spread.of(p)
       out.push(`${' '.repeat(12)}  ${e.name}${f && ' ' + f} ${e.histogram ? n ? `${many(n, 'time')}: half under ${num(s.at(0.5))}, 95 % under ${num(s.at(0.95))}${p.max === undefined ? '' : `, most ${num(p.max)}`}${unit(e.unit)}` : 'not once' : `${e.sum ? e.sum.aggregationTemporality === 2 ? 'so far ' : '+' : 'now '}${num(point(p))}${unit(e.unit)}`}`) }
   }
-  return out
+  return out.map(harmless)
 }
 const nameOf = e => e.eventName || facts(e.attributes)['event.name'] || value(e.body) || '(no name)'
 
@@ -171,7 +173,7 @@ export function report(sum) {
     for (const [i, n] of r.numbers.entries()) { const u = unit(n.unit), who = `${n.name}${n.of && ' ' + n.of}`; line(i ? '' : 'numbers', n.kind === 'sum' ? `${who} ${num(n.total)}${u}${r.server ? '' : `, ${num(n.total / r.starts)} a start`}` : n.kind === 'gauge' ? `${who}: ${n.spread.count > 1 ? `at the end half under ${num(n.spread.half)}` : `at the end ${num(n.spread.half)}`}, most ${num(n.most)}${u}` : `${who} ${many(n.spread.count, 'time')}: half under ${num(n.spread.half)}, 95 % under ${num(n.spread.p95)}, most ${num(n.spread.max)}${u}`) }
     line('left out', list(r.left_out) + (Object.keys(r.left_out).length ? ': too much waited, or nobody took it' : '')); line('came twice', r.twice ? `${r.twice}, counted once` : '')
   }
-  if (!out.length) out.push('nothing was told'); for (const [why, n] of sum.bad) out.push(`not read: ${many(n, 'line')}: ${why}`); return out.join('\n')
+  if (!out.length) out.push('nothing was told'); for (const [why, n] of sum.bad) out.push(`not read: ${many(n, 'line')}: ${why}`); return out.map(harmless).join('\n')
 }
 /// The values of a fact: the most frequent ones, or where numbers are many, how they are spread.
 function valued(l) { const nums = l.filter(([v]) => typeof v === 'number'); if (l.length > 12 && nums.length === l.length) { const s = new Spread(); for (const [v, n] of l) { s.one(v); s.n += n - 1; s.buckets.get(`${v}|${v}`).n += n - 1 } return `half under ${num(s.at(0.5))}, ${num(s.min)} to ${num(s.max)}` } return l.slice(0, 5).map(([v, n]) => `${v} (${n})`).join(', ') + (l.length > 5 ? `, ${l.length - 5} more` : '') }
@@ -191,5 +193,5 @@ export async function read(names) {
 export async function main(args) {
   const json = args.includes('--json'), [what, ...files] = args.filter(a => a !== '--json'), odd = files.find(f => f.startsWith('--'))
   if (what !== 'read' || !files.length || odd) throw new Refusal(odd ? `telemetry read has no option ${odd}` : what === 'read' ? 'read which file?' : what ? `telemetry has no word "${what}"` : 'telemetry read', USAGE)
-  const sum = await read(files); console.log(json ? JSON.stringify({ letters: sum.letters, not_read: Object.fromEntries(sum.bad), games: sum.results() }) : report(sum)); return sum.letters ? 0 : 1
+  const sum = await read(files); console.log(json ? harmless(JSON.stringify({ letters: sum.letters, not_read: Object.fromEntries(sum.bad), games: sum.results() })) : report(sum)); return sum.letters ? 0 : 1
 }

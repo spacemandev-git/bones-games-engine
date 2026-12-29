@@ -7,17 +7,31 @@ import { ROOT, rel } from './core.mjs'
 import { literals } from './recipes.mjs'
 
 const CALL = 'event|error|count|measure|gauge|begin', esc = t => t.replace(/[^\w]/g, '\\$&')
-const sources = g => walk(join(ROOT, 'games', g)).sort().filter(f => f.endsWith('.blood') && !/(_tests|\/package)\.blood$/.test(f.replaceAll('\\', '/'))).map(f => ({ f, src: readFileSync(f, 'utf8') }))
+const sources = g => within(join(ROOT, 'games', g)), within = d => walk(d).sort().filter(f => f.endsWith('.blood') && !/(_tests|\/package)\.blood$/.test(f.replaceAll('\\', '/'))).map(f => ({ f, src: readFileSync(f, 'utf8') }))
 /// The texts that a game hands over as its TELLS: { text, at(line), to, children, names: name to facts }. A text of that name counts too, so that one that is not handed over yet is read.
 export function tellsOf(g, all = sources(g)) {
-  const handed = new Set(['TELLS']); for (const { src } of all) for (const m of src.matchAll(/\b(?:tells:|Telemetry\.open\()\s*([A-Z][A-Z0-9_]*)\b/g)) handed.add(m[1])
+  const handed = new Set(['TELLS']); for (const { src } of all) for (const m of src.matchAll(/\b(?:tells:|Telemetry\.open\()\s*(?:[a-z_]\w*\.)*([A-Z][A-Z0-9_]*)\b/g)) handed.add(m[1])
   return all.flatMap(({ f, src }) => literals(src).filter(l => /\btells:\s*$|\bTelemetry\.open\(\s*$/.test(l.before) || handed.has(/\bconst\s+(\w+)\b[^=]*=\s*$/.exec(l.before)?.[1])).map(l => {
     const lines = l.text.split('\n').map(t => t.trim()).filter(t => t && !t.startsWith('//')), names = new Map(lines.map(t => t.split(/ {2,}/)[0].split(' ')).filter(([n]) => !/^(to|version|for)$/.test(n)).map(([n, ...facts]) => [n, facts]))
     return { ...l, at: n => `${rel(f)}:${l.line + (l.tall && n ? n - 1 : 0)}`, to: lines.find(t => /^to\s/.test(t))?.split(/\s+/)[1] ?? '', children: lines.some(t => /^for(\s|$)/.test(t)), names }
   }))
 }
-/// Whether a build of the game may send anything: it has an address, and is not for children.
-export const sends = g => existsSync(join(ROOT, 'games', g)) && tellsOf(g).some(t => t.to && !t.children)
+/// Whether a build of the game may send anything: { tells, unread }. `tells`: it has an address, and is not for children. `unread`: places where it hands over a TELLS that cannot be read here, for only the
+/// running game knows it. `folders` are those of the packages it is built on; the engine's own hold no address and need not be among them.
+export function sending(g, folders = []) {
+  if (!existsSync(join(ROOT, 'games', g))) return { tells: false, unread: [] }
+  const all = [...sources(g), ...folders.flatMap(within)], texts = tellsOf(g, all), known = new Set(all.flatMap(({ src }) => literals(src)).map(l => /\bconst\s+(\w+)\b[^=]*=\s*$/.exec(l.before)?.[1]).filter(Boolean)), unread = new Set()
+  for (const { f, src } of all) for (const [i, l] of src.split('\n').entries()) {
+    const code = l.replace(/(^|\s)\/\/.*/, ''), at = `${rel(f)}:${i + 1}`
+    // `tells: TELLS`, `Telemetry.open(TELLS, …)`, `d.tells = TELLS`; and `tells` alone, which hands over a value of that name. A type, a yes or no and an empty text are none.
+    for (const [, x] of code.matchAll(/(?:\btells:|\bTelemetry\.open\(|\.tells\s*=(?!=))\s*([^,}\s][^,}]*)/g)) if (!/^("|(str|bool|true|false|[iuf]\d+|Option|Vec|Tells|telemetry\.Tells)\b|\.(Some|None)\b|\d)/.test(x) && !known.has(/^(?:[a-z_]\w*\.)*([A-Z][A-Z0-9_]*)\s*\)?\s*$/.exec(x)?.[1])) unread.add(at)
+    if (/\bKitDesc\s*\{(.*[,\s])?tells\s*(,|\}|$)/.test(code) || /^\s*tells\s*,?\s*$/.test(code) && /\bKitDesc\s*\{/.test(src)) unread.add(at)
+  }
+  for (const t of texts) if (t.open && !t.to && !t.children) unread.add(t.at(1))
+  return { tells: texts.some(t => t.to && !t.children), unread: [...unread] }
+}
+/// For the check of an app: which places hand over something that nobody can read before the game runs.
+export const unread = a => `${a.unread.join(', ')} hand${a.unread.length > 1 ? '' : 's'} over a TELLS that cannot be read here (write it as one text: const TELLS)`
 /// The names that the engine tells by itself, with their facts. A game that sets its own telemetry up without `kit` says some of them.
 const own = () => { const f = join(ROOT, 'engine/telemetry/names.blood'); return new Map(existsSync(f) ? literals(readFileSync(f, 'utf8')).filter(l => l.tall).flatMap(l => l.text.split('\n').map(t => t.split(/ {2,}/)[0].split(' '))).filter(w => w[0]).map(([n, ...facts]) => [n, facts]) : []) }
 
