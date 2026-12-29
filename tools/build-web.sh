@@ -63,6 +63,7 @@ rm -f "$o"/fonts/*.ttf; [ -d "games/$g/assets/fonts" ] && cp -R "games/$g/assets
 node tools/web-fonts.mjs "$g" "$o"
 node tools/web-styles.mjs "$g" "$o"
 [ -n "${BONES_COMMENTS:-}" ] || node tools/wasm/lean.mjs --page "$o"
+[ -n "${BONES_PACKED:-}" ] || node tools/web-first.mjs "$o" # plays the finished game for the shaders of its first picture on a phone, so all its files have to be there; tools/pack.sh does it with the files that it packs
 node tools/web-version.mjs "$o" # last, for it counts what the lines above wrote
 chmod -R u+rwX,go+rX "$o" # programs in Blood write files for their own user only; a web server is often another
 echo "DELIVERY: $o ($(wc -c < "$o/game.wasm" | tr -d ' ') bytes of wasm$([ -z "$threads" ] || echo ", for several threads"))"
