@@ -3,7 +3,7 @@
 import { join } from 'node:path'
 import { hasAgent, settings, Refusal } from './core.mjs'
 import { gathered } from './told.mjs'
-import { cardFree } from '../browser.mjs'
+import { quiet } from '../quiet.mjs'
 import { compile, EV } from './script.mjs'
 import { labels } from './eye-layers.mjs'
 import { near } from './eye-scene.mjs'
@@ -54,14 +54,14 @@ export async function capture(ctx, a, info, dir, keep, { target, session, film, 
   // and still draw every picture. Keep the pictures and the failing status.
   const record = notes => { for (const n of notes) if (!n.note) errors.add(n) }
   const report = () => ({ missing, errors: gathered([...errors]) })
-  const readyToDraw = () => {
+  const readyToDraw = async () => {
     if (ctx.signal?.aborted) throw new Refusal('cancelled')
-    cardFree()
+    await quiet({ signal: ctx.signal })
   }
   if (!hasAgent(g)) {
     missing.push('no agent link, timed pictures only')
     for (const [tick, name] of [[20, 'opening'], [60, '1 second'], [150, '2.5 seconds']]) {
-      readyToDraw()
+      await readyToDraw()
       const { files, notes } = await film(ctx, g, { ...a, size, play: a.play ?? 'wait 0.4s, press Enter, hold W 2s' }, [tick])
       keep(name, files[0], { tick })
       record(notes)
@@ -74,11 +74,11 @@ export async function capture(ctx, a, info, dir, keep, { target, session, film, 
   if (!a.web && !info.flat && !objects) missing.push('no object labels with a drawing style')
   const build = await target(ctx, g, a.web)
   const run = async (extra, f) => {
-    readyToDraw()
+    await readyToDraw()
     return session(ctx, g, { ...build, size, idle: 1800, env: { ...env, ...extra } }, async (link, r) => {
       let previous
       const shot = async (name, before) => {
-        readyToDraw()
+        await readyToDraw()
         const path = join(dir, name + '.png')
         await link.ask('shot ' + path)
         const s = await link.ask('state')
@@ -171,7 +171,7 @@ export async function capture(ctx, a, info, dir, keep, { target, session, film, 
   for (const e of endings) {
     if (ends.has(e.result)) continue
     const file = join(dir, e.result + '.png')
-    readyToDraw()
+    await readyToDraw()
     await finish(ctx, g, build, size, e, file)
     keep(e.result, file, { menu: 'over', replay: true })
     ends.add(e.result)
