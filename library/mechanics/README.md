@@ -29,7 +29,7 @@ miss    the villagers remember what I said to them
 | `not` | The same, for what sounds alike and means something else, with `= what it means`. |
 | `does` | One sentence. |
 | `decide` | One question a line with the answer we would take, so that nobody has to be asked. Three, seldom four. |
-| `build` | How it is made with Bones: what is kept, what happens in a tick, the calls. At most 420 letters: the first sentence stands alone where room is short. |
+| `build` | How it is made with Bones: what is kept, what happens in a tick, the calls. At most 420 letters: where room is short only its first sentence and the first one with a call are shown, or that one alone. |
 | `show` | What the player sees and hears of it. |
 | `with` | `other: what the two ask of each other`. Only what `together.txt` does not say already from the `traits` of both. |
 | `traits` | undoes rolls lasts slows counts hides repeats turns shares alters. |
