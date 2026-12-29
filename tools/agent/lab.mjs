@@ -77,7 +77,8 @@ export class Lab {
       const h = list.toSorted((a, b) => { const [i, k] = [a.best(base), b.best(base)]; return (b.saves[k]?.t ?? 0) - (a.saves[i]?.t ?? 0) })[0]
       if (h) { this.free.splice(this.free.indexOf(h), 1); return h }
       if (!this.full) return this.add(timed, fresh && !timed || early)
-      if (this.free.length) { this.free.pop().end(); continue }
+      // The one that is drawn takes nobody's place, and is wanted again where a slow frame is looked at twice.
+      const idle = this.free.findLastIndex(h => !h.timed); if (idle >= 0) { this.free.splice(idle, 1)[0].end(); continue }
       await new Promise(ok => this.queue.push(ok))
     }
   }
