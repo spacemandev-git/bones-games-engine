@@ -39,7 +39,7 @@ export const PARTS = {
   stuffs: /\b(materials?|decals?)\b|\.mat\b|\bworn\b(?!\s*\(\s*\))/, models: /\.(glb|gltf|fbx|obj|stl|ply)\b/i,
   // Only what a model file holds tells, see `inside`.
   reliefs: /(?!)/, squeezed: /(?!)/,
-  takes: /\.bvh\b|\.(learn_file|recorded)\s*\(/i, images: /\.(png|jpe?g|webp|bmp|gif)\b/i, png: /\.png\b/i, jpeg: /\.(jpe?g|cast)\b/i, webp: /\.(webp|gif|bmp|qoi|ppm)\b/i, fbx: /\.fbx\b/i, obj: /\.obj\b/i, ply: /\.ply\b/i, packs: /\.(pack|cast)\b|\bpack:|\bStoreDesc\.pack\b/i, sounds: /\.(wav|qoa|ogg)\b/i, streams: /\badd_(stream|speech)\b|\bk(it)?\.say\s*\(|\.(speaker|recording)\s*\(/, greens: /\bcover\b|\.grows\s*\(/, woods: /\bplants(?=\s+[\w-]+\s*=|\s+["$])|\bword:\s*"plants"/, pictures: /\bstandees?\b|\.doll\s*\(/i,
+  takes: /\.bvh\b|\.(learn_file|recorded)\s*\(/i, images: /\.(png|jpe?g|webp|bmp|gif)\b/i, png: /\.png\b/i, jpeg: /\.(jpe?g|cast)\b/i, webp: /\.(webp|gif|bmp|qoi|ppm)\b/i, fbx: /\.fbx\b/i, obj: /\.obj\b/i, ply: /\.ply\b/i, packs: /\.(pack|cast)\b|\bpack:|\bStoreDesc\.pack\b/i, sounds: /\.(wav|qoa|ogg)\b/i, streams: /\badd_(stream|speech)\b|\bk(it)?\.say\s*\(|\.(speaker|recording)\s*\((?!\s*\))/ /* `agent.recording()` is another */, tunes: /\.tune\b(?!\s*\()|\.tune\s*\((?![^)\n]*\bmut\b)|\bSong\.parse\b/ /* `agent.tune("speed", mut x)` is no music */, greens: /\bcover\b|\.grows\s*\(/, woods: /\bplants(?=\s+[\w-]+\s*=|\s+["$])|\bword:\s*"plants"/, pictures: /\bstandees?\b|\.doll\s*\(/i,
   // A name put together in code has its ending somewhere; `k.videos` is where a game reaches one that it has.
   videos: /\.(mp4|m4v|mov|webm)\b/i,
   // A game that is missed here still has its models and people, but all at once. `Track.build(` is a game's own; `s.build(` is the stage's only in a game that has one.
@@ -72,6 +72,8 @@ export const PARTS = {
   tells: /\btells:(?!\s*"")|\btelemetry\./,
   // Edits of a running scene. `Level.open_varied` needs only the link.
   tuning: /\bopen_with\s*\(|\.edit\s*\(/,
+  // Nothing opens that `may_open` has not named, in a game without the kit too.
+  reveals: /\.(reveal|may_open)\s*\(/,
   // `Kit.hit` is not asked for by its name, for there are others: nobody calls it without a `kit.Hit`.
   hits: /\bkit\.Hit\b|\.(hits|landing)\s*\(/,
   // Worlds and nebulae: a block of a scene, at the start of its line, with words behind it or nothing; in the code a text that begins with one and a field, for `"rings"` alone is any
@@ -81,7 +83,7 @@ export const PARTS = {
 /** These come as files when they are drawn all the same, so what is added later brings none of them. */
 const LETTERS = ['serif', 'heavy']
 /** What only the code of the game itself can ask for: no scene and no other file that players bring leads there. */
-const OWN = ['tuning', 'takes', 'link', 'hits', 'streams', 'signs', 'ui_abilities', 'ui_wheels', 'tells']
+const OWN = ['tuning', 'takes', 'link', 'hits', 'reveals', 'streams', 'signs', 'ui_abilities', 'ui_wheels', 'tells']
 /** What a mod does without unless the game itself has it: 70 kB for sentences that plain words (`big puff of dust`) or a file of the mod can replace, the worlds of a game in space,
  * two things in model files: the exact lean of a baked relief, and maps under Zstandard, which can lie there without it; and what people wear and hold. */
 const DEAR = ['senses', 'space', 'reliefs', 'squeezed', 'gear', 'forged', 'crafted']

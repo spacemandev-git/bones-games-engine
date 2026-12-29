@@ -43,6 +43,8 @@ Without `kit`: `Telemetry.open(TELLS, "my_game")` once, `asks()` and `answer(yes
 - Memory is told every ten seconds, and at once after the yes.
 - What waits leaves when the page is hidden, the app goes to the background or the game ends, and once a minute before that. The last letter is a good try and no promise: a system may end an app without a word, and Firefox was seen to drop it when a tab is closed.
 - In a browser the Collector has to allow the page (CORS: `Content-Type`, and `Access-Control-Expose-Headers: Retry-After`). Let that hold for a while (`Access-Control-Max-Age: 7200`), or a page that closes has no time to ask first.
+- A no in one window holds in all of them: a browser hears of it within a second, other systems before the next letter. A yes switches nothing on elsewhere. A no that cannot be written down, as on a full disk, is obeyed, said in the log and written again.
+- A graphics card that went away is told as a game that broke off; without `kit` say `broke()` before `close()`.
 - Two windows of one game at the same time share the mark, so one of them may tell of a crash that was none.
 - A game that a phone ends in the background is not told as a crash.
 - Rollback games (`net.Online`) tell from the picture and not from the tick.

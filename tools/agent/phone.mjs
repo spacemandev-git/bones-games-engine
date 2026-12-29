@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, write
 import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { ROOT, Refusal, exec, game, output, rel } from './core.mjs'
-import { sends } from './tells.mjs'
+import { sending } from './tells.mjs'
 import { madeOf } from './build.mjs'
 import { HELP } from './script.mjs'
 
@@ -53,9 +53,10 @@ export function read(text, file = 'phone.txt') {
 /// What an app needs to know of a game. `given` holds the words that stand in the file; all others are guesses that a store may refuse. `icon` and `start_picture` are full paths or null.
 export function about(g) {
   game(g); const dir = join(ROOT, 'games', g), file = join(dir, 'phone.txt'), t = existsSync(file) ? read(readFileSync(file, 'utf8'), rel(file)) : {}
+  const folders = [...builtOn(g)].map(at).filter(f => f && !f.startsWith(join(ROOT, 'engine'))).map(dirname)
   const picture = k => { if (!t[k]) return null; const f = join(dir, t[k]); if (!existsSync(f)) throw new Refusal(`${rel(file)}: there is no ${rel(f)}`, `put the picture there, or take the line "${k}" away`); return f }
   return { game: g, dir, file, given: new Set(Object.keys(t)), name: t.name ?? g.split('_').filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ').slice(0, 30).trim(), id: t.id ?? `bones.${g.replaceAll('_', '')}`, version: t.version ?? '1.0', build: +(t.build ?? 1),
-    orientation: t.orientation ?? 'landscape', icon: picture('icon') ?? (existsSync(join(dir, 'icon.png')) ? join(dir, 'icon.png') : null), start: (t.start ?? '#0b0b10').toLowerCase(), start_picture: picture('start_picture'), encryption: t.encryption, online: builtOn(g).has('net'), asks: asks(g), tells: sends(g) }
+    orientation: t.orientation ?? 'landscape', icon: picture('icon') ?? (existsSync(join(dir, 'icon.png')) ? join(dir, 'icon.png') : null), start: (t.start ?? '#0b0b10').toLowerCase(), start_picture: picture('start_picture'), encryption: t.encryption, online: builtOn(g).has('net'), asks: asks(g), ...sending(g, folders) }
 }
 /// A phone as everybody may read of it. Its number, and the name its owner gave it, stand in no answer, no line to copy and no log: with one phone it is "the phone", with several each has a short name of ours, which `--device` takes.
 const hidden = new Map()

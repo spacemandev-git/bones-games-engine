@@ -22,7 +22,7 @@ A game asks over HTTPS without waiting, natively as in browsers:
 let q = plat.Ask.start("https://api.example.org/scores")          // plat.AskDesc: headers, POST, PUT or DELETE with a body, limits for size and time
 if q.done() is .Some(a) { if a.good() { show(a.text()) } else { say(a.why()) } }     // once a frame, in what `needs { plat.Plat }`; also `status` and `body`
 ```
-Only `https://`, and `http://` to this machine. Certificates are checked, redirects are not followed, 16 at a time. The system's own TLS does it, on Linux the player's libcurl. In a browser the other site has to allow the page (CORS). Tried on Linux and in Chromium; macOS, iOS, Windows and an Android phone are not.
+Only `https://`, and `http://` to this machine. Certificates are checked, redirects are not followed, 16 at a time. The system's own TLS does it, on Linux the player's libcurl. In a browser the other site has to allow the page (CORS). Tried on Linux, natively on Windows, in Chromium, and on one Android phone; macOS and an app on an iPhone are not.
 
 `keep: true` is for a letter that may outlive the page or the program: 64 KB of all such together, more is refused with a sentence. At its end a program waits for them, half a second at most. `Plat.away()`
 says when to write it: 0 the player is here, 1 nobody sees the game, 2 it ends; a game that asks this gets a frame for it at once. `Answer.retry` is what the site says in `Retry-After`, in seconds, else 0

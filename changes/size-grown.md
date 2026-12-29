@@ -1,0 +1,3 @@
+### Fixed
+- Browser games are a little larger than with 0.9.0, for what is new in them: `start_tiles` 1668 kB instead of 1592, `start_third` 8220 instead of 8030, both built with the same Blood and before the server packs them. What they do not use stays out. What reads the lips from recorded speech and decodes long sounds, 167 kB, is only in games that use `add_stream`, `add_speech`, `Kit.say` or `Kit.speaker`.
+- Two new parts that a game without them leaves out: what reads tunes written as text (84 kB), and roofs and walls that open round the hero (`Kit.reveal`, 15 kB). Nothing has to be said for it: the code, the scenes and the names of the files tell.

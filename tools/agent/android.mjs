@@ -13,6 +13,7 @@ import { load, save, suspicious } from './png.mjs'
 import { Runs, using } from './link.mjs'
 import { zip, unzip } from './zip.mjs'
 import { cOf, cPackages, called, digest, gather, hide, lacks, noted, packed, rgb, shotFile, square, step } from './phone.mjs'
+import { unread } from './tells.mjs'
 import { PORT } from './phone-web.mjs'
 
 /// Android 9 has Vulkan 1.1 on every 64-bit phone that came with it, and Blood needs its C library. 36 is what Google Play asks of new apps and updates since 31 August 2026.
@@ -53,7 +54,7 @@ export function manifest(a, { debug }) {
   <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true"/>
   <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
   <uses-feature android:name="android.hardware.gamepad" android:required="false"/>
-${a.online || a.asks || a.tells ? '  <uses-permission android:name="android.permission.INTERNET"/>\n' : ''}  <application android:label="${label(a.name)}" android:icon="@mipmap/icon" android:theme="@style/Game" android:appCategory="game" android:isGame="true" android:allowBackup="true" android:hasCode="true" android:extractNativeLibs="false" android:enableOnBackInvokedCallback="false"${debug ? ' android:debuggable="true" android:networkSecurityConfig="@xml/net"' : ''}>
+${a.online || a.asks || a.tells || a.unread?.length ? '  <uses-permission android:name="android.permission.INTERNET"/>\n' : ''}  <application android:label="${label(a.name)}" android:icon="@mipmap/icon" android:theme="@style/Game" android:appCategory="game" android:isGame="true" android:allowBackup="true" android:hasCode="true" android:extractNativeLibs="false" android:enableOnBackInvokedCallback="false"${debug ? ' android:debuggable="true" android:networkSecurityConfig="@xml/net"' : ''}>
     <meta-data android:name="SDL_ENV.SDL_ANDROID_TRAP_BACK_BUTTON" android:value="1"/>
     <meta-data android:name="SDL_ENV.SDL_ORIENTATIONS" android:value="${turns}"/>
     <activity android:name="${ACTIVITY}" android:label="${label(a.name)}" android:exported="true" android:launchMode="singleInstance" android:alwaysRetainTaskState="true" android:screenOrientation="${turn}" android:preferMinimalPostProcessing="true"
@@ -361,9 +362,10 @@ export function judge(a, { own = !!process.env.BONES_UPLOAD_KEY, icon = a.icon &
   say(has('version') && has('build'), `version ${a.version}, build ${a.build}: every file for the store needs a higher build`, `version and build: write "version 1.0" and "build 1" in ${f}; the build must grow with every file for the store`)
   say(icon && icon.w === icon.h && icon.w >= 512, 'icon', icon ? `icon: ${icon.w}x${icon.h}; the store needs a square of 512 or more` : `icon: there is no games/${a.game}/icon.png; until then a picture of the game stands in`)
   say(own, 'your upload key signs it', 'key: a key for trying signs it, which the store refuses. Your own: docs/PHONES_ANDROID.md, "Your key"')
-  l.push(['+', `Android ${MIN} (9) and newer, made for ${TARGET} (16), which the store asks since 31 August 2026; 64 bit only; libraries for memory pages of 16 KB`], ['+', a.online || a.asks || a.tells ? `permission: INTERNET, because the game ${a.online ? 'builds on net' : a.asks ? 'asks a site (plat.Ask)' : 'has an address in its TELLS'}` : 'no permissions'])
+  l.push(['+', `Android ${MIN} (9) and newer, made for ${TARGET} (16), which the store asks since 31 August 2026; 64 bit only; libraries for memory pages of 16 KB`], ['+', a.online || a.asks || a.tells || a.unread?.length ? `permission: INTERNET, because the game ${a.online ? 'builds on net' : a.asks ? 'asks a site (plat.Ask)' : a.tells ? 'has an address in its TELLS' : 'may have an address in its TELLS'}` : 'no permissions'])
+  if (a.unread?.length) l.push(['?', `data safety: ${unread(a)}. If there is an address in it, declare Crash logs, Diagnostics and App interactions: collected, not shared, for Analytics, optional, encrypted on the way`])
   if (a.tells) l.push(['?', 'data safety: the game has an address in its TELLS, so declare Crash logs, Diagnostics and App interactions: collected, not shared, for Analytics, optional (the player is asked), encrypted on the way. More, if your own events tell more or you keep addresses'])
-  l.push(['?', a.online || a.asks ? 'data safety: the game speaks to others over the network. Say in the store what your servers keep: names, texts, addresses' : a.tells ? '' : 'data safety: no data is collected or shared, unless you added something. Bones sends nothing unless you give an address and the player says yes'], ['?', 'in the Play Console by hand: privacy policy (an address on the web), age rating, target audience, description, two or more pictures, a banner of 1024x500'])
+  l.push(['?', a.online || a.asks ? 'data safety: the game speaks to others over the network. Say in the store what your servers keep: names, texts, addresses' : a.tells || a.unread?.length ? '' : 'data safety: no data is collected or shared, unless you added something. Bones sends nothing unless you give an address and the player says yes'], ['?', 'in the Play Console by hand: privacy policy (an address on the web), age rating, target audience, description, two or more pictures, a banner of 1024x500'])
   return l.filter(x => x[1])
 }
 const report = (a, l) => l.map(([m, t]) => `${{ '+': 'ok  ', '-': 'todo', '?': 'you ' }[m]} ${t}`).join('\n')

@@ -52,7 +52,7 @@ export const inNode = g => process.platform === 'win32' && (PLAIN.includes(g) ||
 export const inPage = g => process.platform === 'win32' && g === 'character'
 /// The headers of the C library, which every native program is made with, native tests too: on Windows they are Microsoft's, and few people have them.
 const HEADERS = ["the headers of the C library, string.h and others, are not on this machine, so no native program can be built", process.platform === 'win32' ? 'play it in a browser, which needs none of them: bones go NAME, bones build NAME --web. For native programs, Microsoft\'s headers and libraries: docs/WINDOWS.md, "Build on Windows itself"' : 'install them: docs/LINUX.md']
-let headers; const noHeaders = () => process.platform === 'win32' && !(headers ??= !spawnSync(process.env.BLOOD_CC || 'clang', ['--target=x86_64-pc-windows-msvc', '-fsyntax-only', '-x', 'c', '-include', 'string.h', 'NUL'], { stdio: 'ignore' }).status)
+let headers; export const noHeaders = () => process.platform === 'win32' && !(headers ??= !spawnSync(process.env.BLOOD_CC || 'clang', ['--target=x86_64-pc-windows-msvc', '-fsyntax-only', '-x', 'c', '-include', 'string.h', 'NUL'], { stdio: 'ignore' }).status)
 /// Said before anything is compiled: the compiler finds it only after minutes, and in its own words. Not for a program `g` that is linked without them.
 export function native(g, root = ROOT) {
   const all = members(root), own = all.find(p => p.dir === `games/${g}`), l = inNode(g) || own && !needed(all, own).some(p => /^engine\/(rhi|plat)$/.test(p.dir)) ? [] : lacking(root);
@@ -115,7 +115,7 @@ export const lost = j => !!j?.refusals?.length && j.refusals.every(x => x.name =
 const unjudged = c => /require native execution/.test(c.refusal) ? 'they need the system' : /^(Gap|Timeout)$/.test(c.observation?.stop) ? 'they take too long there' : ''
 export async function test(ctx, pkg, name) {
   const alone = process.platform === 'win32' && (noHeaders() ? 'the headers of the C library are not on this PC' : lacking().length ? 'the graphics driver and the window library are not in this checkout (sh tools/fetch-native.sh)' : '')
-  const once = async more => { const r = await turn(() => compiler({ ...kept(ctx, pkg?.startsWith('games/') ? `tests-${pkg.slice(6)}` : 'tests'), timeout: 900000, limit: 8 << 20 }, ['--json', 'test', ...(pkg ? [pkg] : []), ...(alone ? ['--engine', 'vm'] : []), ...more]), ctx.signal), j = json(r.out)
+  const once = async more => { const r = await turn(() => compiler({ ...kept(ctx, pkg?.startsWith('games/') ? `tests-${pkg.slice(6)}` : 'tests'), timeout: 900000, limit: 8 << 20 }, ['--json', 'test', ...(pkg ? [pkg] : []), ...(alone && !more.includes('--list') ? ['--engine', 'vm'] : []), ...more]), ctx.signal), j = json(r.out)
     if (alone && j?.refusals) j.refusals = j.refusals.filter(x => !j.choices?.some(c => c.name === x.name && unjudged(c))); return [r, j] }
   const ask = async (...more) => { const a = await once(more); return pkg && lost(a[1]) ? once(more) : a }
   const where = pkg || 'the workspace', broken = j => { if (lost(j) && pkg) throw new Refusal(`the compiler could not tell which tests belong to ${where}, so none ran. Do it again when no other build runs`); if (j?.refusals?.length && !none(j)) { const list = refusals(j.refusals.map(x => x.why).join('\n')); throw new Refusal(`${where} does not compile, so no test ran\n${list.slice(0, 12).join('\n')}`) } }

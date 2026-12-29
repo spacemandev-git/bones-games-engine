@@ -12,10 +12,9 @@
 - A page on a phone that stands as it should is not loaded again when nothing was edited.
 - A start on an iPhone asks the phone while the game is built, and once where it asked five or six times, one after the other.
 - `phone play` on Android no longer waits three seconds after a start: it asks the game whether it plays.
-- Android apps keep what the driver has compiled of their shaders from one start to the next, in their own `code_cache`. The log says at the first picture how many pipelines there were, how long the driver took and how much was kept. The first start after an install takes as long as before.
+- Android apps keep what the driver has compiled of their shaders from one start to the next, in their own `code_cache`. The log says at the first picture how many pipelines there were, how long the driver took and how much was kept.
 ### Fixed
 - `phone picture` and `play` on Android filmed and touched whatever the phone showed, also when the game did not run. Now nothing is touched or kept unless the game is in front, before and after the picture. In Safari on an iPhone only the page is filmed, without the tabs round it.
-- Android: a game that asks a site with `plat.Ask`, and has no rooms or servers, had no permission for the network, so every question failed.
 - `phone picture` and `play` with `--web` on Android took the page for being in front while the home screen lay over Chrome. Now the phone itself is asked: Chrome is brought to the front first, and if it does not come, nothing is touched or filmed.
 - An iPhone that answers Xcode slowly, as it often does right after a stop, is waited for up to a minute instead of 30 seconds, and the command says that it waits. The advice after that begins with waiting half a minute and trying again, before the cable.
 - `phone log --web` gave lines from a worker the time of the worker's own clock. All lines now count from the opening of the page.

@@ -12,7 +12,7 @@ for f in malloc calloc realloc posix_memalign free blood_alloc blood_free __bloo
 for f in __stack_pointer __wasm_init_tls __tls_size __tls_align; do set -- "$@" "--export=$f"; done
 # As in wasm-ld.sh.
 for p in ${BONES_WITHOUT:-}; do set -- "$here/wasm/held/$p.o" "$@"; done
-# A cache of its own: the linker's own key does not see that the bitcode has changed.
-"${BONES_WASM_LD:-wasm-ld}" "$@" "$here/wasm/threads.o" --allow-multiple-definition --lto-O2 --mllvm=-import-instr-limit=40 --compress-relocations --Map="$d/map" --mllvm=-mattr=+atomics --extra-features=mutable-globals --thinlto-cache-dir="$here/../build/web/threads-cache" \
+# A cache of its own, for the linker's own key does not see that the bitcode has changed; for a game in a folder of its own it lies there, and not in the engine, which may be write-protected.
+"${BONES_WASM_LD:-wasm-ld}" "$@" "$here/wasm/threads.o" --allow-multiple-definition --lto-O2 --mllvm=-import-instr-limit=40 --compress-relocations --Map="$d/map" --mllvm=-mattr=+atomics --extra-features=mutable-globals --thinlto-cache-dir="${BONES_PLACE:-$here/..}/build/web/threads-cache" \
   --shared-memory --import-memory --max-memory=4294967296 --allow-undefined-file="$BONES_IMPORTS"
 [ -n "${BONES_COMMENTS:-}" ] || [ -z "${BONES_SOUGHT:-}" ] || node "$here/wasm/lean.mjs" "$out" "$d/map"

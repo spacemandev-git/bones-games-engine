@@ -16,7 +16,7 @@ test('a game without tests is told from one that does not compile, and from a ti
   writeFileSync(join(cwd, 'workspace.blood'), readFileSync(join(ROOT, 'workspace.blood'), 'utf8').replace(/members: \[.*\]/, 'members: ["games/*"]'))
   put('package.blood', `Package { name: "${n}" }\n`); put('a.blood', `namespace ${n}\npub fn one() -> u8 { 1 }\n`); const said = await tested(ctx, g); assert.match(said, new RegExp(`^${g} compiles and has no tests yet\\. A first one goes into ${g}/${n}_tests\\.blood:\n`))
   // What it shows is a test that runs.
-  put(`${n}_tests.blood`, said.split('\n').slice(1).map(l => l.trim()).join('\n') + '\n'); assert.equal(await tested(ctx, g), `ok: 1 tests pass in ${g}`); await says('moon', /^no test of \S+ has "moon" in its title, so none ran\. It has 1:\n {4}two and two make four$/)
+  put(`${n}_tests.blood`, said.split('\n').slice(1).map(l => l.trim()).join('\n') + '\n'); assert.match(await tested(ctx, g), new RegExp(`^ok: 1 (of 1 )?tests pass in ${g}(, run by the compiler itself, for .*)?$`)); await says('moon', /^no test of \S+ has "moon" in its title, so none ran\. It has 1:\n {4}two and two make four$/)
   rmSync(join(dir, `${n}_tests.blood`)); put('a.blood', `namespace ${n}\npub fn one() -> u8 { "one" }\n`); await says(undefined, /^games\/no_tests_\d+ does not compile, .*\n.*type_mismatch.*expected `u8`, found `str`/)
 })
 test('the demos of the site type check in the small workspace they are built in', async () => {

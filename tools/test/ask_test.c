@@ -1,5 +1,12 @@
 // Drives engine/plat/native/ask.c against a site of our own on this machine: what a program still says when it ends, and `Retry-After`. Run with tools/test/net.sh.
+#include <SDL3/SDL.h>
+#include <errno.h>
+#include <stdlib.h>
+// ask.c makes room for an answer in the thread that asks. While `tear` is on, that thread writes to a line which nobody holds any more, as OpenSSL does when a site has hung up.
+static int tear; static void *room_for(void *p, size_t n);
+#define realloc room_for
 #include "../../engine/plat/native/ask.c"
+#undef realloc
 #include <arpa/inet.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -7,6 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 
+static void *room_for(void *p, size_t n) { int l[2]; if (tear && !pipe(l)) { close(l[0]); if (write(l[1], "x", 1) != -1 || errno != EPIPE) _exit(4); close(l[1]); } return realloc(p, n); }
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec * 1e-9; }
 static int bad; static const char *title;
 #define CHECK(x) do { if (!(x)) { bad++; fprintf(stderr, "FAIL %s: %s (line %d)\n", title, #x, __LINE__); } } while (0)
@@ -39,6 +47,10 @@ static void last_letters(void) {
   int n; double t; title = "a program that ends still sends what may outlive it"; for (int i = 0; i < 10; i++) { t = ends(i & 1 ? KEPT_MOST : 5, 1, 0, OK, &n); CHECK(n == (i & 1 ? KEPT_MOST : 5)); CHECK(t < 0.5); }
   title = "a silent site holds up the end for half a second at most"; t = ends(5, 1, 0, NULL, &n); fprintf(stderr, "the end with a silent site: %.0f ms\n", t * 1000); CHECK(n == 5); CHECK(t > 0.3 && t < 0.55);
   title = "a letter that has its answer, or that is none of these, holds up nothing"; t = ends(5, 1, 1, OK, &n); CHECK(n == 5 && t < 0.2); t = ends(5, 0, 0, NULL, &n); CHECK(n == 5 && t < 0.2); }
+static void torn(void) {
+  title = "a line that the site tears down ends no program, and the game's own thread hears SIGPIPE as before"; int state = 0; tear = 1;
+  pid_t c = fork(); if (!c) { uint32_t q = ask(5, 0); while (!bones_plat_net_ask_state(q)) SDL_Delay(1); sigset_t m; pthread_sigmask(SIG_BLOCK, NULL, &m); _exit(bones_plat_net_ask_state(q) != 200 ? 5 : sigismember(&m, SIGPIPE) ? 6 : 0); }
+  tear = 0; CHECK(serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok", NULL) == 5); waitpid(c, &state, 0); CHECK(WIFEXITED(state) && !WEXITSTATUS(state)); }
 static void room(void) {
   title = "64 KB together"; int s[3], n = 0; uint32_t a = ask(KEPT_MOST + 1, 1), b = ask(KEPT_MOST - 5, 1), c = ask(6, 1), d = ask(5, 1), e = ask(6, 0);
   CHECK(bones_plat_net_ask_state(a) == TOO_LONG_KEPT); CHECK(!bones_plat_net_ask_state(b)); CHECK(bones_plat_net_ask_state(c) == TOO_LONG_KEPT); CHECK(!bones_plat_net_ask_state(d)); CHECK(!bones_plat_net_ask_state(e));
@@ -63,5 +75,5 @@ int main(void) {
   void *l = dlopen("libcurl.so.4", RTLD_LAZY); if (!l) l = dlopen("libcurl-gnutls.so.4", RTLD_LAZY);
   if (!l) { fprintf(stderr, "ask.c: not tried, this machine has no libcurl\n"); return 0; }
   dlclose(l); for (size_t i = 0; i < sizeof body; i++) body[i] = (uint8_t)('a' + i % 26);
-  listen_here(); last_letters(); /* first, for it forks, and later there are threads */ later(); room();
+  listen_here(); last_letters(); torn(); /* first, for they fork, and later there are threads */ later(); room();
   if (!bad) fprintf(stderr, "ask.c: all fine\n"); return bad ? 1 : 0; }

@@ -60,7 +60,7 @@ Bones 0.10 makes games in the browser of a phone run well, hears rules said in e
 **Known limits**
 - No consoles. Two phones were tried, no others. A village in 3D does not reach 60 pictures a second on a phone of the middle class, a phone that grows warm gives less, and the first visit to one takes four to six seconds. As an app, games on phones were not measured again but for their start.
 - Lips meet about half of the closed sounds m, b and p. Screen readers get nothing from native games, and no real one was tried in browsers.
-- The last letter of telemetry is a good try and no promise. It was tried on Linux, in Chromium and in part in Firefox.
+- The last letter of telemetry is a good try and no promise. It was tried on Linux, in Chromium, in part in Firefox, and on one iPhone and one Android phone.
 - Several agents at once were tried in one game: they were a third faster, cost twice as much and made the worse game. Use them for features that share nothing.
 - The [list](skills/bones/references/limits.md) has the rest.
 

@@ -4,6 +4,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__linux__)
+#include <pthread.h>
+#include <signal.h>
+#endif
 
 enum { PLACES = 16, URL_MOST = 4096, LINES_MOST = 16384, BYTES_MOST = 64 << 20, KEPT_MOST = 65536, LAST_MS = 400 };
 static Ask *asks[PLACES]; static uint32_t ticket_of[PLACES], serial;
@@ -67,6 +71,10 @@ static int sense(Ask *a, const uint8_t *u, size_t un, const uint8_t *m, size_t m
   return 1; }
 
 static int SDLCALL ask_run(void *p) {
+#if defined(__linux__) // Android too
+  // Whoever writes to a line that the site has torn down gets SIGPIPE, which ends a program; libcurl with OpenSSL does not always keep it away. Here alone it is held back, and it goes with this thread.
+  sigset_t torn; sigemptyset(&torn); sigaddset(&torn, SIGPIPE); pthread_sigmask(SIG_BLOCK, &torn, NULL);
+#endif
   Ask *a = p; int32_t s = ask_go(a);
   a->state = a->much ? TOO_MUCH : s == 301 || s == 302 || s == 303 || s == 307 || s == 308 ? MOVED : s ? s : NO_SITE;
   SDL_SetAtomicInt(&a->done, 1); drop(a); return 0; }
@@ -84,7 +92,7 @@ uint32_t bones_plat_net_ask(const uint8_t *u, size_t un, const uint8_t *m, size_
   if (++serial > UINT32_MAX / PLACES - 1) serial = 1;
   asks[i] = a; ticket_of[i] = serial * PLACES + i;
   if (!sense(a, u, un, m, mn, h, hn, b, bn)) { a->over = NO_SENSE; return ticket_of[i]; }
-  if (keep) { // as many bytes as browsers allow, so that a game is refused here, too
+  if (keep & 1) { // as many bytes as browsers allow, so that a game is refused here, too
     static int ends; size_t n = bn; for (int k = 0; k < PLACES; k++) if (asks[k] && asks[k]->keep && !bones_plat_net_ask_state(ticket_of[k])) n += asks[k]->body_n;
     if (n > KEPT_MOST) { a->over = TOO_LONG_KEPT; return ticket_of[i]; }
     a->keep = 1; if (!ends) ends = !atexit(ask_last); }

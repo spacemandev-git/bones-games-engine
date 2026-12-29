@@ -8,14 +8,14 @@ import assert from 'node:assert/strict'
 import { cpSync, symlinkSync, mkdirSync,mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, realpathSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
-import { dirname, join, relative } from 'node:path'
-import { ROOT, inside, output, settings, game, lock, Session, sleep, exec } from '../core.mjs'
+import { dirname, join } from 'node:path'
+import { ROOT, rel, inside, output, settings, game, lock, Session, sleep, exec } from '../core.mjs'
 import { unheard } from '../web-start.mjs'
 import { compile, toFile, fromFile, isFile, chunks, EV, PADS, PAD_NUMBERS, padName, KEYS, keyName, shown } from '../script.mjs'
 import { encode, decode, compare, sheet, suspicious, shrink } from '../png.mjs'
 import { items, search, signature } from '../docs.mjs'
 import { plan, techniques } from '../gameplay.mjs'
-import { shorten, refusals, create, kinds, lost, turn, lacking, native } from '../build.mjs'
+import { shorten, refusals, create, kinds, lost, turn, lacking, native, noHeaders } from '../build.mjs'
 import { digest, report, regressions, saveBaseline, trace } from '../profile.mjs'
 import { checked, OPS, TROUBLE, unmet, moment } from '../ops.mjs'
 import { placing, helping, declaring, wording } from '../playtest.mjs'
@@ -66,8 +66,9 @@ test('ideas map player language to several techniques and respect exclusions', (
 })
 // A game being written, or broken on purpose, must never become a member of the workspace under test.
 function workshop(t, ...games) {
-  const root = mkdtempSync(join(tmpdir(), 'bones-games-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  // Whoever loads the tools of this copy gets its tools/windows.mjs into the settings, and every later start of Node would look for it there.
+  const root = mkdtempSync(join(tmpdir(), 'bones-games-')), own = process.env.NODE_OPTIONS
+  t.after(() => { if (own === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = own; rmSync(root, { recursive: true, force: true }) })
   for (const f of ['tools/bones', 'tools/browser.mjs', 'tools/libs.mjs', 'tools/windows.mjs', 'tools/quiet.mjs', 'tools/files.mjs', 'tools/videos.mjs', 'tools/wasm/held.mjs', 'tools/agent', 'package.json', 'workspace.blood', 'skills/bones/references/gameplay.md', ...games.map(g => 'games/' + g)]) cpSync(join(ROOT, f), join(root, f), { recursive: true })
   return root
 }
@@ -137,7 +138,8 @@ test('a game that says nothing to tools is refused at once, with the reason, and
   const g = 'zz_mute', d = join(root, 'games', g); mkdirSync(d, { recursive: true })
   writeFileSync(join(d, 'package.blood'), 'Package { name: "zz_mute" entry: "zz_mute.main" deps: [Dep { name: "kit" }] }'); writeFileSync(join(d, 'zz_mute.blood'), 'namespace zz_mute\n// let k = kit.Kit.open(d)\n')
   assert.match(mute(g)[0], /lists kit in package.blood, but never calls kit.Kit.open/)
-  for (const op of ['playtest', 'profile']) await assert.rejects(async () => OPS[op].run({}, { game: g }), e => e.refusal && /never calls kit.Kit.open/.test(e.message))
+  // On Windows `profile` measures the page, and a page needs no kit for that.
+  for (const op of process.platform === 'win32' ? ['playtest'] : ['playtest', 'profile']) await assert.rejects(async () => OPS[op].run({}, { game: g }), e => e.refusal && /never calls kit.Kit.open/.test(e.message))
   writeFileSync(join(d, 'zz_mute.blood'), 'namespace zz_mute\nfn f() { let k = kit.Kit.open(d) }\n'); assert.equal(mute(g), null)
   let n = 0; assert.match(await unheard(async () => n += 60, () => false, 30, 5), /draws, but nothing in it has read/)
   let said = false; setTimeout(() => said = true, 60); assert.equal(await unheard(async () => 5, () => said, 20, 5), '')
@@ -178,7 +180,7 @@ test('what a game logged is told with its time, and the engine\'s own lines of e
     writeFileSync(f, readFileSync(f, 'utf8') + 'door open\n[bones] a note of the engine\nhalf a li'); h.take(120); writeFileSync(f, readFileSync(f, 'utf8') + 'ne\nmistake: sound "x" is not there\n'); h.take(300)
     assert.deepEqual(h.lines, [[120, 'door open'], [300, 'half a line'], [300, 'mistake: sound "x" is not there']])
     assert.equal(logged(h.lines, r, null), '\nlogged by the game, with the time of the game:\n  2.0 s  door open\n  5.0 s  half a line\n  5.0 s  mistake: sound "x" is not there\nall of it: bones log my_game')
-    const many = Array.from({ length: 9 }, (_, i) => [i * 60, `line ${i}`]), keep = f + '.kept', t = logged(many, r, keep); assert.match(t, /the last 6 of 9 lines/); assert.ok(!t.includes('line 2\n') && t.includes('line 3\n')); assert.ok(t.endsWith('the whole log: ' + relative(ROOT, keep))); assert.equal(readFileSync(keep, 'utf8'), readFileSync(f, 'utf8')); rmSync(keep)
+    const many = Array.from({ length: 9 }, (_, i) => [i * 60, `line ${i}`]), keep = f + '.kept', t = logged(many, r, keep); assert.match(t, /the last 6 of 9 lines/); assert.ok(!t.includes('line 2\n') && t.includes('line 3\n')); assert.ok(t.endsWith('the whole log: ' + rel(keep))); assert.equal(readFileSync(keep, 'utf8'), readFileSync(f, 'utf8')); rmSync(keep)
     assert.equal(logged([], r, keep), '')
     assert.equal(loggedOnPage('+12ms info first picture\n+812ms log door open\n+900ms log [bones] x\n+1500ms warning w\n+2100ms log won', 'c.txt'), 'logged by the game (by the time since the page was opened):\n  0.8 s  door open\n  2.1 s  won')
   } finally { rmSync(f, { force: true }) }
@@ -254,13 +256,14 @@ test('settings go into the address of the page that --keys visits', () => {
   assert.equal(address({ game: 'agent_demo', env: { BUG: 'dead' } }), 'BUG=dead'); assert.equal(address({ game: 'agent_demo' }), ''); assert.equal(address({ folder: true, game: '/x', env: { START: 'a b' } }), 'START=a+b'); no(() => address({ game: 'agent_demo', env: { BUGG: '1' } }), /reads no setting named BUGG/)
 })
 test('a checkout without the fetched libraries is told so before anything is compiled', () => {
-  const d = mkdtempSync(join(tmpdir(), 'bones-bare-')); try {
+  // Where Microsoft's headers are missing too, as on most PCs with Windows, those are named first: fetching libraries would not help there.
+  const bare = noHeaders() ? /^(Error: )?the headers of the C library/ : null, d = mkdtempSync(join(tmpdir(), 'bones-bare-')); try {
     assert.equal(lacking(d).length, 2); assert.match(lacking(d)[0], /^engine\/rhi\/third_party\/wgpu\/\w/); assert.match(lacking(d)[1], /^engine\/plat\/third_party\/sdl3\/\w/)
     // A program that is linked without them is not held up, one that reaches them through a package of a package is.
     for (const [p, deps] of [['engine/rhi', []], ['engine/app', ['rhi']], ['games/plain', []], ['games/drawn', ['app']]]) { mkdirSync(join(d, p), { recursive: true }); writeFileSync(join(d, p, 'package.blood'), `Package { deps: [${deps.map(n => `Dep { name: "${n}" }`)}] }`) }
-    writeFileSync(join(d, 'workspace.blood'), 'Workspace { members: ["engine/*", "games/*"] }'); native('plain', d); assert.throws(() => native('drawn', d), /are missing/)
-    assert.throws(() => native(undefined, d), e => e.refusal && /^the headers of the C library|are not in this checkout yet: engine\/rhi\/third_party\/wgpu\/[\w-]+ and engine\/plat\/third_party\/sdl3\/[\w-]+ are missing\nDo: sh tools\/fetch-native\.sh/.test(e.message))
-    mkdirSync(join(d, lacking(d)[0]), { recursive: true }); assert.equal(lacking(d).length, 1); assert.throws(() => native(undefined, d), /sdl3\/[\w-]+ is missing/)
+    writeFileSync(join(d, 'workspace.blood'), 'Workspace { members: ["engine/*", "games/*"] }'); native('plain', d); assert.throws(() => native('drawn', d), bare ?? /are missing/)
+    assert.throws(() => native(undefined, d), e => e.refusal && (bare ?? /are not in this checkout yet: engine\/rhi\/third_party\/wgpu\/[\w-]+ and engine\/plat\/third_party\/sdl3\/[\w-]+ are missing\nDo: sh tools\/fetch-native\.sh/).test(e.message))
+    mkdirSync(join(d, lacking(d)[0]), { recursive: true }); assert.equal(lacking(d).length, 1); assert.throws(() => native(undefined, d), bare ?? /sdl3\/[\w-]+ is missing/)
     mkdirSync(join(d, lacking(d)[0]), { recursive: true }); assert.deepEqual(lacking(d), []); native(undefined, d)
   } finally { rmSync(d, { recursive: true, force: true }) }
   // `check GAME` and every tool that draws ask this first: here the libraries are in place, and nothing is said.

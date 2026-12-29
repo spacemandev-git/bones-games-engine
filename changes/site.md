@@ -1,5 +1,5 @@
 ### Changed
-- The web site says first why somebody would use Bones, each reason with a measured proof, and what Bones is not good at. All 155 features stand in one list by what you want to do, with a search and a link to the guide of each, and "What came when" shows what each version brought.
+- The web site says first why somebody would use Bones, each reason with a measured proof, and what Bones is not good at. All 156 features stand in one list by what you want to do, with a search and a link to the guide of each, and "What came when" shows what each version brought.
 - `site/features.tsv` holds that list, one line each, `site/versions.txt` the versions and `site/packages.txt` the packages. Who adds a feature adds a line; `node tools/site-features.mjs --check` says what is wrong with it.
 - The README says at its top why to use Bones and what it is not good at.
 - The finished demos of the web site are a file of the release, `site-demos.tar`, and no longer in the repository. `node tools/site-demos.mjs make VERSION` builds them all and says with which Clang and LLD; `tools/build-site.sh` fetches them. If the release cannot be reached, nothing is published and the page online stays.
