@@ -76,13 +76,27 @@ function together(groups, words) {
   }
   go(0, [], Infinity, -1); return best && { words: best.flatMap(s => words.slice(s.i, s.i + s.n)), weight: best.reduce((n, s) => n + (s.common ? 1 : 2) + (s.n - 1), 0) }
 }
+let kin
+/// All lines of all rules by the words that begin a group of theirs: { rules: [{ e, says, not }] with the number of each line, begins: Map of a word to [line, group] }.
+function lines() {
+  if (kin) return kin
+  const at = new Map(), begins = new Map(), full = []
+  const number = line => { if (at.has(line)) return at.get(line); const n = at.size; at.set(line, n); const groups = pattern(line); full.push(2 ** groups.length - 1); for (const [g, first] of groups.entries()) for (const w of first.keys()) { if (!begins.has(w)) begins.set(w, []); begins.get(w).push([n, 2 ** g]) } return n }
+  const rules = vocabulary().all.map(e => ({ e, says: e.says.map(l => [l, number(l)]), not: (e.not ?? []).map(l => l.split(' = ')[0]).map(l => [l, number(l)]) })); return kin = { rules, begins, full }
+}
+/// The lines of which every group has a word in this sentence: only those are worth a closer look.
+function likely(words) {
+  const { begins, full } = lines(), met = new Map(); for (const w of new Set(words.flatMap(x => [x.s, '=' + x.w, ...(ISNT.test(x.w) ? ['=not'] : [])]))) for (const [n, g] of begins.get(w) ?? []) met.set(n, met.get(n) | g)
+  return new Set([...met].filter(([n, g]) => g === full[n]).map(([n]) => n))
+}
 /// The rules a text describes, in the order they were said: [{ ...entry, words, weight }]; `out` are those it rules out ("no rewinding").
 export function find(text) {
-  const { all } = vocabulary(), said = sentences(text), hits = [], out = []
-  for (const e of all) {
+  const said = sentences(text), may = new Map(said.map(s => [s, likely(s)])), hits = [], out = []
+  for (const { e, says, not } of lines().rules) {
     // A near miss silences its own sentence, not what is said before and after it.
-    const heard = said.filter(s => !e.not?.some(n => together(pattern(n.split(' = ')[0]), s))); let best = null, denied = false
-    for (const line of e.says) for (const s of heard) {
+    const heard = said.filter(s => !not.some(([l, n]) => may.get(s).has(n) && together(pattern(l), s))); let best = null, denied = false
+    for (const [line, n] of says) for (const s of heard) {
+      if (!may.get(s).has(n)) continue
       const h = together(pattern(line), s); if (!h || best && h.weight <= best.weight) continue
       // "No rewinding" and "without cards" want none of it; a rule that is made of a "not" ("I can not shoot until …") is meant as it stands.
       const first = s.indexOf(h.words.reduce((a, b) => a.at < b.at ? a : b))

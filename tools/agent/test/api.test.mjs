@@ -53,6 +53,8 @@ test('plain words find the name', () => {
   const wishes = { 'draw a line on the screen': /ui\.Canvas\.line\(/, 'hurt the player': /Health\.hurt/, 'enemy follows the player': /kit\.Chaser/, 'explosion with particles': /Kit\.burst/, 'how high is the ground': /\.height\(/, 'dig a hole in blocks': /Voxels\.dig/, 'button on the screen for touch': /touch_button/, 'invite friends online': /invite/, 'walk and jump': /Hero\.step/, 'load a sprite sheet': /art\.|sprite\.Sheet/, 'health bar': /Ui\.bar|hearts/, 'find a path round walls': /way|path|route/, 'drive a car': /kit\.Ride|Car/, 'turn from three axes': /anim\.quat_of/, 'collect coins': /Level\.take/, 'add a lamp': /Kit\.light/, 'split screen for two players': /turn_to|Split/, 'load a level from a file': /Level\.open/, 'score at the end': /Kit\.over|results_screen/, 'save the game': /logic\.save\b/, 'camera from above': /RigKind|KitDesc/, 'pause menu': /pause_screen|ui\.Pause/,
     'raycast': /phys\.World\.ray/, 'shoot a projectile': /phys\.World\.ray/, 'random number': /logic\.Rng\.new/, 'open a door': /Level\.slide/, 'day night cycle': /Kit\.wear/, 'can the enemy see the player': /Level\.hides/, 'pause the game': /Kit\.playing/, 'detect collision between player and coin': /Level\.take/ }
   for (const [w, r] of Object.entries(wishes)) assert.ok(finds(w).split('\n').slice(0, 8).some(l => r.test(l.split('  //')[0])), `${w}:\n${finds(w)}`)
+  // The one call that does it stands before the type it makes and all that only has to do with files.
+  assert.match(finds('load a level from a file'), /^kit\.Level\.open\(/)
   // A type shows every call it has, also those that only the engine's own code uses so far; and what a name does not do is said with the one that does.
   assert.match(api(['nav.Spot']), /\.found\(\)/); assert.match(api(['asset.decode_image']), /held\.picture/)
   assert.throws(() => finds('zzzzqqqq'), e => e.refusal); assert.match(apiOp.run({}, { find: 'draw\na line' }).text, /line/)
@@ -62,8 +64,8 @@ test('a type by its name is told as one writes with it, within one reading, and 
   const kit = api(['kit.Kit'], false, false); assert.ok(kit.length <= 3000, `kit.Kit takes ${kit.length} letters`)
   // What the short page of a game kind shows in use is named; the rest keeps its signature as far as one reading goes, the most used first,
   // and so does a call that only a part of the whole game shows: nobody may have asked for that part.
-  for (const call of ['.light(l: gfx.Light)', '.hit(name: str, b: Hit) -> u32', 'ticks: u64 = 0', 'on the page with its use (bones guide third, first or side):', 'A call or field in full: bones api kit.Kit.NAME']) assert.ok(kit.includes(call), call)
-  assert.match(kit, /on the page with its use[^]*\bended\b[^]*\bhear_at\b/); assert.doesNotMatch(kit, /\.hear_at\(name: str/)
+  for (const call of ['.burst(name: str, pos: math.Vec3) -> vfx.Playing', '.shake(name: str, power: f32)', 'ticks: u64 = 0', 'on the page with its use (bones guide third, first or side):', 'A call or field in full: bones api kit.Kit.NAME']) assert.ok(kit.includes(call), call)
+  assert.match(kit, /on the page with its use[^]*\bended\b[^]*\blight\b[^]*\bhear_at\b/); assert.doesNotMatch(kit, /\.hear_at\(name: str/)
   // A call counts where it is made on a name that is said to be its type: `l.take(..)` of a level is no use of `Kit.take`, and a string's
   // `join` none of `Kit.join`. Counted bare, such names stood here with their signatures, and what games call on a kit did not.
   const of = n => all().by.kit.items.find(x => x.name === n); assert.ok(of('Level.take').games > of('Kit.take').games, `Level.take ${of('Level.take').games}, Kit.take ${of('Kit.take').games}`); assert.ok(of('Kit.light').games > of('Kit.join').games)
