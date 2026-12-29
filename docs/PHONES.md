@@ -123,7 +123,7 @@ What Apple asks for, as of December 2026, and who sees to it:
 | The answer about encryption | you, see below |
 
 ### The privacy manifest
-Some calls could also tell one phone from another, so Apple wants a reason for each. Bones, SDL and wgpu look at the game's own files (`C617.1`) and count time while it runs (`35F9.1`); they track nobody and send nothing.
+Some calls could also tell one phone from another, so Apple wants a reason for each. Bones, SDL and wgpu look at the game's own files (`C617.1`) and count time while it runs (`35F9.1`); they track nobody. Bones sends nothing unless you give an address and the player says yes; then the manifest names what may be sent ([telemetry](TELEMETRY.md)).
 Every build looks through the finished program for other such calls, and for guarded parts of a phone such as Bluetooth, camera or position, and says so. SDL is built without the parts that name them. A game that sends
 something of its players to a server of yours has to say that in App Store Connect; Bones cannot know it.
 

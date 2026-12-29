@@ -41,8 +41,8 @@ receivers:
       http:
         endpoint: 127.0.0.1:4318
         max_request_body_size: 1048576
-        # Browsers send only when the address of your page stands here. Not needed for programs and phones.
-        cors: { allowed_origins: ["https://play.example.org"], exposed_headers: [Retry-After] }
+        # Browsers send only when the address of your page stands here; max_age lets a page that closes send without asking first. Not needed for programs and phones.
+        cors: { allowed_origins: ["https://play.example.org"], exposed_headers: [Retry-After], max_age: 7200 }
 processors:
   memory_limiter: { check_interval: 1s, limit_mib: 256 }
   # Anybody can write to an open address: letters of other names are thrown away.

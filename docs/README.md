@@ -58,6 +58,7 @@ You talk to a coding agent, and it does the work? Give it the [skill](../skills/
 | [Android](PHONES_ANDROID.md) | the same commands for Android: an emulator or a phone, and the file for Google Play |
 | [Windows](WINDOWS.md) | new: games for Windows, built on Linux; what players need, and what has been tried on one PC |
 | [Browsers without WebGPU](../engine/rhi/README.md#browsers-without-webgpu) | experimental, through WebGL2: what runs, what is left out |
+| [Telemetry](TELEMETRY.md) | how your game runs and is played on players' machines: what may be sent, the player's yes, a place for the letters |
 | [Performance](PERFORMANCE.md) | how fast a game should be in a browser, how it finds its quality, and how to measure it |
 | [Browsers on Windows](perf/windows-browsers.md) | the five demos in Chrome, Edge and Firefox on one PC: how soon they start, what is slow, what works |
 | [Threads in browsers](WEB_THREADS.md) | the worker in which a game runs, when it gets four threads, and what its host must send |
