@@ -11,6 +11,7 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.SurfaceHolder;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -18,6 +19,7 @@ import android.widget.ImageView;
 import android.widget.ProgressBar;
 import java.io.File;
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLSurface;
 
 public class GameActivity extends SDLActivity {
     // Longer than this and something moves, so that nobody thinks the game hangs.
@@ -42,6 +44,15 @@ public class GameActivity extends SDLActivity {
     }
     @Override protected String[] getLibraries() { return laid == null ? super.getLibraries() : new String[] { "SDL3" }; }
     @Override protected String getMainSharedObject() { return laid == null ? super.getMainSharedObject() : laid; }
+
+    // The system frees the window as soon as `surfaceDestroyed` returns, so the game lets go of it first (window_android.h), and only then SDL.
+    static native void windowHere(boolean here);
+    @Override protected SDLSurface createSDLSurface(Context context) {
+        return new SDLSurface(context) {
+            @Override public void surfaceCreated(SurfaceHolder h) { super.surfaceCreated(h); windowHere(true); }
+            @Override public void surfaceDestroyed(SurfaceHolder h) { windowHere(false); super.surfaceDestroyed(h); }
+        };
+    }
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);

@@ -15,3 +15,5 @@ ${CC:-clang} -g -O1 -std=gnu17 -DBONES_HOST_TEST -DBONES_FILM_WAYS -fsanitize=ad
 ASAN_OPTIONS="detect_leaks=0:${ASAN_OPTIONS:-}" build/host_test "$@"
 # Android's own keeping of what the driver compiled, with a made-up driver.
 if [ $# = 0 ] && [ "$d" != windows ]; then ${CC:-clang} -g -O1 -std=gnu17 -DBONES_PIPES -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra $n/test/pipes_test.c -lpthread -o build/pipes_test; build/pipes_test; fi
+# And its window, which goes on one thread while the game draws on another.
+if [ $# = 0 ] && [ "$d" = linux ]; then ${CC:-clang} -g -O1 -std=gnu17 -fsanitize=thread -Wall -Wextra $n/test/window_test.c -lpthread -o build/window_test; build/window_test; fi

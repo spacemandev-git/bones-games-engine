@@ -69,3 +69,10 @@ test('one key signs what is tried from every checkout, and the first brings the 
 test('only an app to be tried looks beside itself for a program', () => {
   const j = readFileSync(join(import.meta.dirname, '../../../engine/plat/native/GameActivity.java'), 'utf8'), at = j.slice(j.indexOf('attachBaseContext')); assert.ok(at.indexOf('FLAG_DEBUGGABLE') > 0 && at.indexOf('FLAG_DEBUGGABLE') < at.indexOf('getCodeCacheDir')); assert.equal(j.split('getCodeCacheDir').length, 3)
 })
+test('Android waits with taking the window until the game has let go of it', () => {
+  const of = f => readFileSync(join(import.meta.dirname, '../../..', f), 'utf8'), j = of('engine/plat/native/GameActivity.java'), c = of('engine/plat/native/android.c'), g = of('engine/rhi/native/gpu.c')
+  assert.match(j, /surfaceDestroyed\(SurfaceHolder h\) \{ windowHere\(false\); super\.surfaceDestroyed\(h\); \}/); assert.match(j, /surfaceCreated\(SurfaceHolder h\) \{ super\.surfaceCreated\(h\); windowHere\(true\); \}/)
+  assert.match(c, /Java_bones_GameActivity_windowHere/); assert.match(of('tools/android-cc.sh'), /global: SDL_main; Java_bones_\*;/) // the linker hides every other name
+  // wgpu ends the program at a window that is gone: it is set up in one place, and asked for pictures in one, both held.
+  assert.equal(g.split('wgpuSurfaceConfigure(').length, 2); assert.equal(g.split('wgpuSurfaceGetCurrentTexture(').length, 2); assert.match(g, /static int show\(void\) \{ if \(!hold\(\)\) return 0; const int shown = show_held\(\); let\(\);/); assert.match(g, /if \(hold\(\)\) \{ config_surface\(\); let\(\); \}/)
+})

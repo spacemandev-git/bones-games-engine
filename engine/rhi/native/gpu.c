@@ -14,7 +14,7 @@
 // From the platform's side, see bones_plat.h there. The two know each other only by these.
 void bones_plat_card(int32_t (*open)(uint32_t, void *, void *, uint32_t, uint32_t), void (*resize)(uint32_t, uint32_t), void (*size)(uint32_t *, uint32_t *), int (*lost)(void), void (*present)(uint32_t beats));
 void bones_plat_card_move(int32_t (*move)(uint32_t kind, void *display, void *window)), bones_plat_card_idle(void (*idle)(void)), bones_plat_card_wait(int (*wait)(float share, float density, const uint8_t *own, int w, int h));
-void bones_plat_rest(uint32_t us), bones_plat_making(void), bones_link_start(uint32_t pipelines, int drawn); double bones_plat_now_ms(void);
+void bones_plat_rest(uint32_t us), bones_plat_making(void), bones_link_start(uint32_t pipelines, int drawn); double bones_plat_now_ms(void); uint32_t bones_window_hold(void); void bones_window_let(void);
 void bones_fail(const char *fmt, ...);
 
 // An id is a slot, and above it (bit 20 to 30) how often the slot was used before, so that a freed id does not reach what came after it.
@@ -142,7 +142,11 @@ static void make_target(void) { TexRec *r = T[TEX].n > 1 ? T[TEX].p[1] : calloc(
   r->t = wgpuDeviceCreateTexture(D, &d); r->v = wgpuTextureCreateView(r->t, NULL); if (T[TEX].n <= 1) put(TEX, r); }
 // Windows of phones take RGBA, and the engine's pictures are BGRA: there the last step paints the picture into the window, where elsewhere it is copied.
 static int painted;
-// Android takes a window away at any moment, and wgpu ends the program when it shall set up one that is gone. Such a surface shows nothing until `bones_gpu_move` brings another.
+// Android takes a window away at any moment, and wgpu ends the program when it shall set up one that is gone. So `S` is touched only between `hold` and `let`: while it is held Android waits (bones_plat.h).
+// A surface whose window has gone shows nothing until `bones_gpu_move` brings another.
+static uint32_t of_window; static int set_up; // the number of the window that S was made for, and whether S may be asked for pictures
+static int hold(void) { const uint32_t now = bones_window_hold(); if (S && now && now == of_window) return 1; bones_window_let(); return 0; }
+static void let(void) { bones_window_let(); }
 #if defined(__ANDROID__)
 void bones_pipes_keep(void); static void pipes_keep(void) { bones_pipes_keep(); } // pipes_android.c
 static int gone(void) { WGPUSurfaceCapabilities k = { 0 }; int none = wgpuSurfaceGetCapabilities(S, A, &k) != WGPUStatus_Success || !k.formatCount; wgpuSurfaceCapabilitiesFreeMembers(k); return none; }
@@ -150,7 +154,7 @@ static int gone(void) { WGPUSurfaceCapabilities k = { 0 }; int none = wgpuSurfac
 static void pipes_keep(void) {}
 static int gone(void) { return 0; }
 #endif
-static void config_surface(void) { if (!S || gone()) return; WGPUSurfaceConfiguration c = { .device = D, .format = SF, .usage = WGPUTextureUsage_RenderAttachment | (painted ? 0 : WGPUTextureUsage_CopyDst), .width = W, .height = H, .alphaMode = WGPUCompositeAlphaMode_Auto, .presentMode = WGPUPresentMode_Fifo }; wgpuSurfaceConfigure(S, &c); }
+static void config_surface(void) { if (!S || gone()) return; WGPUSurfaceConfiguration c = { .device = D, .format = SF, .usage = WGPUTextureUsage_RenderAttachment | (painted ? 0 : WGPUTextureUsage_CopyDst), .width = W, .height = H, .alphaMode = WGPUCompositeAlphaMode_Auto, .presentMode = WGPUPresentMode_Fifo }; wgpuSurfaceConfigure(S, &c); set_up = 1; }
 static uint32_t fit(uint32_t v) { return v < 1 ? 1 : v > lim.maxTextureDimension2D ? lim.maxTextureDimension2D : v; }
 #ifdef __GLIBC__
 // At exit the NVIDIA driver frees what its own compiler thread may still read, and now and then a game that had ended well died of it.
@@ -198,7 +202,7 @@ static int32_t start(WGPUSurface surf, uint32_t w, uint32_t h) {
     WGPUBufferDescriptor b = { .usage = WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc, .size = slots * 256 }; qres = wgpuDeviceCreateBuffer(D, &b); b.usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst; qmap = wgpuDeviceCreateBuffer(D, &b); }
   return 0; }
 // What the card draws into: 1 a Metal layer, 2 Windows (instance and window), 3 Wayland (display and surface), 4 X11 (display and the window's number), 5 Android (window).
-static WGPUSurface surface_of(uint32_t kind, void *display, void *window) {
+static WGPUSurface surface_of(uint32_t kind, void *display, void *window) { of_window = bones_window_hold(); bones_window_let(); set_up = 0;
   WGPUSurfaceSourceMetalLayer me = { .chain = { .sType = WGPUSType_SurfaceSourceMetalLayer }, .layer = window };
   WGPUSurfaceSourceWindowsHWND hw = { .chain = { .sType = WGPUSType_SurfaceSourceWindowsHWND }, .hinstance = display, .hwnd = window };
   WGPUSurfaceSourceWaylandSurface wl = { .chain = { .sType = WGPUSType_SurfaceSourceWaylandSurface }, .display = display, .surface = window };
@@ -224,7 +228,7 @@ static int32_t open_card(uint32_t kind, void *display, void *window, uint32_t w,
 int32_t bones_gpu_move(uint32_t kind, void *display, void *window) { if (S) { if (D) wgpuSurfaceUnconfigure(S); wgpuSurfaceRelease(S); S = NULL; } if (!window) { pipes_keep(); return 0; }
   if (!D || lost || !(S = surface_of(kind, display, window))) return -12; if (gone()) { wgpuSurfaceRelease(S); S = NULL; return -12; } config_surface(); return 0; }
 // A size of nothing (a window rolled up) keeps the last one.
-void bones_gpu_resize(uint32_t w, uint32_t h) { if (!D || !w || !h || (fit(w) == W && fit(h) == H)) return; W = fit(w); H = fit(h); config_surface(); make_target(); }
+void bones_gpu_resize(uint32_t w, uint32_t h) { if (!D || !w || !h || (fit(w) == W && fit(h) == H)) return; W = fit(w); H = fit(h); if (hold()) { config_surface(); let(); } make_target(); }
 void bones_gpu_size(uint32_t *w, uint32_t *h) { *w = W ? W : 1; *h = H ? H : 1; }
 // A driver that has stopped would hold the game for ever inside wgpuDevicePoll, so waiting is done here, with an end.
 // Each frame and each read leaves a mark behind its work; when none is reached for WAIT_MS the program ends.
@@ -258,13 +262,14 @@ static void paint(WGPUCommandEncoder e, WGPUTexture to) {
   WGPUTextureView v = wgpuTextureCreateView(to, NULL); WGPURenderPassColorAttachment c = { .view = v, .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED, .loadOp = WGPULoadOp_Clear, .storeOp = WGPUStoreOp_Store }; WGPURenderPassDescriptor d = { .colorAttachmentCount = 1, .colorAttachments = &c };
   WGPURenderPassEncoder r = wgpuCommandEncoderBeginRenderPass(e, &d); wgpuRenderPassEncoderSetPipeline(r, p); wgpuRenderPassEncoderSetBindGroup(r, 0, g, 0, NULL); wgpuRenderPassEncoderDraw(r, 3, 1, 0, 0); wgpuRenderPassEncoderEnd(r); wgpuRenderPassEncoderRelease(r); wgpuTextureViewRelease(v); }
 // Puts the finished picture into the window's row, which moves on by one with every beat of the screen. 0 when there is no place for it now.
-static int show(void) { WGPUSurfaceTexture st = { 0 }; wgpuSurfaceGetCurrentTexture(S, &st);
+static int show_held(void) { if (!set_up) { config_surface(); if (!set_up) return 0; } WGPUSurfaceTexture st = { 0 }; wgpuSurfaceGetCurrentTexture(S, &st);
     if (st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal || st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
       WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(D, NULL); WGPUTexelCopyTextureInfo a = { .texture = ((TexRec *)T[TEX].p[1])->t }, b = { .texture = st.texture }; WGPUExtent3D x = { W, H, 1 };
       if (painted) paint(e, st.texture); else wgpuCommandEncoderCopyTextureToTexture(e, &a, &b, &x); WGPUCommandBuffer c = wgpuCommandEncoderFinish(e, NULL); wgpuQueueSubmit(Q, 1, &c); wgpuCommandBufferRelease(c); wgpuCommandEncoderRelease(e); wgpuSurfacePresent(S); wgpuTextureRelease(st.texture); return 1; }
     if (st.texture) wgpuTextureRelease(st.texture);
     if (st.status != WGPUSurfaceGetCurrentTextureStatus_Timeout) config_surface();
     return 0; }
+static int show(void) { if (!hold()) return 0; const int shown = show_held(); let(); return shown; }
 // One plain dark picture as soon as the card is open. Under Wayland a window is there only once something is shown in it, and `init` of a game takes seconds before its first picture. It is no
 // picture of the game: nothing counts it. Until the game shows one, `stir` in engine/plat/native/platform.c answers the desktop.
 #if !defined(__ANDROID__) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
