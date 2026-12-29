@@ -13,7 +13,7 @@ let bytes = gltf.write(o.model)?
 From the command line: `tools/bones sculpt guide`, `look`, `export`. The figure behind a line `body` comes from `cast.build` and `Cast.export`; `games/studio/sculpt.blood` shows it. A game takes the finished `.glb` and does not name this package. Designs of our own: `library/sculpts`.
 Numbers: on 12 cores of a busy machine a first look at our examples takes 6 to 8 s and at a figure in 88 parts 12 to 17 s, an export 10 to 40 s. Limits: 400 parts, 6 m in the text's own size (`scale=` for more), one square of maps; heads are those of `character` with hair and beard of our own, and their faces do not move.
 
-Why it is made this way: [ways.md](../../notes/next/sculpt/ways.md).
+Why it is made this way: [ways.md](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/notes/next/sculpt/ways.md).
 
 ## Armour as files of its own
 `wear cuirass chestplate backplate slot=chest layer=armour hides=chest,belly` in a text with a `body` puts parts together to one piece. `let (one, note) = r.piece("cuirass")?` is the recipe of that piece alone, laid round the same body; make it, call `sculpt.bare_bones` on each level, turn it and write it with `gltf.noted(bytes, "gear", "\"$note\"")`. From the command line: `sculpt export FILE --piece cuirass --save build/cuirass.glb`.

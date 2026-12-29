@@ -53,8 +53,9 @@ You talk to a coding agent, and it does the work? Give it the [skill](../skills/
 | | |
 | --- | --- |
 | [Linux](LINUX.md) | what a machine needs, and what has been tried |
-| [iPhone and iPad](PHONES.md) | new: a game as an app: start it in a simulator, judge it there, and make the file for the App Store |
-| [Android](PHONES_ANDROID.md) | new: the same commands for Android: an emulator or a phone, and the file for Google Play |
+| [Phones in the browser](GUIDES.md#phones) | what a game must do to run well there, with numbers |
+| [iPhone and iPad](PHONES.md) | a game as an app: start it in a simulator, judge it there, and make the file for the App Store |
+| [Android](PHONES_ANDROID.md) | the same commands for Android: an emulator or a phone, and the file for Google Play |
 | [Windows](WINDOWS.md) | new: games for Windows, built on Linux; what players need, and what has been tried on one PC |
 | [Browsers without WebGPU](../engine/rhi/README.md#browsers-without-webgpu) | experimental, through WebGL2: what runs, what is left out |
 | [Performance](PERFORMANCE.md) | how fast a game should be in a browser, how it finds its quality, and how to measure it |
@@ -72,5 +73,6 @@ You talk to a coding agent, and it does the work? Give it the [skill](../skills/
 | [AGENTS.md](../AGENTS.md) | the first page for every agent: what to use for what, and when a game is done |
 | [Rules for work on the engine](ENGINE.md) | commands, tests, rules, releases, settings of a game, and Blood learned the hard way |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | bugs and ideas are welcome as issues |
-| [CHANGELOG.md](../CHANGELOG.md) | what changed, and what to do about it |
+| [UPGRADE.md](../UPGRADE.md) | what your game has to change for the newest version, before and after |
+| [CHANGELOG.md](../CHANGELOG.md) | what each version brought |
 | [The trailer](https://github.com/spacemandev-git/bones-games-engine/blob/v0.4.0/docs/trailer.md) | how the film was made, with its games, in v0.4.0 |

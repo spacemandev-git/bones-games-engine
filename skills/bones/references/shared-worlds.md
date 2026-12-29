@@ -24,7 +24,7 @@ Settings: `BONES_NET=lan-host`, then `BONES_NET=lan-join BONES_ROOM=CODE` on the
 
 ## A shared world
 ```sh
-tools/bones new my_world --kind world
+tools/bones new my_world --kind world                  # with --walk click: walked by clicks and taps, and whoever comes back is known without a password
 tools/bones run my_world --crowd 100                   # a server on this machine, and a hundred simulated players
 tools/bones run my_world                               # you, without a window, paused until told; --window for a person, --web in a browser
 tools/bones play my_world "hold W 2s, wait 6s"         # prints how many people you see
@@ -41,9 +41,10 @@ Raise `VERSION` when the rules change. The world is kept from run to run in `bui
 What goes wrong at first:
 - **A jump gets lost** when the line stutters: name the bits that are presses in `net.ServerDesc.presses`.
 - **Something is seen once or never**: a number that changes twice between two snapshots. What must not be missed goes by `s.tell(…, true)`, to those near, never to all.
-- **A trade is half done after a crash**: change all of its records in one tick, with `store.set_all`.
+- **A trade is half done after a crash**: change all of its records in one tick, with `store.set_all`, and say "sold" with `store.tell_safe`: it goes out when all of it is on the disk. `realm.trial` tries your world with people who come, go, send twice and too late, and servers that die: nothing owned may be made or lost.
+- **Work before `serve`** on several threads (`par`, `nav`): put `realm.prepare() { … }` round all of it, or the signal to stop ends the program unsaved.
 - **Anything a client sent is a wish**: distance, price, target and speed are checked on the server.
-- `World` cannot open files, clocks or sockets. Work of that kind belongs to the program around it.
+- `World` cannot open files, clocks or sockets; the time of day is `store.now`. Work of that kind belongs to the program around it.
 - After an update of the engine a new library may be missing: `tools/blood pkg fetch`.
 
 ### A recording, to find a fault later
@@ -68,7 +69,7 @@ Somebody can be hit who has just stepped behind a wall: `ServerDesc.recall` says
 In `Shape`, `net.Field { to: .Owner }` is told to the thing's owner alone; `.Group` to their group, `.Key(3)` to whoever has it by `s.keys(uid, 1 << 3)`. Everybody else reads 0, and nothing in the packets tells that there is more.
 A whole thing: `net.Place { key: 3, .. }` for traps and spies, `s.hide(uid, id, true)` for one player who cannot see it. Give hidden things ids that tell nothing. What you `tell` you hide yourself. **In a room with rollback every machine knows everything: no hidden cards there.**
 
-**For others**: `tools/blood build my_world.main -o build/my_world`, then `build/my_world serve --lan --data FOLDER`. `FOLDER/server.key` is what makes it your server: one copy apart, guarded like a password, not in ordinary backups.
+**For others**: `tools/bones pack my_world --server` makes one file for any Linux container, with a Dockerfile and a README; or `tools/blood build my_world.main -o build/my_world`, then `build/my_world serve --lan --data FOLDER`. `FOLDER/server.key` is what makes it your server: one copy apart, guarded like a password, not in ordinary backups.
 32 players from one address are let in, the next ones are told why not; `--per-address` raises it. `build/my_world crowd 120` sends a crowd there.
 Limits of your own by address: `who.place` in `admit`, one number for all who call from the same address. Guests come back as somebody new, so count them by `place`, not by `uid`.
 

@@ -1,6 +1,6 @@
 // `bones COMMAND …`: turns words into arguments of an operation and prints the answer. Exit codes: 0 fine, 1 no or a finding, 2 wrong usage.
 import { OPS, checked } from './ops.mjs'
-import { ROOT, VERSION, Session, Refusal, rel, nearest } from './core.mjs'
+import { HOME, ROOT, VERSION, Session, Refusal, rel, nearest, said, theOne, theirs } from './core.mjs'
 import { USAGE as SHARE } from './share.mjs'
 import { USAGE as MEASURE } from './measure.mjs'
 import { hasGuide } from './guide.mjs'
@@ -26,6 +26,12 @@ function unknown(name, op, k, shown, words, i) {
   const line = near.length ? `bones ${name} ${words.map((w, j) => j === i ? w.replace(/^--?[^=]+/, '--' + near[0]) : quoted(w)).join(' ')}` : usage(name, op)
   return new Refusal(`${name} has no option ${shown}${near.length ? `; near it: ${near.map(n => '--' + n).join(', ')}` : ''}`, `${line}${near.length ? `\nAll options: bones help ${name}` : ''}`)
 }
+/// The arguments, with the game in whose folder they were said when they name none.
+export function meantGame(name, args) {
+  const [first, s] = Object.entries(OPS[name].args).find(([, s]) => s.pos === 0) ?? [], mine = first === 'game' && s.required || /^(check|test|lint)$/.test(name) ? theOne() : undefined
+  if (HOME && !mine && /^(check|test|lint)$/.test(name) && args?.[first] === undefined) throw new Refusal(`${name} of which game?`, `name one: ${theirs().join(', ') || 'there is none in ' + HOME}`)
+  return mine && args?.[first] === undefined ? { ...args, [first]: mine } : args
+}
 export function parse(name, words) {
   const op = OPS[name], pos = Object.entries(op.args).filter(([, s]) => s.pos !== undefined).sort((a, b) => a[1].pos - b[1].pos), out = {}; let p = 0
   for (let i = 0; i < words.length; i++) {
@@ -41,7 +47,7 @@ export function parse(name, words) {
   }
   // `bones play "hold W 2s"` means the running game.
   if (name === 'play' && p === 1 && out.script === undefined && /[\s(,]/.test(out.game)) { out.input = out.game; delete out.game }
-  return checked(name, out, true)
+  return checked(name, meantGame(name, out), true)
 }
 export function meansGuide(name) {
   if (!Object.hasOwn(OPS, name)) return hasGuide(name)
@@ -66,13 +72,13 @@ export async function main(words) {
     return new Promise(done => { p.on('error', e => { console.error(e.message); done(1) }); p.on('close', (code, sig) => { if (sig) console.error(`build/${name} was ended by ${sig}`); done(code ?? 1) }) }) }
   // `bones terrain guide` means `bones guide terrain`, wherever the command has no guide of its own.
   if (rest.length === 1 && rest[0] === 'guide' && meansGuide(name)) return main(hasGuide(name) ? ['guide', name] : ['help', name])
-  if (!Object.hasOwn(OPS, name)) { console.error(noCommand(name, rest)); return 2 }
+  if (!Object.hasOwn(OPS, name)) { console.error(said(noCommand(name, rest))); return 2 }
   if (rest.includes('--help')) { console.log(help(name)); return 0 }
-  let args, session; try { args = parse(name, rest); session = new Session() } catch (e) { if (!e.refusal) throw e; console.error(e.message); return 2 }
+  let args, session; try { args = parse(name, rest); session = new Session() } catch (e) { if (!e.refusal) throw e; console.error(said(e.message)); return 2 }
   // The first signal stops the work in order, the second at once.
   const t0 = Date.now(), stop = new AbortController(); for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { if (stop.signal.aborted) process.exit(130); stop.abort() })
   try {
     const r = await OPS[name].run({ session, signal: stop.signal, say: t => { process.stderr.write(`${process.stderr.isTTY ? '\r\x1b[K' : ''}${t}\n`) }, progress: t => { if (process.stderr.isTTY) process.stderr.write(`\r\x1b[K${t}`); else if (name === 'playtest') process.stderr.write(`${Math.round((Date.now() - t0) / 1000)} s: ${t}\n`) } }, args); if (process.stderr.isTTY) process.stderr.write('\r\x1b[K')
-    const more = (r.images || []).map(rel).filter(f => !r.text.includes(f)); console.log(r.text + (more.length ? '\npictures: ' + more.join(', ') : '')); return r.ok === false ? 1 : 0
-  } catch (e) { if (!e.refusal) throw e; console.error(e.message); return 1 }
+    const more = (r.images || []).map(rel).filter(f => !r.text.includes(f)); console.log(said(r.text + (more.length ? '\npictures: ' + more.join(', ') : ''))); return r.ok === false ? 1 : 0
+  } catch (e) { if (!e.refusal) throw e; console.error(said(e.message)); return 1 }
 }

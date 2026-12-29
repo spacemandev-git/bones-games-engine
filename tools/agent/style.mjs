@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { ROOT, rel } from './core.mjs'
 
-export const STYLE = { type: 'string', about: 'an art style for this once, such as "comic-ink" or "comic-ink@1 main=#bc3541 contour=2"; it counts before the recipe\'s own. Names: bones style list' }
+export const STYLE = { type: 'string', about: 'an art style for this once, such as "comic-ink" or "comic-ink@1 main=#bc3541 contour=2"; it goes before the recipe\'s own. Names: bones style list' }
 const files = d => existsSync(d) ? readdirSync(d).filter(f => f.endsWith('.style')).sort().map(f => join(d, f)) : []
 /// The game a file belongs to and its path as `styles.txt` names it: that inside of assets/ (or art/).
 function place(f) { const m = f && /^games\/([^/]+)\/(?:(?:assets|art)\/)?(.+)$/.exec(rel(f)); return m && { game: m[1], path: m[2] } }

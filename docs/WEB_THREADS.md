@@ -41,7 +41,7 @@ Apple's chips. What each uses by itself:
 | Chrome, Edge | in a worker | Chromium on Linux and on a Mac; [both on Windows](perf/windows-browsers.md) |
 | Firefox | in a worker | [on Windows](perf/windows-browsers.md); 150 on a Mac |
 | Safari | on the page | [27.3 on a Mac](perf/safari-mac.md), on the first visit and with shared memory on the second; in its engine both ways |
-| any browser on an iPhone or iPad, which all have Safari's engine | on the page | no |
+| any browser on an iPhone or iPad, which all have Safari's engine | on the page | Safari 26.5's engine on one iPhone |
 
 **Why not in Safari.** It can do it, without errors and with the same picture. But WebKit gives a worker its frames by a timer and not by the screen: an empty worker gets 56 to 63 a second, by the work it
 does, where the page gets 60.0. Safari 27.3's engine, M4 Max, 60 Hz, 2560x1440 at most, each way twice in turns, frames a second and how long a gap 19 of 20 pictures keep under:
@@ -72,12 +72,10 @@ all the time: at every repaint Firefox asks the worker for a copy of the canvas,
 `par.chunks` runs on several threads in a browser too, with no change to the game and with the same bits. The game's own
 thread does chunks as always, and up to three helpers (web workers) take some of them off it. One core is always left free.
 
-`tools/build-web.sh GAME` makes two files. `game.wasm` runs in every browser, on one thread. `game.threads.wasm` is the same
-game linked for shared memory, a few KB larger; a game without parallel work gets none. `host.js` loads one of the two, never
-both. It takes the second when the page may share memory and there are three cores or more, and goes back to `game.wasm`
-whenever something is in the way: workers forbidden, no helper within half a second, too little memory, a file missing. The
-results are the same either way, so nobody is told but the console. `BONES_THREADS=n` in the address asks for n threads, 1 for
-one; `bones.threads()` in the console says how many work. `BONES_THREADS=0 tools/build-web.sh GAME` leaves the second file out.
+`tools/build-web.sh GAME` makes one file, `game.wasm`, linked for shared memory; it runs on one thread and on several. `host.js` takes helpers when the page
+may share memory and there are three cores or more, and does without them whenever something is in the way: workers forbidden, no helper within half a second, too
+little memory. The results are the same either way, so nobody is told but the console. `BONES_THREADS=n` in the address asks for n threads, 1 for one;
+`bones.threads()` in the console says how many work. A game without parallel work is linked for one thread, and so is any with `BONES_THREADS=0 tools/build-web.sh GAME`.
 
 ## What a host must send
 Helpers need shared memory. Browsers share memory only on pages sent with these two headers:
@@ -100,24 +98,8 @@ Helpers need shared memory. Browsers share memory only on pages sent with these 
   script, still load, but are asked for without cookies. Tried in Chromium 151 on Linux with a page of ours around the game; not yet on a real portal.
 
 ## What it gives
-The scenes of the page as a visitor meets them, from the press of Play until the last heavy stretch of loading is over. Chromium, 1280x800,
-the middle of 3 visits, each round with a new profile and an empty shader cache, on a 24-core machine with other work on it. Games named here that are not in `games/` are in [v0.4.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games).
-
-| | v0.1.0, first visit | now, first visit | v0.1.0, second visit | now, second visit, 1 thread | now, second visit, 4 threads |
-| --- | --- | --- | --- | --- | --- |
-| meadow | 10.0 s | 5.7 s | 9.6 s | 5.8 s | 3.6 s |
-| show_jungle | 6.7 s | 3.4 s | 6.1 s | 2.4 s | 2.4 s |
-| show_beacons | 5.1 s | 4.5 s | 3.7 s | 3.3 s | 3.1 s |
-| show_ruins | 4.0 s | 3.6 s | 3.3 s | 2.4 s | 2.5 s |
-| starter | 2.3 s | 2.1 s | 2.3 s | 1.8 s | 2.0 s |
-| show_neon | 1.8 s | 1.5 s | 1.4 s | 0.8 s | no threads |
-| show_cast | 1.5 s | 1.4 s | 1.2 s | 1.1 s | no threads |
-| show_isle | 0.9 s | 0.8 s | 0.8 s | 0.6 s | no threads |
-
-(starter's first visits: the middle of 9.) Most of the gain since v0.1.0 is quicker loading, which helps
-one thread as well. Threads cut the game's own code while loading by 30 to 40 % in the meadow and the Jungle and by 6 to 24 % in the
-others, but only the meadow is ready clearly sooner: the rest waits for the graphics card. They do nothing for the frames of these games,
-whose script takes a millisecond or a few. On a machine with no core to spare, threads can be a little slower than one.
+Loading: threads cut the game's own code while it loads by 6 to 40 %, but most games are not ready clearly sooner, for the rest waits for the graphics card ([the table of 0.9](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/WEB_THREADS.md#what-it-gives)).
+They do nothing for the frames of games whose script takes a millisecond or a few. On a machine with no core to spare, threads can be a little slower than one.
 
 Heavy simulation gains: in `node tools/test-threads.mjs --time` cloth takes 110 ms
 instead of 252 on four threads, and the arena scenario 97 instead of 280.
@@ -134,11 +116,8 @@ the middle of three rounds taken in turns. "Code" is the median time of the game
 | anim_demo, 4,000 dancers | 56 | 56 | 56 | 3.0 ms | 3.0 ms | 3.8 ms |
 | cloth_demo, curtain | 60 | 56 | 54 | 4.3 ms | 3.8 ms | 3.6 ms |
 
-The first two rows gain more than the work itself does, which is about two to two and a half times as fast: a game that falls behind does up
-to three ticks in one frame to catch up, and so falls behind further. With threads it no longer does. A few fps up or down at 60 are chance.
-
-How much, depends on the machine. On a 24-core Linux PC the walkers do the same (18 to 60 fps, 55.4 to 9.9 ms), but the heap of 6,000 goes only
-from 10 to 14 fps (103.8 to 70.5 ms): four threads are 1.5 times as fast there, too little to catch up while the bodies fall.
+The first two rows gain more than the work itself does, which is about twice as fast: a game that falls behind does up to three ticks in one frame to catch up. A few fps up or down at 60 are chance.
+How much depends on the machine: on a 24-core Linux PC the walkers do the same, but the heap of 6,000 goes only from 10 to 14 fps.
 
 ## Jobs too small to share
 Waking a helper costs some microseconds. A place in the code whose work took under 0.03 ms the last time, or was all in one piece, is begun alone, and
@@ -149,8 +128,7 @@ within a microsecond. What counts is the work of all together, not how soon it w
 `par.crew` is one long job whose hands share it out themselves, as the solver of `phys` does. None of this counts there: the first hand may do all of it, so by the time
 that says anything there is nothing left to share. Helpers are asked at once, and whoever calls it knows that the job is worth it (`par.hands` says how many threads would come).
 In such a job a thread waits for the others at the end of every pass. It must not give up too soon: on processors whose cores lie in two groups, each with a cache of its own, what
-another thread wrote last comes slowly, and until 0.8 helpers of the solver often went home for the rest of the tick after some hundredths of a millisecond (`PATIENCE` in `engine/phys/passes.blood`).
-Which cores the threads got decided that, so the same page was fast on one visit and slow on the next.
+another thread wrote last comes slowly, so helpers of the solver wait a while before they go home (`PATIENCE` in `engine/phys/passes.blood`).
 
 ## What is patched, and why
 Blood 0.0.26 has atomics and thread-local state, but cannot build wasm for shared memory. Three things are missing and a fourth is slow, and the link step
@@ -166,7 +144,7 @@ supplies them (`tools/wasm-ld-threads.sh`, `tools/wasm/`), without touching the 
    `asset` cannot name `par`, for then it would need the capability for threads, and with it every game that names `asset`. Each then leaves its arguments on the stack and calls `bones_team` of
    `threads.c` with its number, by which the threads find the way back to it (`bones_step`).
 4. **Words that have one owner at a time.** The solver's threads share speeds and pushes as `Atomic<u64>`, read and written `.Relaxed`. WebAssembly has no such thing: every atomic access there is in order
-   with all others, and one thread needed up to half as long again in this build as in `game.wasm`. In functions of `phys`, and only there, `threads.mjs after` makes 64-bit atomic loads and stores plain ones.
+   with all others, and one thread needed up to half as long again in such a build as in a plain one. In functions of `phys`, and only there, `threads.mjs after` makes 64-bit atomic loads and stores plain ones.
    Why nobody else touches such a word at that moment stands at the top of `engine/phys/passes.blood`, and a test there proves it on the solver's own plan. The counters that hand the words on have 32 bits and stay atomic.
 
 **A fault of Safari** (WebKit 26.2 on macOS 26.2; not in the WebKit 26.4 of Playwright, nor in Firefox 150): when one thread makes shared memory larger, `memory.copy` and
@@ -180,22 +158,10 @@ it at its birth, with a small memory of its own (`HELPER` in `host.js`). All thi
 - **On an iPhone or iPad**, and in a worker (`BONES_WORKER=1`), the game runs on one thread and the console says `threads here lose the size of shared memory`. Nobody could try the other way there.
 
 Each step refuses anything it does not know exactly: an object that is no bitcode, another list of features, `par.team` missing or with
-arguments of another kind. Then the build says so in one line, `GAME runs on one thread in browsers: threads: …`, and ships `game.wasm` alone.
+arguments of another kind. Then the build says so in one line, `GAME runs on one thread in browsers: threads: …`, and links `game.wasm` for one thread.
 Expect that after an update of Blood, and run `node tools/test-threads.mjs`.
 
-**What to ask for in Blood:** one switch, for instance `BLOOD_CPU=-matomics`, that adds `+atomics` to the features of every function for
-wasm32. It makes step 1 unnecessary, and that is the only fragile one. Today the switch is taken without a word and does nothing:
-
-    namespace add
-    @export("add")
-    pub fn add(n: u64) -> u64 { let a = std.sync.Atomic.new(n)
-        let _ = a.fetch_add(1, .AcqRel)
-        a.load(.Acquire) }
-
-    BLOOD_CPU=-matomics blood build add --target wasm32-unknown-unknown --emit cdylib    (linked with --shared-memory --import-memory)
-    wasm-ld: error: --shared-memory is disallowed by ….lto.o because it was not compiled with 'atomics' or 'bulk-memory' features.
-
-With a lock in the wasm allocator and a task service that takes a function to run on the other threads, steps 2 and 3 would go too.
+**What would make this unnecessary in Blood:** a switch that adds `+atomics` for wasm32 (step 1, the only fragile one), a lock in the wasm allocator, and a task service that takes a function to run on the other threads (steps 2 and 3).
 
 ## Waiting on the game's thread
 A page may not sleep, so the game waits awake, in two places, and does the same in its worker. **The allocator's lock** is held for some tens of nanoseconds: threads keep freed

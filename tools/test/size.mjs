@@ -1,6 +1,7 @@
 // node tools/test/size.mjs [GAME…|kits|parts] [--of=GAME,…]: builds games for browsers and fails when one is a tenth larger than it was, so that no engine change makes every
 // download longer unseen. Larger on purpose? Say so in the change log and write the new number here; smaller by a tenth asks for that too.
 // `kits` is that, `parts` whether what a game does without (tools/wasm/held.mjs) is really gone from it; without a word both; `--of` leaves out every other game. What needs no build is in tools/test/held.mjs.
+import '../windows.mjs'
 import { readFileSync, statSync } from 'node:fs'; import { spawn } from 'node:child_process'; import { shader } from '../wasm/lean.mjs'
 /** Thousands of bytes of game.wasm in 0.6.0, as it was released; the three flat games after the 0.8 cut to shaders. */
 const WAS = { start_race: 3691, start_third: 7622, start_first: 6802, start_side: 6777, start_top: 10765, start_party: 8417, starter: 5331, show_players: 7106, start_tiles: 1537, start_boat: 3614, start_rogue: 2112, start_platform: 2015 }

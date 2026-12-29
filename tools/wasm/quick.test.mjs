@@ -67,9 +67,10 @@ test('a preview keeps the program across scene changes, updates and removes asse
   const read = f => readFileSync(join(at, f), 'utf8')
   const make = (session = '') => exec('tools/build-web.sh', ['tiny', '--quick'], { cwd: at, timeout: 240000, env: { BONES_SESSION: session } })
   try {
-    for (const f of ['tools/wasm', 'tools/agent/core.mjs', 'tools/build-web.sh', 'tools/windows.mjs', 'tools/linker.sh', 'tools/wgsl-wasm.sh', 'tools/wasm-ld-deep.sh', 'tools/web-fonts.mjs', 'tools/web-styles.mjs', 'tools/library-files.mjs', 'tools/web-version.mjs', 'tools/web-video.mjs', 'engine/rhi/web', 'engine/ui/theme.blood', 'engine/ui/faces.blood', 'engine/ui/packs', 'library/styles', 'package.json', 'workspace.blood', 'package.lock']) cpSync(join(ROOT, f), join(at, f), { recursive: true })
+    for (const f of ['tools/wasm', 'tools/agent/core.mjs', 'tools/build-web.sh', 'tools/windows.mjs', 'tools/quiet.mjs', 'tools/files.mjs', 'tools/linker.sh', 'tools/wgsl-wasm.sh', 'tools/wasm-ld-deep.sh', 'tools/web-fonts.mjs', 'tools/web-styles.mjs', 'tools/library-files.mjs', 'tools/web-version.mjs', 'tools/web-video.mjs', 'engine/rhi/web', 'engine/ui/theme.blood', 'engine/ui/faces.blood', 'engine/ui/packs', 'library/styles', 'package.json', 'workspace.blood', 'package.lock']) cpSync(join(ROOT, f), join(at, f), { recursive: true })
     put('engine/rhi/host.blood', '"bones_gpu_open"')
     put('engine/plat/plat.blood', '"bones_plat_open"')
+    put('engine/plat/package.blood', 'Package { name: "plat" }')
     put('games/tiny/package.blood', 'Package { name: "tiny" }')
     put('games/tiny/tiny.blood', 'one')
     put('games/tiny/assets/world.scene', 'dawn')
@@ -99,6 +100,10 @@ cat games/tiny/tiny.blood > "$2"
     assert.equal((await make()).code, 0)
     assert.equal(read('build/try/tiny/game.wasm'), 'two')
     assert.equal(read('invoked').trim().split('\n').length, 3)
+    // A change in the engine is one of the program, though each of its folders is a package of its own.
+    put('engine/plat/plat.blood', '"bones_plat_open" ')
+    assert.equal((await make()).code, 0)
+    assert.equal(read('invoked').trim().split('\n').length, 4)
     // A session's preview is its own, and the other one stays as it was.
     const other = await make('lamps'); assert.equal(other.code, 0, other.all); assert.match(other.out, /build\/agent\/lamps\/try\/tiny/); assert.equal(read('build/agent/lamps/try/tiny/game.wasm'), 'two')
     put('games/tiny/tiny.blood', 'bad'); put('refuse', '')

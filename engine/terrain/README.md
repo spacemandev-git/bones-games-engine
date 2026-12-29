@@ -38,9 +38,10 @@ v.update_world(mut w, frame)                   // instead of update
 `Flatten` and `Road` ground stays level in fine tiles, and so does paint (`Map.calm`, `Map.painted`); a road with
 `grade=0` is one level strip, for a runway. `canyon x= z= reach=` keeps a canyon in one part of a large map.
 
-Steps: level slope valley noise mountains island canyon dunes terraces crater volcano erode thermal smooth flatten road
+Steps: level slope valley noise mountains island canyon dunes terraces crater craters volcano erode thermal smooth flatten road
 river rivers lake shore import towers scarp atoll. `towers` are mesas, buttes, karst or, with `shallow`, sea stacks: flat tops,
-walls and fallen rock at the foot. `mountains x= z= reach= long= angle=` puts one massif where you want it, round or drawn out along a line; without them
+walls and fallen rock at the foot. `craters many=0.6 smallest=8 largest=300 worn=0.8` strews impacts of all sizes and ages, the ground of a moon, and `ground kind=mud rays=0.9` lays a pale kind of ground in rays round the young ones.
+`mountains x= z= reach= long= angle=` puts one massif where you want it, round or drawn out along a line; without them
 mountains cover the map as before. `flatten over=1` levels a pad beside a river after it was cut and leaves its bed alone. `river meander=0..1` winds and ends where it meets the sea. `pond=` in the first line is the
 smallest lake kept, in square metres; it never moves the heights. Ground rules choose rock, dirt, grass, sand, snow, mud, gravel or asphalt by height,
 slope, moisture, flow, curvature and noise. `Map.heights` is the ground as drawn to 7 cm, and `Map.surface` adds those
@@ -58,8 +59,8 @@ frames; CPU times are from a busy M4.
 
 | | |
 |---|---|
-| Visible pass, whole | alpine 1.2 ms, canyon 1.2, dunes 0.9 (before the work on speed 1.6, 1.8, 1.6) |
-| Alpine at 1280 x 720 | 0.7 ms (1.0) |
+| Visible pass, whole | alpine 1.2 ms, canyon 1.2, dunes 0.9 |
+| Alpine at 1280 x 720 | 0.7 ms |
 | Four shadow passes, average frame | 0.1 to 0.2 ms |
 | Ground of a coast in Chrome on a plain M4, share of the opaque pass | 0.5 ms less without arrays in the shader: keep them out |
 | Fine tiles | up to 3 ms more on the M4, not measured again |
@@ -67,10 +68,9 @@ frames; CPU times are from a busy M4.
 | CPU per frame | 0.13 to 0.35 ms |
 | Build, new landforms | 0.2 s karst, savanna or delta |
 | Build | 0.2 s dunes, 1 s canyon, 1.6 to 3 s alpine; browser 0.6 to 3.4 s |
-| Longest piece of a build in steps, one core, shared machine, roughly | island of 481 samples: `step` 64 ms, `part(4096)` 26 ms, 95 of 100 below 4.1 ms; alpine of 1024: `step` 118 ms (258 before 0.8) |
+| Longest piece of a build in steps, one core, shared machine, roughly | island of 481 samples: `step` 64 ms, `part(4096)` 26 ms, 95 of 100 below 4.1 ms; alpine of 1024: `step` 118 ms |
 | One fine tile, 128 m a side | 1.5 ms |
 | One brush dab, 16 m radius | 0.06 ms |
-| `terrain` in `games/same`, before and after the work on 0.5 (as wasm on one thread, NVIDIA GB10 (20 arm64 cores, Linux, shared with other work), Node 24, median of five) | 455 → 421 ms |
 | Triangles | 240 to 340 thousand seen, 0.1 to 1.2 million casting |
 
 `ViewDesc.detail` trades triangles for pixels. Full sunlight (`bones_light`) is worked out within 24 m, a cheaper one

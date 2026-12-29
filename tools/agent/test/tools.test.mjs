@@ -68,7 +68,7 @@ test('ideas map player language to several techniques and respect exclusions', (
 function workshop(t, ...games) {
   const root = mkdtempSync(join(tmpdir(), 'bones-games-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  for (const f of ['tools/bones', 'tools/browser.mjs', 'tools/libs.mjs', 'tools/windows.mjs', 'tools/videos.mjs', 'tools/wasm/held.mjs', 'tools/agent', 'package.json', 'workspace.blood', 'skills/bones/references/gameplay.md', ...games.map(g => 'games/' + g)]) cpSync(join(ROOT, f), join(root, f), { recursive: true })
+  for (const f of ['tools/bones', 'tools/browser.mjs', 'tools/libs.mjs', 'tools/windows.mjs', 'tools/quiet.mjs', 'tools/files.mjs', 'tools/videos.mjs', 'tools/wasm/held.mjs', 'tools/agent', 'package.json', 'workspace.blood', 'skills/bones/references/gameplay.md', ...games.map(g => 'games/' + g)]) cpSync(join(ROOT, f), join(root, f), { recursive: true })
   return root
 }
 test('before `npm ci` every command works that needs no browser, and the others name it', t => {
