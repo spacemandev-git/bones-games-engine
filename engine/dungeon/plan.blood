@@ -2,15 +2,18 @@
 namespace dungeon
 
 /// For `Recipe.plan`: rooms in a ring; two wings, one of small rooms and one of large; a great room with ways to all sides; a walk round the goal's hall; a long
-/// hall with rooms along it.
-pub const PLANS: [str; 5] = ["ring", "wings", "hub", "court", "hall"]
+/// hall with rooms along it. The last four make a level `grand`: the goal's round hall alone in the middle; a court under the sky; a hall with aisles; a round hall
+/// where all ways meet.
+pub const PLANS: [str; 9] = ["ring", "wings", "hub", "court", "hall", "citadel", "cloister", "nave", "rotunda"]
+/// Those that the seed picks from where a level is not grand.
+const FIRST: u64 = 5
 /// Fewer rooms on a storey than this make a ring, whatever is asked.
-fn least_rooms(plan: str) -> u64 { match plan { "ring" => 3, "court" => 6, _ => 7 } }
+fn least_rooms(plan: str) -> u64 { match plan { "ring" => 3, "court" => 6, "citadel" => 8, "cloister" => 8, "nave" => 8, "rotunda" => 8, _ => 7 } }
 
 @derive(Copy, Eq) enum Size { Cell, Room, Large, Gallery, Goal, Hub, Hall }
 /// A room before it has its place: `x`, `z` is where its middle would like to be, `to` the slot it would like to stand wall to wall with, `gap` the rock it wants
 /// round it.
-@derive(Copy) struct Slot { size: Size, w: i32, l: i32, x: f32 = -1.0, z: f32 = -1.0, to: i32 = -1, gap: i32 = 4, node: i32 = -1 }
+@derive(Copy) struct Slot { size: Size, w: i32, l: i32, x: f32 = -1.0, z: f32 = -1.0, to: i32 = -1, gap: i32 = 4, node: i32 = -1, form: Form = .Old }
 /// The slots of a storey in the order in which they are dug; those of the round, in its order; pairs to be joined besides; the rooms with two ways.
 struct Scheme { slots: Vec<Slot> = [], tour: Vec<u64> = [], links: Vec<(u64, u64)> = [], rim: Vec<u64> = [], court: bool = false }
 /// The ground of a storey's plan. `v` counts from the side of the entrance to that of the goal, `u` across.
@@ -38,7 +41,7 @@ fn Frame.on_rim(f: Frame, m: f32, t_: f32) -> (f32, f32) {
     (m + (t - b).min(a * 0.5), f.h - m)
 }
 /// How much ground a plan wants for each room, and how much longer it is towards the goal than wide.
-fn shape_of(plan: str) -> (f32, f32) { match plan { "wings" => (1.14, 0.72), "hub" => (1.24, 1.0), "court" => (1.25, 1.0), "hall" => (0.94, 1.6), _ => (1.2, 1.1) } }
+fn shape_of(plan: str) -> (f32, f32) { match plan { "wings" => (1.14, 0.72), "hub" => (1.24, 1.0), "court" => (1.25, 1.0), "hall" => (0.94, 1.6), "citadel" => (1.75, 1.0), "cloister" => (1.75, 1.15), "nave" => (1.6, 1.2), "rotunda" => (1.65, 1.15), _ => (1.2, 1.1) } }
 
 /// Across and along.
 fn Dig.sides(mut d: Dig, size: Size, rooms: u64) -> (i32, i32) {
@@ -91,7 +94,7 @@ fn Dig.frame(mut d: Dig, s: u32) -> Frame {
 fn Dig.scheme(mut d: Dig, s: u32, plan: str, count: u64, goal: bool, round: bool) -> Scheme {
     let q = Scheme {}
     let f = d.frame(s)
-    let left = count
+    let (left, grand) = (count, known(GRAND, plan))
     // The place across from the entrance: the goal's hall, the goal that is drawn, or a large room where stairs lead on.
     for i in 0..d.nodes.len() { if d.nodes[i].storey == s && d.areas[d.nodes[i].area.to_u64()].role == "goal" { q.slots.push(Slot { size: .Goal, w: d.nodes[i].x1 - d.nodes[i].x0, l: d.nodes[i].z1 - d.nodes[i].z0, node: i.to_i32() }) } }
     let all = count + q.slots.len()
@@ -100,9 +103,12 @@ fn Dig.scheme(mut d: Dig, s: u32, plan: str, count: u64, goal: bool, round: bool
         if left == 0 { return q }
         let size = if goal { Size.Goal } else { Size.Large }
         let e = d.sides(size, all)
+        if d.formed { let w = d.sanctum(all); e = (w, w) }
         q.slots.push(f.slot(size, e.0, e.1, f.w * 0.5, f.h - 2.0 - e.1.to_f32() * 0.5))
+        if d.formed { q.slots[0].form = if goal { .Sanctum } else { .Eight } }
         left -= 1
     }
+    if grand && all >= least_rooms(plan) { d.grand(mut q, f, plan, mut left, all, drawn); if q.rim.len() == 0 { q.rim = q.tour.clone() }; return q }
     match if all < least_rooms(plan) { "ring" } else { plan } {
         "wings" => d.wings(mut q, f, mut left, all)
         "hub" => {
@@ -122,7 +128,23 @@ fn Dig.scheme(mut d: Dig, s: u32, plan: str, count: u64, goal: bool, round: bool
         if d.dice.chance(d.plan.near) { let k = q.slots.len() - 1; q.slots[k].gap = 1 }
     }
     if q.rim.len() == 0 { q.rim = q.tour.clone() }
+    if d.formed { d.form_all(mut q) }
     q
+}
+/// Forms for the rooms of one of the older plans.
+fn Dig.form_all(mut d: Dig, mut q: Scheme) {
+    let bag = d.forms()
+    for s in mut q.slots {
+        if s.form != .Old { continue }
+        let least = std.num.min(s.w, s.l)
+        s.form = match s.size {
+            .Hall => Form.Nave
+            .Hub => { let w = odd(least); s.w = w; s.l = w; Form.Round }
+            .Large | .Room => { let f = bag.next(s.size == .Large); if (f == .Round || f == .Eight) { s.w = least; s.l = least }; if (f == .Court && least < 9) || (f == .Chapels && std.num.max(s.w, s.l) < 11) { Form.Eight } else { f } }
+            .Gallery => Form.Chapels
+            _ => Form.Plain
+        }
+    }
 }
 /// Rooms round the rim, as many as go there. With a `hub` in slot 1 the round goes through that on one side, and what lies between hangs on it.
 fn Dig.ring(mut d: Dig, mut q: Scheme, f: Frame, mut left: u64, all: u64, hub: bool) {
@@ -311,7 +333,9 @@ fn Dig.walk(mut d: Dig, s: u32, k: u64, round: bool) -> bool {
     if !d.schemes[s.to_u64()].court { return true }
     let first = d.schemes[s.to_u64()].slots[0].node
     let mid: u64 = if first >= 0 && d.nodes[first.to_u64()].wanted >= 0 { 1 } else { 0 }
-    k != mid || d.walk_round(d.schemes[s.to_u64()].slots[k].node.to_u64(), round)
+    if k != mid { return true }
+    let node = d.schemes[s.to_u64()].slots[k].node.to_u64()
+    if d.schemes[s.to_u64()].slots[k].form == .Sanctum { d.walk_about(node, round) } else { d.walk_round(node, round) }
 }
 /// Digs a room of the plan as near as can be to where it would like to be.
 fn Dig.settle(mut d: Dig, mut q: Slot, s: u32, to: i32) -> bool {
@@ -344,6 +368,7 @@ fn Dig.settle(mut d: Dig, mut q: Slot, s: u32, to: i32) -> bool {
         if v < low && d.fits(s, x, z, e, e, 4) { low = v; best = (x, z) }
     } }
     q.size = .Cell
+    if q.form != .Old { q.form = .Plain }
     best.0 >= 0 && d.put_room(mut q, s, best.0, best.1, e, e, 4)
 }
 fn Dig.fits(d: Dig, s: u32, x: i32, z: i32, w: i32, l: i32, gap: i32) -> bool { x >= 2 && z >= 2 && x + w <= d.n - 2 && z + l <= d.n - 2 && d.solid(s, x, z, x + w, z + l, gap) && d.behind(s, x, z, x + w, z + l, d.front.0) }
@@ -357,7 +382,7 @@ fn Dig.put_room(mut d: Dig, mut q: Slot, s: u32, x: i32, z: i32, w: i32, l: i32,
     let id = d.areas.len()
     d.areas.push(Area { kind: .Room, role: if q.size == .Goal { "goal" } else { "" }, storey: s, x0: x, z0: z, x1: x + w, z1: z + l, high: if q.size == .Cell { d.plan.hall } else { d.plan.room } })
     for j in z..z + l { for i in x..x + w { d.set(s, i, j, (id + 1).to_u16()) } }
-    d.carve(q.size, s, x, z, w, l)
+    if q.form == .Old { d.carve(q.size, s, x, z, w, l) } else { d.shape_room(q.form, id.to_u32(), s, x, z, w, l) }
     q.node = d.nodes.len().to_i32()
     d.nodes.push(Node { area: id.to_u32(), storey: s, x0: x, z0: z, x1: x + w, z1: z + l, stairs: false })
     d.ports.push([])
