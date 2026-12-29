@@ -201,15 +201,16 @@ export const OPS = {
   docs: { about: 'Offline documentation. A symbol (gfx.Batch.push, Camera, agent) answers with exact signatures, fields and methods; other words search guides and doc comments.', args: { query: { type: 'string', pos: 0, rest: true, required: true, about: 'symbol, package or words' } }, run: (ctx, a) => { const t = a.query.trim() && search(a.query.slice(0, 200)); if (!t) throw new Refusal(`nothing found for "${a.query}"`, 'try one word, a type name, or a package name from: bones list; for the standard library: blood guide std'); return { text: t } } },
   new: {
     about: 'Creates games/NAME: with a kind a small complete game on engine/kit (world in a scene file, menus, sound, goals), without one the starter: a landscape, a walking hero, something to do. Both are wired for tools.',
-    args: { name: { type: 'string', pos: 0, required: true, about: 'small letters, digits and _' }, idea: ideaArg, kind: { type: 'string', about: `game to begin from: ${Object.keys(blood.kinds()).join(', ')}` }, empty: { type: 'boolean', about: 'for a game of your own: the same kind, wired and running, but with nothing of another game in it; third without a kind' } },
+    args: { name: { type: 'string', pos: 0, required: true, about: 'small letters, digits and _' }, idea: ideaArg, kind: { type: 'string', about: `game to begin from: ${Object.keys(blood.kinds()).join(', ')}` }, empty: { type: 'boolean', about: 'for a game of your own: the same kind, wired and running, but with nothing of another game in it; third without a kind' }, walk: { type: 'string', choices: ['keys', 'click'], about: 'with --kind world: click for a shared world walked with clicks and taps, which knows a player who comes back; always an empty one' } },
     run: (ctx, a) => lock('new', () => {
+      if (a.walk === 'click') { if (a.kind !== undefined && blood.kindOf(a.kind) !== 'world') throw new Refusal(`--walk click is for shared worlds, not for ${a.kind}`, 'alone one walks with clicks in: bones new NAME --kind click'); a = { ...a, kind: 'world', empty: true } }
       const design = a.idea === undefined ? null : plan(a.idea)
       // An empty game for an idea: the kind is the one its words name, and the answer is all there is to read before the first line.
       const told = design && a.empty ? answer(a.idea, { ops: OPS, feel: design.hits, skip: design.omit, kind: design.kind }) : null
       const kind = a.kind === undefined ? design?.kind ?? (a.empty ? told?.kind ?? 'third' : undefined) : blood.kindOf(a.kind)
       const settings = design && !a.empty ? settingsFor(kind, design) : []
       const lighting = design ? sceneSettings(kind, design) : []
-      const to = blood.create(a.name, kind, settings, lighting, a.empty)
+      const to = blood.create(a.name, kind, settings, lighting, a.empty, a.walk)
       const applied = [...settings.map(([key, , value]) => key + ' = ' + value), ...lighting.map(([block, field, value]) => block + ' ' + field + '=' + value)].join(', ')
       const screens = design ? screensFor(a.idea, a.name) : ''
       const tips = design ? (applied ? '\nApplied  ' + applied : '') + '\n' + (design.hits.length || design.omit.length || design.rules.length ? advice({ ...design, kind: undefined }) : unmatched(a.idea, kind, screens)) + (screens ? `\nReady screens for it, text files with their Blood: ${screens}` : '') : ''
