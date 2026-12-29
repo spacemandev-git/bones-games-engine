@@ -41,7 +41,7 @@ const MODEL = /\.(glb|gltf|fbx|cast)$/i
 function named(ctx, what) {
   if (!what?.trim()) throw new Refusal('say which character', 'a game (bones character new NAME makes one), a recipe file, a ready name such as ranger, or the recipe itself')
   // Lines of a recipe on one line, with ";" between: `hair bob color=red; boots color=black`. Plain words have no key=value, a person by chance has (person:12:woman age=60).
-  if (!/^\s*person:|[\\/]/.test(what) && /(^|[\s;])[a-z_]+=\S/.test(what)) what = what.split(';').map(l => l.trim()).filter(Boolean).join('\n') + '\n'
+  if (!/^\s*person:|[\\/]/.test(what) && /;|(^|\s)[a-z_]+=\S/.test(what)) what = what.split(';').map(l => l.trim()).filter(Boolean).join('\n') + '\n'
   if (/\n|^\s*look\s/.test(what) || WILD.test(what) && what.includes('=')) return { list: recipes(what, 'it'), from: 'the text' }
   const files = what.split(',').map(s => s.trim()).filter(Boolean), of = files.filter(f => MODEL.test(f))
   if (of.length) { if (of.length < files.length) throw new Refusal('models from files and characters from text cannot be mixed', `look at ${of.join(',')} alone`); const all = of.map(foreign); return { list: all.flatMap(f => f.list), from: all.map(f => f.from).join(', ') } }
