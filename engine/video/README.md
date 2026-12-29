@@ -20,7 +20,7 @@ A film of a phone may be turned: it stands upright. H.265 (HEVC), which many pho
 ## What plays where
 | | `.mp4`: H.264, AAC | `.webm`: AV1, VP8, VP9 | See-through parts | Tried |
 | --- | --- | --- | --- | --- |
-| Browsers | yes | yes | `.webm`, not in Safari | see [changes](../../changes/video.md) |
+| Browsers | yes | yes | `.webm`, not in Safari | see the [guide](../../docs/GUIDES.md#videos) |
 | Linux, with the small player that comes along | where GStreamer is installed | AV1 with Opus; VP8, VP9 with GStreamer | no | x86-64; arm64 only the pictures |
 | Windows, with Media Foundation | yes | where Microsoft's VP9 extension is, as on most PCs | no: they are black | on one PC, Windows 10 |
 | macOS, iPhone, iPad, with AVFoundation | yes, and H.265 | no | `.mov` with HEVC and alpha | macOS 26.2 on an M4; iPhone only in the simulator, iOS 26.5 |

@@ -134,19 +134,18 @@ TEXT
 esac
 
 BONES_PACKED=1 tools/build-web.sh "$g" >&2
-mkdir "$out/web"; for f in game.wasm game.threads.wasm host.js perf.js perf-overlay.js isolate.js webgl.js wgsl.wasm video.js; do [ ! -f "build/web/$g/$f" ] || cp "build/web/$g/$f" "$out/web/"; done; cp -R "$out/assets/." "$out/web/"; licences "$out/web/licences"
+mkdir "$out/web"; for f in game.wasm host.js perf.js perf-overlay.js isolate.js webgl.js wgsl.wasm video.js; do [ ! -f "build/web/$g/$f" ] || cp "build/web/$g/$f" "$out/web/"; done; cp -R "$out/assets/." "$out/web/"; licences "$out/web/licences"
 # What the page fetches before it starts: name and size, so the bar is right even when the host compresses.
 parts="[\"game.wasm\",$(bytes "$out/web/game.wasm")]"
-[ ! -f "$out/web/game.threads.wasm" ] || parts="$parts,[\"game.threads.wasm\",$(bytes "$out/web/game.threads.wasm")]"
 [ ! -f "$out/web/game.pack" ] || parts="$parts,[\"game.pack\",$(bytes "$out/web/game.pack")]"
-sed -e "s|@TITLE@|$title|g" -e "s|@PARTS@|$parts|" tools/pack.html > "$out/web/index.html"; node tools/web-version.mjs "$out/web"
+sed -e "s|@TITLE@|$title|g" -e "s|@PARTS@|$parts|" tools/pack.html > "$out/web/index.html"; node tools/web-app.mjs "$g" "$out/web" "$title"; node tools/web-version.mjs "$out/web"
 (cd "$out/web" && zip -qr9 "../$file-web.zip" .)
 
 {
   echo "$title"; echo; echo "$system"; row "  program" "$native"
   for f in $(list | tr ' ' '?'); do [ -z "${dir:-}" ] || [ -e "$dir/"$f ] || continue; row "  $f" "$(bytes "$out/assets/"$f)"; done
   row "  $archive" "$(bytes "$out/$archive")"
-  echo; echo "Web"; row "  game.wasm" "$(bytes "$out/web/game.wasm")"; [ ! -f "$out/web/game.threads.wasm" ] || row "  game.threads.wasm, instead" "$(bytes "$out/web/game.threads.wasm")"; row "  game.wasm, gzip" "$(gzip -9c "$out/web/game.wasm" | wc -c)"; row "  for browsers without WebGPU alone, gzip" "$(cat "$out/web/webgl.js" "$out/web/wgsl.wasm" | gzip -9c | wc -c)"; row "  host.js and index.html" "$(( $(bytes "$out/web/host.js") + $(bytes "$out/web/index.html") ))"
+  echo; echo "Web"; row "  game.wasm" "$(bytes "$out/web/game.wasm")"; row "  game.wasm, gzip" "$(gzip -9c "$out/web/game.wasm" | wc -c)"; row "  for browsers without WebGPU alone, gzip" "$(cat "$out/web/webgl.js" "$out/web/wgsl.wasm" | gzip -9c | wc -c)"; row "  host.js and index.html" "$(( $(bytes "$out/web/host.js") + $(bytes "$out/web/index.html") ))"
   for f in $(list | tr ' ' '?'); do row "  $f" "$(bytes "$out/assets/"$f)"; done
   row "  $file-web.zip" "$(bytes "$out/$file-web.zip")"
   [ ! -f "$out/assets.txt" ] || { echo; echo "Assets, before and after packing"; cat "$out/assets.txt"; }

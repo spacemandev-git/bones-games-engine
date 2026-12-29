@@ -1,5 +1,5 @@
 // What a browser build with threads has beyond Blood's own code: a lock round the allocator, and the sharing of one job.
-// Linked into game.threads.wasm by tools/wasm-ld-threads.sh as threads.o, which tools/test-threads.mjs makes anew and compares (clang 23):
+// Linked into a game for browsers by tools/wasm-ld-threads.sh as threads.o, which tools/test-threads.mjs makes anew and compares (clang 23):
 //   clang --target=wasm32 -matomics -mbulk-memory -O2 -ffreestanding -fno-builtin -fno-ident -c threads.c -o threads.o
 typedef unsigned u32; typedef unsigned long long u64;
 #define NEW __ATOMIC_SEQ_CST

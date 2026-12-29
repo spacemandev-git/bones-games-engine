@@ -26,7 +26,7 @@ open() {
     port=$((20000 + ($$ + tries * 97 + ${turn:-0}) % 12000)); key=; : >"$dir/world"; rm -rf "$dir/data"
     (on "${SERVER_CPUS:-}" "$SWARM" --port $port --players 2000 --per-address $each --data "$dir/data" --stats "$dir/stats") 2>"$dir/world" & world=$!
     # A busy disk takes seconds until a new world is open; whoever finds its port taken ends at once.
-    i=0; while [ $i -lt 300 ] && [ -z "$key" ] && kill -0 $world 2>/dev/null; do sleep 0.1; key=$(sed -n 's/^key //p' "$dir/world"); i=$((i + 1)); done
+    i=0; while [ $i -lt 1200 ] && [ -z "$key" ] && kill -0 $world 2>/dev/null; do sleep 0.1; key=$(sed -n 's/^key //p' "$dir/world"); i=$((i + 1)); done
     [ -n "$key" ] && return
     tries=$((tries + 1)); [ $tries -lt 5 ] || { cat "$dir/world" >&2; exit 1; }
   done

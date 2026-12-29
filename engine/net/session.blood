@@ -71,6 +71,17 @@ pub fn Limits.client() -> Limits { Limits { message: 8388608, memory: 33554432 }
 
 /// Why a session ended is written for the player.
 pub enum SessionState { Greeting, Open, Closed(str) }
+/// The same as a number, `Session.number`. Nobody answered; the line was lost.
+pub const NO_ANSWER: u16 = 2
+pub const NO_LINE: u16 = 3
+/// The server has another key than the game knows, or the game has none; it speaks another protocol of Bones; it runs another game.
+pub const NO_SERVER_KEY: u16 = 4
+pub const NO_PROTOCOL: u16 = 5
+pub const NO_GAME: u16 = 6
+/// The player's game is older than the server's; it is newer; the lands are not the same.
+pub const NO_OLDER: u16 = 7
+pub const NO_NEWER: u16 = 8
+pub const NO_LAND: u16 = 9
 
 /// Time that only goes forward, and never far at once: a clock that is set, or a machine that slept, ends no session. It begins late, so
 /// that "a while ago" is never before 0.
@@ -86,7 +97,7 @@ fn Pace.tick(mut c: Pace, now: u64) -> u64 {
 @derive(Copy) struct Trip { n: u64, at: u64, size: u64, from: u64, len: u64, told: u64 }
 struct Piece { at: u64, data: Vec<u8> }
 struct Halves { id: u64, call: u16, count: u64, got: u64, parts: u64, len: u64, data: Vec<u8> }
-struct Dial { noise: Noise, passing: [u8; 32], ask: Vec<u8>, due: u64, wait: u64 = 250, began: u64, nays: u32 = 0, why: str = "" }
+struct Dial { noise: Noise, passing: [u8; 32], ask: Vec<u8>, due: u64, wait: u64 = 250, began: u64, nays: u32 = 0, why: str = "", number: u16 = 0 }
 
 /// One end of a connection.
 ///
@@ -98,6 +109,8 @@ pub struct Session {
     /// The number both ends know this session by. 0 until the server has answered.
     pub id: u32 = 0
     pub state: SessionState = .Greeting
+    /// Why it is closed, as a number: `NO_ANSWER` to `NO_LAND`, or what the other end gave to `close`. 0: it gave none.
+    pub number: u16 = 0
     /// What arrived; take it out. `from` is 0.
     pub mail: Vec<Mail> = []
     /// Round trip in milliseconds, smoothed. 0 until it is known.
@@ -230,12 +243,17 @@ fn clean(b: [u8]) -> str {
     ""
 }
 
+/// A number before the words of a goodbye: four bytes that `clean` leaves out, so whoever knows nothing of them reads the words as ever.
+fn numbered(n: u16) -> [u8; 4] { [1, (n >> 10 & 31).to_u8(), (n >> 5 & 31).to_u8(), (n & 31).to_u8()] }
+fn number_of(b: [u8]) -> u16 { if b.len() < 4 || b[0] != 1 || b[1] > 31 || b[2] > 31 || b[3] > 31 { 0 } else { b[1].to_u16() << 10 | b[2].to_u16() << 5 | b[3].to_u16() } }
+
 /// `Session.caller` of a session that `dial` will make with this `entropy`, for a hello that signs it.
 pub fn caller_key(entropy: [u8; 32]) -> [u8; 32] { std.crypto.x25519_public(std.hash.blake3_derive_key("bones net session dial 1", entropy)) }
 
 /// Calls a server. `hello` is what the server's game decides by who may in (a login, a name; up to `MAX_HELLO` bytes). It travels
 /// encrypted, and only when the other end has proven to be `server`. `entropy` must be 32 bytes nobody can guess, new for every call.
-pub fn Session.dial(server: ServerKey, game: str, version: u32, hello: [u8], entropy: [u8; 32], now: u64) -> Session {
+/// `land` is the sum of the land this game has (`PorterDesc.land`).
+pub fn Session.dial(server: ServerKey, game: str, version: u32, hello: [u8], entropy: [u8; 32], now: u64, land: u64 = 0) -> Session {
     let s = Session { limits: Limits.client() }
     let t = s.pace.tick(now)
     s.heard = t
@@ -248,11 +266,13 @@ pub fn Session.dial(server: ServerKey, game: str, version: u32, hello: [u8], ent
     let plain: [u8; 182] = [0u8; 182]
     let _ = std.slice.copy_bytes(mut plain, game_tag(game))
     std.bytes.store_u32_le_slice(mut plain, 8, version)
+    std.bytes.store_u64_le_slice(mut plain, 12, land)
     let ask = zeros(ASK_SIZE)
     ask[0] = ASK
     ask[1] = SESSION_PROTOCOL
     if !noise.ask(passing, server.key, plain, mut ask[ASK_KEY..]) {
         s.state = .Closed("The server's key is not a key.")
+        s.number = NO_SERVER_KEY
         return s
     }
     s.hello = .Some(hello.to_vec())
@@ -285,18 +305,19 @@ pub fn Session.gone(s: Session) -> bool { s.state is .Closed(_) && s.farewells =
 /// Reliable bytes that the other end does not have yet.
 pub fn Session.pending(s: Session) -> u64 { s.line.len() - s.head }
 
-/// Ends it. The next flushes tell the other end `why`; what was not delivered yet is dropped.
-pub fn Session.close(mut s: Session, why: str) {
+/// Ends it. The next flushes tell the other end `why`, and `number` below 32768 beside it; what was not delivered yet is dropped.
+pub fn Session.close(mut s: Session, why: str, number: u16 = 0) {
     if s.state is .Closed(_) { return }
     let known = s.id != 0
-    s.end(why)
+    s.end(why, number)
     if known {
         s.farewells = 4
         s.farewell_at = s.pace.ms
     }
 }
-fn Session.end(mut s: Session, why: str) {
+fn Session.end(mut s: Session, why: str, number: u16 = 0) {
     s.state = .Closed(clean(std.bytes.of_str(why)))
+    s.number = number
     s.farewells = 0
     s.dial = .None
     s.hello = .None
@@ -535,7 +556,7 @@ fn Session.take(mut s: Session, t: u64, packet: [u8]) -> bool {
             if s.asked == .Some(i.a) { s.probed = true }
         } else if i.kind == FAREWELL {
             let why = clean(i.data)
-            s.end(if why.is_empty() { "The connection was closed." } else { why })
+            s.end(if why.is_empty() { "The connection was closed." } else { why }, number_of(i.data))
         }
         if s.state is .Closed(_) { break }
     }
@@ -789,13 +810,14 @@ pub fn Session.flush(mut s: Session, now: u64, mut out: Vec<Vec<u8>>) {
     if s.state is .Closed(why) {
         if s.farewells == 0 || t < s.farewell_at { return }
         // An address that has not shown yet that it hears us is told so out of its credit, too, or not at all.
-        if s.dare is .Some(_) && s.credit < 3 + why.len() + OUTER + SEAL {
+        if s.dare is .Some(_) && s.credit < 7 + why.len() + OUTER + SEAL {
             if t > s.heard + 5000 { s.farewells = 0 }
             return
         }
         let g = Page { b: [0u8; 1175] }
         g.u8(FAREWELL)
-        g.u16(why.len())
+        g.u16(4 + why.len())
+        g.bytes(numbered(s.number))
         g.bytes(std.bytes.of_str(why))
         s.farewells -= 1
         s.farewell_at = t + 150
@@ -807,7 +829,7 @@ pub fn Session.flush(mut s: Session, now: u64, mut out: Vec<Vec<u8>>) {
         return
     }
     if t > s.heard + s.limits.patience {
-        s.end("Nothing was heard for ${s.limits.patience / 1000} seconds: the connection is lost.")
+        s.end("Nothing was heard for ${s.limits.patience / 1000} seconds: the connection is lost.", NO_LINE)
         return
     }
     if s.lose_old(t) {
@@ -1016,7 +1038,7 @@ fn Session.post(mut s: Session, t: u64, g: Page, trip: Trip, asks: bool, mut out
 fn Session.ask_again(mut s: Session, t: u64, mut out: Vec<Vec<u8>>) {
     let .Some(d) = std.mem.replace(mut s.dial, Option<Dial>.None) else { return }
     if t > d.began + 10000 {
-        s.end(if d.why.is_empty() { "The server does not answer." } else { d.why })
+        if d.why.is_empty() { s.end("The server does not answer.", NO_ANSWER) } else { s.end(d.why, d.number) }
         return
     }
     if t >= d.due {
@@ -1040,8 +1062,9 @@ fn Session.greet(mut s: Session, t: u64, p: [u8]) -> bool {
         d.nays += 1
         d.due = std.num.min(d.due, t + 100)
         d.why = if p[9] == 1 { "The server speaks another version of the engine's protocol. Update the game." } else { "The server there is not the one this game knows: its key is another." }
+        d.number = if p[9] == 1 { NO_PROTOCOL } else { NO_SERVER_KEY }
         if d.nays >= 3 {
-            s.end(d.why)
+            s.end(d.why, d.number)
             return true
         }
     } else if good && p[0] == ANSWER && p.len() >= 9 + 32 + 1 + SEAL {
@@ -1049,7 +1072,8 @@ fn Session.greet(mut s: Session, t: u64, p: [u8]) -> bool {
         let plain = zeros(p.len() - 9 - 32 - SEAL)
         if n.hear_reply(d.passing, p[9..], mut plain) {
             if plain[0] != 1 || plain.len() != 9 {
-                s.end(clean(plain[1..]))
+                // Servers before 0.10 say 0.
+                s.end(clean(plain[1..]), if plain[0] == 1 { 0 } else { plain[0].to_u16() })
                 return true
             }
             let k = n.split()

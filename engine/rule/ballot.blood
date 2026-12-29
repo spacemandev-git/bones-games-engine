@@ -1,0 +1,70 @@
+namespace rule
+
+/// Choices made in secret and laid open together: share or grab, who has to go, a card from each, the orders for a turn.
+///
+///     g.vote = rule.Ballot.of(4, 20.0)               // four seats, twenty seconds
+///     g.vote.choose(seat, 2)                         // a number of yours: a card, a seat, an order. May be changed until all have chosen
+///     if g.vote.step() { … g.vote.pick(seat) … }     // each tick, where the game is decided: true once, when they lie open
+///
+/// Over a net the choices go to the host alone, and each machine is told `g.vote.seen_by(seat)`, never the ballot itself. With rollback
+/// every machine has every choice, so nothing is secret there: play such a game in a room with `authoritative`.
+@derive(logic.State) pub struct Ballot {
+    picks: Vec<u32> = []
+    done: Vec<bool> = []
+    gone: Vec<bool> = []
+    /// What is left of the time; 0 from the start is a ballot without a clock.
+    pub left: u32 = 0
+    /// Whether the choices lie open.
+    pub open: bool = false
+}
+/// `seconds` 0: it waits until everybody has chosen.
+pub fn Ballot.of(seats: u64, seconds: f32) -> Ballot { Ballot { picks: Vec.filled(seats, 0u32), done: Vec.filled(seats, false), gone: Vec.filled(seats, false), left: logic.ticks(seconds) } }
+/// False when it is too late, or nobody sits there.
+pub fn Ballot.choose(mut b: Ballot, seat: u64, what: u32) -> bool {
+    if b.open || seat >= b.done.len() || b.gone[seat] { return false }
+    b.picks[seat] = what
+    b.done[seat] = true
+    true
+}
+/// Whether this seat has chosen. Everybody may see that.
+pub fn Ballot.has(b: Ballot, seat: u64) -> bool { seat < b.done.len() && b.done[seat] }
+/// Somebody is out: nobody waits for them, and what they chose in secret goes with them. What lies open already stays.
+pub fn Ballot.leave(mut b: Ballot, seat: u64) {
+    if seat >= b.gone.len() { return }
+    b.gone[seat] = true
+    b.done[seat] = b.done[seat] && b.open
+    if !b.open { b.picks[seat] = 0 }
+}
+/// How many have still to choose.
+pub fn Ballot.waits(b: Ballot) -> u64 { [k for k in 0..b.done.len() if !b.done[k] && !b.gone[k]].len() }
+/// One tick. True once, when all have chosen or the time is over: now `pick` answers.
+pub fn Ballot.step(mut b: Ballot) -> bool {
+    if b.open { return false }
+    let over = b.left == 1
+    if b.left > 0 { b.left -= 1 }
+    b.open = over || b.waits() == 0
+    b.open
+}
+/// What a seat chose. `.None` as long as it is secret, and for who did not choose in time.
+pub fn Ballot.pick(b: Ballot, seat: u64) -> Option<u32> { if b.open && b.has(seat) { .Some(b.picks[seat]) } else { .None } }
+/// How many chose `what`; 0 as long as it is secret.
+pub fn Ballot.votes(b: Ballot, what: u32) -> u32 { [k for k in 0..b.done.len() if b.pick(k) == .Some(what)].len().to_u32() }
+/// What was chosen most: one, several in a tie, none when nobody chose.
+pub fn Ballot.top(b: Ballot) -> Vec<u32> {
+    let (out, most): (Vec<u32>, u32) = ([], 0)
+    for k in 0..b.done.len() { if b.pick(k) is .Some(p) { most = std.num.max(most, b.votes(p)) } }
+    for k in 0..b.done.len() { if b.pick(k) is .Some(p) && b.votes(p) == most && !out.contains(p) { out.push(p) } }
+    out
+}
+/// The same seats choose anew: the next round, or once more after a tie. Who left stays out.
+pub fn Ballot.again(mut b: Ballot, seconds: f32) {
+    let gone = b.gone.clone()
+    b = Ballot { gone, ..Ballot.of(b.done.len(), seconds) }
+}
+/// What the machine of `seat` may be told: who has chosen, their own choice, and the others' only when all lie open. A choice held back
+/// reads 0, whatever it is, and takes the same room. A watcher is a seat that does not exist. Draw from it, but `step` only the real one.
+pub fn Ballot.seen_by(b: Ballot, seat: u64) -> Ballot {
+    let s = b.clone()
+    for k in 0..s.picks.len() { if !b.open && k != seat { s.picks[k] = 0 } }
+    s
+}

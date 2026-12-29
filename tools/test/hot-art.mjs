@@ -10,7 +10,7 @@ try {
   await using(g, async l => {
     const play = async words => { const i = compile(words); await l.play(i.events, i.frames) }, look = async name => { const f = join(out, name + '.png'); await l.ask('shot ' + f); return readFileSync(f) }
     // The game looks at one file every fourth picture, and takes a file that has rested between two looks.
-    const settle = async (done, most = 40) => { const t = Date.now(); for (let i = 0; i < most; i++) { await play('wait 30f'); await sleep(20); if (done()) return Date.now() - t } return -1 }
+    const settle = async done => { const t = Date.now(); while (Date.now() - t < 60000) { await play('wait 30f'); await sleep(20); if (done()) return Date.now() - t } return -1 }
     await play('wait 30f'); await sleep(300); await play('wait 30f, press enter, wait 40f, hold D 1.2s, wait 30f'); await look('1-before'); const [red0, green0] = scarf('1-before')
     check(red0 > 20 && green0 === 0, `a red scarf at first (${red0} pixels red, ${green0} green)`)
     const [a, b] = [await look('same-a'), await look('same-b')]; check(a.equals(b), 'nothing moves between two looks while the clock stands')

@@ -3,7 +3,7 @@ import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { ROOT, Session, lock } from '../core.mjs'
+import { ROOT, Session } from '../core.mjs'
 import { misread } from '../recipes.mjs'
 import { create, kinds } from '../build.mjs'
 import { UI, graft, ready, screenNames, shapes } from '../ui.mjs'
@@ -56,8 +56,7 @@ test('a slip in what a screen shows while playing is told: a key, an entity, a l
   for (const l of [/play\.ui:4 screen: .*binds no key `kast`.*did you mean `cast`/, /play\.ui:5 screen: .*`nmae`.*did you mean `name`/, /play\.ui:5 screen: .*binds no key `tols`.*`tools`/, /play\.ui:6 screen: the scene has no entity `doors`; did you mean `door`/, /play\.ui:9 screen: there is no icon `skul`; did you mean `skull`/, /a\.blood:7 screen: no screen has does=jump/]) assert.match(all, l)
   assert.equal(all.split('\n').length, 6, all)
 })
-// While a screen is half in, the game does not load, and the compiler reads every folder in games/ before it builds one: the lock of the builds keeps other tests' builds out for that tenth of a second.
-test('every ready screen goes into every kit starter, once, and tells what is in the way', () => lock('compiler', async () => {
+test('every ready screen goes into every kit starter, once, and tells what is in the way', () => {
   const all = ready(); assert.ok(Object.keys(all).length >= 3); for (const [n, e] of Object.entries(all)) { assert.ok(e.about && e.blood, n); assert.match(e.ui, new RegExp(`^screen ${n}\\b`, 'm')) }
   for (const k of Object.keys(kinds())) {
     rmSync(dir, { recursive: true, force: true }); create(G, k, [], [], true); const src = readFileSync(join(dir, G + '.blood'), 'utf8'); if (!/\bkit\.Kit\b/.test(src) || !/\bfn frame\(mut g: Game\)/.test(src)) continue
@@ -69,7 +68,7 @@ test('every ready screen goes into every kit starter, once, and tells what is in
     const { head, lost } = screenNames(G); assert.deepEqual(lost, [], k); for (const [n, t] of [['bag', 'Bag'], ['shop', 'Shop'], ['skills', 'Skills'], ['abilities', 'Abilities'], ['hud', 'Hud'], ['chest', 'Chest']]) assert.match(head, new RegExp(`^screen ${n} ${t}$`, 'm'), `${k} ${n}`)
     assert.throws(() => graft(G, 'bag', 'bag', all.bag), /already/)
   }
-}))
+})
 test('the ready screens are in order in every theme and size, and are drawn with their sample', async () => {
   for (const n of Object.keys(ready())) { const r = await UI.ui.run(ctx, { do: 'check', what: n }); assert.ok(r.ok, r.text) }
   const r = await UI.ui.run(ctx, { do: 'look', what: 'bag', theme: 'Comic,Neon', size: 'phone', out: 'build/ui-test.png' }), p = load(join(ROOT, 'build/ui-test.png')); rmSync(join(ROOT, 'build/ui-test.png')); assert.ok(r.ok, r.text); assert.ok(p.w > 860 && p.h > 930)

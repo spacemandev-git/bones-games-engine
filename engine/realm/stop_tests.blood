@@ -1,0 +1,93 @@
+namespace realm
+
+// What a server keeps when it is told to stop.
+
+/// Keeps how often each has been here, and only when they leave.
+struct Guestbook { land: u64 = 0 }
+impl World for Guestbook {
+    fn admit(mut w: Guestbook, mut store: Store, who: Login) -> Result<u32, str> { .Ok(std.bytes.load_u32_le(who.extra, 0)) }
+    fn enter(mut w: Guestbook, mut s: net.Server, mut store: Store, uid: u32) {}
+    fn leave(mut w: Guestbook, mut s: net.Server, mut store: Store, uid: u32) { let _ = store.set("was/$uid", [1]) }
+    fn mail(mut w: Guestbook, mut s: net.Server, mut store: Store, uid: u32, m: net.Mail) {}
+    fn tick(mut w: Guestbook, mut s: net.Server, mut store: Store, tick: u32) {}
+}
+/// A port that is free for TCP and UDP.
+fn free_port() -> u16 needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
+    let s = ws.Server.open(ws.ServerDesc { connections: 1 })?
+    let port = s.port()
+    s.stop()
+    port
+}
+/// Something that keeps all cores busy, as baking the paths of a land does.
+fn bake() -> u64 needs { std.tasks.Tasks } {
+    let sums: Vec<u64> = Vec.filled(std.tasks.Tasks.width() * 8, 0u64)
+    par.chunks(mut sums, 1) { i, mut one => for k in 0..200000u64 { one[0] = std.hash.mix64(one[0] ^ i ^ k) } }
+    let all: u64 = 0
+    for s in sums { all = all ^ s }
+    all
+}
+/// Bakes, serves, and gets a real SIGTERM once `many` are in. Gives the exit status, and how many of them were kept.
+fn stopped(folder: str, many: u32) -> (u8, u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Dns, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno, Trouble } {
+    let port = free_port()?
+    let key = net.ServerKey.of(secret_of(folder)?)
+    let code = prepare() {
+        let w = Guestbook { land: bake() }
+        assert unwatched() == 0
+        let out: u8 = 9
+        scope {
+            let players = fork { come_and_stop(port, key, many) }
+            out = serve_as(RealmDesc { game: "book", port, tick_rate: 60, data: folder.clone() }, mut w)
+            if !std.tasks.Task.join_ok(move players) { out = 8 }
+        }
+        out
+    }
+    let disk = Disk.open("$folder/world")?
+    defer close_disk(move disk)
+    let n: u64 = 0
+    disk.each { k, _ => if k.starts_with("was/") { n += 1 } }?
+    (code, n)
+}
+/// Players without a window, for a thread beside the server's.
+struct Reader { line: ws.Client, url: str, s: net.Session, told: Option<u8> = .None }
+fn Reader.go(mut c: Reader, now: u64) needs { std.sys.Net, std.sys.Random, std.sys.Dns } {
+    let came: Vec<Vec<u8>> = []
+    // The server may not be there yet.
+    if c.line.state() is .Closed && c.told is .None { c.line = ws.Client.dial(c.url) }
+    c.line.poll(now, mut came)
+    for p in came { let _ = c.s.receive(now, p) }
+    for m in std.mem.take(mut c.s.mail) { if m.call == CALL_GATE { c.told = .Some(m.data[0]) } }
+    let out: Vec<Vec<u8>> = []
+    if c.line.state() == .Open { c.s.flush(now, mut out) }
+    for p in out { let _ = c.line.send(p) }
+}
+/// They come in, one of them sends the SIGTERM, and each hears a goodbye.
+fn come_and_stop(port: u16, key: net.ServerKey, many: u32) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Process } {
+    let all = Vec.from_fn(many.to_u64()) { i => Reader { line: ws.Client.dial("ws://127.0.0.1:$port"), url: "ws://127.0.0.1:$port", s: net.Session.dial(key, "book", 1, [(i + 1).to_u8(), 0, 0, 0], [(i + 1).to_u8(); 32], 0) } }
+    let by = std.sys.Clock.now() + 30000000000
+    for how in [GATE_IN, GATE_STOP] {
+        while std.sys.Clock.now() < by && all.any({ c => c.told != .Some(how) }) {
+            for c in mut all { c.go(std.sys.Clock.now() / 1000000) }
+            std.sys.Clock.sleep(std.time.millis(2))
+        }
+        if how == GATE_IN { std.sys.Process.kill(std.sys.Process.pid().to_u64(), 15) catch { std.os.Errno { .. } => return false } }
+    }
+    for c in mut all { c.line.stop() }
+    !all.any({ c => c.told != .Some(GATE_STOP) })
+}
+test "SIGTERM after work on all cores: everybody leaves the world and is saved" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        assert stopped(dir.path(), 12)? == (0u8, 12u64)
+    }
+}
+test "threads that began before the realm are found, those of `prepare` are not" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        // This test itself is a thread that watches for nothing.
+        let alone = unwatched()
+        assert alone >= 1 || !(std.os.target() is .Linux)
+        assert prepare() { if unwatched() + 1 == alone || !(std.os.target() is .Linux) { 7 } else { 1 } } == 7
+        let _ = bake()
+        assert prepare() { if unwatched() >= 1 || std.tasks.Tasks.width() < 2 || !(std.os.target() is .Linux) { 7 } else { 1 } } == 7
+    }
+}
