@@ -98,7 +98,7 @@ if (co.files) {
   for (const p of some) {
     p.dep = depends(p); const cast = p.tests.some(rules.spare); if (cast) p.dep.shapes = rules.ofShapes(co, pkgs, host).key; if (flags.fresh) continue
     const own = store.get(p.dep.key), free = store.get(p.dep.free), short = cast && !names.length ? store.get(p.dep.shapes) : new Map()
-    p.todo = p.tests.filter(t => { const was = own.get(t) ?? (pure.has(t) ? free.get(t) : undefined); if (was) kept.set(t, was); else if (rules.spare(t) && short.has(t)) spared++; else return true; return false })
+    p.todo = p.tests.filter(t => { const was = own.get(t) ?? (pure.has(t) ? free.get(t) : undefined); if (was) kept.set(t, was); else if (rules.spare(t) && short.has(t) || rules.rare(t) && !names.length) spared++; else return true; return false })
   }
 }
 const closed = {}; for (const p of some) { p.todo ??= p.tests; if (WIN) for (const [why, re] of Object.entries(CLOSED)) { const n = p.todo.length; p.todo = p.todo.filter(t => !re.test(t)); if (n > p.todo.length) closed[why] = n - p.todo.length } }
