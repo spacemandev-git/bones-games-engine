@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import { PassThrough } from 'node:stream'
 import { messages } from '../mcp.mjs'
-import { start, Runs, Link, remedy, Heard, logged, loggedOnPage } from '../link.mjs'
+import { start, Runs, Link, remedy, Heard, logged, loggedOnPage, wholeLog, readLog } from '../link.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { cpSync, symlinkSync, mkdirSync,mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, realpathSync, existsSync, statSync, renameSync, appendFileSync } from 'node:fs'
@@ -168,6 +168,10 @@ test('play, screenshot and the page playtest take the same words: a key alone is
   const page = stepsOf(both); assert.equal(page.length, 7); assert.deepEqual(page.at(-1), { shot: 'finish' }); assert.equal(stepsOf('press Enter, hold W 1s, down W, up W, wheel -1').length, 5)
   no(() => stepsOf('look left 90'), /"look left 90" is a step for bones play and playtest --play: the page is played with a real keyboard and a real mouse/); no(() => stepsOf('dance'), /unknown step "dance"/)
 })
+test('a driver of Mesa that does not fit this machine is no news in a log', () => {
+  const f = join(tmpdir(), `bones-quiet-${process.pid}.log`), r = { log: f }; writeFileSync(f, '[bones] start\nTU: error: ../src/freedreno/vulkan/tu_knl.cc:385: failed to open device (VK_ERROR_INCOMPATIBLE_DRIVER)\nTU: error: out of memory\ndoor open\n')
+  try { assert.equal(wholeLog(r), '[bones] start\nTU: error: out of memory\ndoor open\n'); assert.equal(readLog(r, 2), 'TU: error: out of memory\ndoor open') } finally { rmSync(f) }
+})
 test('what a game logged is told with its time, and the engine\'s own lines of every start are left out', () => {
   const f = join(tmpdir(), `bones-heard-${process.pid}.log`), r = { log: f, game: 'my_game' }; writeFileSync(f, '[bones] no graphics card\nlevel: 45 things, 45 built\ntheme Meadow: picked for this game\nearly line\n')
   try {
@@ -225,6 +229,9 @@ test('a picture can wait for a moment: the end of a round, a value, a note, a go
   assert.equal(met('lives < 3'), 'lives is 2'); assert.equal(met('lives<3'), 'lives is 2'); assert.equal(met('lives >= 3'), null); assert.equal(met('lives changes'), 'lives went from 3 to 2'); assert.equal(met('score changes'), null)
   assert.equal(met('goal Door'), 'goal "door" is done'); assert.equal(met('phase = night'), 'phase is "Night"'); assert.equal(met('"phase" != "night"'), null); assert.equal(met('time >= 0.2'), 'time is 0.2'); assert.equal(met('time > 5'), null)
   assert.equal(moment('lives < 3').known(was), true); assert.equal(moment('livs < 3').known(was), false); assert.equal(moment('goal gate').known(was), false)
+  // A line of the log, by some of its words; `log` can still be a value of the game.
+  const log = 'level: 45 things, 45 built\n+812ms log Guard is dressed\n'; assert.equal(moment('log "is Dressed"').met(now, was, log), 'the log says: +812ms log Guard is dressed'); assert.equal(moment('log undressed').met(now, was, log), null)
+  assert.ok(moment('log dressed').log); assert.ok(!moment('log < 3').log); assert.ok(!moment('log changes').log)
   for (const bad of ['nonsense', 'lives < three', '']) assert.throws(() => moment(bad), e => e.refusal && /write: lost, won or over/.test(e.message), bad)
   // `Enter` and `press Enter` are one step, for the title as for anything else.
   assert.deepEqual(compile('Enter, wait 1s'), compile('press Enter, wait 1s'))
