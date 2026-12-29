@@ -1,6 +1,6 @@
 // A browser build of a game without a browser: `alone(mod, home)` starts it on one thread, with the files of the folder `home`. Every call to the host is answered at once, nothing is drawn or heard, and
 // what is written into a buffer of the card can be read again. For tools/bench-start.mjs, which times the game's own code, and tools/web-kept.mjs, which keeps what that code makes at the start.
-import { existsSync, readFileSync } from 'node:fs'; import { join } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'; import { join } from 'node:path'; import { gunzipSync } from 'node:zlib'
 /** What a card can do, in the order of `able` in engine/rhi/web/host.js: a good desktop's, and a phone's. */
 export const CARDS = { desktop: [1, 1, 8192, 10, 1 << 30, 256, 1024, 1, 1, 8, 16, 8, 0, 0, 0, 0, 0, 0, 0, 0], phone: [1, 0, 4096, 8, 1 << 27, 256, 256, 0, 0, 4, 16, 8, 0, 1, 1, 0, 0, 0, 0, 0] }
 /** Answers { start, frame, memory }: `start` is how long the game took to begin, and each `frame()` plays one picture and says how long that took, in ms.
@@ -8,7 +8,7 @@ export const CARDS = { desktop: [1, 1, 8192, 10, 1 << 30, 256, 1024, 1, 1, 8, 16
 export const alone = async (mod, home, { env = {}, card = CARDS.desktop, size = [1280, 800], now, get = () => undefined, put = () => {}, say = () => {} } = {}) => {
   let mem, id = 2, clock = 0; const dec = new TextDecoder(), u8 = (p, n) => new Uint8Array(mem.buffer, p >>> 0, n >>> 0), u32 = (p, n) => new Uint32Array(mem.buffer, p >>> 0, n >>> 0), str = (p, n) => dec.decode(u8(p, n).slice()), make = () => ++id
   const into = (b, p, n) => { if (b && n >>> 0 >= b.length) u8(p, n).set(b); return b ? b.length : -1 }, part = (b, at, p, n) => { const c = b?.subarray(at, at + (n >>> 0)); if (!c) return 0; u8(p, n).set(c); return c.length }
-  const files = new Map(), open = f => { const t = make(); try { files.set(t, readFileSync(f)) } catch { } return t }, length = t => files.get(t)?.length ?? -2, buffers = new Map(), reads = new Map()
+  const files = new Map(), open = f => { const t = make(); try { const b = readFileSync(f); files.set(t, /\.(worn|baked)$/.test(f) && b[0] === 0x1f && b[1] === 0x8b ? gunzipSync(b) : b) } catch { } return t }, length = t => files.get(t)?.length ?? -2, buffers = new Map(), reads = new Map()
   const write = each => (t, at, p, n) => { let b = buffers.get(t); if (b === undefined) return; if (typeof b === 'number') buffers.set(t, b = new Uint8Array(b)); const x = u8(p, (n >>> 0) * each); if ((at >>> 0) + x.length <= b.length) b.set(x, at >>> 0) }
   const host = { bones_gpu_caps: (p, n) => { const v = card.slice(0, n >>> 0); u32(p, v.length).set(v); return v.length }, bones_gpu_buffer: n => { const t = make(); buffers.set(t, (n >>> 0) + 3 & ~3); return t }, bones_gpu_destroy: (_, t) => { buffers.delete(t) },
     bones_gpu_write_buffer: write(1), bones_gpu_write_buffer_f32: write(4), bones_gpu_write_buffer_u32: write(4), bones_gpu_read: (t, at, n) => { const r = make(), b = buffers.get(t); reads.set(r, typeof b === 'object' ? b.slice(at >>> 0, (at >>> 0) + (n >>> 0)) : new Uint8Array(n >>> 0)); return r },
