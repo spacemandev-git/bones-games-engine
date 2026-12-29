@@ -3,3 +3,4 @@
 
 ### Fixed
 - `gfx`: on a phone with a Mali card every second row or column of the 3D picture could stay black for seconds. The last passes over the picture now begin from a colour and not from black, which nobody sees; with that it was not seen again. Why it happens is not known.
+- `terrain`: where the processor draws, the ground was black wherever one kind of it covered everything.
