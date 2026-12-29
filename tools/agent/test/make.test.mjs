@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { ROOT, Session } from '../core.mjs'
+import { scratch } from './scratch.mjs'
 import { build } from '../build.mjs'
 import { OPS } from '../ops.mjs'
 import { named, flickering, faulty } from '../preflight.mjs'
@@ -317,7 +318,7 @@ test('a character leaves as a file and is taken in again under other names', asy
   const wrong = await c({ do: 'sheet', what: glb, view: 'three' }); assert.ok(wrong.bad); assert.match(wrong.text, /line 1 of the table.*did you mean "rig:LeftArm"/)
 })
 test('a new character is a game that compiles', async () => {
-  const g = 'make_test_hero', d = join(ROOT, 'games', g); assert.ok(!existsSync(d)); try {
+  const g = scratch('hero'), d = join(ROOT, 'games', g); assert.ok(!existsSync(d)); try {
     const n = await tool('character', { do: 'new', what: g, look: 'painted' }); assert.ok(!n.bad, n.text); assert.match(readFileSync(join(d, 'hero.blood'), 'utf8'), /look painted/); assert.ok(!(await tool('check', {})).bad)
     assert.ok((await tool('character', { do: 'new', what: g })).bad)
   } finally { rmSync(d, { recursive: true, force: true }) }

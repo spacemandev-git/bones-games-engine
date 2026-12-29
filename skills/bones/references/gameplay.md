@@ -2,7 +2,7 @@
 
 **Not to be read whole**: `tools/bones guide "your idea in your own words"` gives the rows that fit, with a plan.
 
-Use these as design choices. Select only the rows that explain the requested behaviour. Preserve explicit exclusions, accessibility settings, camera type and target hardware. Rephrase a request in familiar words when a literal search misses it. Run `tools/bones api NAME` for types and arguments. Each row ends with a way to test the result.
+Use these as design choices. Select only the rows that explain the requested behaviour. Preserve explicit exclusions, accessibility settings, camera type and target hardware. Rephrase a request in familiar words when a literal search misses it. Run `tools/bones api NAME` for types and arguments. Each row ends with a way to test the result. A rule, such as going back in time or a vote in secret, is told by `tools/bones guide mechanic`: how it is built, what to settle, a tested example.
 
 The first 39 techniques follow the [Game Development Cheat Sheet](https://gamedev-cheatsheet.com/). The examples, engine choices and checks below are specific to Bones. The middle column also drives `tools/bones guide --idea` and `tools/bones new --idea` offline. Separate phrases with commas.
 

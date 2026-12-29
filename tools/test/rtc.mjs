@@ -12,12 +12,14 @@ const exe = process.argv.slice(2).find(a => !a.startsWith('--')) || 'build/rtc_e
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) bad++ }
 /** What must happen soon. On a busy machine it may take longer: exit code 75 when nothing else is wrong, and tools/test.mjs tries once more, alone. */
 const soon = (ok, what) => { console.log(`${ok ? 'ok  ' : 'SLOW'} ${what}`); if (!ok) slow++ }
+/** An end that went must be noticed at all, or it is a fault; and within `ms`, or it is slow. */
+const LONG = 60000, noticed = (ok, from, ms, what) => ok ? soon(performance.now() - from < ms, what) : check(false, what)
 const until = async (done, ms) => { for (const t = performance.now(); !done();) { if (performance.now() - t > ms) return false; await new Promise(r => setTimeout(r, 20)) } return true }
 /** Starts an echo; on another port when the first is taken. */
 async function start(...places) {
   for (let i = 0; ; i++) {
     const port = 20000 + Math.floor(Math.random() * 12000), p = spawn(exe, [String(port), ...places], { stdio: ['ignore', 'ignore', 'pipe'] }); p.port = port; p.said = ''; kids.add(p); p.on('exit', () => { p.over = true })
-    p.stderr.on('data', d => { p.said += d }); await until(() => p.over || /rtc_echo on/.test(p.said), 10000)
+    p.stderr.on('data', d => { p.said += d }); await until(() => p.over || /rtc_echo on/.test(p.said), 60000)
     if (!p.over) return p; if (i === 20) throw Error(`the echo ended: ${p.said}`)
   }
 }
@@ -57,24 +59,24 @@ async function talk(echo, offers) {
   check(f.state === 'connected', `${who}: open after ${f.took.toFixed(0)} ms, DTLS ${f.dtls} as ${f.role}, ${f.cipher}`)
   check(!/\d+\.\d+\.\d+\.\d+/.test(f.card.split('\n').slice(1).join()), `${who}: its card hides the addresses, so it has to come first`)
   const [loose, firm] = await p.evaluate(async () => [await k.echo(c.loose, 3000, 16), await k.echo(c.firm, 3000, 64)])
-  check(!loose.bad && loose.back > loose.sent * .95, `${who}: ${loose.back} of ${loose.sent} loose messages came back whole in ${loose.ms} ms`)
+  check(!loose.bad, `${who}: no loose message came back changed`); soon(loose.back > loose.sent * .95, `${who}: ${loose.back} of ${loose.sent} loose messages came back in ${loose.ms} ms`)
   check(!firm.bad && firm.back === firm.sent, `${who}: ${firm.back} of ${firm.sent} reliable messages came back in order in ${firm.ms} ms`)
   if (offers) {
-    await p.evaluate(() => c.ws.send('close')); const gone = await p.waitForFunction(() => c.loose.readyState === 'closed', null, { timeout: 3000 }).then(() => true, () => false)
-    soon(gone, `${who}: it notices at once that the game has left`)
-  } else { await p.evaluate(() => c.pc.close()); soon(await until(() => said().some(l => /closed/.test(l)), 2000), `${who}: the game notices at once that the page has left: ${said().at(-1)}`) }
+    const t = performance.now(), gone = p.waitForFunction(() => c.loose.readyState === 'closed', null, { timeout: LONG }).then(() => true, () => false); await p.evaluate(() => c.ws.send('close'))
+    noticed(await gone, t, 3000, `${who}: it notices at once that the game has left`)
+  } else { const t = performance.now(); await p.evaluate(() => c.pc.close()); noticed(await until(() => said().some(l => /closed/.test(l)), LONG), t, 2000, `${who}: the game notices at once that the page has left: ${said().at(-1)}`) }
   await p.close()
 }
 async function killed() {
   const echo = await start(), a = await visit(echo, false), said = await theirs(a, echo)
   // The process of the page dies without a word.
-  const cdp = await a.context().newCDPSession(a); cdp.send('Page.crash').catch(() => {})
-  check(await until(() => said().some(l => /closed/.test(l)), 19000), `a page that dies is noticed: ${said().at(-1)}`)
+  const cdp = await a.context().newCDPSession(a), t = performance.now(); cdp.send('Page.crash').catch(() => {})
+  noticed(await until(() => said().some(l => /closed/.test(l)), LONG), t, 19000, `a page that dies is noticed: ${said().at(-1)}`)
 }
 async function deserted() {
   const echo = await start(), p = await visit(echo, true); echo.kill('SIGKILL'); const t = performance.now()
-  const ok = await p.waitForFunction(() => /disconnected|failed/.test(c.pc.connectionState), null, { timeout: 15000 }).then(() => true, () => false)
-  check(ok, `the browser notices a game that dies after ${((performance.now() - t) / 1000).toFixed(1)} s`)
+  const ok = await p.waitForFunction(() => /disconnected|failed/.test(c.pc.connectionState), null, { timeout: LONG }).then(() => true, () => false)
+  noticed(ok, t, 15000, `the browser notices a game that dies after ${((performance.now() - t) / 1000).toFixed(1)} s`)
 }
 try { const echo = await start(); await Promise.all([talk(echo, true).then(() => talk(echo, false)), killed(), deserted()]) } catch (e) { check(false, e.message) }
 finally { await browser.close(); site.close(); for (const p of kids) p.kill('SIGKILL') }

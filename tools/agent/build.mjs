@@ -6,7 +6,7 @@ import { join, dirname, basename } from 'node:path'
 import { ROOT, Refusal, exec, lock, game, games, rel, sleep } from './core.mjs'
 import { members, needed } from './alone.mjs'; import { sources } from '../wasm/held.mjs'
 import { signature } from './docs.mjs'
-import { near } from './api.mjs'
+import { near, named } from './api.mjs'
 import { tuneScene, tuneStarter } from './gameplay.mjs'
 import { writeEmpty } from './empty.mjs'
 import { habit, like } from './habits.mjs'
@@ -37,6 +37,11 @@ export function shorten(d) {
   const names = lost && !own ? near(lost[1], lost[2]) : null, nearby = (names ?? []).map((n, i) => `    ${i ? '        ' : 'near it:'} ${n}`), api = lost && names && !names.length && lost[2] ? `    what it has: bones api ${lost[2].replace(/[<\[ ].*$/, '')}` : null
   return [`${file}:${line}:${col} ${code}: ${why.replace(/ \(moved at expr \d+\)/, '').replace(/^(\w+)$/, lost && !lost[2] ? 'nothing here has a `$1`' : '$1')}`, src && `    ${src}`, ...more.map(l => '    ' + l), ...nearby, api, own ?? (/did you mean|—|, so |: match/.test(why) || !FIX[code] ? null : `    fix: ${FIX[code]}`), !own && (!lost || !lost[2] && !nearby.length) && sig && `    takes: ${sig}`].filter(Boolean).join('\n')
 }
+/// All diagnostics in short. Packages that no `deps` names are one line to write, with the capabilities that the compiler asks for only in a second round.
+function brief(list) {
+  const bare = new Map(), rest = list.filter(d => { const m = /^\[\w+\] rejected undeclared_dep: `[^`]+` belongs to package `([\w.]+)`, which package `([\w.]+)`'s [\s\S]*?\(in ([^\s:]+:\d+)/.exec(d); if (m) { const of = bare.get(m[2]) ?? new Map(); bare.set(m[2], of); if (!of.has(m[1])) of.set(m[1], m[3]) } return !m })
+  return [...[...bare].map(([p, of]) => `the package.blood of ${p} does not name ${[...of].map(([n, at]) => `${n} (used at ${at})`).join(', ')}\n    fix: add to its deps: ${[...of.keys()].map(n => named(n)).join(', ')}`), ...rest.map(shorten)]
+}
 /// Pulls the compiler's refusals out of its plain output.
 /// The libraries that Git does not hold, where a native build looks for them: those that are not there.
 export function lacking(root = ROOT) { const own = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos-arm64' : 'linux'; return [`engine/rhi/third_party/wgpu/${own}`, `engine/plat/third_party/sdl3/${own}`].filter(d => !existsSync(join(root, d))) }
@@ -46,7 +51,7 @@ export function refusals(text) {
   // Headers and libraries that are fetched, not kept in git: what a C compiler says of that helps nobody.
   if (/third_party[^\n]*(No such file|not found|does not exist)|(No such file|not found)[^\n]*third_party|'(webgpu|SDL3)\/[^'\n]+' file not found|(cannot find|unable to find|library not found for)[^\n]*(wgpu|SDL3)/i.test(text)) return ['the graphics driver and the window library are not in this checkout yet\n    fix: sh tools/fetch-native.sh   (once for a checkout; fetches and builds them)']
   const out = []; for (const l of text.split('\n')) if (/^(\[\w+\] )?(rejected|unsupported) /.test(l)) out.push(l); else if (out.length) out[out.length - 1] += '\n' + l
-  return out.length ? out.map(shorten) : [text.trim().split('\n').slice(-12).join('\n')]
+  return out.length ? brief(out) : [text.trim().split('\n').slice(-12).join('\n')]
 }
 const json = t => { try { return JSON.parse(t.slice(t.indexOf('{'))) } catch { return null } }
 
@@ -82,7 +87,7 @@ const unbuilt = (g, how, r) => new Refusal(`${g} does not build${how}\n${refusal
 async function typed(ctx, dir) {
   const r = await turn(() => compiler(kept(ctx, 'check'), ['--json', 'check', '--all-errors', ...(dir ? [dir] : [])]), ctx.signal), j = json(r.out), out = leftOut(r), left = out && `alone: ${out} and was left out`; if (r.code === 0 && j?.ok !== false) return left
   // A view that is handed back is refused twice for one line.
-  const told = j?.diagnostics?.length ? j.diagnostics.map(shorten) : refusals(r.all), spot = x => /^(\S+:\d+):\d+ (\w+):/.exec(x) ?? [], live = new Set(told.map(spot).filter(m => m[2] === 'live_view').map(m => m[1]))
+  const told = j?.diagnostics?.length ? brief(j.diagnostics) : refusals(r.all), spot = x => /^(\S+:\d+):\d+ (\w+):/.exec(x) ?? [], live = new Set(told.map(spot).filter(m => m[2] === 'live_view').map(m => m[1]))
   const all = told.filter(x => { const m = spot(x); return m[2] !== 'view_escapes' || !live.has(m[1]) }), syntax = all.filter(x => x.includes(' syntax_error: '))
   // A file that does not parse makes everything that uses it fail too.
   const list = syntax.length ? syntax : all, rest = all.length - list.length
@@ -129,7 +134,7 @@ function stamp(g, whole, web) {
   for (const f of ['package.lock', 'workspace.blood', 'tools/build-web.sh', 'tools/wasm-ld.sh', 'tools/wasm-ld-threads.sh', 'tools/wasm/held.mjs']) add(join(ROOT, f))
   if (web) {
     for (const d of ['tools/wasm', 'library/models', 'library/styles', 'games/wgsl_lab']) walk(join(ROOT, d))
-    for (const f of ['tools/bake.sh', 'tools/wgsl-wasm.sh', 'tools/web-fonts.mjs', 'tools/web-styles.mjs', 'tools/library-files.mjs', 'tools/web-version.mjs', 'tools/wasm-ld-deep.sh']) add(join(ROOT, f))
+    for (const f of ['tools/bake.sh', 'tools/wgsl-wasm.sh', 'tools/web-fonts.mjs', 'tools/web-styles.mjs', 'tools/library-files.mjs', 'tools/web-version.mjs', 'tools/web-app.mjs', 'tools/wasm-ld-deep.sh']) add(join(ROOT, f))
     for (const f of sources(g)) if (!f.startsWith(join(ROOT, 'games', g) + '/')) add(f)
     h.update(JSON.stringify(['THREADS', 'FONTS', 'COMMENTS', 'WITHOUT', 'KEEP_NAMES', 'PACKED', 'BAKE', 'WASM_LD'].map(k => process.env['BONES_' + k])))
   }

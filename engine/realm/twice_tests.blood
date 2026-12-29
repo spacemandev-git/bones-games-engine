@@ -1,0 +1,95 @@
+namespace realm
+
+// Who comes in twice: what they have must not be there twice.
+
+const ALL_COINS: u32 = 60
+/// Coins lie on the ground or in bags. A bag is read in `admit`, where one comes to it first, and kept only when its owner leaves.
+struct Bags { ground: u32 = ALL_COINS, coming: u32 = 0, inside: Vec<(u32, u32)> = [], no: bool = false, dice: std.rand.Rng, log: Vec<str> = [] }
+impl World for Bags {
+    fn admit(mut w: Bags, mut store: Store, who: Login) -> Result<u32, str> {
+        if w.no {
+            w.no = false
+            return .Err("Not with that hat.")
+        }
+        w.coming = if store.get("bag/${who.uid}") is .Some(b) { b[0].to_u32() } else { 0 }
+        .Ok(who.uid)
+    }
+    fn enter(mut w: Bags, mut s: net.Server, mut store: Store, uid: u32) {
+        assert !w.inside.any({ p => p.0 == uid })
+        w.inside.push((uid, w.coming))
+    }
+    fn leave(mut w: Bags, mut s: net.Server, mut store: Store, uid: u32) {
+        for p in w.inside { if p.0 == uid { let _ = store.set("bag/$uid", [p.1.to_u8()]) } }
+        w.inside.retain({ p => p.0 != uid })
+    }
+    fn mail(mut w: Bags, mut s: net.Server, mut store: Store, uid: u32, m: net.Mail) {}
+    fn tick(mut w: Bags, mut s: net.Server, mut store: Store, tick: u32) {
+        for i in 0..w.inside.len() { if w.dice.below(2) == 0 { if w.ground > 0 {
+            w.ground -= 1
+            w.inside[i].1 += 1
+        } } else if w.inside[i].1 > 0 {
+            w.ground += 1
+            w.inside[i].1 -= 1
+        } }
+    }
+}
+fn Bags.sum(w: Bags, store: Store) -> u32 {
+    let n = w.ground
+    for uid in 1..5u32 { n += if w.inside.find({ p => p.0 == uid }) is .Some(p) { p.1 } else if store.get("bag/$uid") is .Some(b) { b[0].to_u32() } else { 0 } }
+    n
+}
+test "a bag that is read in `admit` is never doubled: a thousand worlds, coming in twice, refused, and leaving" {
+    let g = town(10, 100)
+    g.accounts = true
+    let line = Bot.new(g, HOME, 1, 1).s
+    let (twice, refused): (u64, u64) = (0, 0)
+    for seed in 0..1000u64 {
+        let (w, store) = (Bags { dice: std.rand.seeded(seed) }, blank())
+        g.guests.clear()
+        g.inside = 0
+        for t in 0..40u32 {
+            let uid = w.dice.below(4).to_u32() + 1
+            let was = w.inside.any({ p => p.0 == uid })
+            match w.dice.below(4) {
+                0 => { for i in 0..g.guests.len() { if g.guests[i].uid == uid { g.out_of_world(mut w, mut store, i) } } }
+                1 | 2 => {
+                    w.no = w.dice.below(4) == 0
+                    let no = w.no
+                    g.came += 1
+                    g.guests.push(Guest { from: HOME, share: HOME, session: line.clone(), login: .Some(Login { uid }), came: g.came })
+                    g.admit(mut w, mut store, g.guests.len() - 1, 1000)
+                    // Who was there stays when the newer one is refused.
+                    assert w.inside.any({ p => p.0 == uid }) == (was || !no)
+                    if was { if no { refused += 1 } else { twice += 1 } }
+                }
+                _ => {}
+            }
+            World.tick(mut w, mut g.server, mut store, t)
+            assert w.sum(store) == ALL_COINS && g.inside == w.inside.len()
+        }
+    }
+    assert twice > 1000 && refused > 1000
+}
+/// Two logins of one account, the older of them given up; the answers come `gap` ticks apart, or together, in either order. True: the newer one is inside.
+fn newer_wins(leaves: bool, first: u64, gap: u64) -> bool needs { std.tasks.Tasks } {
+    let (g, w) = (town(10, 10), Diary {})
+    g.accounts = true
+    let bots: Vec<Bot> = [Bot.new(g, HOME + 1, 9, 1)]
+    for k in 2..4u64 {
+        for t in 0..5u64 { turn(mut g, mut w, mut bots, 700 + k * 300 + t * 50) }
+        bots.push(Bot.new(g, HOME + k, 5, 1))
+    }
+    for t in 0..5u64 { turn(mut g, mut w, mut bots, 1900 + t * 50) }
+    // Whoever leaves gives their place in the list to the newest.
+    if leaves { bots[0].s.close("goodbye") }
+    for t in 0..10u64 { turn(mut g, mut w, mut bots, 2200 + t * 50) }
+    for k in [first, 5 - first] {
+        for v in mut g.guests { if v.from == HOME + k { v.login = .Some(Login { uid: 5, extra: [5, 0, 0, 0] }) } }
+        for t in 0..gap { turn(mut g, mut w, mut bots, 2800 + k * 100 + t * 50) }
+    }
+    for t in 0..4u64 { turn(mut g, mut w, mut bots, 3400 + t * 50) }
+    g.inside == 1 && bots[2].how() == .Some(GATE_IN) && bots[2].told.len() > 0 && !bots[2].told.any({ m => m.call == CALL_GATE && m.data[0] == GATE_TWICE }) && bots[1].told.any({ m => m.call == CALL_GATE && m.data[0] == GATE_TWICE })
+}
+test "of two logins of one account the newer one stays, whichever is answered first" {
+    provide { std.tasks.PoolTasks } { for leaves in [false, true] { for first in [2u64, 3] { for gap in [0u64, 2] { assert newer_wins(leaves, first, gap) } } } }
+}

@@ -206,7 +206,9 @@ function groups(items) {
   if (free.length) out.push({ title: 'Functions', items: free.sort((a, b) => b.use - a.use) }); const rest = [...types.values()].filter(x => !done.has(x.name)).sort((a, b) => b.use - a.use); if (rest.length) out.push({ title: 'More types', items: rest }); if (consts.length) out.push({ title: 'Constants', items: consts }); return out
 }
 /// As much as fits one reading, in characters.
-const dependency = p => Object.entries(read.deps[p.folders[0].split('/')[1]] ?? {}).sort((a, b) => b[1] - a[1])[0]?.[0] ?? (p.lib ? `Dep { name: "${p.name}", source: .Blood }` : `Dep { name: "${p.folders[0].split('/')[1]}" }`)
+const dependency = p => named(p.lib ? p.name : p.folders[0].split('/')[1], p.lib)
+/// How a package.blood names the package in that folder, with the capabilities it asks for: as most of ours do.
+export const named = (folder, lib = !!all().by[folder]?.lib) => Object.entries(all() && read.deps[folder] || {}).sort((a, b) => b[1] - a[1])[0]?.[0] ?? `Dep { name: "${folder}"${lib ? ', source: .Blood' : ''} }`
 /// Most letters of a package's list: with --more, and with --all.
 const PAGE = 5000, ALL = 6500
 const line = p => p.lib ? `a library of Blood that Bones uses` : p.folders.map(f => summary(f)).join('\n  and ')

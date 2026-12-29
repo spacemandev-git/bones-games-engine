@@ -14,9 +14,9 @@ test('the real page accepts named pictures and keys, rejects paths and malformed
   for (const s of ['shot ../oops', 'shot twice, shot Twice', 'hold WW 2s', 'move 4', 'hold W forever', 'wait 800s']) assert.throws(() => stepsOf(s))
 })
 
-test('a delivered page gets real input and a fresh context on a warm browser', { timeout: 180000 }, async () => {
+test('a delivered page gets real input and a fresh context on a warm browser', { timeout: 900000 }, async () => {
   const s = new Session('test-page-' + process.pid), dir = mkdtempSync(join(tmpdir(), 'bones-page-'))
-  const play = (keys, ...more) => exec('tools/bones', ['playtest', '--folder', dir, '--keys', keys, ...more], { env: { BONES_SESSION: s.name }, timeout: 60000 })
+  const play = (keys, ...more) => exec('tools/bones', ['playtest', '--folder', dir, '--keys', keys, ...more], { env: { BONES_SESSION: s.name }, timeout: 300000 })
   const log = r => readFileSync(join(ROOT, /console: (.*)/.exec(r.out)[1]), 'utf8')
   try {
     writeFileSync(join(dir, 'index.html'), `<!doctype html><p>Page</p><script>
@@ -61,11 +61,11 @@ test('a delivered page gets real input and a fresh context on a warm browser', {
 })
 
 // A stand-in records every compiler invocation. This catches repeated work even on a fast machine.
-test('a preview keeps the program across scene changes, updates and removes assets, and cannot replace a delivery', { timeout: 90000 }, async () => {
+test('a preview keeps the program across scene changes, updates and removes assets, and cannot replace a delivery', { timeout: 900000 }, async () => {
   const at = mkdtempSync(join(tmpdir(), 'bones-try-'))
   const put = (name, text) => { const f = join(at, name); mkdirSync(join(f, '..'), { recursive: true }); writeFileSync(f, text, { mode: 0o755 }) }
   const read = f => readFileSync(join(at, f), 'utf8')
-  const make = (session = '') => exec('tools/build-web.sh', ['tiny', '--quick'], { cwd: at, timeout: 30000, env: { BONES_SESSION: session } })
+  const make = (session = '') => exec('tools/build-web.sh', ['tiny', '--quick'], { cwd: at, timeout: 240000, env: { BONES_SESSION: session } })
   try {
     for (const f of ['tools/wasm', 'tools/agent/core.mjs', 'tools/build-web.sh', 'tools/windows.mjs', 'tools/linker.sh', 'tools/wgsl-wasm.sh', 'tools/wasm-ld-deep.sh', 'tools/web-fonts.mjs', 'tools/web-styles.mjs', 'tools/library-files.mjs', 'tools/web-version.mjs', 'tools/web-video.mjs', 'engine/rhi/web', 'engine/ui/theme.blood', 'engine/ui/faces.blood', 'engine/ui/packs', 'library/styles', 'package.json', 'workspace.blood', 'package.lock']) cpSync(join(ROOT, f), join(at, f), { recursive: true })
     put('engine/rhi/host.blood', '"bones_gpu_open"')

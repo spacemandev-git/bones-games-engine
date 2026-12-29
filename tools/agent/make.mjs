@@ -332,11 +332,17 @@ export const MAKE = {
     }
   },
   sound: {
-    about: 'Sounds made by the engine: list, render (a preset, .sfx file or words; report, spectrogram, --save .wav or .sfx), print (the recipe), analyse (a .wav, .qoa, .ogg or .mp3 file: loudness, length, clicks, silence).',
-    args: { do: act(['list', 'render', 'print', 'analyse'], 'what to do'), what: what('preset, .sfx file, words such as "heavy wooden door slams", or a sound file for analyse'), save: { ...SAVE, about: SAVE.about + ', .wav or .sfx' }, out: OUT },
+    about: 'Sounds made by the engine: list, render (a preset, .sfx file or words; report, spectrogram, --save .wav or .sfx), print (the recipe), analyse (a .wav, .qoa or .ogg file: loudness, length, clicks, silence, the seam of a loop), alike (how much sounds resemble each other), page (all .sfx files of a folder on one page to listen to and to mark).',
+    args: { do: act(['list', 'render', 'print', 'analyse', 'alike', 'page'], 'what to do'), what: what('preset, .sfx file, words such as "heavy wooden door slams", or a sound file for analyse; several with commas for alike; a folder for page'), save: { ...SAVE, about: SAVE.about + ', .wav or .sfx; for page .html' }, out: OUT },
     run: async (ctx, a) => {
       if (a.do === 'list') { const r = await program(ctx, 'studio', ['sound', 'list']); r.text = r.text.split('\n').join(', '); return answer(r) }
       const w = need(a, 'what', 'a preset, a file or words')
+      if (a.do === 'alike') return answer(await program(ctx, 'studio', ['sound', 'alike', w.split(',').map(s => { const f = s.trim(); return /\.(wav|ogg|qoa)$/i.test(f) ? inside(f, ROOT, 'sound') : source('sound', f) ?? f }).join(',')]))
+      if (a.do === 'page') {
+        const dir = inside(w, ROOT, 'folder'), list = existsSync(dir) && statSync(dir).isDirectory() ? readdirSync(dir).filter(f => f.endsWith('.sfx')).sort() : []
+        if (!list.length) throw new Refusal(`there is no .sfx file in ${w}`, 'name a folder, such as games/NAME/assets/sounds or library/sounds')
+        const to = saving(a.save ?? `build/sounds/${basename(dir)}.html`, '.html'); return answer(await program(ctx, 'studio', ['sound', 'page', list.map(f => join(dir, f)).join(','), rel(dir), to]), [], to)
+      }
       // The file to write stands behind --save; taken as words, `door.wav` would sound like anything.
       if (a.do !== 'analyse' && /^\S+\.(wav|ogg|mp3|qoa|flac|m4a)$/i.test(w)) throw new Refusal(`sound ${a.do} wants what is to be heard, not the name of a sound file: "${w}"`, existsSync(inside(w, ROOT, 'sound')) ? `bones sound analyse ${w} looks at that file; a new sound: bones sound render "heavy wooden door slams" --save build/door.wav` : `say it in words and give the file with --save: bones sound render "heavy wooden door slams" --save ${/\.wav$/i.test(w) ? /[/\\]/.test(w) ? w : 'build/' + w : 'build/door.wav'}`)
       const out = shot(ctx, 'sound', a.out)

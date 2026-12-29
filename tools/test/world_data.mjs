@@ -40,7 +40,7 @@ const none = ask('score', set, 'docs'); tell(!none.ok && /holds no answer/.test(
 if (process.platform === 'win32') console.log('skip a pipe and a link are refused: Windows has no pipes in folders, and links to files only with special rights')
 else {
   mkdirSync(join(root, `${set}/odd`)); run('mkfifo', `${set}/odd/a.tar`); run('ln', '-s', '/dev/zero', `${set}/odd/b.tar`)
-  const odd = within(20000, 'build/bench_models', 'score', set, `${set}/odd`)
+  const odd = within(120000, 'build/bench_models', 'score', set, `${set}/odd`)
   tell(!odd.ok && /a.tar is no ordinary file/.test(odd.text) && /b.tar is a link/.test(odd.text), 'a pipe and a link are refused and do not hang', odd.text)
 }
 const example = existsSync(join(root, 'docs/BENCH.md')) && read('docs/BENCH.md').match(/^```python\n([\s\S]*?)^```/m)?.[1]

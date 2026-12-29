@@ -71,7 +71,7 @@ async function quick() {
       const put = (from, to) => { mkdirSync(dirname(to), { recursive: true }); copyFileSync(from, to) }
       for (const f of files(assets)) {
         const name = relative(assets, f)
-        if (['game.wasm', 'game.threads.wasm', 'wgsl.wasm'].includes(name)) throw Error(name + ' is reserved for the browser build')
+        if (['game.wasm', 'wgsl.wasm'].includes(name)) throw Error(name + ' is reserved for the browser build')
         put(f, join(dir, name))
       }
       for (const f of extra) put(f, join(dir, f))
@@ -79,7 +79,7 @@ async function quick() {
       for (const f of ['webgl.js', 'perf.js', 'perf-overlay.js']) put('engine/rhi/web/' + f, join(dir, f))
       const host = readFileSync('engine/rhi/web/host.js', 'utf8').replace(/^const THREADS = true/m, 'const THREADS = false')
       writeFileSync(dir + '/host.js', packed(host, existsSync(dir + '/game.pack')))
-      writeFileSync(dir + '/index.html', paint(readFileSync('engine/rhi/web/index.html', 'utf8').replace('{const THREADS=true,', '{const THREADS=false,'), join(ROOT, 'games', g)))
+      writeFileSync(dir + '/index.html', paint(readFileSync('engine/rhi/web/index.html', 'utf8'), join(ROOT, 'games', g)))
     }
     const compile = async () => {
       const imports = join(ROOT, dir + '.imports')
@@ -108,7 +108,7 @@ async function quick() {
 console.error(warn)
 await lock('quick-' + dir, async () => {
   try { await quick() } catch (e) {
-    for (const f of [mark, dir + '/game.wasm', dir + '/game.threads.wasm', dir + '/index.html']) rmSync(f, { force: true })
+    for (const f of [mark, dir + '/game.wasm', dir + '/index.html']) rmSync(f, { force: true })
     console.error(e.message); process.exitCode = 1
   }
 })

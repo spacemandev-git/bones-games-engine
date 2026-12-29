@@ -8,7 +8,7 @@ import { start, Link, forget, wholeLog, remedy, logged } from './link.mjs'
 import { troubles } from './shaders.mjs'
 import { mistakes, problems } from './told.mjs'
 import { compile, fromFile, isFile, toFile, keyName, padName, EV, chunks, shown } from './script.mjs'
-import { Lab, Run, EVERY, PAD, AXIS, SIZE, heldAt, released, onPad } from './lab.mjs'
+import { Lab, Run, EVERY, PAD, AXIS, SIZE, released, onPad } from './lab.mjs'
 import { suspicious, load, save, sheet } from './png.mjs'
 import { browse } from './browser.mjs'
 
@@ -267,7 +267,7 @@ export class Pilot {
       if ((ended || left !== null && left > this.least) && ++this.lost <= this.w.losses) { await this.back(run().t - 180 * this.lost); await run().step(12 * this.lost); this.least = this.rest(goal); this.vain = 0; trail = []; bumps = []; continue }
       // Sent back to a start or a checkpoint: something here is deadly.
       const was = trail.at(-1); if (was && p && Math.hypot(p[0] - was.p[0], p[1] - was.p[1], p[2] - was.p[2]) > Math.max(3, this.m.speed * (run().t - was.t) * 5) && ++this.w.falls < 40) { if (await this.leap(trail, find)) { trail = []; bumps = []; continue } const again = await this.retreat(trail); deadly.add(key(...again)); trail = []; bumps = []; continue }
-      const bad = hazard(this.w, s); if (bad) { if (bad.kind === 'fell out of the world' && await this.leap(trail, find)) { trail = []; bumps = []; continue } const again = await this.recover(bad, trail, cell); if (!again) return { stop: true, why: bad.text }; deadly.add(key(...again)); trail = []; bumps = []; continue }
+      const bad = hazard(this.w, s); if (bad) { if (bad.kind === 'fell out of the world' && await this.leap(trail, find)) { trail = []; bumps = []; continue } const again = await this.recover(bad, trail); if (!again) return { stop: true, why: bad.text }; deadly.add(key(...again)); trail = []; bumps = []; continue }
       if (!target) { if (await this.anew(find)) { trail = []; bumps = []; continue } return { why: 'its marker disappeared' } }
       if (!this.walks && first && mark && (this.drives || keepsAhead(first, p, mark, target))) return { ahead: true }
       if (!clock(run(), target)) return { why: `not there after ${secs(limit)} of trying` }
@@ -281,7 +281,7 @@ export class Pilot {
       const path = way ? [] : route(p, target, cell, key, blocked, deadly, this.w.bounds)
       if (!path) { if (++cleared > 2) return { why: `every way there is blocked; closest ${near.toFixed(1)} m` }; blocked.clear(); continue }
       const free = to => { const n = Math.hypot(to[0] - p[0], to[1] - p[2]) || 1, u = (to[0] - p[0]) / n, v = (to[1] - p[2]) / n; for (let k = 0; k < n; k += cell * 0.4) for (const e of [-0.35, 0, 0.35]) { const c = key(p[0] + u * k - v * e * cell, p[2] + v * k + u * e * cell); if (blocked.has(c) || deadly.has(c)) return false } return true }
-      const to = way ? [way[0], way[2]] : path.length < 3 ? [target[0], target[2]] : path.slice(2, 6).findLast(free) ?? path[1], from = { t: run().t, p }, keys = await this.go(to); trail.push(from); if (trail.length > 400) trail.shift()
+      const to = way ? [way[0], way[2]] : path.length < 3 ? [target[0], target[2]] : path.slice(2, 6).findLast(free) ?? path[1], from = { t: run().t, p }; await this.go(to); trail.push(from); if (trail.length > 400) trail.shift()
       const old = trail.at(-5); if (!old || old.t < (bumps.at(-1)?.t ?? -1)) continue
       const q = run().state.player; if (!q || q.includes(null) || flat(old.p, q) > this.m.speed * (run().t - old.t) * (way ? 0.1 : 0.3)) continue   // the game's own way may be slow: pushing something, or wading
       // Something is in the way. Over it, or around it?
@@ -387,7 +387,7 @@ export class Pilot {
     return any
   }
   /// Reports a hazard, then takes the run back to before it and remembers the place.
-  async recover(bad, trail, cell) {
+  async recover(bad, trail) {
     this.w.report(bad.kind, bad.text, this.run.history, bad.hint, this.run.state); if (bad.kind !== 'fell out of the world' || ++this.w.falls > 14) return null
     return this.retreat(trail)
   }
