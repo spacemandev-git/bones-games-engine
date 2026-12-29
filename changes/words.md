@@ -9,4 +9,6 @@
 - `sculpt`: `rot=` turns every shape round its middle, not only `ball`, `box` and `hoop`.
 - `sculpt`: `torn=0.02` on `outline`, `slab`, `inset`, `raise` and `paint` bites into the edge as of torn sheet.
 - `sculpt`: `part NAME MATERIAL loose` is meant to touch nothing, and the look no longer complains of it.
+- `sculpt`: creatures move. `leg a arm fore paw` makes a leg of three joints, on both sides at once; `gait walk time=1 stride=0.3 duty=0.6 lift=0.08` lets the legs step, two in turn, four at a trot, six by threes, or as `order=` says; `clip attack 1.1` tells moments below it, such as `0.5! head=(-16,0,0) a_r=(0,0.25,-0.2)`. Feet hold on to their places while the body moves, and a foot that would slide is told with its line. The clips are in the `.glb` at every level; `anim.Own` plays them by name.
+- `sculpt look --clip "attack 0.5"` shows that moment of a clip.
 - `model.View` has `fov`, the lens in degrees, and `far`, how far off the camera stands; `model.Scene.near` tells from where a lens sees all of a model.
