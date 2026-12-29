@@ -57,3 +57,95 @@ test "an exported animal faces +Z too" {
     let now = gltf.read(file_of(m)?, gltf.Options {})?.model
     assert standing(now, "head")?.z > standing(now, "tail1")?.z + 0.3
 }
+
+/// The levels of somebody in a .glb file and in a kept one, and how many joints each has: "3 levels, 3 kept".
+fn levels_told(name: str) -> str fails { cast.Bad, gltf.Error } {
+    let c = cast.build(name, cast.recipe(name)?, cast.Options {})?
+    let file = levels_of(c, ["wave"])?
+    for q in gltf.check(file, []) { if q.error { return "${q.at} ${q.message}" } }
+    let levels: Vec<geo.Model> = []
+    for l in 0..gltf.levels(file)? { levels.push(gltf.read(file, gltf.Options { level: l })?.model.clone()) }
+    let a = cast.adopt_lods(levels, name, cast.Adopt {})?
+    let same = true
+    for i in 0..a.cast.models.len() {
+        let (x, y) = (0u64, 0u64)
+        for g in c.models[i].meshes { x += g.triangle_count() }
+        for g in a.cast.models[i].meshes { y += g.triangle_count() }
+        same = same && x == y && a.cast.models[i].skeletons[0].joints.len() == a.cast.rig.len()
+    }
+    let back = kept_in(cast.keep(a.cast.clone(), a.moves, asset.Compact {}))?
+    "${a.cast.models.len()} levels, ${back.cast.models.len()} kept, ${back.moves.len()} move${if same { "" } else { ", other triangles" }}"
+}
+test "a person with three levels goes into a file, is taken in and kept with all of them" { assert levels_told("ranger")? == "3 levels, 3 kept, 1 move" }
+test "a text with recipes of one's own gives moves by their names, or says which one is wrong" {
+    let rig = cast.build("ranger", cast.recipe("ranger")?, cast.Options {})?.rig
+    let got = told_in(rig, "=== bow\n0 idle; 0.5 spine lean 40; 1 idle\n=== salute\n0 idle; 0.4 arm_r up 80; 2 idle")?
+    assert [m.name.clone() for m in got.moves] == ["bow", "salute"] && (got.moves[1].duration - 2.0).abs() < 0.01
+    let why = try {
+        let _ = told_in(rig, "=== bow\n0 idle; 0.5 spine leen 40")?
+        ""
+    } catch { cast.Bad { why } => why }
+    assert why.starts_with("bow: ") && why.contains("leen")
+}
+/// Somebody of ours in three levels, as a file has them.
+fn three_levels() -> Vec<geo.Model> fails { cast.Bad } {
+    let c = cast.build("scout", "look facet\nbody height=1.7\nhair cut=crop\nwear tunic", cast.Options {})?
+    [m.clone() for m in c.models]
+}
+/// Writes down what is drawn.
+struct Drawn { models: Vec<u32> = [], joints: Vec<u64> = [], tints: Vec<(u32, u32, math.Vec4)> = [] }
+impl geo.Crowd for Drawn {
+    fn push_skinned(mut b: Self, model: u32, _m: math.Mat4, joints: [math.Mat4]) {
+        b.models.push(model)
+        b.joints.push(joints.len())
+    }
+    fn push_posed(mut b: Self, model: u32, _m: math.Mat4, _nodes: [math.Mat4], _weights: [Vec<f32>]) { b.models.push(model) }
+    fn tint(mut b: Self, model: u32, material: u32, tint: math.Vec4) { b.tints.push((model, material, tint)) }
+    fn dye(mut _b: Self, _model: u32, _m: geo.Model) {}
+}
+test "a store loads a kept figure, and an actor of it shows each level at its distance" {
+    provide { plat.Plat, std.sys.Host } {
+        let a = cast.adopt_lods(three_levels()?, "scout", cast.Adopt {})?
+        let _ = (try std.sys.Fs.make_dir_all("build/agent")).is_ok()
+        std.sys.Fs.write("build/agent/scout.cast", cast.keep(a.cast.clone(), a.moves, asset.Compact {}))?
+        let store = asset.Store.new(asset.StoreDesc { pack: "", slice_ms: 1000.0 })
+        let h = store.load("build/agent/scout.cast")
+        let early = cast.from_store(store, h)?
+        assert early is .None
+        store.wait()
+        let o = cast.from_store(store, h)?.get()?
+        while !o.step()? {}
+        let who = cast.Actor.on(o.finish().cast.clone(), [7, 8, 9])
+        who.tick(cast.Act {}, 1.0 / 60.0) { _x, _z => 0.0 }
+        let seen = Drawn {}
+        for far in [2.0f32, 14.0, 40.0] { who.draw(mut seen, math.Vec3.new(0.0, 1.0, far)) }
+        assert seen.models == [7, 8, 9]
+        for n in seen.joints { assert n == who.cast.rig.len() }
+        let lost = store.load("build/agent/nobody.cast")
+        store.wait()
+        let why = try {
+            let _ = cast.from_store(store, lost)?
+            ""
+        } catch { cast.Bad { why } => why }
+        assert why.contains("not found")
+    }
+}
+test "an actor wears a colour of its own on one material, at every distance, and a wrong name says which there are" {
+    let levels = three_levels()?
+    for m in mut levels { m.material_names = ["m${i}" for i in 0..m.materials.len()] }
+    let who = cast.Actor.on(cast.adopt_lods(levels, "scout", cast.Adopt {})?.cast.clone(), [7, 8, 9])
+    who.tick(cast.Act {}, 1.0 / 60.0) { _x, _z => 0.0 }
+    let red = math.Vec3.new(1.0, 0.2, 0.2)
+    who.tint("m0", red)?
+    let seen = Drawn {}
+    for far in [2.0f32, 14.0, 40.0] { who.draw(mut seen, math.Vec3.new(0.0, 1.0, far)) }
+    assert seen.tints == [(7, 0, red.extend(1.0)), (8, 0, red.extend(1.0)), (9, 0, red.extend(1.0))]
+    who.tint("m0", math.Vec3.ONE)?
+    who.draw(mut seen, math.Vec3.new(0.0, 1.0, 2.0))
+    assert seen.tints.len() == 3
+    let why = try {
+        who.tint("coat", red)?
+        ""
+    } catch { cast.Bad { why } => why }
+    assert why.contains("coat") && why.contains("m0")
+}

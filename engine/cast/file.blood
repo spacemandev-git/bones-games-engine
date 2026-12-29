@@ -1,0 +1,65 @@
+/// A character as one file that a game loads: its levels, its pictures and the moves it brought along.
+namespace cast
+
+/// What `Opening.finish` gives.
+pub struct Kept {
+    pub cast: Cast
+    /// For `Actor.play_clip` and `Actor.hold_clip`.
+    pub moves: Vec<anim.Anim> = []
+}
+/// What lies in the file beside the pictures; `pictures` says for each level which of them it wears.
+@derive(kept.Data) struct Inside { cast: Cast, moves: Vec<anim.Anim>, pictures: Vec<Vec<u32>> }
+
+/// A character as bytes to save among the assets of a game, as `suit.cast`: above all one from `adopt` or `adopt_lods`, which then costs the game no
+/// reading of a model and no fitting of a skeleton. Every picture is in it once, however many levels wear it. The file is for this version of Bones, and
+/// another one says so when it opens it. `bones character keep FILE.glb` writes one; `from_store` and `open` read it.
+pub fn keep(move c: Cast, moves: [anim.Anim], o: asset.Compact) -> Vec<u8> {
+    let (all, pictures): (Vec<geo.Image>, Vec<Vec<u32>>) = ([], [])
+    for worn in c.strip() {
+        let own: Vec<u32> = []
+        for t in worn {
+            let at = all.len()
+            for i in 0..all.len() { if all[i].w == t.w && all[i].h == t.h && all[i].srgb == t.srgb && all[i].pixels.view_of() == t.pixels.view_of() && all[i].ktx.view_of() == t.ktx.view_of() { at = i } }
+            if at == all.len() { all.push(t.clone()) }
+            own.push(at.to_u32())
+        }
+        pictures.push(own)
+    }
+    let p = asset.Packer {}
+    p.add("version", .Text, std.bytes.of_str(kept.ENGINE), [])
+    p.add("figure", .Bytes, kept.write(Inside { cast: c, moves: moves.to_vec(), pictures }), [])
+    for i in 0..all.len() { p.add("picture_$i", .Image, asset.encode_image(all[i], o), []) }
+    p.finish()
+}
+
+/// A kept character being read, a picture at a time, so that a game goes on meanwhile: `while !o.step()? {}` does it at once.
+pub struct Opening { pack: asset.Pack, inside: Inside, pictures: Vec<geo.Image> = [] }
+/// Begins to read what `keep` wrote.
+pub fn open(bytes: [u8]) -> Opening fails { Bad } {
+    if !held.packs() { fail Bad { why: held.missing("kept figures") } }
+    let pack = asset.Pack.open(bytes.to_vec()) catch { asset.Error { .. } => { fail Bad { why: "this is no kept figure, or a part of one: make it with `bones character keep FILE.glb`" } } }
+    let by = std.text.from_utf8_lossy(entry(pack, "version")?)
+    if by != kept.ENGINE { fail Bad { why: "the figure was kept by Bones ${by}, and this is ${kept.ENGINE}: keep it again, `bones character keep FILE.glb`" } }
+    let inside = kept.read<Inside>(entry(pack, "figure")?) ?? fail Bad { why: "the figure was kept by another build of Bones: keep it again, `bones character keep FILE.glb`" }
+    if inside.cast.models.is_empty() || inside.pictures.len() != inside.cast.models.len() { fail Bad { why: "the kept figure has no levels: keep it again, `bones character keep FILE.glb`" } }
+    Opening { pack, inside }
+}
+fn entry(p: asset.Pack, name: str) -> Vec<u8> fails { Bad } { p.read(name) catch { asset.Error { message } => { fail Bad { why: "the kept figure cannot be read: $message" } } } }
+/// Unpacks one more picture; true once all are there.
+pub fn Opening.step(mut o: Opening) -> bool fails { Bad } {
+    // Beside the pictures lie the figure and the version.
+    let all = o.pack.entries.len() - 2
+    if o.pictures.len() < all {
+        let bytes = entry(o.pack, "picture_${o.pictures.len()}")?
+        o.pictures.push(asset.decode_image(bytes, 1_073_741_824) catch { asset.Error { message } => { fail Bad { why: "a picture of the kept figure cannot be read: $message" } } })
+    }
+    o.pictures.len() >= all
+}
+/// Share of the pictures that are there, 0..1.
+pub fn Opening.progress(o: Opening) -> f32 { (o.pictures.len() + 1).to_f32() / (o.pack.entries.len() - 1).to_f32() }
+/// The character, once `step` has said true: for `Actor.new`.
+pub fn Opening.finish(move o: Opening) -> Kept {
+    let (worn, all) = (o.inside.pictures, o.pictures)
+    for i in 0..worn.len() { o.inside.cast.models[i].textures = [all[k.to_u64()].clone() for k in worn[i] if k.to_u64() < all.len()] }
+    Kept { cast: move o.inside.cast, moves: move o.inside.moves }
+}
