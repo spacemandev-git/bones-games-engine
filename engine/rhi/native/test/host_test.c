@@ -205,6 +205,12 @@ static void not_drawn(void) { setenv("BONES_GPU", "none", 1); setenv("BONES_DRAW
 // Whoever starts a game learns from its status that it could not open: without a graphics card, and without a screen.
 static void unopened(void) { for (int screen = 0; screen < 2; screen++) { pid_t p = fork(); int st = 0; if (!p) { setenv("BONES_GPU", "none", 1); setenv("BONES_HEADLESS", screen ? "1" : "0", 1); setenv("SDL_VIDEO_DRIVER", "nothing", 1); if (!bones_plat_open(S("test"), 64, 64, 0)) _exit(0); exit(0); }
   waitpid(p, &st, 0); CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 69); } }
+// Who closes the window while the game still loads ends it at once; other events wait for the game, and after its first picture it hears of the wish to leave itself.
+static int left(int shown) { pid_t p = fork(); int st = 0; if (!p) { phone(0); if (shown) bones_plat_present(); SDL_Event k = { .key = { .type = SDL_EVENT_KEY_DOWN, .scancode = SDL_SCANCODE_A, .down = true } }, q = { .type = SDL_EVENT_QUIT }; uint32_t o[384];
+    SDL_PushEvent(&k); SDL_Delay(60); bones_plat_making(); int heard = 0; for (uint32_t i = 0, n = bones_plat_poll(o, N(o)); i < n; i++) heard |= o[i * 6] == 1 && o[i * 6 + 1] == SDL_SCANCODE_A; if (!heard) _exit(3);
+    SDL_PushEvent(&q); SDL_Delay(60); bones_plat_making(); for (uint32_t i = 0, n = bones_plat_poll(o, N(o)); i < n; i++) if (o[i * 6] == 9) _exit(4); _exit(5); }
+  waitpid(p, &st, 0); return WIFEXITED(st) ? WEXITSTATUS(st) : -1; }
+static void left_while_loading(void) { CHECK(left(0) == 0); CHECK(left(1) == 4); }
 #endif
 #ifdef _WIN32
 // Whoever asks for Direct3D 12 gets a card that makes what the engine's shaders need, be it through Vulkan.
@@ -350,7 +356,7 @@ static const struct { const char *name; void (*run)(void); const char *env; } CA
   { "leaving", leaving },
 #endif
 #ifndef _WIN32 // These need fork, links between files, a Unix socket, or functions of SDL that its DLL keeps to itself.
-  { "fingers", fingers }, { "trackpad", trackpad }, { "keyboard_waits", keyboard_waits }, { "keyboard_at_once", keyboard_at_once }, { "start_picture", start_picture }, { "start_picture_ends", start_picture_ends }, { "start_picture_none", start_picture_none }, { "sent_away", sent_away }, { "sound_hangs", sound_hangs }, { "sound_late", sound_late }, { "sound_healthy", sound_healthy }, { "files", files }, { "released", released }, { "unopened", unopened }, { "link_lines", link_lines },
+  { "fingers", fingers }, { "trackpad", trackpad }, { "keyboard_waits", keyboard_waits }, { "keyboard_at_once", keyboard_at_once }, { "start_picture", start_picture }, { "start_picture_ends", start_picture_ends }, { "start_picture_none", start_picture_none }, { "sent_away", sent_away }, { "sound_hangs", sound_hangs }, { "sound_late", sound_late }, { "sound_healthy", sound_healthy }, { "files", files }, { "released", released }, { "unopened", unopened }, { "link_lines", link_lines }, { "left_while_loading", left_while_loading },
 #endif
 #ifdef _WIN32
   { "direct3d", direct3d, "BONES_BACKEND=dx12" },

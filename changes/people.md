@@ -8,6 +8,12 @@
 - `gaze off` in the head of a recipe: head and eyes belong to the move while it plays, and `Actor.look` waits.
 - `bones character film WHO --move moves.txt:NAME`: films recipes of your own. `--stop SECONDS` ends the move there, so that the last part of a `loop` is seen.
 - `bones character`: several files with commas, as in `sheet a.glb,b.glb`.
+- `face female=0..1`: how far a natural face has a woman's form. `face taper`, `arch` and `throat`: a face that narrows to the chin, brows that rise, a slim neck, for everybody in `look real`.
+
+### Changed
+- `look real` with `sex=female` has a woman's face: full cheeks, a short round chin, open eyes, a short nose, a slimmer neck, a round hairline. Until now it was nearly a man's. Girls grow into it. `face female=0` keeps the old one. People without `sex=female`, and those in flat planes or painted, stay as they were.
+- `hair crop` on such a woman is parted at the side, fuller and a little longer. Numbers in the recipe win.
+- Necklines and collars lie close to a slim throat.
 
 ### Fixed
 - `cast.adopt`: a file whose finger joints are called `fingers` or `curl`, as Bones writes them, comes back with all fingers. The middle one stayed straight.

@@ -8,7 +8,7 @@ import { members, needed } from './alone.mjs'; import { sources } from '../wasm/
 import { signature } from './docs.mjs'
 import { near, named } from './api.mjs'
 import { tuneScene, tuneStarter } from './gameplay.mjs'
-import { writeEmpty, writeOutside } from './empty.mjs'
+import { onMoon, writeEmpty, writeOutside } from './empty.mjs'
 import { habit, like } from './habits.mjs'
 
 const BLOOD = join(ROOT, 'tools/blood')
@@ -221,11 +221,11 @@ export function room(name) {
   if (!existsSync(at)) { if (existsSync(join(HOME, 'package.blood'))) throw new Refusal(`${to} would lie inside the game ${HOME}`, 'begin beside it'); mkdirSync(to, { recursive: true }); symlinkSync(to, at, 'junction'); relink() }
   writeOutside(to, name); return to
 }
-/// Copies games/start_KIND, or without a kind games/starter with engine/agent wired in, under a new name. `empty`: a game of that kind with nothing in it yet; `walk`: 'click' for a shared world without keys.
-export function create(name, kind, settings = [], lighting = [], empty = false, walk) {
+/// Copies games/start_KIND, or without a kind games/starter with engine/agent wired in, under a new name. `empty`: a game of that kind with nothing in it yet; `walk`: 'click' for a shared world without keys; `moon`: that empty game lies on a moon.
+export function create(name, kind, settings = [], lighting = [], empty = false, walk, moon = false) {
   if (kind !== undefined) kind = kindOf(kind)
   const to = room(name), take = (from, but = /^$/) => { for (const f of files(from)) if (!but.test(basename(f)) && !/^assets[\\/]grafts[\\/]/.test(relative(from, f))) copy(f, join(to, relative(from, f))) } // grafts were made for that game, not for this one
-  if (empty) { writeEmpty(to, name, kind ?? kindOf(kind), t => tuneScene(t, lighting), walk); return rel(to) }
+  if (empty) { writeEmpty(to, name, kind ?? kindOf(kind), t => tuneScene(moon ? onMoon(t) : t, lighting), walk); return rel(to) }
   if (kind !== undefined) {
     const old = 'start_' + kind, word = new RegExp(`\\b${old}(?=\\b|_tests\\b)`, 'g')
     const source = settings.length && tuneStarter(readFileSync(join(ROOT, 'games', old, old + '.blood'), 'utf8'), settings)
