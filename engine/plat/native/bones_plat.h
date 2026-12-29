@@ -20,5 +20,7 @@ void bones_plat_card_idle(void (*idle)(void));
 void bones_plat_card_wait(int (*wait)(float share, float density, const uint8_t *own, int w, int h));
 // Whoever can follow the picture into another window says how: with `window` NULL the old one goes, and nothing is shown until the next call brings one. 0 when that went well.
 void bones_plat_card_move(int32_t (*move)(uint32_t kind, void *display, void *window));
+// Android takes a window away on a thread of its own, and waits there while somebody holds it (window_android.h). `hold` gives the number of the window that is there, 0 for none; `let` follows in any case.
+uint32_t bones_window_hold(void); void bones_window_let(void);
 // For films, engine/video/native/film.c: where a file of the game really lies, and how many samples the sound device holds that `queued` does not count.
 int bones_plat_asset_at(const uint8_t *p, size_t n, char *o, size_t cap); uint32_t bones_plat_audio_late(void);

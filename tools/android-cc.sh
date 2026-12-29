@@ -23,6 +23,6 @@ while read -r f flags; do
   [ -n "$(find "$n" -newer "$0" 2>/dev/null)" ] && [ -z "$(find "$(dirname "$f")" "$BONES_ANDROID_C" -newer "$n" 2>/dev/null | head -n 1)" ] || "$cc" --target=aarch64-linux-android28 -fPIC -fvisibility=hidden $flags -c "$f" -o "$n"
   objects="$objects $n"
 done < "${BONES_ANDROID_C:-/dev/null}"
-printf '{ global: SDL_main; local: *; };\n' > "$o/names.ver"
+printf '{ global: SDL_main; Java_bones_*; local: *; };\n' > "$o/names.ver"
 # shellcheck disable=SC2086 # the folder of a build has no spaces: tools/agent/android.mjs sees to it
 exec "$cc" "$@" $objects -shared -Wl,-soname,libmain.so -Wl,--version-script="$o/names.ver" -Wl,--no-undefined -Wl,--wrap=dlsym ${BONES_ANDROID_LIBS:-} "$wgpu/lib/libwgpu_native.a" "$sdl/lib/libSDL3.so" -landroid -lmediandk -llog -lm -ldl
