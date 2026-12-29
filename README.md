@@ -115,7 +115,7 @@ All five are made the same way: you say it in words, the agent writes it, looks 
 ## Quick start
 
 You need macOS on Apple silicon with Xcode's command line tools, Node 20.14 or newer, `cmake`, and LLVM's `lld` for browser builds: `brew install node cmake lld`.
-On Linux: Clang 16 or newer, Node 20.14 or newer, `cmake`, `make`, `lld` 23 for browser builds, `zip` for releases, a Vulkan driver, and the development packages of X11 or Wayland and of sound. On Debian and Ubuntu, before you begin:
+On Linux: Clang 16 or newer, Node 20.14 or newer, `cmake`, `make`, `lld` 23.1.8 or newer for browser builds, `zip` for releases, a Vulkan driver, and the development packages of X11 or Wayland and of sound. On Debian and Ubuntu, before you begin:
 
 ```sh
 sudo apt install git curl clang lld cmake make unzip zip xz-utils binutils pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libudev-dev libdbus-1-dev
