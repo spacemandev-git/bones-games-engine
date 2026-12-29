@@ -1,7 +1,7 @@
 // node --test tools/agent/test/telemetry.test.mjs: what games tell is taken on this machine alone, checked, said in words and summed up rightly, also from the files of a Collector. No game is built.
 import { test } from 'node:test'; import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'; import { spawn, spawnSync } from 'node:child_process'; import { tmpdir } from 'node:os'; import { join } from 'node:path'
-import { ROOT, Session, alive, sleep } from '../core.mjs'; import { Runs, start } from '../link.mjs'; import { tellOption } from '../tell.mjs'; import { Spread, Sum, faults, report, words } from '../telemetry.mjs'; import { receive } from '../../telemetry.mjs'; import { named } from '../../web-settings.mjs'
+import { ROOT, Session, alive, sleep } from '../core.mjs'; import { Runs, start } from '../link.mjs'; import { closed, tellOption } from '../tell.mjs'; import { Spread, Sum, faults, report, words } from '../telemetry.mjs'; import { receive } from '../../telemetry.mjs'; import { named } from '../../web-settings.mjs'; import { installed } from '../../browser.mjs'
 import { game } from './letters.mjs'
 
 const summed = (...letters) => { const s = new Sum(); for (const [p, x] of letters) { assert.deepEqual(faults(p, x), []); s.take(p, x) } return s }, one = s => { const l = s.results(); assert.equal(l.length, 1); return l[0] }
@@ -79,5 +79,13 @@ test('--tell stays in front, says what comes, and ends with the game, or ends th
 })
 test('--tell with a file leaves the game running and fills the file', nix, folder(async d => {
   const file = join(d, 'deep/out.jsonl'), r = await ran(false, file, {}, async ([run]) => { for (let i = 0; !readFileSync(file, 'utf8') && i < 500; i++) await sleep(20); assert.ok(alive(run.pid)) }); assert.match(r.text, /is running\nwhat it tells goes to .*out\.jsonl/); assert.match(readFileSync(file, 'utf8'), /^\{"resourceLogs".*\}\n$/)
+}))
+// A page that stands in for a game: it answers its link, and when it has to quit it sends a last letter, a moment later as a busy page does.
+test('a web run that is stopped has told its last letter before the browser goes', { skip: !installed() || process.platform === 'win32' }, folder(async d => {
+  const [path, x] = game('town', { run: 'a' }).logs(['died', { level: 3 }]), at = await receive({ port: 0 }), session = new Session(`test-tell-web-${process.pid}`); writeFileSync(join(d, 'index.html'), `<!doctype html><canvas></canvas><script type="module">
+    const link = { in: [], todo: [], hold: false }, to = new URLSearchParams(location.search).get('BONES_TELL'); window.bones = { frames: 9, busy: () => false, errors: () => 0, device: {}, link }
+    setInterval(() => { window.bones.frames++; for (const l of link.in.splice(0)) { const [n, verb] = l.split(' '); link.send('{"id":' + n + ',"ok":true}'); if (verb === 'quit' && n > 0) setTimeout(() => fetch(to + '${path}', { method: 'POST', headers: { 'content-type': 'application/json' }, body: ${JSON.stringify(JSON.stringify(x))} }), 60) } }, 10)
+  </script>`)
+  try { const p = start(session, 'agent_demo', { web: d, env: { BONES_TELL: at.url } }); Runs.keep(session, p.r); await closed(p.r); Runs.stop(session, p.r); await p.exited; assert.equal(at.letters, 1) } finally { for (const r of Runs.list(session)) Runs.stop(session, r); at.close(); rmSync(session.dir, { recursive: true, force: true }) }
 }))
 test('--tell takes a file only when the next word looks like one', () => { const op = { args: { game: { type: 'string', pos: 0 }, window: { type: 'boolean' } }, run() {} }; tellOption({ run: op }); const v = op.args.tell.value; for (const f of ['out.jsonl', 'build/told', '../x']) assert.ok(v.test(f), f); for (const f of ['my_game', '--window', '']) assert.ok(!v.test(f), f) })

@@ -66,6 +66,7 @@ service:
     metrics: *all
     traces: *all
 ```
+- **The last letter**: a closed tab still sends what waits. A browser that is ended as a whole may not, so up to a minute can be missing.
 - **HTTPS** is the work of a web server in front, which hands `https://tell.example.org` on to `127.0.0.1:4318`. It has to let the header `Access-Control-Expose-Headers: Retry-After` through, or a browser cannot read how long to wait when you are busy.
 - **Addresses of players**: this Collector writes none down. The web server in front does in most setups: switch its access log off for this address, or cut the addresses.
 - **Delete what is old**, every day: `find /var/lib/told -name '*.jsonl' -mtime +90 -delete`
