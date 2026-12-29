@@ -60,7 +60,14 @@ pub struct Game {
     near: f32 = 1.0
     move_at: u64 = 0
     ticks: u32 = 0
+    /// In a browser: the files that the tool has laid down for this run. The work begins when all are here.
+    given: Vec<Given> = []
+    begun: bool = false
+    /// A picture on its way from the graphics card, in a browser.
+    reading: Option<Reading> = Option.None
 }
+pub struct Given { name: str, ticket: u32, bytes: Vec<u8> = [], here: bool = false }
+@derive(Copy) pub struct Reading { from: rhi.Buffer, ticket: u32 }
 const NOTHING: u32 = 4294967295
 fn setting(name: str, d: str) -> str needs { plat.Plat } { app.env(name) ?? d.clone() }
 fn number(s: str, d: f32) -> f32 { (std.num.parse_f64(s) ?? d.to_f64()).to_f32() }
@@ -86,9 +93,37 @@ fn recipes(text: str, name: str) -> Vec<(str, str)> {
     if !lines.trim().is_empty() { out.push((title.clone(), lines.clone())) }
     out
 }
-fn file(path: str) -> str needs { plat.Plat } {
-    let .Some(b) = app.load_now(path) else { return "" }
+/// A file that is there now: on this machine, or among those given.
+fn read(given: [Given], path: str) -> Option<Vec<u8>> needs { plat.Plat } {
+    if given.is_empty() { return app.load_now(path) }
+    for f in given { if f.name == path && f.here { return .Some(f.bytes.clone()) } }
+    .None
+}
+fn file(given: [Given], path: str) -> str needs { plat.Plat } {
+    let .Some(b) = read(given, path) else { return "" }
     std.text.from_utf8(b) ?? ""
+}
+/// Whether all that was given is here, or will never come.
+fn Game.brought(mut g: Game) -> bool needs { plat.Plat } {
+    let all = true
+    for f in mut g.given {
+        if f.ticket == NOTHING { continue }
+        let size = plat.Plat.file_size(f.ticket)
+        if size == -1 {
+            all = false
+            continue
+        }
+        f.bytes = Vec.filled(std.num.max(size, 0).to_u64(), 0u8)
+        let _ = plat.Plat.file_read(f.ticket, mut f.bytes)
+        f.here = size >= 0
+        f.ticket = NOTHING
+    }
+    all
+}
+/// All is done. A page stays open, so there the tool is told by a word.
+fn Game.over(mut g: Game) needs { plat.Plat } {
+    g.app.quit = true
+    if plat.Plat.is_web() != 0 { app.log("done") }
 }
 fn Game.load(mut g: Game, list: [(str, str)]) -> str needs { rhi.Host } {
     g.casts = []
@@ -121,7 +156,8 @@ fn Game.load(mut g: Game, list: [(str, str)]) -> str needs { rhi.Host } {
     ""
 }
 /// The file that was asked for, none while it is on its way: a browser has it only some frames later, and the window asks again.
-fn Game.arrived(g: Game, name: str) -> Option<Vec<u8>> needs { plat.Plat } fails { cast.Bad } {
+fn Game.arrived(g: Game, path: str, name: str) -> Option<Vec<u8>> needs { plat.Plat } fails { cast.Bad } {
+    if !g.given.is_empty() { return .Some(read(g.given, path) ?? { fail cast.Bad { why: "cannot read ${name}" } }) }
     let size = plat.Plat.file_size(g.asked)
     if size == -1 && g.out.is_empty() { return .None }
     if size < 0 { fail cast.Bad { why: "cannot read ${name}" } }
@@ -139,8 +175,8 @@ fn Game.take_in(mut g: Game) needs { rhi.Host, plat.Plat } {
         let name = ""
         for w in path.split("/") { name = w.clone() }
         let why = try {
-            let .Some(bytes) = g.arrived(name)? else { return }
-            let got = if path.ends_with(".cast") { kept_in(bytes)? } else { cast.adopt_lods(levels_in(path, bytes)?, name, cast.Adopt { map: if at < maps.len() { file(maps[at]) } else { "" }, height: number(setting("HEIGHT", "0"), 0.0) })? }
+            let .Some(bytes) = g.arrived(path, name)? else { return }
+            let got = if path.ends_with(".cast") { kept_in(bytes)? } else { cast.adopt_lods(levels_in(g.given, path, bytes)?, name, cast.Adopt { map: if at < maps.len() { file(g.given, maps[at]) } else { "" }, height: number(setting("HEIGHT", "0"), 0.0) })? }
             for l in got.map.lines() { app.log("map\t${l}") }
             for n in got.notes { app.log("note\t${n}") }
             for a in got.moves { app.log("clip\t${a.name}\t${a.duration}") }
@@ -168,23 +204,23 @@ fn kept_in(bytes: [u8]) -> cast.Adopted fails { cast.Bad } {
     cast.Adopted { cast: k.cast.clone(), map: "", moves: k.moves.clone() }
 }
 /// Every level of a model of any kind, the finest first, as many as a figure has.
-fn levels_in(path: str, bytes: [u8]) -> Vec<geo.Model> needs { plat.Plat } fails { gltf.Error } {
-    let out: Vec<geo.Model> = [model_in(path, bytes)?]
+fn levels_in(given: [Given], path: str, bytes: [u8]) -> Vec<geo.Model> needs { plat.Plat } fails { gltf.Error } {
+    let out: Vec<geo.Model> = [model_in(given, path, bytes)?]
     let e = std.text.ascii_lower_str(std.path.extension(path) ?? "")
     if e != "glb" && e != "gltf" { return out }
     for l in 1..std.num.min(gltf.levels(bytes)?, 3) {
-        let got = gltf.read(bytes, gltf.Options { level: l, files: beside(path, bytes)? })?
+        let got = gltf.read(bytes, gltf.Options { level: l, files: beside(given, path, bytes)? })?
         out.push(move got.model)
     }
     out
 }
 /// The pictures and other files that a model names and that lie beside it.
-fn beside(path: str, bytes: [u8]) -> Vec<gltf.File> needs { plat.Plat } fails { gltf.Error } {
+fn beside(given: [Given], path: str, bytes: [u8]) -> Vec<gltf.File> needs { plat.Plat } fails { gltf.Error } {
     let files: Vec<gltf.File> = []
     for w in gltf.depends_any(path, bytes)? {
         let places: Vec<str> = [w.clone()]
         for p in gltf.other_places(path, w) { places.push(p.clone()) }
-        for p in places { if app.load_now(std.path.join(std.path.parent(path) ?? "", p)) is .Some(b) {
+        for p in places { if read(given, std.path.join(std.path.parent(path) ?? "", p)) is .Some(b) {
             files.push(gltf.File { name: w.clone(), bytes: b })
             break
         } }
@@ -192,8 +228,8 @@ fn beside(path: str, bytes: [u8]) -> Vec<gltf.File> needs { plat.Plat } fails { 
     files
 }
 /// A model of any kind, with the pictures that lie beside it.
-fn model_in(path: str, bytes: [u8]) -> geo.Model needs { plat.Plat } fails { gltf.Error } {
-    let files = beside(path, bytes)?
+fn model_in(given: [Given], path: str, bytes: [u8]) -> geo.Model needs { plat.Plat } fails { gltf.Error } {
+    let files = beside(given, path, bytes)?
     let weight = bytes.len()
     for f in files { weight += f.bytes.len() }
     let got = gltf.read_any(path, bytes, gltf.Options { files })?
@@ -204,8 +240,8 @@ fn model_in(path: str, bytes: [u8]) -> geo.Model needs { plat.Plat } fails { glt
 /// Puts the moves of a file on the first character.
 fn Game.learn(mut g: Game, path: str) needs { plat.Plat } {
     let why = try {
-        let .Some(bytes) = app.load_now(path) else { fail cast.Bad { why: "cannot read ${path}" } }
-        let got = if path.ends_with(".txt") { told_in(g.casts[0].rig, std.text.from_utf8_lossy(bytes))? } else { g.casts[0].learn(model_in(path, bytes)?, file(setting("LEARN_MAP", "")))? }
+        let .Some(bytes) = read(g.given, path) else { fail cast.Bad { why: "cannot read ${path}" } }
+        let got = if path.ends_with(".txt") { told_in(g.casts[0].rig, std.text.from_utf8_lossy(bytes))? } else { g.casts[0].learn(model_in(g.given, path, bytes)?, file(g.given, setting("LEARN_MAP", "")))? }
         let want = setting("LEARN_CLIP", got.moves[0].name)
         for l in got.map.lines() { app.log("map\t${l}") }
         for n in got.notes { app.log("note\t${n}") }
@@ -339,6 +375,13 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat } {
     let b = gfx.Batch.new(f)
     let g = Game { app: a, frame: f, batch: b, floor: 0, out: setting("OUT", ""), cols: number(setting("COLS", "4"), 4.0).to_u32().to_u64(), cells: cells_of(setting("CELLS", "front,side,back")), tall: number(setting("TALL", "0"), 0.0), shape: setting("SHAPE", "") == "1" }
     g.floor = g.batch.add_mesh(backdrop(), geo.Material { albedo: math.Vec3.new(0.20, 0.19, 0.18), rough: 0.9 })
+    for n in setting("GIVEN", "").split("|") { if !n.is_empty() { g.given.push(Given { name: n.clone(), ticket: plat.Plat.file_open(n) }) } }
+    if g.given.is_empty() { g.start() }
+    g
+}
+/// Does what the settings ask for, or as much of it as needs no picture.
+fn Game.start(mut g: Game) needs { rhi.Host, plat.Plat } {
+    g.begun = true
     let ask = setting("ASK", "")
     if ask == "words" { tell_words() }
     if ask == "random" { for i in 0..number(setting("COUNT", "12"), 12.0).to_u32() {
@@ -369,8 +412,8 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat } {
         }
     }
     if ask == "words" || ask == "random" || ask == "text" || ask == "who" || ask == "describe" {
-        g.app.quit = true
-        return g
+        g.over()
+        return
     }
     let list: Vec<(str, str)> = []
     let from = setting("FILE", "")
@@ -378,7 +421,7 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat } {
         g.asked = plat.Plat.file_open(from.split("|")[0])
         if setting("OWN", "") == "1" { g.take_own(from) } else { g.take_in() }
     } else if app.env("RECIPE") is .Some(path) {
-        g.text = file(path)
+        g.text = file(g.given, path)
         list = recipes(g.text, "it")
         if list.is_empty() { give_up("no recipe in ${path}") }
     } else {
@@ -396,18 +439,18 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat } {
     let to = setting("EXPORT", "")
     if !to.is_empty() && !g.kin.is_empty() {
         g.send_out(to)
-        g.app.quit = true
-        return g
+        g.over()
+        return
     }
     let keep = setting("KEEP", "")
     if !keep.is_empty() && !g.kin.is_empty() {
         g.keep_in(keep)
-        g.app.quit = true
-        return g
+        g.over()
+        return
     }
     if (g.kin.is_empty() && g.asked == NOTHING) || (!why.is_empty() && !g.out.is_empty()) {
-        g.app.quit = true
-        return g
+        g.over()
+        return
     }
     if ask == "check" {
         for i in 0..g.kin.len() {
@@ -428,9 +471,8 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat } {
             } catch { cast.Bad { why } => why }
             if !why.is_empty() { give_up(why) }
         }
-        if g.out.is_empty() { g.app.quit = true }
+        if g.out.is_empty() { g.over() }
     }
-    g
 }
 /// Metres per second of the ways of going; 0 for moves.
 /// Ways of going of the studio's own: standing about, turning on the spot, setting off and stopping after a second.
@@ -614,6 +656,30 @@ fn Game.draw(mut g: Game, s: Shot, level: u64, fov: f32) needs { rhi.Host } {
 }
 /// Frames each cell is held: the picture settles over them.
 const HOLD: u32 = 6
+/// The picture that was just drawn; none while it is on its way, which only a browser says: the same is drawn again until then.
+fn Game.seen(mut g: Game, w: u32, h: u32) -> Option<Vec<u8>> needs { rhi.Host, plat.Plat } {
+    if plat.Plat.is_web() == 0 { return .Some(rhi.read_pixels(rhi.SCREEN, w, h, true)) }
+    let row = (w * 4 + 255) / 256 * 256
+    let size = (row * h).to_u64()
+    let .Some(r) = g.reading else {
+        let from = rhi.buffer(size, rhi.BUF_COPY_DST | rhi.BUF_COPY_SRC)
+        let c = rhi.Cmd.new()
+        c.copy_to_buffer(rhi.SCREEN, rhi.Region { w, h }, from, 0, row)
+        let _ = c.submit()
+        g.reading = .Some(Reading { from, ticket: rhi.read_start(from, 0, size) })
+        return .None
+    }
+    let raw = Vec.filled(size, 0u8)
+    if !rhi.read_done(r.ticket, mut raw) { return .None }
+    rhi.destroy_buffer(r.from)
+    g.reading = .None
+    let out: Vec<u8> = Vec.with_capacity((w * h * 4).to_u64())
+    for y in 0..h.to_u64() { for x in 0..w.to_u64() {
+        let i = y * row.to_u64() + x * 4
+        for k in [2u64, 1, 0, 3] { out.push(raw[i + k]) }
+    } }
+    .Some(out)
+}
 fn Game.sheet(mut g: Game) needs { rhi.Host, plat.Plat } {
     let c = Cell { who: g.cells[g.at].who, view: g.cells[g.at].view.clone(), level: g.cells[g.at].level, move_name: g.cells[g.at].move_name.clone(), t: g.cells[g.at].t }
     if g.held == 0 { g.begin_cell(c) }
@@ -623,14 +689,15 @@ fn Game.sheet(mut g: Game) needs { rhi.Host, plat.Plat } {
         s.to.y = g.actor[0].walker.at.y + g.tall * 0.46
     }
     g.draw(s, c.level, 0.32)
-    g.held += 1
+    // In a browser things are left out of a picture until their shaders are there.
+    g.held = if plat.Plat.is_web() != 0 && plat.Plat.built() & 1 != 0 { 1 } else { g.held + 1 }
     if g.held < HOLD { return }
-    g.held = 0
     let (w, h, n) = (g.app.w, g.app.h, g.cells.len())
     let cols = std.num.min(g.cols, n)
     let rows = (n + cols - 1) / cols
     if g.px.is_empty() { g.px = Vec.filled(cols * rows * (w * h).to_u64() * 4, 40u8) }
-    let px = rhi.read_pixels(rhi.SCREEN, w, h, true)
+    let .Some(px) = g.seen(w, h) else { return }
+    g.held = 0
     let line = w.to_u64() * 4
     let (col, row) = (g.at % cols, g.at / cols)
     for y in 0..h.to_u64() {
@@ -642,14 +709,14 @@ fn Game.sheet(mut g: Game) needs { rhi.Host, plat.Plat } {
         let none: Vec<u8> = []
         let done = image.png_encode(image.Image { w: w * cols.to_u32(), h: h * rows.to_u32(), pixels: g.px.clone() }) ?? none
         if done.is_empty() || plat.Plat.file_write(g.out, done) != 0 { give_up("cannot write ${g.out}") }
-        g.app.quit = true
+        g.over()
     }
 }
 /// The window: one character, turned by the mouse, and the recipe read again when it changes.
 fn Game.live(mut g: Game) needs { rhi.Host, plat.Plat } {
     g.ticks += 1
     if app.env("RECIPE") is .Some(path) { if g.ticks % 20 == 0 {
-        let t = file(path)
+        let t = file(g.given, path)
         if !t.is_empty() && t != g.text {
             g.text = t.clone()
             let old = g.kin.len()
@@ -698,7 +765,7 @@ fn Game.live(mut g: Game) needs { rhi.Host, plat.Plat } {
 }
 pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat } {
     if !g.app.begin() { return }
-    if g.out.is_empty() { g.live() } else if !g.app.quit { g.sheet() }
+    if !g.begun { if g.brought() { g.start() } } else if g.out.is_empty() { g.live() } else if !g.app.quit { g.sheet() }
     g.app.end()
 }
 pub fn main() -> u8 {

@@ -18,7 +18,7 @@ let file = shelf.write()                                   // and kept.Shelf.rea
 **Who uses a shelf**: `kit.Level` looks for SCENE.scene.baked beside a scene. `tools/build-web.sh` and `tools/pack.sh` write it: what the recipes of the scene had to work out for longest (`model.make`), as far as that takes longer than its bytes at 50 Mbit/s. Without the file, or after a change to a recipe, the level works it out as before, with the same picture.
 `BONES_BAKE=0` leaves the files out of a build.
 
-## The first visit and the next
+## The next visit
 In browsers a game finds again what it would make at its start. For the first visit the build has made it: `tools/web-kept.mjs` plays the finished `game.wasm` without a card and puts what the game hands to `app.keep` into `game.kept`. For the next visits the browser's store holds it, for one page and one build of it. `kit` and `stage` use both by themselves for people (`stage`'s `Hero.new`, and `Kit.actor` before the first picture: those who first come during play are not kept, and are made again at every visit), land (`kit.land_from`, up to about 1024 samples a side), models built from recipes (each pattern of their textures once, for all models that have it), ground materials, where people of a level can walk, and where the grass of a `Stage` grows. For work of your own:
 
 ```blood
