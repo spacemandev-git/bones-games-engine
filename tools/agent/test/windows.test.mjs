@@ -13,6 +13,18 @@ test('on Windows a job and what it starts by itself open no console window', { s
     assert.equal(readFileSync(out, 'utf8'), 'False', 'a window opened')
   } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }) }
 })
+test('on Windows the host of a page outlives its starter, also when one engine starts the tools of another', { skip: process.platform !== 'win32' && 'only there it ends with it' }, async () => {
+  const { spawnSync } = await import('node:child_process'), dir = mkdtempSync(join(tmpdir(), 'bones-outlives-')), own = new URL('../../windows.mjs', import.meta.url), alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
+  try {
+    mkdirSync(join(dir, 'tools')); copyFileSync(own, join(dir, 'tools/windows.mjs')); writeFileSync(join(dir, 'host.mjs'), 'setTimeout(() => {}, 20000)\n')
+    const starter = more => `import './tools/windows.mjs'; import { spawn } from 'node:child_process'; const p = spawn(process.execPath, [${JSON.stringify(join(dir, 'host.mjs'))}], { stdio: 'ignore', detached: true${more} }); p.unref(); console.log(p.pid)\n`
+    writeFileSync(join(dir, 'stays.mjs'), starter(', outlives: true')); writeFileSync(join(dir, 'ends.mjs'), starter(''))
+    for (const by of ['', `--import=${own}`]) for (const [n, stays] of [['stays', true], ['ends', false]]) {
+      const r = spawnSync(process.execPath, [join(dir, n + '.mjs')], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: by } }), pid = +r.stdout; assert.ok(pid, r.stderr); await new Promise(r => setTimeout(r, 300))
+      try { assert.equal(alive(pid), stays, `${n}, ${by ? 'two engines' : 'one'}`) } finally { if (alive(pid)) process.kill(pid) }
+    }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }) }
+})
 test('on Windows eight builds at once all get their linker, and leave nothing half made', { skip: process.platform !== 'win32' && 'the others start the script itself' }, async () => {
   const { spawn } = await import('node:child_process'), dir = mkdtempSync(join(tmpdir(), 'bones-linker-')), tools = new URL('../../', import.meta.url)
   try {
