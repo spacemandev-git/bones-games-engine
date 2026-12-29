@@ -663,7 +663,10 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const late = []; let turn = 0
   const born = o => { o.born = turn; return o }, after = o => late.length && !above && o.born !== turn
   const flush = async () => { while (late.length && !quit) { let w; try { w = late[0]() } catch (e) { if (e !== 0) fail(String(e)) } if (w) await w; else late.shift() } }
-  const writeBuf = (id, off, bytes) => { const b = get(BUF, id), n = bytes.length & ~3; if (after(b)) { const c = bytes.slice(); late.push(() => { putBuf(b, off, c, n) }) } else putBuf(b, off, given(bytes), n) }
+  // In Safari's engine an index buffer that many meshes share now and then turns to zeros some time after it was written to again although it had been drawn from: small models are gone then, for good and
+  // without a word (Safari 26 on a Mac: in 20 of 20 first visits of a large game, and in none of 18 this way). Why is not known. So what is new goes into a fresh copy, and that one stands behind the handle from then on.
+  const inked = new WeakSet(), reinked = (id, E) => { const b = get(BUF, id); if (!inked.has(b)) return b; const n = D.createBuffer({ size: b.size, usage: b.usage }), own = E ?? D.createCommandEncoder(); n.born = b.born; own.copyBufferToBuffer(b, 0, n, 0, b.size); T[BUF][id & SLOT] = n; if (E) doomed.push(b); else { post(own); send(); b.destroy() } return n }
+  const writeBuf = (id, off, bytes) => { const b = get(BUF, id), n = bytes.length & ~3; if (after(b)) { const c = bytes.slice(); late.push(() => { putBuf(reinked(id), off, c, n) }) } else putBuf(reinked(id), off, given(bytes), n) }
   const putBuf = (b, off, bytes, n) => { send(); if (n) Q.writeBuffer(b, off >>> 0, bytes, 0, n); if (bytes.length > n) { const t = new Uint8Array(4); t.set(bytes.subarray(n)); Q.writeBuffer(b, (off >>> 0) + n, t) } }
   const writeTex = (id, r, bytes) => { if (id === 1) touch(false); const o = get(TEX, id), go = bytes => { send(); if (o.turned) { bytes = bytes.slice(); for (let i = 0; i + 2 < bytes.length; i += 4) { const b = bytes[i]; bytes[i] = bytes[i + 2]; bytes[i + 2] = b } } Q.writeTexture({ texture: o.t, mipLevel: r[0], origin: [r[1], r[2], r[3]] }, bytes, { bytesPerRow: r[7], rowsPerImage: r[8] }, [r[4], r[5], r[6]]) }; if (after(o)) { const c = bytes.slice(); late.push(() => go(c)) } else go(given(bytes)) }
   const planned = new WeakMap(), stage = l => { if (!l.length) return 'auto'; const all = l.map(i => get(LAY, i)), p = D.createPipelineLayout({ bindGroupLayouts: all }); planned.set(p, all.map(l => words.get(l))); return p }
@@ -906,7 +909,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // Safari holds the memory of a destroyed texture until a dropped group that named it is collected (WebKit bug 326687; mended in its source in October 2026, in no release branch by the end of that year). That
   // took 4 to 10 s on an iPhone, and each step of the picture's size left a set of targets more. No page can ask for a collection. But WebAssembly memories are scarce there, 8 or 3 of them, and each new one from
   // the half on brings a whole collection about: one page of memory each, 0.1 ms, until the group dropped last is gone. An engine with the mend does it for nothing.
-  const SPILL = 2e6, hoards = () => apple() && !old; let spilt = 0, trace; const sweep = n => { if (!n || !trace?.deref()) return; try { new WebAssembly.Memory({ initial: 1 }) } catch { } setTimeout(sweep, 50, n - 1) }
+  const SPILL = 2e6, hoards = () => apple() && !old; const frail = hoards(); let spilt = 0, trace; const sweep = n => { if (!n || !trace?.deref()) return; try { new WebAssembly.Memory({ initial: 1 }) } catch { } setTimeout(sweep, 50, n - 1) }
   const spill = t => { const was = spilt; spilt += t.width * t.height * t.depthOrArrayLayers; if (was < SPILL && spilt >= SPILL) setTimeout(() => { spilt = 0; sweep(12) }, 100) } // so many pixels are worth it
   // Who stands in for others stays until they are gone, too: one that is forgotten is never made, and a picture that is drawn with it instead of them would wait for ever.
   const leave = q => { if (--q.holds) return; twins.delete(q.key); q.from.forEach(unhold); forget(q); if (q.one) leave(q.one); if (q.until) leave(q.until) }
@@ -969,7 +972,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
         case 2: { let q = get(PIPE, x()); if (q.d && P && (one ??= lone(w, head))) { const { troop } = q; q = solo(q); q.troop ??= troop } else rouse(q); if (skip = q.bad) break; if (q.again && q.asks !== asks) q.again(); while (!q.p && q.until) { lacks = true; if (queues() && !starting) want(q, 2); q = q.until; if (q.again && q.asks !== asks) q.again() } if (phone && !poor && veil > 1 && calm && q.deep && !q.used && !q.p && !q.troop) enlist(q, q.deep > 1, true); skip = !q.used && (bare() && !!q.last?.some(o => !o.p) || calm && absent(q, at)); if (skip) { made = short = lacks = true; if (q.wide < Infinity) bald = true; for (const o of q.last ?? [q]) if (!o.p) apart.push(o); break } if (!q.used) { q.used = fresh = novel = true; for (const m of q.from) m.drawn = true } if (q.p) P.setPipeline(q.p); else { wait.push(want(q)); skip = !!P.draw /* not with the pipeline before: these words come again */ } break }
         case 3: { const s = x(), id = x(), own = !look && seers.has(id); if (own) touch(false); const item = own ? seer(id) : materialized(get(GRP, id)), g = TILED ? bound(item) : item, n = x(); if (n) P.setBindGroup(s, g, Array.from({ length: n }, x)); else P.setBindGroup(s, g); break }
         case 4: { const s = x(), b = get(BUF, x()), o = x(), n = x(); P.setVertexBuffer(s, b, o, n || undefined); break }
-        case 5: { const b = get(BUF, x()), f = x(); P.setIndexBuffer(b, f ? 'uint32' : 'uint16', x()); break }
+        case 5: { const b = get(BUF, x()), f = x(); if (frail && b.usage === 0x1c) inked.add(b); P.setIndexBuffer(b, f ? 'uint32' : 'uint16', x()); break }
         case 6: bounds = true; P.setViewport(F(x()), F(x()), F(x()), F(x()), F(x()), F(x())); break
         case 7: bounds = true; P.setScissorRect(x(), x(), x(), x()); break
         case 8: P.draw(x(), x(), x(), x()); break
@@ -980,7 +983,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
         case 13: skip = one = false; P = E.beginComputePass({ timestampWrites: tw(x()) }); break
         case 14: P.dispatchWorkgroups(x(), x(), x()); break
         case 15: P.dispatchWorkgroupsIndirect(get(BUF, x()), x()); break
-        case 16: E.copyBufferToBuffer(get(BUF, x()), x(), get(BUF, x()), x(), x()); break
+        case 16: { const a = x(), from = x(), b = reinked(x(), E); E.copyBufferToBuffer(get(BUF, a), from, b, x(), x()); break }
         case 17: { const b = { buffer: get(BUF, x()), offset: x(), bytesPerRow: x(), rowsPerImage: x() }, o = tex(x()), t = { texture: o.t, mipLevel: x(), origin: [x(), x(), x()] }, size = [x(), x(), x()]; if (o.turned) swap(E, b, t, size, false); else E.copyBufferToTexture(b, t, size); break }
         case 18: { const o = tex(x()); heed(o); const t = { texture: o.t, mipLevel: x(), origin: [x(), x(), x()] }, b = { buffer: get(BUF, x()), offset: x(), bytesPerRow: x(), rowsPerImage: x() }, size = [x(), x(), x()]; if (o.turned) swap(E, b, t, size, true); else E.copyTextureToBuffer(t, b, size); break }
         case 19: { const o = tex(x()); heed(o); E.copyTextureToTexture({ texture: o.t, mipLevel: x(), origin: [x(), x(), x()] }, { texture: tex(x()).t, mipLevel: x(), origin: [x(), x(), x()] }, [x(), x(), x()]); break }
