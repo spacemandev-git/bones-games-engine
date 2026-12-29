@@ -72,6 +72,7 @@ export async function turn(run, signal) {
 }
 /// The surroundings for a command of the compiler that works in a store of its own, KIND. In one store the compiler goes on after an edit from what it knew, but keeps that only for the kind of
 /// question that came there first: a check behind tests, or the tests of a second game, begin from nothing each time (15 s where 0.2 do, Blood 0.0.26). So checks have a store, and the tests of each game.
+/// Both begin empty (tools/seed-store.sh). Checks were kept in `check` when that was still filled by copying, which made it slow for ever: hence the new name.
 const kept = (ctx, kind) => ({ ...ctx, env: { ...ctx.env, BONES_STORE: process.env.BONES_STORE ? `${process.env.BONES_STORE}-${kind}` : kind } })
 /// The whole workspace, or one game with what it uses.
 export async function check(ctx, g) {
@@ -90,7 +91,7 @@ const unbuilt = (g, how, r) => new Refusal(`${g} does not build${how}\n${refusal
 /// Refuses with the errors when `dir`, or the workspace without one, does not type check.
 /// Gives '' as a rule, and a few words when another game had to be left out for it.
 async function typed(ctx, dir) {
-  const r = await turn(() => compiler(kept(ctx, 'check'), ['--json', 'check', '--all-errors', ...(dir ? [dir] : [])]), ctx.signal), j = json(r.out), out = leftOut(r), left = out && `alone: ${out} and was left out`; if (r.code === 0 && j?.ok !== false) return left
+  const r = await turn(() => compiler(kept(ctx, 'checks'), ['--json', 'check', '--all-errors', ...(dir ? [dir] : [])]), ctx.signal), j = json(r.out), out = leftOut(r), left = out && `alone: ${out} and was left out`; if (r.code === 0 && j?.ok !== false) return left
   // A view that is handed back is refused twice for one line.
   const told = j?.diagnostics?.length ? brief(j.diagnostics) : refusals(r.all), spot = x => /^(\S+:\d+):\d+ (\w+):/.exec(x) ?? [], live = new Set(told.map(spot).filter(m => m[2] === 'live_view').map(m => m[1]))
   const all = told.filter(x => { const m = spot(x); return m[2] !== 'view_escapes' || !live.has(m[1]) }), syntax = all.filter(x => x.includes(' syntax_error: '))
