@@ -12,7 +12,8 @@ namespace residents
 // `notes` are kept at once. `then` is for what is true only when `do` is done: those are kept when the world has done all of it, and never if not.
 // How each plan ended the world writes down itself, as `event:plan`.
 // What one visitor said, and what the thinker noted in a talk with them, is in no note about a talk with another (unless `Village.gossip`). When nobody
-// talks, the thinker's own notes go along, those about visitors with `"private":true`: act on them, do not say them aloud.
+// talks, the thinker's own notes go along, those about visitors with `"private":true`. An answer to such a note may act and remember, but its `say` is
+// refused, whatever it says; `say_limit` is 0 then.
 // `talk` holds the last turns with this visitor and nobody else, without what they say now. `say_limit`: bytes of the longest `say`.
 // An answer to somebody who spoke may be without `say`, but then the habit answers them, at once.
 // Everything in an answer may be left out but the id. Nothing in it is believed: verbs that the file does not allow, places that do not exist
@@ -21,6 +22,7 @@ namespace residents
 const ANSWER_MOST: u64 = 4096
 const PLAN_STEPS: u64 = 4
 const NOTES_MOST: u64 = 3
+const ALOUD: str = "what visitors told them is not said aloud"
 
 fn quoted(s: str) -> str {
     let b = std.bytes.Bytes.new()
@@ -41,25 +43,31 @@ fn fit(mut line: str, part: str, most: u64) -> bool {
 }
 fn Village.ask(mut v: Village, i: u64, w: Wake) {
     v.hours.asks += 1
-    let (id, talk, by) = (v.hours.asks, w.event == SPOKEN_TO, w.by.key())
-    v.spend(i, w.by, talk)
+    let id = v.hours.asks
+    v.spend(i, w.by, w.event == SPOKEN_TO)
     v.folk[i].asked = id
     v.folk[i].asked_at = v.hours.tick
     v.folk[i].tally.thoughts += 1
     v.folk[i].changed = true
     let notes = v.matter(i, w, 6)
     let line = v.letter(i, id, w, notes)
-    // What comes back may hold words of whoever spoke and of all whose notes went out: it is for those ears only.
-    let of = by
-    if !talk && !v.folk[i].trouble.is_empty() && v.folk[i].asked_by != 0 && v.folk[i].asked_by != of { of = if of == 0 { v.folk[i].asked_by } else { SEVERAL } }
-    for k in notes {
-        let n = v.folk[i].journal.notes[k].by
-        if n != 0 && n != of && (v.gossip || v.folk[i].journal.notes[k].from == .Thought) { of = if of == 0 { n } else { SEVERAL } }
-    }
-    v.folk[i].asked_by = of
+    // What comes back may hold all of it: it is for the same ears only.
+    v.folk[i].asked_by = v.words_in(i, w, notes)
     v.folk[i].trouble = ""
     v.asks.push((i, line))
 }
+/// Whose words stand in the letter about `w`, as in `Note.by`.
+fn Village.words_in(v: Village, i: u64, w: Wake, notes: [u64]) -> u64 {
+    let talk = w.event == SPOKEN_TO
+    let of = if talk && w.by.id == 0 { SEVERAL } else if talk || !w.text.is_empty() { w.by.key() } else { 0 }
+    if !talk && !v.folk[i].trouble.is_empty() && v.folk[i].trouble != ALOUD { of = both(of, v.folk[i].asked_by) }
+    for k in notes {
+        let n = v.folk[i].journal.notes[k]
+        if v.gossip || n.from == .Thought { of = both(of, n.by) }
+    }
+    of
+}
+fn both(a: u64, b: u64) -> u64 { if a == 0 || a == b { b } else if b == 0 { a } else { SEVERAL } }
 /// The numbers of the notes that matter most now, and that may be told: first those about whoever woke them, then the strongest.
 fn Village.matter(v: Village, i: u64, w: Wake, most: u64) -> Vec<u64> {
     let (now, who, talk) = (v.now(), w.by.key(), w.event == SPOKEN_TO)
@@ -78,7 +86,7 @@ fn Village.letter(v: Village, i: u64, id: u64, wake: Wake, notes: [u64]) -> str 
     if !wake.by.name.is_empty() { o.push(",\"by\":${quoted(wake.by.name)}") }
     if !wake.text.is_empty() { o.push(",\"${if w == SPOKEN_TO { "said" } else { "what" }}\":${quoted(wake.text)}") }
     o.push(",\"day\":${v.day()},\"hour\":${short(v.hour())},\"at\":${quoted(if v.folk[i].place.to_u64() < v.known.places.len() { v.known.places[v.folk[i].place.to_u64()] } else { "" })},\"left\":${v.left(i)},\"limit\":$most")
-    if v.may_talk(i) { o.push(",\"say_limit\":${v.known.letters}") }
+    if v.may_talk(i) { o.push(",\"say_limit\":${if talk || v.gossip || v.words_in(i, wake, notes) == 0 { v.known.letters } else { 0 }}") }
     // What follows is taken in as long as there is room, the most needed first.
     // Lines of their own that `talk` can say; those for something that happens are said when it does.
     let topics = [quoted(t.name) for t in s.topics if v.known.event(t.name) is .None && t.name != "enough"]
@@ -106,7 +114,7 @@ fn Village.letter(v: Village, i: u64, id: u64, wake: Wake, notes: [u64]) -> str 
         // Who it was stands in the text; the number of somebody is nobody's business outside.
         let part = n.key.split(":")
         let key: str = if n.by == 0 || part.len() < 2 { n.key.clone() } else if part[0] == "talk" { "talk" } else { "${part[0]}:${part[1]}" }
-        let (text, private) = (if v.gossip { n.text.clone() } else { n.told(by, talk) }, !v.gossip && n.by != 0 && !n.is_of(by) && n.from == .Thought)
+        let (text, private) = (if v.gossip { n.text.clone() } else { n.told(by, talk) }, !v.gossip && !talk && n.by != 0 && n.from == .Thought)
         let t = "{\"key\":${quoted(key)},\"text\":${quoted(text)}${if private { ",\"private\":true" } else { "" }},\"hours\":${(now - std.num.min(n.at, now)) / 3600},\"from\":\"${match n.from { .Seen => "seen", .Heard => "heard", .Thought => "thought" }}\"}"
         // One byte is kept for the bracket at the end.
         if !fit(mut o, "${if first { ",\"remembers\":[" } else { "," }}$t", most - 1) { break }
@@ -117,10 +125,11 @@ fn Village.letter(v: Village, i: u64, id: u64, wake: Wake, notes: [u64]) -> str 
     o
 }
 
-/// The last turns of the talk with whoever woke them, without the question itself: the newest that fit into `room` bytes, the oldest first.
+/// The last turns of the talk with whoever speaks, without the question itself: the newest that fit into `room` bytes, the oldest first.
 fn Village.turns(v: Village, i: u64, w: Wake, room: u64) -> str {
+    if w.event != SPOKEN_TO { return "" }
     let t = v.folk[i].talks.find_index({ t => t.id != 0 && t.id == w.by.id }) ?? return ""
-    let (o, n, asked): (str, u64, bool) = ("", 0, w.event != SPOKEN_TO)
+    let (o, n, asked): (str, u64, bool) = ("", 0, false)
     let all = v.folk[i].talks[t].turns
     for k in 0..all.len() {
         let x = all[all.len() - 1 - k]
@@ -183,7 +192,9 @@ pub fn Village.hear(mut v: Village, line: str) -> str {
     for n in notes { v.noted(i, Note { by: of, ..n.clone() }) }
     let text = if j.get_view("say") is .Some(x) { x.as_str() ?? "" } else { "" }
     if !text.trim().is_empty() {
-        let bad = v.unsayable(i, text)
+        // Words are for whoever asked. When nobody did, all who stand near hear them: then nothing is said that may hold what a visitor told.
+        let loose = v.asked(i) is .None && v.folk[i].asked_by != 0 && !v.gossip
+        let bad: str = if loose { ALOUD.clone() } else { v.unsayable(i, text) }
         if bad.is_empty() {
             let to = v.asked(i) ?? Who {}
             v.folk[i].waits.retain { w => !w.out }

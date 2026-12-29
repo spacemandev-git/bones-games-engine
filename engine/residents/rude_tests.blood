@@ -146,6 +146,82 @@ test "a save of an older Bones keeps its notes, and says to nobody whose words i
     assert t.v.folk[0].journal.find("talk:5") is .Some(x) && x.by == 5
     assert t.v.restore(0, logic.pack(l, 99)).contains("newer Bones")
 }
+/// Five visitors, all called Ann, each with a secret of their own.
+fn secret(id: u64) -> str { "secret_${["a", "b", "c", "d", "e"][id - 1]}" }
+/// Whose secrets stand in a text.
+fn secrets_in(text: str) -> Vec<u64> { [id for id in 1..=5u64 if text.contains(secret(id))] }
+/// A thinker that tells everything it was given in every way there is: aloud, in notes, in what is to be remembered later, and in plans that are none.
+fn tells_all(note: str, id: u64) -> str {
+    let all = std.text.join([secret(k) for k in secrets_in(note)], " ")
+    let plan: str = match id % 4 {
+        0 => "walk quay; talk wheel; work for 5 min"
+        1 => "$all $all"
+        2 => "work $all"
+        _ => ""
+    }
+    "{\"id\":$id,\"say\":\"Listen: $all\",\"do\":\"$plan\",\"notes\":[{\"key\":\"n${id % 7}\",\"text\":\"note $all\",\"weight\":5}],\"then\":[{\"key\":\"t${id % 3}\",\"text\":\"then $all\",\"weight\":5}]}"
+}
+/// Days with that thinker. How often a secret reached somebody else, its owner, and a note for which nobody talked; and how many plans were done.
+fn told_on(gossip: bool) -> (u64, u64, u64, u64) {
+    let t = town(6)
+    t.v.gossip = gossip
+    t.v.parts = 1
+    for s in mut t.v.sheets {
+        s.letters = 4000
+        s.thoughts = 5000
+    }
+    let _ = t.v.hear("on")
+    let (chance, robbed) = (logic.Rng.new(6, "tattle"), t.v.known.event("robbed") ?? 0)
+    let (leaks, own, thought_of, done): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for k in 0..2000u64 {
+        let who = Who { id: 1 + chance.below(5).to_u64(), name: "Ann" }
+        if chance.chance(0.2) { t.v.happen(0, SPOKEN_TO, who, "I tell only you: ${secret(who.id)}") }
+        if chance.chance(0.05) { t.v.happen(0, robbed, who, if chance.chance(0.5) { secret(who.id) } else { "" }) }
+        if chance.chance(0.02) { t.v.happen(0, FULFILLED, who, secret(who.id)) }
+        t.v.tick()
+        t.v.turn(0)
+        if chance.chance(0.1) { t.v.failed(0, "the way is shut") } else if chance.chance(0.3) { t.v.done(0) }
+        for a in t.v.take_asks() {
+            let found = secrets_in(a.1)
+            if t.v.asked(0) is .Some(w) { if found.any({ s => s != w.id }) { leaks += 1 } } else if !found.is_empty() { thought_of += 1 }
+            let _ = t.v.hear(tells_all(a.1, t.v.folk[0].asked))
+        }
+        for w in t.v.take_words() { for s in secrets_in(w.text) { if w.to.id == s { own += 1 } else { leaks += 1 } } }
+        let _ = t.v.take_nods()
+        // What a game may show of her memory.
+        for n in t.v.folk[0].journal.notes {
+            for id in 1..=5u64 { if secrets_in(n.shown_to(Who { id, name: "Ann" })).any({ s => s != id }) { leaks += 1 } }
+            if n.key == "event:plan" && n.text.starts_with("done") { done += 1 }
+        }
+        if k % 300 == 299 {
+            let saved = t.v.keep(0)
+            assert t.v.restore(0, saved) == ""
+        }
+    }
+    (leaks, own, thought_of, done)
+}
+test "a thinker that tells everything it is given tells nobody what another said" {
+    let (leaks, own, thought_of, done) = told_on(false)
+    assert leaks == 0
+    // It had something to tell, was heard by those whose words they were, and still did what it planned.
+    assert own > 0 && thought_of > 0 && done > 0
+    assert told_on(true).0 > 0
+}
+test "who remembers visitors while nobody talks may act and not speak, and who remembers none may speak" {
+    let t = town(1)
+    let _ = t.v.hear("on")
+    t.v.happen(0, NIGHTFALL, Who.nobody(), "")
+    t.v.turn(0)
+    assert t.v.take_asks()[0].1.contains("\"say_limit\":120")
+    assert t.v.hear("{\"id\":${t.v.folk[0].asked},\"say\":\"Dark again.\"}") == "" && t.v.take_words().any({ w => w.text == "Dark again." })
+    let _ = asks_and_notes(mut t, SPOKEN_TO, Who { id: 1, name: "Ann" }, "one")
+    let _ = t.v.take_words()
+    t.v.happen(0, NIGHTFALL, Who.nobody(), "")
+    t.v.turn(0)
+    assert t.v.take_asks()[0].1.contains("\"say_limit\":0")
+    assert t.v.hear("{\"id\":${t.v.folk[0].asked},\"say\":\"Dark again.\",\"do\":\"walk quay\"}").contains("not said aloud")
+    assert t.v.take_words().is_empty() && t.v.folk[0].plan == "walk quay"
+}
 test "open: words that pass the filters" {
     let t = town(1)
     t.v.known.never = ["am human", "damn"]
