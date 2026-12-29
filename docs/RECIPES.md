@@ -665,8 +665,8 @@ Packages: `logic` `ui`
 ```blood
 const MIRA: str = """
 @start
-[!met] Mira: You there. Keep your voice down. {met}
 [met] Mira: Back again?
+[!met] Mira: You there. Keep your voice down. {met}
 ? Where is the key? -> key
 ? [gold >= 3] Take these coins. {gold -= 3, trust += 1} -> thanks
 ? Goodbye. -> end
