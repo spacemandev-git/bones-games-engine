@@ -132,7 +132,7 @@ export const reads = (g, name) => files(join(ROOT, 'games', g)).some(f => f.ends
 /// Does it ask for the action of this name, as `actions.pressed("use")`?
 export const asks = (g, name) => files(join(ROOT, 'games', g)).some(f => f.endsWith('.blood') && [...readFileSync(f, 'utf8').matchAll(/\.(?:pressed|held|released|buffered|value)\("([^"]+)"/g)].some(m => m[1] === name))
 /// Settings a caller may pass to a game: only names some source file asks for, so a typo is caught and nothing else gets through.
-const OURS = /^(BONES_LINK|BONES_LINK_TOKEN|BONES_LINK_IDLE|BONES_PAUSED|BONES_SHOT|BONES_SCRIPT|BONES_FRAMES|BONES_HEADLESS|BONES_SAVE|BONES_ASSETS|BONES_LAZY|BONES_DRAW)$/
+const OURS = /^(BONES_LINK|BONES_LINK_TOKEN|BONES_LINK_IDLE|BONES_PAUSED|BONES_SHOT|BONES_SCRIPT|BONES_FRAMES|BONES_HEADLESS|BONES_SAVE|BONES_ASSETS|BONES_LAZY|BONES_DRAW|BONES_TELL)$/
 export function settings(g, env = {}) {
   if (typeof env !== 'object' || env === null || Array.isArray(env)) throw new Refusal('env must be an object of names and texts')
   const known = new Set(['BONES_SIZE', 'BONES_GPU'])
@@ -140,7 +140,7 @@ export function settings(g, env = {}) {
   scan(join(ROOT, 'games', g)); if (Object.keys(env).length) for (const p of packages()) if (!p.startsWith('games/')) scan(join(ROOT, p))
   const out = {}
   for (const [k, v] of Object.entries(env)) {
-    if (OURS.test(k)) throw new Refusal(`${k} is set by the tools`, 'use the option of the command instead (frame, size, play, draw, out)')
+    if (OURS.test(k)) throw new Refusal(`${k} is set by the tools`, 'use the option of the command instead (frame, size, play, draw, tell, out)')
     if (!known.has(k)) throw new Refusal(`${g} reads no setting named ${k}`, `it reads: ${[...known].filter(x => !OURS.test(x)).join(', ')}`)
     const s = String(v); if (s.length > 1000 || s.includes('\0')) throw new Refusal(`the value of ${k} is too long`)
     // Many settings name a file to read or write, such as BONES_RECORD; which ones, only the game knows.

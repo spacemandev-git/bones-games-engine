@@ -179,14 +179,14 @@ export const QUICK = ['--dev', '--opt', '2']
 /// source has changed since, so an unchanged game starts at once even when every compiler slot is taken. Tells `ctx.progress`
 /// that it builds, and every 10 s that it still does: on a busy machine it may wait minutes for other builds.
 /// With `ctx.quick` it makes what one looks at while working, in the session's folder `try`: after a changed line in seconds, not in half a minute or a whole one. The code plays the same, tick for tick, and
-/// is neither small nor fast. Those builds use what the compiler has kept of each function. A full build that is still true to its sources is taken as it is; `ctx.tried` hears of the others.
+/// is neither small nor fast. Those builds use what the compiler has kept of each function. A full build that is still true to its sources is taken as it is; `ctx.tried` hears of the others. For `run --web --tell` never: it lacks what tells when the game has no TELLS, a quick one has every part.
 export async function build(ctx, g, web) {
   game(g); const t0 = Date.now(); let waits = ''; const heard = d => { if (d.includes('tools/blood: waiting')) { waits = ', had to wait for compilers of others'; tell() } }
   const tell = () => { if (!ctx.signal?.aborted) ctx.progress?.(`building ${g}${web ? ' for the browser' : ''}${Date.now() - t0 < 1000 ? '' : `: ${Math.round((Date.now() - t0) / 1000)} s${waits}`}`) }, timer = setInterval(tell, 10000)
   const kind = web ? 'web' : ctx.quick ? 'try' : 'native', file = inNode(g) ? `${g}.wasm` : g, at = web ? ctx.session.path('web', g, 'game.wasm').slice(0, -10) : ctx.session.path('bin', file), whole = () => web ? ['index.html', 'host.js', 'game.wasm', 'wgsl.wasm'].every(f => existsSync(join(at, f))) : existsSync(at)
   const stamps = k => { const f = ctx.session.path('stamps', `${g}-${k}`); return existsSync(f) ? readFileSync(f, 'utf8').split('\n') : [] }
   try {
-    if (ctx.quick && whole() && stamps(web ? 'web' : 'native')[0] === stamp(g, false, web)) return web ? at : home(ctx, g, at)
+    if (ctx.quick && !(web && ctx.tell) && whole() && stamps(web ? 'web' : 'native')[0] === stamp(g, false, web)) return web ? at : home(ctx, g, at)
     if (ctx.quick) ctx.tried?.()
     return await lock(`${ctx.session.name}-${g}-${kind}`, async () => {
     if (web && ctx.quick) {

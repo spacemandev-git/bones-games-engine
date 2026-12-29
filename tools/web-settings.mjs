@@ -3,8 +3,8 @@
 // They go into `NAMED` of host.js, which leaves out of the address whatever else stands there.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-/// A link that says one of these plays the game for whoever clicks it, or leads them to a server of its writer.
-const NEVER = /^BONES_(LINK|PAGE|SHARE|STUN|LEAVING|ASSETS)$|(^|_)(SCRIPT|RELAY|SERVER|HOST|URL|KEY|TOKEN|SECRET|PASSWORD)$/
+/// A link that says one of these plays the game for whoever clicks it, leads them to a server of its writer, or has the game tell about them unasked.
+const NEVER = /^BONES_(LINK|PAGE|SHARE|STUN|LEAVING|ASSETS|TELL)$|(^|_)(SCRIPT|RELAY|SERVER|HOST|URL|KEY|TOKEN|SECRET|PASSWORD)$/
 /// The names in the text of a package. Throws with a sentence about the first that cannot be.
 export const named = text => { const m = /\bweb_settings\s*:\s*\[([^\]]*)\]/.exec(text); if (!m) return []
   const all = m[1].split(',').map(s => s.trim()).filter(Boolean).map(s => { const n = /^"([A-Z][A-Z0-9_]*)"$/.exec(s)?.[1]; if (!n) throw Error(`web_settings: ${s} is no name of a setting, such as "LEVEL"`)

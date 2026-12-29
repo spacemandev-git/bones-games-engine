@@ -40,6 +40,8 @@ Without `kit`: `Telemetry.open(TELLS, "my_game")` once, `asks()` and `answer(yes
 | Silent | without a window, for tools, and while `hush(true)`: replays, films, ticks that are played again |
 | In a browser build | 109 KB, 40 with gzip, in a small 3D page; less where the game has more. Nothing in a game without `tells` ([`held`](../held/README.md)) |
 
+- What waits leaves when the page is hidden, the app goes to the background or the game ends, and once a minute before that. The last letter is a good try and no promise: a system may end an app without a word, and Firefox was seen to drop it when a tab is closed.
+- In a browser the Collector has to allow the page (CORS: `Content-Type`, and `Access-Control-Expose-Headers: Retry-After`). Let that hold for a while (`Access-Control-Max-Age: 7200`), or a page that closes has no time to ask first.
 - Two windows of one game at the same time share the mark, so one of them may tell of a crash that was none.
 - A game that a phone ends in the background is not told as a crash.
 - Rollback games (`net.Online`) tell from the picture and not from the tick.

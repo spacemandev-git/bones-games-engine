@@ -37,6 +37,7 @@ import { digest, report, trace, regressions, saveBaseline } from './profile.mjs'
 import * as browser from './profile-web.mjs'
 import { driver, NO_DRIVER } from '../browser.mjs'
 import { misread } from './recipes.mjs'
+import { closed } from './tell.mjs'
 import { answer, onMoon, understand } from './idea.mjs'
 import { MOON } from './empty.mjs'
 import { core, once, part, wanted } from './parts.mjs'
@@ -239,15 +240,15 @@ export const OPS = {
       const next = page ?? (a.empty ? `next: read ${main} whole, ${readFileSync(join(ROOT, main), 'utf8').split('\n').length} lines: its head says where everything goes` : `next: edit ${main}${kind === undefined ? '' : ` and ${to}/assets/`}`)
       return { text: `made ${where}${a.empty ? `, an empty game of kind ${kind}` : design && kind ? ' from ' + kind : ''}${tips}\n${next}, then: bones check, bones screenshot ${a.name}, bones playtest ${a.name}${kind === 'world' ? `\nshared: bones run ${a.name} starts its server and a player, again another player, with --crowd 100 simulated ones` : ''}${blood.flat(a.name) ? `\nyour own art: put hero.png, hero.aseprite or level.tmx (Tiled) into ${to}/assets/, see it with: bones sprite show FILE, and play it with art.Shelf: bones guide art` : ''}${a.empty ? '' : `\na game of your own instead, with nothing of this one in it: bones new NAME --kind ${kind ?? 'KIND'} --empty`}` } })
   },
-  check: { about: 'Type checks one game with only what it uses, or the whole workspace. Errors: file:line:col, reason, source line and fix. Of a game also every recipe, scene and level in source and assets. A wrong word, or the name of something that is not there (a sound, gesture, file, place, font …), comes with its line and the words that exist.', args: { game: { ...GAME, required: false } }, run: async (ctx, a) => {
+  check: { about: 'Type checks one game with only what it uses, or the whole workspace. Errors: file:line:col, reason, source line and fix. Of a game also every recipe, scene and level in source and assets. Its TELLS too, and whether every call of telemetry is named there. A wrong word, or the name of something that is not there (a sound, gesture, file, place, font …), comes with its line and the words that exist.', args: { game: { ...GAME, required: false } }, run: async (ctx, a) => {
     // The recipes of a game are read by a program that draws: without the fetched libraries it cannot be built, and that is said before a minute is spent.
     if (a.game) { game(a.game); blood.native('studio') }
     const text = await blood.check(ctx, a.game); if (!a.game) return { text }
     // A word that a sound or an effect does without is worth a line; anything else is a mistake that the game would hide behind flat land or a grey box.
-    const { count, wrong, lost } = await misread(ctx, a.game), idle = wrong.filter(l => /^\S+ \w+ words: /.test(l)), bad = [...wrong.filter(l => !idle.includes(l)), ...lost]
-    const what = [[bad.length - lost.length, 'mistake', 'in its recipes'], [lost.length, 'name', `that point${lost.length > 1 ? '' : 's'} to nothing`]].filter(x => x[0]).map(([n, one, where]) => `${n} ${one}${n > 1 ? 's' : ''} ${where}`).join(' and ')
+    const { count, wrong, lost, untold, notes } = await misread(ctx, a.game), idle = wrong.filter(l => /^\S+ \w+ words: /.test(l)), bad = [...wrong.filter(l => !idle.includes(l)), ...lost, ...untold]
+    const what = [[bad.length - lost.length - untold.length, 'mistake', 'in its recipes'], [untold.length, 'mistake', 'in what it tells'], [lost.length, 'name', `that point${lost.length > 1 ? '' : 's'} to nothing`]].filter(x => x[0]).map(([n, one, where]) => `${n} ${one}${n > 1 ? 's' : ''} ${where}`).join(' and ')
     if (bad.length) throw new Refusal(`${text}, but there ${bad.length === 1 ? 'is' : 'are'} ${what}\n${bad.slice(0, 16).join('\n')}${bad.length > 16 ? `\n… ${bad.length - 16} more` : ''}${idle.length ? '\n' + idle.join('\n') : ''}`)
-    return { text: `${text}${count ? `, and ${count === 1 ? 'its recipe reads' : `its ${count} recipes read`} well` : ''}${[...idle, ...told(judge(join(ROOT, 'games', a.game, 'assets')))].map(n => '\nnote: ' + n).join('')}` }
+    return { text: `${text}${count ? `, and ${count === 1 ? 'its recipe reads' : `its ${count} recipes read`} well` : ''}${[...idle, ...notes, ...told(judge(join(ROOT, 'games', a.game, 'assets')))].map(n => '\nnote: ' + n).join('')}` }
   } },
   test: { about: 'Runs the tests of one package, or of all.', args: { package: { type: 'string', pos: 0, about: 'engine/NAME, games/NAME or just NAME' }, name: { type: 'string', about: 'only tests whose title contains this' } }, run: async (ctx, a) => ({ text: await blood.test(ctx, a.package && pkg(a.package), a.name) }) },
   lint: { about: 'Style and correctness advice for our own files.', args: { package: { type: 'string', pos: 0, about: 'engine/NAME, games/NAME or just NAME' } }, run: async (ctx, a) => ({ text: await blood.lint(ctx, a.package && pkg(a.package)) }) },
@@ -298,7 +299,7 @@ export const OPS = {
     run: async (ctx, a) => {
       game(a.game); if (a.draw === false && (a.window || a.web)) throw new Refusal('a window and a browser always draw', 'leave out --draw=false, or --window and --web'); if (a.window && a.web) throw new Refusal('window and web cannot be combined'); if (!hasAgent(a.game) && !a.window) throw new Refusal(`${a.game} has no link, so it cannot be driven while it runs`, `use screenshot, sheet or profile, open it with --window, or add engine/agent to it: docs/AGENTS_GUIDE.md`)
       // Nobody sees how fast a paused game is; a window is for a person.
-      const env = settings(a.game, a.env), t = await target(a.window ? ctx : trying(ctx, a), a.game, a.web), shared = isWorld(a.game), world = shared && !env.REALM_URL
+      const env = { ...settings(a.game, a.env), ...ctx.tell ? { BONES_TELL: ctx.tell } : {} }, t = await target(a.window ? ctx : trying(ctx, a), a.game, a.web), shared = isWorld(a.game), world = shared && !env.REALM_URL
       if (a.crowd !== undefined && !world) throw new Refusal(`${a.game} has no server of its own to send a crowd to`, 'make a shared world with: bones new NAME --kind world'); if (a.crowd !== undefined) range(a.crowd, 1, 500, 'crowd')
       const old = shared ? [] : Runs.list(ctx.session).filter(r => r.game === a.game); for (const r of old) Runs.stop(ctx.session, r); let served = '', fresh
       if (world) {
@@ -316,7 +317,7 @@ export const OPS = {
     }
   },
   status: { about: 'Games running in this session.', args: {}, run: ctx => { const l = Runs.list(ctx.session); return { text: l.length ? l.map(r => `${r.id}: process ${r.pid}, ${r.part ?? (r.web ? 'web' : r.window ? 'window' : 'headless')}, ${Math.round((Date.now() - r.started) / 1000)} s${Object.keys(r.env).length ? ', ' + Object.entries(r.env).map(([k, v]) => `${k}=${v}`).join(' ') : ''}, log ${rel(r.log)}`).join('\n') : `nothing is running in session "${ctx.session.name}"` } } },
-  stop: { about: 'Stops a running game, or all of this session.', args: { game: { type: 'string', pos: 0, about: 'game or run id; all when left out' } }, run: async (ctx, a) => { const l = Runs.list(ctx.session).filter(r => !a.game || a.game === 'all' || r.game === a.game || r.id === a.game); if (!l.length && a.game && a.game !== 'all') throw new Refusal(`${a.game} is not running`, 'see: bones status'); for (const r of l) Runs.stop(ctx.session, r); for (const t0 = Date.now(); l.some(r => r.part && alive(r.pid)) && Date.now() - t0 < 10000;) await sleep(20); return { text: l.length ? `stopped ${l.map(r => r.id).join(', ')}` : 'nothing was running' } } },
+  stop: { about: 'Stops a running game, or all of this session.', args: { game: { type: 'string', pos: 0, about: 'game or run id; all when left out' } }, run: async (ctx, a) => { const l = Runs.list(ctx.session).filter(r => !a.game || a.game === 'all' || r.game === a.game || r.id === a.game); if (!l.length && a.game && a.game !== 'all') throw new Refusal(`${a.game} is not running`, 'see: bones status'); await Promise.all(l.map(closed)); for (const r of l) Runs.stop(ctx.session, r); for (const t0 = Date.now(); l.some(r => r.part && alive(r.pid)) && Date.now() - t0 < 10000;) await sleep(20); return { text: l.length ? `stopped ${l.map(r => r.id).join(', ')}` : 'nothing was running' } } },
   play: {
     about: 'Plays input. On the running game when there is one, else on a fresh one that is closed afterwards. Returns the state after it, what the game logged (`app.log`) and a picture.',
     args: { game: { ...LIVE, about: 'game name; the running one when left out' }, input: { type: 'string', pos: 1, about: HELP }, script: { ...SCRIPT, about: `${SCRIPT.about}: steps, or lines "frame kind code x y"; a gamepad in such lines: docs/CONTROLLERS.md` }, frame: { type: 'number', about: 'stop at this frame instead of the end of the input' }, fresh: { type: 'boolean', about: 'start a new game even if one runs' }, env: ENV, web: WEB, size: SIZE, out: OUT },
