@@ -171,7 +171,7 @@ test('recipes share a body with use, and one value names the file', async () => 
 })
 test('a library recipe brings the files it uses into a game', () => {
   const home = join(dir, 'lib'), at = n => join(home, 'models', n); mkdirSync(at('parts'), { recursive: true }); for (const [n, t] of [['cart.txt', 'use parts/wheel\nuse keg # round\n'], ['parts/wheel.txt', 'use "../keg.txt"\nuse rim\n'], ['keg.txt', 'a: box 1\n'], ['rim.txt', 'a: box 1\n'], ['bad.txt', 'use ../../../x.txt\n'], ['ring.txt', 'use ring\n']]) writeFileSync(at(n), t)
-  assert.deepEqual(usedBy(at('cart.txt'), home).map(f => f.slice(at('').length + 1)), ['cart.txt', 'parts/wheel.txt', 'keg.txt', 'rim.txt']); assert.throws(() => usedBy(at('bad.txt'), home), /no such file/); assert.equal(usedBy(at('ring.txt'), home).length, 1)
+  assert.deepEqual(usedBy(at('cart.txt'), home).map(f => f.slice(at('').length + 1).replaceAll('\\', '/')), ['cart.txt', 'parts/wheel.txt', 'keg.txt', 'rim.txt']); assert.throws(() => usedBy(at('bad.txt'), home), /no such file/); assert.equal(usedBy(at('ring.txt'), home).length, 1)
 })
 test('a model, a material and a sound come back as pictures and words', async () => {
   const m = await tool('model', { do: 'look', what: 'games/start_third/assets/crate.txt' }); assert.ok(!m.bad, m.text); assert.match(m.text, /triangles/); assert.equal(m.pictures, 1)

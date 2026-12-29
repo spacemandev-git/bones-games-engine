@@ -32,8 +32,7 @@ pub fn Ui.finish(mut u: Ui) {
     u.hits.clear()
     for l in layers {
         let blurred = l > 20 && l % 20 == 1
-        for i in 0..u.nodes.len() {
-            if depth(u.nodes[i]) != l { continue }
+        for i in u.painted(l) {
             // Counters of the game make room for its closing screen.
             if u.alone && l < 20 && i > 0 { continue }
             if blurred {
@@ -188,7 +187,7 @@ fn Ui.scroll_boxes(mut u: Ui) {
             // A drag is not a tap.
             if u.dragged.abs() > 3.0 { u.active = 0 }
         }
-        if u.nav && u.focus != 0 && u.ry == 0.0 && (u.nav_x != 0 || u.nav_y != 0 || u.tab != 0 || u.accept) {
+        if u.nav && u.focus != 0 && u.ry == 0.0 && (u.nav_x != 0 || u.nav_y != 0 || u.tab != 0 || u.accept || u.found) {
             for n in 0..u.nodes.len() {
                 if u.nodes[n].id != u.focus || !u.inside(n, i) { continue }
                 let (r, b) = (u.nodes[n].r, u.nodes[i].r)
@@ -232,6 +231,12 @@ fn Ui.wrote(mut u: Ui, i: u64, ink: Color, paper: Option<Color>) {
         u.nodes[i].paper1 = p.over(u.nodes[i].paper1)
     }
 }
+/// What the player made larger gives way before a word is cut off or breaks, down to the size it had: letters that take `wide`, as large as they can be in `w`.
+fn Ui.tighter(mut u: Ui, t: str, s: TextStyle, wide: f32, w: f32) -> TextStyle {
+    let q = TextStyle { size: s.size * std.f32.max(w / wide * 0.995, 1.0 / s.grown), ..s }
+    // A face of points goes by whole steps, and the nearest may be the larger one.
+    if u.canvas.measure(t, q, 0.0).0 > w { TextStyle { size: s.size / s.grown, ..s } } else { q }
+}
 /// Draws one line of text centred up and down in `r`, shortened with an ellipsis when it cannot fit.
 fn Ui.line_in(mut u: Ui, i: u64, t: str, r: Rect, s: TextStyle) {
     if t.is_empty() { return }
@@ -250,6 +255,32 @@ fn Ui.line_in(mut u: Ui, i: u64, t: str, r: Rect, s: TextStyle) {
     if k > 0.8 && u.canvas.whole(s).size == s.size {
         let q = TextStyle { size: s.size * k * 0.995, ..s }
         u.canvas.text(t, x, r.cy() - m.1 * k * 0.5, q, 0.0)
+        return
+    }
+    if s.grown > 1.0 {
+        let q = u.tighter(t, s, m.0, r.w)
+        q.grown = 1.0
+        return u.line_in(i, t, r, q)
+    }
+    // Rather near to the edge, or in two lines where there is the height for them, than cut off.
+    if s.align is .Center && m.0 <= r.w + 8.0 {
+        u.canvas.text(t, x, r.cy() - m.1 * 0.5, s, 0.0)
+        return
+    }
+    if t.contains(" ") {
+        let two = TextStyle { line: std.f32.min(s.line, 1.1), ..s }
+        let (n, whole) = (u.canvas.measure(t, two, r.w), true)
+        for w in t.split(" ") { if u.canvas.measure(w, two, 0.0).0 > r.w { whole = false } }
+        if whole && n.1 <= r.h + 2.0 {
+            u.canvas.text(t, r.x, r.cy() - n.1 * 0.5, two, r.w)
+            return
+        }
+    }
+    // A face of points a whole step smaller, where that is no less than any other would give way.
+    let small = TextStyle { size: s.size * 0.8, ..s }
+    let n = u.canvas.measure(t, small, 0.0)
+    if k > 0.7 && n.0 <= r.w + 1.0 {
+        u.canvas.text(t, x, r.cy() - n.1 * 0.5, small, 0.0)
         return
     }
     u.nodes[i].cut = true
@@ -283,6 +314,11 @@ fn Ui.ring(mut u: Ui, r: Rect, radius: f32, k: f32) {
 }
 
 fn Ui.paint(mut u: Ui, i: u64) {
+    // Drawn already: of a field there are still the letters to come, of a box what shows how far it has scrolled.
+    if u.nodes[i].by > 0 {
+        u.paint_sheet(i)
+        if !(u.nodes[i].kind is .Group | .Field) { return }
+    }
     match u.nodes[i].kind {
         .Group => u.paint_group(i)
         .Text => u.paint_text(i)
@@ -312,7 +348,7 @@ fn Ui.paint(mut u: Ui, i: u64) {
             let c = u.theme.border
             u.canvas.rect(rect(r.x, r.cy(), r.w, 1.0), Paint { fill: c.alpha(std.f32.max(c.a, 0.25)) })
         }
-        .Space | .Drawn => { if u.nodes[i].by > 0 { u.paint_sheet(i) } }
+        .Space | .Drawn => {}
         .Picture => {
             let (k, r) = (u.nodes[i].image, u.nodes[i].r)
             let q = u.theme.radius * 0.5
@@ -335,10 +371,10 @@ fn Ui.paint(mut u: Ui, i: u64) {
     }
 }
 fn Ui.paint_group(mut u: Ui, i: u64) {
-    let (r, look) = (u.nodes[i].r, u.nodes[i].area.look)
+    let (r, look, own) = (u.nodes[i].r, u.nodes[i].area.look, u.nodes[i].by > 0)
     let t = u.theme.clone()
-    match look {
-        .None => {}
+    match if own { Look.None } else { look } {
+        .None => { if own { u.wrote(i, CLEAR, .Some(u.nodes[i].color)) } }
         .Panel => {
             // A page lies over other things of the screen, which must not shine through its words.
             if u.nodes[i].layer == TIPS && u.nodes[i].part { u.canvas.rect(r.inset(6.0), Paint { fill: t.surface.alpha(1.0), radius: std.f32.min(t.radius, 12.0), cut: t.cut }) }
@@ -539,7 +575,7 @@ fn Ui.paint_button(mut u: Ui, i: u64) {
         if u.canvas.measure(label, st, 0.0).0 > face.w - 2.0 * (w + 18.0) { face.w -= w + 6.0 }
     }
     if icon is .None {
-        u.line_in(i, label, face.shift(0.0, dy).inset(8.0), st)
+        u.line_in(i, label, rect(face.x + 8.0, face.y + dy + 2.0, face.w - 16.0, face.h - 4.0), st)
     } else if label.is_empty() {
         u.sign_rimmed(i, face.shift(0.0, dy).middle(std.f32.min(side, r.w * 0.6)), st)
     } else {

@@ -105,6 +105,8 @@ priv struct Node {
     rolled: f32 = 0.0
     /// What `Ui.shows` calls it, where many have the same name: the thing in a place of a grid.
     told: str = ""
+    /// What a screen reader calls it, where neither its words nor its name do: a button that is only a picture.
+    call: str = ""
 }
 /// What a widget remembers between frames.
 @derive(Copy) priv struct State {
@@ -244,6 +246,9 @@ pub struct Ui {
     first_in: u64 = 0
     /// The gamepad walks in a game just now: it reaches buttons only on a panel or a dialog, or after `reach`. `kit` says so.
     pub walks: bool = false
+    /// The arrow keys walk through what can be pressed. A game that turns or moves something with them says false: then they do so only in a dialog or a window over the game, and
+    /// a field in the game's own picture keeps the cursor.
+    pub arrows: bool = true
     /// The player let go of the hero to reach for the buttons on the screen; `kit` turns it on with the pad's View or Back button.
     pub reach: bool = false
     panels: u64 = 0
@@ -258,6 +263,8 @@ pub struct Ui {
     tab: i32 = 0
     /// What was typed this frame, in order: code points, and keys as `KEY_BIT` and their number.
     strokes: Vec<u32> = []
+    /// Where among them a click or Tab went from one widget to another in this frame, from which, and to which.
+    turn: Option<(u64, u64, u64)> = Option.None
     /// `WITH_` signs of the keys that were held when the last frame ended.
     signs: u32 = 0
     editing: bool = false
@@ -294,6 +301,19 @@ pub struct Ui {
     /// The picture is finished; what is opened now is `late`, and nobody sees it.
     done: bool = false
     late: str = ""
+    /// A screen reader is there, what it did in this frame, and what it was told last, see `tells`.
+    hears: bool = false
+    found: bool = false
+    poked: u64 = 0
+    given: Option<(u64, f32)> = Option.None
+    untold: f32 = 0.0
+    told_at: u64 = 0
+    told_in: u32 = 0
+    told_as: u64 = 0
+    told_tip: str = ""
+    news: Vec<(str, bool)> = []
+    /// What `announce_once` said, and when it was asked for last.
+    aired: Vec<(u64, u64)> = []
 }
 /// Marks a key among `Ui.strokes`; code points are smaller.
 const KEY_BIT: u32 = 0x1000000
@@ -355,7 +375,10 @@ pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
     u.buttons.clear()
     u.strokes.clear()
     u.away = i.events.any { e => e.kind == app.EV_BLUR }
+    // How much was typed before the pointer went down.
+    let before: u64 = 0
     for e in i.events {
+        if e.kind == app.EV_BUTTON_DOWN && e.code == 1 || e.kind == app.EV_TOUCH_DOWN { before = u.strokes.len() }
         if e.kind == app.EV_KEY_DOWN || e.kind == app.EV_TOUCH_DOWN { u.pad = false }
         if e.kind == app.EV_KEY_DOWN {
             u.keys.push(e.code)
@@ -365,6 +388,7 @@ pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
         if e.kind == app.EV_KEY_UP { u.signs &= ~sign_of(e.code) }
         if e.kind == app.EV_BLUR { u.signs = 0 }
         if e.kind == app.EV_TEXT && e.code >= 32 && e.code != 127 && e.code < KEY_BIT { u.strokes.push(e.code) }
+        if e.kind == app.EV_READER && e.x == READER_WRITE { u.strokes.push(KEY_BIT + app.KEY_A + WITH_COMMAND) }
         // A finger lifted before any came down is how a browser says that this is a phone.
         if e.kind == app.EV_TOUCH_DOWN || e.kind == app.EV_TOUCH_UP && !u.pad { u.touch = true }
         if e.kind == app.EV_MOUSE_MOVE || e.kind == app.EV_BUTTON_DOWN {
@@ -444,7 +468,9 @@ pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
     u.slid_x = i.mouse_dx
     u.slid_y = i.mouse_dy
     u.wheel = i.wheel
+    let had = u.focus
     u.steer(i, p)
+    u.obey(i.events)
     if u.padded != 0 && u.pad_seen + 1 < u.frame { u.padded = 0 }
     // Back closes the pad of letters only, not the page under it.
     if u.padded != 0 && u.back {
@@ -469,6 +495,7 @@ pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
             }
         }
     }
+    u.turn = if u.pressed && u.hot != 0 && u.hot != had { .Some((before, had, u.hot)) } else if u.tab != 0 && u.focus != had { .Some((u.strokes.find_index { c => c & KEY_MASK == KEY_BIT + app.KEY_TAB } ?? u.strokes.len(), had, u.focus)) } else { .None }
     if u.active != 0 || u.was_modal > 0 || u.hand.len() > 0 { u.busy = true }
     u.canvas.begin(w.to_f32(), h.to_f32())
     u.canvas.grain = u.scale
@@ -537,7 +564,8 @@ fn Ui.steer(mut u: Ui, i: app.Input, p: Pad) {
         u.nav = false
     }
     busy = busy || u.deaf
-    for k in u.keys { if k == app.KEY_LEFT || k == app.KEY_RIGHT || k == app.KEY_UP || k == app.KEY_DOWN || k == app.KEY_TAB || k == app.KEY_BACKSPACE || k == 76 { step = k } }
+    let walk = u.arrows || u.was_modal > 0 || u.editing
+    for k in u.keys { if (k == app.KEY_LEFT || k == app.KEY_RIGHT || k == app.KEY_UP || k == app.KEY_DOWN) && walk || k == app.KEY_TAB || k == app.KEY_BACKSPACE || k == 76 { step = k } }
     if !busy { for b in u.buttons { if b == PAD_UP { step = app.KEY_UP } else if b == PAD_DOWN { step = app.KEY_DOWN } else if b == PAD_LEFT { step = app.KEY_LEFT } else if b == PAD_RIGHT { step = app.KEY_RIGHT } } }
     let lean: u32 = if busy { 0 } else if p.lx < -0.6 { app.KEY_LEFT } else if p.lx > 0.6 { app.KEY_RIGHT } else if p.ly < -0.6 { app.KEY_UP } else if p.ly > 0.6 { app.KEY_DOWN } else { 0 }
     let pad_held = !busy && (lean != 0 && lean == u.repeat_key || p.down[11..15].any { d => d })
@@ -631,6 +659,8 @@ fn Ui.next_focus(u: Ui) -> u64 {
 //# About the widget before
 /// Gives keyboard and gamepad focus to the widget made last.
 pub fn Ui.focus_last(mut u: Ui) { u.focus = u.nodes[u.nodes.len() - 1].id }
+/// The same, once, when that widget has just come up: for the field that a page is there for. The player writes without a click, and a phone shows its keyboard.
+pub fn Ui.focus_new(mut u: Ui) { if u.states[u.nodes[u.nodes.len() - 1].state].age <= u.dt { u.focus_last() } }
 /// Enter and gamepad A press the button made last as long as nothing has focus. Call it every frame, right after the button
 /// a screen is there for, such as "Play".
 pub fn Ui.offer_last(mut u: Ui) { u.offer = u.nodes[u.nodes.len() - 1].id }
@@ -723,11 +753,15 @@ pub fn Ui.rect_of(u: Ui, name: str) -> Option<Rect> {
 }
 //# Short messages
 /// Shows a short message for a few seconds at the top of the screen.
-pub fn Ui.toast(mut u: Ui, text: str, icon: Icon, tone: Tone) { u.toasts.push(Toast { text: u.shown(text), icon, tone, age: 0.0, life: 3.2 }) }
+pub fn Ui.toast(mut u: Ui, text: str, icon: Icon, tone: Tone) {
+    u.toasts.push(Toast { text: u.shown(text), icon, tone, age: 0.0, life: 3.2 })
+    u.announce(text)
+}
 /// Explains the widget made just before, when the pointer rests on it or it has focus.
 pub fn Ui.hint(mut u: Ui, text: str) {
     if text.is_empty() { return }
     let n = u.nodes.len() - 1
+    if u.nodes[n].text.is_empty() { u.nodes[n].call = u.shown(text) }
     let (id, s) = (u.nodes[n].id, u.nodes[n].state)
     let on = !u.touch && u.hot == id && !u.held || u.nav && u.focus == id
     if on { u.states[s].rest += u.dt } else { u.states[s].rest = 0.0 }

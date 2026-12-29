@@ -117,6 +117,8 @@ pub struct Vfx {
     pub time: f64 = 0.0
     /// Layers that did not fit in `particles` or `trails` and were left out.
     pub dropped: u32 = 0
+    /// Air and weight of this world, see `live_in`.
+    nature: geo.Nature = geo.Nature {}
     particles: u32
     timer: u32
     can: bool = true
@@ -160,6 +162,9 @@ pub struct Vfx {
     ago: f32 = 0.0
     /// When the sprites were last gathered, or -1; and whether they must be anew. See `stands`.
     pulse: f64 = -1.0
+    /// Smoke lies in its grid since the last picture, and how many kinds of it did.
+    laid: bool = false
+    lit_slots: u32 = 0
     begun: bool = false
     changed: bool = true
     ring: u32 = 0
@@ -479,8 +484,9 @@ fn solid_mesh(m: geo.Mesh) -> Solid needs { rhi.Host } {
 
 /// Teaches the GPU an effect. The answer is what `play` takes. Check `Effect.problems` first: broken layers stay silent.
 pub fn Vfx.define(mut v: Vfx, e: Effect) -> Known {
-    v.known.push(Entry { effect: e.clone(), first: v.def_count })
-    for l in e.layers {
+    let here = e.in_nature(v.nature)
+    v.known.push(Entry { said: e.clone(), effect: here.clone(), first: v.def_count })
+    for l in here.layers {
         v.looks_back = v.looks_back || (l.collide is .Scene)
         v.lamps = v.lamps || (l.kind is .Light)
         if v.def_count < MAX_DEFS {
@@ -496,6 +502,16 @@ pub fn Vfx.define(mut v: Vfx, e: Effect) -> Known {
     }
     Known { id: (v.known.len() - 1).to_u32() }
 }
+/// Air and weight of the world that the effects play in, those known already and all that come: where there is no air dust flies in arcs and smoke does not rise.
+/// Call it when that world begins, not in every tick.
+pub fn Vfx.live_in(mut v: Vfx, n: geo.Nature) {
+    if n == v.nature { return }
+    v.nature = n
+    for i in 0..v.known.len() {
+        let e = v.known[i].said.clone()
+        v.recast(Known { id: i.to_u32() }, e)
+    }
+}
 /// Teaches another effect in the place of a known one, as when its file has come: loops that play already go over to it and keep their handles, and so does what
 /// has only just begun.
 pub fn Vfx.recast(mut v: Vfx, k: Known, e: Effect) {
@@ -503,7 +519,7 @@ pub fn Vfx.recast(mut v: Vfx, k: Known, e: Effect) {
     if n >= v.known.len() { return }
     let looped = v.known[n].effect.looping
     let fresh = v.define(e).id.to_u64()
-    v.known[n] = Entry { effect: e.clone(), first: v.known[fresh].first }
+    v.known[n] = Entry { said: e.clone(), effect: v.known[fresh].effect.clone(), first: v.known[fresh].first }
     for i in 0..v.all.len() {
         let old = v.all[i].clone()
         if !old.live || old.dying || old.known != n || old.stopped.is_some() || !(looped || old.ticks < 3) { continue }
@@ -1191,19 +1207,27 @@ pub fn Vfx.compute(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) needs {
     if v.stands(f) { return }
     let slots = if top > 0 { v.veils } else { 0 }
     if top == 0 || slots == 0 && v.most == 0 { return }
-    if slots > 0 { c.clear_buffer(v.b.grid) }
+    // With the step below Low smoke is laid into its grid in one picture and lit in the next. Smoke that is new gets both at once.
+    let halves = f.thrifty && slots == v.lit_slots
+    v.lit_slots = slots
+    v.laid = !halves || !v.laid
+    if slots > 0 && v.laid { c.clear_buffer(v.b.grid) }
     c.compute(slot_of(v.timer, 1))
     c.group(0, f.group(false))
     if slots > 0 {
         c.group(1, v.g.shade)
-        c.pipeline(v.p.clear)
-        c.dispatch(16, 1, 1)
-        c.pipeline(v.p.extent)
-        c.dispatch(top, 1, 1)
-        c.pipeline(v.p.splat)
-        c.dispatch(top, 1, 1)
-        c.pipeline(v.p.resolve)
-        c.dispatch(4, 4, slots * 4)
+        if v.laid {
+            c.pipeline(v.p.clear)
+            c.dispatch(16, 1, 1)
+            c.pipeline(v.p.extent)
+            c.dispatch(top, 1, 1)
+            c.pipeline(v.p.splat)
+            c.dispatch(top, 1, 1)
+        }
+        if !halves || !v.laid {
+            c.pipeline(v.p.resolve)
+            c.dispatch(4, 4, slots * 4)
+        }
     }
     if v.most == 0 { return c.end() }
     c.group(1, v.g.gather)

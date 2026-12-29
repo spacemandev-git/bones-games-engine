@@ -1,0 +1,79 @@
+namespace vfx
+
+// Effects are written for the Earth. In another world the same text plays by the air and the weight there, see `Vfx.live_in`.
+
+/// The most times longer that anything lives because it falls more slowly: particles that nobody sees any more cost as much as others.
+const LONGEST: f32 = 4.0
+/// Whether air and weight have a say in this layer: what falls, and what covers things and floats, such as smoke and dust. Mere light, such as a glow or the
+/// signs of a spell, goes its own way in every world, and so does what stays where it is.
+fn Layer.is_matter(l: Layer) -> bool {
+    if !l.on_gpu() || l.life.lo >= FOREVER { return false }
+    if l.gravity > 0.0 { return true }
+    l.lit > 0.0 && l.cover.peak() > 0.0 && (l.gravity < 0.0 || l.wind > 0.0 || l.drag > 0.0 || (l.look is .Smoke | .Dust))
+}
+/// How far something gets in a given time that loses `x` of its speed for every speed it has, as a share of the way without any loss.
+fn slowed_way(x: f32) -> f32 { if x < 0.001 { 1.0 } else { (1.0 - (-x).exp()) / x } }
+/// The effect as it is in a world with this air and weight. On the Earth it is unchanged.
+pub fn Effect.in_nature(e: Effect, n: geo.Nature) -> Effect {
+    let r = e.clone()
+    if n == (geo.Nature {}) { return r }
+    for l in mut r.layers { l = l.in_nature(n) }
+    r
+}
+/// Air slows, carries and stirs by how dense it is. What it held up falls with all the weight there is, in arcs, and what rose in it does not rise.
+pub fn Layer.in_nature(l: Layer, n: geo.Nature) -> Layer {
+    let r = l.clone()
+    if n == (geo.Nature {}) || !l.is_matter() { return r }
+    let (air, weight) = (std.f32.max(n.air, 0.0), std.f32.max(n.weight, 0.0))
+    let borne = std.f32.min(air, 1.0)
+    r.drag *= air
+    r.wind *= air
+    r.noise *= air
+    r.gravity = weight * (l.gravity * borne + 9.81 * (1.0 - borne))
+    // Dust starts fast because air stops it at once. Without any it would fly out of the picture: half of that is taken off.
+    let life = l.life.mid()
+    let k = std.f32.min((slowed_way((l.drag + l.wind) * life) / slowed_way((r.drag + r.wind) * life)).sqrt(), 1.0)
+    r.speed = l.speed.scale(k)
+    r.out = l.out.scale(k)
+    r.swirl = l.swirl.scale(k)
+    // It lives until it is down again.
+    if r.gravity > 0.0 {
+        let up = std.f32.max(r.speed.hi, 0.0) + std.f32.max(r.out.hi, 0.0)
+        let flight = 2.2 * up / r.gravity
+        r.life = l.life.scale((flight / l.life.hi).clamp(1.0, LONGEST))
+    }
+    r
+}
+
+test "on the Earth every effect is what it says" {
+    for name in preset_names() {
+        let e = preset(name) ?? Effect {}
+        assert e.in_nature(geo.Nature {}).print() == e.print()
+    }
+}
+test "without air nothing hangs, rises or is blown away, and light goes on as it was" {
+    let moon = geo.Nature { air: 0.0, weight: 0.165 }
+    for name in preset_names() {
+        let e = preset(name) ?? Effect {}
+        let m = e.in_nature(moon)
+        assert m.problems().len() <= e.problems().len()
+        for i in 0..e.layers.len() {
+            let (a, b) = (e.layers[i].clone(), m.layers[i].clone())
+            if !a.is_matter() {
+                assert a.gravity == b.gravity && a.drag == b.drag && a.life == b.life
+                continue
+            }
+            assert b.drag == 0.0 && b.wind == 0.0 && b.noise == 0.0
+            assert (b.gravity - 9.81 * 0.165).abs() < 0.001
+            assert b.life.hi >= a.life.hi && b.life.hi <= a.life.hi * LONGEST * 1.001
+        }
+    }
+    let smoke = Layer { name: "smoke", look: .Smoke, speed: range(1.0, 2.0), life: range(2.0, 3.0), gravity: -0.4, wind: 0.2 }
+    assert smoke.in_nature(moon).gravity > 1.5
+    // Thin air is between the two, and a heavy world with air lets smoke rise faster.
+    let thin = smoke.in_nature(geo.Nature { air: 0.5 })
+    assert thin.gravity > smoke.gravity && thin.gravity < 9.81 && thin.wind == 0.1
+    assert smoke.in_nature(geo.Nature { weight: 2.0 }).gravity == -0.8
+    // Where nothing weighs anything, dust flies on.
+    assert smoke.in_nature(geo.Nature { air: 0.0, weight: 0.0 }).gravity == 0.0
+}

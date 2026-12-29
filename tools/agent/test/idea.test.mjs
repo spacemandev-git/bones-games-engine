@@ -60,7 +60,7 @@ test('what an idea rules out is left out, and what nobody knows is said by name'
 test('a plan with --empty names places that the empty game has', () => {
   const ops = { new: { args: { empty: {} } } }
   for (const kind of Object.keys(STARTERS)) {
-    const files = Object.fromEntries(blank('my_game', kind)), code = Object.entries(files).filter(([f]) => f.endsWith('.blood')).map(([, t]) => t).join('\n'), said = answer('gather things before the clock runs out', { ops, kind }).text
+    const files = Object.fromEntries(blank('my_game', kind)), code = Object.entries(files).filter(([f]) => f.endsWith('.blood')).map(([, t]) => t).join('\n'), said = answer('gather things in the evening', { ops, kind }).text
     const [player, camera, place] = [/^Player: .*/m, /^Camera: .*/m, /^2\. The place: .*/m].map(r => r.exec(said)[0])
     for (const [, type, name] of (player + camera).matchAll(/`(Game|Round|Land)\.(\w+)`/g)) assert.match(code, new RegExp(`fn ${type}\\.${name}\\b|fn ${name}\\(mut \\w: ${type}\\b|fn tick\\(mut r: ${type}\\b|^    ${name}: `, 'm'), `${kind}: ${type}.${name}`)
     for (const [f] of place.matchAll(/assets\/\w+\.scene|\w+\.blood/g)) assert.ok(files[f], `${kind}: ${f}`)

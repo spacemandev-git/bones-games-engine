@@ -80,6 +80,14 @@ test('--changed after a line in one game: a suite does that game alone or nothin
     put('engine/low/low.blood', low + '// a word\n'); r = run(['--changed=HEAD', '--fresh']); assert.deepEqual(r.ran.filter(l => /^(sizes|papers|plain)/.test(l)), ['papers', 'plain', 'sizes']); put('engine/low/low.blood', low)
   } finally { for (const f of files) rmSync(join(at, `tools/test/suites/${f}.mjs`)); rmSync(join(at, 'games'), { recursive: true }); git('add', '-A'); git('commit', '-qm', 'without them') }
 })
+test('a suite of another system does not run, by its name neither, and the last line says why; a note of one that passed stands there too', () => {
+  const f = 'tools/test/suites/far.mjs'; put(f, `export default { run: ['sh', '-c', 'echo far >> ran; exit 1'], of: ['*'], reads: [], guess: 1, system: ['nowhere', 'only nowhere has it'] }\n`)
+  try {
+    let r = run(['far']); assert.equal(r.code, 0, r.out); assert.deepEqual(r.ran, []); assert.match(r.out, /NOT RUN on \w+: far \(only nowhere has it\)/)
+    r = run(['--fresh', 'far', 'words']); assert.equal(r.code, 0, r.out); assert.deepEqual(r.ran, ['words']); assert.match(r.out.trim().split('\n').at(-1), /NOT RUN on \w+: far/)
+    put(f, `export default { run: ['sh', '-c', 'echo NOTE far: twice'], of: ['*'], reads: [], guess: 1, system: ['${process.platform}', ''] }\n`); r = run(['--fresh', 'far']); assert.equal(r.code, 0, r.out); assert.match(r.out.trim().split('\n').at(-1), /^ok: .*far: twice/)
+  } finally { rmSync(join(at, f)) }
+})
 test('--quick: the tests of what was edited and the suites marked so, not of what uses it', () => {
   put('tools/test/suites/fast.mjs', `export default { run: ['sh', '-c', 'echo fast >> ran'], of: ['*'], reads: ['engine/'], guess: 1, quick: true }\n`); git('add', '.'); git('commit', '-qm', 'fast'); const f = 'engine/low/low.blood', was = readFileSync(join(at, f), 'utf8')
   try { put(f, was + '// quick\n'); const r = run(['--quick']); assert.equal(r.code, 0, r.out); assert.deepEqual(r.ran, ['fast', 'low.disk', 'low.pure']); put(f, was); assert.match(run(['--quick']).out, /^nothing to test/) }
