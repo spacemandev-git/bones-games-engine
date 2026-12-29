@@ -1,7 +1,7 @@
 // tools/web-first.mjs DIR: writes DIR/game.first, the list of pipelines that the first picture of the game in DIR is drawn with on a phone, and its name into DIR/host.js. An iPhone's browser makes
 // pipelines one after the other, and that is nearly all of a first visit there: with the list host.js begins them while the game is still on its way, and the game finds them made.
 // The finished page is played once with a card that makes nothing (tools/wasm/stage.mjs), so the texts are those that a phone's card would get, to the letter. One that a phone asks for differently is made
-// as without a list. Only phones whose browser needs it fetch the file, and only on a first visit. BONES_BAKE=0 leaves it out. A fault here stops no build.
+// as without a list. Only phones fetch the file: an iPhone on a first visit, one with Chrome on every visit, for there the game asks for a third of these only when its world stands. BONES_BAKE=0 leaves it out. A fault here stops no build.
 import { createHash } from 'node:crypto'; import { readFileSync, rmSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'; import { gzipSync } from 'node:zlib'; import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import { stage } from './wasm/stage.mjs'
 const LINE_OF = /^const FIRST = '\w*'$/m, STAGES = ['vertex', 'fragment', 'compute']
