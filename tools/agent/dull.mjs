@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, busy } from './core.mjs'
 import { keyName } from './script.mjs'
-import { Run } from './lab.mjs'
+import { Lab, Run } from './lab.mjs'
 
 const secs = t => (t / 60).toFixed(t < 600 ? 1 : 0) + ' s', STEP = 30
 /// Game time that somebody who does nothing is watched for, and how long nothing may happen to one, in ticks.
@@ -49,13 +49,16 @@ export function told({ idle, run, won, defeats, quiet, keys, sounds, has }) {
 }
 /// Watches the game that `w` plays; at most `most` ms of the clock. `base` is where play begins, `best` the run that won.
 export async function dull(w, { base, model, best, won, most = 12000 }) {
-  const until = Date.now() + most * (busy() ? 2 : 1), see = async (h, ticks, events) => {
-    const r = await Run.open(w, h), seen = [{ t: r.t, s: r.state }]
+  const until = Date.now() + most * (busy() ? 2 : 1), see = async (h, ticks, events, world = w) => {
+    const r = await Run.open(world, h), seen = [{ t: r.t, s: r.state }]
     try { if (events) await r.follow(events.map(e => ({ ...e, t: e.t - h.t })), ticks, STEP, s => { seen.push({ t: r.t, s }); return Date.now() > until }); else while (r.t < h.t + ticks && Date.now() < until && !(seen.length > 1 && ended(seen.at(-1).s) !== ended(seen[0].s))) { await r.step(STEP); seen.push({ t: r.t, s: r.state }) } } finally { r.close() }
     return seen
   }
-  const still = await see(base, IDLE), ran = await see(base, best.t - base.t, best.events.filter(e => e.t >= base.t)), last = ran.at(-1)?.s.cues ?? {}
-  return told({ idle: { ...alone(still), watched: still.at(-1).t - still[0].t }, won, defeats: defeats(ran), quiet: gap(ran), keys: mute(model.controls, model.movers, model.idle, model.best), sounds: Object.keys(last).length, has: kept(sources(w.game)) })
+  // A world that was calmed for the tester is watched as players have it.
+  const calm = w.env.CALM !== undefined, wild = calm ? { ...w, env: { ...w.env, CALM: undefined }, copies: undefined, cues: {}, ends: undefined } : w; if (calm) { delete wild.env.CALM; wild.lab = new Lab(wild, 1) }
+  let still; try { still = await see(base, IDLE, null, wild) } finally { if (calm) wild.lab.finish() }
+  const ran = await see(base, best.t - base.t, best.events.filter(e => e.t >= base.t)), last = ran.at(-1)?.s.cues ?? {}
+  return told({ idle: { ...alone(still), watched: still.at(-1).t - still[0].t }, won: calm ? 0 : won, defeats: defeats(ran), quiet: gap(ran), keys: mute(model.controls, model.movers, model.idle, model.best), sounds: Object.keys(last).length, has: kept(sources(w.game)) })
 }
 /// Under its own head, after the answer of a playtest that passed.
 export const dullText = list => list.length ? `\nHow it plays, no fault but what makes a game dull (bones guide play):\n${list.map(l => '- ' + l).join('\n')}` : ''
