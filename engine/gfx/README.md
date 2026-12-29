@@ -223,7 +223,7 @@ A system that remembers pictures asks `f.eye()` whose turn it is (0 is the frame
 
 Games named here that are not in `games/` are in [v0.4.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games).
 
-**Coarser meshes by themselves**, in Chrome on a rented RTX 5090 at 1920x1080, scenes of the project's comparison with three.js, by turns, middle of three. ms for a frame, in brackets the thread that draws and the card. This was 0.7 on the way, with other work in it too, and three.js with `InstancedMesh`. The browser had no window, so [go by the brackets](../../docs/PERFORMANCE.md#short-frames-without-a-window); newer numbers, against three.js's fastest ways, stand [there too](../../docs/PERFORMANCE.md#small-scenes-that-load-one-thing):
+**Coarser meshes by themselves**, in Chrome on a rented RTX 5090 at 1920x1080, scenes of the project's comparison with three.js, by turns, middle of three. ms for a frame, in brackets the thread that draws and the card. This was 0.7 on the way, with other work in it too, and three.js with `InstancedMesh`. The browser had no window, so [go by the brackets](../../docs/PERFORMANCE.md#short-frames-without-a-window); newer numbers, against three.js's fastest ways, stand [there too](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#small-scenes-that-load-one-thing):
 
 | | 0.6.0 | 0.7, on the way | three.js 0.188 |
 |---|---|---|---|
