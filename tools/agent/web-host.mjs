@@ -3,19 +3,22 @@
 import { createServer as http } from 'node:http'
 import { createServer } from 'node:net'
 import { timingSafeEqual } from 'node:crypto'
-import { readFileSync, realpathSync } from 'node:fs'
+import { readFileSync, existsSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, extname, sep } from 'node:path'
 import { launch, home, shoot, ISOLATED, MACHINE } from '../browser.mjs'
 import { dom, visit, started, opened, pass, reached, unheard, PATIENCE } from './web-start.mjs'
 
 const token = Buffer.from(process.env.BONES_LINK_TOKEN)
-async function serve(dir, script, prefix = '/') {
+async function serve(dir, script, prefix = '/', library) {
   const root = realpathSync(dir)
   const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.mjs': 'text/javascript', '.json': 'application/json', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.ttf': 'font/ttf', '.woff2': 'font/woff2' }
   const srv = http((q, r) => {
     try {
       if (q.headers.host !== `127.0.0.1:${srv.address().port}`) throw 0
       const p = decodeURIComponent(new URL(q.url, 'http://x').pathname); if (!p.startsWith(prefix)) throw 0; if (script && p === '/bones-script') { r.end(readFileSync(script)); return }
+      // Whoever edits a scene in the running game may add any model of the library: their names, and those that the build has not.
+      if (library && p === '/library/models/') { r.end(readdirSync(join(library, 'models')).join('\n')); return }
+      const own = library && p.startsWith('/library/') && !existsSync(join(root, p)) && realpathSync(join(library, p.slice(9))); if (own && own.startsWith(library + sep)) { r.end(readFileSync(own)); return }
       const f = realpathSync(join(root, p === prefix ? 'index.html' : p.slice(prefix.length))); if (!f.startsWith(root + sep)) throw 0
       const b = readFileSync(f); if (prefix === '/') for (const k in ISOLATED) r.setHeader(k, ISOLATED[k]); r.setHeader('content-type', mime[extname(f)] || 'application/octet-stream'); r.end(b)
     } catch { r.statusCode = 404; r.end() }
@@ -48,14 +51,16 @@ if (process.argv[2] === '--visit') listen(async (c, line) => {
 else await hold()
 
 async function hold() {
-  const { dir, set, size, script } = JSON.parse(process.env.BONES_WEB), [width, height] = size.split('x').map(Number), srv = await serve(dir, script)
+  const { dir, set, size, script, assets, library } = JSON.parse(process.env.BONES_WEB), [width, height] = size.split('x').map(Number), srv = await serve(dir, script, '/', library)
   const page = await browser.newPage({ viewport: { width, height } })
   page.on('console', m => { if (/^Failed to load resource\b.*\b404\b/.test(m.text())) return; if (m.type() === 'error' && !MACHINE.test(m.text())) errors++; console.log(m.text()) }); page.on('pageerror', e => { if (MACHINE.test(e.message)) return console.log(e.message); errors++; console.log('page error: ' + e.message) })
   // A picture waits until the shaders and pipelines that are on their way are made, for else it shows what stands in for them. Not for ever: a game may ask for new ones all the time.
   const made = () => page.waitForFunction(() => !window.bones.busy(), null, { timeout: 60000 }).catch(() => console.log('page error: after 60 s shaders are still being made: this picture may show what stands in for them'))
   // A game that draws and never answers has not opened its link: whoever asks is told so, for else a request waits ten minutes.
   let heard = false, deaf = '', listening; const checkLink = () => unheard(() => page.evaluate(() => window.bones.frames), () => heard).then(why => { deaf = why; if (why) for (const n of [...asked.keys()]) say(n, { ok: false, error: why }) }, () => {})
-  await page.exposeFunction('bonesReply', async line => { heard = true; const m = /^\{"id":(\d+),/.exec(line); if (!m) return; const file = asked.get(+m[1])?.file; if (file && line.includes('"ok":true')) { await made(); await shoot(page, file) } answer(+m[1], line.slice(m[0].length)) })
+  // A scene that was edited in the running game goes into the game's own file, and into the copy that the page looks at again. Only a scene that is there already.
+  const keep = (name, text) => { for (const at of [assets, dir]) if (at) try { const root = realpathSync(at), f = realpathSync(join(root, name)); if (f.startsWith(root + sep) && f.endsWith('.scene')) writeFileSync(f, text) } catch (e) { console.log(`${name} was not saved: ${e.message}`) } }
+  await page.exposeFunction('bonesReply', async line => { const w = /^scene (\S+)\n([^]*)$/.exec(line); if (w) return keep(w[1], w[2]); heard = true; const m = /^\{"id":(\d+),/.exec(line); if (!m) return; const file = asked.get(+m[1])?.file; if (file && line.includes('"ok":true')) { await made(); await shoot(page, file) } answer(+m[1], line.slice(m[0].length)) })
   const query = new URLSearchParams(set); query.delete('BONES_SIZE'); if (old) query.set('gpu', 'webgl2'); if (script) query.set('BONES_SCRIPT', 'bones-script')
   await page.goto(`http://127.0.0.1:${srv.address().port}/?${query}`, { waitUntil: 'commit', timeout: PATIENCE })
   const failed = await started(page); if (failed) { console.log('page error: ' + failed); await Promise.race([browser.close().catch(() => {}), new Promise(r => setTimeout(r, 3000))]); process.exit(1) }
