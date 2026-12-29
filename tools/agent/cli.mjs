@@ -2,6 +2,7 @@
 import { OPS, checked } from './ops.mjs'
 import { ROOT, VERSION, Session, Refusal, rel, nearest, said, theOne } from './core.mjs'
 import { USAGE as SHARE } from './share.mjs'
+import { USAGE as MEASURE } from './measure.mjs'
 import { hasGuide } from './guide.mjs'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -10,7 +11,8 @@ const usage = (k, o) => `bones ${k}${Object.entries(o.args).filter(([, s]) => s.
 export function help(name) {
   if (name && Object.hasOwn(OPS, name)) return `${usage(name, OPS[name])}\n${OPS[name].about}\n` + Object.entries(OPS[name].args).map(([n, s]) => `  ${n}: ${s.about.split('\n').join('\n    ')}${s.choices ? ` (${s.choices.join(', ')})` : ''}`).join('\n')
   if (name === 'share') return SHARE
-  return `bones COMMAND: build, see, play and test games. "bones help COMMAND" explains one; "bones mcp" serves the same over MCP ("mcp --few": a short list, and one tool for the rest); "bones version" tells the version.\n` + Object.entries(OPS).map(([k, o]) => `  ${k.padEnd(11)}${o.about.split(/(?<=\.) |: /)[0]}`).join('\n') + '\n  share      Puts a game with its rooms on one port, for a tunnel of your choice: one link for all friends.'
+  if (name === 'measure') return MEASURE
+  return `bones COMMAND: build, see, play and test games. "bones help COMMAND" explains one; "bones mcp" serves the same over MCP ("mcp --few": a short list, and one tool for the rest); "bones version" tells the version.\n` + Object.entries(OPS).map(([k, o]) => `  ${k.padEnd(11)}${o.about.split(/(?<=\.) |: /)[0]}`).join('\n') + '\n  share      Puts a game with its rooms on one port, for a tunnel of your choice: one link for all friends.\n  measure    Measures a command while nobody builds, or two by turns, and says how far the number can be trusted.'
 }
 /// What people write for an option or a command that has another name here: the first that the command has is meant.
 const OPTION = { o: 'save out', out: 'save out', output: 'save out', file: 'save out script', to: 'save out', path: 'save out', dest: 'save out', export: 'save out', png: 'save out', s: 'seed seconds save', t: 'seconds', time: 'seconds', duration: 'seconds', secs: 'seconds', n: 'name count', type: 'kind', template: 'kind', starter: 'kind', browser: 'web', wasm: 'web', input: 'play keys', keys: 'keys play', script: 'script play', k: 'kind keys', w: 'web window', size: 'size width', v: 'view', camera: 'view', angle: 'view', e: 'env', find: 'find', search: 'find', q: 'find', query: 'find', verbose: 'more long', long: 'long more', all: 'all more', f: 'folder' }
@@ -51,14 +53,14 @@ export function meansGuide(name) {
   const first = Object.entries(OPS[name].args).find(([, s]) => s.pos === 0); return first?.[0] === 'game' ? !existsSync(join(ROOT, 'games/guide')) : first?.[0] === 'do' && !first[1].choices.includes('guide')
 }
 /// What an unknown command is answered with: the nearest one, by meaning first, and the line to write.
-export function noCommand(name, rest = []) { const all = [...Object.keys(OPS), 'share', 'help', 'mcp'], by = COMMAND[name.toLowerCase()], near = by ? [by] : nearest(name, all); return `there is no command "${name}"${near.length ? '; near it: ' + near.join(', ') : ''}\nDo: ${near.length ? `bones ${[near[0], ...rest.map(quoted)].join(' ')}\nAll commands: bones help` : `pick one of ${all.join(', ')}`}` }
+export function noCommand(name, rest = []) { const all = [...Object.keys(OPS), 'share', 'measure', 'help', 'mcp'], by = COMMAND[name.toLowerCase()], near = by ? [by] : nearest(name, all); return `there is no command "${name}"${near.length ? '; near it: ' + near.join(', ') : ''}\nDo: ${near.length ? `bones ${[near[0], ...rest.map(quoted)].join(' ')}\nAll commands: bones help` : `pick one of ${all.join(', ')}`}` }
 export async function main(words) {
   const [name, ...rest] = words
   if (!name || name === 'help' || name === '--help' || name === '-h') { console.log(help(rest[0])); return 0 }
   if (name === 'version' || name === '--version') { console.log(VERSION); return 0 }
   if (name === 'mcp') { const { serve } = await import('./mcp.mjs'); return serve(process.stdin, process.stdout, rest.includes('--few') || process.env.BONES_MCP === 'few') }
-  // Sharing a game goes on until somebody ends it, and tells links on the way.
-  if (name === 'share') { const { main } = await import('./share.mjs'); if (rest.includes('--help')) { console.log(SHARE); return 0 } try { return await main(rest) } catch (e) { if (!e.refusal) throw e; console.error(e.message); return 1 } }
+  // Sharing a game goes on until somebody ends it, and tells links on the way. What is measured is any program, with options of its own.
+  if (name === 'share' || name === 'measure') { const { main } = await import(`./${name}.mjs`); if (name === 'share' ? rest.includes('--help') : rest[0] === '--help') { console.log(help(name)); return 0 } try { return await main(rest) } catch (e) { if (!e.refusal) throw e; console.error(e.message); return 1 } }
   // Recording episodes, testing with players and playing tasks are programs of their own, written in Blood: tools/record, tools/players, tools/bench and tools/bench_models.
   const own = { record: 'recorder.main', players: 'players.main', bench: 'bench_run.main', bench_models: 'model_bench.main' }
   if (name === 'bench' && rest[0] === 'models') return main(['bench_models', ...rest.slice(1)])

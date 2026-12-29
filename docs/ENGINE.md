@@ -50,9 +50,9 @@ A program that `tools/bones` keeps is not built again after a change to `tools/b
 "Too slow" is not "wrong": what only measures time is tried once more, alone, and the last line names it. When another package changes, only a sample of `cast`'s characters and clothes runs; `figure` by name, `all` and `--fresh` run every one.
 No suite tries the text recipes inside the examples of our guides, only the code round them: build such a recipe once yourself.
 At most two full runs at a time on one machine; a third goes to another machine or waits.
-Do you measure on a machine where others test? Set `BONES_CARD_LOCK=FOLDER` for everybody there. Whoever measures makes that folder (`mkdir`) with an empty file `NAME.PID` in it, the number of the process that measures, and removes both afterwards. Meanwhile
-all that draws waits and says so in one line: `tools/blood test` of packages with `rhi.Host` in a test, the jobs of `tools/test.sh` and `tools/test-all.sh` that open a card, `tools/shot.sh`, and every browser of `tools/browser.mjs`. What the measuring process starts itself goes ahead. A test that runs
-already is not stopped, and a game or tool that you start by hand does not ask ([card-free.sh](../tools/card-free.sh)). Without the variable nothing waits.
+Do you measure on a machine where others work? `tools/bones measure -- COMMAND` takes the turn: it waits for the compilers that run, no new one begins, and suites and browsers wait. It says how far the number scatters, how busy the
+machine was, and the clock of the graphics card; `--pair A -- B` compares two by turns. A build that has waited five minutes goes on with two cores. A test that runs already is not stopped, and a game that you start by hand does not ask
+([quiet.mjs](../tools/quiet.mjs)). By hand: set `BONES_CARD_LOCK=FOLDER` for everybody there, `mkdir` that folder with an empty file `NAME.PID` in it, and remove both afterwards. `node tools/test/numbers.mjs --save` keeps a dozen numbers for this kind of machine, and the suite `numbers` fails when they get worse.
 A new suite is a file in `tools/test/suites` (its fields: `tools/test/suite.mjs`); `node tools/test/audit.mjs NAME` (Linux, `strace`) finds files that it reads and does not name.
 
 ### Settings of a game

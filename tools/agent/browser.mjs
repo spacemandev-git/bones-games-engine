@@ -7,7 +7,7 @@ import { EV, compile, KEYS, keyName, shown } from './script.mjs'
 import { EVERY, SIZE, PAD, press, release } from './lab.mjs'
 import { ROOT, Refusal, lock, rel, settings, game } from './core.mjs'
 import { build } from './build.mjs'
-import { cardFree, driver, NO_DRIVER } from '../browser.mjs'
+import { driver, NO_DRIVER } from '../browser.mjs'; import { quiet } from '../quiet.mjs'
 import { existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
@@ -73,7 +73,7 @@ export function stepsOf(text) {
 async function visitLink(ctx) {
   const { session } = ctx, host = join(ROOT, 'tools/agent/web-host.mjs')
   const version = JSON.stringify([process.env.CHROME, process.env.BROWSER, process.env.GPU, process.env.VK_DRIVER_FILES, ...[host, join(ROOT, 'tools/agent/web-start.mjs'), join(ROOT, 'tools/browser.mjs')].map(f => statSync(f).mtimeMs)])
-  cardFree()
+  await quiet({ signal: ctx.signal })
   for (const r of Runs.parts(session, 'web-visit', 'browser')) {
     if (r.version === version) {
       try { return await Link.open(r, { timeout: 1000 }) } catch {}
