@@ -23,19 +23,77 @@ pub fn Line.has(l: Line, key: str) -> bool {
     for a in l.args { if a.key == key { return true } }
     false
 }
+/// Changes one value, or adds it. In a line that was read, everything else stays as it was written: spaces, order, other values, the comment and the kind of line end.
 pub fn Line.set(mut l: Line, key: str, value: str) {
-    l.raw = ""
     for i in 0..l.args.len() {
         if l.args[i].key == key {
             l.args[i].value = value.clone()
+            l.spell(if l.args[i].bare || !held.link() { .None } else { respelt(l.raw, key, value, true) })
             return
         }
     }
     l.args.push(Arg { key: key.clone(), value: value.clone() })
+    l.spell(if held.link() { respelt(l.raw, key, value, false) } else { .None })
 }
 pub fn Line.unset(mut l: Line, key: str) {
-    l.raw = ""
-    l.args.retain { a => a.key != key }
+    while l.args.find_index({ a => a.key == key }) is .Some(i) {
+        let a = l.args[i].clone()
+        l.args = [l.args[j].clone() for j in 0..l.args.len() if j != i]
+        l.spell(if a.bare || !held.link() { .None } else { respelt(l.raw, key, "", true) })
+    }
+}
+/// Takes over the new spelling of a line that was read. Without one it is written anew, between its old indent and its old end.
+fn Line.spell(mut l: Line, new: Option<str>) {
+    if l.raw.is_empty() { return }
+    // Nobody reads the file of a build for players.
+    if !held.link() {
+        l.raw = ""
+        return
+    }
+    if new is .Some(t) {
+        l.raw = t.clone()
+        return
+    }
+    let was = l.raw.clone()
+    let body = was.trim_end()
+    let (end, args) = (if was.ends_with("\r") { "\r" } else { "" }, l.args_text())
+    let words = "${was[0..was.len() - was.trim_start().len()]}${l.word}${if args.is_empty() { "" } else { " $args" }}"
+    // The note keeps the space before it.
+    let left = body[0..body.len() - l.note.len()]
+    l.raw = if l.note.is_empty() { "$words$end" } else { "$words${left[left.trim_end().len()..]}${l.note}$end" }
+}
+fn blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' }
+/// The line `raw` with `key=value` in the place of `key=...`, or, unless it `was` there, behind its last word. An empty value takes it out. Reads words as `split_line` does.
+/// None where the line does not say the name of the value: `light spot` or `entity a of lamp`.
+fn respelt(raw: str, key: str, value: str, was: bool) -> Option<str> {
+    let b: [u8] = raw
+    let n = raw.len()
+    let o = std.bytes.Bytes.new()
+    push_arg(mut o, Arg { key: key.clone(), value: value.clone() })
+    let new = o.to_str() ?? ""
+    let i: u64 = 0
+    loop {
+        let gap = i
+        while i < n && blank(b[i]) { i += 1 }
+        if i >= n || raw[i..].starts_with("//") { return if was { .None } else { .Some("${raw[0..gap]} $new${raw[gap..]}") } }
+        let s = i
+        while i < n && !blank(b[i]) && b[i] != '=' && b[i] != '"' { i += 1 }
+        let mine = i > s && i < n && b[i] == '=' && raw[s..i] == key
+        i = if i < n && b[i] == '=' { i + 1 } else { s }
+        if i < n && b[i] == '"' {
+            i += 1
+            while i < n && b[i] != '"' { i += if b[i] == '\\' { 2 } else { 1 } }
+            i = std.num.min(i + 1, n)
+        } else { loop {
+            while i < n && !blank(b[i]) { i += 1 }
+            // `at=1, 2, 3` is one value.
+            let next = i
+            while next < n && (b[next] == ' ' || b[next] == '\t') { next += 1 }
+            if b[i - 1] != ',' || next == n || blank(b[next]) { break }
+            i = next
+        } }
+        if mine { return .Some(if value.is_empty() { "${raw[0..gap]}${raw[i..]}" } else { "${raw[0..s]}$new${raw[i..]}" }) }
+    }
 }
 fn needs_quotes(v: str, bare: bool) -> bool {
     if v.is_empty() || v.starts_with("//") { return true }
@@ -69,7 +127,7 @@ pub fn Line.args_text(l: Line) -> str {
     }
     o.to_str() ?? ""
 }
-fn Line.write(l: Line, mut o: std.bytes.Bytes, indent: u64) {
+fn Line.write(l: Line, mut o: std.bytes.Bytes, indent: u64, cr: bool) {
     o.push_str(l.lead)
     if !l.raw.is_empty() { o.push_str(l.raw) } else {
         for _i in 0..indent { o.push_byte(' ') }
@@ -82,6 +140,7 @@ fn Line.write(l: Line, mut o: std.bytes.Bytes, indent: u64) {
             o.push_str("  ")
             o.push_str(l.note)
         }
+        if cr { o.push_byte('\r') }
     }
     o.push_byte('\n')
 }
@@ -550,21 +609,31 @@ fn Doc.unique(mut d: Doc, move n: Node, at: u32, mut bad: Vec<Problem>) -> Node 
     n
 }
 
-fn Doc.write_node(d: Doc, i: u32, indent: u64, mut o: std.bytes.Bytes) {
+/// Whether the lines of the file end as Windows writes them.
+fn Doc.cr(d: Doc) -> bool { d.nodes.any { n => n.head.raw.ends_with("\r") } }
+fn Doc.write_node(d: Doc, i: u32, indent: u64, mut o: std.bytes.Bytes, cr: bool) {
     let n = d.nodes[i.to_u64()]
-    if n.dead || n.foreign { return }
-    n.head.write(mut o, indent)
-    for l in n.lines { l.write(mut o, indent + 2) }
+    if n.foreign { return }
+    if n.dead {
+        // What stands right above a thing goes with it. A comment with a blank line below it is about more.
+        let all = n.head.lead.replace("\r", "")
+        let more = "${all[0..all.rfind("\n\n") ?? 0]}\n\n"
+        if more.contains("//") { o.push_str(if cr { more.replace("\n", "\r\n") } else { more }) }
+        return
+    }
+    n.head.write(mut o, indent, cr)
+    for l in n.lines { l.write(mut o, indent + 2, cr) }
     if n.kind == .Prefab {
-        for k in n.kids { d.write_node(k, indent + 2, mut o) }
-        o.push_str(if n.end.is_empty() { "end" } else { n.end })
+        for k in n.kids { d.write_node(k, indent + 2, mut o, cr) }
+        o.push_str(if !n.end.is_empty() { n.end } else if cr { "end\r" } else { "end" })
         o.push_byte('\n')
     }
 }
 /// The document as text. Lines nobody edited come out exactly as they went in.
 pub fn Doc.text(d: Doc) -> str {
     let o = std.bytes.Bytes.with_capacity(d.nodes.len() * 120 + 64)
-    for i in d.top { d.write_node(i, 0, mut o) }
+    let cr = d.cr()
+    for i in d.top { d.write_node(i, 0, mut o, cr) }
     o.push_str(d.tail)
     if d.open_end && o.len() > 0 && o.view_of()[o.len() - 1] == '\n' { o.truncate(o.len() - 1) }
     o.to_str() ?? ""
