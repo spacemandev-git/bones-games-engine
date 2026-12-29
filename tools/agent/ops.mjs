@@ -28,6 +28,7 @@ import { PHONE } from './phone.mjs'
 import { PACK } from './pack.mjs'
 import { preflight } from './preflight.mjs'
 import { isWorld, serverOf, crowd } from './world.mjs'
+import { parts, clickThing, inTime } from './thing.mjs'
 import { guide, hasGuide, wholes } from './guide.mjs'
 import { advice, ideaArg, plan, sceneSettings, settingsFor } from './gameplay.mjs'
 import { digest, report, trace, regressions, saveBaseline } from './profile.mjs'
@@ -308,9 +309,21 @@ export const OPS = {
     about: 'Plays input. On the running game when there is one, else on a fresh one that is closed afterwards. Returns the state after it, what the game logged (`app.log`) and a picture.',
     args: { game: { ...LIVE, about: 'game name; the running one when left out' }, input: { type: 'string', pos: 1, about: HELP }, script: { ...SCRIPT, about: `${SCRIPT.about}; a gamepad in such lines: docs/CONTROLLERS.md` }, frame: { type: 'number', about: 'stop at this frame instead of the end of the input' }, fresh: { type: 'boolean', about: 'start a new game even if one runs' }, env: ENV, web: WEB, size: SIZE, out: OUT },
     run: async (ctx, a) => {
-      const r = a.fresh || a.env || a.web ? null : Runs.find(ctx.session, a.game); if (!r && !a.game) throw new Refusal('no game is running', 'name one: bones play GAME "hold W 2s"'); if (a.input === undefined && a.script === undefined) throw new Refusal('there is no input to play', HELP)
-      if (!r) return OPS.screenshot.run(ctx, { game: a.game, play: a.script === undefined ? a.input : undefined, script: a.script, frame: a.frame, env: a.env, web: a.web, size: a.size, out: a.out })
-      return using(r, async l => { const s = await l.ask('state'), i = input({ play: a.script === undefined ? a.input : undefined, script: a.script }, s.look); await l.play(i.events, Math.max(1, a.frame ?? i.frames), { draw: drawn(i) }); const after = await l.ask('state'), said = logged(l.heard.take(after.tick ?? 0), r, null); if (r.blind) return { ok: true, text: describe(after) + said }; const f = await liveShot(ctx, l, r.game, a.out); if (!s.paused) await l.ask('resume'); const v = verdict([f], complaints(r)), between = i.shots?.filter(x => x.t < i.frames - 1) ?? []; return { ok: v.ok, text: `${describe(after)}${said}\n${rel(f)}${v.text}${between.length ? `\nshot ${between.map(x => x.name).join(', ')}: a running game gives one picture, after the last step. Pictures between: bones screenshot ${r.game} --play "…"` : ''}`, images: [f] } })
+      const found = a.fresh || a.env ? null : Runs.find(ctx.session, a.game), r = a.web && !found?.web ? null : found; if (!r && !a.game) throw new Refusal('no game is running', 'name one: bones play GAME "hold W 2s"'); if (a.input === undefined && a.script === undefined) throw new Refusal('there is no input to play', HELP)
+      // A thing to click is found while the game runs, so then a fresh one is played as a running one is.
+      const things = a.script === undefined && parts(a.input).some(p => p.id) ? parts(a.input) : null; if (things && a.frame !== undefined) throw new Refusal('frame and "click thing" cannot be combined: how long it takes is not known before', 'leave out --frame'); for (const p of things ?? []) if (!p.id) compile(p)
+      if (!r && !things) return OPS.screenshot.run(ctx, { game: a.game, play: a.script === undefined ? a.input : undefined, script: a.script, frame: a.frame, env: a.env, web: a.web, size: a.size, out: a.out })
+      const on = async (l, r) => {
+        const s = await l.ask('state'), real = !!r.env?.REALM_URL, play = (events, frames, o) => real ? inTime(l, events, frames, o) : l.play(events, frames, o), did = []; let i
+        try {
+          for (const p of things ?? [a.input]) if (p?.id) did.push(await clickThing(() => l.ask('state'), (n, events) => play(events, n, { draw: 'all' }), p)); else { i = input({ play: a.script === undefined ? p : undefined, script: a.script }, s.look); await play(i.events, Math.max(1, a.frame ?? i.frames), { draw: drawn(i) }) }
+        } catch (e) { if (!s.paused && !l.closed) await l.ask('resume'); if (did.length) e.message += `\nbefore that: ${did.join('; ')}`; throw e }
+        const after = await l.ask('state'), said = (did.length ? '\n' + did.join('\n') : '') + logged(l.heard.take(after.tick ?? 0), r, null); if (r.blind) return { ok: true, text: describe(after) + said }
+        const f = await liveShot(ctx, l, r.game, a.out); if (!s.paused) await l.ask('resume'); const v = verdict([f], complaints(r)), between = i?.shots?.filter(x => x.t < i.frames - 1) ?? []
+        return { ok: v.ok, text: `${describe(after)}${said}\n${rel(f)}${v.text}${between.length ? `\nshot ${between.map(x => x.name).join(', ')}: a running game gives one picture, after the last step. Pictures between: bones screenshot ${r.game} --play "…"` : ''}`, images: [f] }
+      }
+      if (r) return using(r, l => on(l, r))
+      game(a.game); return session(ctx, a.game, { ...await target(ctx, a.game, a.web), size: sized(a.size), env: settings(a.game, a.env) }, async (l, r) => { await l.ask('step 1 none'); return on(l, r) })
     }
   },
   look: {
