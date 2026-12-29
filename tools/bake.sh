@@ -30,7 +30,12 @@ lay() { cp -R "$1/files/." "$to/"; }
 if [ -n "$key" ] && [ "${BONES_BAKE:-1}" != new ] && [ "$(cat "$kept/key" 2>/dev/null)" = "$key" ] && lay "$kept" 2>/dev/null; then cat "$kept/said" >&2; echo "tools/bake.sh: as it was made before, for nothing that goes into it has changed" >&2; exit 0; fi
 mkdir "$out/files"; (cd "$in" && find . -name '*.scene' | sed 's|/[^/]*$||' | sort -u) | while read -r f; do mkdir -p "$out/files/$f"; done
 # A game without the file is slower to start and nothing else, so a fault here stops no build.
-why=$(tools/blood build studio.main -o build/studio-bake 2>&1) || { echo "tools/bake.sh: $(echo "$why" | tail -3); the levels work their recipes out when they load" >&2; [ -z "$gear" ] || exit 1; exit 0; }
+why=$(tools/blood build studio.main -o build/studio-bake 2>&1) || {
+  case $why in
+    *".h' file not found"*) echo "tools/bake.sh: this computer has no C headers, so the levels are not worked out beforehand; the game is whole and only starts a little later" >&2 ;;
+    *) echo "tools/bake.sh: $(echo "$why" | tail -3); the levels work their recipes out when they load" >&2 ;;
+  esac
+  [ -z "$gear" ] || exit 1; exit 0; }
 # Windows looks for a program's libraries beside it and in PATH.
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) PATH=$PWD/engine/plat/third_party/sdl3/windows/lib:$PATH; export PATH ;; esac
 all=1; make() { r=0; build/studio-bake "$1" "$in" "$out/files" $walks > "$out/now" 2>&1 || r=$?; cat "$out/now" >&2; cat "$out/now" >> "$out/said"; return "$r"; }
