@@ -4,4 +4,9 @@
 - `sculpt`: `mat visor #0e1418 clear=0.5` is glass: a material of its own in the file, it hides nothing and throws no baked shade on what is behind it; far levels have it closed and dark.
 - `sculpt`: `mat accent #b03418 dye` keeps the colour out of the maps: parts of it have a material `accent` at every level, and the game sets `materials[i].albedo` where `material_name(i)` is `accent`.
 - `sculpt`: `point muzzle at=(0,1.2,-0.8) to=(0,1.2,-2) bone=hand_r` puts an empty node with that name into the file, looking towards `to=`, on a joint or module; `pair` on both sides. `anim.Acting.at(own, model, "muzzle")` finds it while the figure moves; `sculpt look` shows it as a red thorn.
+- `sculpt`: numbers and states in a text, written as in `model`: `param tilt=0 wreck=no`, sums in every value, `if` and `else` with the lines below them, `make crashed wreck=yes tilt=13` for a state with a name. `sculpt look` and `sculpt export` take `--with crashed` or `--with "crashed tilt=4"`; with `--view` and `;` between them several states stand on one sheet.
+- `sculpt`: `use pod` at the top of a text puts another one before it, from beside it or from `library/sculpts`; a `mat` of the same name replaces its own. Messages name the file and the line in it. Programs: `sculpt.laid_out` before `sculpt.asked` and `sculpt.read`, with the files of `model.read_recipe(path, root, sculpt.grammar(), [])`.
+- `sculpt`: `rot=` turns every shape round its middle, not only `ball`, `box` and `hoop`.
+- `sculpt`: `torn=0.02` on `outline`, `slab`, `inset`, `raise` and `paint` bites into the edge as of torn sheet.
+- `sculpt`: `part NAME MATERIAL loose` is meant to touch nothing, and the look no longer complains of it.
 - `model.View` has `fov`, the lens in degrees, and `far`, how far off the camera stands; `model.Scene.near` tells from where a lens sees all of a model.
