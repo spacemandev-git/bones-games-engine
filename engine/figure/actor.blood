@@ -12,7 +12,19 @@ namespace cast
     /// The face; blinks, glances and the strain of moves are added. For speech: `mood.over(speech.at(t))`.
     pub face: anim.Face = anim.Face {}
 }
-struct Playing { clip: anim.Anim, t: f32 = 0.0, w: f32 = 0.0, fade: f32 = 0.24, out: f32 = 0.24, ending: bool = false, upper: bool = false, under: bool = false, face: Option<anim.Face> = .None }
+struct Playing { clip: anim.Anim, t: f32 = 0.0, w: f32 = 0.0, fade: f32 = 0.24, out: f32 = 0.24, ending: bool = false, upper: bool = false, under: bool = false, face: Option<anim.Face> = .None, path: Track = Track {} }
+/// A move of an actor as it is just now: see `Actor.moves`.
+pub struct Doing {
+    pub name: str
+    /// Seconds since it began, and how long it is. One that goes round counts on.
+    pub t: f32
+    pub long: f32
+    pub looped: bool
+    /// How much of it is seen, 0..1, while it fades in and out.
+    pub weight: f32
+    /// It is on its way out.
+    pub ending: bool
+}
 /// What a held pose covers. The legs go on by themselves under all but `All`.
 @derive(Copy, Eq) pub enum Zone { All, Upper, Arms, ArmL, ArmR }
 struct Held { clip: anim.Anim, zone: Zone, mask: Vec<f32>, most: f32, t: f32 = 0.0, w: f32 = 0.0, ending: bool = false }
@@ -80,6 +92,8 @@ pub struct Actor {
     stance_w: f32 = 0.0
     /// What the hands do with weapons; `Fighter` fills it in.
     pub grasp: Grasp = Grasp {}
+    /// What it holds in both hands, whoever it is and wherever it comes from. A `Fighter` sees to weapons by itself.
+    pub both: Option<BothHands> = .None
 }
 /// How much further out than on a slim body the arms must hang for forearms and hands to pass beside chest, hips and clothes, degrees;
 /// and how far out and forward the body goes at the belt, for hips 0.93 high.
@@ -233,6 +247,22 @@ pub fn Actor.stop(mut a: Actor) { for p in mut a.playing { p.ending = true } }
 pub fn Actor.doing(a: Actor) -> str {
     for p in a.playing { if !p.ending && !p.under { return p.clip.name.clone() } }
     ""
+}
+/// All moves that are to be seen just now, the latest last, also those that fade: for a sound, a spark or the next move at the right moment.
+pub fn Actor.moves(a: Actor) -> Vec<Doing> {
+    [Doing { name: p.clip.name.clone(), t: p.t, long: p.clip.duration, looped: p.clip.looped, weight: anim.smooth(0.0, 1.0, p.w), ending: p.ending } for p in a.playing]
+}
+/// Leads the tool along a path while the move lasts that was played last: `0 at 0.26 1.62 -0.02 up 0.35 0.55 -0.75; 0.3 at 0.02 1.40 0.56 up 0 0.25 0.97`.
+/// Numbers are right, up and forward, of a person whose hips are 0.93 m high; `at` is the hand that leads, `up` where the tool points. `one` takes the other hand off
+/// it and `both` puts it back; `rest` is where it rests; `free` leaves the arm to the move.
+pub fn Actor.lead(mut a: Actor, path: str) fails { Bad } {
+    let .Some(t) = a.both else { fail Bad { why: "nothing to lead: say first what is held, `actor.both = .Some(cast.BothHands {})`" } }
+    if a.playing.is_empty() { fail Bad { why: "a path goes with a move: play one first" } }
+    let rest = Hold { now: .Hilt, ..t.rest }
+    let way = Track.parse(path, rest, rest)?
+    for p in way.points { if p.hold.home > 0.0 || p.hold.draw > 0.0 || !(p.hold.now == .Free || p.hold.now == .Hilt) { fail Bad { why: "the path of a tool knows at, up, rest, free, one and both; the other words are for the weapons of a `Fighter`" } } }
+    let last = a.playing.len() - 1
+    a.playing[last].path = way
 }
 /// The arms of a walking body swing beside its outline and beside its skirt, wherever that has swung to. Gives the deepest any was in, metres.
 fn swing_beside(s: anim.Shell, r: anim.Rig, drapes: [Drape], mut pose: [anim.Xf], mut world: [anim.Xf], free: [f32; 2]) -> f32 {
@@ -390,20 +420,22 @@ pub fn Actor.finish(mut a: Actor, act: Act, dt: f32) {
     a.look(act, at, dt)
     a.rest_arms()
     for s in 0..2u64 {
-        if a.cast.grip[s] >= 0.0 { anim.shape_hand(r, mut a.pose, s, anim.Hand { close: a.cast.grip[s] }) }
+        let grip = a.grip(s)
+        if grip >= 0.0 { anim.shape_hand(r, mut a.pose, s, anim.Hand { close: grip }) }
         if r.digits[s][3] < 0 && r.digits[s][7] >= 0 {
             // On the skeleton of a crowd the outer half of the fingers and the thumb close with the inner half.
             let bend = anim.quat_log(r.rest[r.digits[s][6].to_u64()].q.conjugate().mul(a.pose[r.digits[s][6].to_u64()].q))
             for q in [(7u64, 1.05f32), (0, 0.35)] { a.pose[r.digits[s][q.0].to_u64()].q = r.rest[r.digits[s][q.0].to_u64()].q.mul(anim.quat_exp(bend.scale(q.1))) }
         }
-        if a.cast.grip[s] >= 0.0 { continue }
+        if grip >= 0.0 { continue }
         // A pose from elsewhere may only know one joint for all fingers: the others close as far.
         let (f, i) = (r.digits[s][6], r.digits[s][3])
         if f < 0 || i < 0 || a.pose[i.to_u64()].q != r.rest[i.to_u64()].q { continue }
         let bend = anim.quat_log(a.pose[f.to_u64()].q).length() / 1.5
         if bend > 0.02 { anim.shape_hand(r, mut a.pose, s, anim.Hand { close: std.f32.min(bend, 1.0) }) }
     }
-    a.wrists.tick(r, mut a.pose, mut a.world, dt, [if a.cast.grip[0] >= 0.0 { 0.35 } else { 1.0 }, if a.cast.grip[1] >= 0.0 { 0.35 } else { 1.0 }])
+    let soft: [f32; 2] = [if a.grip(0) >= 0.0 { 0.35 } else { 1.0 }, if a.grip(1) >= 0.0 { 0.35 } else { 1.0 }]
+    a.wrists.tick(r, mut a.pose, mut a.world, dt, soft)
     let face = a.mood(act)
     for p in a.playing {
         face = p.clip.on_face(p.t, face, anim.smooth(0.0, 1.0, p.w))
@@ -430,7 +462,7 @@ pub fn Actor.finish(mut a: Actor, act: Act, dt: f32) {
     }
     a.new = false
     a.loose(at, dt, true)
-    a.carry(at)
+    a.carry(at, dt)
     a.swing(at, dt)
     a.last.clear()
     for x in a.world { a.last.push(x) }
@@ -632,7 +664,8 @@ pub fn Actor.draw<B: geo.Crowd>(a: Actor, mut batch: B, eye: math.Vec3) {
 }
 pub fn Actor.draw_level<B: geo.Crowd>(a: Actor, mut batch: B, level: u64) {
     if a.models.len() == 0 { return }
-    if a.cast.fits.len() > 0 {
+    // Only the near level has shapes of the face.
+    if a.cast.fits.len() > 0 && (level == 0 || a.models.len() == 1) {
         let m = a.cast.models[0]
         let weights: Vec<Vec<f32>> = [Vec.filled(g.morphs.len(), 0.0f32) for g in m.meshes]
         for i in 0..weights.len() { a.cast.fits[i].apply(a.shown, mut weights[i]) }
