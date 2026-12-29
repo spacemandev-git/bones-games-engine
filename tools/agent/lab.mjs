@@ -32,7 +32,8 @@ const past = (events, t) => events.filter(e => e.t < t).map(e => `${e.t}:${e.kin
 /// One process. `saves` are its copies: the tick, the input that led there, when last used.
 class Host {
   /// Shaders are compiled when first used, or a process would take seconds to begin. That stops the picture in the middle of play, so one whose frames are `timed` compiles all at the start, as for a player.
-  constructor(w, timed = false) { this.w = w; this.saves = []; this.used = 0; this.t = 0; this.p = start(w.session, w.game, { exe: w.exe, web: w.webDir, size: SIZE, env: w.env, paused: true, idle: 600, lazy: !timed, blind: w.blind }); this.born = Date.now(); w.runs.add(this.p.r); this.up = this.boot(); this.up.catch(() => {}) }
+  /// Only those are drawn. Who looks for the way sees nothing of the pictures: such a process begins without the graphics card, a second sooner, and leaves it to the others.
+  constructor(w, timed = false) { this.w = w; this.saves = []; this.used = 0; this.t = 0; this.p = start(w.session, w.game, { exe: w.exe, web: w.webDir, size: SIZE, env: w.env, paused: true, idle: 600, lazy: !timed, blind: w.blind || !timed }); this.born = Date.now(); w.runs.add(this.p.r); this.up = this.boot(); this.up.catch(() => {}) }
   async boot() {
     const { w } = this; this.link = await Link.open(this.p.r, { dead: () => this.p.code !== undefined, say: t => { if (!w.told) { w.told = true; w.say(t) } } }); w.starts.push(Date.now() - this.born); this.first = await this.link.ask('state')
   }
@@ -59,23 +60,25 @@ export class Lab {
   /// More than two only where memory is plentiful or games are light: a big one takes a few hundred megabytes.
   static room() { return process.platform === 'linux' && freemem() > 12e9 ? 4 : 2 }
   add(timed) { if (this.w.signal?.aborted) throw new Refusal('cancelled'); const h = new Host(this.w, timed); this.all.add(h); return h }
-  /// As many as there may be, at once: the first trials want all of them, and each takes its time to begin.
-  fill() { while (this.all.size < this.size) this.free.push(this.add()) }
+  /// As many as there may be, at once: the first trials want all of them, and each takes its time to begin. With `timed` also the one that is drawn in the end: it begins slowest, and stands paused until then.
+  fill(timed) { while (this.all.size < this.size) this.free.push(this.add()); if (timed) this.drawn = this.add(true) }
+  get full() { return this.all.size - (this.drawn ? 1 : 0) >= this.size }
   /// A process for `base`; `fresh` asks for one that has simulated nothing yet, `timed` for a new one whose frame times count.
   async take(base, fresh, early, timed) {
     for (;;) {
       if (this.w.signal?.aborted) throw new Refusal('cancelled')
+      if (timed && this.drawn) { const h = this.drawn; this.drawn = null; if (h.p.code === undefined) return h; h.end() }
       for (const h of this.free.filter(h => h.p.code !== undefined)) { this.free.splice(this.free.indexOf(h), 1); h.end() }
       const fits = h => fresh ? h.t === 0 : early ? h.t === 0 || h.best(base) >= 0 : h.t === 0 || h.saves.length || h.t === 1 && !h.used, list = timed ? [] : this.free.filter(fits)
       const h = list.toSorted((a, b) => { const [i, k] = [a.best(base), b.best(base)]; return (b.saves[k]?.t ?? 0) - (a.saves[i]?.t ?? 0) })[0]
       if (h) { this.free.splice(this.free.indexOf(h), 1); return h }
-      if (this.all.size < this.size) return this.add(timed)
+      if (!this.full) return this.add(timed)
       if (this.free.length) { this.free.pop().end(); continue }
       await new Promise(ok => this.queue.push(ok))
     }
   }
   give(h) {
-    if (h.p.code !== undefined || h.link?.closed || !h.saves.length) { h.end(); if (!this.closed && this.w.copies === false && this.all.size < this.size) this.free.push(this.add()) } else this.free.push(h)
+    if (h.p.code !== undefined || h.link?.closed || !h.saves.length) { h.end(); if (!this.closed && this.w.copies === false && !this.full) this.free.push(this.add()) } else this.free.push(h)
     this.queue.shift()?.()
   }
   /// Stops what is idle: only fresh processes are wanted from here on, one at a time.
