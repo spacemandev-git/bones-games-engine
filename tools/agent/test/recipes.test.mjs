@@ -4,11 +4,12 @@ import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { ROOT, Session } from '../core.mjs'
+import { scratch, sweep } from './scratch.mjs'
 import { literals, kindOf, recipesOf, misread, mended } from '../recipes.mjs'
 import { meanings, COLOURS } from '../names.mjs'
 import { troubles } from '../ops.mjs'
 
-const Q = '"""', G = `words_test_${process.pid}`, dir = join(ROOT, 'games', G), ctx = { session: new Session('test-recipes') }; after(() => rmSync(dir, { recursive: true, force: true }))
+const Q = '"""', G = scratch('words'), dir = join(ROOT, 'games', G), ctx = { session: new Session('test-recipes') }; after(() => { rmSync(dir, { recursive: true, force: true }); sweep() })
 const write = files => { rmSync(dir, { recursive: true, force: true }); for (const [f, t] of Object.entries(files)) { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), t) } }
 
 test('text is found in source with its line, past comments, quotes and what is filled in', () => {

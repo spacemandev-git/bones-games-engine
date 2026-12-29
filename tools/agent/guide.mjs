@@ -3,7 +3,8 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, Refusal, packages, nearest } from './core.mjs'
 import { advice, ideaArg, plan, techniques } from './gameplay.mjs'
-import { answer, brief, speaks } from './idea.mjs'
+import { answer, brief, clearly, speaks } from './idea.mjs'
+import { answerRules, find, lookup as rule } from './mechanics.mjs'
 import { PARTS, core, named, parts, rest } from './parts.mjs'
 import { asks, fact } from './facts.mjs'
 
@@ -25,7 +26,11 @@ export function recipe(title) {
   return part?.trim()
 }
 // The table of commands imports this file, so it is asked for only when a plan is made.
-async function planned(idea, p) { const { OPS } = await import('./ops.mjs'); return { text: brief(idea) ?? answer(idea, { ops: OPS, feel: p.hits, skip: p.omit, kind: p.kind }).text } }
+async function planned(idea, p) {
+  // Rules without a kind of game are answered as rules: how each is built and what to settle, and no plan of a game that nobody described.
+  if (!p.kind && !clearly(idea)) { const r = find(idea); if (r.hits.length) return { text: answerRules(r) } }
+  const { OPS } = await import('./ops.mjs'); return { text: brief(idea) ?? answer(idea, { ops: OPS, feel: p.hits, skip: p.omit, kind: p.kind }).text }
+}
 export const games = ['third', 'first', 'side', 'top', 'race', 'tiles', 'blocks', 'board']
 /// Those whose page is one whole game. Asked for by its name alone such a kind answers with its short page: the empty game and the
 /// parts by name (parts.mjs); `--whole` is the whole game, never cut into pages. `SHORT = false` makes the whole game the answer again.
@@ -82,7 +87,7 @@ function again(ctx, kind, names) {
 }
 export const guide = {
   about: 'How to make things: third, first or side gives a running game to begin from and its parts by name (guide third animal door); another kind its whole game and the ten changes that made it. A topic gives commands and the next page, a game idea a plan (the starter, the calls for each need, what is missing), a question ("can it run on phones?") the sentences that state it. Without a topic: the list. Packages and titles of recipes work too. To change a game that exists: --game NAME "the jump: higher".',
-  args: { topic: { type: 'string', pos: 0, rest: true, about: 'such as gameplay, lighting, scenes, models, effects, sounds, films, playing, speed, or a package; or a game idea, such as "two pirates look for gold on an island"' }, idea: ideaArg, page: { type: 'number', about: 'which page of a long guide, from 1' }, short: { type: 'boolean', about: 'only the loop or matching names' }, whole: { type: 'boolean', about: 'third, first, side: the whole game' }, game: { type: 'string', about: 'a game that exists, with what to change in it as the topic: where those words stand in its files, and the calls and settings of the engine for them' } },
+  args: { topic: { type: 'string', pos: 0, rest: true, about: 'such as gameplay, lighting, scenes, models, effects, sounds, films, playing, speed, or a package; or `mechanic NAME`, a rule with its example; or a game idea, such as "two pirates look for gold on an island"' }, idea: ideaArg, page: { type: 'number', about: 'which page of a long guide, from 1' }, short: { type: 'boolean', about: 'only the loop or matching names' }, whole: { type: 'boolean', about: 'third, first, side: the whole game' }, game: { type: 'string', about: 'a game that exists, with what to change in it as the topic: where those words stand in its files, and the calls and settings of the engine for them' } },
   run: async (ctx, a) => { if (a.game !== undefined) { const { change } = await import('./change.mjs'); return { text: change(a.game, a.topic ?? a.idea ?? '') } } const r = await lookup(a); return r.whole ? { text: r.text + (r.asked ? again(ctx, ...r.asked) : '') } : page(r.text, a) }
 }
 /// The page of a kind that is a game and ten changes, with that game printed after its commands: one reading, and no files to open.
@@ -118,6 +123,7 @@ async function lookup(a) {
     if (w.length) { const one = named.find(p => label(p.title) === w.join(' ')) ?? named.find(p => w.every(x => p.title.toLowerCase().includes(x))); if (one) return { text: `# Blood\n${one.text.trim()}`, whole: true } }
     else return { text: `${parts[0].text.trim()}\n\n${named[0].text.trim()}\n\nMore, each alone with bones guide blood "PART": ${named.slice(1).map(p => `${label(p.title)} (${p.text.length})`).join(' · ')}`, whole: true }
   }
+  { const [head, ...names] = q.split(/\s+/); if (head === 'mechanic' || head === 'mechanics') return { text: rule(names), whole: true } }
   if (q === 'package blocks') return { text: readme('blocks') }
   if (key === 'gameplay') return { text: t.text + '\n\n' + advice({ hits: techniques(), omit: [] }, a.short) }
   if (t) {

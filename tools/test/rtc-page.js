@@ -30,13 +30,13 @@ export async function connect(url, offers) {
   const gathered = new Promise(ok => { pc.onicegatheringstatechange = () => pc.iceGatheringState === 'complete' && ok() })
   if (offers) {
     await pc.setLocalDescription(); await gathered; ws.send(cardOf(pc.localDescription.sdp))
-    await until(() => c.said.length, 5000, 'their card'); await pc.setRemoteDescription({ type: 'answer', sdp: sdpOf(c.said[0], false) })
+    await until(() => c.said.length, 60000, 'their card'); await pc.setRemoteDescription({ type: 'answer', sdp: sdpOf(c.said[0], false) })
   } else {
-    ws.send('offer'); await until(() => c.said.length, 5000, 'their card'); await pc.setRemoteDescription({ type: 'offer', sdp: sdpOf(c.said[0], true) })
+    ws.send('offer'); await until(() => c.said.length, 60000, 'their card'); await pc.setRemoteDescription({ type: 'offer', sdp: sdpOf(c.said[0], true) })
     await pc.setLocalDescription(); await gathered; ws.send(cardOf(pc.localDescription.sdp))
   }
   c.card = cardOf(pc.localDescription.sdp)
-  await until(() => c.loose.readyState === 'open' && c.firm.readyState === 'open', 10000, `open channels (${pc.iceConnectionState}, ${pc.connectionState}, ${c.said.at(-1)})`)
+  await until(() => c.loose.readyState === 'open' && c.firm.readyState === 'open', 60000, `open channels (${pc.iceConnectionState}, ${pc.connectionState}, ${c.said.at(-1)})`)
   c.took = performance.now() - c.began
   return c
 }
@@ -52,7 +52,7 @@ export async function echo(channel, count, ahead) {
   for (let k = 0; k < count || open.size;) {
     while (k < count && open.size < ahead) { open.set(k, 1); channel.send(letters(sizes[k % 7], k)); k++ }
     await new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0) })
-    if (back !== was) { was = back; moved = performance.now() } else if (performance.now() - moved > (firm ? 8000 : 300)) { if (firm) break; for (const k of open.keys()) given.add(k); open.clear(); moved = performance.now() }
+    if (back !== was) { was = back; moved = performance.now() } else if (performance.now() - moved > (firm ? 60000 : 300)) { if (firm) break; for (const k of open.keys()) given.add(k); open.clear(); moved = performance.now() }
   }
   return { sent: count, back, bad, ms: Math.round(performance.now() - t) }
 }

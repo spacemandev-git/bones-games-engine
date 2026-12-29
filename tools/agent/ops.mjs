@@ -209,14 +209,14 @@ export const OPS = {
       const to = blood.create(a.name, kind, settings, lighting, a.empty)
       const applied = [...settings.map(([key, , value]) => key + ' = ' + value), ...lighting.map(([block, field, value]) => block + ' ' + field + '=' + value)].join(', ')
       const screens = design ? screensFor(a.idea, a.name) : ''
-      const tips = design ? (applied ? '\nApplied  ' + applied : '') + '\n' + (design.hits.length || design.omit.length ? advice({ ...design, kind: undefined }) : unmatched(a.idea, kind, screens)) + (screens ? `\nReady screens for it, text files with their Blood: ${screens}` : '') : ''
+      const tips = design ? (applied ? '\nApplied  ' + applied : '') + '\n' + (design.hits.length || design.omit.length || design.rules.length ? advice({ ...design, kind: undefined }) : unmatched(a.idea, kind, screens)) + (screens ? `\nReady screens for it, text files with their Blood: ${screens}` : '') : ''
       const main = `${to}/${a.name}.blood`
       if (told && wholes.includes(kind)) {
         // What the plan says of this idea alone: who the player is, the calls for what was asked, what is not ready. The rest of a plan is on the page.
         const lines = told.text.split('\n'), from = lines.findIndex(l => /^(What you asked for|Nothing ready for|Not understood)/.test(l)), to_ = lines.findIndex(l => l === 'Order of work'), own = [...lines.filter(l => /^Player: /.test(l)), ...(from < 0 ? [] : lines.slice(from, to_ < 0 ? lines.length : to_))].map(l => l.replace(/ \((?:see games\/|in the starter)[^)]*\)/g, ''))
         const all = wanted(a.idea), full = all.slice(0, 3), rest = all.slice(3).map(p => p.name)
         const why = a.kind !== undefined ? '' : told.kind === kind && !/do not say from where/.test(told.text) ? ', the kind your words name' : `; your words do not say from where it is seen (others: bones guide)`
-        return { text: [`made ${to}, an empty game of kind ${kind}${why}. This answer is all you read before you write.${applied ? '\nApplied  ' + applied : ''}`, ...(own.length ? ['', 'For your idea', ...own] : []), ...(design.hits.length || design.omit.length ? [advice({ ...design, kind: undefined })] : []), '', core(kind, a.name, true, f => { const at = join(ROOT, to, f); return existsSync(at) ? readFileSync(at, 'utf8') : null }),
+        return { text: [`made ${to}, an empty game of kind ${kind}${why}. This answer is all you read before you write.${applied ? '\nApplied  ' + applied : ''}`, ...(own.length ? ['', 'For your idea', ...own] : []), ...(design.hits.length || design.omit.length || design.rules.length ? [advice({ ...design, kind: undefined })] : []), '', core(kind, a.name, true, f => { const at = join(ROOT, to, f); return existsSync(at) ? readFileSync(at, 'utf8') : null }),
           ...(full.length ? ['', `Parts that your idea names${rest.length ? ` (also: tools/bones guide ${kind} ${rest.join(' ')})` : ''}:`, '', full.map(p => part(kind, p, a.name).text).join('\n\n')] : [])].join('\n') }
       }
       const page = a.empty && wholes.includes(kind) ? `next: these are the files that bones guide ${kind} prints. If you have not read that page, read it now and not the files: it also names the parts to add` : null
@@ -228,10 +228,7 @@ export const OPS = {
     if (a.game) { game(a.game); blood.native() }
     const text = await blood.check(ctx, a.game); if (!a.game) return { text }
     // A word that a sound or an effect does without is worth a line; anything else is a mistake that the game would hide behind flat land or a grey box.
-    // Checked alone because another game does not load: the program that reads recipes is built like any game, so it cannot be built now either.
-    // One that was built before reads them; else that is said, and the check has done what it can.
-    let read; try { read = await misread(ctx, a.game) } catch (e) { if (!e.refusal || !e.strangers?.length || !/, alone: /.test(text)) throw e; return { text: `${text}\nnote: its recipes (land, models, sounds, scenes …) were not read: the program that reads them is not built yet, and cannot be while ${e.strangers.join(' and ')} ${e.strangers.length > 1 ? 'do' : 'does'} not load` } }
-    const { count, wrong, lost } = read, idle = wrong.filter(l => /^\S+ \w+ words: /.test(l)), bad = [...wrong.filter(l => !idle.includes(l)), ...lost]
+    const { count, wrong, lost } = await misread(ctx, a.game), idle = wrong.filter(l => /^\S+ \w+ words: /.test(l)), bad = [...wrong.filter(l => !idle.includes(l)), ...lost]
     const what = [[bad.length - lost.length, 'mistake', 'in its recipes'], [lost.length, 'name', `that point${lost.length > 1 ? '' : 's'} to nothing`]].filter(x => x[0]).map(([n, one, where]) => `${n} ${one}${n > 1 ? 's' : ''} ${where}`).join(' and ')
     if (bad.length) throw new Refusal(`${text}, but there ${bad.length === 1 ? 'is' : 'are'} ${what}\n${bad.slice(0, 16).join('\n')}${bad.length > 16 ? `\n… ${bad.length - 16} more` : ''}${idle.length ? '\n' + idle.join('\n') : ''}`)
     return { text: `${text}${count ? `, and ${count === 1 ? 'its recipe reads' : `its ${count} recipes read`} well` : ''}${[...idle, ...told(judge(join(ROOT, 'games', a.game, 'assets')))].map(n => '\nnote: ' + n).join('')}` }
@@ -335,23 +332,28 @@ export const OPS = {
   },
   go: {
     about: 'After every edit of a game, in one call: check, its own tests, playtest and a picture of where the best run ended. About ten lines; a step that is wrong answers in full, and after a wrong check or test nothing else is run.',
-    args: { game: GAME, play: { type: 'string', about: 'input for the playtest to play first, as in playtest' }, web: { type: 'boolean', about: 'playtest and picture of the browser build, too' } },
+    args: { game: GAME, play: { type: 'string', about: 'input for the playtest to play first, as in playtest' }, web: { type: 'boolean', about: 'playtest and picture of the browser build, too' }, full: { type: 'boolean', about: 'with the builds that players get, natively and for the browser, instead of quick ones that play the same: takes a minute longer; before you hand a game in' } },
     run: async (ctx, a) => {
       game(a.game); const lines = [], head = t => t.split('\n')[0], left = step => { const all = ['check', 'tests', 'playtest', 'picture'], rest = all.slice(all.indexOf(step) + 1); return rest.length ? `\nnot run: ${rest.join(', ')}` : '' }
-      const stop = (step, e) => { if (!e.refusal) throw e; return { ok: false, text: [`FAIL ${a.game}: ${step}`, ...lines, `${step}: ${e.message}`].join('\n') + left(step) } }
-      try { lines.push('check: ' + (await OPS.check.run(ctx, { game: a.game })).text.replace(/^ok: /, '')) } catch (e) { return stop('check', e) }
-      try { const t = await blood.test(ctx, pkg(a.game)); lines.push('tests: ' + (/has no tests yet/.test(t) ? `none yet; a first one goes into games/${a.game}/${a.game}_tests.blood` : head(t).replace(/^ok: /, ''))) } catch (e) { return stop('tests', e) }
-      // Played to its goals, where the game names any; the picture is of the end of the best run.
-      let p = null, wrong = []; try { p = await OPS.playtest.run(ctx, { game: a.game, play: a.play, web: a.web }) } catch (e) { if (!e.refusal || !/cannot be playtested/.test(e.message)) return stop('playtest', e); lines.push('playtest: left out, ' + head(e.message).replace(/^.*cannot be playtested: /, '')) }
+      // What does not need each other runs side by side: while the game is checked its tests are built, and the programs to play it with. Whoever finds a fault first ends the rest; the check has the first word.
+      const over = new AbortController(), signal = AbortSignal.any([over.signal, ctx.signal].filter(Boolean)), quick = { ...ctx, signal, quick: !a.full }, begin = f => { const p = f(); p.catch(() => {}); return p }
+      const stop = (step, e) => { over.abort(); if (!e.refusal) throw e; return { ok: false, text: [`FAIL ${a.game}: ${step}`, ...lines, `${step}: ${e.message}`].join('\n') + left(step) } }
+      const checked = begin(() => OPS.check.run({ ...ctx, signal }, { game: a.game })), tested = begin(() => blood.test({ ...ctx, signal }, pkg(a.game)))
+      if (!a.web || hasAgent(a.game)) begin(() => target(quick, a.game, false)); if (a.web) begin(() => target(quick, a.game, true))
+      // The picture is of the end of the best run, a third of a second before its last frame: in that frame a round that was won is over, and for tools the next has begun. It is taken as soon as that run is known.
+      let s, at; const film = best => { at = best?.frames > 40 ? best.frames - 20 : best?.frames; s = begin(() => OPS.screenshot.run(quick, { game: a.game, web: a.web, ...(at ? { script: best.replay, frame: at } : {}) })) }
+      const played = begin(() => OPS.playtest.run({ ...quick, best: film }, { game: a.game, play: a.play, web: a.web }))
+      try { lines.push('check: ' + (await checked).text.replace(/^ok: /, '')) } catch (e) { return stop('check', e) }
+      try { const t = await tested; lines.push('tests: ' + (/has no tests yet/.test(t) ? `none yet; a first one goes into games/${a.game}/${a.game}_tests.blood` : head(t).replace(/^ok: /, ''))) } catch (e) { return stop('tests', e) }
+      // Played to its goals, where the game names any.
+      let p = null, wrong = []; try { p = await played } catch (e) { if (!e.refusal || !/cannot be playtested/.test(e.message)) return stop('playtest', e); lines.push('playtest: left out, ' + head(e.message).replace(/^.*cannot be playtested: /, '')) }
       if (p) { const t = p.text.split('\n'), tail = t.findIndex(l => l.startsWith('best run: ')); if (p.ok) lines.push(`playtest: ${t[1]}`, ...t.slice(tail + 1)); else { wrong.push('playtest'); lines.push(...t.map((l, i) => i ? l : `playtest: ${l}`)) } }
-      // A third of a second before the last frame of the best run: in that frame a round that was won is over, and for tools the next has begun.
-      const at = p?.frames > 40 ? p.frames - 20 : p?.frames
-      let s; try { s = await OPS.screenshot.run(ctx, { game: a.game, web: a.web, ...(at ? { script: p.replay, frame: at } : {}) }) } catch (e) { return stop('picture', e) }
+      if (!s) film(p); try { s = await s } catch (e) { return stop('picture', e) }
       if (s.ok) lines.push(`picture: ${head(s.text)}${at ? ', a moment before the end of the best run' : ''}`); else { wrong.push('picture'); lines.push(...s.text.split('\n').map((l, i) => i ? l : `picture: ${l}`)) }
       // The best run shows winning only; and a finished game is for a person.
       if (!wrong.length) { const st = s.state, value = Object.keys(st?.values ?? {}).find(k => !/ distance$|^autopilot$/.test(k)), ends = st?.notes?.['last round'] || st?.commands?.['menu over'], more = [ends && 'won', ends && value && `"${value} changes"`, '"NAME < 3"', '"goal NAME"', !ends && value && '"time >= 30"'].filter(Boolean).join(', ')
         lines.push(`a moment that this run does not pass: bones screenshot ${a.game} --until ${ends ? 'lost' : value ? `"${value} changes"` : '"time >= 30"'} (or ${more}; --play "hold W 2s" leads there first)`, `to play it yourself: tools/bones run ${a.game} --window; in a browser: tools/build-web.sh ${a.game}, then python3 -m http.server -d build/web/${a.game} 8000 and open http://localhost:8000`) }
-      return { ok: !wrong.length, text: [wrong.length ? `FAIL ${a.game}: ${wrong.join(', ')}` : `PASS ${a.game}: check, tests, ${p ? 'playtest, ' : ''}picture`, ...lines].join('\n'), images: [...s.images.slice(-1), ...(p?.images ?? [])].slice(0, 6) }
+      return { ok: !wrong.length, text: [wrong.length ? `FAIL ${a.game}: ${wrong.join(', ')}` : `PASS ${a.game}: check, tests, ${p ? 'playtest, ' : ''}picture`, ...lines, a.full ? 'played: the full builds, as players get them' : `played: QUICK builds, for trying only. Before you hand it in: bones go ${a.game}${a.web ? ' --web' : ''} --full`].join('\n'), images: [...s.images.slice(-1), ...(p?.images ?? [])].slice(0, 6) }
     }
   },
   playtest: {

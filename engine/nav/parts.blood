@@ -1,0 +1,85 @@
+namespace nav
+
+// Which ground hangs together. A part is all ground between any two spots of which one can go both ways: strongly connected groups (Tarjan 1972) over the gates between clusters.
+
+/// Where people come into this world: a door, a spawn, one for each part that nobody walks between. Once there is one, meshes know only the ground that can be reached from an
+/// entrance: `nearest`, `path` and `random` pass over the flat top of a ridge and the inside of a wall, which `Bake.min_island` keeps when they are large. Doors count as open.
+/// An entrance has to have ground within 2 m; one that lies outside of a mesh does not count for it.
+pub fn World.entrance(mut w: World, at: math.Vec3) {
+    w.entrances.push(at)
+    w.touch(at, at)
+}
+/// The part of the mesh a spot lies in: the same number for all spots that one can walk, jump and climb between, there and back, with all doors open. Good until the next
+/// `update`; `NOWHERE` for a spot that is none.
+pub fn Mesh.part(m: Mesh, at: Spot) -> u32 { if m.holds(at) { m.part[m.cluster_node(m.cluster_of(at.poly)).to_u64()] } else { NOWHERE } }
+/// Has this polygon ground that nobody gets to from an entrance?
+fn Mesh.is_lost(m: Mesh, t: u64, p: Poly) -> bool { m.lost.len() > 0 && m.lost[(m.cluster_base[t] + p.cluster.to_u32()).to_u64()] }
+
+fn Mesh.find_parts(mut m: Mesh) {
+    let n = m.cluster_base[m.tiles.len()].to_u64()
+    // Ways out of cluster c are first[c]..first[c + 1].
+    let (first, to): (Vec<u32>, Vec<u32>) = (Vec.with_capacity(n + 1), [])
+    for t in 0..m.tiles.len() {
+        let j = m.joins[t]
+        for c in 0..m.tiles[t].clusters.to_u64() {
+            first.push(to.len().to_u32())
+            if j.gate_first.len() > 0 { for g in j.gate_first[c]..j.gate_first[c + 1] { to.push(m.cluster_base[j.gate[g.to_u64()].to_tile.to_u64()] + j.gate[g.to_u64()].to.to_u32()) } }
+        }
+    }
+    first.push(to.len().to_u32())
+    m.part = Vec.filled(n, NOWHERE)
+    m.lost = []
+    // `met` is when a cluster was found, `low` the earliest one still open that it leads back to.
+    let (met, low): (Vec<u32>, Vec<u32>) = (Vec.filled(n, 0u32), Vec.filled(n, 0u32))
+    let at = first.clone()
+    let (way, open): (Vec<u32>, Vec<u32>) = ([], [])
+    let (time, parts): (u32, u32) = (0, 0)
+    for from in 0..n {
+        if met[from] != 0 { continue }
+        way.push(from.to_u32())
+        while way.len() > 0 {
+            let c = way[way.len() - 1].to_u64()
+            if met[c] == 0 {
+                time += 1
+                met[c] = time
+                low[c] = time
+                open.push(c.to_u32())
+            }
+            if at[c] < first[c + 1] {
+                let q = to[at[c].to_u64()].to_u64()
+                at[c] += 1
+                if met[q] == 0 { way.push(q.to_u32()) } else if m.part[q] == NOWHERE { low[c] = std.num.min(low[c], met[q]) }
+                continue
+            }
+            let _ = way.pop() ?? 0
+            if way.len() > 0 {
+                let up = way[way.len() - 1].to_u64()
+                low[up] = std.num.min(low[up], low[c])
+            }
+            if low[c] != met[c] { continue }
+            loop {
+                let q = open.pop() ?? c.to_u32()
+                m.part[q.to_u64()] = parts
+                if q.to_u64() == c { break }
+            }
+            parts += 1
+        }
+    }
+    let (any, reached) = (false, Vec.filled(n, false))
+    for e in m.entrances {
+        let t = m.tile_at(e.x, e.z)
+        // A tile that has no ground, or waits to be built, says nothing.
+        if t < 0 || m.tiles[t.to_u64()].col.len() == 0 { continue }
+        any = true
+        let s = m.floor_near(e, 2.0, 0xffff, true)
+        if s.found() { way.push(m.cluster_node(m.cluster_of(s.poly))) }
+    }
+    if !any { return }
+    while way.len() > 0 {
+        let c = (way.pop() ?? 0).to_u64()
+        if reached[c] { continue }
+        reached[c] = true
+        for k in first[c]..first[c + 1] { way.push(to[k.to_u64()]) }
+    }
+    m.lost = [!r for r in reached]
+}

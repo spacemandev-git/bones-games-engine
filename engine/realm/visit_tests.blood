@@ -105,6 +105,74 @@ test "when the server stops and begins again, visitors come back by themselves; 
         while again.turn(mut w, mut blank())? {}
     }
 }
+/// Both sides for so many ticks, or until all are in; the visitors' clock goes on with the ticks, so that a busy machine changes nothing. How many it took.
+fn until_in(mut r: Realm, mut w: Diary, mut visits: Vec<Visit>, mut clock: u64, most: u64) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.os.Libc, std.tasks.Tasks, plat.Net } fails { std.sys.IoError } {
+    for k in 0..most {
+        clock += 17
+        for v in mut visits {
+            v.pump(clock)
+            let _ = v.steps()
+            v.client.advance(0.0)
+            v.flush(clock)
+        }
+        let _ = r.turn(mut w, mut blank())?
+        if !visits.any({ v => v.state() != .In }) { return k + 1 }
+    }
+    most
+}
+test "after a server that was killed, players are back within two seconds of the next one, over UDP and WebSocket" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, plat.Net } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let (r, w, clock) = (Realm.open(desk(dir.path(), 0, true))?, Diary {}, 1000u64)
+        let visits: Vec<Visit> = [guest(r, "udp", 1), guest(r, "ws", 2)]
+        let port = r.port()
+        assert until_in(mut r, mut w, mut visits, mut clock, 900)? < 900
+        // Nobody says goodbye, and for a while nobody is there. They notice nothing yet: that is what they waited six seconds for.
+        r.sockets.stop()
+        for _ in 0..60u32 {
+            clock += 17
+            for v in mut visits {
+                v.pump(clock)
+                v.flush(clock)
+            }
+            plat.Net.wait(1)
+        }
+        assert visits[0].uid == 1 && visits[1].uid == 2
+        let next = Realm.open(desk(dir.path(), port, true))?
+        // In `until_in` they count as in until they hear that they are not.
+        let was = w.log.len()
+        let ticks: u64 = 0
+        while w.log.len() < was + 2 && ticks < 900 {
+            let _ = until_in(mut next, mut w, mut visits, mut clock, 1)?
+            ticks += 1
+        }
+        assert ticks * 17 < 2000 && visits[0].direct() && !visits[1].direct()
+        assert until_in(mut next, mut w, mut visits, mut clock, 100)? < 100
+        next.close(mut w, mut blank())
+        while next.turn(mut w, mut blank())? {}
+    }
+}
+test "only the one it names believes that they are forgotten, and nobody is told so who asks for something else" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(9, 9), Diary {})
+        let bots: Vec<Bot> = [Bot.new(g, HOME + 1, 1, 1)]
+        for t in 0..5u64 { turn(mut g, mut w, mut bots, 1000 + t * 50) }
+        assert g.inside == 1 && g.out.is_empty()
+        // Not for a session that there is, nor for noise, nor for an answer of the same kind: two servers would never stop.
+        for p in [junk_for(g.guests[0].session.id, 3), [1u8, 2, 3], forgotten(7), Vec.filled(256, 9u8)] { g.heard(1300, HOME + 9, p.clone()) }
+        assert g.out.is_empty()
+        for k in 0..FORGOTTEN_A_TICK + 9 { g.heard(1300, HOME + 9, junk_for(7000000 + k.to_u32(), 3)) }
+        assert g.out.len() == FORGOTTEN_A_TICK && g.out[3].1 == forgotten(7000003)
+        g.out.clear()
+        // To a WebSocket too, before it is hung up on.
+        g.opened(1300, SOCKET | 5, LOOP)
+        turn(mut g, mut w, mut bots, 1350)
+        g.heard(1360, SOCKET | 5, junk_for(7, 3))
+        assert g.out.len() == 1 && g.out[0].0 == SOCKET | 5 && g.hang_up.len() == 1
+    }
+}
+const LOOP: u64 = ws.LOOPBACK
 test "somebody turned away is told why and does not come back" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, plat.Net } {
         let dir = std.r#test.TempDir.with_prefix("realm")?
@@ -179,6 +247,8 @@ test "settings come from the environment and the command line, and nonsense is r
         let args: Vec<str> = ["--port", "5000", "--lan", "--per-address", "4000"]
         let good = base.clone().settle(args)
         assert good is .Ok(d) && d.port == 5000 && d.players == 300 && d.lan && d.per_address == 4000
-        for bad in ["--port 0", "--port 70000", "--players", "--what 1", "hello", "--players x", "--proxy-from nowhere"] { assert base.clone().settle(bad.split(" ")) is .Err(_) }
+        let fly = base.clone().settle("--proxy X-Forwarded-For --proxy-from any --proxy-skip 1 --tcp-bind 0.0.0.0 --udp-bind localhost".split(" "))
+        assert fly is .Ok(d) && d.proxy == "x-forwarded-for" && d.believes_any() && d.proxy_skip == 1 && d.where() == "0.0.0.0 for TCP and localhost for UDP"
+        for bad in ["--port 0", "--port 70000", "--players", "--what 1", "hello", "--players x", "--proxy-from nowhere", "--proxy-from any", "--proxy X-Real-IP --proxy-from 10.0.0.0/40", "--proxy-skip x"] { assert base.clone().settle(bad.split(" ")) is .Err(_) }
     }
 }

@@ -1,7 +1,7 @@
 namespace mixer
 
 /// One recorded note of an instrument; keys up to two semitones away borrow it.
-struct Zone { inst: u32, key: u32, data: Vec<f32> = [], work: Vec<Making> = [] }
+struct Zone { inst: u32, key: u32, data: Samples = Samples {}, work: Vec<Making> = [] }
 /// A note sounding now.
 @derive(Copy) struct Live { zone: u64, pos: i64 = 0, step: i64, gl: f32, gr: f32, wait: u64, left: u64, env: f32 = 1.0, fall: f32, cue: bool = false }
 const FP: f32 = 2.3283064e-10
@@ -76,15 +76,15 @@ fn Player.go(mut p: Player, most: u64) -> bool {
     let .Some(z) = p.next() else { return false }
     p.begun = .Some(z)
     if p.zones[z].work.is_empty() { p.zones[z].work.push(p.lay_out(z)) }
-    if p.zones[z].work[0].go(most) { p.make(z) }
+    if p.zones[z].work[0].ready(most) { p.make(z) }
     true
 }
 /// The whole note `z`, now, whatever of it is there already.
 fn Player.make(mut p: Player, z: u64) {
-    if !p.zones[z].data.is_empty() { return }
+    if !p.zones[z].data.d.is_empty() { return }
     let work = p.zones[z].work.pop() catch { NotFound => p.lay_out(z) }
-    let c = work.finish()
-    p.zones[z].data = padded(c.l, 0, 0)
+    while !work.ready(std.u64.MAX) {}
+    p.zones[z].data = std.mem.replace(mut work.left, Samples {})
     p.left -= 1
     if p.begun == .Some(z) { p.begun = .None }
 }
@@ -102,10 +102,10 @@ fn Player.lay_out(p: Player, z: u64) -> Making {
 fn Player.next(p: Player) -> Option<u64> {
     if p.left == 0 { return .None }
     if p.begun is .Some(z) { return .Some(z) }
-    for v in p.live { if p.zones[v.zone].data.is_empty() { return .Some(v.zone) } }
+    for v in p.live { if p.zones[v.zone].data.d.is_empty() { return .Some(v.zone) } }
     if p.missing(p.first(), if p.turn == 0 && !p.bridge { 0 } else { p.cursor }, std.f32.INFINITY) is .Some(z) { return .Some(z) }
     if p.missing(plan(p.intensity, p.turn), 0, std.f32.INFINITY) is .Some(z) { return .Some(z) }
-    for z in 0..p.zones.len() { if p.zones[z].data.is_empty() { return .Some(z) } }
+    for z in 0..p.zones.len() { if p.zones[z].data.d.is_empty() { return .Some(z) } }
     .None
 }
 /// The section that plays, or begins the song.
@@ -118,7 +118,7 @@ fn Player.missing(p: Player, section: u64, cursor: u64, end: f32) -> Option<u64>
         if q.at >= end { break }
         if p.intensity < p.song.enter[part_index(q.part)] { continue }
         let z = p.zone(q)
-        if z < p.zones.len() && p.zones[z].data.is_empty() { return .Some(z) }
+        if z < p.zones.len() && p.zones[z].data.d.is_empty() { return .Some(z) }
     }
     .None
 }
@@ -127,7 +127,7 @@ fn Player.waits(p: Player) -> bool { p.left > 0 && p.turn == 0 && !p.bridge && p
 /// Whether a song that began before anybody could hear stays silent for now: it comes in, where it is by then, once what sounds and the next bar are there.
 fn Player.stays_out(p: Player) -> bool {
     if p.left == 0 || !p.silent { return false }
-    for v in p.live { if p.zones[v.zone].data.is_empty() { return true } }
+    for v in p.live { if p.zones[v.zone].data.d.is_empty() { return true } }
     let (end, whole) = ((p.at.to_f64() / p.beat()).to_f32() + p.song.bar, p.song.sections[p.first()].bars.to_f32() * p.song.bar)
     p.missing(p.first(), p.cursor, end) is .Some(_) || (end > whole && p.missing(plan(p.intensity, p.turn), 0, end - whole) is .Some(_))
 }
@@ -182,7 +182,7 @@ fn Player.start(mut p: Player, q: Note, wait: u64, beat: f64, cue: bool) {
         // Four cents and a dozen milliseconds between the sides.
         p.live.push(panned(v, pan - 0.75, g * 0.72))
         v.step += step / 430
-        v.pos = 580i64 << 32
+        v.wait += 580
         p.live.push(panned(v, pan + 0.75, g * 0.72))
     } else { p.live.push(panned(v, pan, g)) }
 }
@@ -280,14 +280,15 @@ fn Player.pass(mut p: Player, n: u64) {
     let i: u64 = 0
     while i < p.live.len() {
         let v = p.live[i]
-        let m = n - std.num.min(v.wait, n)
-        v.wait = 0
+        let wait = std.num.min(v.wait, n)
+        let m = n - wait
+        v.wait -= wait
         let held = std.num.min(m, v.left)
         v.left -= held
         if m > held { v.env *= std.f32.exp2(std.f32.log2(v.fall) * (m - held).to_f32()) }
         v.pos += v.step * m.to_i64()
-        let d = p.zones[v.zone].data.len()
-        if v.env < 0.0008 || (d > 0 && (v.pos >> 32).to_u64() + 4 >= d) {
+        let d = p.zones[v.zone].data.d.len()
+        if v.env < 0.0008 || (d > 0 && (v.pos >> 32).to_u64() + AROUND >= d) {
             let last = p.live.len() - 1
             p.live[i] = p.live[last]
             p.live.truncate(last)
@@ -343,11 +344,11 @@ fn panned(v: Live, pan: f32, gain: f32) -> Live {
     q
 }
 /// Adds one note; false once it is over.
-fn mix_note(d: [f32], mut v: Live, mut l: [f32], mut r: [f32]) -> bool {
+fn mix_note(s: Samples, mut v: Live, mut l: [f32], mut r: [f32]) -> bool {
     let n = l.len()
-    let i = v.wait
-    v.wait = 0
-    let room = d.len() - 4
+    let i = std.num.min(v.wait, n)
+    v.wait -= i
+    let room = s.d.len() - AROUND
     while i < n {
         if (v.pos >> 32).to_u64() >= room { return false }
         // How far it goes alike: to the end of the block, of the recording, or of the time the note is held.
@@ -357,13 +358,13 @@ fn mix_note(d: [f32], mut v: Live, mut l: [f32], mut r: [f32]) -> bool {
             m = std.num.min(m, v.left)
             v.left -= m
         }
-        if !stretch(d, mut v, fall, mut l[i..i + m], mut r[i..i + m]) { return false }
+        if !stretch(s.d, s.unit, mut v, fall, mut l[i..i + m], mut r[i..i + m]) { return false }
         i += m
     }
     true
 }
-@overflow(wrap) fn stretch(d: [f32], mut v: Live, fall: f32, mut l: [f32], mut r: [f32]) -> bool {
-    let (pos, env, step, gl, gr) = (v.pos, v.env, v.step, v.gl, v.gr)
+@overflow(wrap) fn stretch(d: [i16], unit: f32, mut v: Live, fall: f32, mut l: [f32], mut r: [f32]) -> bool {
+    let (pos, env, step, gl, gr) = (v.pos, v.env, v.step, v.gl * unit, v.gr * unit)
     let (n, i) = (std.num.min(l.len(), r.len()), 0u64)
     while i + 4 <= n {
         let e1 = env * fall
@@ -380,9 +381,7 @@ fn mix_note(d: [f32], mut v: Live, mut l: [f32], mut r: [f32]) -> bool {
     }
     for i in i..n {
         if env < 0.0008 { return false }
-        let k = (pos >> 32).to_u64()
-        let w = d[k..k + 4]
-        let y = cubic(w[0], w[1], w[2], w[3], (pos & 0xffffffff).to_f32() * FP) * env
+        let y = cubic_at(d, pos) * env
         l[i] += y * gl
         r[i] += y * gr
         pos += step
@@ -391,12 +390,4 @@ fn mix_note(d: [f32], mut v: Live, mut l: [f32], mut r: [f32]) -> bool {
     v.pos = pos
     v.env = env
     true
-}
-/// Samples with the neighbours interpolation needs: one before, three after. A loop's neighbours wrap around.
-fn padded(x: [f32], loop_start: u64, loop_end: u64) -> Vec<f32> {
-    let n = x.len()
-    let out: Vec<f32> = Vec.filled(n + 4, 0.0f32)
-    for i in 0..n { out[i + 1] = x[i] }
-    if loop_end > loop_start && loop_end <= n { for k in 0..std.num.min(3u64, loop_end - loop_start) { out[loop_end + 1 + k] = x[loop_start + k] } }
-    out
 }
