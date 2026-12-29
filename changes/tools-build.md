@@ -10,3 +10,4 @@
 
 ### Fixed
 - `BONES_STORE` also holds for `tools/bones check` and `tools/bones test`, and for every `tools/blood` with an option before its verb.
+- A package that does not load stops only what needs it. Before, a half-written file, a broken `package.blood` or a package that names a game with a `main` in its `deps` stopped every check, build and test of the checkout. Now `tools/blood check`, `test` and `build` of one package, and `tools/build-web.sh`, leave out what that package does not need, say so in one line and go on, in a copy with only its own packages.

@@ -15,7 +15,8 @@ import { compile, toFile, fromFile, isFile, chunks, EV, PADS, PAD_NUMBERS, padNa
 import { encode, decode, compare, sheet, suspicious, shrink } from '../png.mjs'
 import { items, search, signature } from '../docs.mjs'
 import { plan, techniques } from '../gameplay.mjs'
-import { shorten, refusals, create, kinds, lost, turn, test as tested, lacking, native, strangers, linked, ALONE } from '../build.mjs'
+import { shorten, refusals, create, kinds, lost, turn, test as tested, lacking, native } from '../build.mjs'
+import { ALONE } from '../alone.mjs'
 import { digest, report, regressions, saveBaseline, trace } from '../profile.mjs'
 import { checked, OPS, TROUBLE, unmet, moment } from '../ops.mjs'
 import { placing, helping, declaring, wording } from '../playtest.mjs'
@@ -548,42 +549,6 @@ test('every key has one name in the code, one in scripts, and both stand in one 
   assert.equal(new Set(code.values()).size, code.size); for (const n of new Set(Object.values(KEYS))) assert.ok([...code.values()].includes(n), `no constant for ${keyName(n)}`)
 })
 
-// The compiler reads every game that can be started before it looks at one. A game that does not parse so stopped the check of all the others, and
-// the answer named only that one: a maker was told of seven games that were not theirs and of nothing in their own.
-test('a fault that stops the compiler in another game is told apart from one of the game at hand', () => {
-  const d = (code, file, line) => `[load] rejected ${code}: x (${file}) at ${file}:${line}:3\n --> ${file}:${line}:3\n  |\n${line} | x`
-  const other = { stage: 'load', ok: false, diagnostics: [d('unbound_name', 'games/zz_bad/start.blood', 6), d('syntax_error', 'games/zz_bad/zz_bad.blood', 88), d('syntax_error', 'grafts/old/old.blood', 3)] }
-  // The cause first: what does not parse, not the names that are missing because of it. One line for each folder.
-  assert.deepEqual(strangers(other, 'games/mine'), [{ folder: 'games/zz_bad', file: 'games/zz_bad/zz_bad.blood', line: '88', why: 'syntax_error' }, { folder: 'grafts/old', file: 'grafts/old/old.blood', line: '3', why: 'syntax_error' }])
-  // A fault of one's own or of the engine among them, a later stage, the whole workspace, a package of the engine, a fault without a place: the ordinary answer.
-  const mine = d('syntax_error', 'games/mine/mine.blood', 2)
-  for (const [j, dir] of [[{ ...other, diagnostics: [...other.diagnostics, mine] }, 'games/mine'], [{ ...other, diagnostics: [d('syntax_error', 'engine/kit/kit.blood', 2)] }, 'games/mine'], [{ ...other, stage: 'check' }, 'games/mine'], [other, undefined], [other, 'engine/kit'], [{ stage: 'load', diagnostics: ['[load] rejected store_error: cannot read this file'] }, 'games/mine'], [null, 'games/mine']]) assert.deepEqual(strangers(j, dir), [], `${dir}: ${j?.diagnostics?.at(-1)}`)
-  // `games/mine_too` is not `games/mine`.
-  assert.equal(strangers({ stage: 'load', diagnostics: [d('syntax_error', 'games/mine_too/a.blood', 1)] }, 'games/mine').length, 1)
-})
-test('the copy in which a game is checked alone is made anew each time, of links to the files as they are now', () => {
-  const root = mkdtempSync(join(tmpdir(), 'bones-alone-')), put = (f, t) => { mkdirSync(dirname(join(root, f)), { recursive: true }); writeFileSync(join(root, f), t) }, at = f => join(root, ALONE, f), ino = f => statSync(f).ino
-  try {
-    put('workspace.blood', 'Workspace { toolchain: "0.0.26", members: ["engine/*", "games/*", "organs/*", "grafts/*", "tools/bench"] }\n'); put('package.lock', 'lock\n')
-    put('engine/kit/kit.blood', 'kit'); put('engine/rhi/third_party/wgpu/lib.a', 'large'); put('organs/moss/moss.blood', 'moss'); put('grafts/old/old.blood', 'x'); put('games/zz_bad/package.blood', 'Package {}\n')
-    put('games/mine/package.blood', 'Package {\n    deps: [Dep { name: "kit" }, Dep { name: "parts" }]\n}\n'); put('games/mine/mine.blood', 'one'); put('games/mine/assets/world.scene', 'sky')
-    put('games/parts/package.blood', 'Package {\n    deps: [Dep { name: "deep" }]\n}\n'); put('games/deep/package.blood', 'Package {}\n')
-    // The engine, the organs, the game and the games it is made of; no other game, no graft, no fetched library.
-    assert.equal(linked('games/mine', root), 7)
-    for (const f of ['engine/kit/kit.blood', 'organs/moss/moss.blood', 'games/mine/mine.blood', 'games/mine/assets/world.scene', 'games/parts/package.blood', 'games/deep/package.blood']) assert.equal(ino(at(f)), ino(join(root, f)), `${f} is a link, not a copy`)
-    for (const f of ['games/zz_bad', 'grafts', 'engine/rhi/third_party', 'tools']) assert.ok(!existsSync(at(f)), f)
-    assert.equal(readFileSync(at('workspace.blood'), 'utf8'), 'Workspace { toolchain: "0.0.26", members: ["engine/*", "games/*", "organs/*"] }\n')
-    // What the compiler may write is a file of the copy's own.
-    assert.notEqual(ino(at('package.lock')), ino(join(root, 'package.lock'))); assert.equal(readFileSync(at('package.lock'), 'utf8'), 'lock\n')
-    // An editor replaces a file by a new one, a file is deleted, one is added, and something old lies in the copy: the next copy is the checkout of that moment.
-    writeFileSync(join(root, 'games/mine/mine.tmp'), 'two'); renameSync(join(root, 'games/mine/mine.tmp'), join(root, 'games/mine/mine.blood')); rmSync(join(root, 'games/mine/assets/world.scene')); put('games/mine/more.blood', 'more'); writeFileSync(at('games/mine/stale.blood'), 'old')
-    assert.equal(readFileSync(at('games/mine/mine.blood'), 'utf8'), 'one', 'the old copy still holds the replaced file: it must not be checked again')
-    assert.equal(linked('games/mine', root), 7); assert.equal(readFileSync(at('games/mine/mine.blood'), 'utf8'), 'two'); assert.ok(existsSync(at('games/mine/more.blood')))
-    for (const f of ['games/mine/assets/world.scene', 'games/mine/stale.blood']) assert.ok(!existsSync(at(f)), f)
-    // Taking the copy away takes nothing of the checkout.
-    rmSync(join(root, ALONE), { recursive: true }); for (const [f, t] of [['engine/kit/kit.blood', 'kit'], ['games/mine/mine.blood', 'two'], ['games/parts/package.blood', 'Package {\n    deps: [Dep { name: "deep" }]\n}\n']]) assert.equal(readFileSync(join(root, f), 'utf8'), t)
-  } finally { rmSync(root, { recursive: true, force: true }) }
-})
 // In a small workspace of its own, with its own store: a broken game in this checkout would stop every other test that builds.
 test('beside a game that does not load, a game is checked alone: its own fault is told, a clean one passes, and the broken one tells its own', { timeout: 1500000 }, async () => {
   const to = join(ROOT, 'build/test/alone-ws'), store = mkdtempSync(join(tmpdir(), 'bones-store-')), bones = (...a) => exec(join(to, 'tools/bones'), a, { env: { BLOOD_DB: join(store, 'db') }, timeout: 900000 })
@@ -595,18 +560,17 @@ test('beside a game that does not load, a game is checked alone: its own fault i
     mkdirSync(bad); for (const f of readdirSync(dirname(good))) writeFileSync(join(bad, f.replace('agent_demo', 'zz_bad')), readFileSync(join(dirname(good), f), 'utf8').replaceAll('agent_demo', 'zz_bad'))
     const line = readFileSync(join(bad, 'course.blood'), 'utf8').split('\n').length + 1; appendFileSync(join(bad, 'course.blood'), '\nfn broken( {\n')
     const where = `games/zz_bad/course\\.blood:${line}`
-    // A clean game: said at once on the other channel what is left out and how long it takes, then that it passes, and by which way.
+    // A clean game passes, and it is said by which way.
     const clean = await bones('check', 'agent_demo'); assert.equal(clean.code, 0, clean.all)
-    assert.match(clean.err, new RegExp(`^another game does not load, and the compiler stops there before it looks at agent_demo: ${where} \\(syntax_error\\)\\. It is left out: agent_demo is checked alone, in a copy under build/agent/alone\\. The first such check of a checkout takes about a minute`))
     assert.match(clean.out, new RegExp(`^ok: agent_demo type checks \\([\\d.]+ s\\), alone: games/zz_bad does not load \\(${where}\\) and was left out`))
     assert.ok(!existsSync(join(to, ALONE, 'games/zz_bad')) && existsSync(join(to, ALONE, 'games/agent_demo/agent_demo.blood')))
     // A fault of its own: that one, and nothing of the other game below it.
     appendFileSync(good, '\nfn wrong() -> u32 { "text" }\n'); const own = await bones('check', 'agent_demo'); assert.equal(own.code, 1, own.all)
-    assert.match(own.err, new RegExp(`\\nchecked alone: games/zz_bad does not load \\(${where}\\) and was left out; these are its own:\\n1 error\\ngames/agent_demo/agent_demo\\.blood:\\d+:\\d+ type_mismatch: expected \`u32\`, found \`str\``)); assert.doesNotMatch(own.err.split('these are its own:')[1], /zz_bad/)
+    assert.match(own.err, new RegExp(`^checked alone: games/zz_bad does not load \\(${where}\\) and was left out; these are its own:\\n1 error\\ngames/agent_demo/agent_demo\\.blood:\\d+:\\d+ type_mismatch: expected \`u32\`, found \`str\``)); assert.doesNotMatch(own.err.split('these are its own:')[1], /zz_bad/)
     // The broken one, asked for by its name, tells its own fault as ever.
     const self = await bones('check', 'zz_bad'); assert.equal(self.code, 1); assert.match(self.err, new RegExp(`^1 error\\n${where}:\\d+ syntax_error: `)); assert.doesNotMatch(self.all, /alone|left out/)
-    // The steps that build say whose fault it is and what to do; they do not call the game at hand broken.
-    const tests = await bones('test', 'agent_demo'); assert.equal(tests.code, 1); assert.match(tests.err, new RegExp(`because games/zz_bad does not load: the compiler reads every game before it builds one\\n${where}:\\d+ syntax_error[^]*\\nDo: mend that, or move its folder out of games/ for the time\\. bones check agent_demo looks at agent_demo alone meanwhile`)); assert.doesNotMatch(tests.err, /agent_demo does not compile/)
+    // The steps that build do the same: only the own fault is told.
+    const tests = await bones('test', 'agent_demo'); assert.equal(tests.code, 1); assert.match(tests.err, /^games\/agent_demo does not compile, so no test ran\n[^]*type_mismatch[^]*agent_demo\.wrong/); assert.doesNotMatch(tests.err, /zz_bad/)
     // Mended: the ordinary check again, and no word of a copy.
     rmSync(bad, { recursive: true }); const again = await bones('check', 'agent_demo'); assert.equal(again.code, 1); assert.match(again.err, /^1 error\ngames\/agent_demo\/agent_demo\.blood/); assert.doesNotMatch(again.all, /alone|left out/)
   } finally { rmSync(store, { recursive: true, force: true }); rmSync(join(to, 'games/zz_bad'), { recursive: true, force: true }) }
