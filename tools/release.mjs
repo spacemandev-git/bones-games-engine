@@ -102,7 +102,7 @@ function release(step, date) {
   for (const f of files) rmSync(join(root, f.file))
   const bad = check(); if (bad.length) fail(...bad)
   git('commit', '-qm', `Bones ${to}`, '--', LOG, 'package.json', 'package-lock.json', ...existsSync(join(root, KEPT)) ? [KEPT] : [], ...files.map(f => f.file)); git('tag', '-a', `v${to}`, '-m', `Bones ${to}`)
-  console.log(`Bones ${to} is committed and tagged. Publish it with: git push origin HEAD:main v${to}`)
+  console.log(`Bones ${to} is committed and tagged. Publish it as docs/ENGINE.md says under Releases: git push origin v${to}, the demos of the site to its page, then git push origin HEAD:main`)
 }
 const [what, more] = process.argv.slice(2).filter(a => !a.startsWith('--')), now = new Date(), today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, '0')).join('-')
 if (what === 'check') { const w = check(); if (w.length) fail(...w); const { by } = kinds(joined(parts(read(LOG))[0].text, changes())), n = changes().length
