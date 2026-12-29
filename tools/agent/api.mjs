@@ -432,6 +432,7 @@ const purpose = {
   'kit.Kit.wear': 'day night cycle evening falls weather changes over time',
   'kit.Level.slide': 'open a door gate move a platform lift',
   'ui.Ui.hint': 'tooltip explain a widget when the pointer rests on it hover',
+  'anim.quat_of': 'quaternion rotation turn from three axes basis',
   'logic.Cooldown': 'cooldown ability wait until ready again',
   'app.Input': 'mouse pointer cursor where it is on the screen pixels button held finger',
   'ui.Ui.rect_of': 'where a widget is on the screen its box',
@@ -447,7 +448,7 @@ let index
 function find(text, limit = 12, among) {
   text = text.replace(/\b([a-z]+)-([a-z]+)\b/gi, (m, a, b) => ALIKE.has(stem((a + b).toLowerCase())) ? a + b : m)
   const words = [...new Set(text.toLowerCase().split(/[^a-z0-9]+/).filter(w => w && !SMALL.has(w) && !/^(how|does|do|there|add|when|player|game|show|or|all|check|if|me|every|one|let|off|its|his|her|their|not|am)$/.test(w)).map(stem))], ask = words.length ? words : pieces(text); if (!ask.length) return []
-  index ??= Object.values(all().by).filter(p => !p.lib).flatMap(p => p.items.filter(x => !x.inside).map(x => ({ x, name: new Set(pieces(last(x.name) + ' ' + (purpose[qualified(x)] ?? ''))), owner: new Set(pieces(`${ownerOf(x)} ${x.pkg}`)), doc: new Set(pieces(first(x.doc, 400))), sig: new Set(pieces(x.kind === 'fn' ? x.sig.slice(x.sig.indexOf('(')) : x.fields.filter(f => f.pub).map(f => f.name ?? '').join(' '))), more: new Set(pieces(`${x.doc} ${x.fields.map(f => f.doc).join(' ')}`)) })))
+  index ??= Object.values(all().by).filter(p => !p.lib).flatMap(p => p.items.filter(x => !x.inside || purpose[qualified(x)]).map(x => ({ x, name: new Set(pieces(last(x.name) + ' ' + (purpose[qualified(x)] ?? ''))), owner: new Set(pieces(`${ownerOf(x)} ${x.pkg}`)), doc: new Set(pieces(first(x.doc, 400))), sig: new Set(pieces(x.kind === 'fn' ? x.sig.slice(x.sig.indexOf('(')) : x.fields.filter(f => f.pub).map(f => f.name ?? '').join(' '))), more: new Set(pieces(`${x.doc} ${x.fields.map(f => f.doc).join(' ')}`)) })))
   // A setting is often what is wished for (`jump height`): each public field of a struct stands for itself, a little behind a call of the same words.
   if (!index.fields) { index.fields = true; index.push(...Object.values(all().by).filter(p => !p.lib).flatMap(p => p.items.filter(x => !x.inside && x.kind === 'struct').flatMap(x => x.fields.filter(f => f.pub && f.name && !f.text).map(f => ({ x, f, name: new Set(pieces(f.name)), owner: new Set(pieces(`${last(x.name)} ${x.pkg}`)), doc: new Set(pieces(first(f.doc ?? '', 400))), sig: new Set(), more: new Set() }))))) }
   const worth = (e, k) => e.name.has(k) ? 8 : e.owner.has(k) ? 4 : e.doc.has(k) ? 4 : e.sig.has(k) ? 3 : e.more.has(k) ? 1.5 : 0, score = new Map(), met = new Map(), same = new Map()
