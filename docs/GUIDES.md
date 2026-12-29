@@ -787,6 +787,8 @@ A game of `kit` already has sticks and buttons for the thumbs, keeps clear of th
 | `start_world`, 3D with a meadow | not measured | 29, at 881x396 |
 | `start_third`, first picture: first visit | 5.4 to 6 s | 4.4 to 5.4 s |
 | later visits | 0.9 to 1.1 s | 3.7 to 4.4 s |
+| `show_worlds`, a street drawn twice, first picture: first visit | 5.4 to 6.7 s in three visits, 15.3 before | not measured |
+| pictures a second there | 60, and after 25 to 60 s, the phone being warm, an even 30 | not measured |
 
 Without the step below Low and its light `start_third` showed 36 pictures a second on the first and 13 on the second. So a flat game runs on both, and 3D runs with small pictures on the weaker one. Do not promise a first visit under 5 s. Other phones are untried.
 **On a real phone on the cable**: `bones phone start NAME --web --system android` (or `ios`), and the same again after an edit, or `--follow` for after every save. `phone picture`, `play` and `log` take `--web` too. This is a quick build; `--full` is what players get, and what you measure.

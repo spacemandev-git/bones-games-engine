@@ -1,7 +1,7 @@
 # Bones
 
 Bones is a game engine you talk to. There is no editor: you say what you want, an AI agent writes code and short text recipes, and the engine renders, plays and tests the result.
-Every game builds natively and for the browser (WebGPU) from the same source. It is written in [Blood](https://github.com/anomalyco/blood), a compiled language.
+From one source it builds games for macOS, Linux, Windows and the browser, and apps for iPhone and Android. It is written in [Blood](https://github.com/anomalyco/blood), a compiled language, and free under the [MIT licence](LICENSE).
 
 [![Sponsor Bones on GitHub](.github/sponsor.svg)](https://github.com/sponsors/spacemandev-git)
 
@@ -18,7 +18,20 @@ The trailer, on YouTube.
 
 Every picture is a frame from the engine. More pictures, sounds and scenes to play in the browser: [bloodandbones.dev](https://bloodandbones.dev/).
 
-**Contents:** [What to make with it](#what-to-make-with-it) · [Quick start](#quick-start) · [Use it with your agent](#use-it-with-your-agent) · [The starter game](#the-starter-game) · [Features](#features) · [How agents work with it](#how-agents-work-with-it) · [Where it runs](#where-it-runs) · [Numbers](#numbers) · [Limits](#limits) · [Packages](#packages) · [Changelog](CHANGELOG.md) · [Contributing](#contributing) · [Licence](#licence)
+**Contents:** [Why Bones](#why-bones) · [What to make with it](#what-to-make-with-it) · [Quick start](#quick-start) · [Use it with your agent](#use-it-with-your-agent) · [The starter game](#the-starter-game) · [Features](#features) · [How agents work with it](#how-agents-work-with-it) · [Where it runs](#where-it-runs) · [Numbers](#numbers) · [Limits](#limits) · [Packages](#packages) · [Changelog](CHANGELOG.md) · [Contributing](#contributing) · [Licence](#licence)
+
+## Why Bones
+
+- **You say it. It gets built, tried and mended.** Everything in a game is text, so an agent can write it, look at its own pictures, play it to the end and mend what it finds. A starter game is played to its goals in 7 seconds, without drawing it, on a Linux PC with 24 cores.
+- **One source: desktop, browser, phone.** In a browser a game plays at once: [Isles](https://bloodandbones.dev/#demo-show_isle) loads 1.1 MB.
+- **Nothing to draw or buy first.** Land, houses, people, animals, sounds and effects come from words and short texts that you may change. [`library/`](library) has hundreds ready.
+- **Your friends can come in.** A match among friends by one link, or [one world on a server of your own](#worlds-for-many), with accounts and saving included.
+- **Fast, and measured in the open.** A heap of 10,000 bodies in a browser takes 15.8 ms a tick, on one thread of a Core Ultra 9 285K; Havok takes 21.1. The next Box3D, not released yet, takes 22.5, but over all scenes it is ahead with four threads and more. [All numbers](docs/PERFORMANCE.md) name their machine, and the comparisons we lose stand there too.
+- **Free, and yours.** Sell your game, change the engine, pay nobody. A game sends nothing unless you give an address of yours and the player says yes, and nothing ever comes to us: [telemetry](docs/TELEMETRY.md).
+
+**What it is not good at:** large games in 3D on phones, where a small village runs at [60 pictures a second on an iPhone 15 Pro Max and 30 on an Android phone of the middle class](docs/GUIDES.md#phones); building with the mouse, for there is no editor window, though F2 in a running game moves what is there; staying the same, for it is young and names still change; Windows as a workplace; consoles; faces from very near, and voices of its own, which babble: words come from your recordings. [All limits](#limits).
+
+**All it does**, by what you want to do, with a search: [bloodandbones.dev](https://bloodandbones.dev/#features). By package: [Features](#features).
 
 ## What to make with it
 
@@ -84,7 +97,7 @@ tools/bones record my_game --hours 10 --layers rgb,depth,ids,classes,normals,flo
 A player runs on your machine with your rights; the Bench measures honest players, it does not catch every cheat.
 
 ```sh
-tools/bones bench run start_third    # four minutes here; no graphics card needed
+tools/bones bench run start_third    # some minutes; no graphics card needed
 tools/bones players my_game
 ```
 
@@ -235,7 +248,7 @@ tools/bones assets use chair my_game     # copies it into the game and prints th
 Each name links to a README with the API by example, and with measured costs and limits where there are any. Demos of single packages, `NAME_demo`, are in [`games/` of v0.4.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games), but for a few that are still here.
 
 ### Rendering and light
-- **[gfx](engine/gfx/README.md)**: forward renderer in linear HDR with 4x MSAA. Up to 4096 lamps, sun and lamp shadows, clearcoat, sheen, glass and wet surfaces, bloom, depth of field, motion blur, automatic exposure, dynamic resolution. Edges stay calm in motion with `taa: true` in `KitDesc`; `one_sample: true` beside it is easier on a weak card. Of thousands of things that all differ, one call draws a hundred at a time. Textures can stay compressed on the graphics card, at a quarter of the memory each: call `f.pack_textures()` right after `gfx.Frame.new()`, or try it with `BONES_PACK=1 build/show_worlds`. `tools/bones assets texture "wall.png bc" --save build/wall.ktx2` makes a file ahead, with `astc` or `etc2` for phones.
+- **[gfx](engine/gfx/README.md)**: forward renderer in linear HDR with 4x MSAA. Up to 4096 lamps, sun and lamp shadows, clearcoat, sheen, glass and wet surfaces, bloom, depth of field, motion blur, automatic exposure, dynamic resolution. Edges stay calm in motion with `taa: true` in `KitDesc`; `one_sample: true` beside it is easier on a weak card. Of thousands of things that all differ, one call draws a hundred at a time. Large textures of models stay compressed on the graphics card, at a quarter of the memory; for all others call `f.pack_textures()` right after `gfx.Frame.new()`, or try it with `BONES_PACK=1 build/show_worlds`. `tools/bones assets texture "wall.png bc" --save build/wall.ktx2` makes a file ahead, with `astc` or `etc2` for phones.
 - **[sky](engine/sky/README.md)**: sun, moon and stars by date and place, volumetric clouds and their shadows, fog, light shafts, eight weathers that blend; hour and weather in one word, `sky look=moonlit`, of which there are twenty.
 - **[gi](engine/gi/README.md)**: bounce light and reflections in changing scenes, without ray tracing hardware.
 - **[mat](engine/mat/README.md)**: 66 surfaces computed from recipes, more from a description (“old mossy brick, wet”), surface shaders and screen effects.
@@ -384,11 +397,11 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). The first pa
 
 | Platform | State |
 | --- | --- |
-| macOS, Apple silicon | Works. Most of the engine was made on it, and the numbers below are from it. |
+| macOS, Apple silicon | Works. Most of the engine was made on it. |
 | Browser: Chrome, Edge | Works, through WebGPU. Up to four threads where the page may share memory, else one. |
 | Linux, x86-64 and arm64 | Native: every demo runs on an NVIDIA GB10 (arm64) through Vulkan, most were also run on an RTX 5090 (x86-64), and the twelve starters on an old Radeon Vega, where automatic quality makes 3D games fit. Almost all without a screen so far. Most run in Chromium there too: [docs/LINUX.md](docs/LINUX.md). |
 | Windows, x86-64 | New: tried on two PCs through Vulkan, Windows 10 with an RTX 5080 and Windows 11 with a Radeon RX 6600M. Games are built for it on Linux or on Windows itself, where the tools play the browser build; there is no Bones to install there yet: [docs/WINDOWS.md](docs/WINDOWS.md). |
-| Browser: Safari | In Safari 27.3 on macOS 27.3 (M4 Max) `start_world`, `start_coop` and `start_split` showed their title screens through WebGPU, with four threads and without a GPU error, at 49 to 53 frames a second; nobody has played a game there. The five demos of the web site ran on their first and second visit at 55 to 60 ([docs/perf/safari-mac.md](docs/perf/safari-mac.md)). **The first visit is slow**: Safari compiles shaders one at a time. In its engine on a Mac mini M4 the first picture of `start_third` came after 12 to 17 s, with 0.7.0 as with 0.8, and after 1.0 s at later visits ([more](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#the-first-visit-in-safaris-engine)); on a busy Mac it can take a minute. |
+| Browser: Safari | In Safari 27.3 on macOS 27.3 (M4 Max) nobody has played a game by hand. The five demos of the web site ran on their first and second visit at 55 to 60 ([docs/perf/safari-mac.md](docs/perf/safari-mac.md)). **The first visit is slow**: Safari compiles shaders one at a time. In its engine on a Mac mini M4 the first picture of `start_third` came after 12 to 17 s, with 0.7.0 as with 0.8, and after 1.0 s at later visits ([more](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#the-first-visit-in-safaris-engine)); on a busy Mac it can take a minute. |
 | Browsers without WebGPU | Experimental, through WebGL2. 2D games and menus (`sprite`, `ui`) look the same. Every starter and show game runs. The grass that `cover` gives a scene grows there too; that of `foliage`, fluids and bounced light are left out. On a computer without a graphics card they run small and slow: 3D starters show 2 to 14 pictures a second (Chromium, the processor of an M4, 1280x720). Tried in Chromium, in part in Safari 27 on a Mac and on a simulated iPhone. [The list](engine/rhi/README.md#browsers-without-webgpu) |
 | Browser: Firefox | On Windows, with Firefox 162 and an RTX 5080, the five demos of the web site ran without a GPU error, and they came up on Linux too (Firefox 162, RTX 5090). It compiles shaders one after another at every visit: with 0.6.0 the first picture of `starter` came after 6.1 s on Linux with an RTX 5090 and after 12.6 s on Windows with an RTX 5080 ([docs/perf/windows-browsers.md](docs/perf/windows-browsers.md)). What is left is compiled while the game runs, which then halts for up to 3 s at a time. Games that talk to others while nobody sees their page have a mend for Firefox that nobody has tried there yet. |
 | Browser on a phone | New: flat games run at 60 pictures a second on an iPhone 15 Pro Max and on an Android phone of the middle class, a village in 3D at 60 and at an even 30, with the plainer light that weak cards get by themselves. The first visit takes 4 to 6 s, later ones 1 s on the iPhone and 4 s on the other. What a game must do there: `tools/bones guide phones`. Other phones are untried. |
@@ -399,16 +412,16 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). The first pa
 
 Unless a line says otherwise: one Apple M4 with 10 cores, 1920 × 1080, before 0.5, **while many other programs were using it**. Most are the best times seen: read them as what is possible, not as a promise. No quiet machine has been available yet. Each package README says how its numbers were taken.
 
-What 0.9 changed, the losses too: [docs/PERFORMANCE.md](docs/PERFORMANCE.md#09-beside-080).
+What 0.9 changed, the losses too: [docs/PERFORMANCE.md](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#09-beside-080).
 
 **Beside three.js** (r188, WebGPU, both drawing the same but for the light on clear panes, [see there](docs/PERFORMANCE.md#small-scenes-with-08)) Bones is ahead in some scenes and behind in others; there is no single number for it.
 - **0.8, nine small scenes on an RTX 5080** (Windows, Chrome 159, three.js at its best): behind in none at the two moments measured; level with 100,000 copies where a grainier distance is allowed, and with panes that blend at first (1.08, then 1.13); ahead by 1.16 to 2.5 times in the others. In a slow state of the same card, before the PC was started anew, a crowd (0.92), panes (0.92) and those grainier copies (0.84) were behind.
 - **0.8, the same scenes on an RTX 5090** (Linux, Chromium 148 in a window, three.js at its best): behind with panes that blend after 5 s (0.91 times; 0.93 at 1.2 s), level with sparks, lamps and things moved in a plain loop, ahead by 1.30 to 2.8 times in the other six.
 - **0.8, eight of these scenes on a Mac mini M4** (Chrome 160, over the whole way of the camera, three.js at its best): behind with sparks (0.79 times), ahead in the other seven, by 1.22 to 2.92 times. Of twelve of three.js's own examples there it is ahead in two (1.10 and 1.11), level in five and behind in one, a city of meshlets (0.85, about 0.68 beside three.js's quickest way); four have no verdict.
-- **Starting**: a small page of three.js is half as large. On an RTX 5090 with a fast line four of five small pages start as early as with three.js; on a line of 10 Mbit/s with a processor slowed four times, the first picture came 0.9 to 2.0 s later than with three.js, that of 4,000 different things after 5.1 s and not 3.0.
+- **Starting**: a small page of three.js is half as large. On an RTX 5090 with a fast line four of five small pages start as early as with three.js; on a line of 10 Mbit/s with a processor slowed four times, the first picture came 0.9 to 2.0 s later than with three.js, that of 4,000 different things after 4.8 s and not 2.8.
 - **Whole games, 0.8 on a Mac mini M4** (five of them, in motion): ahead in four by 1.21 to 1.44 times, `show_players` level at 0.93. A second visit starts 0.2 to 0.35 s later than with three.js in three of them.
 - **Whole games, 0.7** (five of them, in motion): ahead in all on the RTX 5090 (1.22 to 2.6 times) and on an RTX 5080, in four on the M4 (about 1.2 to 1.44) and in four on an M5 Max (1.12 to 1.97). Of twelve examples of three.js itself 0.7 was behind in seven on the M4. On the RTX 5080 it held more memory on the card in four of five.
-- **Physics in a browser, 0.9 on an M5 Max**: on one thread ahead of Havok, PhysX, Rapier, Jolt and Box3D 0.1.0, by 1.7 to 2.6 times in the mean over 18 scenes, and behind the next Box3D, which is not released yet (0.93 times; 0.78 with four threads). On a PC with Linux ahead of the same by 1.4 to 2.4 times in Chrome and Firefox, in 19 of 20 scenes; the slowest single ticks are behind in some. [The numbers](docs/PERFORMANCE.md#physics-in-a-browser-beside-other-engines).
+- **Physics in a browser, 0.9 on an M5 Max**: on one thread ahead of Havok, PhysX, Rapier, Jolt and Box3D 0.1.0, by 1.7 to 2.6 times in the mean over 18 scenes, and behind the next Box3D, which is not released yet (0.93 times; 0.78 with four threads). On a PC with Linux ahead of the same by 1.4 to 2.4 times in Chrome and Firefox, in 19 of 20 scenes; the slowest single ticks are behind in some. [The numbers](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#physics-in-a-browser-beside-other-engines).
 
 With next to nothing on the screen the browser's own work decides, and nobody can be much faster. [All scenes, the losses first](docs/PERFORMANCE.md#beside-threejs).
 
@@ -416,24 +429,24 @@ With next to nothing on the screen the browser's own work decides, and nobody ca
 | --- | --- | --- |
 | 1,000,000 sparks | 1.1 ms GPU to simulate | up to 4.7 ms more for the passes that draw them |
 | Bounce light, medium quality | 5.6 ms GPU | 19 % mean error against a path-traced picture; Low is 2.2 ms and 28 % |
-| 46.7 billion source triangles in 29,998 copies | 5.7 ms opaque pass | plus 3.8 ms culling and depth, 3.0 ms shadows; 1 pixel of error |
-| Meadow with 162,000 plants | 16 ms opaque pass | uses up the goal of 16 ms for a whole game by itself |
-| 5,000 rigid bodies in a heap that settles | 4.1 ms a tick | Bones 0.8, 10 threads, Linux arm64 (Cortex-X925); 11 ms on one |
+| 46.7 billion source triangles in 29,998 copies | 1.5 to 2.3 ms opaque pass, 1.1 ms culling | Apple M4 Max; a plain M4 needs three to four times as much |
+| Meadow with 162,000 plants | 2.0 ms GPU | Apple M4 Max; 6.9 before |
+| 5,000 rigid bodies in a heap that settles | 2.6 ms a tick on 4 threads | Bones 0.9, Linux arm64 (Cortex-X925); 2.8 on 10, 6.4 on one |
 | 1,000 animated people | 0.13 ms CPU | all cores, best; 0.23 ms typical |
 | 10,000 walkers in a crowd | 1.3 to 2.2 ms a tick | all threads; 12 to 18 ms on one, as in a browser that shares no memory |
 | 25,000 walkers in a browser | 60 frames a second on four threads | 18 on one; Chromium, 960 × 540 |
-| 6,000 falling bodies in a browser | 48 frames a second on four threads | 10 on one; Chromium, 960 × 540. Light scenes gain nothing |
-| City with 4,125 buildings and 50,500 trees | 260 to 400 ms, once | to generate |
+| 6,000 falling bodies in a browser | 48 frames a second on four threads | before 0.5, with an older solver; 10 on one; Apple M4, Chromium, 960 × 540 |
+| City with 4,125 buildings and 50,500 trees | 0.2 s, once | to generate, on an M4 Max |
 | Rollback for two players | 4.9 KB/s each | simulated 120 ms round trip, 20 ms jitter, 5 % loss |
 | `show_players` in a browser, 3D | 60 frames a second, first picture after 3.3 s, at the second visit 0.6 | Bones 0.6.0, Edge 159, Windows 10, RTX 5080; 0.5.0 took 3.7 and 1.3. [Ten games there](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#on-other-machines) |
 | Second visit to `start_flight` in a browser | first picture after 0.95 s, on several threads 0.78 | Bones 0.6.0, one thread, Chromium 148, Linux, RTX 5090; without what the first visit kept 2.6 and 1.6. [The others](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#the-second-visit) gain less |
-| Starter game for the browser | 5.4 MB of wasm | Bones 0.9, one thread; 2.1 MB with gzip. [All of them](docs/PERFORMANCE.md#bytes-of-09) |
+| Starter game for the browser | 5.4 MB of wasm | Bones 0.9, one thread; 2.1 MB with gzip. [All of them](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#bytes-of-09) |
 
 ## Limits
 
-- Browser builds run in a worker of their own (in Safari on the page), on one thread, or on up to four where the page may share memory ([how](docs/WEB_THREADS.md)): what takes 5 ms on many cores can take 40 ms there.
+- Browser builds run in a worker of their own (in Safari on the page), on one thread, or on up to four where the page may share memory ([how](docs/WEB_THREADS.md)): 10,000 walkers take 2 ms on all cores of an M4 and 12 to 18 on one.
 - Ray tracing by the graphics card is an experiment for native games. Browsers have none.
-- Compressed textures are off by default, and not tried on a real phone yet. How much they save depends on the scene: at 1080p the jungle demo needs 404 instead of 756 MB of texture memory, the neon street as much as before. Details: [press](engine/press/README.md).
+- Large textures of models are kept compressed; for all others that is off until a game asks, and not tried on a real phone yet. How much they save depends on the scene: at 1080p the jungle demo needs 404 instead of 756 MB of texture memory, the neon street as much as before. Details: [press](engine/press/README.md).
 - Audio has been checked by analysis, never by ear.
 - Play across the internet needs a relay that you run ([tools/relay](tools/relay)), whose packets are signed, not encrypted, an invitation between two networks that let direct lines through, or a world server ([realm](engine/realm/README.md)), whose packets are. Two physical machines have not been tried.
 - Only browsers of the Chromium family, with WebGPU and a graphics card, leave out of the light shader what a scene does not use; Safari and Firefox draw with all of it.
@@ -475,5 +488,5 @@ If Bones is useful to you, you can [sponsor its development](https://github.com/
 
 ## Licence
 
-Bones is under the [MIT licence](LICENSE). Three things keep their own terms: the bundled fonts, cut-down copies of Inter, Overpass and STIX, are under the [SIL Open Font License 1.1](engine/ui/fonts/OFL.txt);
+Bones is under the [MIT licence](LICENSE). Some things keep their own terms, all listed in [THIRD_PARTY.md](THIRD_PARTY.md): the bundled fonts, cut-down copies of Inter, Overpass and STIX, are under the [SIL Open Font License 1.1](engine/ui/fonts/OFL.txt);
 native games link wgpu-native (MIT or Apache-2.0) and SDL3 (zlib). The notices to ship with a game are in [THIRD_PARTY.md](THIRD_PARTY.md).
