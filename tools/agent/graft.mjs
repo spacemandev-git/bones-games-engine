@@ -4,7 +4,7 @@ import { ENGINE, HOME, exec, lock, Refusal } from './core.mjs'
 const DO = ['new', 'build', 'play', 'check', 'test', 'pack', 'list']
 export const GRAFT = {
   graft: {
-    about: 'Mods for finished games, here called grafts: make one (new NAME GAME), build it, play the game with it, check, test it against the game without a window, pack it to share, list. docs/GRAFTS.md begins at nothing.',
+    about: 'Mods for finished games, here called grafts: new, build, play (the game with it), check, test (against the game, without a window), pack (to share), list. For beginners: docs/GRAFTS.md',
     args: {
       do: { type: 'string', pos: 0, required: true, choices: DO, about: 'what to do' },
       what: { type: 'string', pos: 1, rest: true, about: 'new: a name and a game, such as "my_wolf start_top"; build: a name in grafts/ or all; play, check, test: a name; pack: a name, and where to: a FILE.graft, or a game whose menu shall list it; list: nothing, a game, a .graft file or a folder' }

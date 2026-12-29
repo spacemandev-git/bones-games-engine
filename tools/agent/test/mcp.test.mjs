@@ -48,6 +48,8 @@ test('the handshake', async () => {
 })
 // The list is read by every session before its first word, so it is held to a size: it was 62,286 letters, then 59,300; `phone` and `go` came after that (2,300).
 // `world` and three options of `vfx` (2,100) were paid for by shorter texts: what many tools say alike, the arguments of `model`, no empty `required`.
+// 0.10 brought it to 65,600; shorter texts to 60,700. A new command finds its room there: the line about a command says what it does and an argument says how, neither says both,
+// an argument for some of the verbs begins with them (`look, view: …`), and an example stands without "such as".
 test('the list names every command and argument, and says a shared text once', async () => {
   const { tools } = (await c.ask('tools/list')).result, size = JSON.stringify(tools).length
   assert.deepEqual(tools.map(t => t.name), Object.keys(OPS)); assert.ok(size < 62000, `the list has ${size} letters`)

@@ -12,17 +12,17 @@ const beside = (files, to) => {
   return [inner, ...[...games, join(ROOT, 'engine/ui/packs')].flatMap(d => existsSync(d) ? readdirSync(d, { recursive: true }).filter(f => /\.(ttf|otf)$/i.test(f)).map(f => join(d, f)) : []).filter(f => f !== to)]
 }
 const words = s => (s ?? '').split(/[\n,]+/).map(w => w.trim()).filter(Boolean)
-const list = about => ({ type: 'string', many: true, about: `${about}; several with spaces or commas` })
+const list = about => ({ type: 'string', many: true, about: `${about}; several with commas` })
 export const FONT = {
   font: {
-    about: 'Fonts for games: cut IN.ttf OUT.ttf leaves only the letters that the texts of a game can need, with everything shaping makes of them; show FONT tells size, contents and what the licence says. engine/letters/README.md shows how a game loads its own font.',
+    about: 'Fonts for games: cut leaves only the letters that the texts of a game can need; show tells size, contents and what the licence says. How a game loads one: engine/letters/README.md',
     args: {
       do: { type: 'string', pos: 0, required: true, choices: ['cut', 'show'], about: 'what to do' },
       font: { type: 'string', pos: 1, required: true, about: 'the font, a .ttf, .otf or .ttc file in the workspace' },
       out: { type: 'string', pos: 2, about: 'cut: the file to write, under games/ or build/' },
-      text: list('cut: files whose every character is kept, such as the texts of the game in all its languages; the best way for Japanese, Chinese and Korean'),
-      range: list('cut: characters by number, such as 20-7e or U+0400-04FF; give 20-7e besides texts, for words and capitals that only the code makes'),
-      script: list('cut: whole scripts for what players type, such as Latn, Arabic, Deva, or Jpan, Hans, Hant, Kore for groups of them'),
+      text: list('cut: files whose every character is kept, such as the texts of the game in all its languages; best for Japanese, Chinese and Korean'),
+      range: list('cut: characters by number, such as 20-7e or U+0400-04FF; give 20-7e besides texts, for words that only the code makes'),
+      script: list('cut: whole scripts for what players type, such as Latn, Arabic, Deva, or the groups Jpan, Hans, Hant, Kore'),
       feature: list('cut: features that the game turns on by itself, such as smcp'),
       name: { type: 'string', about: 'cut: a new name for the font, when its licence asks for one' },
       face: { type: 'string', about: 'which font of a collection, a .ttc file: 0 is the first; show lists them' }

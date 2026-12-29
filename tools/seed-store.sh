@@ -3,6 +3,9 @@
 # gets one, filled from the store on this machine whose checkout is most like this one: what is equal need not be compiled again. Blood names what lies in a store after its content, not its folder.
 # Only a store that nobody uses at this moment is copied: Blood holds `.prune.lock` in it as long as it works there. Where nothing fits, the new store stays empty, as Blood makes it.
 set -eu
+# The stores for checks and for tests (tools/agent/build.mjs) begin empty. A copied one never learns to look only at what an edit touched, also when it comes from one of its kind: 15 s of the processor for
+# each check, where its own takes 12 once and then 0.2 (Blood 0.0.26); and copied tests are built no sooner.
+case ${1:-} in *check*|*tests*) exit 0 ;; esac
 slot=${1:-}; name=null; [ -z "$slot" ] || name="\"$slot\""; ws=${BLOOD_CACHE_DIR:-$HOME/.cache/blood}/v1/ws; here=$(pwd -P)
 [ -f workspace.blood ] && [ -d "$ws" ] || exit 0
 # Blood empties the store of a folder that was made again at the same place, so the folder's own number has to be the same.
@@ -21,8 +24,6 @@ t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; git -C "$e" ls-tree -r HEAD:engine | so
 for o in "$ws"/*/origin; do
   from=${o%/origin}/${new##*/}; [ "$from" != "$new" ] && [ -d "$from" ] || continue
   p=$(sed 's/.*"physical_path":"\([^"]*\)".*/\1/' "$o"); p=$(of "$p"); its=$(git -C "$p" rev-parse HEAD:engine 2>/dev/null) || continue
-  # A store for the tests of one game (tools/agent/build.mjs) goes on only from the same: what others knew first would stay in its way.
-  case $slot in *tests*) grep -q "\"slot\":$name," "$o" || continue ;; esac
   far=0; [ "$its" = "$mine" ] || { git -C "$p" ls-tree -r HEAD:engine | sort > "$t/its"; far=$(comm -13 "$t/mine" "$t/its" | wc -l); }
   kb=$(du -sk "$from/k2-cache" 2>/dev/null | cut -f1); [ -d "$from/k2-cache/build" ] || [ -f "$from/k2-cache/memo.a" ] && [ "$kb" -lt 2000000 ] || continue
   same=1; ! grep -q "\"slot\":$name," "$o" || same=0
