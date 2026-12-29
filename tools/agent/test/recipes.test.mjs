@@ -106,3 +106,8 @@ test('the recipes of all starters and show games read well', async () => {
 test('a game that runs with a mistake says so in every answer about it', () => {
   const l = 'mistake: terrain: line 3, noise: kind=hills is unknown; use one of smooth'; assert.deepEqual(troubles(`hello\n${l}\n${l}\nbye`), [l + ' (2 times)'])
 })
+test('a slip in TELLS is told by the reader of the engine, with its line, and one that is well with its calls passes', async () => {
+  const src = (tells, call = 'died') => ({ 'a.blood': `const TELLS: str = ${Q}\n    to https://tell.example.org${tells}\n    ${Q}\nfn f(mut g: Game) {\n    kit.KitDesc { tells: TELLS }\n    g.k.tell.event("${call}", "level=$n")\n}\n` }), at = `games/${G}/a.blood`
+  write(src('/v1/logs\n    died level by where you lost\n    died level  where')); const bad = await misread(ctx, G); assert.equal(bad.wrong.length, 2, bad.wrong.join('\n')); assert.match(bad.wrong[0], new RegExp(`^${at}:2 TELLS: leave out what stands behind`)); assert.match(bad.wrong[1], new RegExp(`^${at}:3 TELLS: .died. has no words for the player`)); assert.deepEqual(bad.untold, [])
+  write(src('\n    died level  where you lost')); const good = await misread(ctx, G); assert.deepEqual([good.wrong, good.untold, good.notes], [[], [], []])
+})
