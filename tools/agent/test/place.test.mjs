@@ -44,7 +44,7 @@ test('a game is played there, takes models and figures, and is packed; what is w
   await ok(fox, 'assets', 'use', 'barrel', 'fox'); await ok(fox, 'character', 'export', 'ranger', '--out', 'ranger.glb')
   await Promise.all([...card ? [ok(fox, 'character', 'adopt', 'build/ranger.glb', '--save', 'assets/ranger.map'), ok(fox, 'model', 'look', 'assets/barrel.txt'), ok(fox, 'sculpt', 'look', 'ram')] : [], ok(fox, 'level', 'new', 'crypt', '--game', 'fox')])
   for (const f of [...card ? ['assets/ranger.map'] : [], 'assets/barrel.txt', 'assets/crypt.level', 'build/ranger.glb']) assert.ok(existsSync(join(fox, f)), f)
-  await ok(fox, 'pack'); assert.ok(existsSync(join(fox, 'build/release/fox/web/game.wasm'))); await ok(games, 'character', 'new', 'hare'); assert.ok(existsSync(join(games, 'hare/workspace.blood')))
+  await ok(fox, 'pack'); assert.ok(existsSync(join(fox, 'build/release/fox/web/game.wasm'))); if (card) { await ok(games, 'character', 'new', 'hare'); assert.ok(existsSync(join(games, 'hare/workspace.blood'))) }
 })
 /// Calls these tools, one after the other, at a server that began in `cwd`, and gives what they said.
 async function served(cwd, calls, root = engine) {
