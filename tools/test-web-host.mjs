@@ -963,7 +963,8 @@ await keeps('a start that takes longer than the graphics card gives way, and its
 if (ways.includes('worker')) await keeps('a worker that the page started and that cannot load leaves the game to the page', async (site, visit) => { gameful(site); site.more = `if (typeof document === 'undefined') throw Error('no');\n`; const v = await visit('mine', '', true); return sound(await plays({ ...v, g: v.p })) })
 await lanes()
 if (lent) console.log('note: this browser gives no page the mouse (WrongDocumentError, as Chromium without a window on macOS); the test played that part where a case needs the mouse caught')
-if (asked.some(u => /webgl|wgsl/.test(u))) say('a browser with WebGPU fetches nothing of the way without it', asked.join(' '))
+// host.js waits 40 s for a graphics card before it takes that way (`within`). Only a case that lasted longer can have had such a page: then the machine was slow, else the fetch is a fault.
+{ const other = asked.filter(u => /webgl|wgsl/.test(u)), waited = took.filter(([ms]) => ms >= 40000).length; if (other.length) say('a browser with WebGPU fetches nothing of the way without it', `${waited ? `too slow: ${waited} cases lasted over 40 s, after which a page gives its graphics card up: ` : ''}${other.join(' ')}`) }
 await retry(); await b.close()
 // The way without WebGPU: webgl.js and the translator, in a browser started for it. `Q` draws squares out of a storage buffer, two on the page.
 const Q = `struct Item { at: vec4f, color: vec4f }; struct O { @builtin(position) p: vec4f, @location(0) @interpolate(flat) i: u32 };
