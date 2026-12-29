@@ -79,9 +79,9 @@ struct Cue { notes: Vec<StingNote>, pos: i64, next: u64 = 0, low: f32, beats: f3
 
 /// The chord that sounds `ahead` samples of the score from now.
 fn Player.chord(p: Player, ahead: u64) -> Harmony {
-    let d = if p.at + ahead + 1 >= p.length() { p.song.sections[plan(p.intensity, p.turn)].chords[0] } else {
-        let c = p.song.sections[p.section].chords
-        c[std.num.min(((p.at + ahead + 1).to_f64() / (p.song.bar.to_f64() * p.beat())).to_u64(), c.len() - 1)]
+    let d = if p.at + ahead + 1 >= p.length() { p.song.sections[p.song.plan(p.intensity, p.turn)].chords[0] } else {
+        let s = p.song.sections[p.section]
+        s.chords[std.num.min(((p.at + ahead + 1).to_f64() / (p.song.bar.to_f64() * (s.bars.to_f64() / s.chords.len().to_f64()) * p.beat())).to_u64(), s.chords.len() - 1)]
     }
     p.song.harmony(d)
 }
@@ -98,7 +98,7 @@ fn Player.cue(mut p: Player, n: u64, beat: f64) {
             c.next += 1
             let late = std.num.max(wait, 0i64).to_u64()
             let h = p.chord((late.to_f64() * p.rate).to_u64())
-            p.start(h.tone(q), late, own, true)
+            if p.song.seated(h.tone(q)) is .Some(note) { p.start(note, late, own, true) }
         }
         c.pos += n.to_i64()
     }
@@ -176,30 +176,32 @@ pub fn Mixer.sting(mut m: Mixer, v: Voice, s: Stinger, w: When) -> f32 {
 fn akin(a: Song, b: Song) -> bool {
     let (x, y) = (a.harmony(0), b.harmony(0))
     let same: u64 = 0
-    for i in x.scale { for j in y.scale { if (i + x.root) % 12 == (j + y.root) % 12 { same += 1 } } }
+    for i in x.scale { for j in y.scale { if (i + x.root.to_i32()) % 12 == (j + y.root.to_i32()) % 12 { same += 1 } } }
     same >= 6
 }
 /// Begins with the last bar of the first section, which carries the chord that leads home and a drum fill.
 fn Player.lead_in(mut p: Player, rise: bool) {
     p.bridge = true
-    p.section = 0
+    // Of a written song the last part: from there it goes home.
+    p.section = if p.song.order.is_empty() { 0 } else { p.song.order[p.song.order.len() - 1] }
     let bar = p.song.bar.to_f64() * p.beat()
     p.at = p.length() - bar.to_u64()
     // Players are a hair early or late.
     let from = p.at.to_f64() / p.beat() - 0.03
-    while p.cursor < p.song.sections[0].notes.len() && p.song.sections[0].notes[p.cursor].at.to_f64() < from { p.cursor += 1 }
+    while p.cursor < p.song.sections[p.section].notes.len() && p.song.sections[p.section].notes[p.cursor].at.to_f64() < from { p.cursor += 1 }
     if rise {
         p.riser = .Some(Svf {})
         p.cues.push(Cue { notes: [note_of(0.0, 0.5, 0, 0.95, .Drums), note_of(0.0, 0.5, 2, 1.0, .Drums)], pos: -bar.to_i64(), low: 1.0, beats: 1.0, last: 0.0 })
     }
 }
 /// Goes over from the song `v` to another one, in time, and returns the new song's voice; keep that one. It takes over the
-/// intensity. Its instruments are rendered in the time that is left until then.
+/// intensity and the layers that are on. Its instruments are rendered in the time that is left until then.
 pub fn Mixer.change_music(mut m: Mixer, v: Voice, move next: Player, c: Change) -> Voice {
     let i = v.slot.to_u64()
     if !m.valid(v) || m.slots[i].source != .Music || m.slots[i].ending { return m.play_music(move next) }
     let k = m.slots[i].index
     next.intensity = m.players[k].intensity
+    next.layers = m.players[k].layers.clone()
     if m.slots[i].start > m.now || m.players[k].ends != std.i64.MAX {
         // Changed again before the last change was over: that song never comes, or fades away.
         let at = std.num.max(m.slots[i].start, m.now)
