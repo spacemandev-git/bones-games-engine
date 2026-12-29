@@ -78,10 +78,15 @@ const trap = () => { const own = WebAssembly.instantiate; WebAssembly.instantiat
 const still = () => { const own = WebAssembly.instantiate; WebAssembly.instantiate = async (...a) => { const i = await own(...a); return new Promise(r => setTimeout(() => r(i), 3e5)) } }
 const slow = () => { const own = globalThis.requestAnimationFrame; if (globalThis !== globalThis.top) globalThis.requestAnimationFrame = f => setTimeout(() => own(f), 200) }
 const blank = () => { if (globalThis === globalThis.top) return; const own = GPUCommandEncoder.prototype.copyTextureToBuffer; GPUCommandEncoder.prototype.copyTextureToBuffer = function (s, d, z) { if (z[0] < 100) return own.call(this, s, d, z) } }
-const ills = { strip, noAdapter, noDevice, lost, trap, still, slow, blank }
+// A shader is missing all the time, as in Firefox for seconds after the first picture. The game moves meanwhile, or it stands still after its first pictures.
+const lacks = () => { if (globalThis.window) { let own; Object.defineProperty(window, 'bones', { get: () => own, set: v => { v.busy = () => true; own = v } }) } }
+const stalls = () => { if (globalThis.window) { let own; Object.defineProperty(window, 'bones', { get: () => own, set: v => { let n = v.frames; Object.defineProperty(v, 'frames', { get: () => Math.min(n, 9), set: k => { n = k } }); v.busy = () => true; own = v } }) } }
+const ills = { strip, noAdapter, noDevice, lost, trap, still, slow, blank, lacks, stalls }
 const pocket = phone(390, 664), desk = { viewport: { width: 1280, height: 800 } }
 const cases = [
   ['full on a desk', 'chromium', desk, 'show_isle', '', null, 'live'], ['light, own fingers', 'chromium', pocket, 'show_isle', '', null, 'live'], ['light on its side', 'chromium', phone(750, 342), 'show_isle', '', null, 'live'],
+  ['show_worlds on a desk', 'chromium', desk, 'show_worlds', '', null, 'live'],
+  ['shaders missing, moves', 'chromium', desk, 'show_isle', '', lacks, 'live'], ['shaders missing, stands still', 'chromium', desk, 'show_isle', '', stalls, 'offer'],
   ['film asked for', 'chromium', desk, 'show_isle', '?demo=film', null, 'film'],
   ['second visit, live', 'chromium', desk, 'show_isle', '', null, 'live'], ['second visit, film asked for', 'chromium', desk, 'show_isle', '?demo=film', null, 'film'], ['second visit, no adapter', 'chromium', pocket, 'show_isle', '', noAdapter, 'film'], ['second visit, trapped', 'chromium', pocket, 'show_isle', '', trap, 'film'],
   ['no WebGPU, phone', 'chromium', pocket, 'show_isle', '', strip, 'film'], ['no WebGPU, WebKit', 'webkit', pocket, 'show_isle', '', null, 'film'], ['no WebGPU, WebKit, side', 'webkit', phone(750, 342), 'show_isle', '', null, 'film'], ['no WebGPU, desk', 'webkit', desk, 'show_isle', '', null, 'film'],
@@ -107,6 +112,9 @@ async function demo([name, engine, how, id, query, broken, want], b) {
     if (s === 'live') note += ` ${await p.evaluate(() => document.querySelector('.live iframe').contentWindow.bones.threads?.() ?? 1)} threads,`
     // Otherwise the page takes a long start for a file that never came, and shows the film.
     if (s === 'live' && !await p.evaluate(() => document.querySelector('.live iframe').contentWindow.player.whole)) s = 'the page does not know that the game file is there'
+    if (broken === stalls && await p.evaluate(() => document.querySelector('.live').classList.contains('ready'))) s = 'a demo that stands still is shown'
+    // A demo has another layout for fingers, and only a phone or a tablet may get it.
+    if (s === 'live' && await p.evaluate(() => !!document.querySelector('.live iframe').contentDocument.querySelector('meta[name=bones-set][content="TOUCH=1"]')) !== !!how.hasTouch) s = 'the demo is told wrongly whether there are fingers'
     if (s === 'live' && how.hasTouch) { // Push the stick up with the left thumb, then the picture must change; the canvas must be small.
       const x = await p.evaluate(async () => { const w = document.querySelector('.live iframe').contentWindow, k = w.document.getElementById('c'); w.keys = []; for (const n of ['keydown', 'keyup']) w.addEventListener(n, e => w.keys.push(n[3] + e.code)); w.mouse = 0; k.addEventListener('pointermove', e => { w.mouse += Math.abs(e.movementX) }); const s = await w.bones.picture(); return { px: s.w * s.h, w: s.w, css: k.clientWidth } })
       const cdp = await c.newCDPSession(p), { width: W, height: H } = how.viewport, touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y, id]) => ({ x, y, id })) })
