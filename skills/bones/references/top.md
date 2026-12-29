@@ -20,10 +20,10 @@ The first command makes the whole game. Or take `tools/bones new watch_patrol --
 - **Camera** `top distance 14.5 pitch -54 fov 40 lead 0.25` → `top distance 15 pitch -58 wide 13`
 - **Goal** Scene `entity point_1 of=point at=0,0,0` → `entity point_1 of=point at=2,0,0`. Keep a path around each obstacle.
 - **Foes** Scene `end of scene` ↓ `entity guard at=-3,0,3 tags=foe,ghost\n  mesh sphere size=1,1,1 color=#ef3028 glow=2\n  script lift to=6,0,0 period=5`.
-  In Blood `g.level.step(mut g.k, feet)` ↓ `for p in g.level.tagged("foe") { if feet.distance(p) < 0.95 { g.round.left = (g.round.left - 8.0 * kit.TICK).max(0.0) } }`.
-- **Words** `Gather all points before the time is up` → `Avoid the patrol and take five lights`. `"${g.round.points} / ${g.round.need}"` → `"Lights  ${g.round.points} / ${g.round.need}"`
-- **End** `g.k.over("You found them all", if g.round.left > 45.0 { 3 } else { 2 }, rows)` → `g.k.ended("Out of sight", "All lights collected", true, rows)`
-- **Sound** `k.sound("point", "coin")` → `k.sound("point", "high bell")`. The pickup already plays it.
+  In Blood `g.level.step(mut g.k, feet)` ↓ `for p in g.level.tagged("foe") { if feet.distance(p) < 0.95 { g.round.left = (g.round.left - 8.0 * kit.TICK).max(0.0)\n        if g.k.ticks % 20 == 0 { let _ = g.k.hit("light", kit.Hit { pos: feet }) } } }`.
+- **Words** `Bring all points home before the shade gets you` → `Avoid the patrol and bring the lights home`. `"${g.round.home} / ${g.round.need} home"` → `"Lights  ${g.round.home} / ${g.round.need}"`
+- **End** `"All home", "Five in one load count 25, one by one 5."` → `"Out of sight", "Now all five in one load."`
+- **Sound** `k.sound("step", "soft footstep on grass")` → `k.sound("step", "soft footstep on gravel")`. Blows and finds sound by themselves: `g.k.hit(..)`.
 - **Keys** `app.KEY_SPACE` → `app.KEY_F` for jump. Bind before `k.ready()`.
 
 Use `tools/bones api kit.Level.tagged` for moving traps, `tools/bones guide scenes` for more scenery. Change the radius in the foe rule to adjust difficulty.

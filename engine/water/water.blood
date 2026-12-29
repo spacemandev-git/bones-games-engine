@@ -88,6 +88,9 @@ pub struct Water {
     ocean: bool
     /// As in `WaterDesc`; `detail` and `mirror` may change while running.
     pub detail: f32
+    /// For slow graphics cards: the work of a picture is done in two, the first half of the waves and the wakes in one, the rest of the waves and the foam in the next. All moves on at its
+    /// usual speed, in steps twice as long; only spray flies in every picture. `kit.Country` sets it with the step below Low.
+    pub spread: bool = false
     surf: f32
     pub mirror: bool
     shore_detail: f32
@@ -182,6 +185,7 @@ pub struct Water {
     /// Which of its two foams was written last.
     foamed: u64 = 0
     /// Where the processor draws, waves are moved in one picture and foam and wakes in the next: `odd` tells which, `past` how long the last one was.
+    /// With `spread` it is the same in two halves of equal weight, and spray flies on in every picture.
     odd: bool = false
     past: f32 = 0.0
 }
@@ -531,11 +535,11 @@ fn Water.send(mut w: Water, cam: gfx.Camera, width: u32, height: u32) needs { rh
     push4(mut u, TURN[0].cos(), TURN[1].cos(), TURN[2].cos(), TURN[3].cos())
     push4(mut u, TURN[0].sin(), TURN[1].sin(), TURN[2].sin(), TURN[3].sin())
     let step = dt
-    if rhi.caps().software {
+    if (rhi.caps().software || w.spread) && !w.again {
         step += w.past
         w.past = dt
         w.odd = !w.odd
-    }
+    } else if !w.again { w.past = 0.0 }
     push4(mut u, w.sea.level, t, t * LOOP.to_f32(), step)
     push4(mut u, s.wind, s.wind_dir, s.peak(), s.alpha())
     push4(mut u, s.swell, s.swell_period, s.swell_dir, s.choppy)
@@ -567,7 +571,7 @@ fn Water.send(mut w: Water, cam: gfx.Camera, width: u32, height: u32) needs { rh
             push4(mut u, p.x, p.z, p.radius, p.height)
         } else { push4(mut u, 0.0, 0.0, 1.0, 0.0) }
     }
-    push4(mut u, w.surf, w.shore_detail, 0.0, 0.0)
+    push4(mut u, w.surf, w.shore_detail, step - dt, 0.0)
     rhi.write_f32(w.uni, 0, u)
     w.nodes.clear()
     w.rims.clear()
@@ -667,6 +671,7 @@ pub fn Water.compute(mut w: Water, mut c: rhi.Cmd) {
         w.paint(mut c, t)
         return
     }
+    let whole = !w.spread || w.dirty
     if w.dirty {
         c.pipeline(w.spectrum)
         c.group(0, w.spectrum_group)
@@ -674,12 +679,16 @@ pub fn Water.compute(mut w: Water, mut c: rhi.Cmd) {
         w.dirty = false
     }
     c.group(0, w.ocean_group)
-    c.pipeline(w.rows)
-    c.dispatch(256, 4, 1)
-    c.pipeline(w.columns)
-    c.dispatch(256, 4, 1)
-    w.smaller(mut c)
-    if w.stirred > 0.0 {
+    if whole || w.odd {
+        c.pipeline(w.rows)
+        c.dispatch(256, 4, 1)
+    }
+    if whole || !w.odd {
+        c.pipeline(w.columns)
+        c.dispatch(256, 4, 1)
+        w.smaller(mut c)
+    }
+    if w.stirred > 0.0 && (whole || w.odd) {
         for k in 0..8u64 {
             c.pipeline(w.wake_steps[k])
             c.group(0, w.wake_groups[k / 4])
@@ -691,7 +700,7 @@ pub fn Water.compute(mut w: Water, mut c: rhi.Cmd) {
         c.group(0, w.drop_group)
         c.dispatch(DROPS_MAX / 64, 1, 1)
     }
-    if w.ocean {
+    if w.ocean && (whole || !w.odd) {
         c.pipeline(w.clip)
         c.group(0, w.clip_group)
         c.dispatch(64, 64, 1)

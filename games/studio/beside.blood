@@ -1,0 +1,106 @@
+namespace studio
+
+// Things seen as a reference picture sees them: a row for each thing, a picture for each view, the reference beside them. What a model is rebuilt from
+// is a picture, and to hold one against the other is what the work consists of.
+
+/// One thing on the sheet. `at`: its part to look at closely, or nothing.
+struct Shown { name: str, m: geo.Model, clip: str = "", t: f32 = 0.0, at: str = "" }
+/// `views`: each with its name. `fov`: the lens of the photo. `each`: every thing as large as it fits, else all on one scale. `w`, `h`: pixels of one picture, 0 for what suits.
+struct Sheet { views: Vec<(str, model.View)>, fov: f32, each: bool = false, refs: Vec<image.Image> = [], w: u32 = 0, h: u32 = 0 }
+
+/// `35:30`, `front`, or several as `views_of` reads them.
+fn seen_from(t: str) -> Vec<(str, model.View)> fails { sculpt.Bad } {
+    let .Some(o) = views_of(t.replace(":", " ")) else { fail sculpt.Bad { why: "`$t` is no view: write yaw:pitch in degrees, such as 35:30, or front, right, back, left, top, bottom; several with ; between them. 0 looks at the front, 90 at its right side" } }
+    if o.len() > 8 { fail sculpt.Bad { why: "${o.len()} views are too many for one sheet; 8 at most" } }
+    // Under its picture a view has its own words, unless it was given a name.
+    let said = [w.trim().clone() for w in t.split(";") if !w.trim().is_empty()]
+    for i in 0..o.len() { if !said[i].contains("=") { o[i].0 = said[i].clone() } }
+    o
+}
+/// What a part of a model fills, as it stands at rest, and what the whole does.
+fn fills(m: geo.Model, at: str) -> [math.Vec3; 4] {
+    let far = math.Vec3.splat(1.0e9)
+    let o = [far, far.neg(), far, far.neg()]
+    let world = model.pose(m, "", 0.0)
+    for n in 0..m.nodes.len() { if m.nodes[n].mesh >= 0 {
+        let g = m.meshes[m.nodes[n].mesh.to_u64()]
+        for i in 0..g.vertex_count() {
+            let p = if g.joints.len() > 0 { g.at(i) } else { world[n].transform_point3(g.at(i)) }
+            o[2] = o[2].min(p)
+            o[3] = o[3].max(p)
+            if g.name == at || m.nodes[n].name == at { o[0] = o[0].min(p); o[1] = o[1].max(p) }
+        }
+    } }
+    o
+}
+/// The view of a thing, close to its part.
+fn Shown.view(s: Shown, v: model.View) -> model.View fails { sculpt.Bad } {
+    if s.at.is_empty() { return v }
+    let b = fills(s.m, s.at)
+    if b[0].x > b[1].x { fail sculpt.Bad { why: "`${s.name}` has no part `${s.at}` that one sees; it has ${std.text.join([g.name.clone() for g in s.m.meshes[0..std.num.min(s.m.meshes.len(), 40)]], ", ")}" } }
+    let (size, c) = (b[3].sub(b[2]), b[0].mix(b[1], 0.5).sub(b[2].mix(b[3], 0.5)))
+    model.View { focus: math.Vec3.new(c.x / (size.x * 0.5).max(1.0e-6), c.y / (size.y * 0.5).max(1.0e-6), c.z / (size.z * 0.5).max(1.0e-6)), zoom: (size.length() / b[1].sub(b[0]).length().max(1.0e-6) * 0.8).clamp(1.0, 14.0), ..v }
+}
+/// The sheet: in each row the reference, then the thing from each view; with as many references as views each stands before its own.
+fn Sheet.drawn(q: Sheet, all: [Shown]) -> geo.Image needs { std.tasks.Tasks } fails { sculpt.Bad } {
+    let (n, k) = (q.views.len(), q.refs.len())
+    if k > 1 && k != n { fail sculpt.Bad { why: "$k pictures to hold it against and $n views: give one picture, or one for each view" } }
+    let h = if q.h > 0 { q.h } else { 640u32 }
+    let w = if q.w > 0 { q.w } else if k > 0 { (h.to_f32() * (q.refs[0].w.to_f32() / q.refs[0].h.to_f32()).clamp(0.5, 2.0)).to_u32() } else { h }
+    let (cols, bar) = ((n + k).to_u32(), 24u32)
+    if (w * cols).to_u64() * ((h + bar).to_u64() * all.len()) > 60000000 { fail sculpt.Bad { why: "${all.len()} things from $n views at ${w}x$h are more than one picture can hold; make them smaller or fewer" } }
+    let o = geo.Image { w: w * cols, h: (h + bar) * all.len().to_u32(), srgb: true, pixels: [] }
+    o.pixels = Vec.filled(o.w.to_u64() * o.h.to_u64() * 4, 255u8)
+    for i in 0..o.pixels.len() { if i % 4 < 3 { o.pixels[i] = 34 } }
+    let scenes = [model.Scene.new(s.m, s.clip, s.t) for s in all]
+    let aspect = w.to_f32() / h.to_f32()
+    for x in 0..n {
+        let v = model.View { fov: q.fov, ..q.views[x].1 }
+        // What looks straight down like a map keeps to that.
+        if v.flat { v.fov = 0.0 }
+        let far: f32 = 0.0
+        if !q.each { for s in scenes { far = far.max(s.near(model.View { fov: q.fov, ..v }, aspect)) } }
+        let stand: Option<model.Stand> = if v.flat && !q.each && all.len() > 1 { .Some(model.stand([s.extent(v) for s in scenes], aspect)) } else { .None }
+        for y in 0..all.len() {
+            let col = x + if k == n { x + 1 } else { k }
+            let (x0, y0) = (w * col.to_u32(), (h + bar) * y.to_u32())
+            q.lay(mut o, scenes[y].render(all[y].view(model.View { far, stand, ..v })?, w, h), x0, y0)
+            let b = fills(all[y].m, "")
+            let tall = b[3].y - b[2].y
+            let size = if tall >= 1.0 { "${(tall * 100.0).round() / 100.0} M" } else { "${(tall * 1000.0).round() / 10.0} CM" }
+            let _ = model.write_text(mut o, "${all[y].name}  ${q.views[x].0}  $size HIGH", x0.to_f32() + 8.0, (y0 + h).to_f32() + 7.0, 10.0, math.Vec3.splat(0.85))
+        }
+    }
+    for x in 0..k { for y in 0..all.len() {
+        let col = if k == n { x * 2 } else { x }
+        let (x0, y0) = (w * col.to_u32(), (h + bar) * y.to_u32())
+        q.lay(mut o, fitted(q.refs[x], w, h), x0, y0)
+        let _ = model.write_text(mut o, "REFERENCE", x0.to_f32() + 8.0, (y0 + h).to_f32() + 7.0, 10.0, math.Vec3.splat(0.85))
+    } }
+    move o
+}
+fn Sheet.lay(_q: Sheet, mut to: geo.Image, m: geo.Image, x0: u32, y0: u32) {
+    let (w, wide) = (m.w.to_u64(), to.w.to_u64())
+    for y in 0..m.h.to_u64() { for x in 0..w { for c in 0..3u64 { to.pixels[((y + y0.to_u64()) * wide + x + x0.to_u64()) * 4 + c] = m.pixels[(y * w + x) * 4 + c] } } }
+}
+/// The whole of a picture in the middle of another size, on dark grey.
+fn fitted(m: image.Image, w: u32, h: u32) -> geo.Image {
+    let o = geo.Image { w, h, srgb: true, pixels: Vec.filled(w.to_u64() * h.to_u64() * 4, 34u8) }
+    let k = (w.to_f32() / m.w.to_f32()).min(h.to_f32() / m.h.to_f32())
+    let (a, b) = (std.num.clamp((m.w.to_f32() * k).round().to_u64(), 1, w.to_u64()), std.num.clamp((m.h.to_f32() * k).round().to_u64(), 1, h.to_u64()))
+    let (x0, y0) = ((w.to_u64() - a) / 2, (h.to_u64() - b) / 2)
+    let (mw, mh) = (m.w.to_u64(), m.h.to_u64())
+    for y in 0..b { for x in 0..a {
+        let (u0, v0) = (x * mw / a, y * mh / b)
+        let (u1, v1) = (std.num.max((x + 1) * mw / a, u0 + 1), std.num.max((y + 1) * mh / b, v0 + 1))
+        let (sum, n) = ([0u32; 3], 0u32)
+        for j in v0..v1 { for i in u0..u1 {
+            let q = (j * mw + i) * 4
+            let solid = m.pixels[q + 3].to_u32()
+            for c in 0..3u64 { sum[c] += (m.pixels[q + c].to_u32() * solid + 120 * (255 - solid)) / 255 }
+            n += 1
+        } }
+        for c in 0..3u64 { o.pixels[((y + y0) * w.to_u64() + x + x0) * 4 + c] = (sum[c] / n).to_u8() }
+    } }
+    o
+}
