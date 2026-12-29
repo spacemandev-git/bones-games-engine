@@ -12,7 +12,7 @@
 
 ### Changed
 - `look real` with `sex=female` has a woman's face: full cheeks, a short round chin, open eyes, a short nose, a slimmer neck, a round hairline. Until now it was nearly a man's. Girls grow into it. `face female=0` keeps the old one. People without `sex=female`, and those in flat planes or painted, stay as they were.
-- `hair crop` on such a woman is parted at the side, fuller and a little longer. Numbers in the recipe win.
+- `hair crop` on such a woman is parted at the side, fuller and a little longer; behind it follows the skull down to the neck, with the ears free. Numbers in the recipe win.
 - Necklines and collars lie close to a slim throat.
 
 ### Fixed
