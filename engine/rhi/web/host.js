@@ -782,7 +782,9 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   card(() => { if (D.webgl) past.fill(null) })
   // Behind a third those that joined in play, once met always. Which ones were spared is settled when the start is over.
   let without = null; const remember = () => { without ??= [...spared].filter(n => !joined.has(n)); const t = [...drawn, without, new Set([...past[3] ?? [], ...learnt].filter(n => n))].map(l => [...l].join(' ')).join('|'); if (!D.webgl && drawn[0].size && t !== told) try { page.keep(DRAWN, told = t) } catch { } }
-  const pipeline = (...a) => put(PIPE, pipe(...a)), pipe = (key, of, make, soon, until, scene) => { const twin = twins.get(key); if (twin) { if (until && until !== twin && queues() && !twin.until) { twin.until = until; if (twin.made) twin.made.fine = 1 } twin.holds++; return twin }
+  // Whether one stands in for the other already, itself or through others: two that wait for each other would send the page round in a circle.
+  const stands_on = (q, on) => { for (; q; q = q.until) if (q === on) return true; return false }
+  const pipeline = (...a) => put(PIPE, pipe(...a)), pipe = (key, of, make, soon, until, scene) => { const twin = twins.get(key); if (twin) { if (until && queues() && !twin.until && !stands_on(until, twin)) { twin.until = until; if (twin.made) twin.made.fine = 1 } twin.holds++; return twin }
     const d = of(), q = { key, until, scene, off: scene && ones, d: d.multisample?.count > 1 ? d : null, holds: 1, from: STAGES.filter(k => d[k]).map(k => d[k].module) }, parts = STAGES.filter(k => d[k] && wholes.has(d[k].module)), has = () => parts.map(k => wholes.get(d[k].module).has()).join(';')
     const all = () => { const now = has(), was = q.has; q.asks = asks; if (was === now) return; q.has = now; const e = { ...d, ...Object.fromEntries(parts.map(k => [k, whole(d[k])])) }, old = q.made; q.made = e; if (old && !q.next && !gown && was.includes('@') === now.includes('@') && same(old, e)) return; q.next = null
       if (!(was !== undefined && !q.start && leaner(was, now)) && (!q.p || starting || waited(was) !== waited(now)) || params.get('BONES_WHOLE') === '1') return build(q, e, make, soon)
