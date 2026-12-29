@@ -20,7 +20,7 @@ A game asks over HTTPS without waiting, natively as in browsers:
 
 ```
 let q = plat.Ask.start("https://api.example.org/scores")          // plat.AskDesc: headers, POST, PUT or DELETE with a body, limits for size and time
-if q.done() is .Some(a) { if a.good() { show(a.text()) } else { say(a.why()) } }     // once a frame, in what `needs { plat.Net }`; also `status` and `body`
+if q.done() is .Some(a) { if a.good() { show(a.text()) } else { say(a.why()) } }     // once a frame, in what `needs { plat.Plat }`; also `status` and `body`
 ```
 Only `https://`, and `http://` to this machine. Certificates are checked, redirects are not followed, 16 at a time. The system's own TLS does it, on Linux the player's libcurl. In a browser the other site has to allow the page (CORS). Tried on Linux and in Chromium; macOS, iOS, Windows and an Android phone are not.
 
