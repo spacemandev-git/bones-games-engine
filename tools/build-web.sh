@@ -40,6 +40,7 @@ cp engine/rhi/web/host.js engine/rhi/web/perf.js engine/rhi/web/perf-overlay.js 
 [ -n "$threads" ] || { sed 's/^const THREADS = true/const THREADS = false/' engine/rhi/web/host.js > "$o/host.js"; rm "$o/isolate.js"; }
 node tools/web-video.mjs "$o"
 node tools/wasm/evening.mjs "$g" "$o/index.html"
+node tools/web-app.mjs "$g" "$o"
 for part in $BONES_WITHOUT; do
   if [ "$part" = link ]; then
     sed "s|^const NO_LINK = ''$|const NO_LINK = 'This page has no tool link. Rebuild with BONES_AGENT=1 tools/build-web.sh $g'|" "$o/host.js" > "$o/host.js.link"

@@ -138,7 +138,7 @@ mkdir "$out/web"; for f in game.wasm host.js perf.js perf-overlay.js isolate.js 
 # What the page fetches before it starts: name and size, so the bar is right even when the host compresses.
 parts="[\"game.wasm\",$(bytes "$out/web/game.wasm")]"
 [ ! -f "$out/web/game.pack" ] || parts="$parts,[\"game.pack\",$(bytes "$out/web/game.pack")]"
-sed -e "s|@TITLE@|$title|g" -e "s|@PARTS@|$parts|" tools/pack.html > "$out/web/index.html"; node tools/web-version.mjs "$out/web"
+sed -e "s|@TITLE@|$title|g" -e "s|@PARTS@|$parts|" tools/pack.html > "$out/web/index.html"; node tools/web-app.mjs "$g" "$out/web" "$title"; node tools/web-version.mjs "$out/web"
 (cd "$out/web" && zip -qr9 "../$file-web.zip" .)
 
 {
