@@ -1,0 +1,3 @@
+### Added
+- `tools/bones guide "if I block at the last moment the knight stumbles"`: twenty-one rules of fights in everyday words, each with what to settle first and a tested example: hearts, waits, the right moment, keeping a mark on something, rows of deeds, chains of blows, what hurts whom, shots, help with aiming, guns that kick, blows from behind, who is on whose side, how figures decide, not all at once, foes that learn, whom a foe goes for, helping up a friend, how hard it is, one key for many things, keys in order, and the beat.
+- `rule.Window`: one moment in which a press counts, for a parry, a mark on a bar, a prompt: early, good, perfect, late or missed, and one press for each, so that hammering the key helps nobody.

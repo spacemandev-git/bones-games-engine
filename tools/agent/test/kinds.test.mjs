@@ -28,6 +28,11 @@ test('a game on the kit shows its title with menus, and its closing screen when 
   const lost = await shot({ until: 'lost' }); assert.ok(lost.ok, lost.text); assert.match(lost.text, /^\S+\.png: start_tiles at frame \d+ \(\d+\.\d s\), the round ended: "Lost in the dark, 0 stars"; this is its closing screen, as a player has it$/m)
   assert.ok(differ(lost, entered) > 0.05, 'the closing screen lies over the game')
 })
+test('a picture waits for a line of the log, and says so when none comes', { timeout: 1800000 }, async () => {
+  const ctx = { session: new Session('test-kinds-start_third') }, shot = until => OPS.screenshot.run(ctx, { game: 'start_third', size: '320x180', until, frame: 600 })
+  const r = await shot('log things,'); assert.ok(r.ok, r.text); assert.match(r.text, /^\S+\.png: start_third at frame (\d+) \(\d+\.\d s\), the log says: level: \d+ things, .*\ntick \1 /m)
+  await assert.rejects(() => shot('log no such words'), e => e.refusal && /^a line with "no such words" in the log: that did not happen in 10 s of play/.test(e.message) && /app\.log\(TEXT\)/.test(e.message))
+})
 
 /// What a game asks behind `drawing` it asks in no picture that a tool leaves out: the one in which a key goes down is drawn all the same.
 test('a key that is pressed while no picture is drawn is heard behind `drawing` too', async () => {

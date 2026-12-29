@@ -36,12 +36,15 @@ async function who(ctx, what, a = {}) {
   const lost = [...r.text.matchAll(/^told\t(.*?)\t(.+)$/gm)].map(m => `not used in "${m[1]}": ${m[2]}`).concat([...r.text.matchAll(/^both\t(.+)$/gm)].map(m => `"${m[1]}" is a person here; the animal: "a ${m[1]}"`)), got = recipes(r.text.replace(/^(told|both)\t.*$/gm, ''), 'it'); ask.forEach((c, i) => { c.text = got[i].text; delete c.ready })
   return { ...w, lost }
 }
+/// Figures that come from a file: a model with a skeleton, or what `keep` wrote.
+const MODEL = /\.(glb|gltf|fbx|cast)$/i
 function named(ctx, what) {
   if (!what?.trim()) throw new Refusal('say which character', 'a game (bones character new NAME makes one), a recipe file, a ready name such as ranger, or the recipe itself')
   // Lines of a recipe on one line, with ";" between: `hair bob color=red; boots color=black`. Plain words have no key=value, a person by chance has (person:12:woman age=60).
-  if (!/^\s*person:|[\\/]/.test(what) && /(^|[\s;])[a-z_]+=\S/.test(what)) what = what.split(';').map(l => l.trim()).filter(Boolean).join('\n') + '\n'
+  if (!/^\s*person:|[\\/]/.test(what) && /;|(^|\s)[a-z_]+=\S/.test(what)) what = what.split(';').map(l => l.trim()).filter(Boolean).join('\n') + '\n'
   if (/\n|^\s*look\s/.test(what) || WILD.test(what) && what.includes('=')) return { list: recipes(what, 'it'), from: 'the text' }
-  if (/\.(glb|gltf|fbx)$/i.test(what.trim())) return foreign(what.trim())
+  const files = what.split(',').map(s => s.trim()).filter(Boolean), of = files.filter(f => MODEL.test(f))
+  if (of.length) { if (of.length < files.length) throw new Refusal('models from files and characters from text cannot be mixed', `look at ${of.join(',')} alone`); const all = of.map(foreign); return { list: all.flatMap(f => f.list), from: all.map(f => f.from).join(', ') } }
   const list = [], from = []
   for (const w of what.split(',').map(s => s.trim()).filter(Boolean)) {
     if (/^person:/.test(w) || /\s/.test(w) && !/[\\/]|\.\w+$/.test(w)) { list.push({ name: w, ready: true }); from.push(w); continue }
@@ -62,7 +65,7 @@ function foreign(what) {
 /// Runs the studio on some characters. Its complaints become refusals.
 async function studio(ctx, chars, env, draw = true) {
   const set = { ...(draw ? DRAWN : BLIND), ...env }; let f
-  if (chars?.[0]?.file) { set.FILE = chars[0].file; if (chars[0].map) set.MAP = chars[0].map; if (chars[0].height) set.HEIGHT = String(chars[0].height) }
+  if (chars?.[0]?.file) { set.FILE = chars.map(c => c.file).join('|'); if (chars.some(c => c.map)) set.MAP = chars.map(c => c.map).join('|'); if (chars[0].height) set.HEIGHT = String(chars[0].height) }
   else if (chars) {
     if (chars.some(c => c.ready)) { const names = chars.filter(c => c.ready).map(c => c.name); if (names.length !== chars.length) throw new Refusal('ready characters and recipes cannot be mixed', `leave out ${names.join(', ')}, or put the recipes into one file`); set.WHO = names.join(',') }
     else { f = ctx.session.path('scripts', `cast-${process.pid}-${Math.random().toString(36).slice(2, 8)}.txt`); writeFileSync(f, chars.map(c => `=== ${c.name}\n${c.text}`).join('\n') + '\n'); set.RECIPE = f }
@@ -288,20 +291,22 @@ export const FIRST = { facet: 'look facet\nbody age=32 sex=female build=athletic
 
 export const CHARACTER = {
   character: {
-    about: 'People, animals and other figures from a few lines of text: new (a game with one character to change), sheet (one picture with front, side, back, portrait, hands, levels of detail and moves), film (frames of a move), check (budget, what comes through clothes, flicker, weights, levels), list (haircuts, wardrobe, moves … with pictures), random (believable people), describe (somebody or an animal from plain words: "old blacksmith with a grey beard and a limp"), words (the whole language), text (the recipe of a ready one), adopt (a rigged .glb or .fbx from elsewhere on our skeleton, so that it walks, looks and holds things: which joint became which, what is missing, a picture in moves), export (a character as .glb with skeleton and moves). An animal has the same sheet, film, check, text and export. A recipe is read when it is drawn: no build after an edit.',
+    about: 'People, animals and other figures from a few lines of text: new (a game with one character to change), sheet (one picture with front, side, back, portrait, hands, levels of detail and moves), film (frames of a move), check (budget, what comes through clothes, flicker, weights, levels), list (haircuts, wardrobe, moves … with pictures), random (believable people), describe (somebody or an animal from plain words: "old blacksmith with a grey beard and a limp"), words (the whole language), text (the recipe of a ready one), adopt (a rigged .glb or .fbx from elsewhere on our skeleton, so that it walks, looks and holds things: which joint became which, what is missing, a picture in moves), keep (a person, or a figure from a file with its levels, as one .cast file that a game loads with cast.from_store), export (a character as .glb with skeleton and moves). An animal has the same sheet, film, check, text and export. A recipe is read when it is drawn: no build after an edit.',
     args: {
-      do: { type: 'string', pos: 0, required: true, choices: ['new', 'sheet', 'film', 'check', 'list', 'random', 'describe', 'words', 'text', 'adopt', 'export'], about: 'what to do' },
-      what: { type: 'string', pos: 1, about: 'new: a name; sheet, film, check: a game, a recipe file, a ready name (ranger, wolf), plain words ("red fox") or the recipe itself, several with commas; list: haircuts, beards, wardrobe, gear, poses, moods, faces, moves, sockets, characters, animals; random: how many; describe: plain words, several with | between them; words: one word, or all for the whole document; adopt: a rigged .glb or .fbx, which sheet and film take as well' },
+      do: { type: 'string', pos: 0, required: true, choices: ['new', 'sheet', 'film', 'check', 'list', 'random', 'describe', 'words', 'text', 'adopt', 'keep', 'export'], about: 'what to do' },
+      what: { type: 'string', pos: 1, about: 'new: a name; sheet, film, check: a game, a recipe file, a ready name (ranger, wolf), plain words ("red fox") or the recipe itself, several with commas; list: haircuts, beards, wardrobe, gear, poses, moods, faces, moves, sockets, characters, animals; random: how many; describe: plain words, several with | between them; words: one word, or all for the whole document; adopt, keep: a rigged .glb or .fbx, which sheet, film and check take as well, several with commas, and a kept .cast too' },
       look: { type: 'string', choices: LOOKS, about: 'facet (flat planes), painted (smooth and brushed) or real, for new, list, random and describe' },
       say: { type: 'string', about: 'for new: the recipe to begin with, lines separated by ; or line ends' },
       view: { type: 'string', about: `for sheet: only these, with commas, larger: ${VIEWS.join(', ')}, each also with level, move and seconds as in three:0:run:1.2; for film: one` },
       size: { type: 'string', about: 'for sheet with --view and for film: pixels of one picture, as 680x680; in the views face and quarter the head is 1/1.7 of the height, in portrait and profile 1/2.1' }, cols: { type: 'number', about: 'for sheet with --view and for film: pictures in a row' }, bare: { type: 'boolean', about: 'for sheet with --view and for film: no captions and no gaps, for cutting apart and for blind questions' },
-      move: { type: 'string', about: 'for film: walk, run, sprint, a move from the list (an animal: walk, run, gallop, uphill, or its own), or a file whose moves this character shall do: motion capture as .bvh, a .glb or an .fbx, dance.bvh or dance.fbx:NAME; for film also what a face does: face.laugh or face.smile*0.5+look_x*-1 (moods, frown, laugh, surprise, fear, disgust, wink, kiss and single shapes), say.Good_morning_my_friend (a spoken line, _ for a space), blink, gaze.-40.10 (looks 40 degrees to its right and 10 up); for check: the moves to go through, with commas, or all; for export: the clips to write, with commas' },
+      move: { type: 'string', about: 'for film: walk, run, sprint, a move from the list (an animal: walk, run, gallop, uphill, or its own), or a file whose moves this character shall do: motion capture as .bvh, a .glb or an .fbx, dance.bvh or dance.fbx:NAME, or recipes of your own as .txt, moves.txt:NAME (one recipe, or several with a line === NAME before each); for film also what a face does: face.laugh or face.smile*0.5+look_x*-1 (moods, frown, laugh, surprise, fear, disgust, wink, kiss and single shapes), say.Good_morning_my_friend (a spoken line, _ for a space), blink, gaze.-40.10 (looks 40 degrees to its right and 10 up); for check: the moves to go through, with commas, or all; for export: the clips to write, with commas' },
       seconds: { type: 'number', about: 'for film: how long, default 1.6' }, frames: { type: 'number', about: 'for film: how many pictures, default 12' },
       seed: { type: 'number', about: 'for random and describe, and for words in place of a recipe: the first number' }, style: { type: 'string', choices: ['folk', 'city', 'sport', 'work', 'fantasy'], about: 'for random: how they dress' },
       own: { type: 'boolean', about: 'for adopt: it keeps the skeleton and the clips of its file, whatever they are, and the sheet shows it standing, walking, attacking and dying by them; in a game that is anim.Own' },
-      height: { type: 'number', about: 'for adopt: metres from the soles to the crown, when the file has another size' },
-      save: { type: 'string', about: 'for random, describe and text: a .txt file under games/NAME/assets/ or build/ for the recipes; for adopt: a .map file to write the table of joints to (beside the model it is found by itself); for export: the .glb to write' }, out: { type: 'string', about: 'PNG under build/ to write' }
+      lods: { type: 'boolean', about: 'for export: all three levels of detail in the file, which adopt, keep and sheet read again. The others take what levels a file has by themselves' },
+      jpeg: { type: 'number', about: 'for keep: how well colours are kept, 1 to 100, default 92; 0 keeps them exactly and makes the file larger' },
+      height: { type: 'number', about: 'for adopt and keep: metres from the soles to the crown, when the file has another size' },
+      save: { type: 'string', about: 'for random, describe and text: a .txt file under games/NAME/assets/ or build/ for the recipes; for adopt: a .map file to write the table of joints to (beside the model it is found by itself); for export: the .glb to write; for keep: the .cast' }, out: { type: 'string', about: 'PNG under build/ to write' }
     },
     run: async (ctx, a) => {
       switch (a.do) {
@@ -324,7 +329,7 @@ export const CHARACTER = {
           return { text: [`${from}: ${l.map(p => p.name).join(', ')}`, ...lost, rel(out)].join('\n'), images: [out] }
         }
         case 'film': {
-          const { list: l } = await who(ctx, a.what, a), file = /^(.*\.(?:glb|gltf|fbx|bvh))(?::(.+))?$/i.exec(a.move?.trim() ?? ''), from = file && foreign(file[1]).list[0], m = file ? 'learned' : a.move ?? 'walk', n = Math.round(a.frames ?? 12), s = a.seconds ?? 1.6; if (!(n >= 1 && n <= 40)) throw new Refusal('frames must be 1 to 40'); if (!(s > 0 && s <= 20)) throw new Refusal('seconds must be more than 0 and at most 20')
+          const { list: l } = await who(ctx, a.what, a), file = /^(.*\.(?:glb|gltf|fbx|bvh|txt))(?::(.+))?$/i.exec(a.move?.trim() ?? ''), from = file && foreign(file[1]).list[0], m = file ? 'learned' : a.move ?? 'walk', n = Math.round(a.frames ?? 12), s = a.seconds ?? 1.6; if (!(n >= 1 && n <= 40)) throw new Refusal('frames must be 1 to 40'); if (!(s > 0 && s <= 20)) throw new Refusal('seconds must be more than 0 and at most 20')
           const v = a.view ?? 'three'; if (!VIEWS.includes(v)) throw new Refusal(`there is no view "${v}"`, `views: ${VIEWS.join(', ')}`); const out = shot(ctx, m.replace(/\W/g, '_'), a.out), env = from ? { LEARN: from.file, ...(from.map ? { LEARN_MAP: from.map } : {}), ...(file[2] ? { LEARN_CLIP: file[2] } : {}) } : {}
           const time = i => (s * (i + 0.5) / n).toFixed(2), name = file ? file[2] ?? from.name : m, r = await draw(ctx, l.slice(0, 1), Array.from({ length: n }, (_, i) => ({ cell: `0/${v}:0:${m}:${time(i)}`, label: `${name} ${time(i)} s` })), out, ...(wild(l[0]) ? sized(a, 360, 300) : sized(a, 280, 360)), across(a, Math.min(n, 6)), env, !!a.bare), of = k => r.text.split('\n').filter(x => x.startsWith(k + '\t')).map(x => x.slice(k.length + 1))
           return { text: [`${l[0].name}: ${name}, ${n} pictures over ${s} s`, ...(file ? [`moves of the file: ${of('clip').map(c => c.split('\t')).map(([n, t]) => `${n} ${(+t).toFixed(1)} s`).join(', ')}`, ...of('note').map(n => `note: ${n}`)] : []), rel(out)].join('\n'), images: [out] }
@@ -366,15 +371,22 @@ export const CHARACTER = {
             return { text: [`${rel(l[0].file)}: ${(+tall).toFixed(2)} m, ${joints} moving nodes, ${tris} triangles`, ...weighed(r.text, rel(l[0].file)), ...of(r.text, 'note').map(n => `note: ${n}`), `by its own clips it can: ${can1.join(', ')}`, lacks.length ? `no clip for: ${lacks.join(', ')} (a clip is found by such a word in its name)` : '', ...of(r.text, 'clip').map(c => c.split('\t')).map(([n, s, deed, pace, round]) => `  ${n}: ${(+s).toFixed(2)} s${round === 'true' ? ', goes round' : ''}${deed ? `, ${deed}` : ''}${+pace > 0 ? `, feet hold at ${(+pace).toFixed(2)} m/s` : ''}`), 'in a game: anim.Own, see docs/CHARACTERS.md', rel(out)].filter(Boolean).join('\n'), images: [out] }
           }
           const r = await draw(ctx, l, ADOPTED.map(([c, label, small]) => ({ cell: `0/${c}`, label, small })), out, 320, 420, 5), of = k => r.text.split('\n').filter(x => x.startsWith(k + '\t')).map(x => x.slice(k.length + 1))
-          const [tall, joints, tris] = of('size')[0].split('\t'), map = of('map').join('\n'), clips = of('clip').map(c => c.split('\t')); if (to) writeFileSync(to, map + '\n')
-          return { text: [`${rel(l[0].file)}: ${(+tall).toFixed(2)} m, ${joints} joints, ${tris} triangles`, ...weighed(r.text, rel(l[0].file)), ...of('note').map(n => `note: ${n}`), clips.length ? `its own clips: ${clips.map(([n, s]) => `${n} ${(+s).toFixed(1)} s`).join(', ')}` : '', to ? `saved ${rel(to)}` : `which joint is which (wrong? correct the line in a file ${rel(l[0].file).replace(/\.\w+$/, '.map')}):\n${map}`, rel(out)].filter(Boolean).join('\n'), images: [out] }
+          const [tall, joints, tris] = of('size')[0].split('\t'), levels = tris.split(' / ').length, map = of('map').join('\n'), clips = of('clip').map(c => c.split('\t')); if (to) writeFileSync(to, map + '\n')
+          return { text: [`${rel(l[0].file)}: ${(+tall).toFixed(2)} m, ${joints} joints, ${tris} triangles${levels > 1 ? ` in ${levels} levels` : ''}`, ...weighed(r.text, rel(l[0].file)), ...of('note').map(n => `note: ${n}`), clips.length ? `its own clips: ${clips.map(([n, s]) => `${n} ${(+s).toFixed(1)} s`).join(', ')}` : '', to ? `saved ${rel(to)}` : `which joint is which (wrong? correct the line in a file ${rel(l[0].file).replace(/\.\w+$/, '.map')}):\n${map}`, rel(out)].filter(Boolean).join('\n'), images: [out] }
+        }
+        case 'keep': {
+          const { list: l } = await who(ctx, a.what, a); if (l.length > 1) throw new Refusal('keep takes one figure at a time'); if (a.height && l[0].file) l[0].height = a.height
+          const jpeg = Math.round(a.jpeg ?? 92); if (!(jpeg >= 0 && jpeg <= 100)) throw new Refusal('jpeg must be 0 to 100')
+          const to = saving(a.save ?? `build/${l[0].name.replace(/\.\w+$/, '').replace(/\W/g, '_')}.cast`, '.cast'), r = await studio(ctx, l, { KEEP: to, JPEG: String(jpeg) }, false), of = k => r.text.split('\n').filter(x => x.startsWith(k + '\t')).map(x => x.slice(k.length + 1)), w = of('kept')[0]?.split('\t')
+          if (!w) throw new Refusal('the studio kept nothing', r.text.slice(-800))
+          return { text: [`kept ${rel(to)}: ${w[0]} level${w[0] === '1' ? '' : 's'}, ${w[1]} joints, ${w[2]} moves of its own, ${(w[3] / 1e6).toFixed(1)} MB`, ...of('note').map(n => `note: ${n}`), `in a game: let h = store.load("${rel(to).split('/').at(-1)}"), later cast.from_store(store, h); it is for this version of Bones`, `look at it: bones character sheet ${rel(to)} --view three:0,three:1,three:2`].join('\n') }
         }
         case 'export': {
           const { list: l } = await who(ctx, a.what, a), to = saving(a.save ?? `build/${l[0].name.replace(/\W/g, '_')}.glb`, '.glb'), asked = (a.move ?? '').split(',').map(m => m.trim()).filter(Boolean), steps = asked.filter(m => STEPS.includes(m)), rest = asked.filter(m => !STEPS.includes(m))
           // The engine makes a person's steps while the game runs, from speed, build and ground: there is no clip of them to write.
           if (steps.length && !wild(l[0])) throw new Refusal(`an export of a person carries no ${steps.map(m => `"${m}"`).join(' or ')}: Bones makes standing, walking and running while the game runs, from speed, build and ground, so there is no clip of them`,
             `leave ${steps.length > 1 ? 'them' : 'it'} out${rest.length ? `: --move ${rest.join(',')}` : ''} and let the other program walk the skeleton; the clips there are: bones character list moves. To see the walk: bones character film ${/\s/.test(a.what) ? 'NAME' : a.what} --move ${steps[0]}. The export of an animal does carry stand, walk and run`)
-          const r = await studio(ctx, l.slice(0, 1), { EXPORT: to, MOVES: a.move ?? '' }, false), w = /^wrote\t(\d+)\t(\d+)\t(\d+)\t(\d+)$/m.exec(r.text)
+          const r = await studio(ctx, l.slice(0, 1), { EXPORT: to, MOVES: a.move ?? '', ...(a.lods ? { LODS: '1' } : {}) }, false), w = /^wrote\t(\d+)\t(\d+)\t(\d+)\t(\d+)$/m.exec(r.text)
           if (!w) throw new Refusal('the studio wrote nothing', r.text.slice(-800)); return { text: `saved ${rel(to)}: ${w[1]} triangles, ${w[2]} joints, ${w[3]} clips, ${(w[4] / 1e6).toFixed(1)} MB` }
         }
         default: {

@@ -9,8 +9,7 @@ __attribute__((import_module("env"), import_name("bones_now"))) double bones_now
 static u32 owner, depth;    // whose lock it is, as the address of its `helper`, and how often it was taken again
 static _Thread_local u32 helper; // 1 in a helper; the page's own thread has 0
 
-// Blood's allocator for wasm expects one thread. Its callers keep freed blocks per thread, so the lock is rarely wanted and
-// held for some tens of nanoseconds; only a large realloc copies inside it. Everybody spins: a page may not sleep.
+// Blood's allocator for wasm expects one thread, so there is a lock round it, held for some tens of nanoseconds; only a large realloc copies inside it. Everybody spins: a page may not sleep.
 static void lock(void) {
   u32 me = (u32)&helper, none = 0;
   if (__atomic_load_n(&owner, __ATOMIC_RELAXED) == me) { depth++; return; }
@@ -19,12 +18,31 @@ static void lock(void) {
 static void unlock(void) { if (depth) depth--; else __atomic_store_n(&owner, 0, __ATOMIC_RELEASE); }
 #define GIVES(type, name, params, args) type __real_##name params; type __wrap_##name params { lock(); type r = __real_##name args; unlock(); return r; }
 #define DOES(name, params, args) void __real_##name params; void __wrap_##name params { lock(); __real_##name args; unlock(); }
-GIVES(void *, malloc, (u32 n), (n))
+// Lists made and dropped inside a job want that lock millions of times, and eight threads then did less than four. So each helper keeps small blocks that it frees, a list for each size, and asks
+// itself first. The page's own thread does not: with it, `town` of games/same took 8 % longer. Before a block Blood has 16 bytes: its size with them and three marks in the low bits (4: moved
+// for a wider place, see posix_memalign), and last the number OURS, which is taken away while a block is kept here, so that Blood still finds one that is freed twice.
+#define OURS 1110589772u
+#define KINDS 64  // of 16, 32, … 1024 bytes
+#define KEEP(kind) (kind < 8 ? 64 : 512 / (kind + 1)) // of each kind at most, 8 kB of the larger ones, so that a thread never holds more than half a megabyte; when there are more, half of them go back
+void *__real_malloc(u32 n); void __real_free(void *p);
+static _Thread_local struct { u32 *first, n; } kept[KINDS];
+static void keep(u32 kind, u32 *p) { p[-1] = 0; *p = (u32)kept[kind].first; kept[kind].first = p; kept[kind].n++; }
+static u32 *fetch(u32 kind) { u32 *p = kept[kind].first; if (p) { kept[kind].first = (u32 *)*p; kept[kind].n--; p[-1] = OURS; } return p; }
+void *__wrap_malloc(u32 n) {
+  u32 kind = n ? (n - 1) / 16 : 0; u32 *p = helper && kind < KINDS ? fetch(kind) : 0; if (p) return p;
+  lock(); p = __real_malloc(n); unlock(); return p;
+}
+void __wrap_free(void *of) {
+  u32 *p = of; if (!p) return;
+  u32 tag = !helper || (u32)p & 15 || p[-1] != OURS ? 4 : __atomic_load_n(p - 4, __ATOMIC_RELAXED), kind = (tag & ~15u) / 16 - 2; // atomic: whoever frees the block before it changes a mark there
+  if (tag & 4 || kind >= KINDS) { lock(); __real_free(p); unlock(); return; }
+  keep(kind, p);
+  if (kept[kind].n > KEEP(kind)) { lock(); while (kept[kind].n > KEEP(kind) / 2) __real_free(fetch(kind)); unlock(); }
+}
 GIVES(void *, realloc, (void *p, u32 n), (p, n))
 GIVES(u32, posix_memalign, (void **to, u32 align, u32 n), (to, align, n))
 GIVES(void *, blood_alloc, (u32 n, u32 align), (n, align))
 GIVES(void *, __blood_cell_alloc, (u64 n, u64 align, void *site), (n, align, site))
-DOES(free, (void *p), (p))
 DOES(blood_free, (void *p, u32 n), (p, n))
 DOES(__blood_cell_free, (void *p), (p))
 // These three allocate or free inside, and may call back into the ones above.
