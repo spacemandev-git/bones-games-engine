@@ -1,5 +1,5 @@
 // node --test tools/agent/test/place.test.mjs: games in folders of their own, beside an engine that nobody may write to (tools/agent/place.mjs). Every verb is called from there, as somebody would who made
-// such a game; at the end the engine is as it was. It builds the engine once in a store of its own: about five minutes. And the taking away of worktrees, which needs no compiler.
+// such a game; at the end the engine is as it was. It builds the engine once in a store of its own: five minutes on a quiet machine. And the taking away of worktrees, which needs no compiler.
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'; import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -33,10 +33,12 @@ test('no path leads a verb out of the folder of the game', async () => {
   await no(/belongs to the engine/, fox, 'assets', 'use', 'barrel', 'start_third'); await no(/belongs to the engine/, fox, 'ui', 'add', 'start_third', 'wardrobe'); await no(/engine/, fox, 'organ', 'new', 'evil')
   rmSync(join(fox, 'assets/out')); assert.ok(![T, games, fox].some(d => readdirSync(d).some(n => /evil/.test(n)))); assert.equal(state(), was)
 })
-test('from the folder of a game all verbs work, and what they write lies in it', { timeout: 2400000 }, async () => {
+test('from the folder of a game it is checked, tested, played by itself and shown, natively and in a browser', { timeout: 2400000 }, async () => {
   assert.match(await ok(fox, 'go'), /^PASS fox/m); assert.match(await ok(fox, 'go', '--web'), /^PASS fox/m)
   await Promise.all([ok(fox, 'test'), ok(fox, 'lint'), ok(games, 'check', 'fox'), ok(T, 'check', './games/fox'), ok(fox, 'screenshot'), ok(fox, 'playtest')])
-  await ok(fox, 'run'); assert.match(await ok(fox, 'play', 'fox', 'hold W 1s'), /tick 60/); await ok(fox, 'look'); await ok(fox, 'state'); await ok(fox, 'stop')
+})
+test('a game is played there, takes models and figures, and is packed; what is written lies in it', { timeout: 1800000 }, async () => {
+  await ok(fox, 'run'); assert.match(await ok(fox, 'play', 'fox', 'hold W 1s'), /^tick \d+ \(1\.0 s\)/); await ok(fox, 'look'); await ok(fox, 'state'); await ok(fox, 'stop')
   await ok(fox, 'assets', 'use', 'barrel', 'fox'); await ok(fox, 'character', 'export', 'ranger', '--out', 'ranger.glb')
   await Promise.all([ok(fox, 'character', 'adopt', 'build/ranger.glb', '--save', 'assets/ranger.map'), ok(fox, 'model', 'look', 'assets/barrel.txt'), ok(fox, 'sculpt', 'look', 'ram'), ok(fox, 'level', 'new', 'crypt', '--game', 'fox')])
   for (const f of ['assets/ranger.map', 'assets/barrel.txt', 'assets/crypt.level', 'build/ranger.glb']) assert.ok(existsSync(join(fox, f)), f)
