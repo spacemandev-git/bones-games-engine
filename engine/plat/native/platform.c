@@ -6,11 +6,14 @@
 #include <sys/stat.h>
 #if defined(_WIN32)
 #include <windows.h>
+#include <psapi.h>
 #else
 #include <limits.h>
+#include <unistd.h>
 #endif
 #if defined(__APPLE__)
 #include <SDL3/SDL_metal.h>
+#include <mach/mach.h>
 #endif
 #if defined(SDL_PLATFORM_MACOS)
 #include <objc/message.h>
@@ -101,6 +104,20 @@ static bool SDLCALL on_life(void *u, SDL_Event *e) { (void)u;
   return true; }
 // Nothing runs while the game is away: no ticks, no pictures, hardly any current. Where the system calls each frame, as on iOS, `main` of the app asks this and makes none; elsewhere `poll` waits.
 // A phone may stop the game right after the first word of it, so that one counts.
+// Bytes of this program that are in memory now, or 0.
+static uint64_t resident(void) {
+#if defined(_WIN32)
+  PROCESS_MEMORY_COUNTERS m = { .cb = sizeof m }; return K32GetProcessMemoryInfo(GetCurrentProcess(), &m, sizeof m) ? m.WorkingSetSize : 0; // the name in kernel32, which needs no other library
+#elif defined(__APPLE__)
+  mach_task_basic_info_data_t m; mach_msg_type_number_t n = MACH_TASK_BASIC_INFO_COUNT; return task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&m, &n) == KERN_SUCCESS ? m.resident_size : 0;
+#else
+  FILE *f = fopen("/proc/self/statm", "r"); unsigned long long n = 0; const long page = sysconf(_SC_PAGESIZE); if (!f) return 0;
+  if (fscanf(f, "%*s %llu", &n) != 1 || page < 1) n = 0;
+  fclose(f); return n * (uint64_t)page;
+#endif
+}
+// Rounded up, for 0 says that nobody knows.
+uint32_t bones_plat_memory(uint32_t what) { const int all = what == 1 ? SDL_GetSystemRAM() : 0; return !what ? (uint32_t)((resident() + 1048575) >> 20) : all > 0 ? (uint32_t)all : 0; }
 uint32_t bones_plat_away(void) { return bones_quit ? 2 : PHONE && (told || GET(away)); }
 int bones_plat_rests(void) { return GET(away) && told; }
 static void wait_back(void) {
