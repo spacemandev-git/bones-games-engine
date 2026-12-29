@@ -21,4 +21,4 @@ export function look(dir) {
   return of(join(dir, 'assets'), '.scene', /^\s*sky\b[^#\n]*\blook=(\w+)/m) ?? of(dir, '.blood', /^(?!\s*\/\/).*\bLook\.named\("(\w+)"\)/m)
 }
 export const paint = (html, dir) => html.replace(HOURS.evening, HOURS[hour(look(dir))])
-if (process.argv[1] === import.meta.filename) { const [, , game, file] = process.argv; writeFileSync(file, paint(readFileSync(file, 'utf8'), join(import.meta.dirname, '../../games', game))) }
+if (process.argv[1] === import.meta.filename) { const [, , game, file] = process.argv; writeFileSync(file, paint(readFileSync(file, 'utf8'), join(process.env.BONES_PLACE || join(import.meta.dirname, '../..'), 'games', game))) }

@@ -1,7 +1,7 @@
 // `bones organ`: modules that extend the engine. The work is done by the Blood program tools/organs; this file only builds and calls it.
 import { join } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, statSync, readdirSync } from 'node:fs'
-import { ROOT, Refusal, exec, lock, rel } from './core.mjs'
+import { ENGINE, HOME as AWAY, ROOT, Refusal, bare, exec, game, lock, ours, rel } from './core.mjs'
 
 const HOME = join(ROOT, 'tools/organs'), EXE = join(ROOT, 'build/agent/bin/organs')
 /// Built once for all sessions, and again when its source changed.
@@ -30,9 +30,11 @@ export const ORGAN = {
     },
     run: async (ctx, a) => {
       await ready(ctx)
+      // Organs lie in the engine. A game elsewhere takes and gives back those that are there; bringing in others changes the engine.
+      if (AWAY && !['list', 'demo'].includes(a.do)) { const [name, g] = (a.what ?? '').split(/\s+/); if (!/^(add|remove)$/.test(a.do) || !g || !existsSync(join(ROOT, 'organs', name))) throw new Refusal(`organ ${a.do} ${a.what ?? ''} would write into the engine, which is only read from here`, `stand in the engine's folder for it: cd ${ENGINE}`); ours(join(ROOT, 'games', game(g))) }
       const words = [a.do, ...(a.what ?? '').split(/\s+/).filter(Boolean), ...(a.yes ? ['--yes'] : []), ...(a.allow ? ['--allow', a.allow] : []), ...(a.keep ? ['--keep'] : []), ...(a.fresh ? ['--fresh'] : [])]
       // One at a time: two that write into the same game would lose each other's lines.
-      const r = await lock('organ-work', () => exec(EXE, [ROOT, ...words], { ...ctx, env: { GIT_TERMINAL_PROMPT: '0' } })); return { ok: r.code === 0, text: r.all.trim().replaceAll(ROOT + '/', '') }
+      const r = await lock('organ-work', () => exec(EXE, [ROOT, ...words], { ...ctx, env: { GIT_TERMINAL_PROMPT: '0' } })); return { ok: r.code === 0, text: bare(r.all.trim()) }
     }
   }
 }
