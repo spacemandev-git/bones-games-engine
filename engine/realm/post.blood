@@ -1,0 +1,131 @@
+namespace realm
+
+// A letter to a Collector, in a thread of its own: plain HTTP, one connection for each letter. Whatever is at the other end, the world only ever puts a letter down and picks up what became of it.
+
+/// Where letters go: `http://HOST:PORT` and nothing else. The owner's own net is no place for certificates, and a letter for the open internet belongs to a Collector, which has TLS.
+struct Box { host: str = "", port: u16 = 0 }
+/// `.Err` says what is wrong, for whoever starts the server.
+fn Box.of(said: str) -> Result<Box, str> {
+    let how = "--tell is the address of a Collector on this machine or in your own network, such as http://127.0.0.1:4318"
+    if said.starts_with("https://") { return .Err("$how. It speaks plain HTTP only: let a Collector near the server take the letters and pass them on with TLS.") }
+    if !said.starts_with("http://") { return .Err("$how.") }
+    let rest = said["http://".len()..].clone()
+    if rest.ends_with("/") { rest = rest[0..rest.len() - 1].clone() }
+    let part = rest.split(":")
+    if part.len() != 2 { return .Err("$how. The port has to be there, and nothing behind it.") }
+    let port = std.num.parse_u64(part[1]) ?? 0
+    // It ends up in the head of a letter.
+    let plain = !part[0].is_empty() && part[0].len() <= 250 && std.bytes.of_str(part[0]).all({ c => c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 || c == 45 || c == 46 || c == 95 })
+    if !plain || port == 0 || port > 65535 { return .Err("$how. A name or an IPv4 address, and a port.") }
+    if (try std.sys.Ipv4Addr.parse(part[0])) is .Ok(a) { if !is_near(a.bits()) { return .Err("$how. ${part[0]} is out in the internet, where anybody on the way could read it.") } }
+    .Ok(Box { host: part[0].clone(), port: port.to_u16() })
+}
+/// This machine or a network of one's own.
+fn is_near(ip: u32) -> bool { ip != 0 && !rtc.is_public(ip) }
+
+/// How long a letter may take: to find the address, to be let in, and in all.
+const FIND_MS: u64 = 300
+const KNOCK_MS: i64 = 300
+const LETTER_MS: u64 = 3000
+/// What is read of an answer. All that counts stands at its beginning.
+const ANSWER_MOST: u64 = 4096
+/// Why there is no answer: nobody at that address, no word in time, not HTTP, an address out in the internet.
+const NOBODY: i32 = -1
+const NO_WORD: i32 = -2
+const NONSENSE: i32 = -3
+const TOO_FAR: i32 = -4
+
+struct Landed { number: u64, status: i32, retry: u32 = 0 }
+/// The two channels between the world's thread and that of the letters.
+linear struct PostLine {
+    out: std.sync.Channel<telemetry.Letter>
+    back: std.sync.Channel<Landed>
+    quit: std.sync.Atomic<bool>
+}
+// One letter is under way at a time, so neither is ever full.
+fn PostLine.new() -> PostLine { PostLine { out: std.sync.Channel.new(1), back: std.sync.Channel.new(4), quit: std.sync.Atomic.new(false) } }
+fn PostLine.close(move l: PostLine) {
+    let PostLine { out, back, .. } = move l
+    std.sync.Channel.release(move out)
+    std.sync.Channel.release(move back)
+}
+fn PostLine.desk(l: PostLine) -> PostDesk { PostDesk { out: l.out, back: l.back, quit: l.quit } }
+@derive(Copy) struct PostDesk {
+    out: view std.sync.Channel<telemetry.Letter>
+    back: view std.sync.Channel<Landed>
+    quit: view std.sync.Atomic<bool>
+}
+/// Lets the thread end: at once when it waits, within a moment when a letter is under way.
+fn PostDesk.shut(d: PostDesk) { hang_up(d.out, d.back, d.quit) }
+fn hang_up(out: std.sync.Channel<telemetry.Letter>, back: std.sync.Channel<Landed>, quit: std.sync.Atomic<bool>) {
+    quit.store(true, .Release)
+    out.close()
+    back.close()
+}
+
+/// The thread of the letters. Without an address it ends at once.
+fn take_letters(to: str, desk: PostDesk) needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs } {
+    let .Ok(box) = Box.of(to) else { return }
+    let ip: u32 = 0
+    while (try desk.out.recv()).ok() is .Some(l) {
+        if ip == 0 { ip = ws.address_of(box.host, FIND_MS) ?? 0 }
+        let did = if ip == 0 { Landed { number: l.number, status: NOBODY } } else if !is_near(ip) { Landed { number: l.number, status: TOO_FAR } } else { box.post(ip, l, desk.quit) }
+        // It may have moved, as containers do.
+        if did.status < 0 { ip = 0 }
+        let _ = desk.back.try_send(did)
+    }
+}
+/// Posts one letter and hears the answer. Never longer than `LETTER_MS`, and ends when `quit` is set.
+fn Box.post(b: Box, ip: u32, l: telemetry.Letter, quit: std.sync.Atomic<bool>) -> Landed needs { std.sys.Net, std.sys.Clock } {
+    let until = std.sys.Clock.now() + LETTER_MS * 1000000
+    let none = Landed { number: l.number, status: NOBODY }
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(ip), b.port), .Some(std.os.Timespec { sec: 0, nsec: KNOCK_MS * 1000000 })) catch { std.sys.IoError { .. } => return none }
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true) catch { std.sys.IoError { .. } => return none }
+    let text = std.bytes.Bytes.new()
+    text.push_str("POST ${l.path} HTTP/1.1\r\nHost: ${b.host}:${b.port}\r\nContent-Type: application/json\r\nContent-Length: ${l.body.len()}\r\nConnection: close\r\n\r\n")
+    text.push_str(l.body)
+    let (at, got) = (0u64, std.bytes.Bytes.new())
+    let writes = true
+    while !quit.load(.Acquire) && std.sys.Clock.now() < until {
+        let idle = true
+        if writes && at < text.len() {
+            let n = std.sys.Net.send_from(fd, text, at) catch { std.sys.IoError { kind, .. } => {
+                // Whoever refuses it in the middle may have said why.
+                if kind != .WouldBlock { writes = false }
+                0
+            } }
+            at += n
+            if n > 0 { idle = false }
+        }
+        // Closed: nothing comes any more.
+        let shut = false
+        match try std.sys.Net.recv_upto(fd, mut got, ANSWER_MOST - got.len()) {
+            .Ok(n) => if n > 0 { idle = false } else { shut = true }
+            .Err(e) => shut = e.kind != .WouldBlock || !writes
+        }
+        if shut || got.len() >= ANSWER_MOST || is_whole(got) { return answer_of(l.number, got) }
+        if idle { std.sys.Clock.sleep(std.time.millis(2)) }
+    }
+    Landed { number: l.number, status: NO_WORD }
+}
+/// Whether the head of an answer is there. The rest says nothing that counts.
+fn is_whole(b: [u8]) -> bool {
+    for i in 3..b.len() { if b[i] == 10 && b[i - 1] == 13 && b[i - 2] == 10 && b[i - 3] == 13 { return true } }
+    false
+}
+/// Reads `HTTP/1.1 503 Service Unavailable` and `Retry-After: 30`. Anything else is nonsense, and a date in place of the seconds counts as no word about them.
+fn answer_of(number: u64, b: [u8]) -> Landed {
+    if b.is_empty() { return Landed { number, status: NO_WORD } }
+    let rows = std.text.from_utf8_lossy(b).split("\r\n")
+    let first = rows[0].split(" ")
+    let status = if first.len() < 2 || !first[0].starts_with("HTTP/1.") || first[1].len() != 3 { 0 } else { std.num.parse_u64(first[1]) ?? 0 }
+    if status < 100 || status > 599 { return Landed { number, status: NONSENSE } }
+    let retry: u64 = 0
+    for k in 1..rows.len() {
+        if rows[k].is_empty() { break }
+        let gap = rows[k].find(":") ?? continue
+        if std.text.eq_ignore_ascii_case(rows[k][0..gap], "retry-after") { retry = std.num.min(std.num.parse_u64(rows[k][gap + 1..rows[k].len()].trim()) ?? 0, 3600) }
+    }
+    Landed { number, status: status.to_i32(), retry: retry.to_u32() }
+}

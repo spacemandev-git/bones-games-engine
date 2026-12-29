@@ -91,6 +91,7 @@ The key belongs in your game: with it, nobody else can pose as your server.
 | `--site-keys KEY` | `REALM_SITE_KEYS` | the public key of the site whose accounts come in, see [below](#accounts-of-a-site) |
 | `--address WHERE` | `REALM_ADDRESS` | where browsers reach the UDP port: an address or a name (`:PORT` when it is another), `stun:NAME:PORT` to ask, `none` for WebSockets only. Without it: this machine's own public addresses |
 | `--record FOLDER`, `--record-words` | `REALM_RECORD`, `REALM_RECORD_WORDS=1` | write down what goes into the world, to find a fault later: [below](#a-recording-to-find-a-fault). Off by default |
+| `--tell http://127.0.0.1:4318` | `REALM_TELL` | tell a Collector of OpenTelemetry how the server does: [below](#numbers-from-the-server-for-a-collector). Off by default |
 | `--stats FILE`, `--json` | `REALM_STATS`, `REALM_JSON=1` | numbers for machines, see below |
 
 The first start makes `realm-data/server.key` and prints its public part. **Keep a copy of that file:** with another key no game that is already out there gets in.
@@ -153,6 +154,44 @@ Games change nothing. The first words of the server say what it found; `--json` 
 
 A wrong address does no harm: whoever does not get through within 12 s stays on the WebSocket, and asks again half a minute later, then more and more rarely. A server without a public address tells its private ones only to visitors
 from private networks. IPv4 only. In code: `RealmDesc.address`, and `RealmDesc.stun` for whom to ask when neither the owner nor the machine knows an address.
+
+### Numbers from the server, for a Collector
+How long do ticks take in the evening, when did the disk get slow, how many were here last week? With `--tell` the server tells it to a [Collector](https://opentelemetry.io/docs/collector/) of OpenTelemetry, which keeps it or passes it on. Off unless you ask for it, and then costs next to nothing ([measured](#measured)).
+```sh
+build/plaza-server --lan --tell http://127.0.0.1:4318
+```
+| Name | What |
+|---|---|
+| `realm.tick`, `realm.late` | milliseconds of work for a tick, as a spread; ticks that began more than 5 ms late |
+| `realm.players`, `realm.refused` | players in the world; visitors turned away, for whatever reason |
+| `realm.sent`, `realm.received`, `realm.lost` | bytes, without the heads of IP, UDP and TCP; packets lost over UDP |
+| `realm.save`, `realm.unsaved` | milliseconds from the handover of a save until it is on the disk, with all tries; tries that the disk refused |
+| `realm.login`, `realm.login.check` | from the handshake into the world; the part of it until it was known who they are |
+| `realm.journey`, `realm.roads` | with [zones](ZONES.md): how long until the other zone has somebody for sure; neighbours that can be reached |
+| `realm.trouble` | an error, once when it begins, with its `kind`: `disk`, `disk_slow`, `unsaved` (at the end), `clock` (went back), `road` (closed), `network` |
+
+One login, one save and one change of zone in 100 also comes as a trace.
+- **Nothing about players**: no names, numbers of accounts or players, chat, addresses or paths, and no sentence of the log, for that can hold any of them. What does go along is the name and version of your game and a number for this run of the server.
+- **Only near**: this machine or a network of your own (`10.…`, `172.16.…` to `172.31.…`, `192.168.…`, `100.64.…` to `100.127.…`), by address or name, in plain HTTP. Any other address is refused at the start. To send it further, let the Collector do that: it has TLS and passwords.
+- **It never holds up the world.** A thread of its own carries the letters, one at a time, for at most 3 s each. When nobody takes them the log says so once, some wait, and what is too much is left out. The sums run on, so nothing is missing in them later. At its end the server waits up to half a second for the last letter.
+- In code it is `RealmDesc.tell`. A replay tells nothing.
+
+**A Collector that writes files.** One program, [`otelcol`](https://github.com/open-telemetry/opentelemetry-collector-releases/releases), beside the server and with a user of its own. Save this as `plaza.yaml` and start `otelcol --config plaza.yaml`:
+```yaml
+receivers:
+  otlp: { protocols: { http: { endpoint: "127.0.0.1:4318" } } }
+exporters:
+  file:
+    path: plaza.jsonl
+    rotation: { max_megabytes: 100, max_days: 30, max_backups: 10 }
+service:
+  telemetry: { metrics: { level: none } }
+  pipelines:
+    metrics: { receivers: [otlp], exporters: [file] }
+    logs: { receivers: [otlp], exporters: [file] }
+    traces: { receivers: [otlp], exporters: [file] }
+```
+Each line of `plaza.jsonl` is one letter. It listens on this machine only, so open no port for it. In a container the server reaches it by its name, `--tell http://collector:4318`; the Collector then listens on `0.0.0.0:4318`, and that port is not published.
 
 ### A recording, to find a fault
 "Yesterday evening everybody's gold was gone" cannot be found by trying. With `--record FOLDER` the server writes down what goes into the world, and the same program plays it again, without sockets and hundreds of times as fast:

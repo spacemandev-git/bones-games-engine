@@ -60,6 +60,10 @@ pub struct Store {
     tap: Vec<Write> = []
     /// What people are to hear once it is safe, with the round it waits for.
     later: Vec<(u64, net.Word)> = []
+    /// For `--tell`: how long each save took since somebody looked, with all tries. And how often the disk has refused.
+    tells: bool = false
+    saves: Vec<Stretch> = []
+    failed: u64 = 0
     /// Lines for other files, which the saving thread appends as well: (file, line, whether what is saved with it waits for it).
     notes: Vec<(str, str, bool)> = []
     every: u64 = 1000
@@ -200,7 +204,8 @@ struct Job { writes: Vec<Write>, round: u64, notes: Vec<(str, str, bool)> = [] }
 enum Answer {
     Loaded { rows: Vec<Write>, cut: u64 }
     Refused { why: str }
-    Saved { round: u64, ms: u64 }
+    /// `ms`: the last try alone. `from` and `to`: from the handover until it was on the disk, in nanoseconds.
+    Saved { round: u64, ms: u64, from: u64 = 0, to: u64 = 0 }
     Failing { why: str }
     /// A note could not be written.
     Unwritten { why: str }
@@ -269,7 +274,8 @@ fn Store.hand_over(mut s: Store, desk: Desk, now: u64) {
 }
 fn Store.hear(mut s: Store, move a: Answer) {
     match move a {
-        .Saved { round, ms } => {
+        .Saved { round, ms, from, to } => {
+            if s.tells { s.saves.push(Stretch { from: from.to_f64() / 1000000.0, to: to.to_f64() / 1000000.0 }) }
             if s.state is .Failing { .. } { s.news.push("saving works again") }
             s.saved = round
             s.wrote_ms = ms
@@ -277,6 +283,7 @@ fn Store.hear(mut s: Store, move a: Answer) {
             s.state = .Fine
         }
         .Failing { why } => {
+            s.failed += 1
             if !(s.state is .Failing { .. }) { s.news.push("cannot save: $why. Trying again; do not stop the server") }
             s.state = .Failing { why }
         }
@@ -342,6 +349,7 @@ fn saving(d: StoreDesc, work: std.sync.Channel<Job>, back: std.sync.Channel<Answ
     if !sound { return }
     while (try work.recv()).ok() is .Some(job) {
         let wait: u64 = 50
+        let from = std.sys.Clock.now()
         let began = ms_now()
         let why = write_all(mut disk, job)
         while !why.is_empty() && !quit.load(.Acquire) {
@@ -352,8 +360,9 @@ fn saving(d: StoreDesc, work: std.sync.Channel<Job>, back: std.sync.Channel<Answ
             why = write_all(mut disk, job)
         }
         let ms = ms_now() - began
+        let to = std.sys.Clock.now()
         put_down(job.notes, true, back)
-        if why.is_empty() { let _ = back.send(.Saved { round: job.round, ms }) }
+        if why.is_empty() { let _ = back.send(.Saved { round: job.round, ms, from, to }) }
         // Only now: nobody waits for these.
         put_down(job.notes, false, back)
     }
