@@ -5,7 +5,8 @@ const SITE: [u8; 32] = [11u8; 32]
 /// As `node:crypto` makes them of the same private key: its public key, and a note.
 const NODE_KEY: str = "Zr5-Myx6RTMyvZ0Kf32wVfXF7xoGraZtmLOftoEMRzo"
 const NODE_NOTE: str = "eyJzZXJ2ZXIiOiJWU1I5RVhNN1VIQlE2OFJHMkM5M0tBSlEySkFEUDQ3RUJFTEVDOTMyVzU2OVo5Rjc1TTVTIiwiY2FsbGVyIjoiMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMyIsImlkIjoidS00NzExIiwibmFtZSI6Ilpvw6siLCJyb2xlIjoibW9kZXJhdG9yIiwidW50aWwiOjE4MDAwMDAwNjB9.o6LdsfVYvv-a7oxg9TgwR9iZ5AwGpaRDwvC5SRVc7OT-oNEUdXmJDOUEiwxG40CU60R4V2D4_XvaZ6WfFls3Bw"
-fn sited(seeds: [[u8; 32]]) -> AccountsDesc { AccountsDesc { site_keys: [std.crypto.ed25519_public(s) for s in seeds], ..small() } }
+/// Its notes may give every role; see the test of `site_role` for what they may otherwise.
+fn sited(seeds: [[u8; 32]]) -> AccountsDesc { AccountsDesc { site_role: .Admin, site_keys: [std.crypto.ed25519_public(s) for s in seeds], ..small() } }
 /// A note for the call `mark`, good for a minute at the time of `office`.
 fn note_for(mark: [u8; 32], id: str, name: str) -> Note { Note { server: net.ServerKey.of(SECRET).text(), caller: caller_text(mark), id: id.clone(), name: name.clone(), until: 1_800_000_060 } }
 /// Comes with `note` in the call `mark`: what the server says, with its number.
@@ -74,6 +75,33 @@ test "a forged, an old, a copied and a second-hand note are refused, each with a
         assert said(o.shown(line, mark_of(6), Note { until: 1_800_000_000 + NOTE_MOST + NOTE_SLACK, ..note_for(mark_of(6), "7", "Alice") }.sign(SITE))) == "in 1 Alice"
         assert [NO_FORGED, NO_OLD_NOTE, NO_COPIED, NO_USED, NO_ELSEWHERE, NO_LONG_NOTE, NO_NOTE, NO_SITE] == [42u16, 43, 45, 46, 47, 44, 41, 40]
         assert o.a.counts.made == 1 && o.a.counts.notes == 3 && o.a.waiting.is_empty()
+    }
+}
+test "a note gives no higher role than the game lets it, and one that somebody has here stays" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let k: u8 = 0
+        // Without a word about it, players only.
+        for (most, moderator, admin) in [(AccountsDesc {}.site_role, NO_SITE_ROLE, NO_SITE_ROLE), (.Moderator, 0u16, NO_SITE_ROLE), (.Admin, 0, 0)] {
+            let o = office(AccountsDesc { site_role: most, ..sited([SITE]) })?
+            for (role, no) in [("admin", admin), ("moderator", moderator), ("player", 0u16)] {
+                k += 1
+                let v = o.shown(line, mark_of(k), Note { role: role.clone(), ..note_for(mark_of(k), role, "Alice") }.sign(SITE))
+                assert no_of(v) == no
+                if no == 0 { assert v is .In { who, .. } && who.role.text() == role } else {
+                    // Nothing is left of it: no account, and the site may say it better.
+                    assert v is .No(_, _) && site_account(o.store, role) is .None && o.a.used.is_empty()
+                }
+            }
+        }
+        assert AccountsDesc {}.site_role == .Player && NO_SITE_ROLE == 48
+        // Made admin in this world: the site's "player" takes nothing away, and "admin" is still not the site's to say.
+        let o = office(AccountsDesc { site_role: .Player, ..sited([SITE]) })?
+        assert said(o.shown(line, mark_of(31), note_for(mark_of(31), "7", "Alice").sign(SITE))) == "in 1 Alice" && give_role(mut o.store, 1, .Admin)
+        let v = o.shown(line, mark_of(32), note_for(mark_of(32), "7", "Alice").sign(SITE))
+        assert v is .In { who, .. } && who.role == .Admin
+        assert no_of(o.shown(line, mark_of(33), Note { role: "admin", ..note_for(mark_of(33), "7", "Alice") }.sign(SITE))) == NO_SITE_ROLE
     }
 }
 test "what is no note is refused, signed or not, and a realm without a site takes none" {
@@ -165,6 +193,10 @@ test "used notes are forgotten when they are too old anyway, and only then" {
         o.wall += NOTE_SLACK
         assert no_of(o.shown(line, mark_of(30), Note { until: o.wall + 60, ..note_for(mark_of(30), "7", "Alice") }.sign(SITE))) == 0 && o.a.used.len() == 1
     }
+}
+test "a realm with accounts always has somebody who checks notes and passwords" {
+    assert [hands_for(.Some(AccountsDesc { workers: n, ..small() })).workers for n in [0u64, 1, 2, 9]] == [1u64, 1, 2, 2]
+    assert hands_for(.None).workers == 0 && hands_for(.Some(small())).memory_kib == small().memory_kib
 }
 test "the settings take the site's keys, and never repeat what is no public key" {
     provide { std.sys.Host } {
@@ -283,6 +315,14 @@ test "players come in with notes, the world knows the time, and the recording pl
         for k in [1u8, 2, 4, 5] { assert !all.contains(caller_text(net.caller_key(std.crypto.sha256([k, 77])))) }
     }
 }
+test "the time of day never goes back, and the log says once when it stands still" {
+    let s = blank()
+    for (wall, now, lines) in [(1000u64, 1000u64, 0u64), (1001, 1001, 0), (941, 1001, 0), (940, 1001, 1), (941, 1001, 1), (500, 1001, 1), (1001, 1001, 1), (1500, 1500, 1), (1000, 1500, 2), (1001, 1500, 2)] {
+        s.set_clock(wall)
+        assert s.now == now && s.news.len() == lines
+    }
+    assert s.news[0].contains("61 s behind") && s.news[1].contains("500 s behind")
+}
 test "a recording made before there was a time of day still plays" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("realm")?
@@ -336,6 +376,36 @@ fn market_day(mut r: Realm, mut w: Market, mut store: Store, mut a: Accounts, li
         if !visits.any({ v => v.state() == .Calling || v.state() == .Waiting }) { return true }
     }
     false
+}
+test "when the site does not answer the visit says so and asks again later, with another key and on the same way" {
+    provide { std.sys.Host, plat.Net } {
+        let v = Visit.open_as("udp://127.0.0.1:9", net.ServerKey.of(SECRET).text(), "test", 1, .Signed { note: "" }, [])
+        assert !v.no_answer()
+        let (now, keys, waits): (u64, Vec<str>, Vec<u64>) = (1000, [], [])
+        for _ in 0..4u32 {
+            v.pump(now)
+            // Not before it was asked for.
+            assert v.state() == .Calling && !v.no_answer()
+            keys.push(v.wanted() ?? "")
+            assert v.wanted() is .None && v.no_answer() && !v.no_answer()
+            assert v.state() == .Waiting && v.number() == NO_SITE_ANSWER && v.words().starts_with("The site does not answer. Trying again in ") && v.fails % 2 == 0
+            // A note that comes after all is for a call that will not be made.
+            assert !v.answer(.Signed { note: "late" }) && v.wanted() is .None
+            let from = now
+            while v.state() == .Waiting && now < from + 60000 {
+                now += 100
+                v.pump(now)
+            }
+            waits.push(now - from)
+        }
+        assert waits == [1000u64, 4000, 15000, 15000] && NO_SITE_ANSWER == 49
+        for i in 0..4u64 { assert keys[i].len() == 64 && !keys[0..i].any({ k => k == keys[i] }) }
+        // One answer, and the call is made.
+        assert v.wanted() is .Some(_) && v.answer(.Signed { note: "x" }) && !v.no_answer()
+        v.pump(now + 1)
+        assert v.handle > 0 && v.udp
+        v.hang_up()
+    }
 }
 test "a visit asks for a note before each call, a thief of one stays outside, and after a lost line it asks anew" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, plat.Net } {
