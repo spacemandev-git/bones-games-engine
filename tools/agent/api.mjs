@@ -368,7 +368,7 @@ const MORE = 'A call or field in full: bones api '
 const FULL = 2700, CALL = 4300
 /// A type with few calls, asked for alone, gets this much: `kit.Hero` has 28, and a fifth more room lets each keep its signature and the new ones their sentence.
 /// A type with a hundred is cut anyway, and stays at FULL.
-const FEW = 40, ROOMY = 3300
+const FEW = 40, ROOMY = 3330
 function full(x, most = FULL) {
   const p = all().by[x.pkg], put = d => d.trim().split('\n').map(l => '/// ' + l.trim()).join('\n'), name = `${x.pkg}.${x.name}`, out = [`# ${name}${p.lib ? ' (a library of Blood)' : ''}`]; if (x.doc) out.push(put(x.doc))
   let cut = false, paged = []

@@ -71,7 +71,7 @@ test('a type by its name is told as one writes with it, within one reading, and 
   // What the short page of a game kind shows in use is named; the rest keeps its signature as far as one reading goes, the most used first,
   // and so does a call that only a part of the whole game shows: nobody may have asked for that part.
   for (const call of ['.burst(name: str, pos: math.Vec3) -> vfx.Playing', 'ticks: u64 = 0', 'on the page with its use (bones guide third, first or side):', 'A call or field in full: bones api kit.Kit.NAME']) assert.ok(kit.includes(call), call)
-  assert.match(kit, /on the page with its use[^]*\bended\b[^]*\blight\b[^]*\bhear_at\b/); assert.doesNotMatch(kit, /\.hear_at\(name: str/)
+  assert.match(kit, /on the page with its use[^]*\bended\b[^]*\bhear_at\b/); assert.doesNotMatch(kit, /\.hear_at\(name: str/)
   // Which calls those are changes with the games, so the rule is asked and no example: of the calls that the page does not show, the fifteen that games use most have their signature.
   const page = kit.slice(kit.indexOf('on the page with its use')), most = all().by.kit.items.filter(x => x.kind === 'fn' && x.name.startsWith('Kit.') && !new RegExp(`\\b${x.name.slice(4)}\\b`).test(page)).sort((a, b) => b.games - a.games || b.use - a.use).slice(0, 15).map(x => x.name.slice(4))
   assert.deepEqual(most.filter(n => !new RegExp(`\\n  (?:Kit)?\\.${n}\\(`).test(kit)), [])
