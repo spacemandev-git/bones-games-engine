@@ -1,6 +1,6 @@
 // node --test tools/web-kept.test.mjs
-import { test } from 'node:test'; import assert from 'node:assert/strict'; import { gunzipSync } from 'node:zlib'; import { bare, named, pack, steps, worth } from './web-kept.mjs'
-const key = c => c.repeat(32), noise = n => { let x = 1; return Buffer.from(Array.from({ length: n }, () => (x = x * 16807 % 2147483647) & 255)) }, module = Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0])
+import { test } from 'node:test'; import assert from 'node:assert/strict'; import { createHash } from 'node:crypto'; import { gunzipSync } from 'node:zlib'; import { bare, named, pack, steps, worth } from './web-kept.mjs'
+const key = c => c.repeat(32), noise = n => Buffer.concat(Array.from({ length: Math.ceil(n / 32) }, (_, i) => createHash('sha256').update(String(i)).digest())).subarray(0, n), module = Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0])
 test('a game takes a name, another one in its place, and is itself again without', () => {
   const one = named(module, key('a')), two = named(one, key('b')), of = b => WebAssembly.Module.customSections(new WebAssembly.Module(b), 'bones.kept').map(s => Buffer.from(s).toString())
   assert.deepEqual([of(module), of(one), of(two)], [[], [key('a')], [key('b')]]); assert.deepEqual(bare(two), module); assert.deepEqual(bare(module), module)
