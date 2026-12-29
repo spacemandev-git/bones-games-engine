@@ -76,8 +76,10 @@ fn cut(at: [math.Vec3], mut order: [u32], mut rest: Vec<u32>, from: u64, to: u64
 }
 /// Sorts the triangles of a mesh into heaps of at most `most`. Gives the corners in their new order, for the index buffer, and the heaps, counted in corners:
 /// `Cmd.draw_indexed(heap.count, 1, heap.first, 0, …)` draws one. In each the outer ones come first, see `outer_first`. The mesh stays as it is, and drawn whole it looks the same.
-pub fn Mesh.heaps(m: Mesh, most: u64) -> (Vec<u32>, Vec<Heap>) {
-    let (n, outer) = (m.triangle_count(), outer_first(m.idx, m.pos))
+pub fn Mesh.heaps(m: Mesh, most: u64) -> (Vec<u32>, Vec<Heap>) { m.heaps_in(outer_first(m.idx, m.pos), most) }
+/// The same for who has the triangles from `outer_first` already.
+pub fn Mesh.heaps_in(m: Mesh, outer: [u32], most: u64) -> (Vec<u32>, Vec<Heap>) {
+    let n = m.triangle_count()
     let (order, ends) = sorted([m.at(outer[t * 3].to_u64()).add(m.at(outer[t * 3 + 1].to_u64())).add(m.at(outer[t * 3 + 2].to_u64())) for t in 0..n], most)
     let idx: Vec<u32> = Vec.filled(n * 3, 0u32)
     for i in 0..n { for k in 0..3u64 { idx[i * 3 + k] = outer[order[i].to_u64() * 3 + k] } }
@@ -104,9 +106,11 @@ pub fn outer_first(idx: [u32], pos: [f32]) -> Vec<u32> {
     let (mid, far) = (lo.add(hi).scale(0.5), std.f32.max(hi.distance(lo) * 0.5, 0.000001))
     // Triangles that follow each other and share corners stay together, for a card keeps the corners that it moved last. Of such a patch counts how far out it lies on average.
     let patches: Vec<(i32, u32, u32)> = []
+    // For every corner one more than the place in `idx` where it was used last.
+    let last: Vec<u32> = Vec.filled(pos.len() / 3, 0u32)
     let (from, sum, area): (u64, f32, f32) = (0, 0.0, 0.0)
     for t in 0..=n {
-        if t == n || (t > from && !idx[t * 3..t * 3 + 3].any { i => idx[std.num.max(t * 3, from * 3 + KEPT) - KEPT..t * 3].any { q => q == i } }) {
+        if t == n || (t > from && !idx[t * 3..t * 3 + 3].any { i => last[i.to_u64()].to_u64() > std.num.max(t * 3, from * 3 + KEPT) - KEPT }) {
             // In steps, so that rounding does not part what lies in one plane.
             patches.push(((sum / std.f32.max(area * far, 1.0e-30) * -8192.0).round().to_i32(), from.to_u32(), t.to_u32()))
             from = t
@@ -114,6 +118,7 @@ pub fn outer_first(idx: [u32], pos: [f32]) -> Vec<u32> {
             area = 0.0
         }
         if t == n { break }
+        for k in t * 3..t * 3 + 3 { last[idx[k].to_u64()] = k.to_u32() + 1 }
         let a = place(pos, idx[t * 3])
         let across = place(pos, idx[t * 3 + 1]).sub(a).cross(place(pos, idx[t * 3 + 2]).sub(a))
         sum += across.dot(a.sub(mid))
@@ -128,6 +133,30 @@ pub fn outer_first(idx: [u32], pos: [f32]) -> Vec<u32> {
 const KEPT: u64 = 24
 @inline(always) fn place(pos: [f32], i: u32) -> math.Vec3 { math.Vec3.new(pos[i.to_u64() * 3], pos[i.to_u64() * 3 + 1], pos[i.to_u64() * 3 + 2]) }
 
+test "triangles that share one of the last corners stay together, others are parted" {
+    // By its definition: a triangle goes on with a patch when one of its corners is among the last KEPT of it.
+    let m = sphere(1.0, 14)
+    let idx: Vec<u32> = []
+    for t in 0..m.idx.len() / 3 { for k in 0..3u64 { idx.push(m.idx[(t * 7 % (m.idx.len() / 3)) * 3 + k]) } }
+    idx.append_copy(m.idx)
+    let (parts, from): (Vec<(u64, u64)>, u64) = ([], 0)
+    for t in 1..=idx.len() / 3 {
+        let on = false
+        if t * 3 < idx.len() { for i in t * 3..t * 3 + 3 { for q in std.num.max(t * 3, from * 3 + KEPT) - KEPT..t * 3 { on = on || idx[q] == idx[i] } } }
+        if !on {
+            parts.push((from, t))
+            from = t
+        }
+    }
+    let out = outer_first(idx, m.pos)
+    assert parts.len() > 2 && out.len() == idx.len()
+    // Each patch lies somewhere in the result, whole.
+    for p in parts {
+        let whole = false
+        for at in 0..=out.len() / 3 - (p.1 - p.0) { whole = whole || out[at * 3..(at + p.1 - p.0) * 3] == idx[p.0 * 3..p.1 * 3] }
+        assert whole
+    }
+}
 test "heaps hold neighbours, each thing once and in its order" {
     // Two crowds far apart, mixed.
     let at = [math.Vec3.new(if i % 2 == 0 { 0.0 } else { 500.0 } + (i % 7).to_f32(), 0.0, (i % 11).to_f32()) for i in 0..200u64]

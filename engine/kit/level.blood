@@ -183,6 +183,11 @@ pub struct Level {
     /// Not 0: walls broke or stand again, and in so many ticks the map of the ways learns it. Never in the tick of the blow, which has enough to do.
     broke: u32 = 0
     waiting: bool = false
+    /// The level while it is built in pieces: until it stands it neither moves nor is drawn.
+    rising: Option<Rising> = .None
+    /// Milliseconds that a piece may take when the level is first built, set before the first `follow`; 0 builds one thing in each frame. Unset it is SLICE in browsers, and elsewhere all is built at once.
+    pub pieces: Option<f64> = .None
+    raised: Vec<Raised> = []
     /// An edit named files that have not come yet.
     owed: bool = false
     /// It has said that the scene file is not there.
@@ -247,6 +252,7 @@ fn Level.put_away(mut l: Level) needs { plat.Plat } {
 pub fn Level.follow(mut l: Level, mut k: Kit) -> bool needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
     l.put_away()
     if held.link() { l.hands(mut k) }
+    if l.rising.is_some() { return l.go_on(mut k) }
     let fresh = l.waiting
     if l.file.poll() is .Some(t) {
         l.text = t
@@ -303,6 +309,10 @@ pub fn Level.follow(mut l: Level, mut k: Kit) -> bool needs { rhi.Host, plat.Pla
         l.editor = .Some(e)
     }
     let first = !l.ready
+    if first && !l.baking && (l.pieces.is_some() || std.os.target() is .Wasm && !k.at_once()) {
+        l.rising = l.plan()
+        return l.go_on(mut k)
+    }
     l.rebuild(mut k)
     l.ready = true
     first
@@ -556,30 +566,105 @@ fn Level.bytes(l: Level, name: str) -> Vec<u8> {
 /// Height of the ground.
 pub fn Level.height(l: Level, x: f32, z: f32) -> f32 { if l.ground is .Some(g) { g.height(x, z) } else { l.land.height(x, z) } }
 
+/// A level that is being built: what of it is done, and what the rest needs.
+struct Rising {
+    e: scene.Editor
+    before: scene.Flat
+    t0: u64
+    ground_moved: bool = false
+    woven: model.Weaves = model.Weaves {}
+    /// Whose model comes next.
+    next: u64 = 0
+    b: Option<scene.Built> = .None
+    carried: Vec<i32> = []
+    kept: Vec<u32> = []
+    old: Vec<Thing> = []
+    made: u32 = 0
+    /// Nanoseconds for the ground, the models, the things and the rest.
+    took: [u64; 4] = [0, 0, 0, 0]
+}
 /// Works the scene out again and changes only what differs in the running game.
 fn Level.rebuild(mut l: Level, mut k: Kit) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
-    let t0 = std.perf.now_ns()
-    let e = (l.editor.take() ?? { return }).clone()
-    let before = e.doc.flatten(l.schemas)
-    let ground_moved = l.shape_ground(mut k, before)
-    let t1 = std.perf.now_ns()
-    let woven = model.Weaves {}
-    for i in before.items { for b in i.blocks { if b.word == "model" { l.load_prop(mut k, b, mut woven) } } }
+    let r = l.plan() ?? { return }
+    while !l.raise(mut k, mut r) {}
+}
+/// In a browser a level is first built in pieces of so many milliseconds. Between them the page draws its bar and takes shaders that are done.
+const SLICE: f64 = 48.0
+/// Goes on with a level that is built in pieces. True when it stands.
+fn Level.go_on(mut l: Level, mut k: Kit) -> bool needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
+    let r = l.rising.take() ?? { return false }
+    let from = plat.Plat.now_ms()
+    while !l.raise(mut k, mut r) { if plat.Plat.now_ms() - from >= (l.pieces ?? SLICE) {
+        l.rising = .Some(r)
+        return l.wait(mut k)
+    } }
+    l.ready = true
+    true
+}
+fn Level.plan(mut l: Level) -> Option<Rising> {
+    let e = l.editor.take() ?? { return .None }
+    .Some(Rising { before: e.doc.flatten(l.schemas), e, t0: std.perf.now_ns() })
+}
+/// The next piece of a level, always in the same order: the ground, the models of one entity after the other, the places of all, one thing after the other, and what needs them all.
+/// True after the last.
+fn Level.raise(mut l: Level, mut k: Kit, mut r: Rising) -> bool needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
+    let t = std.perf.now_ns()
+    let (part, last) = if r.took[0] == 0 {
+        r.ground_moved = l.shape_ground(mut k, r.before)
+        (0u64, false)
+    } else if r.next < r.before.items.len() {
+        for b in r.before.items[r.next].blocks { if b.word == "model" { l.load_prop(mut k, b, mut r.woven) } }
+        r.next += 1
+        (1u64, false)
+    } else if r.b is .Some(b) {
+        let i = l.things.len()
+        if i < r.kept.len() {
+            // Things that stay are carried over whole; the others come back new.
+            if r.kept[i] != NONE { l.things.push(std.mem.replace(mut r.old[r.kept[i].to_u64()], Thing {})) } else {
+                l.raise_houses(b, r.kept, i)
+                let new = l.spawn(mut k, b, r.e.schemas, i.to_u32(), r.carried[i] >= 0)
+                l.things.push(new)
+                r.made += 1
+            }
+            l.things[i].mover = r.carried[i]
+            (2u64, false)
+        } else {
+            l.complete(mut k, b, r.made, r.ground_moved)
+            (3u64, true)
+        }
+    } else {
+        l.place_all(mut k, mut r)
+        (2u64, false)
+    }
+    r.took[part] += std.num.max(std.perf.now_ns() - t, 1)
+    if last {
+        l.raised = []
+        l.built = r.b.take()
+        l.owed = false
+        l.builds += 1
+        let front = l.camera("title")
+        if front.is_some() || l.builds > 1 { k.front = front }
+        l.editor = .Some(r.e.clone())
+        app.log("level: ${r.kept.len()} things, ${r.made} built, ${(std.perf.now_ns() - r.t0) / 1000000} ms (ground ${r.took[0] / 1000000}, models ${r.took[1] / 1000000}, things ${r.took[2] / 1000000}, ways ${r.took[3] / 1000000})")
+    }
+    last
+}
+/// Where everything goes, and which of the things that stand can stay. The others are taken away.
+fn Level.place_all(mut l: Level, mut k: Kit, mut r: Rising) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
     l.open_file = []
-    if !l.fresh.is_empty() { l.patterns = woven.patterns() }
-    let t2 = std.perf.now_ns()
+    if !l.fresh.is_empty() { l.patterns = std.mem.replace(mut r.woven, model.Weaves {}).patterns() }
     let (land, map) = (l.land, l.ground.clone())
     let boxes: Vec<(str, math.Aabb)> = [(p.key.clone(), p.box) for p in l.props]
-    meet(mut l.homes, before, l.schemas)
+    meet(mut l.homes, r.before, l.schemas)
     for q in l.homes { boxes.push((q.text.clone(), q.footing.box)) }
     let bad: Vec<scene.Problem> = []
-    let _ = e.settle({ m => box_of(boxes, m) }, { x, z => height_of(map, land, x, z) }, mut bad)
+    let _ = r.e.settle({ m => box_of(boxes, m) }, { x, z => height_of(map, land, x, z) }, mut bad)
     l.bad_placement = false
     for p in bad {
         if p.severity is .Error { l.bad_placement = true }
         l.complain(p, p.severity is .Error)
     }
-    let b = e.doc.build(l.schemas, { m => box_of(boxes, m) }, { x, z => height_of(map, land, x, z) })
+    let b = r.e.doc.build(l.schemas, { m => box_of(boxes, m) }, { x, z => height_of(map, land, x, z) })
     furnish(mut b, l.homes)
     for p in b.flat.problems { l.complain(p, p.severity is .Error) }
     let habit_was = l.habit
@@ -597,21 +682,33 @@ fn Level.rebuild(mut l: Level, mut k: Kit) needs { rhi.Host, plat.Plat, std.task
         for i in 0..kept.len() { if kept[i] != NONE && (l.things[kept[i].to_u64()].mover < 0) != (carried[i] < 0) { kept[i] = NONE } }
         app.log("live: ${d.text(old.flat, b.flat)}")
     }
-    // Things that stay are carried over whole; the others go, then come back new.
-    let old = std.mem.take(mut l.things)
-    let used: Vec<bool> = Vec.filled(old.len(), false)
+    r.old = std.mem.take(mut l.things)
+    let used: Vec<bool> = Vec.filled(r.old.len(), false)
     for i in kept { if i != NONE { used[i.to_u64()] = true } }
-    for i in 0..old.len() { if !used[i] { l.remove(mut k, old[i]) } }
-    let made: u32 = 0
-    for i in 0..kept.len() {
-        if kept[i] != NONE { l.things.push(std.mem.replace(mut old[kept[i].to_u64()], Thing {})) } else {
-            let t = l.spawn(mut k, b, i.to_u32(), carried[i] >= 0)
-            l.things.push(t)
-            made += 1
-        }
-        l.things[i].mover = carried[i]
+    for i in 0..r.old.len() { if !used[i] { l.remove(mut k, r.old[i]) } }
+    r.b = .Some(b)
+    r.carried = carried
+    r.kept = kept
+}
+/// Builds the house of thing `n` and those that come next, as many as there are threads: side by side, and no more than that lie in memory.
+fn Level.raise_houses(mut l: Level, b: scene.Built, kept: [u32], n: u64) needs { std.tasks.Tasks } {
+    if !held.houses() || kept[n] != NONE { return }
+    let .Some(g) = b.flat.items[n].block("building") else { return }
+    // One that breaks is made elsewhere.
+    if l.schemas.value(g, "breaks") != "no" || l.raised.any({ q => q.text == g.text() }) { return }
+    l.raised = []
+    let most = std.num.max(par.hands(), 1)
+    for i in n..kept.len() { if kept[i] == NONE && l.raised.len() < most { if b.flat.items[i].block("building") is .Some(w) {
+        let h = house_of(w, l.schemas)
+        if l.schemas.value(w, "breaks") == "no" && h.problem().is_empty() && !l.raised.any({ q => q.text == w.text() }) { l.raised.push(Raised { text: w.text(), h }) }
+    } } }
+    par.chunks(mut l.raised, 1) { _, mut one =>
+        one[0].q = built(one[0].h)
+        one[0].levels = levels_in(one[0].q)
     }
-    let t3 = std.perf.now_ns()
+}
+/// What needs all things to stand.
+fn Level.complete(mut l: Level, mut k: Kit, b: scene.Built, made: u32, ground_moved: bool) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
     l.marks(b.flat)
     l.waters(mut k, b.flat)
     l.weather(mut k, b.flat)
@@ -623,13 +720,6 @@ fn Level.rebuild(mut l: Level, mut k: Kit) needs { rhi.Host, plat.Plat, std.task
         if l.mesh is .None { l.recall_walks() } else { l.map_walks() }
     }
     if held.greens() { l.sow(mut k, b.flat, made > 0 || ground_moved) }
-    l.built = .Some(b)
-    l.owed = false
-    l.builds += 1
-    let front = l.camera("title")
-    if front.is_some() || l.builds > 1 { k.front = front }
-    l.editor = .Some(e)
-    app.log("level: ${kept.len()} things, $made built, ${(std.perf.now_ns() - t0) / 1000000} ms (ground ${(t1 - t0) / 1000000}, models ${(t2 - t1) / 1000000}, things ${(t3 - t2) / 1000000}, ways ${(std.perf.now_ns() - t3) / 1000000})")
 }
 fn height_of(map: Option<geo.Heights>, land: Land, x: f32, z: f32) -> f32 { if map is .Some(g) { g.height(x, z) } else { land.height(x, z) } }
 fn box_of(all: [(str, math.Aabb)], file: str) -> Option<math.Aabb> {
@@ -1115,11 +1205,10 @@ fn Level.lamp(mut l: Level, mut k: Kit, i: scene.Item, g: scene.Block) -> gfx.Li
     }
 }
 /// Makes one entity: what it looks like, what it bumps into, what it sounds like.
-fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) -> Thing needs { rhi.Host, plat.Plat } {
+fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, s: scene.Schemas, n: u32, carried: bool) -> Thing needs { rhi.Host, plat.Plat } {
     let i = b.flat.items[n.to_u64()]
     let t = Thing { id: i.id.clone(), house: i.block("building").is_some() }
     if b.flat.tagged(n, "stock") { return t }
-    let s = l.schemas.clone()
     let home = i.world.try_inverse() ?? math.Mat4.IDENTITY
     let parts: Vec<(u32, math.Vec3, math.Quat)> = []
     let pickup = i.block("pickup").is_some()
@@ -1256,6 +1345,8 @@ fn built(h: town.House) -> town.Town {
     q.pack(48.0)
     q
 }
+/// A house of the scene that has been built, by the text of its block. Only while the level is.
+struct Raised { text: str, h: town.House, q: town.Town = town.Town {}, levels: Vec<Vec<gfx.Level>> = [] }
 /// Every model of a house, near by and simpler for further away.
 fn levels_in(q: town.Town) -> Vec<Vec<gfx.Level>> {
     let rooms = Vec.filled(q.models.len(), false)
@@ -1272,9 +1363,16 @@ fn Level.build_house(mut l: Level, mut k: Kit, mut t: Thing, i: scene.Item, g: s
     if breaks != "no" && !carried && !l.whole && held.wrecks() && l.build_wreck(mut k, mut t, i, h, breaks == "open") { return }
     // The walls go on into the ground, but a floor in its plane would flicker with it.
     let world = math.Mat4.from_translation(math.Vec3.new(0.0, SILL, 0.0)).mul(i.world)
-    let q = built(h)
+    // Taken out and put back: a copy of a house costs a tenth of building it.
+    let (ready, n) = (Raised { text: "", h: h.clone() }, 0u64)
+    while n < l.raised.len() && l.raised[n].text != g.text() { n += 1 }
+    if n < l.raised.len() { std.mem.swap(mut ready, mut l.raised[n]) } else {
+        ready.q = built(h)
+        ready.levels = levels_in(ready.q)
+    }
+    let (q, levels): (view town.Town, view Vec<Vec<gfx.Level>>) = (ready.q, ready.levels)
     let ids: Vec<u32> = []
-    for m in levels_in(q) {
+    for m in levels {
         ids.push(l.add_levels(mut k, m))
         k.batch.name(ids[ids.len() - 1], h.kind, "building")
     }
@@ -1294,6 +1392,7 @@ fn Level.build_house(mut l: Level, mut k: Kit, mut t: Thing, i: scene.Item, g: s
         let id = l.world.add(phys.BodyDesc { shape: l.world.box(x.half.scale(2.0)), kind: .Kinematic, pos: pos.add(rot.mul_vec3(x.pos)), rot: rot.mul(x.rot), ground: geo.WOOD })
         t.leaves.push(Leaf { door: town.Door { model: ids[d.model.to_u64()], ..d }, place: world, body: id })
     }
+    if n < l.raised.len() { l.raised[n] = ready }
 }
 /// Lets people walk in the rooms of a house. Doors, stairs and what stands about leave ways narrower than the cells of a level, so they are
 /// a third as wide there.
@@ -1590,6 +1689,7 @@ fn Level.carried(l: Level, t: f32) -> Vec<math.Mat4> {
 }
 /// One tick: scripts, doors, people, then physics. `who` is where the player stands. Call after `Hero.step`.
 pub fn Level.step(mut l: Level, mut k: Kit, who: math.Vec3) needs { std.tasks.Tasks } {
+    if l.rising.is_some() { return }
     l.live(mut k)
     l.ticks += 1
     let t = l.ticks.to_f32() * TICK
@@ -1673,6 +1773,7 @@ fn Npc.show(mut n: Npc, mut k: Kit) {
 
 /// Draws everything, and puts lamps, sounds and effects where they are now.
 pub fn Level.draw(mut l: Level, mut k: Kit) needs { rhi.Host } {
+    if l.rising.is_some() { return }
     let edits = held.link() && l.edits(mut k)
     if held.signs() { l.answer(mut k) }
     for m in l.grounds { k.batch.push(m, math.Mat4.IDENTITY) }
