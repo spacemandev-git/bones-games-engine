@@ -23,7 +23,7 @@ Every picture is a frame from the engine. More pictures, sounds and scenes to pl
 ## Why Bones
 
 - **You say it. It gets built, tried and mended.** Everything in a game is text, so an agent can write it, look at its own pictures, play it to the end and mend what it finds. A starter game is played to its goals in 7 seconds, without drawing it, on a Linux PC with 24 cores.
-- **One source: desktop, browser, phone.** In a browser a game plays at once: [Isles](https://bloodandbones.dev/#demo-show_isle) loads 1.1 MB.
+- **One source: desktop, browser, phone.** In a browser a game plays at once: [Isles](https://bloodandbones.dev/#demo-show_isle) loads 1.2 MB.
 - **Nothing to draw or buy first.** Land, houses, people, animals, sounds and effects come from words and short texts that you may change. [`library/`](library) has hundreds ready.
 - **Your friends can come in.** A match among friends by one link, or [one world on a server of your own](#worlds-for-many), with accounts and saving included.
 - **Fast, and measured in the open.** A heap of 10,000 bodies in a browser takes 15.8 ms a tick, on one thread of a Core Ultra 9 285K; Havok takes 21.1. The next Box3D, not released yet, takes 22.5, but over all scenes it is ahead with four threads and more. [All numbers](docs/PERFORMANCE.md) name their machine, and the comparisons we lose stand there too.
