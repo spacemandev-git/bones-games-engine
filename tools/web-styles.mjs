@@ -28,7 +28,7 @@ export function unbracketed(text) {
       else if (two === '&&' || two === '||') { at.at(-1).add(two); k++; if (at.at(-1).size > 1) { out.push(i + 1); break } } } })
   return out
 }
-if (import.meta.url.endsWith(process.argv[1]?.split('/').pop())) {
+if (process.argv[1]?.endsWith('web-styles.mjs')) {
   const [game, out] = process.argv.slice(2), all = readdirSync(LIB).filter(f => f.endsWith('.style')).map(f => f.slice(0, -6))
   // Only what a running game can wear, so that a word like `real` brings nothing.
   const plays = all.filter(n => /^(game|camera)\b/m.test(readFileSync(`${LIB}/${n}.style`, 'utf8')))

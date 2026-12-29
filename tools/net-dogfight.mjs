@@ -4,11 +4,10 @@
 //   link    `tools/bones share`: Ann begins alone, Bob drops in by the same link with a phone, she closes the page, and he goes on as the host
 //   match   the same room played by itself, two browsers and two native games: all must end with the same score, and again after the host has gone
 // Pictures go into DIR. Needs build/web/dogfight and build/relay, `match` also build/dogfight.
-import { spawn } from 'node:child_process'; import { createServer } from 'node:http'; import { mkdirSync, readFileSync } from 'node:fs'; import { extname, join } from 'node:path'; import { ISOLATED, launch, shoot } from './browser.mjs'
+import { spawn } from 'node:child_process'; import { mkdirSync } from 'node:fs'; import { join } from 'node:path'; import { launch, serve, shoot } from './browser.mjs'
 const MODES = ['alone', 'invite', 'link', 'match'], picked = process.argv.slice(2).filter(a => MODES.includes(a)), dir = process.argv.slice(2).find(a => !MODES.includes(a)), sleep = ms => new Promise(r => setTimeout(r, ms)), kids = [], T0 = Date.now()
 if (dir) mkdirSync(dir, { recursive: true }); process.on('exit', () => kids.forEach(k => k.kill())); for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => process.exit(130))
-const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }, srv = createServer((q, r) => { try { const p = new URL(q.url, 'http://x').pathname; if (p.includes('..')) throw 0; const b = readFileSync(join('build/web/dogfight', p === '/' ? 'index.html' : p)); for (const k in ISOLATED) r.setHeader(k, ISOLATED[k]); r.setHeader('content-type', mime[extname(p) || '.html'] ?? 'application/octet-stream'); r.end(b) } catch { r.statusCode = 404; r.end() } }).listen(0, '127.0.0.1')
-await new Promise(r => srv.once('listening', r)); const here = `http://127.0.0.1:${srv.address().port}/`
+const srv = await serve('build/web/dogfight'), here = srv.home
 const DESK = { viewport: { width: 1280, height: 720 } }, PHONE = { viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 }
 /** Everybody has a browser of their own, as at home: two pages in one share the process that talks to the graphics card. */
 function stage(mode) {
@@ -29,7 +28,7 @@ function stage(mode) {
       , sound: async () => { s.must(!await p.evaluate(() => bones.errors()), `${name}: GPU errors`, await p.evaluate(() => bones.text?.())) }
       , picture: async n => { if (dir) await shoot(p, join(dir, `${mode}-${n}.png`)) } }
   }
-  s.share = async more => { const port = 21000 + (process.pid * 4 + MODES.indexOf(mode)) % 20000, k = spawn('node', ['tools/bones', 'share', 'dogfight', '--built', '--fresh', '--port', String(port)], { env: { ...process.env, BONES_SESSION: `dogfight-${mode}-${process.pid}` } }); kids.push(k); let t = ''; for (const o of [k.stdout, k.stderr]) o.on('data', d => { t += d }); const m = await s.until(() => /on this machine: +(\S+\/#(\S+))/.exec(t), 20, 'bones share'); return { port, code: m[2], url: q => m[1].replace('/#', `/?${new URLSearchParams(q)}#`) } }
+  s.share = async () => { const port = 21000 + (process.pid * 4 + MODES.indexOf(mode)) % 20000, k = spawn('node', ['tools/bones', 'share', 'dogfight', '--built', '--fresh', '--port', String(port)], { env: { ...process.env, BONES_SESSION: `dogfight-${mode}-${process.pid}` } }); kids.push(k); let t = ''; for (const o of [k.stdout, k.stderr]) o.on('data', d => { t += d }); const m = await s.until(() => /on this machine: +(\S+\/#(\S+))/.exec(t), 20, 'bones share'); return { port, code: m[2], url: q => m[1].replace('/#', `/?${new URLSearchParams(q)}#`) } }
   // What everybody saw when it went wrong.
   s.look = async m => { mkdirSync('build/net-dogfight', { recursive: true }); let i = 0; for (const b of all) for (const p of b.contexts().flatMap(c => c.pages())) { const f = `build/net-dogfight/${m}-${++i}.png`; await shoot(p, f).then(() => why.push(`see ${f}`), () => {}) } }
   s.close = () => Promise.all(all.map(b => b.close())); return s

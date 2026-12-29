@@ -43,6 +43,7 @@ You talk to a coding agent, and it does the work? Give it the [skill](../skills/
 | [Organs](ORGANS.md) | modules that extend the engine: adding, writing and publishing one. They are code in your game: add only organs from authors you trust |
 | [Residents](RESIDENTS.md) | experimental: characters who live in a world for days, with a home, habits and a memory |
 | [Zones](../engine/realm/ZONES.md) | experimental: one world in several processes |
+| [Look at a game](EYE.md) | a game plays, its pictures come on one sheet, with the five worst things to mend |
 | [Bench](BENCH.md) | who plays a task better, and what a model knows of a game |
 | [Players](PLAYERS.md) | up to five programs play your game and report what is wrong |
 | [World data](WORLD_DATA.md) | every file, field and unit of a recording, and [a reader](world_data.py) in one Python file |
