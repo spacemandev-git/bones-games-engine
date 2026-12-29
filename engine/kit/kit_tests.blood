@@ -476,6 +476,16 @@ test "people find the way through the open gate of every castle" {
         for w in walls_of(h, true) { for z in 7..21u32 { assert w.0.x.abs() > w.1.x + 0.3 || (w.0.z - z.to_f32()).abs() > w.1.z + 0.01 || w.0.z - w.1.z < 6.0 } }
     }
 }
+test "a castle of a scene has the plan that its block names" {
+    let s = schemas()
+    let d = scene.parse("scene all min=-90,-1,-90 max=90,60,90\nentity a\n  building kind=castle plan=rotunda style=stone seed=3\nentity b\n  building kind=castle style=stone seed=3\nentity c\n  building kind=castle plan=star\nentity d\n  building kind=inn plan=ring\n", s)
+    assert d.problems.is_empty()
+    let f = d.flatten(s)
+    let h = [house_of(f.items[n].block("building") ?? { return }, s) for n in 0..4u64]
+    assert h[0].problem() == "" && h[0].plan == "rotunda" && h[0].castle().plan == "rotunda"
+    assert h[1].problem() == "" && h[1].plan == "" && h[1].castle().plan != "rotunda"
+    assert h[2].problem().contains("There is no plan 'star'") && h[3].problem().contains("Only a castle has a plan")
+}
 test "what stands in a house at its height stands on its floor" {
     let s = schemas()
     let d = scene.parse("entity ground at=1,0,0\n  mesh box size=40,0.1,40 offset=0,-0.1,0\nentity inn at=3,1,2 yaw=40\n  building kind=inn seed=5\nentity chair parent=inn at=2,0,1\n  mesh box size=0.4,1,0.4\nentity shelf parent=inn at=2,1.2,1\n  mesh box size=0.4,1,0.4\nentity tree at=20,1,2\n  mesh box size=0.4,1,0.4\nentity guest parent=inn at=-1,0,0\n  npc\nentity wreck at=-20,0,0\n  building kind=inn seed=5 breaks=yes\nentity stool at=-20,0,1\n  mesh box size=0.4,1,0.4\n", s)
@@ -665,8 +675,8 @@ test "what a scene's recipes worked out lies beside it, for every one with its s
         let text = "scene all min=-9,-1,-9 max=9,9,9\ninclude rocks.scene\nentity a\n  model file=post.txt\nentity b\n  model file=post.txt with=\"high=2\"\nentity c at=2,0,0\n  model file=post.txt\nentity d of=boulder\nentity e\n  model file=wrong.txt\nentity f\n  model file=lost.txt\nentity g\n  model file=old.glb\n"
         let (file, n) = bake(text, [lib.clone()], 0.0) { name => given(all, name) }
         let shelf = kept.Shelf.read(file)
-        // What takes long of three recipes, and perhaps what is known of their far sides.
-        assert n == 3 && (shelf.len() == 3 || shelf.len() == 4 && !shelf.find(sides_key()).is_empty())
+        // What takes long of three recipes, with the plainer forms of those that have some, and perhaps what is known of their far sides.
+        assert n == 3 && shelf.len() >= 3 && shelf.len() <= 7
         let s = schemas()
         let d = scene.parse(text, s)
         d.link(scene.parse(lib, s))
@@ -718,6 +728,11 @@ test "what recipes name is asked for beside the baked file, and after everything
     l.assets = [Asset { name: "town.scene.baked", ticket: 1 }, Asset { name: "house.txt", ticket: 2 }, Asset { name: "gone.txt", ticket: 3, state: 2 }]
     assert !l.all_named()
     l.assets[1].state = 1
+    assert l.all_named()
+    // A scene of `also` has a baked file of its own, which nothing waits for either.
+    l.assets.push(Asset { name: "shop.scene.baked", ticket: 4 })
+    assert !l.all_named()
+    l.also("shop")
     assert l.all_named()
 }
 fn bare_level() -> Level { Level { world: phys.World.new(), schemas: schemas(), file: scene.Watch.new(""), path: "", places: nav.World.new(), crowd: nav.Crowd.new(), search: nav.Search.new() } }
@@ -1058,4 +1073,30 @@ test "a hero walks as the pull of the world asks" {
         // On the Earth to the last bit, or its motion would not stay what it was.
         if weight == 1.0 { assert h.walker.weight == 1.0 }
     }
+}
+/// A flat yard with a hall in the middle, a bench to the north of it and one to the south.
+fn yard() -> Level {
+    let l = bare_level()
+    let d = scene.parse("scene yard\n\nentity hall at=0,0,0\nentity bench at=0,0,-3.2\nentity seat at=0,0,8 tags=use\nentity stone at=0,0,-3.4\n", l.schemas)
+    l.built = .Some(d.build(l.schemas, { _m => .None }, { _x, _z => 0.0 }))
+    let hall = l.world.add(phys.BodyDesc { shape: l.world.box(math.Vec3.new(6.0, 3.0, 2.0)), kind: .Static, pos: math.Vec3.new(0.0, 3.0, 0.0) })
+    l.things = [Thing { fixed: [(hall, math.Vec3.ZERO, math.Quat.IDENTITY)] }, Thing {}, Thing {}, Thing {}]
+    l
+}
+test "a camera from above does not show a bench behind a hall, and shows the one before it" {
+    provide { std.tasks.PoolTasks } {
+        let l = yard()
+        l.world.step()
+        let above = seq.RigDesc { distance: 14.5, pitch: -0.94, ..seq.RigDesc.new(.Top) }
+        let lost = l.unseen(above, 1.78, math.Vec3.new(0.0, 0.0, 8.0))
+        assert lost.len() == 1 && lost[0].name == "bench" && lost[0].by == "hall" && lost[0].places > 0
+        // Straight from above nothing stands before it, and whoever turns the camera looks round the corner.
+        assert l.unseen(seq.RigDesc.new(.Top), 1.78, math.Vec3.ZERO).is_empty() && l.unseen(seq.RigDesc.new(.Orbit), 1.78, math.Vec3.ZERO).is_empty()
+        // Without perspective too.
+        assert l.unseen(seq.RigDesc { yaw: 0.0, wide: 18.0, ..seq.RigDesc.new(.Iso) }, 1.78, math.Vec3.ZERO).any({ u => u.name == "bench" })
+    }
+}
+test "names of things that are used where they stand" {
+    for n in ["bench", "bench_2", "old_chest", "doors", "inn.door", "sign2"] { assert used(n) }
+    for n in ["doorstep", "stone", "signal", "bedrock", ""] { assert !used(n) }
 }

@@ -76,7 +76,7 @@ test('an empty game on a moon has no air, no meadow and no trees, and only an id
   for (const t of ['a walk on the moon', 'lunar lander with little fuel', 'you explore a small moon', 'moon base survival']) assert.ok(idea.onMoon(t), t)
   for (const t of ['a wolf howls at the moon', 'not on the moon but in a forest', 'a farm under the full moon', 'lunar new year parade']) assert.ok(!idea.onMoon(t), t)
   const plain = files.third['assets/world.scene'], there = onMoon(plain)
-  assert.match(there, /^  sky look=airless weight=0\.165$/m); assert.match(there, /^  stars$/m); assert.match(there, /craters many=/); assert.doesNotMatch(there, /^  (cover|plants|sky look=fair)/m); assert.match(there, /^entity ground\n[^]*?^  terrain size=130 .*\n  vary$/m)
+  assert.match(there, /^  sky look=airless weight=0\.165$/m); assert.match(there, /^  stars$/m); assert.match(there, /craters many=/); assert.doesNotMatch(there, /^  (cover|plants|sky look=fair)/m); assert.match(there, /^entity ground\n[^]*?^  terrain size=130 .*\n  vary$/m); assert.match(there, /^scene world min=-130,-40,-130 max=130,40,130$/m)
   assert.equal(onMoon(files.race['assets/world.scene']), files.race['assets/world.scene'])
   assert.match(idea.answer('you explore a small moon and collect crystals').text, /look=airless weight=0\.165[^]*craters many=/)
 })

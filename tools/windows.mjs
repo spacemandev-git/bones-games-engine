@@ -1,6 +1,6 @@
 // Windows starts programs, no scripts. Imported first by tools/test.mjs and tools/bones, this lets Node start `tools/x.sh` and `tools/bones` there as everywhere else, in this program and
 // in those that it starts: a script runs in the shell of Git for Windows, or with what its first line names. No console window opens. Elsewhere it does nothing.
-import child from 'node:child_process'; import { existsSync, openSync, readFileSync, readSync, closeSync } from 'node:fs'; import { delimiter, isAbsolute, join, resolve } from 'node:path'; import { syncBuiltinESMExports } from 'node:module'; import { pathToFileURL } from 'node:url'
+import child from 'node:child_process'; import { existsSync, openSync, readFileSync, readSync, realpathSync, closeSync } from 'node:fs'; import { delimiter, isAbsolute, join, resolve } from 'node:path'; import { syncBuiltinESMExports } from 'node:module'; import { pathToFileURL } from 'node:url'
 
 if (process.platform === 'win32') {
   const E = process.env, dll = join(import.meta.dirname, '../engine', existsSync(join(import.meta.dirname, '../engine/plat')) ? 'plat' : 'rhi', 'third_party/sdl3/windows/lib'), me = `--import=${pathToFileURL(import.meta.filename)}`
@@ -15,8 +15,9 @@ if (process.platform === 'win32') {
   const starter = (cmd, cwd = '.') => {
     const f = isAbsolute(cmd) ? cmd : resolve(String(cwd), cmd)
     // Straight to the compiler: names of tests hold signs that a shell would have to be told about, and tools/blood has no slots to count here.
+    // By its real path, for a game outside the engine reaches it through a link (agent/place.mjs).
     // A test may have put a stand-in of its own there: that one runs as it is.
-    if (f === join(import.meta.dirname, 'blood') && first(f) === 'sh' && /BONES_SLOTS/.test(readFileSync(f, 'utf8'))) return ['blood']
+    if (existsSync(f) && realpathSync(f) === join(import.meta.dirname, 'blood') && first(f) === 'sh' && /BONES_SLOTS/.test(readFileSync(f, 'utf8'))) return ['blood']
     if (/^(\/usr)?\/bin\/(sh|bash|env)$/.test(cmd)) return [cmd.split('/').pop()]
     if (!/[\\/]/.test(cmd) || /\.(exe|com)$/i.test(cmd) || existsSync(f + '.exe') || !existsSync(f)) return [cmd]
     const by = first(f); return by ? [by === 'node' ? process.execPath : by, f.replaceAll('\\', '/')] : [cmd] }

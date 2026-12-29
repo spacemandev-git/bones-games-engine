@@ -15,7 +15,7 @@ The first command makes the whole game. Or take `tools/bones new cold_store --ki
 ## What the playtester is told
 It cannot guess a solution. `Game.tell` says at the start of a round what to press for every level:
 - `g.k.agent.goal("level 1", solved)`: what must be reached, said every tick.
-- `g.k.agent.note("level 1 by", "wait 2s, press again, press right")`: how. The goal's name and `by`, then input as for `--play`, with the names of `k.bind` for keys. First what lays the field out anew, for it tried other keys. Its seed is always 1.
+- `g.k.agent.note("level 1 by", "wait 2s, press again, press right")`: how. The goal's name and `by`, then input as for `--play`, with the names of `k.bind` for keys. First lay the field out anew. The tester's seed is always 1.
 - What is clicked needs a key too, such as a cursor moved by the arrows.
 
 ## Another game of moves
@@ -29,13 +29,13 @@ Keep `Field`, `Field.play`, `Field.end`, `past` and `ask`. In place of `yard` pu
 `tools/bones guide mechanic NAME` prints a rule with its example: `deck`, `turns`, `offer`, `push`, `rewind`.
 
 ## The ten changes
-- **Hero** `0x2f7fd6` → `0xd6503a` changes the coat.
+- **Hero** `0x2f7fd6` → `0xd6503a`.
 - **Place** `#.@x._#` → `#@x~~_#`: a crate slides on ice. `way: "rr"` → `way: "r"`: each level says how it is solved.
 - **Light** `mouse_look: false,` → `sun: 24.0, mouse_look: false,`.
 - **Camera** `pitch -64 wide 9` → `pitch -54 wide 10`.
-- **Goal** `mine * 4 <= least * 5` → `mine <= least + 10`: when there are two stars.
+- **Goal** `mine * 4 <= least * 5` → `mine <= least + 10`: two stars.
 - **Foes** `if f.yard.held() { return .Won }` ↓ `if f.moves >= 60 { return .Stuck }`: moves run out.
 - **Words** `Push every crate onto a plate` → `Put the cold store in order`. `The red crate can never move again: take a move back` → `No way on from here: take a move back`
 - **End** `"All solved"` → `"The store is in order"`.
 - **Sound** `("fit", "soft bright bell")` → `("fit", "small brass bell")`.
-- **Keys** `app.KEY_Z` → `app.KEY_Q` takes back.
+- **Keys** `app.KEY_Z` → `app.KEY_Q`.

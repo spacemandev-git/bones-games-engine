@@ -44,28 +44,43 @@ fn Ladder.pick(l: Ladder, v: View, ball: Ball, detail: f32) -> u8 {
     k.to_u8()
 }
 fn Ladder.ball(l: Ladder, m: math.Mat4) -> Ball { Ball { at: m.transform_point3(l.centre), radius: l.radius * largest_scale(m) } }
-/// The step every instance of a herd shows in a view; UNSEEN when it is out of sight.
-fn Lot.levels(l: Lot, h: Herd, g: Ladder, view: Option<View>, detail: f32) -> Vec<u8> {
-    let n = h.count.to_u64()
-    let out: Vec<u8> = Vec.filled(n, 0u8)
-    let .Some(v) = view else { return out }
+/// The step that every copy of the models with levels shows in one view, UNSEEN when it is out of sight. All herds share one list, for there are hundreds of them and a dozen views in
+/// a frame: `at` says where those of a herd begin in `steps`, NONE when none of them is in sight, and `lots` where the herds of a lot begin in `at`.
+struct Chosen { steps: Vec<u8> = [], at: Vec<u32> = [], lots: Vec<u32> = [] }
+fn Chosen.herd(c: Chosen, lot: u64, herd: u64) -> u32 { c.at[c.lots[lot].to_u64() + herd] }
+fn Chosen.step(c: Chosen, lot: u64, herd: u32, who: u32) -> u8 {
+    let at = c.herd(lot, herd.to_u64())
+    if at == NONE { UNSEEN } else { c.steps[(at + who).to_u64()] }
+}
+/// Adds the steps of one herd to `out` and says where they begin. NONE, and nothing is added, when no copy is in sight.
+fn Lot.levels(l: Lot, h: Herd, g: Ladder, view: Option<View>, detail: f32, mut out: Vec<u8>) -> u32 {
+    let (at, n, seen) = (out.len(), h.count.to_u64(), false)
     for c in 0..(n + CHUNK - 1) / CHUNK {
         let (from, to) = (c * CHUNK, std.num.min((c + 1) * CHUNK, n))
         let whole = l.chunks[h.chunk + c]
-        let near = v.sees(whole.at, whole.radius)
+        if view is .Some(v) { if !v.sees(whole.at, whole.radius) { continue } }
+        if at + from > out.len() { out.resize_u8(at + from, UNSEEN) }
         for i in from..to {
             let b = l.balls[h.ball + i]
-            out[i] = if near && v.sees(b.at, b.radius) { g.pick(v, b, detail) } else { UNSEEN }
+            // The ball round one copy is its own.
+            let step = if view is .Some(v) { if n == 1 || v.sees(b.at, b.radius) { g.pick(v, b, detail) } else { UNSEEN } } else { 0u8 }
+            seen = seen || step != UNSEEN
+            out.push(step)
         }
     }
-    g.join(mut out)
-    out
+    if !seen {
+        out.truncate(at)
+        return NONE
+    }
+    if at + n > out.len() { out.resize_u8(at + n, UNSEEN) }
+    if n > 1 { g.join(mut out[at..at + n]) }
+    at.to_u32()
 }
 /// Triangles that are drawn too many rather than begin another draw call for some copies.
 const JOIN_WORTH: u64 = 1000
 /// Copies that lie side by side and show the same step are one draw call. Where few triangles are saved by a coarser step, or by leaving out what is out of sight, between others or
 /// beside them, they come along with the finer ones.
-fn Ladder.join(l: Ladder, mut steps: Vec<u8>) {
+fn Ladder.join(l: Ladder, mut steps: [u8]) {
     // The call so far: where it begins, its step, and what its copies would need by themselves.
     let (from, step, need): (u64, u8, u64) = (0, UNSEEN, 0)
     let i: u64 = 0
@@ -389,6 +404,26 @@ test "a call is begun for as many triangles as it is worth" {
         l.join(mut got)
         assert got == want
     }
+}
+test "all copies of a view have their steps in one list, and models out of sight have none" {
+    let v = View.from(math.Mat4.perspective_infinite_reverse_rh(1.0, 1.0, 0.1), math.Vec3.ZERO, 0.0005, OF_CAMERA)
+    let g = Ladder { steps: [Step { parts: [0], error: 0.0, triangles: 100000 }, Step { parts: [1], error: 0.05, triangles: 10 }], radius: 1.0 }
+    let l = Lot {}
+    // One behind the eye, one before it, and forty in a row of which only the last eight are in front.
+    let rows: [Vec<f32>; 3] = [[5.0], [-5.0], [if i < 32 { 5.0 + i.to_f32() } else { -300.0 } for i in 0..40u32]]
+    for r in rows {
+        let balls: Vec<Ball> = [Ball { at: math.Vec3.new(0.0, 0.0, z), radius: 1.0 } for z in r]
+        l.herds.push(Herd { ladder: 0, count: balls.len().to_u32(), ball: l.keep(balls), chunk: l.chunks.len(), first: [0, 0] })
+        l.add_chunks(balls, 0, balls.len())
+    }
+    let c = Chosen { lots: [0] }
+    for h in l.herds { c.at.push(l.levels(h, g, .Some(v), 1.0, mut c.steps)) }
+    assert c.at == [NONE, 0, 1] && c.steps.len() == 41
+    assert c.step(0, 0, 0) == UNSEEN && c.step(0, 1, 0) == 0
+    for i in 0..40u32 { assert c.step(0, 2, i) == if i < 32 { UNSEEN } else { 1 } }
+    // Without a view everything is drawn, as fine as it can be.
+    let all: Vec<u8> = []
+    assert l.levels(l.herds[0], g, .None, 1.0, mut all) == 0 && all == [0]
 }
 test "a coarser level never lies so far before a finer one that it shades it" {
     let l = Ladder { steps: [Step { parts: [], error: 0.0 }, Step { parts: [], error: 0.01, shape: 0.01 }, Step { parts: [], error: 0.1, shape: 0.1 }], radius: 1.0 }
