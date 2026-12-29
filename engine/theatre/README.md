@@ -29,6 +29,7 @@ if st.dub(mut mix, mut tape, film, 0, actors, ground) is .Some(end) { st.spark(m
 - **Names.** A line's name says who plays it: `sound queen` comes from the queen and moves with her, `sound` from nowhere. Actors, `move`
   tracks and spots count. What nobody registered is in `unknown`, one sentence each, once.
 - **Length.** `wind for 19` lasts 19 s (a `looped` sound repeats until then); `bell` plays once to its end.
+- **Recordings.** `st.recording(mut mix, "queen", text, "queen.ogg", bytes, play)?` lets a file say that line, and her mouth moves with it. Give recordings first: `voice` speaks what has none.
 - **Voices.** `say queen` with a text shows it and, once she has a `voice`, speaks it from where she stands; `voice("", …)` reads a plain
   `say`. `mouth` tells how her mouth stands. `shapes` gives weights by name, also for the morph targets of a mesh (`anim.Fit`).
 - **Live music.** `music(name, song, change)` plays a song by its own instruments; the cue of the next song leads over in time, and

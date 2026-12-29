@@ -26,7 +26,7 @@ Two of these at once? Make the game first, alone and small. One thing cannot wai
 
 ## Find or get the engine
 
-Games live inside an engine checkout, in `games/NAME`. The checkout is the folder that holds `tools/bones` and `engine/`. Look in this order:
+A game lives in `games/NAME` of an engine checkout, or in any folder with the engine beside it (`tools/bones guide start`). The checkout is the folder that holds `tools/bones` and `engine/`. Look in this order:
 1. The current folder and its parents.
 2. This skill's own real path (follow links): in a checkout it is `CHECKOUT/skills/bones`. A copied skill names its checkout in the file `.installed-by-bones` beside `SKILL.md`.
 3. Ask the user where to put it, then:
@@ -46,7 +46,7 @@ Run every command below from the checkout. Its `AGENTS.md` says in short what th
 
 **When someone describes a game or a change in everyday words**, translate it into mechanics before choosing a template. Run
 `tools/bones guide --idea "a forgiving platformer with heavy hits but no shake"` with a short description of their request, or call MCP `guide` with `idea`.
-Use [the gameplay reference](gameplay.md) for synonyms, combinations and requests the phrase matcher misses. A player who keeps jumping a fraction early needs input buffering.
+Rules said as to a friend are heard too, "enemies only move when I move": the answer has them under "What you asked for, as rules", and `tools/bones guide mechanic NAME` prints one whole with a tested example. Use [the gameplay reference](gameplay.md) for synonyms, combinations and requests the phrase matcher misses. A player who keeps jumping a fraction early needs input buffering.
 A player who jumps just after leaving a ledge needs coyote time. Fast shots passing through doors need a sweep. Pick only techniques that address the request.
 
 For 3D lighting run `tools/bones guide lighting --short`. For requested baked or mixed light, place static geometry and emitters first, mark moving or switchable pieces `tags=no_bake`, then run `tools/bones scene bake` and connect the resulting file to the scene's `sky`. Rebuild it after changing static content. This bakes indirect light in a fixed volume. Explain that distinction when someone asks for UV lightmaps or fixed shadows. Keep moving lights live, choose `gi.Gi` when their bounce must move too, and compare native and browser pictures. Check a moving receiver and the edge of the lit space.
@@ -76,7 +76,7 @@ walking hero. `tools/bones guide` lists short guides by topic; `docs/RECIPES.md`
 Your first Bones game? The checkout's `docs/FIRST_GAME.md` builds a complete one in five steps: rules with tests, sky, effects, sound, HUD, a win and a loss, without threads.
 
 Work in this order, and keep the game running at every step:
-1. **One sentence**: who is the player, what do they want, what is in the way, how do they win. Unclear? Ask the user one question, not five.
+1. **One sentence**: who is the player, what do they want, what is in the way, how do they win. [What makes it a game](play.md): read it before you write rules. Unclear? Ask the user one question, not five.
 2. **Rules with boxes.** `tick` at 60 Hz, goals, markers and controls told to the agent link. Rules in their own file, without window or graphics, can be tested in a second: `tools/bones test my_game`. Playtest until every goal is reached.
 3. **The look.** Light and sky first, then ground, then models, then effects. One change, one picture.
 4. **Feel.** Camera, sound, particles, menus.
@@ -97,7 +97,7 @@ games/NAME/assets/          files it loads, if any
 - **Rules in `tick`, pictures in `frame`.** `tick` runs exactly 60 times a second and decides everything. `frame` draws the result and decides nothing.
 - **Deterministic**: no clocks, no unseeded randomness, no `Map` iteration order in rules. The same input then gives the same game natively, in a browser, in replays and over the network.
 - **Observable**: `agent.player`, `goal`, `marker`, `control`, `entity`, `probe` for everything worth checking. Without goals the playtester can only look for crashes.
-- **Fair to the playtester**: after a win or a loss a key that you declared with `control` must start again, or it reports a soft lock. It walks straight to its goals and cannot flee or fight: offer a setting that takes the danger away, `app.env("CALM") is .Some(_)`. The tester uses it by itself when a goal is missed without it; all games of `bones new` have one where they can be lost.
+- **Fair to the playtester**: after a win or a loss a key that you declared with `control` must start again, or it reports a soft lock. It walks straight to its goals and cannot flee or fight: offer a setting that takes the danger away, `app.env("CALM") is .Some(_)`. It is for the tester alone: never take the danger out of the game for it. The tester uses it by itself when a goal is missed without it; all games of `bones new` have one where they can be lost.
   It starts the game some 20 times, so let that setting shorten `init` too. `agent.player` wants the yaw in which "forward" walks: the camera's, when the keys follow the camera.
 - **Order of a frame**: tick → report → sky → `Frame.begin` → uploads → compute → shadows → opaque → late → `finish` → UI → submit.
 - **Gamepads** play a kit game without your doing. Name controls with `k.keys("jump")`, never as "A"; `k.shake("hit", 1.0)` shakes; `tools/bones playtest NAME --pad` proves that a pad alone reaches the goals. Not tried with real pads yet (`docs/CONTROLLERS.md`).

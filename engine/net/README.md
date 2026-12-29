@@ -53,6 +53,8 @@ for h in s.ball(uid, late, at, 3.0) { .. }              // all within a radius: 
 - The price: somebody can be hit who has just stepped behind a wall. A smaller `recall` softens it, and those on slow lines must then aim ahead.
 - Walls are yours: end `to` where they stop the shot. Things that move and stop shots want a `hull` too. `Place.turn` turns boxes. A shot also meets what is hidden from the shooter.
 
+**Walking with clicks** where the server decides (`path.blood`): `net.Path` on the server, `net.MyPath` in the player's game, and one function of yours that finds the way, the same on both sides. One's own figure sets out with the click, and what the server corrects fades. `tools/bones new NAME --kind world --walk click` is a town with it. `client.settled()` says that every input has been answered.
+
 **What only some may know** (`veil.blood`).
 ```blood
 shape: net.Shape.of([net.Field {}, net.Field {}, net.Field { to: .Owner }, net.Field { to: .Group }, net.Field { to: .Key(3) }])
@@ -158,9 +160,9 @@ Replication, `net_bench`: 50,000 things on 1,700 x 1,700 m, everybody walking, r
 | 2,000 spread out; in the square | 15, 9.1; 29, 22 ms | 245; 898 | 28; 89 KB |
 | 4,000 spread out; in the square | 18, 13; 47, 38 ms | 250; 910 | 28; 106 KB |
 
-Shots by the shooter's screen, 1,000 players, 200 shots a tick: 0.38 ms on one thread, 1.9 MB. At 50 to 200 ms and 2 % loss 99.3 % and more of those count that were on target on the screen, and under 0.4 % of those beside; 99.0 and 0.6 % with a snapshot in every second tick only. Two of eight numbers hidden: 4 % more work a tick, no more bytes ([how it was measured](../../notes/next/net/fair.md)).
+Shots by the shooter's screen, 1,000 players, 200 shots a tick: 0.38 ms on one thread, 1.9 MB. At 50 to 200 ms and 2 % loss 99.3 % and more of those count that were on target on the screen, and under 0.4 % of those beside; 99.0 and 0.6 % with a snapshot in every second tick only. Two of eight numbers hidden: 4 % more work a tick, no more bytes ([how it was measured](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/notes/next/net/fair.md)).
 
-On one thread the first two take 21 to 24 and 27 to 31 ms; the version before took 84 to 92 and 96 to 100 ms, with 827 bytes. A client reads a snapshot in 14 to 25 us with 220 in view and in 42 to 103 us with 420.
+On one thread the first two take 21 to 24 and 27 to 31 ms. A client reads a snapshot in 14 to 25 us with 220 in view and in 42 to 103 us with 420.
 500 in one square with 1,000 bytes, 80 ms and 1 % loss: what a client has of its neighbours is 0.6 ticks old on average, 10 at most. Somebody who comes into a crowd sees the nearest first and the last a few snapshots later.
 [`net_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/net_demo) of v0.4.0 at 1920x1080: 1.1 ms GPU for the whole frame, shadows included, on an M4 Max at full clock (measured as in `engine/gfx/README.md`).
 
@@ -190,7 +192,7 @@ s.receive(now, packet)                                      // each packet that 
 for m in std.mem.take(mut s.mail) { .. }                    // m.call, m.data, m.reliable
 s.tell(call, data, true)                                    // reliable: once, in order. false: with the next flush or never
 s.flush(now, mut out)                                       // once per frame or tick: send all of `out`, each up to 1200 bytes
-if s.state is .Closed(why) { .. }                           // a sentence for the player
+if s.state is .Closed(why) { .. }                           // a sentence for the player; `s.number` says it in a number, for a text of your own
 ```
 How a server sorts packets to its sessions, and how a player comes back after a break or from another address, stands in [engine/realm/INSIDE.md](../realm/INSIDE.md).
 Getting in takes three questions and answers: a cookie, the keys, then `login` inside the first sealed packet. Long messages are split, lost parts of

@@ -27,6 +27,7 @@ One session packet is one UDP packet, or one binary WebSocket message. Calls fro
 
 | Call | |
 |---|---|
+| 65527 to a player | the number of the no that follows, u16: `Visit.number` |
 | 65528 | the card of a direct line, both ways, reliable; an empty one from the server: there are none here |
 | 65530 | a snapshot, `net.CALL_SNAPSHOT` |
 | 65531 | inputs, `Client.report` |
