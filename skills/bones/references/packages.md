@@ -38,7 +38,7 @@ things that move) and **[packages-play.md](packages-play.md)** (people, sound, i
 | Saves, replays, actions, guards, quests | `logic` |
 | Turning back time, turns, curses, luck, decks, goods, votes: `tools/bones guide mechanic` | `rule` |
 | Sounds from words, engines, music | `mixer` |
-| Menus, bars, text, touch controls; one of 14 themes for all of it: `KitDesc.theme: "Timber"` | `ui` |
+| Menus, bars, text, touch controls; one of 15 themes for all of it: `KitDesc.theme: "Timber"` | `ui` |
 | Text in 34 scripts, from Arabic to Thai: only the call `k.speak()` before `k.show()`. Several languages with a choice in the settings: `k.texts(TABLE)`, `tools/bones words NAME --lang ar`, steps in `tools/bones guide interface` | `ui` (over `letters` and `lines`) |
 | A 2D game; pixel art painted by rule, with palettes and figures that walk | `sprite` |
 | Levels of a 2D game from a text and a seed: roguelike, platformer, cave, farm, island; `tools/bones guide levels` | `gen`, `seed`; from the side with `sprite.Jumper` |
@@ -54,6 +54,7 @@ things that move) and **[packages-play.md](packages-play.md)** (people, sound, i
 | Recorded play as training data | `episode`, used by `tools/bones record` |
 | Tasks, runs and tables: who plays better | `bench`, used by `tools/bones bench` |
 | Programs that play your game or look for faults in it, inside the game too | `pilot`, `tester` |
+| How your game runs and is played at its players', with their yes: `KitDesc.tells`, `docs/TELEMETRY.md` | `telemetry` |
 | Characters with habits and a memory; experimental | `residents` |
 | Mods in a closed box, which nobody independent has checked: hosting them · writing them | `graft` · `nerve` (over `wasm`) |
 | Modules that a game takes in: weather, fishing, your own | `organ`, and the folder `organs/` |

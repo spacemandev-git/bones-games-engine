@@ -8,46 +8,61 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
-Bones 0.10 makes games in the browser of a phone run well, hears rules said in everyday words, and lets people speak.
+Bones 0.10 makes games in the browser of a phone run well, hears rules said in everyday words, lets people speak, and can tell you how your game does at its players'.
 
 **In the browser of a phone**
-- Weak graphics cards get a step below Low by themselves, with a plainer light. `start_third` goes from 36 to 60 pictures a second on an iPhone 15 Pro Max, and from 13 to 21 on an Android phone of the middle class; flat games run at 60 on both. The first visit takes 13 s on that iPhone instead of 28, later ones under a second.
-- The picture reaches under the notch, menus keep clear of it, the screen stays on, and a game goes on the Home Screen with its icon. [What a game must do for a phone](docs/GUIDES.md#phones).
+- Weak graphics cards get a step below Low by themselves, with a plainer light and fewer pixels. `start_third` goes from 36 to 60 pictures a second on an iPhone 15 Pro Max, with a sharper picture, and from 13 to an even 30 on an Android phone of the middle class. Flat games run at 60 on both.
+- The first visit to `start_third` shows its first picture after 5.4 to 6 s on that iPhone, where it took 28 with 0.9, and after 4.4 to 5.4 s on the Android phone. Later visits take about 1 and 4 s.
+- While a game loads, a drop of blood walks along a bone under the word BONES. A picture of yours can stand there, or none.
+- The picture reaches under the notch, menus keep clear of it, the screen stays on, and a game goes on the Home Screen with its icon. `tools/bones phone start my_game --web --system ios` opens a game in the browser of a real phone, and `--follow` brings every save there. [What a game must do for a phone](docs/GUIDES.md#phones).
 
 **Rules in everyday words**
 - `tools/bones guide "a bear runs after me and I hide in a cook's uniform"` answers how such a rule is built, what to settle first, and with a tested example. The new package `rule` holds what such rules need. The [Game Mechanic Mixer](https://davidnorman.dev/game-mixer/) set this off; the entries are our own.
-- `bones playtest` names what makes a game dull, and `bones guide play` has seven questions to ask before a game counts as done.
+- `tools/bones new my_game --kind board`: cards, crates, chess, match three. Every move can be taken back.
+- `bones playtest` names what makes a game dull, and `bones guide play` says what to look at before a game counts as done.
 
 **Voices, tunes, people**
 - `k.say("voices/hello.ogg", "Good evening!", "Mira")` plays your recording, and the lips of who speaks move with it, guessed from the sound.
 - Tunes are texts that you write and change, with voices that come in when danger does; six are ready. Every sound can have several versions.
-- Figures from files keep their levels of detail, take colours of their own, and hold long things in both hands. Creatures of `sculpt` walk.
+- Figures from files keep their levels of detail, take colours of their own, and hold long things in both hands. Creatures of `sculpt` walk, and its heads blink, talk and show feelings.
 
-**Worlds**
+**Worlds and screens**
+- Seen from above, roofs and walls open round the hero (`k.reveal`), and people behind something show as an outline (`behind = .Outline`).
 - A moon has no air and little weight: dust flies in arcs and people lope. Its craters have all ages.
 - Castles and dungeons have round towers, galleries and courts: the word `grand`.
+- `theme: "Hush"` is a quiet look for menus, words without plates. `k.saved = true` puts Continue on the title.
 - A shared world can be walked with clicks, its server packs into one small file, and players come in with the account of your own site.
+
+**How your game does out there**
+- `KitDesc.tells` names your own address and all that may be sent there: speed, rounds, your own events, and that a game broke off. Players are asked once and may say no. Bones sends nothing unless you give an address and the player says yes, and nothing ever comes to us: [telemetry](docs/TELEMETRY.md).
 
 **Making a game**
 - F2 in a running game, and you move things by hand; the scene file follows.
-- A game may live in any folder, with one engine for many. `bones feature add my_game shop` gives each feature a file of its own, so several agents can work on one game at once.
+- A game may live in any folder, with one engine for many. `bones feature add my_game shop` gives each feature a file of its own, and `bones team` and `bones join` let several agents work on one game at once.
 - Menus and dialogs speak to screen readers in browsers, without a line in your game.
-- An edit of a scene, a screen or a sound builds nothing any more, and `bones go` does its parts side by side.
+- An edit of a scene, a screen or a sound builds nothing any more, and `bones go` does its parts side by side, with quick builds.
 
 **What you have to do**
-- Build your game again and upload all files together: [UPGRADE.md](UPGRADE.md) has every step, with before and after.
+- Build your game again and upload all files together. [UPGRADE.md](UPGRADE.md) has every step, with before and after.
+- Browser builds refuse Clang and LLD 23.1.0 to 23.1.7, which can make wrong code. Take 23.1.8 or newer, and publish again what was built with one of those.
 - A link to a game for players sets only how it looks, an invitation, and what the game names in `web_settings`.
+- `k.burst` is one event now: a fire that shall go on starts with `k.emit`. A notch of the wheel is 1 on every machine.
 - 15 older looks of people and animals are gone, and some names that nothing used. `tools/blood check` finds them.
 - A server that does work before `realm.serve` puts it into `realm.prepare() { … }`. Now it warns; from 0.11 on it does not start without.
 
 **How fast it is**
 - Houses, things and ground are drawn plainer far away: `start_third` has half the triangles, and nothing changes near by.
-- Browsers without WebGPU are asked for less than half the calls. People are posed only for the pictures that are shown.
+- Browsers without WebGPU are asked for less than half the calls, and 3D games start there on phones with a Mali card. People are posed only for the pictures that are shown.
 - A browser build is one file for both visits; the second one no longer downloads another.
 
-**Repaired**: plants could hang the graphics card of an iPhone 15 Pro or a Mac with an M3 in Safari, black rows on phones with a Mali card, Firefox without sound for a whole visit, a click on steep ground that ended metres beside what one sees.
+**Repaired**: plants could hang the graphics card of an iPhone 15 Pro or a Mac with an M3 in Safari, black rows on phones with a Mali card, an Android app that ended when one left it by the home button, Firefox without sound for a whole visit, a click on steep ground that ended metres beside what one sees.
 
-**What it cannot do**: consoles. A village in 3D does not reach 60 pictures a second on a phone of the middle class. Native games say nothing to screen readers. Lips meet about half of the closed sounds m, b and p. Two phones were tried, no others. The [list](skills/bones/references/limits.md).
+**Known limits**
+- No consoles. Two phones were tried, no others. A village in 3D does not reach 60 pictures a second on a phone of the middle class, a phone that grows warm gives less, and the first visit to one takes four to six seconds. As an app, games on phones were not measured again but for their start.
+- Lips meet about half of the closed sounds m, b and p. Screen readers get nothing from native games, and no real one was tried in browsers.
+- The last letter of telemetry is a good try and no promise. It was tried on Linux, in Chromium and in part in Firefox.
+- Several agents at once were tried in one game: they were a third faster, cost twice as much and made the worse game. Use them for features that share nothing.
+- The [list](skills/bones/references/limits.md) has the rest.
 
 ## [0.9.0] - 2026-12-29
 
@@ -272,7 +287,7 @@ Bones 0.9 brings games to iPhone and Android, gives people faces, and makes a sc
 - `bones vfx review`, `describe` and `refine` say what is wrong, the worst first, each with a sentence for `refine` that mends it: burnt out to white, a pool of light wider than the effect, popping in or out, too small, gone by moonlight, matter that shines by night, a loop that is long empty. `bones vfx faults a,b,c` says only that.
 - `vfx.Effect.describe_from`, `Vfx.recast` (another effect in the place of one that plays), `Studio.review`, `Studio.complaints`, `avi_of`.
 - **Effects in browsers without WebGPU**: fire, smoke, explosions, sparks, trails, debris, marks on the ground, lightning, slashes and shock waves show there as with WebGPU, all presets and those of the library, by day and by night and in the drawn styles. The processor moves the particles, the same shaders draw them. A game changes nothing for it. Before, such players saw games without most particles.
-- `?gpu=webgl2` in the address, or `BONES_GPU=webgl2` natively, shows it on any machine. `notes/next/effects/web` has pictures of both ways and says how to measure the cost.
+- `?gpu=webgl2` in the address, or `BONES_GPU=webgl2` natively, shows it on any machine. [These notes](https://github.com/spacemandev-git/bones-games-engine/tree/v0.9.0/notes/next/effects/web) have pictures of both ways and say how to measure the cost.
 - Browsers without WebGPU: `?BONES_PROFILE=1` in the address shows what the graphics card took for each pass with WebGL2 too, where the browser has a clock for it (Chrome and Edge have); Ctrl+Alt+P in a game that runs already does not, for the clock is asked for when the card is opened. `bones.perf()` gives `gpu` and `passes` there as with WebGPU. A game itself is told nothing new: `rhi.timing` stays 0 without WebGPU.
 - `node tools/test/webgl.mjs GAME 60 gpu=webgl2 --ways` compares a game on the page and in a worker over WebGL2; the comparison waits for files that are still on their way.
 - `Kit.hit(word, kit.Hit { pos, dir, power, of, who })`: one call that makes a blow, a shot, a blast, a landing or a pick-up felt. In one tick it plays an effect turned along the blow and scaled by its power, bits of what was hit, a lamp, a push of the camera, a sound at that place, the gamepad and a mark on the ground, all weaker from afar, and gives the ticks for which those who take part should stand still.
@@ -336,7 +351,7 @@ Bones 0.9 brings games to iPhone and Android, gives people faces, and makes a sc
 - `net`: `Place.turn`, for boxes that turn.
 - `start_world`: F throws an apple, and whoever it meets on your screen catches it. How many somebody has in the pocket only they are told. Its `VERSION` is 5.
 - `net_bench` takes a number of shots a tick, and two hidden numbers.
-- `tools/net_line` measures what a bad line does to a player: real browsers and native clients in one real `realm`, each over a line of their own that loses, delays and jitters packets or is dead now and then, in a network without root (Linux). What came out for WebSocket, WebRTC and WebTransport stands in [notes/next/net/line.md](notes/next/net/line.md).
+- `tools/net_line` measures what a bad line does to a player: real browsers and native clients in one real `realm`, each over a line of their own that loses, delays and jitters packets or is dead now and then, in a network without root (Linux). What came out for WebSocket, WebRTC and WebTransport stands in [notes/next/net/line.md](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/notes/next/net/line.md).
 - `realm`: `--record FOLDER` writes down what goes into a world, and `--replay FOLDER` plays it again with the same program, without sockets and hundreds of times as fast. If something comes out otherwise, it names the first tick, the thing, the number and both values. Up to a tick with `--replay-to`,
   from the last whole state with `--replay-near`, one thing with `--replay-thing`. Off by default. Never in it: addresses, passwords, keys and tickets; names, words and saved records only with `--record-words`, or where the game says that they are harmless (`World.record`).
 - `realm.World`: `record`, `save` and `load`, all three may be left out. `realm.Replay` plays a recording in a test.

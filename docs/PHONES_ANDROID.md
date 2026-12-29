@@ -2,7 +2,7 @@
 
 `tools/bones phone` makes an Android app of any game: an `.apk` to try at once and an `.aab` for Google Play. What both kinds of phones share, above all the lines of `phone.txt`, is in [PHONES.md](PHONES.md).
 
-**How far it is.** Everything below was tried in Google's emulator with Android 16 on a Mac, with memory pages of 4 KB and of 16 KB. One real phone has run it so far, a Solana Seeker (Dimensity 7300, Mali-G615 MC2, Android 16): the commands work as in the emulator, a flat game is fast, and **a 3D starter is far too slow there**, [see below](#an-emulator-is-not-a-phone).
+**How far it is.** Everything below was tried in Google's emulator with Android 16 on a Mac, with memory pages of 4 KB and of 16 KB. One real phone has run it so far, a Solana Seeker (Dimensity 7300, Mali-G615 MC2, Android 16): the commands work as in the emulator, a flat game is fast, and a 3D starter reaches an even 30 pictures a second in its browser, [see below](#an-emulator-is-not-a-phone).
 
 ## In short
 ```sh
@@ -14,7 +14,7 @@ tools/bones phone log my_game --system android         # what the game and the s
 tools/bones phone stop my_game --system android
 tools/bones phone store my_game --system android       # the .aab for Google Play; nothing is uploaded
 ```
-Everything lands in `build/phone/android/my_game`. A game that runs there also answers `bones state`, `look`, `play` and `log`, as one on the PC does. `--env NAME=value` gives it a setting that it reads with `app.env`;
+Everything lands in `build/phone/android/my_game`. `install`, `start` and `play` make a quick build and send only what changed; `--full` makes what players get and installs all of it. Pictures and touches happen only while the game is in front. A game that runs there also answers `bones state`, `look`, `play` and `log`, as one on the PC does. `--env NAME=value` gives it a setting that it reads with `app.env`;
 only an `.apk` to try listens to that. A game started this way gives its sound to the tool and not to the loudspeaker: to hear it, tap its icon.
 
 A phone with **USB debugging** on is taken as it is. Without one the tool makes an emulator called `bones` and starts it without a window; `adb emu kill` ends it. With several, `--device` names one.
@@ -43,8 +43,7 @@ in seconds. Gradle would add a second build system, a daemon and downloads from 
 - **Older graphics cards** that lack indirect draws or eight storage buffers for a shader get the picture of a browser without WebGPU, with a line in the log. `--env BONES_GPU=small` shows what they will see.
 - **The start picture** (`start_picture`, else the icon, on the colour `start`) stays until the game's own first picture is finished, and after 1.5 s a ring turns below it. In the emulator on a Mac mini M4 it stands 0.2 s after
   the tap. The first picture of `start_third` comes after 14.6 s when every shader is new, that of `start_tiles` after 8.0 s; with shaders the Mac knows already, after 1.9 s and 0.7 s.
-- **Compiled shaders are not kept by the game.** What makes a second start quick in the emulator is the Mac's own memory: with that empty, the same installed game was as slow as the first time. On a phone it hangs on its driver
-  whether the second start is quicker; see [what is missing](#what-is-missing-for-a-quick-second-start).
+- **What the driver compiled** stays between two starts, in the app's `code_cache`, which Android empties with an update of the app or the system (`engine/rhi/native/pipes_android.c`). The log line at the first picture says how many pipelines there were, how long the driver took and how much was kept.
 - **Back**, key or gesture, is Escape: it opens and leaves menus. On the title of `kit` it puts the game behind the other apps, as the home gesture does; `KitDesc.back_leaves: false` keeps it for the game. A game
   without `kit` calls `app.App.leave` where nothing is left to go back to.
 - **Turning.** `orientation landscape` follows the phone to both sides, `any` to all four. The game gets the whole screen, below the camera too; `kit` keeps its interface clear of it, and `app.App.edges` tells how wide that is.
@@ -53,7 +52,7 @@ in seconds. Gradle would add a second build system, a daemon and downloads from 
 - **Emoji** and scripts that no font of the game has come from the system, for games that call `Canvas.speak` or `k.speak()`.
 - **Films** play with what Android has ([video](../engine/video/README.md#what-plays-where)): `.mp4` with H.264 and `.webm`, straight from the package. Tried in the emulator only.
 - **Saves** are in the app's own folder. Google keeps a copy with the player's account, and they go with the app when it is deleted.
-- **Network:** a game built on `net`, or with an address in its [TELLS](TELEMETRY.md), asks for `INTERNET`, others for nothing. To find a room in the same network a phone must hear a call to all, and some switch that off to save power: then let a PC open the room, or use a relay.
+- **Network:** a game built on `net`, one that asks a site (`plat.Ask`), or with an address in its [TELLS](TELEMETRY.md), asks for `INTERNET`, others for nothing. To find a room in the same network a phone must hear a call to all, and some switch that off to save power: then let a PC open the room, or use a relay.
 
 ## Seen on a real phone
 A Solana Seeker (Android 16, Mali-G615 MC2), 28 December 2026, each tried once with `ui_demo`:
@@ -62,7 +61,7 @@ A Solana Seeker (Android 16, Mali-G615 MC2), 28 December 2026, each tried once w
 - **Turning** to both sides: the picture fills the screen both ways.
 - **Several fingers** from `finger 1` and `finger 2` walk and turn the view at the same time.
 - **Sound:** the system lists the game as playing (`dumpsys audio`), through its fast way (AAudio). Nobody listened.
-- **Starts:** a new install starts no slower than the starts after it, three each: `start_third` 7.3 s to the first picture every time, `start_tiles` 2.6 to 2.7 s, `ui_demo` 1.5 to 1.7 s. The very first `ui_demo` on this phone took 7.3 s, once and unexplained: something may be remembered beyond an install.
+- **Starts:** the first picture of `start_third` comes 3.4 s after the first start of a new install (29 December 2026, the middle of several; 6.2 s before several threads made the pipelines).
 - A phone goes dark after its own time, and the tool can wake it but not unlock it.
 
 Not tried there: a call, headphones, a gamepad, rooms, heat over a long time.
@@ -99,31 +98,23 @@ It asks for a password and a name. **Keep the file and the password in two safe 
 read -s BONES_UPLOAD_PASSWORD && export BONES_UPLOAD_PASSWORD
 BONES_UPLOAD_KEY=~/keys/upload.jks tools/bones phone store my_game --system android
 ```
-`BONES_UPLOAD_ALIAS` names the key if it is not called `upload`. Without these a key made on the spot signs the file, its name ends in `-debugkey.aab`, and the store refuses it. That key also signs every `.apk` to try.
+`BONES_UPLOAD_ALIAS` names the key if it is not called `upload`. Without these a key made on the spot signs the file, its name ends in `-debugkey.aab`, and the store refuses it. What you only try is signed with a key of this computer, `~/.config/bones/android-debug.keystore`; an app signed with another one is never taken off by itself.
 
 ## An emulator is not a phone
 It draws with the graphics card of the Mac and sends every call through a narrow pipe. So it does **not** show how fast a game is: the starters reach 18 to 60 pictures a second there, at almost no work of their own. 
 
-**On the Solana Seeker**, a phone of the middle class, 28 December 2026:
+**The app on the Solana Seeker**, a phone of the middle class, with 0.9, 28 December 2026:
 
 | Game | First picture | At the second start | Pictures a second |
 | --- | --- | --- | --- |
 | `start_tiles`, flat | 2.6 s | 2.7 s | 107 to 120 |
 | `start_third`, 3D, at the lowest quality | 7.6 s | 7.3 s | 5 in play, 12 on the title |
 
-The solid things of `start_third` take 54 ms of a picture there, the sky 10. That was 0.9, before the step below Low and its short light. In its browser the same phone shows `start_third` at 21 pictures a second now: [what a game must do for a phone](GUIDES.md#phones). Make a flat game for phones like this one, or try yours on one early.
+0.10 has a step below Low with a short light. In its browser the same phone shows `start_third` at an even 30 pictures a second now; the app was not measured again in play. [What a game must do for a phone](GUIDES.md#phones). Try yours on such a phone early.
 
 Only a real phone can prove:
 the speed, heat and battery; the drivers of Adreno, Mali and Xclipse; fingers instead of their imitation; how sound reacts and what a call or headphones do to it; the rumble of a gamepad; rooms in a wireless network; and the first start.
 Try one phone with a Snapdragon and one with a Mali before you sell anything. In the emulator no loudspeaker was heard either: that sound plays, stops and comes back was read from the system's own table of what is playing.
-
-## What is missing for a quick second start
-Vulkan can hand a program all it has compiled as one file (`VkPipelineCache`) and take it back at the next start. wgpu knows that in Rust, but wgpu-native 29.0.1.1 has no function for it in C, only the name of the feature. Two ways:
-- **In wgpu-native:** three functions in its C API, to make a cache from bytes, to name it in a pipeline and to read its bytes. The clean way, and it waits for a release of theirs.
-- **Here:** `libmain.so` puts itself between wgpu and `libvulkan.so` (the linker's `--wrap=dlsym`), gives every `vkCreate…Pipelines` one cache, and writes that into the app's folder after the first whole picture. Some eighty lines in a
-  file for Android only. The cache holds for one driver and one build of the game, and is dropped when either changes.
-
-Neither can be proved in the emulator, whose driver leaves the compiling to the Mac: so it was measured on a real phone. On the Solana Seeker `start_third` took as long at its second start as at its first (7.3 and 7.6 s), while a game of buttons, `ui_demo`, took 7.3 s once and about 1.5 s ever since. Why is not known yet.
 
 ## What Blood lacks
 For its makers, found with 0.0.26. `--target android-arm64` compiles and links well; `tools/android-cc.sh` does the rest:
@@ -136,7 +127,7 @@ For its makers, found with 0.0.26. `--target android-arm64` compiles and links w
        linux: Link { c_sources: ["native/a.c"] }
    }
    ```
-   the C file is left out without a word, and the end is `ld.lld: error: undefined symbol: probe_which`. `android: Link { … }` gives `Ffi has no field 'android'`. Only `common` counts, and what stands there is linked everywhere.
+   the C file is left out without a word (our own tool therefore takes what stands under `linux`), and the end is `ld.lld: error: undefined symbol: probe_which`. `android: Link { … }` gives `Ffi has no field 'android'`. Only `common` counts, and what stands there is linked everywhere.
    Wanted: `android`, and an error when a target has no link while others do.
 2. **No library as the result.** Android loads a library and calls a function in it. `main` with its `provide { … PoolTasks }` cannot be called by another package or exported, and a function under `@export` cannot give a game its threads.
    Wanted: a way to build `main` as a shared library under a name of one's choice.

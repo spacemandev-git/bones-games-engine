@@ -34,4 +34,5 @@ app.keep(key, maze, plat.Plat.now_ms() - t)                                     
 - **A new build finds nothing of an old one**: the store carries the mark that `tools/build-web.sh` puts behind `host.js`. A page without that mark has no store.
 - **Never in the way**: it is read while the page waits for its graphics card, and written after the start by a worker of its own. A private window, a full disk or a browser that refuses only means that everything is made again.
 - **Limits**: 64 MB for a page, 256 MB for all pages of an address, and never more than a tenth and a fifth of what the browser allows. What three visits did not ask for goes, and then what was used longest ago.
+- What a build makes the same each time and brings sooner than it is made lies in the build already, so the first visit finds it too. Nothing to do; `BONES_BAKE=0` leaves it out.
 - `BONES_KEPT=0` in the address switches it off, and `BONES_HEADLESS=1` too. Programs outside a browser keep nothing yet.

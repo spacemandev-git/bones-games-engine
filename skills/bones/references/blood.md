@@ -88,13 +88,9 @@ fn load(text: str) -> model.Kit needs { std.tasks.Tasks } fails { model.Bad } { 
 
 | Write | Because |
 | --- | --- |
-| `let x = 1.0f32`, then `x += 1.0` | every `let` may be changed; there is no `let mut` |
 | `take(mut coins, p)`, but `world.step()` | free functions name `mut` and `move` at the call; methods do not |
-| `a.to_f32()`, `n.to_u64()` | no casts, no mixed arithmetic; indexes are `u64` |
-| `"${n} of 3"` | strings do not add; `s.push(t)` appends |
 | `v.view_of()` for a `view Vec<T>` | a generic function that takes `[T]` refuses the view itself, such as one from `map.get_view(k)` |
 | `match x { .Some(t) => head(t), .None => head("ab") }` | `head(x ?? "ab")` may not be a function's result when `head` returns a part of its text |
-| `std.f32.min(a, b)`, `x.clamp(lo, hi)`, `x.sin()` | maths is on the value or in `std.f32` |
 | `let h = g.hero` … `g.hero = h` | when a call needs `mut` on two parts of the same struct, take one out, use it, put it back |
 
 ## Services: `needs` and `provide`

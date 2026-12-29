@@ -2,6 +2,9 @@
 
 What fewer games need. The kit itself is in [README.md](README.md).
 
+## Seen from above: what nobody can see
+`level.unseen` lists people, doors, chests and things to pick up that a camera from above or from the side never shows; `bones look` and `bones playtest` say the same. The tag `use` adds any other thing. `behind=outline` in an `npc` block shows that person behind walls. What you draw yourself needs a body in the level's world, or it hides people without a line.
+
 ## Several players at one screen
 `KitDesc.players: 4` is all it takes for the window to be shared: side by side, one above the other on an upright screen, two halves and a wide one, quarters. A game to copy: `tools/bones new NAME --kind split`.
 ```
@@ -51,6 +54,12 @@ if k.camera_image(map) is .Some(i) { k.ui.picture(i, 160.0, 160.0) }  // the sam
 | `vgeo` | **no** | follows one camera, is left out of the others and says so once in the log |
 | organs (`kit.Body`) | yes | they compute once a frame |
 | labels and recordings (`tools/bones record`) | **no** | only while the window has one view |
+
+## Passes of your own
+Instead of `show`, call `open_scene`, `cast_shadows`, `solids`, `clear_things`, `close_scene` with yours between them. What you draw between `clear_things` and `close_scene` finds the finished scene in `bones_scene_color` and `bones_scene_depth`. If you draw nothing there and nothing else reads the scene (frosted or bent glass, water, heat, marks, a shader of yours), `close_scene` leaves that pass out: 1.0 to 1.3 ms less of an M4 at 1080p. If what you draw there only blends over the scene and reads none of it, call `k.sheer(c)` right after it: then it counts as nothing.
+
+## The view of the title
+`k.follow` and `hero.film` turn slowly about the hero there, beside the words; `k.over` without rows shows the round's time and the best one. The kit tries views from all sides, low and high, and takes the one with most of the place in it: what is large or alone of its kind, people, rivals; not hidden, not cut off, with light from the side. A `Hero` is drawn turned to it, and nothing of the game changes. To choose yourself, put `entity title at=6,3,9` with `camera target=0,2,0 fov=45` into the scene, or set `k.front` to a `gfx.Camera`: that is the title then, and the end still looks for itself. A game that sets `k.view` itself keeps its camera.
 
 ## Things that can be pointed at, and a pause of your own
 With `KitDesc.right_button: true` a finger that rests for half a second is the right mouse button too.

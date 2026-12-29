@@ -76,6 +76,7 @@ fn surface(in: SurfaceIn) -> Look {
 }
 ```
 
+- A mesh that is out of sight is left out. A shader that moves points says how far it moves them, `// @reach 1.2` in metres of the mesh; without that line its mesh is always drawn. A `param` is cut to a range only where it has one: `// @range 0 1`.
 - `SurfaceIn`: `world`, `local` (metres from the mesh's origin), `normal` (the mesh's, facing the eye), `view`, `uv` (counts tiles), `pixel`, `time`, `seed`, `tint` (that of the push times the colours of the mesh's vertices, white without any), `front`.
 - `Look`: `albedo` (linear), `rough`, `normal` (in the world), `metal`, `emissive`, `ao`, `clearcoat`, `sheen`, `translucency`, `ior`, `alpha`, `unlit` (1 shows
   only `emissive`), `aniso`, `transmission`, `height`, `curve`.

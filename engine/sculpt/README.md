@@ -33,7 +33,8 @@ Why it is made this way: [ways.md](https://github.com/spacemandev-git/bones-game
 - `cloth tight`, `loose` or `thick` under a part: a net a little too large is laid on the body in the stance of the text and let go. It slides, hangs on belts and boots and folds where there is too much of it. The same text falls the same way; `seed=` is another way, and left is never the mirror of right. Give what lies over it, straps and pads, a `bone=`: then it presses the cloth flat. A patch or pocket without one folds with it.
 - `stance ease`, `watch`, `stride` or `brace`: one foot carries, hips and shoulders lean against each other. The mesh itself stays at rest with its arms out, for clips. In a stance far from the one of the text the folds are those of the first.
 - What hangs more than 3 cm off the body, a skirt or a cloak, follows all that is about as near, so a skirt goes with both legs.
-- `head`, `hair` and `beard` are parts; `face` says whose. Hair is made of locks that lie over each other, not of cards. It is good from a step away; nearer its edge at the temples is dark and hard. The face has no moves.
+- `head`, `hair` and `beard` are parts; `face` says whose. Hair is made of locks that lie over each other, not of cards. It is good from a step away; nearer its edge at the temples is dark and hard.
+- `head eyes=#54482f moves` blinks, talks and shows feelings: after `cast.adopt`, `a.face = anim.Face.of(.Happy)`. A creature gets `eye` lines and `bone jaw … of=head`. `look FILE --face all` shows the faces, `export --shapes` adds the usual shapes for other programs. A sculpted head that others wear needs `down=0.12`; it fits painted, real and low-poly people, but not those with `bones=few`.
 - Example: [traveller.txt](../../library/sculpts/traveller.txt).
 
 ## How it works, and its three interfaces

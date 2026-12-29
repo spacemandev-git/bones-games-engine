@@ -27,6 +27,9 @@ Anybody can write a link, so a build for players takes from its address only how
 
 `game.threads.wasm` is gone: `game.wasm` serves both visits. Take it out of a list of files of your own.
 
+### Every game for browsers: the compiler's tools
+Clang and LLD 23.1.0 to 23.1.7 can make wrong code of a loop, and builds for players refuse them. Take 23.1.8 or newer: `brew upgrade llvm lld` on a Mac, the [release of LLVM](https://github.com/llvm/llvm-project/releases) on Linux, MSYS2 on [Windows](docs/WINDOWS.md#build-on-windows-itself). Was your game built with one of those? Build and publish it again.
+
 ### Names that are gone
 `tools/blood check` finds all of them.
 
@@ -50,15 +53,25 @@ A few more that nothing used stand in the [changelog](CHANGELOG.md) under Remove
 
 | Yours has | What changed | To have it as before |
 | --- | --- | --- |
+| `k.burst` with an effect that goes on, such as `fire` | it is one event: the effect plays for its own seconds and fades | `let f = k.emit("fire", vfx.Place { pos })`, until `k.fx.stop(f)` |
+| `Input.wheel` times a number of yours | a notch is 1 on every machine; on a Mac it was anything from 0.04 to 4 | look once whether your number still fits. `Input.steps` counts whole notches |
+| the `x` of `EV_WHEEL` | above 0 to the right in browsers too | take out a sign that you turned for browsers, or read `Input.wheel_x` |
+| `foliage.Forest.compute` in a frame of your own | it changes the forest | `fn Game.draw(mut g: Game)` where it was `g: Game` |
+| a shader of your own that moves points | its mesh is always drawn, also out of sight, unless you say how far | `// @reach 1.2` in the shader, in metres of the mesh |
+| `cast.from_text(…)?.finish()?` | it takes the steps that nobody took; before, the figure had no body | nothing to do |
+| a file of yours named like a sign of the engine, `assets/coin.png` | the sign is shown; `bones check` says so | another name, or `screens.picture` |
+| `plat.Ask` | it needs `plat.Plat` alone | take `plat.Net` out if nothing else asks for it |
+| a phone's first visit | it begins with the step below Low and climbs within seconds | `KitDesc.lean = false` |
 | `one_sample: true` without `taa` | it did nothing, now it draws one sample a pixel: much faster on phones, thin lines a little rougher | take it out |
 | a weak graphics card | a step below Low comes by itself, with a line in the log | `KitDesc.lean = false` |
 | `look real` with `sex=female` | a woman's face, and `hair crop` parted at the side | `face female=0` |
 | stars, a planet or `sky look=space` in a scene | no grass and small stones by themselves | `cover meadow` on the `terrain` |
 | a text of the interface at more than 100 % | it keeps the letters for reading, and grows only as far as its words have room | nothing to do; look once |
-| lamps of a scene by day | no shadow while sun and sky outshine them | `Light.daylit` below 0 for a lamp of your own |
+| lamps of a scene by day | no shadow while sun and sky outshine them. With `k.frame.lamps_yield = true` after `k.ready()`, as new games have it, no light either, which is quicker | `Light.daylit` below 0 for a lamp of your own |
 | `Level.edit` through an experiment of `agent.variant` | builds for players leave out what edits a running scene | `Level.open_varied`, or `BONES_WITH=tuning` |
 | `bones new NAME`, called from a folder outside the engine | it makes the game there and no longer in the engine's `games/` | call it from the engine's folder |
-| `bones go` before you publish | it plays quick builds, neither small nor fast | `bones go NAME --full` at the end |
+| `bones go` before you publish, `bones phone start` before you measure | quick builds, neither small nor fast | `--full` at the end |
+| an Android app of an older checkout on your phone | trials are signed with one key for the computer | if the phone refuses the new one, take the old app off once |
 
 ### Files made anew
 - **Materials** of `model export --atlas` and `sculpt export` have the name of the model or of your text, no longer `atlas` or `skin`. Code that looks for them by name asks for the new one.

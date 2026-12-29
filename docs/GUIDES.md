@@ -9,10 +9,11 @@ New game: `bones new NAME --kind third` copies a small complete game; `bones hel
 input, sound, menus) and a `kit.Level` read from `assets/NAME.scene`.
 1. Change the world in the scene file (`bones guide scenes`); a running game follows it.
 2. Change the rules in `NAME.blood`: `step` runs 60 times a second, `hud` draws the interface.
-3. `bones go NAME` after every edit: check, tests, playtest and a picture in one. At the end `bones preflight NAME`, and `bones go NAME --full` with the builds that players get.
+3. `bones go NAME` after every edit: check, tests, playtest and a picture in one. It plays the way that won last time first, on quick builds. At the end `bones preflight NAME`, and `bones go NAME --web --full`: a way looked for anew, on the builds that players get.
 4. Is it a game yet? `bones guide play`: a goal, somebody against you, a choice, an answer to every press.
 **In a folder of its own**, with one engine for many games: stand there and call the engine by its path, `/path/to/bones/tools/bones new fox`, then in `fox` `/path/to/bones/tools/bones go`. All commands work there, the name of the game may be left out, and what they make lies in its `build/`. `bones pack fox` makes what you hand out, under `build/release/`.
-**Several agents on one game**, or several features on branches: `bones feature add my_game shop` writes `games/my_game/shop.blood`. All of the feature goes in there: its state, keys, rules, picture and words, with `shop_tests.blood` beside it. Two lines in `features.blood` join it, and Git keeps those of both branches. Its things in the world go into `assets/shop.scene`, which `g.level.also("shop")` in `.Open` adds; never into `world.scene`, where two branches would meet. For games made with `--empty` for one player; the command says what to add to another.
+**Several agents on one game**, or several features on branches: `bones feature add my_game shop` writes `games/my_game/shop.blood`. All of the feature goes in there: its state, keys, rules, picture and words, with `shop_tests.blood` beside it. Two lines in `features.blood` join it, and Git keeps those of both branches. Its things in the world go into `assets/shop.scene`, which `g.level.also("shop")` in `.Open` adds; never into `world.scene`, where two branches would meet. For games made with `--empty` for one player; the command says what to add to another. `bones ui add` then writes into `features.blood` as well: the things are in `g.features.bag`, the screens in `g.features.screens`.
+**A team**: in the folder of the game, a Git repository, `bones team 5` makes five checkouts beside it. Each agent works in one and commits; `bones join` in the game's own folder merges them, and a branch whose names, keys, sounds or things of a scene the game has got meanwhile stays out, with both places. Change it there, commit, join again; `bones team --remove` clears up. A team is for features that share no thing, no key and no place on the screen. What they share goes into the game first: `bones team wishes.txt`, with a line `shop: what it does` for each, says what that is. In our one trial five agents were a third faster than one, cost twice as much and made the worse game.
 `bones api --find "shake the camera"` finds a call by what it does, `bones api gfx.Batch` explains one type.
 
 ## gameplay
@@ -33,7 +34,7 @@ bones scene bake GAME --center 0,1.6,0 --spacing 0.75 --cascades 2 --save games/
 ```
 Add `bake=room.bgi bounce=1` to the existing `sky` block, or put `sky bake=room.bgi bounce=1` under a lighting entity. Restart the game when replacing the bytes. Check `bones scene view GAME` and walk past the volume edge. A missing file falls back to sky. Native and WebGPU share the file. Each cascade adds 6 MiB.
 For moving lamps keep direct lights and shadows live. For changing indirect light choose `gi.Gi` and measure GPU time. Use `sun width=3 contact=0.3` for softer sunlight and fine contact shadows. Try `sky roofs=0.9 ao=0.9 ao_radius=0.6` for cheaper interiors with sky lighting. Use `light rect` for panels, `light spot` for a torch, `light point lumen=800 kelvin=2700` for a warm bulb. Supply a type C profile with `ies=lamps/down.ies`. For a sprite game see `bones guide 2d`.
-Lamps that the sun outshines throw no shadow by day, by themselves in a scene. For a lamp of your own in the open say `daylit: 1.0` (`gfx.Light`). `k.frame.lamps_yield = true` in `setup` also takes their light by day: cheaper, but the faint glow on walls beside them goes. `k.env.cracks = true` darkens cracks and joints of bricks and rock as the sun sinks; not on phones or in WebGL2.
+Lamps that the sun outshines throw no shadow by day, by themselves in a scene. For a lamp of your own in the open say `daylit: 1.0` (`gfx.Light`). `k.frame.lamps_yield = true` in `init`, as new games have it, also takes their light by day: cheaper, but the glow under them goes until evening. `k.env.cracks = true` darkens cracks and joints of bricks and rock as the sun sinks; not on phones or in WebGL2.
 
 ## 3d
 packages: kit
@@ -241,6 +242,7 @@ Not only people: "frog man in a cloak" has the head of an animal (`animal_head k
 Change a line of the recipe and draw again: nothing is built. A slip is answered with its line and the nearest word.
 The player: `kit.Hero.cast(mut k, mut world, "knight", cast.Options { height: 1.75, without: ["sword"] }, at, yaw)`. Your own text goes through `cast.from_text`. In code without kit: `cast.make`, then `cast.Actor`. All moves of `anim` work on all of them.
 A move that goes on until told, such as sitting: `loop FROM TO` in the head of its recipe, and `actor.stop` lets it end; `gaze off` there leaves head and eyes to the move. Something long in both hands: `a.both = .Some(cast.BothHands {})`, then `a.lead("0 at 0.1 1.1 0.3 up 0.2 0.9 0.4; 1 rest")?` while a move plays.
+A person who comes later, after a title without anybody: `k.expect("witch", looks)` in `init`, and nothing stops when they come. In a game seen from above: `hero.look.behind = .Outline` shows them behind walls, with another `line` for foes, and `k.reveal(hero.at(k.alpha()), 3.0)` right after `film` opens roofs and walls round them. Give what you draw yourself a body in the level's world, or it hides people without a line.
 Whoever speaks: `bones guide voices`.
 From the first figure to a hero, step by step: `docs/CHARACTERS.md`; every word with its range: `docs/CHARACTER_WORDS.md`.
 
@@ -253,6 +255,7 @@ bones vfx refine NAME --say "longer sparks" --save FILE.vfx
 bones vfx review hit_impact    --game, --style cel, --film x.png
 ```
 Once `k.effect("hit", "the sword hits metal")`, then `k.burst("hit", pos)`. In a scene: `effect name=fire`.
+`burst` is one event: a loop such as fire plays for its own seconds and fades. What goes on: `g.flame = g.k.emit("fire", vfx.Place { pos })`, until `g.k.fx.stop(g.flame)`.
 Good: half a metre, brightest in 3 frames, over in 0.4 s, white only in the core. Bad: "huge white explosion": it hides who was hit.
 A shot that flies and arrives, in a kit game: `k.shoot("bolt", from, to, 20.0)`, then each tick `for a in k.fx.arrivals() { k.burst("sparks", a.at) }`. Marks and signs: `even yes` for `meshes`, the looks `disc hoop dashes square cross arrow`, or a picture of yours (`k.fx.add_picture`, then `picture N`). `shadow no` keeps dust from throwing any. On a torch in a hand: `k.fx.carry` once a picture.
 Without air, as on the Moon: `stage airless` to review it, `sky look=airless` in the scene to have it.
@@ -322,7 +325,7 @@ about: land from words
 ## towns
 packages: town
 about: houses, villages, cities
-`bones town look "timber river village with a chapel and a market"`. Single houses in a scene: `building kind=inn style=timber`; people can walk in. With `breaks=yes` it can be shot to pieces, blown up and burnt down. A castle with a round great hall and a throne: `castle plan rotunda style stone seed 3` as a line of a town's recipe, or `town.House { kind: "castle", plan: "rotunda", .. }`.
+`bones town look "timber river village with a chapel and a market"`. Single houses in a scene: `building kind=inn style=timber`; people can walk in. With `breaks=yes` it can be shot to pieces, blown up and burnt down. A castle with a round great hall and a throne: `building kind=castle plan=rotunda style=stone seed=3`. The plans are court, ring, wall, gate, double, spur and rotunda; without one the seed picks among the first six.
 
 ## figures from files
 packages: cast, gltf
@@ -383,6 +386,7 @@ bones sculpt guide                                      the one page to begin wi
 bones sculpt look build/knight.txt                      eight pictures, and what is wrong with its line and the cure
 bones sculpt export build/knight.txt --save build/knight.glb
 bones sculpt export build/knight.txt --piece helmet --save build/helmet.glb      a line `wear helmet …` in the text says which parts
+bones sculpt look build/sage.txt --face happy,talk,blink      its face in these moods; `export --shapes` adds the usual shapes for other programs
 bones sculpt export build/knight.txt --exact --save build/knight.glb      maps as PNG to paint on, nearly twice the bytes
 bones sculpt export build/knight.txt --for web --save build/knight.glb      for a page: a third of the bytes; --map 2048 for what is seen from within a metre
 bones sculpt export build/knight.txt --piece all --save "build/knight_{piece}.glb"      every piece of armour a file
@@ -390,6 +394,7 @@ bones sculpt look build/knight.txt --view 35:30 --beside ref.png      from the p
 ```
 - **States in one text**: `param wreck=no`, `if wreck` with lines below it, `make crashed wreck=yes`; then `--with crashed` for `look` and `export`. `use pod` puts another text before this one.
 - **What the game paints or needs to find**: `mat accent #b03418 dye` stays a material of its own, `clear=0.5` is glass, `point muzzle at=(0,1.2,-0.8) to=(0,1.2,-2) bone=hand_r` an empty node: `anim.Acting.at(own, model, "muzzle")`.
+- **Faces live**: `head eyes=#54482f moves` blinks, talks and shows feelings; a creature gets eyes with lids by `eye eyes gold (0.09,0.34,-0.16) r=0.03 look=(1,0,-0.3)`. In a game, after `cast.adopt`: `a.face = anim.Face.of(.Happy)`. As a worn head it fits all but people with `bones=few`.
 - **Creatures move**: `bone` lines, one `leg` line for each pair, one `gait` line; the ground passes at stride / (duty x time) metres a second. `clip attack 1.1` with moments below it is a blow: `bones sculpt look x.txt --clip "attack 0.5"`. `anim.Own` plays them by name.
 
 Walls, windows and gates that fit each other, on one set of maps: a line `module` for each, as in `library/sculpts/masonry.txt`; a scene takes one with `model file=masonry.glb part=window`. Ground that fits itself: `tile=1.2,1.2`, as in `library/sculpts/ground.txt`.
@@ -463,7 +468,7 @@ g.screens.open(mut g.k, "shop")                  // from your rules; also shut, 
 **Parts**: `text small heading title number "words"` · `icon coin` · `picture map` · `bar health of=max icon=heart tone=danger` · `gauge` · `button "Buy" icon=coin does=buy off=price>coins` · `slot icon={icon} count=n badge=new|better|worse|worn locked=!open faint=used lacks=price>coins wait=left of=10 lasts=share key=1 moves=name drops=name` · `option "Row" picks=chosen` · `toggle slider choice field tabs` with `sets=name` · `table players on=me` with `col "Score" "{score}" right` · `map` · `prompt` · `spring rule space` · `draw name`: a room you fill in Blood, `if g.screens.room(mut g.k, "name") { .. g.k.ui.close() }`.
 **Values**: `{coins}`, `{time:clock}`, `{time:lap}`, `{speed:1}`, `{share:%}`, `{boss.name}`, `{nr}` the row. `if=quest` shows a line only then: `if="coins>=5 and !sold"`. `tip="words"` on any part.
 **Colours** `tone=`: `accent good warn danger quiet`, `common uncommon rare epic legendary`, `#ffcc00`.
-**Pictures**: every `icon=` takes an icon of the engine or a file: `icon=bread` is assets/bread.png. Small ones keep their pixels sharp.
+**Pictures**: every `icon=` takes an icon of the engine or a file: `icon=bread` is assets/bread.png. `coin`, `heart` and the other signs of the engine go before a file of that name: call yours otherwise, or hand it over with `g.screens.picture`. Small ones keep their pixels sharp.
 **Larger sets**: `slot … right=menu over=seen` tells the right button and the pointer: `did("menu")`, `g.screens.over("seen")`. `icon=things:sword` is one part of a sheet, `assets/things.png` with its `.json`. `field secret` hides a password, `field focus` has the cursor when it comes up; `g.screens.write("chat", "line", "")` empties one, `g.screens.choose("bag", "it", 0)` chooses a row. `case=as-written` keeps small letters where a theme writes capitals, `fixed` holds a form in its place.
 **Drawn by you**: `look=orb` on a button, a slot, a window or any box, then `g.screens.look(mut g.k.ui, "orb") { c, own => … }`: only the drawing is yours, keys, touch and focus stay. In code `u.look_last`.
 **Your own part**, used like any other: `part price` on the left edge, its lines below, then `price of=12`, where it says `{of}`.
@@ -561,19 +566,20 @@ packages: ui
 about: widgets that fit every screen
 `k.ui` draws widgets by name, sized in units that fit every screen. `bones state` shows a note `interface` with clipped, overlapping, off-screen, too small or
 low-contrast widgets of the present frame; `bones preflight GAME --only interface` looks at every screen at five sizes.
-**One look for title, menus, counters and end**: `KitDesc.theme: "Timber"`, or Midnight, Parchment, Redline, Meadow, Relay, Lagoon, Brass, Neon, Chalk, Blocks, Comic, Arcade, Plain; each brings its letters, frames, buttons, movements and sounds. Without a name the game gets one that suits it, and a line of the console says which. Your own is a few lines of text in the same field. Letters set free, turned, bent or dancing: `Canvas.free`, `Canvas.letters`.
+**One look for title, menus, counters and end**: `KitDesc.theme: "Timber"`, or Midnight, Parchment, Redline, Meadow, Relay, Lagoon, Brass, Neon, Chalk, Blocks, Comic, Arcade, Plain, Hush (quiet: buttons are words alone); each brings its letters, frames, buttons, movements and sounds. Without a name the game gets one that suits it, and a line of the console says which. Your own is a few lines of text in the same field. Letters set free, turned, bent or dancing: `Canvas.free`, `Canvas.letters`.
 **The pause page**: a world shared with others goes on behind it with `KitDesc.pause: .Runs`; with `.Own` the page is yours: `k.actions.pressed("pause")`, `k.lay_aside(true)`, `k.show_settings()`.
 **What can be done with a thing**: `KitDesc.right_button: true`, then `k.spot(id, box)` each tick for what can be pointed at, and `if k.right_clicked() { if k.under() is .Some(u) { k.offer(u.id, "Old door", ["Open", "Knock"]) } }`; `k.offered()` gives thing and line. A finger that rests half a second is the right button.
 **Players who hear the screen**: in browsers screen readers read every menu made with `ui`, without a line from you. Give a button that is only a picture a name or a `tip=`, and say what only the picture shows: `k.announce("Goal! 2 to 1")`. Native games are silent for readers.
 **Marks in the world**, one line each, in `step`. Each player of a split screen sees them in their part:
 ```blood
 if g.k.prompt_at(feet, chest, "use", "Open") { .. }   // the key and "Open" over the nearest; hold: 0.8 for a long press; every tick
+if g.k.prompt_else("use") { .. }                       // the same key for what has no place, when nothing in reach has it
 g.k.bar_over(head, hp / most, "Wolf")                  // hidden while full
 g.k.number_at(head, 27.0, .Warn, 1.4)                  // once, when it happens
 g.k.marker_at(goal, .Flag)                             // with metres, and an arrow at the edge when out of sight
 g.k.says_at(head, "Halt!")
 ```
-Walls do not hide them by themselves: `if g.level.sees(g.k, head) { .. }`.
+Words that teach: `if !moved && g.k.idle() > 4.0 { .. }`, the seconds since the player last walked, pressed or touched something. Walls do not hide marks by themselves: `if g.level.sees(g.k, head) { .. }`.
 **Abilities**: `g.k.abilities([("fire", ui.Cell { icon: .Flame, wait: left, of: 4.0 })])` in the display: keys, clicks, and buttons at the thumb on phones. A wheel while a key is held: `if g.k.wheel("tools", [ui.Slice { name: "Rope", cell: ui.Cell { icon: .Key } }, ..]) is .Some(n) { .. }`.
 **Cells by hand**: `ui.cell("a3", ui.Cell { icon: .Potion, count: 5 })`, then `ui.tip(ui.Tip { name: "Red potion", says: "Heals 40." })`, `ui.carries("thing", 3)`, `ui.lands("thing", true)`. A whole bag is shorter as a text file: bones guide screens.
 **Several languages**, in a kit game: put a table into a file `words.blood` of the game:
@@ -599,6 +605,9 @@ Fonts arrive after the first frame: `bones look` at tick 0 shows boxes, `bones t
 packages: agent
 about: driving a game, and letting it be tested
 `bones run GAME` keeps a game open; `play "hold W 2s, press Space"`, `state`, `look --camera …`, `time step 60`, `stop`. `bones playtest GAME` plays by itself.
+How it runs on machines of others: write `TELLS`, hand it to `KitDesc { tells: TELLS }`, and call `g.k.tell.event("died", "level=$level")`. Players are asked once, and what `TELLS` does not name is never sent. Look at it with `bones run GAME --tell out.jsonl`, then `bones telemetry read out.jsonl`: `docs/TELEMETRY.md`.
+On Windows `go`, `playtest` and `screenshot` play in the browser build by themselves; a playtest takes one to four minutes.
+Tag with `use` what players must click in a game seen from above: `look` and `playtest` say what the camera never shows.
 Tell it what matters with `agent.goal`, `agent.marker`, `agent.probe`; `docs/AGENTS_GUIDE.md` lists every call.
 
 ## grafts
@@ -753,7 +762,7 @@ about: building for the browser, publishing, and what the web build needs
 `bones screenshot GAME --web` builds and films the browser version and fails on any GPU error. Browsers allow 8 storage buffers per stage and 4 bind groups, want
 `(a & b) << c` with its parentheses, and may run only one thread, on hosts like GitHub Pages always so on a first visit: keep loading light.
 **Settings in a link** count only as far as they change the look (`BONES_QUALITY`, `BONES_STYLE`, `LANG_CODE`), invite to a room, or are named by the game in a remark of its `package.blood`: `// web_settings: ["LEVEL", "SEED"]`. A server or a script never comes from a link; the page says it: `<meta name="bones-set" content="REALM_URL=wss://play.example.org">`. On `localhost` all count; `http://players.localhost:PORT` shows what players get.
-**To start soon**: the first picture waits for the shaders and models that it shows, so show little first, a title before the land. What a scene does not use (lamps with shadows, fog, glass) is left out of its shaders, and what comes later is made behind the game. Pictures of a `.glb` are decoded beside it. What is new in the middle of play, such as a model with a shader of its own, appears a moment later and stops nothing. The second visit finds models, land and people in the browser's store, by itself; `bones playtest GAME --web` and a look at the page with an empty profile show the first. A long start says on the console what it waited for.
+**To start soon**: the first picture waits for the shaders and models that it shows, so show little first, a title before the land. What a scene does not use (lamps with shadows, fog, glass) is left out of its shaders, and what comes later is made behind the game. Pictures of a `.glb` are decoded beside it. What is new in the middle of play, such as a model with a shader of its own, appears a moment later and stops nothing. The second visit finds models, land and people in the browser's store, by itself, and what the game gives to `app.keep` is made when the game is built; `bones playtest GAME --web` and a look at the page with an empty profile show the first. A long start says on the console what it waited for.
 **The loading screen** is there by itself: a drop of blood on a bone, under the word BONES. `app.App.loading("none")` as the first line of `main` leaves it out, `app.App.loading("cover.png")` shows a picture from the game's `assets`; natively too.
 **Without WebGPU** a player's browser draws through WebGL2 by itself, particle effects too; fluids, bounced light and the grass of `foliage` are left out. Look at yours with `?gpu=webgl2` in the address; what it costs: `skills/bones/references/web.md`.
 **To drive the page yourself** over `BONES_LINK`, build it with `BONES_AGENT=1 tools/build-web.sh GAME`: a plain build leaves the package `agent` and its link out. The tools of `bones` build their own copy with it.
@@ -766,20 +775,22 @@ A game of `kit` already has sticks and buttons for the thumbs, keeps clear of th
 1. **Large see-through layers** are the dearest thing: glow, smoke, mist, water one behind the other. Take fewer and thicker ones, and make the glow stronger by the same factor.
 2. **Ground and sky** cost, trees cost almost nothing. Let water look at the scene behind it only where one sees that.
 3. **One sample a pixel**: `KitDesc.one_sample: true`. It took a flying game on an iPhone from 31 to 59 pictures a second; thin bright lines get rougher.
-4. **The step below Low** comes by itself where even Low is too much: one sample, no glow, no shade in corners, coarser clouds, the short light, and an even 30 if 60 are too many. It says so in the log and begins with it the next time. `BONES_LEAN=1` shows it, `KitDesc.lean = false` forbids it.
-5. **The short light**: the sun's shadow takes fewer looks, lamps shine without shadows, wet ground mirrors nothing. A pixel then takes about a seventh of the steps. `BONES_SHORT=1` shows it alone; for a link to players name it in `web_settings`.
-6. **A small first picture**: a title before the land. Safari makes shaders one by one, a large one in most of a second, and the first picture waits only for what it shows. Export models with `--for web`.
+4. **The step below Low** comes by itself where even Low is too much: one sample, no glow, no shade in corners, coarser clouds, the short light, things, ground and blades of grass in their coarser forms sooner, and an even 30 if 60 are too many. A first visit begins with it. It says so in the log. `BONES_LEAN=1` shows it, `KitDesc.lean = false` forbids it.
+5. **The short light** belongs to it: the sun's shadow stays, lamps throw none, nothing is mirrored. `BONES_SHORT=1` shows it on any card.
+6. **A small first picture**: a title before the land. The first picture waits only for what it shows; the build writes down which shaders that takes (`game.first`), so build with `bones` and upload every file. On an iPhone's first visit the loading picture stays until trees and grass stand, 6.5 s at most, and the game waits. Export models with `--for web`.
 7. **Save at every step that counts.** The browser may take the card away: the game gets one last frame with `app.EV_BLUR`, then the page loads anew.
 
-| Measured, 1280x590, Low | iPhone 15 Pro Max, Safari's engine | Android of the middle class, Mali-G615, Chrome |
+| Measured on 29 December 2026, as players get it | iPhone 15 Pro Max, Safari's engine | Android of the middle class, Mali-G615, Chrome |
 | --- | --- | --- |
-| `start_tiles`, all pixels | 60 | 60 |
-| `start_third` | 36 | 13 |
-| `start_third` with the short light | 60 | 21 |
-| first visit to `start_third`, later ones | 13 s, 0.7 s | not measured |
+| `start_tiles`, pictures a second | 60 | 60 |
+| `start_third`, a village in 3D | 60, at 1873x864 | 30, at about 1000x450 |
+| `start_world`, 3D with a meadow | not measured | 29, at 881x396 |
+| `start_third`, first picture: first visit | 5.4 to 6 s | 4.4 to 5.4 s |
+| later visits | 0.9 to 1.1 s | 3.7 to 4.4 s |
 
-So a flat game runs everywhere, a village in 3D on a strong phone. Aim at 60 there and at an even 30 on weaker ones.
-**Try it** on the PC first: `bones screenshot NAME --web`, then the page with `?BONES_SIZE=1280x590&BONES_QUALITY=0`. On the phone it has to come over https, or it draws without WebGPU: put the folder of `bones pack NAME` on any host. Look at the densest place, and at night, for five minutes: a warm phone gets slower. To compare, name a word for each switch of yours in `web_settings` and open the page with and without it.
+So a flat game runs on both, and 3D runs with small pictures on the weaker one. Do not promise a first visit under 5 s. Other phones are untried.
+**On a real phone on the cable**: `bones phone start NAME --web --system android` (or `ios`), and the same again after an edit, or `--follow` for after every save. `phone picture`, `play` and `log` take `--web` too. This is a quick build; `--full` is what players get, and what you measure.
+**Try it** on the PC first: `bones screenshot NAME --web`, then the page with `?BONES_SIZE=1280x590&BONES_QUALITY=0`. By a link it has to come over https, or it draws without WebGPU: put the folder of `bones pack NAME` on any host. Look at the densest place, and at night, for five minutes: a warm phone gets slower. To compare, name a word for each switch of yours in `web_settings` and open the page with and without it.
 
 ## puppets
 packages: puppet, sprite

@@ -12,7 +12,7 @@ tools/bones playtest watch_patrol --web
 
 The first command makes the whole game. Or take `tools/bones new watch_patrol --kind top --empty` and apply these ten changes in order. In `games/watch_patrol/watch_patrol.blood`, → replaces text and ↓ adds the next line. Scene means `assets/world.scene`. A written `\n` starts another line.
 
-`move_world()` turns input to match the view. Keep `mouse_look: false`. Use X and Z for the map, Y for height. Adding `wide` removes perspective.
+`move_world()` turns input to match the view. Keep `mouse_look: false`. Use X and Z for the map, Y for height. Adding `wide` removes perspective. `g.k.reveal(g.hero.at(g.k.alpha()), 3.0)` right after `film` opens roofs and walls round the hero; `look.behind = .Outline` shows figures behind everything else.
 
 - **Hero** `anim.HumanDesc {}` → `anim.HumanDesc { head: 1.35, hair: math.Vec3.new(1.0, 0.35, 0.08), shirt: math.Vec3.new(0.02, 0.55, 0.96) }`
 - **Place** Scene `color=#c9835a` → `color=#73849a`

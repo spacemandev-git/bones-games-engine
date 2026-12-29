@@ -383,6 +383,19 @@ A page without an engine writes 4.8 MB in every frame (Chromium 148, Linux, RTX 
 
 So it is the frames that pile up which make a write wait, and Bones [holds those back](../engine/rhi/README.md#what-a-browser-is-sent). It does not join writes by itself: that would cost every calm frame of such a game about 1 ms more. Another busy Linux machine did see 71 to 77 ms in 17 writes of 300 KB where one write took 1, and why is not proven, so write once where you can.
 
+### Thousands of things in the rules
+`phys_bench world`, 10,000 objects, `engine/logic` of 0.9 → 0.10 (75775e8be), 29 December 2026, Linux, Intel Core Ultra 9 285K, one of its 24 cores, busy with other work; microseconds a tick, the middle of five rounds by turns. In the browser build (Node) the gains are alike.
+
+| | |
+| --- | --- |
+| Move everyone (`each2`) | 7.7 → 5.1 |
+| Move the 1 % that have a speed | 4.3 → 0.60 |
+| Replace 1 %, move everyone | 9.3 → 6.6 |
+| Replace 10 % | 11.9 → 11.2 |
+| Move everyone over a list (`with2`) | **16.0 → 17.5** |
+
+So take `each` or `each2` for thousands, not a list. Four million objects need 181 MiB at most instead of 360 (one run each).
+
 ### A picture with little in it
 A small scene used to pay for the whole look: glow, light meter and a last pass were made and drawn although nobody saw them. Since 0.7 a game pays only for what `f.post` shows. Linux, RTX 5090, Core Ultra 9 285K, Chromium 148.0.7778.96 without the
 limit of the screen, 1920x1080, the middle of three by turns, 7a6ddbff left of the arrow and 10d10eca right of it. `instance_mesh` is three.js's example with the same name: heads of 967 triangles, each placed anew in every picture by `mat.Painter`.
@@ -472,7 +485,7 @@ A first visit has a new profile and an empty shader cache. The first picture may
 ### What the engine does by itself
 1. Pipelines are asked for as soon as the game names them, and made beside the building of the world. The first picture waits only for those it cannot do without; what is marked `//#later` is left out until its pipelines are made
    ([engine/rhi/README.md](../engine/rhi/README.md)): leaves, grass, rocks, glass, effects. Ground, figures and words never are. The same goes for what appears for the first time in play.
-2. **Safari and Firefox make shaders one after the other**, so there only those are made that something is drawn with, and the others after the first picture, one at a time. That took the first visit to `start_third` on an iPhone 15 Pro Max from 28.1 to 13.3 s (two runs each).
+2. **Safari and Firefox make shaders one after the other**, so there only those are made that something is drawn with, and the others after the first picture, one at a time. On an iPhone 15 Pro Max the first visit to `start_third` shows its first picture after 5.4 to 6.0 s (three visits, 29 December 2026; 28 s with 0.9).
 3. `vfx` asks for nothing before there is an effect. A game that opens no scene does not compile what draws scenes, effects and ponds: `start_tiles` makes 10 pipelines instead of 66.
 4. The page asks for the game's file beside `host.js` and compiles it while the worker gets its graphics card.
 5. No more than 20 frames with a picture run ahead of the first ones, so a player sees the first moments of a game.
