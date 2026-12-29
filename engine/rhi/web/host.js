@@ -910,6 +910,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   }
   // Sockets: WebSocket to servers, WebRTC to other browsers and games. Handles start at 1.
   // `unseen` looks whether a hidden game needs a clock; a line may open long before the game stands, and the page may be hidden long before that.
+  const sites = new Map, SITE = /^(https:\/\/(\[[0-9a-f:.]+\]|[A-Za-z0-9.-]+)|http:\/\/(localhost|127\.0\.0\.1|\[::1\]))(:\d{1,5})?([\/?][!$-;=?-Z\[\]_a-z~]*)?$/, OURS = /^(host|content-length|transfer-encoding|connection|expect|upgrade|te|trailer|accept-encoding)$/i; let question = 0
   const shut = new Map, sock = h => socks[h], lined = s => { const h = keep(socks, s); unseen(); return h }; let pen = null, unseen = () => {}, came = unseen
   page.on.drop = (name, bytes) => { over.set(name, bytes); drops.push(name) }
   Object.assign(plat, {
@@ -926,6 +927,17 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     clip_set: (p, n) => { page.clip(str(p, n)) }, clip_get: () => -1,
     typing_at: (x, y, w, h) => page.typing_at(x, y, w, h),
     languages: (p, n) => { const s = (navigator.languages ?? [navigator.language]).join(','); return out(s, p, n) },
+    // Questions to a site: plat/ask.blood, with the rules and the numbers of plat/native/ask.c. A browser does not say why a site cannot be reached, so -4 never comes.
+    net_ask: (u, un, m, mn, h, hn, b, bn, most, ms) => { if (sites.size > 15) return 0
+      const a = { state: 0, off: new AbortController }, url = str(u, un), method = str(m, mn), body = bn ? u8(b, bn).slice() : undefined, headers = new Headers, end = n => { if (a.state) return; a.state = n; clearTimeout(bell); a.off.abort(); came() }; sites.set(++question, a); most = Math.min(most >>> 0, 1 << 26)
+      try { if (!SITE.test(url) || !/^(GET|POST|PUT|DELETE)$/.test(method) || body && method === 'GET') throw 0; for (const l of str(h, hn).split('\n')) if (l) { const [, k, v] = /^([\w!#$%&'*+.^`|~-]+): *([ -~]*[!-~]) *$/.exec(l); if (OURS.test(k)) throw 0; headers.append(k, v) } } catch { a.state = -1; return question }
+      if (body && !headers.has('content-type')) headers.set('content-type', 'application/octet-stream')
+      const bell = setTimeout(() => end(-5), ms >>> 0)
+      fetch(url, { method, headers, body, redirect: 'manual', cache: 'no-store', signal: a.off.signal }).then(async r => { if (r.type === 'opaqueredirect') return end(-7); const parts = []; let n = 0
+        if (r.body) for (const from = r.body.getReader(); ;) { const { done, value } = await from.read(); if (done) break; n += value.length; if (n > most) return end(-6); parts.push(value) }
+        a.b = new Uint8Array(n); n = 0; for (const p of parts) { a.b.set(p, n); n += p.length } end(r.status) }).catch(() => end(-3)); return question },
+    net_ask_state: t => sites.get(t >>> 0)?.state ?? -8, net_ask_size: t => sites.get(t >>> 0)?.b?.length ?? 0,
+    net_ask_end: (t, p, n) => { const a = sites.get(t >>> 0); if (!a) return 0; sites.delete(t >>> 0); a.off.abort(); const b = a.b?.subarray(0, n >>> 0) ?? []; if (b.length) u8(p, n).set(b); return b.length },
     net_udp: () => -1, net_port: () => 0, net_wait: () => {}, net_nearby: () => 0, net_addresses: () => 0, net_lookup: () => 0, net_random: (p, n) => { u8(p, n).set(crypto.getRandomValues(new Uint8Array(n >>> 0))) },
     // Firefox holds back every new WebSocket to an address that failed, for up to a minute. So after a failure a plain request asks first whether anybody is there. Where
     // that is not allowed, or a proxy answers for a relay that is away, a WebSocket tries by itself, less and less often.
