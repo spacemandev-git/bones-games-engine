@@ -20,7 +20,7 @@ test('a library tells for which pages it was linked', () => {
 test('the manifest says what the game says, asks for no more than it uses, and a release takes no settings', () => {
   const a = { ...about('start_third'), name: 'Salt & <Sea>', id: 'com.example.salt', version: '1.2', build: 7, orientation: 'portrait' }, m = manifest(a, { debug: false })
   for (const w of ['package="com.example.salt"', 'versionCode="7"', 'versionName="1.2"', 'label="Salt &amp; &lt;Sea&gt;"', 'screenOrientation="userPortrait"', `minSdkVersion="${MIN}"`, `targetSdkVersion="${TARGET}"`]) assert.ok(m.includes(w), w)
-  assert.doesNotMatch(m, /uses-permission|debuggable/); assert.match(manifest(a, { debug: true }), /debuggable="true"/); assert.match(manifest({ ...a, online: true }, { debug: false }), /permission\.INTERNET/)
+  assert.doesNotMatch(m, /uses-permission|debuggable|networkSecurity/); assert.match(manifest(a, { debug: true }), /networkSecurityConfig="@xml\/net"/); assert.match(manifest(a, { debug: true }), /debuggable="true"/); assert.match(manifest({ ...a, online: true }, { debug: false }), /permission\.INTERNET/)
   assert.match(manifest({ ...a, name: '@home' }, { debug: false }), /label="\\@home"/)
 })
 test('steps become input of the system, each at its time', () => {

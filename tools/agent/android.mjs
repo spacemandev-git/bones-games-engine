@@ -53,7 +53,7 @@ export function manifest(a, { debug }) {
   <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true"/>
   <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
   <uses-feature android:name="android.hardware.gamepad" android:required="false"/>
-${a.online || a.asks || a.tells ? '  <uses-permission android:name="android.permission.INTERNET"/>\n' : ''}  <application android:label="${label(a.name)}" android:icon="@mipmap/icon" android:theme="@style/Game" android:appCategory="game" android:isGame="true" android:allowBackup="true" android:hasCode="true" android:extractNativeLibs="false" android:enableOnBackInvokedCallback="false"${debug ? ' android:debuggable="true"' : ''}>
+${a.online || a.asks || a.tells ? '  <uses-permission android:name="android.permission.INTERNET"/>\n' : ''}  <application android:label="${label(a.name)}" android:icon="@mipmap/icon" android:theme="@style/Game" android:appCategory="game" android:isGame="true" android:allowBackup="true" android:hasCode="true" android:extractNativeLibs="false" android:enableOnBackInvokedCallback="false"${debug ? ' android:debuggable="true" android:networkSecurityConfig="@xml/net"' : ''}>
     <meta-data android:name="SDL_ENV.SDL_ANDROID_TRAP_BACK_BUTTON" android:value="1"/>
     <meta-data android:name="SDL_ENV.SDL_ORIENTATIONS" android:value="${turns}"/>
     <activity android:name="${ACTIVITY}" android:label="${label(a.name)}" android:exported="true" android:launchMode="singleInstance" android:alwaysRetainTaskState="true" android:screenOrientation="${turn}" android:preferMinimalPostProcessing="true"
@@ -70,7 +70,7 @@ async function iconOf(ctx, a, full = true) {
   if (!existsSync(f) && full) try { const exe = await blood.build(ctx, a.game, false), assets = join(a.dir, 'assets'); await exec(exe, [], { signal: ctx.signal, timeout: 120000, env: { BONES_HEADLESS: '1', BONES_FRAMES: '60', BONES_SIZE: '512x512', BONES_SHOT: f, ...(existsSync(assets) ? { BONES_ASSETS: assets } : {}) } }) } catch (e) { if (ctx.signal?.aborted) throw e }
   return existsSync(f) ? load(f) : null
 }
-async function resources(ctx, a, full) {
+async function resources(ctx, a, full, store) {
   const d = fresh(a.game, 'res'), put = (f, t) => { mkdirSync(join(d, f, '..'), { recursive: true }); typeof t === 'string' ? writeFileSync(join(d, f), t) : save(join(d, f), t) }, icon = await iconOf(ctx, a, full), head = '<?xml version="1.0" encoding="utf-8"?>\n', ns = 'xmlns:android="http://schemas.android.com/apk/res/android"'
   // The system cuts a circle or a rounded square out of the middle two thirds.
   put('mipmap-xxxhdpi/front.png', square(icon, 432, rgb(a.start), 2 / 3))
@@ -79,6 +79,8 @@ async function resources(ctx, a, full) {
   if (a.start_picture) put('drawable-nodpi/start_picture.png', load(a.start_picture))
   put('drawable/start.xml', `${head}<layer-list ${ns}><item android:drawable="@color/start"/>${a.start_picture ? '<item><bitmap android:gravity="center" android:src="@drawable/start_picture"/></item>' : ''}</layer-list>\n`)
   const theme = (cut, more = '') => `${head}<resources><style name="Game" parent="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"><item name="android:windowBackground">@drawable/start</item><item name="android:windowLayoutInDisplayCutoutMode">${cut}</item>${more}</style></resources>\n`
+  // Android refuses plain http everywhere. What is only tried may talk to this machine so, as plat.Ask allows (a Collector behind `adb reverse`); what goes to a store may not.
+  if (!store) put('xml/net.xml', `${head}<network-security-config><domain-config cleartextTrafficPermitted="true"><domain>127.0.0.1</domain><domain>localhost</domain></domain-config></network-security-config>\n`)
   put('values/styles.xml', theme('shortEdges')); put('values-v30/styles.xml', theme('always')); put('values-v31/styles.xml', theme('always', '<item name="android:windowSplashScreenBackground">@color/start</item>'))
   return d
 }
@@ -108,7 +110,7 @@ async function parts(ctx, k, a, { store, full }) {
   return step(ctx, 'resources', async () => {
     const own = f => f && existsSync(f) ? readFileSync(f) : '', key = () => digest(man, a.start, own(a.icon ?? pic), own(a.start_picture), k.tools, k.platform, resources + square), at = home(a.game, 'made', store ? 'store.apk' : 'try.apk'), mark = at + '.key'
     if (full && !own(a.icon ?? pic) || !existsSync(at) || String(own(mark)) !== key()) {
-      rmSync(mark, { force: true }); const res = await resources(ctx, a, full), f = home(a.game, 'AndroidManifest.xml'), flat = home(a.game, 'res.zip'); writeFileSync(f, man); await run(ctx, aapt, ['compile', '--dir', res, '-o', flat], { what: 'the resources' })
+      rmSync(mark, { force: true }); const res = await resources(ctx, a, full, store), f = home(a.game, 'AndroidManifest.xml'), flat = home(a.game, 'res.zip'); writeFileSync(f, man); await run(ctx, aapt, ['compile', '--dir', res, '-o', flat], { what: 'the resources' })
       await run(ctx, aapt, ['link', '-o', at, '-I', k.platform, '--manifest', f, ...(store ? ['--proto-format'] : []), flat], { what: 'the manifest' }); writeFileSync(mark, key())
     }
     return { meta: unzip(readFileSync(at)), dex: await dex(ctx, k), libs: [['libSDL3.so', await sdl(ctx, k)], ['libmain.so', code]], dir, files, assets: Object.keys(files).map(name => ({ name, data: readFileSync(join(dir, name)) })) }
