@@ -5,5 +5,5 @@
 - `town.Town.levels`: a part of a house for near by, for a street away and for afar, to give to `gfx.Batch.add_levels`.
 
 ### Faster
-- Scenes draw houses, things made from recipes, round `mesh` blocks, the ground and paths plainer the farther away they are, in the picture and in every shadow map. Nothing has to be set, and near by nothing changes. Triangles in a picture and in all its shadow maps together: start_third 2.26 to 1.08 million, start_first 1.38 to 0.94, start_world 2.22 to 1.54, start_party 0.65 to 0.42. How far things keep their detail is `Batch.detail`, as before.
+- Scenes draw houses, things made from recipes, round `mesh` blocks, the ground and paths plainer the farther away they are, in the picture and in every shadow map. Nothing has to be set, and near by nothing changes. Triangles in a picture and in all its shadow maps together: start_third 2.26 to 1.09 million, start_first 1.37 to 0.93, start_world 2.22 to 1.57, start_party 0.63 to 0.43. The baked scenes of a build are larger for it, by 50 to 360 kB. How far things keep their detail is `Batch.detail`, as before.
 - A shadow map rests while only things move that are out of its reach. Before, a coin that turned at the other end of a village had every map drawn again in every picture.
