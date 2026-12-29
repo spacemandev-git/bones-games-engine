@@ -20,6 +20,7 @@ import { ORGAN } from './organ.mjs'
 import { GRAFT } from './graft.mjs'
 import { UI } from './ui.mjs'
 import { FEATURE } from './feature.mjs'
+import { TEAM } from './team.mjs'
 import { FONT } from './font.mjs'
 import { WORDS } from './words.mjs'
 import { PUPPET } from './puppet.mjs'
@@ -422,7 +423,7 @@ export const OPS = {
       const r = await exec('build/players', words, { signal: ctx.signal, timeout: 86400000 }); return { ok: r.code === 0, text: r.all.trim().split('\n').slice(-60).join('\n') }
     }
   },
-  ...MAKE, ...CHARACTER, ...LIBRARY, ...ORGAN, ...GRAFT, ...UI, ...FEATURE, ...PUPPET, ...VIDEO, ...FONT, ...WORDS, ...PHONE, ...PACK,
+  ...MAKE, ...CHARACTER, ...LIBRARY, ...ORGAN, ...GRAFT, ...UI, ...FEATURE, ...TEAM, ...PUPPET, ...VIDEO, ...FONT, ...WORDS, ...PHONE, ...PACK,
   ...preflight({ session, target, complaints, shotFile }),
   guide
 }
