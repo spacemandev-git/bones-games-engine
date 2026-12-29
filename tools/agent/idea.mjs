@@ -132,7 +132,7 @@ export function understand(idea) {
 }
 
 /// Which packages the calls of a text come from, and the game's package.blood does not name yet, as lines to write there.
-const DEPS = { math: 'source: .Blood', plat: 'allow_ffi: true', rhi: 'allow_ffi: true', net: 'allow_ffi: true', asset: 'allow_ffi: true', art: 'allow_ffi: true' }, THREADS = new Set('kit logic rule phys cast figure anim nav foliage terrain voxel ruin model draw organ par city dungeon'.split(' '))
+const DEPS = { math: 'source: .Blood', plat: 'allow_ffi: true', rhi: 'allow_ffi: true', net: 'allow_ffi: true', asset: 'allow_ffi: true', art: 'allow_ffi: true' }, THREADS = new Set('kit phys cast figure anim nav foliage terrain voxel ruin model draw organ par city dungeon'.split(' '))
 export function missing(text, kind, empty = false) {
   const file = join(ROOT, 'games/start_' + kind, 'package.blood'), has = empty ? blank('my_game', kind)[0][1] : existsSync(file) ? readFileSync(file, 'utf8') : ''
   const names = new Set([...text.matchAll(/`[^`]*`/g)].flatMap(m => [...m[0].replace(/"[^"]*"/g, '').matchAll(/(?<![.\w])([a-z]+)\.[A-Za-z]/g)].map(x => x[1])).filter(p => existsSync(join(ROOT, 'engine', p, 'package.blood'))))

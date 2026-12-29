@@ -124,11 +124,13 @@ export function answerRules(found, beside = '') {
 }
 /// The file of an entry's example and its code, or null.
 export function example(e) { const f = e.code && join(ROOT, 'games/mechanics', e.code[0] + '.blood'); return f && existsSync(f) ? readFileSync(f, 'utf8').replace(/^namespace mechanics\n+/, '').trimEnd() : null }
+// What a game's package.blood has to name before an example runs in it: the packages of its calls, and no caps, for rules start no threads.
+const needs = code => ['rule', 'logic', 'math'].filter(p => new RegExp(`(?<![.\\w])${p}\\.[A-Za-z]`).test(code)).map(p => `\`Dep { name: "${p}"${p === 'math' ? ', source: .Blood' : ''} }\``).join(', ')
 /// All of one rule, with its example.
 export function whole(e, code = true) {
   const list = (h, l) => l?.length ? [h, ...l.map(x => '- ' + x)] : [], ex = code && example(e)
   return [`# ${e.name}: ${e.title}`, join1(e.does), '', `Build: ${join1(e.build)}`, ...list('Settle first, with what we would take:', e.decide), ...list('Seen and heard:', e.show), ...list('With other rules:', e.with), `Proved by: ${join1(e.test)}`, ...(e.kinds ? [`Starters that suit it: ${e.kinds[0].split(/\s+/).join(', ')}`] : []),
-    ...(ex ? ['', `A whole example, built and tested with the engine (games/mechanics/${e.code[0]}.blood). It needs \`Dep { name: "rule", caps: [.Scheduler] }\` and \`Dep { name: "logic", caps: [.Scheduler] }\`:`, '```blood', ex, '```'] : [])].join('\n')
+    ...(ex ? ['', `A whole example, built and tested with the engine (games/mechanics/${e.code[0]}.blood). It needs ${needs(ex)}:`, '```blood', ex, '```'] : [])].join('\n')
 }
 /// `bones guide mechanic`, with names after it or without.
 export function lookup(names) {
