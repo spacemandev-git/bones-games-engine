@@ -144,6 +144,17 @@ extern int SDL_AddTouch(SDL_TouchID, SDL_TouchDeviceType, const char *); extern 
 static void fingers(void) { setenv("BONES_HEADLESS", "0", 1); setenv("SDL_VIDEO_DRIVER", "dummy", 1); setenv("BONES_GPU", "none", 1); bones_plat_open(S("test"), 64, 64, 0); int n = 0; SDL_Window **w = SDL_GetWindows(&n); CHECK(n == 1); uint32_t q[384]; bones_plat_poll(q, N(q)); SDL_AddTouch(5, SDL_TOUCH_DEVICE_DIRECT, "glass");
   const SDL_EventType say[] = { SDL_EVENT_FINGER_DOWN, SDL_EVENT_FINGER_UP, SDL_EVENT_FINGER_DOWN, SDL_EVENT_FINGER_CANCELED }; for (size_t i = 0; i < N(say); i++) SDL_SendTouch(0, 5, 7, w[0], say[i], 0.5f, 0.5f, 1);
   uint32_t k = bones_plat_poll(q, N(q)); CHECK(k == 4); for (uint32_t i = 0; i < k; i++) CHECK(q[i * 6] == (i % 2 ? 13u : 11u) && q[i * 6 + 1] == 7); }
+// On a Mac control and click is a right click, unless the game holds the mouse, and two fingers on the trackpad turn the wheel. Elsewhere SDL's pinch goes by unheard, as ever.
+void bones_plat_capture_mouse(uint32_t);
+static void trackpad(void) { setenv("BONES_HEADLESS", "0", 1); setenv("SDL_VIDEO_DRIVER", "dummy", 1); setenv("BONES_GPU", "none", 1); bones_plat_open(S("test"), 64, 64, 0); uint32_t q[384]; bones_plat_poll(q, N(q)); const char *hint = SDL_HINT_MAC_CTRL_CLICK_EMULATE_RIGHT_CLICK;
+  CHECK(SDL_GetHintBoolean(hint, false)); bones_plat_capture_mouse(1); CHECK(!SDL_GetHintBoolean(hint, true)); bones_plat_capture_mouse(0); CHECK(SDL_GetHintBoolean(hint, false)); bones_plat_poll(q, N(q));
+  SDL_Event e = { .pinch = { .type = SDL_EVENT_PINCH_BEGIN } }; SDL_PushEvent(&e); e.type = SDL_EVENT_PINCH_UPDATE; e.pinch.scale = 1.25f; SDL_PushEvent(&e); e.type = SDL_EVENT_PINCH_END; SDL_PushEvent(&e); uint32_t k = bones_plat_poll(q, N(q));
+#if defined(SDL_PLATFORM_MACOS)
+  float y; memcpy(&y, q + 3, 4); CHECK(k == 1 && q[0] == 7 && q[1] == 1 && y > 2.2f && y < 2.3f);
+#else
+  CHECK(k == 0);
+#endif
+}
 // A phone, played on this machine: `bones_plat_phone` is there for the tests alone.
 extern int bones_plat_phone, bones_quit; void bones_plat_keyboard(uint32_t), bones_plat_card_move(int32_t (*)(uint32_t, void *, void *)); uint32_t bones_plat_edges(uint32_t *, size_t); bool SDL_SendAppEvent(SDL_EventType);
 static SDL_Window *phone(int is) { setenv("BONES_HEADLESS", "0", 1); setenv("SDL_VIDEO_DRIVER", "dummy", 1); setenv("BONES_GPU", "none", 1); setenv("SDL_AUDIO_DRIVER", "dummy", 1); bones_plat_phone = is; bones_plat_open(S("test"), 64, 64, 0); int n = 0; SDL_Window **w = SDL_GetWindows(&n); CHECK(n == 1); bones_quit = 0; /* it has no card, and plays on for the test */ return w[0]; }
@@ -194,6 +205,12 @@ static void not_drawn(void) { setenv("BONES_GPU", "none", 1); setenv("BONES_DRAW
 // Whoever starts a game learns from its status that it could not open: without a graphics card, and without a screen.
 static void unopened(void) { for (int screen = 0; screen < 2; screen++) { pid_t p = fork(); int st = 0; if (!p) { setenv("BONES_GPU", "none", 1); setenv("BONES_HEADLESS", screen ? "1" : "0", 1); setenv("SDL_VIDEO_DRIVER", "nothing", 1); if (!bones_plat_open(S("test"), 64, 64, 0)) _exit(0); exit(0); }
   waitpid(p, &st, 0); CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 69); } }
+// Who closes the window while the game still loads ends it at once; other events wait for the game, and after its first picture it hears of the wish to leave itself.
+static int left(int shown) { pid_t p = fork(); int st = 0; if (!p) { phone(0); if (shown) bones_plat_present(); SDL_Event k = { .key = { .type = SDL_EVENT_KEY_DOWN, .scancode = SDL_SCANCODE_A, .down = true } }, q = { .type = SDL_EVENT_QUIT }; uint32_t o[384];
+    SDL_PushEvent(&k); SDL_Delay(60); bones_plat_making(); int heard = 0; for (uint32_t i = 0, n = bones_plat_poll(o, N(o)); i < n; i++) heard |= o[i * 6] == 1 && o[i * 6 + 1] == SDL_SCANCODE_A; if (!heard) _exit(3);
+    SDL_PushEvent(&q); SDL_Delay(60); bones_plat_making(); for (uint32_t i = 0, n = bones_plat_poll(o, N(o)); i < n; i++) if (o[i * 6] == 9) _exit(4); _exit(5); }
+  waitpid(p, &st, 0); return WIFEXITED(st) ? WEXITSTATUS(st) : -1; }
+static void left_while_loading(void) { CHECK(left(0) == 0); CHECK(left(1) == 4); }
 #endif
 #ifdef _WIN32
 // Whoever asks for Direct3D 12 gets a card that makes what the engine's shaders need, be it through Vulkan.
@@ -339,7 +356,7 @@ static const struct { const char *name; void (*run)(void); const char *env; } CA
   { "leaving", leaving },
 #endif
 #ifndef _WIN32 // These need fork, links between files, a Unix socket, or functions of SDL that its DLL keeps to itself.
-  { "fingers", fingers }, { "keyboard_waits", keyboard_waits }, { "keyboard_at_once", keyboard_at_once }, { "start_picture", start_picture }, { "start_picture_ends", start_picture_ends }, { "start_picture_none", start_picture_none }, { "sent_away", sent_away }, { "sound_hangs", sound_hangs }, { "sound_late", sound_late }, { "sound_healthy", sound_healthy }, { "files", files }, { "released", released }, { "unopened", unopened }, { "link_lines", link_lines },
+  { "fingers", fingers }, { "trackpad", trackpad }, { "keyboard_waits", keyboard_waits }, { "keyboard_at_once", keyboard_at_once }, { "start_picture", start_picture }, { "start_picture_ends", start_picture_ends }, { "start_picture_none", start_picture_none }, { "sent_away", sent_away }, { "sound_hangs", sound_hangs }, { "sound_late", sound_late }, { "sound_healthy", sound_healthy }, { "files", files }, { "released", released }, { "unopened", unopened }, { "link_lines", link_lines }, { "left_while_loading", left_while_loading },
 #endif
 #ifdef _WIN32
   { "direct3d", direct3d, "BONES_BACKEND=dx12" },
