@@ -10,7 +10,7 @@ id=$(ls -di . | awk '{ print $1 }'); own() { grep -lsE "\"slot\":$name,\"physica
 ! own >/dev/null || exit 0
 if command -v lockf >/dev/null; then lock="lockf -k -s -t 0"; elif command -v flock >/dev/null; then lock="flock -n"; else exit 0; fi
 mine=$(git rev-parse HEAD:engine 2>/dev/null) || exit 0
-[ "$(df -Pk "$ws" | awk 'NR == 2 { print $4 }')" -gt 20000000 ] || exit 0  # KB; a store takes 1 to 3 GB
+free=$(df -Pk "$ws" | awk 'NR == 2 { print $4 }')  # KB
 blood ${slot:+--slot "$slot"} load --stage-only . >/dev/null 2>&1 || exit 0
 new=$(own) && new=$(ls -d "${new%/origin}"/f*/ | tail -1) && new=${new%/} || exit 0
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; git ls-tree -r HEAD:engine | sort > "$t/mine"
@@ -28,6 +28,7 @@ for o in "$ws"/*/origin; do
   echo "$((far / 25)) $same $whole $kb $((far)) $from $p"
 done | sort -k1,1n -k2,2n -k3,3n -k4,4nr | { while read -r near _ _ kb far from p; do
   [ "$near" -lt 8 ] || break
+  [ "$((kb * 6))" -lt "$free" ] || continue  # a whole store is up to three times its k2-cache, and as much stays free
   # What says where this store belongs stays its own. Old test programs, often half of a store, and what they answered stay behind.
   if $lock "$new/.prune.lock" $lock "$from/.prune.lock" sh -c 'cp "$2"/k2-cache/checkout-* "$3/" && for d in k2 k2-cache k2-objects ffi-symbols; do [ ! -d "$1/$d" ] || cp -Rp "$1/$d" "$2/"; done && cp "$3"/checkout-* "$2/k2-cache/"' _ "$from" "$new" "$t"; then
     echo "tools/blood: a new store, begun from that of $p ($((kb / 1024)) MB, $far files of the engine differ)" >&2; break; fi

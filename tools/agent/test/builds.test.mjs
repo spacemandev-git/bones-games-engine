@@ -2,7 +2,7 @@
 import { test } from 'node:test'; import assert from 'node:assert/strict'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'; import { tmpdir } from 'node:os'; import { join, dirname } from 'node:path'
-import { ROOT, here, sleep } from '../core.mjs'; import { ALONE, about, linked, members, needed, others } from '../alone.mjs'
+import { ROOT, here, sleep } from '../core.mjs'; import { madeOf } from '../build.mjs'; import { ALONE, about, linked, members, needed, others } from '../alone.mjs'
 
 const temp = f => async () => { const d = mkdtempSync(join(tmpdir(), 'bones-builds-')); try { await f(d) } finally { rmSync(d, { recursive: true, force: true }) } }
 const put = (d, files) => { for (const [n, t] of Object.entries(files)) { mkdirSync(dirname(join(d, n)), { recursive: true }); writeFileSync(join(d, n), t); if (t.startsWith('#!')) chmodSync(join(d, n), 0o755) } }
@@ -82,6 +82,9 @@ test('a fault that stops the compiler in a package that is not needed is told ap
   // Its own, that of the engine it uses, one among others, and what names no file.
   for (const l of [[at('syntax_error', 'games/mine/mine.blood', 2)], [at('syntax_error', 'engine/kit/kit.blood', 2)], [at('syntax_error', 'games/zz_bad/zz_bad.blood', 1), at('type_mismatch', 'games/parts/package.blood', 1)], ['error: link failed']]) assert.equal(whose(...l), '')
 }))
+test('a program is built again for edits in every package it is made of, in games/ and tools/ too, and natively for no others', temp(d => {
+  small(d); assert.deepEqual(madeOf('mine', false, d), ['engine/kit', 'games/mine', 'games/parts', 'tools/files']); assert.deepEqual(madeOf('mine', true, d), ['engine', 'games/mine', 'games/parts', 'organs', 'tools/files']); assert.deepEqual(madeOf('gone', false, d), ['engine', 'games/gone', 'organs'])
+}))
 test('the copy with only the needed packages is what the checkout is at this moment', temp(d => {
   const all = small(d), own = needed(all, all.find(p => p.name === 'mine')), at = f => join(d, ALONE, f), ino = f => statSync(f).ino, files = ['engine/kit/kit.blood', 'games/mine/mine.blood', 'games/mine/assets/world.scene', 'games/parts/package.blood', 'tools/files/package.blood']
   assert.equal(linked(own, all, d), 7); const folder = ino(join(d, ALONE)); for (const f of files) assert.equal(ino(at(f)), ino(join(d, f)), `${f} is a link, not a copy`)
@@ -99,8 +102,8 @@ test('the copy with only the needed packages is what the checkout is at this mom
 test('a build stopped by a package it does not need is done without that one, any other failure stays as it was said', { skip: process.platform === 'win32' }, temp(d => {
   small(d); mkdirSync(`${d}/tmp`); for (const f of ['tools/blood', 'tools/agent', 'tools/windows.mjs', 'package.json']) cpSync(join(ROOT, f), join(d, f), { recursive: true })
   // Reads all that lies there before it builds, as the real one does.
-  put(d, { '.blood/bin/blood': '#!/bin/sh\necho "$PWD" >> "$HOME/ran"\nfor f in games/zz_bad games/mine; do ! grep -qs "fn f( {" $f/*.blood || { echo "[load] rejected syntax_error: x at $f/$(basename $f).blood:1:7" >&2; exit 3; }; done\nfor a; do [ "$p" != -o ] || echo built > "$a"; p=$a; done; echo "ok: $*"\n' })
-  const run = (...a) => { rmSync(`${d}/ran`, { force: true }); const r = spawnSync(join(d, 'tools/blood'), a, { cwd: d, env: { ...process.env, HOME: d, TMPDIR: `${d}/tmp`, BONES_STORE: '', BLOOD_DB: `${d}/db`, BONES_CARD_LOCK: '', BONES_IN_SLOT: '', BONES_ALONE: '' }, encoding: 'utf8' }); return { ...r, ran: readFileSync(`${d}/ran`, 'utf8').trim().split('\n').length } }
+  put(d, { '.blood/bin/blood': '#!/bin/sh\necho "$PWD" >> "$HOME/ran"\nfor f in games/zz_bad games/mine; do ! grep -qs "fn f( {" $f/*.blood || { echo "[load] rejected syntax_error: x at $f/$(basename $f).blood:1:7" >&2; exit 3; }; done\nfor a; do [ "$p" != -o ] || echo built > "$a"; p=$a; done; echo "ok: $*"\necho "$BLOOD_CACHE_MAX_GB" > "$HOME/most"\n' })
+  const run = (...a) => { rmSync(`${d}/ran`, { force: true }); const r = spawnSync(join(d, 'tools/blood'), a, { cwd: d, env: { ...process.env, HOME: d, TMPDIR: `${d}/tmp`, BONES_STORE: '', BLOOD_DB: `${d}/db`, BONES_CARD_LOCK: '', BONES_IN_SLOT: '', BONES_ALONE: '', BLOOD_CACHE_MAX_GB: '' }, encoding: 'utf8' }); return { ...r, ran: readFileSync(`${d}/ran`, 'utf8').trim().split('\n').length } }
   let r = run('build', 'mine.main', '-o', 'out'); assert.equal(r.status, 0, r.stderr); assert.equal(r.ran, 2); assert.equal(readFileSync(join(d, 'out'), 'utf8'), 'built\n'); assert.match(r.stdout, /^ok: build mine\.main -o \/\S+\/out\n$/)
   assert.match(r.stderr, /^tools\/blood: games\/zz_bad does not load \(games\/zz_bad\/zz_bad\.blood:1\)\. Not needed for games\/mine: left out, and done in a copy with only the packages it is made of, 4 of 7 \(build\/agent\/alone\)\n$/)
   // All of it, the broken one itself, and one with a fault of its own: once, with the words and the code of the compiler.
@@ -108,7 +111,7 @@ test('a build stopped by a package it does not need is done without that one, an
   put(d, { 'games/mine/mine.blood': 'fn f( {\n' }); r = run('build', 'mine.main', '-o', 'out'); assert.equal(r.status, 3); assert.match(r.stderr, /games\/mine\/mine\.blood:1:7\n[^]*out was from before this error and is gone/); assert.ok(!existsSync(join(d, 'out')))
   // What the compiler said is told also when the helper itself cannot run.
   put(d, { 'games/mine/mine.blood': 'one' }); renameSync(join(d, 'package.json'), join(d, 'away')); r = run('check', 'games/mine'); assert.equal(r.status, 3); assert.match(r.stderr, /rejected syntax_error: x at games\/zz_bad/); renameSync(join(d, 'away'), join(d, 'package.json'))
-  rmSync(join(d, 'games/zz_bad'), { recursive: true }); r = run('build', 'mine.main'); assert.equal(r.status, 0); assert.equal(r.ran, 1); assert.equal(r.stderr, ''); assert.deepEqual(readdirSync(`${d}/tmp`).flatMap(n => readdirSync(`${d}/tmp/${n}`)).filter(n => n.startsWith('told')), [])
+  rmSync(join(d, 'games/zz_bad'), { recursive: true }); r = run('build', 'mine.main'); assert.equal(r.status, 0); assert.equal(r.ran, 1); assert.equal(r.stderr, ''); const most = +readFileSync(`${d}/most`, 'utf8'); assert.ok(most >= 40 && most <= 200, `${most} GB of cache`); assert.deepEqual(readdirSync(`${d}/tmp`).flatMap(n => readdirSync(`${d}/tmp/${n}`)).filter(n => n.startsWith('told')), [])
 }))
 
 test('a session is still there when the shell forgot its name, and two assistants in one are told', temp(d => {
