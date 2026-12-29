@@ -643,6 +643,9 @@ pub fn Batch.new(f: Frame) -> Batch needs { rhi.Host } {
 /// Asks for what nearly every game in space draws its ground, walls and things with, before the first of them comes. In a browser it is then made while the game still
 /// builds its world, where the first picture would wait for it afterwards. For a batch with a prelude of its own, call it after `extend`. Natively it does nothing.
 pub fn Batch.expect(mut b: Batch) needs { rhi.Host } { if std.os.target() is .Wasm { b.make(0, 0, PLAIN, false) } }
+/// The same for people: what draws their skin and hair, and all else that they wear until it has its own (`stand_in`). For the time when a title stands and nobody has come yet, or the first
+/// person stops the picture until it is made. Only for a game that will show some, for it is the longest shader of all; `kit` asks by itself.
+pub fn Batch.expect_people(mut b: Batch) needs { rhi.Host } { if b.apart && !held.reliefs() { for look in 0..2u32 { b.make(look, SKINNED, LIVING, false) } } }
 /// Gives back all GPU memory of a batch: models, textures, instances. For viewers and tools that change what they show.
 pub fn Batch.free(move b: Batch) needs { rhi.Host } {
     for p in b.parts { {
@@ -663,7 +666,6 @@ pub fn Batch.free(move b: Batch) needs { rhi.Host } {
     for t in b.shelf.desks { if t.id != 0 { rhi.destroy_texture(t) } }
     if b.shelf.mill is .Some(p) { p.destroy() }
     for p in b.shelf.fill { rhi.destroy_pipeline(p) }
-    for p in b.shelf.halve { rhi.destroy_pipeline(p) }
     for s in [b.lit, b.bare, b.sheet, b.dark, b.painted, b.plainly, b.alive, b.rich, b.leant[0], b.leant[1], b.leant[2]] { if s.id != 0 { rhi.destroy_shader(s) } }
     b.close_holes()
     for l in [b.layout, b.shot, b.shelf.layout, b.shelf.blit_layout] { rhi.destroy_layout(l) }
@@ -687,7 +689,22 @@ const TONES: u64 = 7
 fn Batch.shader_of(b: Batch, tone: u64) -> rhi.Shader { if tone >= LEANT { b.leant[tone - LEANT] } else { [b.lit, b.alive, b.rich, b.bare][tone] } }
 /// Which of the four shaders for lit surfaces a part needs. Each has the light that its materials ask for and nothing else: what no pixel uses would still be compiled.
 fn Part.tone(p: Part) -> u64 { (if p.living { LIVING } else if p.rich { COATED } else if p.bare { BARE } else { PLAIN }) + if p.leant { LEANT } else { 0 } }
+fn is_living(k: geo.Material) -> bool { k.skin != 0.0 || k.strands > 0.0 }
 fn is_rich(k: geo.Material) -> bool { k.clearcoat > 0.0 || k.sheen > 0.0 || k.translucency > 0.0 }
+/// What draws the same as a tone does and is made anyway, or the tone itself. A shader with more light in it draws a material that asks for less just so: that of living things all that has
+/// joints, and that of coats what is plain. So a person in three materials is there with one shader, and the other two take over when they are made.
+fn Batch.stand_in(b: Batch, kind: u64, tone: u64) -> u64 {
+    if tone == BARE { return PLAIN }
+    if kind != RIGID && (tone == PLAIN || tone == COATED) { for t in [LIVING, COATED] { if b.pipes[pipe_row(kind, t)].id != 0 { return t } } }
+    tone
+}
+/// Asks for the fullest shader that what has joints in a model needs, before the leaner ones: see `stand_in`.
+fn Batch.prepare_people(mut b: Batch, m: geo.Model, mats: [geo.Material]) needs { rhi.Host } {
+    for full in [LIVING, COATED] { for g in m.meshes {
+        let (kind, k) = (kind_in(g), mats[std.num.min(g.material.to_u64(), mats.len() - 1)])
+        if kind != RIGID && look_of(k) == 0 && k.paint is .Off && !held.reliefs() && (if full == LIVING { is_living(k) } else { is_rich(k) && !is_living(k) }) { b.prepare(0, kind, full, false) }
+    } }
+}
 /// Builds the pipelines one kind of part needs, the first time a model brings such a part. A game without glass or
 /// skinned meshes never waits for theirs. `pane`: a clear pane of glass, or a blended part in one plane.
 fn Batch.prepare(mut b: Batch, look: u32, kind: u64, tone: u64, pane: bool) needs { rhi.Host } {
@@ -695,7 +712,7 @@ fn Batch.prepare(mut b: Batch, look: u32, kind: u64, tone: u64, pane: bool) need
     if tone == BARE && look == 0 && std.os.target() is .Wasm { b.make(look, kind, PLAIN, pane) }
     b.make(look, kind, tone, pane)
     if look == 0 && kind == RIGID && b.pipes[pipe_row(kind, tone) + SHUT].id == 0 {
-        let (row, whole) = (pipe_row(kind, tone), b.pipes[pipe_row(kind, if tone == BARE { PLAIN } else { tone })])
+        let (row, whole) = (pipe_row(kind, tone), b.pipes[pipe_row(kind, b.stand_in(kind, tone))])
         let s = b.shader_of(tone)
         b.pipes[row + SHUT] = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: b.scene.clone(), cull: .Back, until: whole, depth_format: DEPTH, samples: SAMPLES, targets: [rhi.Target { format: HDR }], buffers: batch_vertices(false) })
     }
@@ -714,14 +731,17 @@ fn Batch.make(mut b: Batch, look: u32, kind: u64, tone: u64, pane: bool) needs {
     let (s, k) = (b.shader_of(tone), b.dark)
     let hdr = rhi.Target { format: HDR }
     // What draws the same until this one is made.
-    let until = [if tone == BARE { b.pipes[first + i - row + pipe_row(kind, PLAIN)] } else { rhi.Pipeline {} } for i in 0..2u64]
+    let other = b.stand_in(kind, tone)
+    let until = [if other != tone { b.pipes[first + i - row + pipe_row(kind, other)] } else { rhi.Pipeline {} } for i in 0..2u64]
     if look < 2 {
         let mask = look == 1
         let tail = ["", "_skin", "_bent"][kind]
         b.pipes[first] = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "vs$tail", layouts: b.scene.clone(), cull: .None, until: until[0], depth_format: DEPTH, depth_write: !mask, depth_cmp: if mask { .Equal } else { .Greater }, samples: SAMPLES, targets: [hdr], buffers: batch_vertices(kind != RIGID) })
-        if mask { b.pipes[row + SHAPE] = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "vs$tail", fs_entry: "fs_shape", layouts: b.scene.clone(), cull: .None, depth_format: DEPTH, samples: SAMPLES, alpha_to_coverage: true, targets: [rhi.Target { format: HDR, mask: 0 }], buffers: batch_vertices(kind != RIGID) }) }
+        if mask { b.pipes[row + SHAPE] = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "vs$tail", fs_entry: "fs_shape", layouts: b.scene.clone(), cull: .None, until: if other != tone { b.pipes[pipe_row(kind, other) + SHAPE] } else { rhi.Pipeline {} }, depth_format: DEPTH, samples: SAMPLES, alpha_to_coverage: true, targets: [rhi.Target { format: HDR, mask: 0 }], buffers: batch_vertices(kind != RIGID) }) }
         let cast = pipe_row(kind, PLAIN) + 2 + look.to_u64()
-        if b.pipes[cast].id == 0 { b.pipes[cast] = rhi.pipeline(rhi.PipelineDesc { vs: k, fs: if mask { k } else { rhi.Shader {} }, vs_entry: if mask { "vs_mask$tail" } else { "vs$tail" }, fs_entry: if mask { "fs_mask" } else { "fs" }, layouts: b.shadow.clone(), cull: .None, depth_format: DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: batch_vertices(kind != RIGID) }) }
+        // The hair of a person throws the shadow of its whole cards for a moment. Leaves do not: a tree would be a block.
+        let cards = if mask && kind != RIGID { b.pipes[cast - 1] } else { rhi.Pipeline {} }
+        if b.pipes[cast].id == 0 { b.pipes[cast] = rhi.pipeline(rhi.PipelineDesc { until: cards, vs: k, fs: if mask { k } else { rhi.Shader {} }, vs_entry: if mask { "vs_mask$tail" } else { "vs$tail" }, fs_entry: if mask { "fs_mask" } else { "fs" }, layouts: b.shadow.clone(), cull: .None, depth_format: DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: batch_vertices(kind != RIGID) }) }
     } else if look == 2 {
         let over = rhi.Target { format: HDR, blend: .Premul }
         if pane {
@@ -748,7 +768,7 @@ fn Batch.prepare_front(mut b: Batch, kind: u64, tone: u64, paint: bool, written:
     let to = row + if paint { PAINT_SHUT } else { SHUT }
     if b.pipes[to].id != 0 { return }
     let s = if written { b.plainly } else if paint { b.painted } else { b.shader_of(tone) }
-    b.pipes[to] = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: ["vs", "vs_skin", "vs_bent"][kind].clone(), fs_entry: if written { "fs_written" } else if paint { "fs_paint" } else { "fs" }, layouts: b.scene.clone(), cull: .Back, until: b.pipes[if paint { row + PAINT } else { pipe_row(kind, if tone == BARE { PLAIN } else { tone }) }], depth_format: DEPTH, samples: SAMPLES, targets: [rhi.Target { format: HDR }], buffers: batch_vertices(kind != RIGID) })
+    b.pipes[to] = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: ["vs", "vs_skin", "vs_bent"][kind].clone(), fs_entry: if written { "fs_written" } else if paint { "fs_paint" } else { "fs" }, layouts: b.scene.clone(), cull: .Back, until: b.pipes[if paint { row + PAINT } else { pipe_row(kind, b.stand_in(kind, tone)) }], depth_format: DEPTH, samples: SAMPLES, targets: [rhi.Target { format: HDR }], buffers: batch_vertices(kind != RIGID) })
 }
 /// The two pipelines of painted parts, in a shader of their own. Those of `geo.Paint.Written` lie where living things would have theirs, which are never painted.
 fn Batch.prepare_paint(mut b: Batch, kind: u64, written: bool) needs { rhi.Host } {
@@ -821,6 +841,7 @@ fn Batch.add_for(mut b: Batch, m: geo.Model, later: [u64]) -> u32 needs { rhi.Ho
         }
     }
     let parts: Vec<u32> = []
+    if b.apart && m.skeletons.len() > 0 { b.prepare_people(m, mats) }
     let (ready, software): (Vec<Reckoned>, bool) = ([Reckoned {} for _i in 0..m.meshes.len()], rhi.caps().software)
     par.spread(mut ready, 1) { i, mut one =>
         let q = std.num.min(m.meshes[i].material.to_u64(), mats.len() - 1)
@@ -1267,7 +1288,7 @@ fn Batch.part(mut b: Batch, m: geo.Mesh, r: Reckoned, mats: [geo.Material], shel
     let (box, centre, radius, look, heaped, level) = (r.box, r.centre, r.radius, look_of(k), r.heaped, r.level)
     if kind != RIGID { skin = rhi.buffer_u32(r.joints, if level { rhi.BUF_VERTEX | rhi.BUF_COPY_SRC } else { rhi.BUF_VERTEX }) }
     let paged = b.paged(m, kind, look)
-    let living = k.paint is .Off && (k.skin != 0.0 || k.strands > 0.0)
+    let living = k.paint is .Off && is_living(k)
     let pane = look == 3 && n > 0 && clear_pane(k, box.max.sub(box.min).mul(math.Vec3.new(local.x_axis.truncate().length(), local.y_axis.truncate().length(), local.z_axis.truncate().length())))
     let paint = look == 0 && !(k.paint is .Off)
     let rich = !living && !paint && is_rich(k)

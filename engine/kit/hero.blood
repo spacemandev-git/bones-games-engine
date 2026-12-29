@@ -106,15 +106,79 @@ pub fn Kit.actor(mut k: Kit, name: str, looks: cast.Options) -> Actor needs { rh
     if a.dressed.len() > 0 { a.wears.shape = shape }
     a
 }
-fn Kit.person(mut k: Kit, name: str, looks: cast.Options, shape: u32) -> Actor needs { rhi.Host, plat.Plat } {
+/// Says that `actor` will be called with this name and these wishes, for instance after a title that shows nobody. While the pictures go on the person is made for it bit by bit, in the order of
+/// the calls, and `actor` then has them at once; who is not ready by then is finished there, as without this. Call it once for each, as in `init`: `k.expect("witch", cast.Options { height: 1.7 })`.
+pub fn Kit.expect(mut k: Kit, name: str, looks: cast.Options) {
+    if !held.dressing() || k.at_once() { return }
+    let key = person_key(name, looks)
+    if k.casts.any({ q => q.0 == key }) || k.guests.any({ g => g.key == key }) { return }
+    k.guests.push(Guest { key, name: name.clone(), looks: looks.clone(), shape: if held.gear() { k.rack.shape(name, looks) } else { NONE } })
+}
+/// Somebody whom `expect` named: how far they are, and once they can stand, who they are.
+struct Guest { key: str, name: str, looks: cast.Options, shape: u32, job: Option<cast.Job> = .None, who: Option<cast.Cast> = .None }
+/// Goes on with the first of the guests while this frame has time for it; what cannot be divided comes in pictures of its own. Before the first picture nothing is done, or that would come later.
+fn Kit.meet(mut k: Kit) needs { rhi.Host, plat.Plat } {
+    // Under a page's cover (`App.covered`) nobody sees it, and the shaders of people stand behind those of plants and effects in the page's line.
+    if !k.showing || !k.app.shown && !k.app.covered { return }
+    if !k.peopled {
+        // A page takes its cover away with the eighth picture, and later if these take longer.
+        k.stood_by += 1
+        if k.stood_by < 12 { return }
+        k.peopled = true
+        // Whoever is here or was named brings the shaders they need.
+        if k.casts.is_empty() && k.guests.is_empty() { k.batch.expect_people() }
+    }
+    if k.guests.is_empty() { return }
+    if k.guests[0].who.is_some() {
+        if k.guests.try_remove(0) is .Some(g) { if g.who is .Some(who) { k.seat(g.key, g.name, g.shape, who, g.job) } }
+        return
+    }
+    // A name that nobody knows is told when `actor` asks for it.
+    k.go_on() catch { cast.Bad { .. } => { let _ = k.guests.try_remove(0) } }
+}
+fn Kit.go_on(mut k: Kit) needs { plat.Plat } fails { cast.Bad } {
+    let j = std.mem.replace(mut k.guests[0].job, .None) ?? {
+        let (name, looks) = (k.guests[0].name.clone(), k.guests[0].looks.clone())
+        let who = cast.recall(name, looks, mut k.swatches)
+        let j = cast.from_text(name, cast.recipe(name)?, looks)?
+        if who.is_none() && !j.far_first() { who = .Some(cast.make_once_with(name, looks, mut k.swatches)?) }
+        if who.is_some() {
+            k.guests[0].who = who
+            return
+        }
+        j
+    }
+    let fault: Option<str> = .None
+    let _ = k.spare.run({ => plat.Plat.now_ms() }) { =>
+        let _ = j.step() catch { cast.Bad { why } => {
+            fault = .Some(why)
+            true
+        } }
+        fault.is_none() && !j.sketched()
+    }
+    if fault is .Some(why) { fail cast.Bad { why } }
+    if j.sketched() { k.guests[0].who = .Some(j.sketch(mut k.swatches)?) }
+    k.guests[0].job = .Some(j)
+}
+fn person_key(name: str, looks: cast.Options) -> str {
     let key = "$name ${looks.height} ${looks.belly} ${std.text.join(looks.without, ",")} ${looks.extra}"
     for c in looks.colours { key = "$key ${c.0} ${c.1.x} ${c.1.y} ${c.1.z}" }
-    let seed = looks.seed
+    key
+}
+fn Kit.person(mut k: Kit, name: str, looks: cast.Options, shape: u32) -> Actor needs { rhi.Host, plat.Plat } {
+    let (key, seed) = (person_key(name, looks), looks.seed)
     for q in k.casts { if q.0 == key { return Actor.on(q.1, q.2, seed) } }
-    let (who, job) = k.make_person(name, looks) catch { cast.Bad { why } => {
+    let guest: Option<Guest> = if k.guests.find_index({ g => g.key == key }) is .Some(i) { k.guests.try_remove(i) } else { .None }
+    let (who, job) = k.make_person(name, looks, guest) catch { cast.Bad { why } => {
         app.mistake("cast: $why")
         return Actor.new(mut k.batch, anim.HumanDesc {})
     } }
+    k.seat(key, name, shape, who, job)
+    let last = k.casts.len() - 1
+    Actor.on(k.casts[last].1, k.casts[last].2, seed)
+}
+/// Hands the models of a new person to the graphics card and keeps who they are.
+fn Kit.seat(mut k: Kit, key: str, name: str, shape: u32, move who: cast.Cast, move job: Option<cast.Job>) needs { rhi.Host } {
     let models: Vec<u32> = []
     if job.is_some() {
         models.push(k.batch.reserve())
@@ -127,21 +191,28 @@ fn Kit.person(mut k: Kit, name: str, looks: cast.Options, shape: u32) -> Actor n
     if held.gear() { k.rack.learn(shape, who, models) }
     // Its triangles and pictures are on the graphics card now, and nobody reads them here again: they are megabytes, and games copy their people.
     who.models.clear()
-    k.casts.push((key, who.clone(), models.clone()))
-    Actor.on(who, models, seed)
+    k.casts.push((key.clone(), who, models))
 }
 /// Somebody whose near model is still being made, and the number that the middle one has in its place; `mark` tells it from a later model, see `gfx.Batch.mark`.
 struct Dressing { job: cast.Job, model: u32, mark: u32, shape: u32, fault: str = "" }
 /// A character, and what is left to do for its near model when that can wait.
-fn Kit.make_person(mut k: Kit, name: str, looks: cast.Options) -> (cast.Cast, Option<cast.Job>) needs { plat.Plat } fails { cast.Bad } {
+fn Kit.make_person(mut k: Kit, name: str, looks: cast.Options, move guest: Option<Guest>) -> (cast.Cast, Option<cast.Job>) needs { plat.Plat } fails { cast.Bad } {
     // A tool keeps copies of the whole game, which the pictures would make large.
     if k.agent.on { return (cast.make(name, looks)?, .None) }
+    let begun: Option<cast.Job> = .None
+    if guest is .Some(g) {
+        if g.who is .Some(who) { return (who, g.job) }
+        begun = g.job
+    }
     // Before the first picture everybody waits anyway, and gets the whole.
     if k.showing && !k.at_once() {
-        // Whoever an earlier visit made is whole at once, too.
-        if cast.recall(name, looks, mut k.swatches) is .Some(who) { return (who, .None) }
-        let j = cast.from_text(name, cast.recipe(name)?, looks)?
-        if j.far_first() {
+        if begun.is_none() {
+            // Whoever an earlier visit made is whole at once, too.
+            if cast.recall(name, looks, mut k.swatches) is .Some(who) { return (who, .None) }
+            let j = cast.from_text(name, cast.recipe(name)?, looks)?
+            if j.far_first() { begun = .Some(j) }
+        }
+        if begun is .Some(j) {
             while !j.sketched() { let _ = j.step()? }
             let who = j.sketch(mut k.swatches)?
             return (who, .Some(j))
