@@ -195,6 +195,9 @@ fn fewer(o: O) -> O {
   return i;
 }
 fn shade(i: O, front: bool) -> Shade {
+//#if OPENS
+  if (opened(i.w, i.p.xy)) { discard; }
+//#end if
 //#ink
   { let i = swum(i);
 //#end
@@ -265,6 +268,9 @@ fn shade(i: O, front: bool) -> Shade {
 @fragment fn fs(o: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { let i = fewer(o); let q = shade(i, front); return bones_weigh(bones_fog_solid(bones_light(q.s, i.w, i.p.xy), i.w)); }
 /// Cut-outs come twice: first only their shape, as depth and coverage; then `fs` lights what is still in front, once a pixel.
 @fragment fn fs_shape(i: O) -> @location(0) vec4f {
+//#if OPENS
+  if (opened(i.w, i.p.xy)) { discard; }
+//#end if
   let m = materials[i.k.x]; let uv = vec2f(i.mid.w, i.lay.w); let dx = dpdx(uv) * bones.ground.w; let dy = dpdy(uv) * bones.ground.w; var a = i.spot.w * m.a.a; if (layers_of(m).x >= 0) { a *= textureSampleGrad(colours, wrap, uv, layers_of(m).x, dx, dy).a; }
   let edge = (a - m.f.y) / max(fwidth(a), 1e-3) + 0.5; if (edge <= 0.0) { discard; }
 //#single
@@ -573,6 +579,8 @@ pub struct Batch {
     pipes: Vec<rhi.Pipeline>
     /// Error in pixels that levels of detail may show. Below 1 is finer, 2 is twice as coarse.
     pub detail: f32 = 1.0
+    /// How many times that it is while a game runs in the step below Low, see `Frame.lean`. `kit` and `stage` set it in every picture; what a game wants is `detail`.
+    pub lean: f32 = 1.0
     ladders: Vec<Ladder> = []
     /// Index into `ladders` for each model, or NONE.
     ladder_of: Vec<u32> = []
@@ -613,6 +621,8 @@ pub struct Batch {
     thinning: Vec<Thinning> = []
     /// Models that are still being made, see `reserve`.
     awaited: Vec<Awaited> = []
+    /// See opening.blood.
+    opening: Opening = Opening {}
 }
 
 fn at(format: u32, offset: u32, location: u32) -> rhi.Attr { rhi.Attr { format, offset, location } }
@@ -655,6 +665,7 @@ pub fn Batch.free(move b: Batch) needs { rhi.Host } {
     for p in b.shelf.fill { rhi.destroy_pipeline(p) }
     for p in b.shelf.halve { rhi.destroy_pipeline(p) }
     for s in [b.lit, b.bare, b.sheet, b.dark, b.painted, b.plainly, b.alive, b.rich, b.leant[0], b.leant[1], b.leant[2]] { if s.id != 0 { rhi.destroy_shader(s) } }
+    b.close_holes()
     for l in [b.layout, b.shot, b.shelf.layout, b.shelf.blit_layout] { rhi.destroy_layout(l) }
     for s in [b.shelf.lin, b.shelf.aniso] { rhi.destroy_sampler(s) }
     rhi.destroy_texture(b.shelf.blank)
@@ -1391,6 +1402,7 @@ pub fn Batch.clear(mut b: Batch) {
     for h in 0..b.herds.len() { b.herds[h].clear() }
     if b.mirrors { for p in mut b.parts { p.mirrored = false } }
     b.mirrors = false
+    b.opening.holes.clear()
 }
 pub fn Batch.push(mut b: Batch, model: u32, m: math.Mat4) { b.push_tinted(model, m, math.Vec4.splat(1.0)) }
 pub fn Batch.push_tinted(mut b: Batch, model: u32, m: math.Mat4, tint: math.Vec4) {
@@ -2023,6 +2035,7 @@ fn Batch.supply(mut b: Batch) -> bool needs { rhi.Host } {
         rhi.write_f32(b.mat_buf, b.mat_sent * 4, b.materials[b.mat_sent..])
         b.mat_sent = b.materials.len()
     }
+    if b.opens() { b.send_holes() }
     if b.shift_buf.id == 0 || b.shifts.len() != b.shift_sent {
         if b.shift_buf.id != 0 { rhi.destroy_buffer(b.shift_buf) }
         b.shift_buf = if b.shifts.len() == 0 { rhi.buffer(16, rhi.BUF_STORAGE) } else { rhi.buffer_u32(b.shifts, rhi.BUF_STORAGE) }
@@ -2232,10 +2245,11 @@ fn Batch.choose(b: Batch, view: Option<View>) -> Chosen {
     for l in b.lots {
         out.lots.push(out.at.len().to_u32())
         for h in l.herds {
-            let at = l.levels(h, b.ladders[h.ladder.to_u64()], view, b.detail, mut out.steps)
+            let at = l.levels(h, b.ladders[h.ladder.to_u64()], view, b.detail * b.lean, mut out.steps)
             out.at.push(at)
         }
     }
+    if b.opens() { b.fine_in_holes(view, mut out) }
     out
 }
 /// One stretch of copies that a pass draws: a run of a lot or, where the model has levels, copies side by side that show the same step.
@@ -2324,6 +2338,10 @@ fn Batch.record_stretch(b: Batch, mut c: rhi.Cmd, mut pen: Pen, q: Turn, look: u
     }
     let away = pipe == 0 && herd.upright && (part.front || part.shut && if view is .Some(v) { v.outside(lot.balls[herd.ball + q.from..herd.ball + q.to]) } else { false })
     let with = if away { b.shut_pipe(part) } else { b.pipe_for(part, pipe) }
+    if b.opens() && view is .Some(v) {
+        let near = lot.balls[herd.ball + q.from..herd.ball + q.to].any({ x => b.near_hole(v, q.part, x, x.radius) })
+        if near { with = b.open_pipe(part, pipe, with) }
+    }
     if part.heaped && view is .Some(v) { for i in q.from..q.to {
         let one = lot.balls[herd.ball + i]
         let slot = q.first + i.to_u32()
@@ -2363,6 +2381,8 @@ fn Batch.record_run(b: Batch, mut c: rhi.Cmd, mut pen: Pen, l: u64, r: u64, look
     let count = run.count.to_u64()
     let chunks = (count + CHUNK - 1) / CHUNK
     pen.lists = chunks > ROLL_CHUNKS && lot.roll.id != 0 && !part.heaped && part.kind != BENT
+    let holed = b.opens() && b.may_be_open(run.part)
+    if holed { pen.lists = false }
     let still = lot.quarters.len() > 0
     // What a copy must save to choose for itself. What stays lies near its neighbours, so a quarter of a chunk is one place; what is pushed comes in any order, and 32 people in a row
     // are fifty metres: the nearest would keep them all fine.
@@ -2373,13 +2393,15 @@ fn Batch.record_run(b: Batch, mut c: rhi.Cmd, mut pen: Pen, l: u64, r: u64, look
         if !v.sees(whole.at, whole.radius) { continue }
         let from = k * CHUNK
         let to = std.num.min(from + CHUNK, count)
-        let away = pipe == 0 && (part.shut || part.front) && if run.stand is .Some(s) { if part.front { true } else if l == 0 { b.outside_pushed(v, run, whole, from, to) } else { lot.outside(v, whole, s + from, s + to) } } else { false }
+        let hole = holed && b.near_hole(v, run.part, whole, lot.sizes[run.chunk + k].1)
+        let plain = if hole { b.open_pipe(part, pipe, plain) } else { plain }
+        let away = !hole && pipe == 0 && (part.shut || part.front) && if run.stand is .Some(s) { if part.front { true } else if l == 0 { b.outside_pushed(v, run, whole, from, to) } else { lot.outside(v, whole, s + from, s + to) } } else { false }
         // The mesh for the nearest and largest copy that may be in the chunk, and, where it may matter, that for the farthest and smallest.
         let (fine, coarse): (u64, u64) = (0, 0)
         if part.thin.len() > 0 && b.thins {
             let (least, most) = lot.sizes[run.chunk + k]
-            fine = part.step(v, whole.at, whole.radius, most, b.detail)
-            coarse = if asks { part.step(v, whole.at, 0.0 - whole.radius, least, b.detail) } else { fine }
+            fine = part.step(v, whole.at, whole.radius, most, b.detail * b.lean)
+            coarse = if asks { part.step(v, whole.at, 0.0 - whole.radius, least, b.detail * b.lean) } else { fine }
         }
         // A copy that saves enough chooses for itself. Others go by the quarter of a chunk, and what moves by the chunk: to ask takes time as well.
         let spare = (part.corners(fine) - part.corners(coarse)).to_u64()
@@ -2393,13 +2415,13 @@ fn Batch.record_run(b: Batch, mut c: rhi.Cmd, mut pen: Pen, l: u64, r: u64, look
             let step = fine
             if by < CHUNK {
                 let q = lot.quarters[(run.chunk + k) * 4 + (i - from) / by]
-                step = part.step(v, q.0.at, q.0.radius, q.1, b.detail)
+                step = part.step(v, q.0.at, q.0.radius, q.1, b.detail * b.lean)
             }
             if singly && run.ball is .Some(ball) { for o in i..end {
                 let (one, slot) = (lot.balls[ball + o], first + o.to_u32())
                 let held = v.within(cuts, one.at, one.radius)
                 if held is .Out { continue }
-                let s = if each { part.step(v, one.at, one.radius, one.radius, b.detail) } else { step }
+                let s = if each { part.step(v, one.at, one.radius, one.radius, b.detail * b.lean) } else { step }
                 if pen.lists {
                     pen.note(slot, 1, s, away)
                     continue
@@ -2539,7 +2561,7 @@ pub fn Batch.draw_late(b: Batch, mut c: rhi.Cmd) {
     for o in order {
         let g = b.lots[o.1.to_u64()].glass[o.2.to_u64()]
         let p = b.parts[g.part.to_u64()]
-        if p.hidden { continue }
+        if p.hidden || b.opens() && b.in_hole(view, g) { continue }
         let with: Vec<u64> = if p.flat { [FLAT] } else if p.pane { [6, PANE, PANE + 1] } else if p.look == 3 { [6, 7, 8] } else { [4, 5] }
         for pipe in with {
             b.ink(mut c, mut pen, o.1.to_u64(), g.part, b.pipe_for(p, pipe))
