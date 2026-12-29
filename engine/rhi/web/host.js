@@ -486,9 +486,11 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // loaded it from the side in 50 of 50 starts, twice at once in 2, and those 2 died; with a new number it came in ahead of them in 60 of 60. A first picture on a second visit comes 2 to 7 ms later
   // for it (`start_top` 880 to 882, a small page 479 to 486, 10 visits each), on a first visit no later. A card without a name may be one of theirs and gets it, too.
   const prime = (D, a) => { if ((a.info?.vendor || 'nvidia') === 'nvidia' && /Linux(?!; Android)/.test(navigator.userAgent)) D.createComputePipeline({ layout: 'auto', compute: { module: D.createShaderModule({ code: `@group(0) @binding(0) var<storage, read_write> n: u32; @compute @workgroup_size(1) fn main() { n = ${Math.random() * 2 ** 32 >>> 0}u; }` }) } }); return D }
-  let adapter, offered, D, why, met; const waits = page.stage && !drawsAside(params), other = () => import('./webgl.js' + BUILD), known = new Promise(r => { met = r }), open = async () => { let D; if (page.tried > 1) other().catch(() => {}); for (let i = page.tried ?? 0; i < (waits ? 3 : 10) && !D && !old; page.tried = ++i) { if (i) await new Promise(r => setTimeout(r, 50 * i)); try { const first = globalThis.bonesCard; delete globalThis.bonesCard; adapter = await within(first ?? navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })); step('adapter'); if (adapter) { offered ??= adapter; met() } if (adapter) D = prime(await within(adapter.requestDevice(needs(adapter, mode))), adapter) } catch (e) { why = e; if (/does not answer/.test(e.message)) { page.tried = 10; break } } if (!D && !i && byHand()) { page.tried = BARE; break } if (!D && i === 1 && !waits) other().catch(() => {}) }
+  let adapter, offered, D, why, met, ours; const waits = page.stage && !drawsAside(params), other = () => import('./webgl.js' + BUILD), known = new Promise(r => { met = r }), device = new Promise(r => { ours = r }), open = async () => { let D; if (page.tried > 1) other().catch(() => {}); for (let i = page.tried ?? 0; i < (waits ? 3 : 10) && !D && !old; page.tried = ++i) { if (i) await new Promise(r => setTimeout(r, 50 * i)); try { const first = globalThis.bonesCard; delete globalThis.bonesCard; adapter = await within(first ?? navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })); step('adapter'); if (adapter) { offered ??= adapter; met() } if (adapter) D = prime(await within(adapter.requestDevice(needs(adapter, mode))), adapter) } catch (e) { why = e; if (/does not answer/.test(e.message)) { page.tried = 10; break } } if (!D && !i && byHand()) { page.tried = BARE; break } if (!D && i === 1 && !waits) other().catch(() => {}) }
   // While the page still has its canvas: a game that began early was told what this card can do.
   if (early && offered) { const had = promised(); if (!D || able(D).some((v, i) => i < 16 && v !== had[i])) throw Error('another card than was asked for') }
+  // Pipelines need no canvas. A worker gets its canvas after its first frame only, which a long start may keep from it to the end, so `land` does not wait for that.
+  if (D) ours(D)
   timed.card = performance.now() - begun; if (page.stage) canvas = await page.stage(D).catch(e => { unhosted(e); throw e })
   const chosen = params.get('gpu') === 'software'; if (!D) D = await other().then(m => m.open(canvas, chosen || page.tried === BARE || byHand(), !!perf)).catch(e => { console.warn('[bones] no WebGL2 either: ' + (e.message || e)) })
   if (!D) { unhosted(Error('no graphics card')); throw Error('This game needs WebGPU. A current Chrome, Edge or Safari has it.', { cause: why }) }
@@ -513,8 +515,8 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   D.lacks = () => { if (quit) return; quit = true; stopped('This game needs WebGPU, which this browser does not have. A newer browser shows it.') } })
   // Chrome on Linux and Android wants RGBA for the canvas, and copies every picture of another order once more. There BGRA8 is RGBA8 on the card, for all textures alike:
   // shaders see no difference, and what goes between such a texture and a buffer or the game's memory is turned round on the way.
-  let turned = false, form = FMT, ctx; card(() => { turned = !D.webgl && navigator.gpu.getPreferredCanvasFormat?.() === 'rgba8unorm'; if (turned) form = FMT.map(f => f?.replace('bgra8', 'rgba8'))
-    ctx = D.context ?? canvas.getContext('webgpu') })
+  let turned = false, form = FMT, ctx; card(() => { turned = !D.webgl && navigator.gpu.getPreferredCanvasFormat?.() === 'rgba8unorm'; if (turned) form = FMT.map(f => f?.replace('bgra8', 'rgba8')) })
+  const sit = () => { ctx = D.context ?? canvas.getContext('webgpu') }; if (D) sit()
   // A copy of the canvas (`toBlob`) has the alpha the game drew, which is 1 in all that `gfx` and `ui` draw.
   let framed = false; const glass = () => { if (!framed) { framed = true; ctx.configure({ device: D, format: form[5], usage: 0x17, alphaMode: GLASS }) } return ctx } // a SCREEN for one frame
   const T = Array.from({ length: 9 }, () => [null]), free = Array.from({ length: 9 }, () => [])
@@ -550,8 +552,8 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // Groups that read SCREEN are made again when it is another texture than the last time.
   const seers = new Map(), SEEN = 0x80000001, seer = id => { const s = seers.get(id), { v } = T[TEX][1]; if (s.v !== v) { s.v = v; for (const e of s.own) e.resource = v; T[GRP][id & SLOT] = D.createBindGroup(s) } return get(GRP, id) }
   const events = page.events
-  const spread = () => { canvas.width = W; canvas.height = H; target() }, fit = () => { const [w, h] = page.room(); if (w !== W || h !== H) { W = w; H = h; if (D) spread(); events.push([8, 0, W, H, 0, 0]) } }
-  fit(); if (!D) card(spread)
+  const spread = () => { canvas.width = W; canvas.height = H; target() }, fit = () => { const [w, h] = page.room(); if (w !== W || h !== H) { W = w; H = h; if (ctx) spread(); events.push([8, 0, W, H, 0, 0]) } }
+  fit(); const seat = () => { sit(); spread() } // for a game that began before its canvas was there
   // A scene's colour and its mip views are named by groups long before a pass may use them. A rejoined pass uses none.
   // Keep the objects, never their handles (which may be reused). Copies and writes also go through .t.
   const whenBound = make => { let value; return () => value ??= make() }, materialized = x => typeof x === 'function' ? x() : x
@@ -1072,8 +1074,8 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // A game that stops there may have wanted more than was left; nobody can tell from outside. So the page loads itself anew, with one thread: a fault of the game's own then shows again.
   let warned = false; const spent = () => { const n = mem.buffer.byteLength / 10, p = X.blood_alloc(n, 16); if (p) X.blood_free(p, n); return !p }, renewed = e => threads?.fixed && anew(params, FULL, `the game stopped (${e.message || e}), perhaps for want of memory, which cannot grow here; with one thread it can`)
   // No card has a name: nothing has begun yet, so all goes on in the plain way, with what `open` found instead.
-  if (early) { await Promise.race([known, opened]); if (!offered) { D = await opened; tape = null; early = false; if (D.webgl) stays = true; for (const f of needy.splice(0)) f() } }
-  if (early) try { let over = false; const landed = opened.then(land); landed.catch(() => {}).then(() => { over = true; if (gate) gate.on.value = 0; arrived?.() }); const t = performance.now(), cut = () => { reels.push(tape); tape = [] }
+  if (early) { await Promise.race([known, opened]); if (!offered) { D = await opened; tape = null; early = false; if (D.webgl) stays = true; for (const f of needy.splice(0)) f(); seat() } }
+  if (early) try { let over = false; const landed = Promise.all([opened, device.then(land)]).then(seat); landed.catch(() => {}).then(() => { over = true; if (gate) gate.on.value = 0; arrived?.() }); const t = performance.now(), cut = () => { reels.push(tape); tape = [] }
     let start = X.bones_start; if (gate) try { start = WebAssembly.promising(start); gate.on.value = +!D } catch { } // not one of its own functions: somebody stands between, and nothing can stop
     game = await start(); if (gate) gate.on.value = 0; timed.start = performance.now() - t; step('game started'); cut(); await new Promise(r => setTimeout(r))
     // Frames of the game while they make something new, and no more than a dozen, for the card has to draw them all. While files are on their way each waits for those that come together.
