@@ -65,17 +65,21 @@ export async function shoot(page, path) {
   return drawn
 }
 const TYPES = { html: 'text/html', js: 'text/javascript', wasm: 'application/wasm', json: 'application/json', css: 'text/css', png: 'image/png' }
+/** A web server for one folder: { home, close }. `headers` go with every file. */
+export async function serve(dir, { headers = ISOLATED } = {}) {
+  const root = realpathSync(dir), srv = createServer((q, r) => { try { const p = decodeURIComponent(new URL(q.url, 'http://x').pathname), f = realpathSync(join(root, p.endsWith('/') ? p + 'index.html' : p)); if (!f.startsWith(root + sep)) throw 0
+    const b = readFileSync(f); r.writeHead(200, { ...headers, 'content-type': TYPES[f.split('.').pop()] ?? 'application/octet-stream' }); r.end(b) } catch { r.statusCode = 404; r.end() } })
+  await new Promise(ok => srv.listen(0, '127.0.0.1', ok)); return { home: `http://127.0.0.1:${srv.address().port}/`, close: () => { srv.closeAllConnections(); srv.close() } }
+}
 /** Opens a page that is ready to be published, such as build/web/NAME, as a player's browser does, and waits until the game runs. For a tester of one's own, with real keys: `page` is
  *  Playwright's, `said(/words/)` waits for the next line of the console with these words and gives it, `close()` ends it all and fails when the page had an error.
  *  `query` goes into the address (`SEED=7`), `old` as in `launch`. */
 export async function visit(dir, { size = '1280x720', query = '', old = false, patience = 30 } = {}) {
   if (!existsSync(join(dir, 'index.html'))) throw Error(`there is no page in ${dir}. Do: tools/build-web.sh NAME`)
-  const root = realpathSync(dir), srv = createServer((q, r) => { try { const p = decodeURIComponent(new URL(q.url, 'http://x').pathname), f = realpathSync(join(root, p === '/' ? 'index.html' : p)); if (!f.startsWith(root + sep)) throw 0
-    const b = readFileSync(f); r.writeHead(200, { ...ISOLATED, 'content-type': TYPES[f.split('.').pop()] ?? 'application/octet-stream' }); r.end(b) } catch { r.statusCode = 404; r.end() } })
-  await new Promise(ok => srv.listen(0, '127.0.0.1', ok)); const [width, height] = size.split('x').map(Number), browser = await launch(old), page = await browser.newPage({ viewport: { width, height } }), lines = [], wrong = []; let at = 0, wake = () => {}
-  const end = async () => { await browser.close().catch(() => {}); srv.closeAllConnections(); srv.close() }
+  const srv = await serve(dir), [width, height] = size.split('x').map(Number), browser = await launch(old), page = await browser.newPage({ viewport: { width, height } }), lines = [], wrong = []; let at = 0, wake = () => {}
+  const end = async () => { await browser.close().catch(() => {}); srv.close() }
   page.on('pageerror', e => { if (MACHINE.test(e.message)) return; wrong.push(e.message); wake() }); page.on('console', m => { const t = m.text(); if (MACHINE.test(t) || /^Failed to load resource\b.*\b404\b/.test(t)) return; if (m.type() === 'error') wrong.push(t); lines.push(t); wake() })
-  await page.goto(`http://127.0.0.1:${srv.address().port}/?${query}`); const why = await started(page); if (why) { await end(); throw Error(why) }
+  await page.goto(`${srv.home}?${query}`); const why = await started(page); if (why) { await end(); throw Error(why) }
   // A key that comes before the first pictures finds no title to act on.
   await page.waitForFunction(() => window.bones.stands() && window.bones.frames > 10, null, { timeout: 240000 }).catch(async () => { await end(); throw Error(`the game draws no pictures. Its last lines:\n  ${lines.slice(-8).join('\n  ')}`) })
   const said = async (words, seconds = patience) => { for (const t0 = Date.now(); ;) { while (at < lines.length) if (lines[at++].match(words)) return lines[at - 1]

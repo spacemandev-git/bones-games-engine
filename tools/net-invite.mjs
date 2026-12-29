@@ -1,13 +1,12 @@
 // node tools/net-invite.mjs [SECONDS] [DIR]: two browsers play start_coop together by an invitation, with no server between them but the one the page came from.
 // Presses the buttons a player would, lets SECONDS pass (5) before the answer is pasted, as when a friend is slow, and compares the match. Pictures of the pages go into DIR.
 // Needs build/web/start_coop.
-import { createServer } from 'node:http'; import { readFileSync } from 'node:fs'; import { join, extname } from 'node:path'
-import { launch, shoot } from './browser.mjs'
-const [wait = '5', dir] = process.argv.slice(2), root = 'build/web/start_coop', mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }, sleep = ms => new Promise(r => setTimeout(r, ms))
-const srv = createServer((q, r) => { try { const p = new URL(q.url, 'http://x').pathname; if (p.includes('..')) throw 0; const f = join(root, p === '/' ? 'index.html' : p), b = readFileSync(f); r.setHeader('content-type', mime[extname(f)] || 'application/octet-stream'); r.end(b) } catch { r.statusCode = 404; r.end() } }).listen(0, '127.0.0.1')
-await new Promise(r => srv.once('listening', r))
+import { join } from 'node:path'
+import { launch, serve, shoot } from './browser.mjs'
+const [wait = '5', dir] = process.argv.slice(2), sleep = ms => new Promise(r => setTimeout(r, ms))
+const srv = await serve('build/web/start_coop', { headers: {} })
 // Chromium without a window cannot look up the names behind which it hides its own address, so it does not hide it.
-const b = await launch(false, ['--disable-features=WebRtcHideLocalIpsWithMdns']), found = {}, why = [], log = [], page = {}, here = `http://127.0.0.1:${srv.address().port}/`
+const b = await launch(false, ['--disable-features=WebRtcHideLocalIpsWithMdns']), found = {}, why = [], log = [], page = {}, here = srv.home
 const until = async (f, ms, what) => { for (const t = Date.now(); Date.now() - t < ms && !why.length;) { const x = await f(); if (x) return x; await sleep(100) } throw Error(why[0] ?? `waited in vain for ${what}\n${log.join('\n')}`) }
 const open = async (name, set) => {
   const p = page[name] = await (await b.newContext({ viewport: { width: 960, height: 600 } })).newPage(); p.on('pageerror', e => why.push(`${name}: ${e.message}`))
