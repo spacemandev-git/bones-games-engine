@@ -790,7 +790,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // A pipeline for pictures of four samples has a second one, `one`, for those of a single sample, with the parts //#single of its shaders. It is made when it is first drawn into such
   // a picture; and once the game said that it will draw such ones (`ones`), beside every one that draws into the scene of a frame, which then sleeps itself until somebody wants it (`off`).
   // The two follow the same rules, each for itself: parts that join, `//#later`, what takes the place of another, and the order.
-  let ones = false; const bared = m => shader(m.text.replace(/^[ \t]*\/\/#single[ \t]*\r?$([^]*?)^[ \t]*\/\/#end[ \t]*\r?$/gm, '$1'))
+  let ones = false; const bared = m => shader(m.text.replace(/\/\/#single[ \t]*\r?$([^]*?)\/\/#end[ \t]*\r?$/gm, '$1'))
   const solo = q => { if (q.one) return q.one; const { d } = q, own = STAGES.filter(k => d[k]).map(k => [k, { ...d[k], module: bared(d[k].module) }]); q.one = pipe(q.key + ';one', () => ({ ...d, ...Object.fromEntries(own), multisample: { count: 1 } }), 'createRenderPipeline', 'createRenderPipelineAsync', q.until?.d ? solo(q.until) : undefined); for (const [, s] of own) unhold(s.module); return q.one }
   // Whether the pass whose colours stand behind word `i` has one sample a pixel.
   // Whether a pass draws on one sample a pixel. A picture that is not made yet (`unmadeTexture`) has mips, and those have one sample: asking must not make it, for it may be gone.

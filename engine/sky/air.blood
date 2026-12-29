@@ -2,8 +2,6 @@ namespace sky
 
 /// The same atmosphere as the shaders, on the CPU and coarse: it gives `gfx.Environment` its colours without a read-back.
 struct Air {
-    /// Multiple scattering by sun height (32) and height above the sea (6).
-    multi: Vec<math.Vec3>
     /// The mean of the sky for `around`, kept while the sun and the height of the eye stay.
     mean: (math.Vec3, math.Vec3)
     around: Option<Around>
@@ -61,7 +59,47 @@ fn sunlight(h: f32, mu: f32, haze: f32) -> math.Vec3 {
     }
     exp3(o).scale(seen)
 }
-fn Air.new() -> Air {
+fn Air.new() -> Air { Air { mean: (math.Vec3.ZERO, math.Vec3.ZERO), around: .None } }
+fn scattered(k: u64) -> math.Vec3 { math.Vec3.new(SCATTERED[k * 3], SCATTERED[k * 3 + 1], SCATTERED[k * 3 + 2]) }
+fn multi_at(h: f32, mu: f32) -> math.Vec3 {
+    let u = std.f32.clamp(mu * 0.5 + 0.5, 0.0, 1.0) * (MU - 1).to_f32()
+    let v = std.f32.clamp((std.f32.max(h, 0.0) / 40000.0 * 25.0).sqrt(), 0.0, (LEVELS - 1).to_f32())
+    let i = std.num.min(u.floor().to_u32(), MU - 2)
+    let j = std.num.min(v.floor().to_u32(), LEVELS - 2)
+    let (x, y) = (u - i.to_f32(), v - j.to_f32())
+    let k = (j * MU + i).to_u64()
+    scattered(k).mix(scattered(k + 1), x).mix(scattered(k + MU.to_u64()).mix(scattered(k + MU.to_u64() + 1), x), y)
+}
+/// Clear-sky radiance along `d` for a light of strength 1 in direction `sun`.
+fn Air.radiance(a: Air, h: f32, d: math.Vec3, sun: math.Vec3, haze: f32) -> math.Vec3 {
+    let y = std.f32.clamp(h, 1.0, AIR_TOP - 1.0)
+    let g = if d.y < 0.0 { reach(y, d.y, 0.0, true) } else { -1.0f32 }
+    let far = if g > 0.0 { g } else { reach(y, d.y, AIR_TOP, false) }
+    let c = d.dot(sun)
+    let ray = 3.0 / (16.0 * std.f32.PI) * (1.0 + c * c)
+    let q = 1.64 - 1.6 * c
+    let mie = 0.36 / (4.0 * std.f32.PI * q * q.sqrt())
+    let sum = math.Vec3.ZERO
+    let through = math.Vec3.ONE
+    let t0: f32 = 0.0
+    for i in 0..12u32 {
+        let f = (i + 1).to_f32() / 12.0
+        let t1 = far * f * f
+        let t = (t0 + t1) * 0.5
+        let z = height_on(y, d.y, t)
+        let k = medium(z, haze)
+        let mu = math.Vec3.new(d.x * t, y + d.y * t + GROUND_R, d.z * t).normalize_or_zero().dot(sun)
+        let into = sunlight(z, mu, haze).mul(k.ray.scale(ray).add(math.Vec3.splat(k.mie * mie))).add(multi_at(z, mu).mul(k.ray.add(math.Vec3.splat(k.mie))))
+        let x = exp3(k.ext.scale(t1 - t0))
+        sum = sum.add(through.mul(into).mul(math.Vec3.ONE.sub(x)).div(k.ext.max(math.Vec3.splat(1.0e-12))))
+        through = through.mul(x)
+        t0 = t1
+    }
+    sum
+}
+
+/// What `SCATTERED` holds, worked out.
+fn scatter() -> Vec<math.Vec3> {
     let multi: Vec<math.Vec3> = []
     for l in 0..LEVELS { for m in 0..MU {
         let h = 20.0 + 40000.0 * (l * l).to_f32() / 25.0
@@ -94,45 +132,13 @@ fn Air.new() -> Air {
         }
         multi.push(light.scale(1.0 / 24.0).div(math.Vec3.ONE.sub(back.scale(1.0 / 24.0))))
     } }
-    Air { multi, mean: (math.Vec3.ZERO, math.Vec3.ZERO), around: .None }
+    multi
 }
-fn Air.multi_at(a: Air, h: f32, mu: f32) -> math.Vec3 {
-    let u = std.f32.clamp(mu * 0.5 + 0.5, 0.0, 1.0) * (MU - 1).to_f32()
-    let v = std.f32.clamp((std.f32.max(h, 0.0) / 40000.0 * 25.0).sqrt(), 0.0, (LEVELS - 1).to_f32())
-    let i = std.num.min(u.floor().to_u32(), MU - 2)
-    let j = std.num.min(v.floor().to_u32(), LEVELS - 2)
-    let (x, y) = (u - i.to_f32(), v - j.to_f32())
-    let k = (j * MU + i).to_u64()
-    a.multi[k].mix(a.multi[k + 1], x).mix(a.multi[k + MU.to_u64()].mix(a.multi[k + MU.to_u64() + 1], x), y)
+test "the light scattered more than once is the one that would be worked out" {
+    let all = scatter()
+    assert all.len() * 3 == SCATTERED.len()
+    for k in 0..all.len() { assert all[k].distance(scattered(k)) < 0.0000001 }
 }
-/// Clear-sky radiance along `d` for a light of strength 1 in direction `sun`.
-fn Air.radiance(a: Air, h: f32, d: math.Vec3, sun: math.Vec3, haze: f32) -> math.Vec3 {
-    let y = std.f32.clamp(h, 1.0, AIR_TOP - 1.0)
-    let g = if d.y < 0.0 { reach(y, d.y, 0.0, true) } else { -1.0f32 }
-    let far = if g > 0.0 { g } else { reach(y, d.y, AIR_TOP, false) }
-    let c = d.dot(sun)
-    let ray = 3.0 / (16.0 * std.f32.PI) * (1.0 + c * c)
-    let q = 1.64 - 1.6 * c
-    let mie = 0.36 / (4.0 * std.f32.PI * q * q.sqrt())
-    let sum = math.Vec3.ZERO
-    let through = math.Vec3.ONE
-    let t0: f32 = 0.0
-    for i in 0..12u32 {
-        let f = (i + 1).to_f32() / 12.0
-        let t1 = far * f * f
-        let t = (t0 + t1) * 0.5
-        let z = height_on(y, d.y, t)
-        let k = medium(z, haze)
-        let mu = math.Vec3.new(d.x * t, y + d.y * t + GROUND_R, d.z * t).normalize_or_zero().dot(sun)
-        let into = sunlight(z, mu, haze).mul(k.ray.scale(ray).add(math.Vec3.splat(k.mie * mie))).add(a.multi_at(z, mu).mul(k.ray.add(math.Vec3.splat(k.mie))))
-        let x = exp3(k.ext.scale(t1 - t0))
-        sum = sum.add(through.mul(into).mul(math.Vec3.ONE.sub(x)).div(k.ext.max(math.Vec3.splat(1.0e-12))))
-        through = through.mul(x)
-        t0 = t1
-    }
-    sum
-}
-
 test "the kept mean of the sky is the one that would be worked out again" {
     let a = Air.new()
     let v = View { eye: math.Vec3.new(0.0, 2.0, 0.0) }
