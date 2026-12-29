@@ -69,6 +69,10 @@ fn Mesh.holds(m: Mesh, s: Spot) -> bool { s.found() && tile_of(s.poly) < m.tiles
     link_base: Vec<u32>
     cluster_base: Vec<u32>
     arrivals: Vec<Arrival> = []
+    /// For each cluster of polygons, counted through: its part (parts.blood), and whether no entrance leads there. `lost` is empty where that is not asked.
+    part: Vec<u32> = []
+    lost: Vec<bool> = []
+    entrances: Vec<math.Vec3> = []
     shut: Vec<bool>
     /// Goes up whenever a tile or a door changes.
     pub changes: u32 = 1
@@ -116,6 +120,19 @@ pub fn problem_of(w: World, d: Bake) -> str {
     if (e.x / side) * (e.z / side) > 1000000.0 { return "the world is too big for this cell: use a larger cell or tile" }
     ""
 }
+/// One number for all the ways of a mesh, as `geo.Heights.sum` is for a land: the same on a server and in a browser that baked the same world, and again the same once a change was
+/// taken back. Doors may stand as they like. A mesh from `Mesh.open` is another one wherever its window lies.
+pub fn Mesh.sum(m: Mesh) -> u64 {
+    let all: Vec<u32> = []
+    let parts: Vec<Vec<u8>> = [kept.write(m.bake), kept.write((m.nx, m.nz)), kept.write((m.wx, m.wz)), kept.write((m.ox, m.oz))]
+    for t in 0..m.tiles.len() {
+        parts.push(kept.write(m.tiles[t]))
+        parts.push(kept.write(m.joins[t]))
+    }
+    // The last eight bytes are a sum of the others.
+    for b in parts { for k in [8u64, 4] { all.push(std.bytes.load_u32_le(b, b.len() - k)) } }
+    geo.sum_of([], all)
+}
 /// Rebuilds the tiles the world changed in since the last bake or update. Returns how many.
 /// Ground added outside the first bake's bounds is not seen.
 pub fn Mesh.update(mut m: Mesh, w: World) -> u32 needs { std.tasks.Tasks } {
@@ -159,6 +176,7 @@ struct Job { at: u64, tile: Tile = Tile {}, join: Joins = Joins {} }
 fn Mesh.rebuild(mut m: Mesh, w: World, r: Span2) needs { std.tasks.Tasks } {
     m.epoch += 1
     m.changes += 1
+    m.entrances = w.entrances.clone()
     let soup = Soup.gather(w, m.grid(), r)
     let (d, ox, oz, side) = (m.bake, m.ox, m.oz, m.side)
     let jobs: Vec<Job> = [Job { at: k } for k in 0..((r.x1 - r.x0) * (r.z1 - r.z0)).to_u64()]
@@ -213,6 +231,7 @@ fn Mesh.count(mut m: Mesh) {
         }
     }
     sorting.by(mut m.arrivals) { a, b => if a.to != b.to { a.to.cmp(b.to) } else if a.from != b.from { a.from.cmp(b.from) } else { a.link.cmp(b.link) } }
+    m.find_parts()
 }
 
 /// Shuts or opens a door from `World.door`. Takes effect at once; paths through it go stale by `Mesh.fresh`.
@@ -333,7 +352,9 @@ fn Tile.closest(t: Tile, p: Poly, x: f32, z: f32) -> (f32, f32, f32) {
 /// Height counts double, so the floor of the right storey wins.
 pub fn Mesh.nearest(m: Mesh, p: math.Vec3, reach: f32) -> Spot { m.nearest_where(p, reach, 0xffff) }
 /// The same, among the area kinds in `allow` (bit per kind).
-pub fn Mesh.nearest_where(m: Mesh, p: math.Vec3, reach: f32, allow: u32) -> Spot {
+pub fn Mesh.nearest_where(m: Mesh, p: math.Vec3, reach: f32, allow: u32) -> Spot { m.floor_near(p, reach, allow, false) }
+/// With `all` also where no entrance leads: for those who stand there already.
+fn Mesh.floor_near(m: Mesh, p: math.Vec3, reach: f32, allow: u32, all: bool) -> Spot {
     let best = Spot {}
     let best_d = reach * reach * 5.0001
     let r = Grid { ox: m.ox, oz: m.oz, side: m.side, pad: 0.0 }.cover(p.x - reach, p.z - reach, p.x + reach, p.z + reach, m.window())
@@ -342,7 +363,7 @@ pub fn Mesh.nearest_where(m: Mesh, p: math.Vec3, reach: f32, allow: u32) -> Spot
         let t = m.tiles[k]
         for i in 0..t.poly.len() {
             let q = t.poly[i]
-            if (allow >> q.area.to_u32()) & 1 == 0 { continue }
+            if (allow >> q.area.to_u32()) & 1 == 0 || (!all && m.is_lost(k, q)) { continue }
             let (ex, ez) = ((q.lo.x - p.x).max(p.x - q.hi.x).max(0.0), (q.lo.z - p.z).max(p.z - q.hi.z).max(0.0))
             let ey = (q.lo.y - 1.0 - p.y).max(p.y - q.hi.y - 1.0).max(0.0)
             if ex * ex + ez * ez + ey * ey * 4.0 >= best_d || ex > reach || ez > reach { continue }

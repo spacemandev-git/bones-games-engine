@@ -1,0 +1,258 @@
+namespace sculpt
+
+// What a text asks for and the finished thing does not have: a mark that meets no surface, a plate that lies beside what it is laid over. A picture does not show what
+// is not there, so it is told, with its line and the reason. Every mark is followed from outside inwards, against the way that its board looks, as a hand would draw it.
+
+/// Why nothing of a mark is there. The later ones came nearer to being seen: of all places of a mark the nearest speaks.
+@derive(Copy, Eq) enum Miss { Room, Beside, Side, Cut, Deep, Behind, Under, Seen }
+fn Miss.rank(m: Miss) -> u32 { match m { .Room => 0, .Beside => 1, .Side => 2, .Cut => 3, .Deep => 4, .Behind => 5, .Under => 6, .Seen => 7 } }
+/// The reason, by how much, metres, and which part lies over it.
+@derive(Copy) struct Fate { why: Miss = Miss.Room, by: f32 = 1.0e9, over: u32 = NONE }
+fn Fate.or(a: Fate, b: Fate) -> Fate { if b.why.rank() > a.why.rank() || (b.why == a.why && b.by < a.by) { b } else { a } }
+
+/// The place `t` metres out from a board, or from the axis of a round one, over its point `q`, and which way out is.
+fn Board.out(b: Board, q: math.Vec2) -> (math.Vec3, math.Vec3) {
+    if b.r <= 0.0 { return (b.o.add(b.u.scale(q.x)).add(b.v.scale(q.y)), b.w) }
+    let (s, c) = (q.x / b.r).sin_cos()
+    let way = b.u.scale(s).add(b.w.scale(c))
+    if b.ball { let (sn, cs) = (q.y / b.r).sin_cos(); return (b.o, way.scale(cs).add(b.v.scale(sn))) }
+    (b.o.add(b.v.scale(q.y)), way)
+}
+/// Where the outside of part `k` is met first over the point `q` of a board, if it is. `half`: only what lies at x > 0 counts.
+fn Recipe.struck(r: Recipe, k: u64, b: Board, q: math.Vec2, half: bool) -> (Option<math.Vec3>, Fate) {
+    let (o, way) = b.out(q)
+    let (lo, hi) = (r.parts[k].lo, r.parts[k].hi)
+    let (top, end) = (-1.0e9f32, 0.0f32)
+    if b.r > 0.0 && !b.ball { top = b.r * 1.6 + 0.02 + b.high - 0.0001 } else { for c in 0..8u32 {
+        let d = v3(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z }).sub(o).dot(way)
+        top = top.max(d + 0.002)
+        if b.r <= 0.0 { end = end.min(d - 0.002) }
+    } }
+    let (t, least, was, from, best) = (top, (top - end) / 1500.0, 1.0e9f32, top, Fate {})
+    let first = true
+    while t > end {
+        let p = o.add(way.scale(t))
+        if half && p.x < 0.0 {
+            // Only what begins there was drawn on that side: all else has come through the part, or past it.
+            if first { best = best.or(Fate { why: .Side, by: -p.x }) }
+            if way.x > -0.0001 { return (.None, best) }
+            t -= p.x / way.x + 0.0001
+            continue
+        }
+        let d = r.distance(k, p, 1.0e9)
+        if d <= 0.0 && was > 0.0 && !first {
+            // Exactly where it is: a board that lies in the surface itself has some of it before and some behind it.
+            let (a, z) = (t, from)
+            for _i in 0..14u32 { let m = (a + z) * 0.5; if r.distance(k, o.add(way.scale(m)), 1.0e9) > 0.0 { z = m } else { a = m } }
+            return if z > 0.0 || b.r > 0.0 { (.Some(o.add(way.scale(z))), best) } else { (.None, best.or(Fate { why: .Behind, by: -z })) }
+        }
+        if first && d < 0.0 && b.r > 0.0 && !b.ball { best = best.or(Fate { why: .Deep, by: -d }) }
+        first = false
+        best = best.or(Fate { why: .Beside, by: d.abs() })
+        was = d
+        from = t
+        t -= (d.abs() * 0.7).max(least).max(0.0006)
+    }
+    (.None, best)
+}
+/// Points of a board where a mark must be if it is anywhere: along a line and close to its sides, or strewn over a field and close inside its border. Bolts are one list
+/// each, everything else is one.
+fn Stamp.places(s: Stamp) -> Vec<Vec<math.Vec2>> {
+    let (p, n) = (s.path.p.clone(), s.path.p.len())
+    let o: Vec<math.Vec2> = []
+    if s.mark == .Bolt || n == 1 { return [{ let q = [c]; for i in 0..8u32 { let (sn, cs) = (i.to_f32() * 0.7853982).sin_cos(); q.push(c.add(v2(cs, sn).scale(s.wide * 0.4))) }; q } for c in p] }
+    let field = s.mark == .Inset || s.mark == .Raise || s.mark == .Slats || s.mark == .Bricks || (s.mark == .Paint && s.path.shut)
+    if !field {
+        let long = s.path.long().max(1.0e-6)
+        for side in [0.0f32, 0.35, -0.35] { for i in 0..if s.path.shut { n } else { n - 1 } {
+            let (a, b) = (p[i], p[(i + 1) % n])
+            let (e, m) = (b.sub(a), std.num.clamp((a.distance(b) / long * 60.0).to_u64(), 1, 60))
+            for k in 0..m { o.push(a.mix(b, (k.to_f32() + 0.5) / m.to_f32()).add(v2(-e.y, e.x).scale(side * s.wide / e.length().max(1.0e-6)))) }
+        } }
+        return [move o]
+    }
+    let all: Vec<math.Vec2> = []
+    let size = s.path.hi.sub(s.path.lo)
+    for y in 0..13u32 { for x in 0..13u32 { all.push(s.path.lo.add(v2(size.x * (x.to_f32() * 5.0 % 13.0 + 0.5) / 13.0, size.y * (y.to_f32() * 5.0 % 13.0 + 0.5) / 13.0))) } }
+    for i in 0..n {
+        let (a, b) = (p[i], p[(i + 1) % n])
+        let e = b.sub(a)
+        let l = e.length()
+        if l < 1.0e-6 { continue }
+        for d in [s.inner + 0.0004, s.inner + 0.002, -s.inner - 0.0004, -s.inner - 0.002] { all.push(a.mix(b, 0.5).add(v2(-e.y, e.x).scale(d / l))) }
+    }
+    for q in all { if s.path.near(q).0 + s.inner < 0.0 { o.push(q) } }
+    [move o]
+}
+/// What becomes of a mark on part `k` at one of its places. `on`: the flush plate or form that brings it.
+fn Recipe.fate(r: Recipe, k: u64, on: u64, t: Stamp, q: math.Vec2, ends: [End], far: Grid) -> Fate {
+    let s = r.parts[on]
+    let (hit, near) = r.struck(k, t.board, q, s.mirror)
+    let .Some(p) = hit else { return near }
+    if !s.mirror && t.only * p.x < 0.0 { return Fate { why: .Side, by: p.x.abs() } }
+    for e in ends { if e.off(p) > 0.0 { return Fate { why: .Cut, by: e.off(p) } } }
+    if t.at(s.fold(p), r.dot) == (0.0, 0.0) { return Fate { why: .Beside, by: 0.0 } }
+    let n = r.lean(k, p, 1.0e9, 0.001)
+    if !r.hidden(k, p, n, q.x * 1000.0, far) { return Fate { why: .Seen, by: 0.0 } }
+    Fate { why: .Under, by: 0.0, over: r.above(k, p, n) }
+}
+/// The best that becomes of some places: one that is seen is enough.
+fn Recipe.best_of(r: Recipe, k: u64, on: u64, t: Stamp, places: [math.Vec2], ends: [End], far: Grid) -> Fate {
+    let o = Fate {}
+    for q in places { o = o.or(r.fate(k, on, t, q, ends, far)); if o.why == .Seen { break } }
+    o
+}
+/// Whether another part lies over a place of part `k` so that nobody sees it from outside. `n`: which way the surface looks there.
+fn Recipe.hidden(r: Recipe, k: u64, p: math.Vec3, n: math.Vec3, turn: f32, far: Grid) -> bool {
+    // Most can be seen: that is the quicker question. `whole`: a stance may lift off what lies over it.
+    if r.parts[k].whole || far.seen(p, n, turn) { return false }
+    let h = false
+    for d in [0.007f32, 0.015, 0.024, 0.036, 0.055, 0.080] { if !h && r.distance_all(p.add(n.scale(d)), k, 1.0e9) < 0.0 { h = true } }
+    h && !r.sees(far, p, n, turn)
+}
+/// The first part that lies over a place of part `k`.
+fn Recipe.above(r: Recipe, k: u64, p: math.Vec3, n: math.Vec3) -> u32 {
+    for d in [0.002f32, 0.007, 0.015, 0.024, 0.036, 0.055, 0.080] { for j in 0..r.parts.len() {
+        if j != k && !r.parts[j].flush && !r.parts[j].away && box_away(p, r.parts[j].lo, r.parts[j].hi) < d && r.distance(j, p.add(n.scale(d)), 1.0e9) < 0.0 { return j.to_u32() }
+    } }
+    NONE
+}
+/// The reason as one reads it, for something on part `k` that `on` brings.
+fn Recipe.because(r: Recipe, f: Fate, k: u64, on: u64, t: Stamp) -> str {
+    let name = r.parts[k].name
+    match f.why {
+        .Room => if t.path.p.len() < 3 && t.mark == .Paint { "two places have no inside: write `paint line wide=0.004`, or a third place" } else if t.inner > 0.0 { "in= is so large that nothing of the plate is left inside: make it smaller" } else { "nothing lies inside its outline: its places are in one line" }
+        .Beside => if f.by > 0.0005 { "it passes `$name` at a distance of ${said(f.by)}: move its places, or its board with at=" } else { "it only touches the rim of `$name`: move its places, or its board with at=" }
+        .Side => if r.parts[on].mirror { "a part with `mirror` shows what is drawn at x > 0, and it lies at x < 0" } else { "`${if t.only > 0.0 { "right" } else { "left" }}` keeps it on the side where x ${if t.only > 0.0 { ">" } else { "<" }} 0, and it lies on the other" }
+        .Cut => "it lies beyond the place where `$name` is cut to fit the next piece"
+        .Deep => "`$name` is thicker there than around= says: write a larger radius"
+        .Behind => "`$name` lies ${if f.by < 0.0001 { "a hair" } else { said(f.by) }} behind its board, and marks go outwards from that: move the board back with at="
+        .Under => if f.over == NONE { "other parts lie over all of it" } else { "`${r.parts[f.over.to_u64()].name}` lies over all of it" }
+        .Seen => ""
+    }
+}
+/// Marks that are everywhere on their part cannot miss it.
+fn Stamp.everywhere(s: Stamp) -> bool { s.mark == .Grain || s.mark == .Facets || s.mark == .Layers || s.mark == .Craters || s.mark == .Cover || (s.mark == .Folds && s.reach > 1.0e8) }
+/// What is written in the text and not there, one sentence each. `few`: the light solids of the parts `whole`; `far`: all parts on a grid.
+fn Recipe.lost(r: Recipe, whole: [u64], few: [model.Solid], far: Grid) -> Vec<str> needs { std.tasks.Tasks } {
+    let o = r.told.clone()
+    let row: u64 = 0
+    for i in 0..r.parts.len() {
+        let s = r.parts[i]
+        if s.away || s.line == row { continue }
+        let gone = false
+        for j in 0..whole.len() { if whole[j] == i && few[j].faces() == 0 { gone = true } }
+        if s.over < 0 { if gone { o.push("line ${s.line}: part `${s.name}` is not in the model: ${if r.net(i, r.cell(i), 0.007).faces() == 0 { r.too_thin(i) } else { "it lies wholly inside of others. It can go, or `whole` behind it keeps it" }}") } else { for j in 0..whole.len() { if whole[j] == i { for w in r.slipped(i, few[j], far) { o.push(w.clone()) } } } }; continue }
+        let base = s.over.to_u64()
+        if s.flush && r.parts[base].flush { o.push("line ${s.line}: plate `${s.name}` is not there: `${r.parts[base].name}` below it has no surface of its own. Lay it over a part that has one"); row = s.line; continue }
+        if !(gone || s.flush) || r.parts[base].away { continue }
+        // The plate as a mark on what it lies over.
+        let t = Stamp { mark: .Inset, board: s.board, path: s.path.clone(), wide: 0.001, deep: 0.001 }
+        let f = r.best_of(base, i, t, t.places()[0], [], far)
+        if f.why == .Seen { if s.flush { continue }; f = Fate { why: .Under } }
+        let why = if f.why == .Under { let over = r.over_plate(i); "${if over == NONE { "other parts lie" } else { "`${r.parts[over.to_u64()].name}` lies" }} over all of it: give it more gap=, or leave it out" } else { r.because(f, base, i, t).replace("marks go", "plates go") }
+        o.push("line ${s.line}: plate `${s.name}`${if s.name.ends_with("_2") || r.parts.any({ p => p.line == s.line && p.name == "${s.name}_2" }) { " and the others of its row are" } else { " is" }} not there: $why")
+        // Its copies lie in a row with it: one sentence is enough.
+        row = s.line
+    }
+    // Each part speaks for its own marks, all at the same time.
+    let all: Vec<Vec<str>> = [[] for _p in r.parts]
+    par.chunks(mut all, 1) { i, mut out => { out[0] = r.idle_marks(i, whole, few, far) } }
+    for l in all { for w in l { if !o.contains(w) { o.push(w.clone()) } } }
+    // They were written for all parts: a piece that is made alone need not have those.
+    if !r.parts.any({ p => p.away }) { for a in r.ages { if !r.aged_somewhere(a) { o.push("line ${a.line}: this `age` reaches nothing: ${if a.near { "no surface lies within r=${a.r} of its place" } else { "all of it stands higher than below=${a.below}" }}") } } }
+    o
+}
+/// Boxes and slabs of part `i` that are thinner than its net and of which its light solid `s` has nothing, though one would see them.
+fn Recipe.slipped(r: Recipe, i: u64, s: model.Solid, far: Grid) -> Vec<str> {
+    let o: Vec<str> = []
+    for l in r.parts[i].lumps {
+        if l.no == 0 || l.carve || (l.form != .Box && l.form != .Slab) { continue }
+        let (half, n) = if l.form == .Slab { (l.size.z, l.board.w) } else if l.size.x <= l.size.y && l.size.x <= l.size.z { (l.size.x, l.turn.mul_vec3(math.Vec3.X)) } else if l.size.y <= l.size.z { (l.size.y, l.turn.mul_vec3(math.Vec3.Y)) } else { (l.size.z, l.turn.mul_vec3(math.Vec3.Z)) }
+        if half * 2.0 >= r.cell(i) { continue }
+        let mid = l.lo.mix(l.hi, 0.5)
+        if l.away(mid, false) >= 0.0 || r.parts[i].lumps.any({ q => q.no != l.no && !q.carve && box_away(mid, q.lo, q.hi) <= 0.0 && q.away(mid, false) < half }) || r.distance_all(mid, i, 1.0e9) < 0.0 { continue }
+        if s.p.any({ p => l.away(v3(if r.parts[i].mirror { p.x.abs() } else { p.x }, p.y, p.z), false) < half }) || (r.hidden(i, mid.add(n.scale(half)), n, 0.0, far) && r.hidden(i, mid.sub(n.scale(half)), n.scale(-1.0), 0.0, far)) { continue }
+        o.push("line ${l.no}: this `${if l.form == .Slab { "slab" } else { "box" }}` of `${r.parts[i].name}` is not in the model: ${r.too_thin(i)}")
+    }
+    o
+}
+/// Why a sheet falls through the net of its part.
+fn Recipe.too_thin(r: Recipe, k: u64) -> str { "it is thinner than the ${(r.cell(k) * 10000.0).round() / 10.0} mm that the net of its part can hold: make it thicker than that${if r.coarse > 1.0 { ". This first look has a coarse net: see with `--fine` whether the finished model has it" } else { "" }}" }
+/// Which other part lies over plate `i` in the middle.
+fn Recipe.over_plate(r: Recipe, i: u64) -> u32 {
+    let s = r.parts[i]
+    let t = Stamp { mark: .Inset, board: s.board, path: s.path.clone() }
+    for q in t.places()[0] { if r.struck(i, s.board, q, s.mirror).0 is .Some(p) { let j = r.above(i, p, r.lean(i, p, 1.0e9, 0.001)); if j != NONE { return j } } }
+    NONE
+}
+/// The marks of part `i` that nobody finds on it. All marks of one line are one thing: a letter has several strokes, a hatch bolts and a grip.
+fn Recipe.idle_marks(r: Recipe, i: u64, whole: [u64], few: [model.Solid], far: Grid) -> Vec<str> {
+    let (s, o): (Part, Vec<str>) = (r.parts[i].clone(), [])
+    if s.away || s.stamps.is_empty() { return o }
+    if s.flush && s.over < 0 {
+        for t in s.stamps { if t.line > 0 { let w = "line ${t.line}: this `${t.word}` is not there: `${s.name}` is a `form`, which only gives plates their shape. Write it below a part or a plate"; if !o.contains(w) { o.push(w) } } }
+        return o
+    }
+    let k = if s.flush { s.over.to_u64() } else { i }
+    if r.parts[k].away || r.parts[k].flush { return o }
+    // What has no surface at all has been told already.
+    for j in 0..whole.len() { if whole[j] == k && few[j].faces() == 0 { return o } }
+    let ends = if r.modules.is_empty() && r.tile.x <= 0.0 { [] } else { r.ends_of(k) }
+    let j: u64 = 0
+    while j < s.stamps.len() {
+        let line = s.stamps[j].line
+        let (many, bare, under, worst, first): (u32, u32, u32, Fate, u64) = (0, 0, 0, Fate { why: .Seen }, j)
+        while j < s.stamps.len() && s.stamps[j].line == line {
+            let t = s.stamps[j]
+            j += 1
+            // What the package adds by itself nobody has written.
+            if line == 0 || t.everywhere() { continue }
+            if t.mark == .Folds {
+                many += 1
+                let least: f32 = 1.0e9
+                for g in t.guides { for p in g { least = least.min(r.distance(k, p, 1.0e9).abs()) } }
+                if least >= t.reach { bare += 1; worst = Fate { why: .Beside, by: least }; first = j - 1 }
+                continue
+            }
+            if t.mark == .Paint && t.mat < 0 { many += 1; bare += 1; worst = Fate { why: .Room }; first = j - 1; continue }
+            for group in t.places() {
+                let f = r.best_of(k, i, t, group, ends, far)
+                many += 1
+                if f.why == .Under { under += 1 } else if f.why != .Seen { bare += 1 }
+                if f.why.rank() < worst.why.rank() { worst = f; first = j - 1 }
+            }
+        }
+        // Where another part lies over some of its strokes or bolts, that may well be meant: only what misses is a slip. All of it under a part is lost.
+        if bare + under == many { bare = many }
+        if bare == 0 { continue }
+        let t = s.stamps[first]
+        let why = if t.mark == .Paint && t.mat < 0 { "it names no material: write mat=" } else { r.because(worst, k, i, t) }
+        o.push("line $line: ${if bare < many { "$bare of the $many ${if t.mark == .Bolt && t.word == "bolt" { "places" } else { "pieces" }} of this" } else { "this" }} `${t.word}` on `${s.name}` ${if bare < many && bare > 1 { "are" } else { "is" }} not there: $why")
+    }
+    o
+}
+fn Recipe.aged_somewhere(r: Recipe, a: Age) -> bool {
+    if a.near {
+        for i in 0..=12u32 { if r.distance_all(a.a.mix(a.b, i.to_f32() / 12.0), r.parts.len(), 1.0e9) < a.r { return true } }
+        // `mirror` brings it to the other side too.
+        return a.mirror && r.aged_somewhere(Age { a: v3(-a.a.x, a.a.y, a.a.z), b: v3(-a.b.x, a.b.y, a.b.z), mirror: false, ..a })
+    }
+    a.below < -1.0e8 || r.box_of().0.y < a.below
+}
+/// A part that hangs on `shin` without saying which, and reaches over the middle: one half of it goes with each leg.
+fn Recipe.torn(r: Recipe, m: geo.Model, own: [u64]) -> Vec<str> {
+    let (names, o): (Vec<str>, Vec<str>) = (if r.body is .Some(b) { b.names.clone() } else { [b.name.clone() for b in r.bones] }, [])
+    for i in 0..own.len() {
+        let s = r.parts[own[i]]
+        if s.bone.is_empty() || s.mirror || has(names, s.bone) || !has(names, "${s.bone}_l") { continue }
+        let g = m.meshes[i]
+        for f in 0..g.idx.len() / 3 {
+            let (a, b, c) = (g.at(g.idx[f * 3].to_u64()).x, g.at(g.idx[f * 3 + 1].to_u64()).x, g.at(g.idx[f * 3 + 2].to_u64()).x)
+            if a.min(b).min(c) > -0.001 || a.max(b).max(c) < 0.001 { continue }
+            o.push("line ${s.line}: `${s.name}` hangs on both sides at once and tears when they part: what lies at x > 0 on `${s.bone}_r`, the rest on `${s.bone}_l`. Write bone=${s.bone}_r or bone=${s.bone}_l")
+            break
+        }
+    }
+    o
+}

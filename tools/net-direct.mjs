@@ -2,13 +2,11 @@
 // Fails unless their hashes agree and most packets took that line (what the host shows to viewers always takes the relay). --cut ends the relay in the middle of the match, which has to go on without it.
 // --relay: instead they look for no line to each other, and each gets one to the relay beside its WebSocket.
 // --native: one of them, or both, is build/GAME instead of a browser. Needs build/web/GAME and build/relay.
-import { createServer } from 'node:http'; import { spawn } from 'node:child_process'; import { readFileSync } from 'node:fs'; import { join, extname } from 'node:path'; import { parseArgs } from 'node:util'; import { createInterface } from 'node:readline'
-import { launch, everywhere, home, ISOLATED } from './browser.mjs'
+import { spawn } from 'node:child_process'; import { join } from 'node:path'; import { parseArgs } from 'node:util'; import { createInterface } from 'node:readline'
+import { launch, everywhere, home, serve } from './browser.mjs'
 const { values: v, positionals: [game = 'start_coop', ticks = '900'] } = parseArgs({ allowPositionals: true, options: { cut: { type: 'boolean' }, relay: { type: 'boolean' }, native: { type: 'string', default: '' }, lag: { type: 'string', default: '0' } } })
-const root = join('build/web', game), port = 20000 + process.pid * 7 % 20000, mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }
+const srv = await serve(join('build/web', game)), port = 20000 + process.pid * 7 % 20000
 const code = Array.from({ length: 16 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.random() * 32 | 0]).join('')
-const srv = createServer((q, r) => { try { const p = new URL(q.url, 'http://x').pathname; if (p.includes('..')) throw 0; const f = join(root, p === '/' ? 'index.html' : p), b = readFileSync(f); for (const k in ISOLATED) r.setHeader(k, ISOLATED[k]); r.setHeader('content-type', mime[extname(f)] || 'application/octet-stream'); r.end(b) } catch { r.statusCode = 404; r.end() } }).listen(0, '127.0.0.1')
-await new Promise(r => srv.once('listening', r))
 const relay = spawn('build/relay', [String(port)], { stdio: 'inherit' }); process.on('exit', () => relay.kill()); for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => process.exit(130))
 await new Promise(r => setTimeout(r, 400))
 // Chromium without a window cannot look up the names behind which it hides its own address, so it does not hide it.
@@ -23,7 +21,7 @@ const play = async (name, net) => {
   const p = pages[name] = await (await b.newContext({ viewport: { width: 640, height: 360 } })).newPage()
   p.on('pageerror', e => why.push(`${name}: ${e.message}`)); p.on('console', m => heard(name, m.text()))
   await everywhere(p, () => { globalThis.sent = { relay: 0, line: 0 }; const w = WebSocket.prototype.send, d = globalThis.RTCDataChannel?.prototype.send; WebSocket.prototype.send = function (x) { if (x[0] + x[1] + x[2] + x[3] < 1020) sent.relay++; return w.call(this, x) }; if (d) RTCDataChannel.prototype.send = function (x) { if (x.byteLength > 1) sent.line++; return d.call(this, x) } })
-  await p.goto(`http://127.0.0.1:${srv.address().port}/?${new URLSearchParams({ ...set, BONES_NET: net, BONES_NAME: name })}`)
+  await p.goto(`${srv.home}?${new URLSearchParams({ ...set, BONES_NET: net, BONES_NAME: name })}`)
 }
 try {
   await Promise.all([play('one', 'host'), play('two', 'join')])

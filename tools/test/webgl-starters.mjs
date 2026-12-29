@@ -17,7 +17,7 @@ const watch = s => { const a = 'else X.bones_frame(game) }', b = 'else { X.bones
 const srv = createServer((q, r) => { try { const p = decodeURIComponent(new URL(q.url, 'http://x').pathname); if (p.includes('..')) throw 0; const [, g, ...rest] = p.split('/'), f = rest.join('/') || 'index.html', b = readFileSync(join(dir(g), f))
   for (const k in ISOLATED) r.setHeader(k, ISOLATED[k]); r.setHeader('content-type', mime[extname(f)] || 'application/octet-stream'); r.end(f === 'host.js' ? watch(b.toString()) : b) } catch (e) { if (/^host\.js has changed/.test(e?.message)) { console.error(e.message); process.exit(1) } r.statusCode = 404; r.end() } }).listen(0, '127.0.0.1')
 await new Promise(r => srv.once('listening', r)); let bad = 0; const run = promisify(execFile), table = readFileSync('engine/rhi/README.md', 'utf8').split('\n').filter(l => l.startsWith('| '))
-const sleep = ms => new Promise(r => setTimeout(r, ms)), ask = (at, f, a) => Promise.race([at.evaluate(f, a).catch(() => undefined), sleep(20000)]) // a page that stands still answers nothing
+const sleep = ms => new Promise(r => setTimeout(r, ms)), ask = (at, f, a) => Promise.race([at.evaluate(f, a).catch(() => undefined), sleep(60000)]) // a page that stands still answers nothing
 /** Opens a page and writes down what goes wrong on it. */
 const open = async (b, wrong, width, height, address) => { const p = await b.newPage({ viewport: { width, height } }); p.on('console', m => m.type() === 'error' && !m.text().includes('404') && !MACHINE.test(m.text()) && wrong.push(m.text().slice(0, 400))); p.on('pageerror', e => wrong.push(e.message))
   await p.goto(`http://127.0.0.1:${srv.address().port}/${address}`); return p }
@@ -31,27 +31,27 @@ const world = async (p, wrong, sec, ran, quiet) => { let g = p
 const told = async (p, g) => ({ ...await p.evaluate(() => { const m = document.getElementById('m'); return { says: m?.style.display === 'grid' ? m.textContent : '', frames: window.bones?.frames ?? 0, errors: window.bones?.errors() ?? 0 } }), ...await g.evaluate(() => { const d = globalThis.bones?.device; return { gl: !!d?.webgl, slow: !!d?.software } }) })
 /** Waits for `n` pictures more. How long they take is a matter of the machine and of who else works on it: without a card `start_top` draws 4.3 a second on four cores and 1.2 on one. So a fault is only that none comes any more. */
 const more = async (p, n) => { const from = await p.evaluate(() => bones.frames); let last = from
-  for (let at = Date.now(); last < from + n; await sleep(50)) { const f = await ask(p, () => bones.frames); if (f > last) { last = f; at = Date.now() } else if (Date.now() - at > 30000) return `no new picture for 30 seconds, after ${last - from} of ${n}` } return '' }
+  for (let at = Date.now(); last < from + n; await sleep(50)) { const f = await ask(p, () => bones.frames); if (f > last) { last = f; at = Date.now() } else if (Date.now() - at > 90000) return `no new picture for 90 seconds, after ${last - from} of ${n}` } return '' }
 const play = async (g, page = '') => { const wrong = [], b = await launch(true)
-  try { const p = await open(b, wrong, 640, 360, `${g}/?gpu=webgl2&BONES_HEADLESS=1&BONES_SIZE=640x360${page}`), game = await world(p, wrong, 90, 60, 61), s = await told(p, game)
+  try { const p = await open(b, wrong, 640, 360, `${g}/?gpu=webgl2&BONES_HEADLESS=1&BONES_SIZE=640x360${page}`), game = await world(p, wrong, 240, 60, 61), s = await told(p, game)
     return [s.says && `the page says "${s.says}"`, !s.gl && 'it was not drawn with WebGL2', s.gl && (game === p) !== !!page && `it ran ${game === p ? "on the page's own thread" : 'in a worker'}`, s.errors && `${s.errors} graphics errors`, !s.frames && 'no picture', ...wrong].filter(Boolean).join(' | ') || await turn(g, page)
   } finally { await b.close() } }
 // A phone that is turned, a window that is pulled: the page must still show the game. `bones.picture` does not tell, for it reads what the game drew and not what reached the canvas.
 const turn = async (g, page) => { const b = await launch(true)
   try { const p = await b.newPage({ viewport: { width: 640, height: 360 } }); await p.goto(`http://127.0.0.1:${srv.address().port}/${g}/?gpu=webgl2${page}`)
-    await p.waitForFunction(() => window.bones?.frames > 10 && !document.getElementById('w') && !bones.busy(), null, { timeout: 90000 }); const see = async () => suspicious(decode(await p.screenshot())), before = await see(); if (before) return 'before any change of size ' + before
+    await p.waitForFunction(() => window.bones?.frames > 10 && !document.getElementById('w') && !bones.busy(), null, { timeout: 240000 }); const see = async () => suspicious(decode(await p.screenshot())), before = await see(); if (before) return 'before any change of size ' + before
     await p.setViewportSize({ width: 360, height: 640 }); const stands = await more(p, 21); if (stands) return 'after a change of size ' + stands; const after = await see(); return !after || `after a change of size ${after}`
   } finally { await b.close() } }
 // Without a graphics card a picture takes tenths of a second: a few of them must do. `software` in the capabilities tells that the engine has measured it.
 const soft = async g => { const wrong = [], b = await launch('software')
-  try { const p = await open(b, wrong, 640, 360, `${g}/?gpu=webgl2`), s = await told(p, await world(p, wrong, 120, 12, 0)), empty = wrong.length || s.says ? '' : suspicious(decode(await p.screenshot({ timeout: 60000 })))
+  try { const p = await open(b, wrong, 640, 360, `${g}/?gpu=webgl2`), s = await told(p, await world(p, wrong, 300, 12, 0)), empty = wrong.length || s.says ? '' : suspicious(decode(await p.screenshot({ timeout: 240000 })))
     return [s.says && `the page says "${s.says}"`, !s.slow && 'the engine takes this for a graphics card', s.errors && `${s.errors} graphics errors`, empty, ...wrong].filter(Boolean).join(' | ') || true
   } finally { await b.close() } }
 // It stood for 5 seconds before it failed: what a pass is worth is known only when it has come again and again. So the pictures are taken late, and the later one must show that the game goes on.
 const unasked = async g => { const wrong = [], b = await launch('software')
   try { const p = await open(b, wrong, 320, 180, `${g}/`), has = await p.evaluate(async () => !navigator.gpu ? 'no WebGPU' : await navigator.gpu.requestAdapter() ? 'WebGPU and a card for it' : ''); if (has) return `this browser has ${has}, so nothing was tried`
-    const game = await world(p, wrong, 120, 12, 0), on = async n => { const no = !wrong.length && !(await told(p, game)).says && await more(p, n); if (no) wrong.push(no) }; await on(60)
-    const shot = async () => decode(await p.screenshot({ timeout: 60000 })), one = await shot(); await on(21); await sleep(1500); const two = await shot(), s = await told(p, game)
+    const game = await world(p, wrong, 300, 12, 0), on = async n => { const no = !wrong.length && !(await told(p, game)).says && await more(p, n); if (no) wrong.push(no) }; await on(60)
+    const shot = async () => decode(await p.screenshot({ timeout: 240000 })), one = await shot(); await on(21); await sleep(1500); const two = await shot(), s = await told(p, game)
     return [s.says && `the page says "${s.says}"`, !s.gl && 'it was not drawn with WebGL2', s.errors && `${s.errors} graphics errors`, suspicious(two), Buffer.compare(one.px, two.px) === 0 && 'the picture stands still', ...new Set(wrong)].filter(Boolean).join(' | ') || true
   } finally { await b.close() } }
 const HOW = { card: ['plays through WebGL2 on the card', g => play(g)], page: ["plays through WebGL2 on the card, on the page's own thread", g => play(g, '&BONES_WORKER=0')], software: ['plays drawn by the processor', soft], unasked: ['plays on where WebGPU finds no card', unasked] }
