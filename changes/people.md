@@ -25,3 +25,4 @@
 - `anim.describe`: a word that belongs to another part of the body says to which.
 - Painted people: an open mouth is dark inside. Skin filled it.
 - `Anim.mirrored` and `Anim.retargeted` keep what a move says about standing still.
+- `bones character check --move`: a name that no move has is a fault. It said "no faults".
