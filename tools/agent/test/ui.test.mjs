@@ -87,10 +87,11 @@ test('a slip in what a screen shows while playing is told: a key, an entity, a l
   for (const l of [/play\.ui:4 screen: .*binds no key `kast`.*did you mean `cast`/, /play\.ui:5 screen: .*`nmae`.*did you mean `name`/, /play\.ui:5 screen: .*binds no key `tols`.*`tools`/, /play\.ui:6 screen: the scene has no entity `doors`; did you mean `door`/, /play\.ui:9 screen: there is no icon `skul`; did you mean `skull`/, /a\.blood:7 screen: no screen has does=jump/]) assert.match(all, l)
   assert.equal(all.split('\n').length, 6, all)
 })
+// Without features.blood, as games made before it and shared ones are: the lines go into the main file.
 test('every ready screen goes into every kit starter, once, and tells what is in the way', () => {
   const all = ready(); assert.ok(Object.keys(all).length >= 3); for (const [n, e] of Object.entries(all)) { assert.ok(e.about && e.blood, n); assert.match(e.ui, new RegExp(`^screen ${n}\\b`, 'm')) }
   for (const k of Object.keys(kinds())) {
-    rmSync(dir, { recursive: true, force: true }); create(G, k, [], [], true); const src = readFileSync(join(dir, G + '.blood'), 'utf8'); if (!/\bkit\.Kit\b/.test(src) || !/\bfn frame\(mut g: Game\)/.test(src)) continue
+    rmSync(dir, { recursive: true, force: true }); create(G, k, [], [], true); rmSync(join(dir, 'features.blood'), { force: true }); const src = readFileSync(join(dir, G + '.blood'), 'utf8'); if (!/\bkit\.Kit\b/.test(src) || !/\bfn frame\(mut g: Game\)/.test(src)) continue
     // Clothes are changed on a hero: a game without one is told so.
     const hero = /^\s*(pub )?hero: kit\.Hero/m.test(src), fits = Object.entries(all).filter(([n]) => hero || n !== 'wardrobe'); if (!hero) assert.throws(() => graft(G, 'wardrobe', 'wardrobe', all.wardrobe), /no `hero/)
     for (const [n, e] of fits) graft(G, n, n, e); graft(G, 'bag', 'chest', all.bag)
