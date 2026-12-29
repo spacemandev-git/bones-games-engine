@@ -3,7 +3,7 @@
 `phone.mjs GAME` puts a panel into a build that says what no tool can look at on a phone: when the picture stood, how many pipelines it waited for, which files were new. It works in builds
 from before and after 0.10 alike.
 
-    # on a Linux machine: the build of today and that of 0.9 with the same game file as then, each with the panel
+    # on the building machine: the build of today and that of 0.9 with the same game file as then, each with the panel
     node tools/research/web-start/phone.mjs start_third                                   # build/web/start_third-phone
     node tools/research/web-start/phone.mjs start_third_old build/web/start_third-base    # build/web/start_third_old-phone
 
