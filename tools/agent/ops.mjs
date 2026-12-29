@@ -42,7 +42,7 @@ const GAME = { type: 'string', pos: 0, required: true, about: 'a game in games/'
 const DRAW = { type: 'boolean', about: 'no: draw nothing, for a machine without a graphics chip; default yes' }
 const WEB = { type: 'boolean', about: 'the browser build in headless Chromium, not the native one' }
 const SIZE = { type: 'string', about: 'WIDTHxHEIGHT, such as 1280x720' }
-const FULL = { type: 'boolean', about: 'of the build that players get, not of a quick one, which shows the same: takes a minute longer after an edit' }
+const FULL = { type: 'boolean', about: 'of the build that players get; the quick one shows the same' }
 const ENV = { type: 'object', about: 'settings the game reads with app.env (in a browser: the page\'s address). For a late moment give it one of its own, app.env("START") in the first tick, then --env START=boss' }
 const PLAY = { type: 'string', about: `input to play first. ${HELP}` }
 const SCRIPT = { type: 'string', about: 'file with input to play first: text or "frame kind code x y" lines' }
@@ -328,7 +328,7 @@ export const OPS = {
         return { ok: v.ok, text: `${describe(after)}${said}\n${rel(f)}${v.text}${between.length ? `\nshot ${between.map(x => x.name).join(', ')}: a running game gives one picture, after the last step. Pictures between: bones screenshot ${r.game} --play "…"` : ''}`, images: [f] }
       }
       if (r) return using(r, l => on(l, r))
-      game(a.game); return session(ctx, a.game, { ...await target(ctx, a.game, a.web), size: sized(a.size), env: settings(a.game, a.env) }, async (l, r) => { await l.ask('step 1 none'); return on(l, r) })
+      game(a.game); return session(ctx, a.game, { ...await target(trying(ctx, a), a.game, a.web), size: sized(a.size), env: settings(a.game, a.env) }, async (l, r) => { await l.ask('step 1 none'); return on(l, r) })
     }
   },
   look: {

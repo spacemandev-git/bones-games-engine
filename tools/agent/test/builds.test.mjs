@@ -66,6 +66,22 @@ test('one session leaves half of the slots to others, and who waits is told who 
   assert.ok(begun().includes('o'))
 }))
 
+test('a slot that becomes free goes first to a short build that somebody waits for', { skip: process.platform === 'win32' || spawnSync('sh', ['-c', 'command -v lockf || command -v flock']).status !== 0 }, temp(async d => {
+  mkdirSync(`${d}/tmp`); put(d, { '.blood/bin/blood': `#!/bin/sh\necho "$2" >> "${d}/begun"\nwhile [ ! -e "${d}/end" ] && [ ! -e "${d}/end-$2" ]; do sleep 0.02; done\n` }); cpSync(join(ROOT, 'tools/blood'), join(d, 'tools/blood'), { recursive: true })
+  const env = { ...process.env, HOME: d, TMPDIR: `${d}/tmp`, BONES_STORE: '', BLOOD_DB: `${d}/db`, BONES_CARD_LOCK: '', BONES_SLOTS: '1', BONES_IN_SLOT: '' }, all = [], slots = join(d, 'tmp', `bones-slots-${process.getuid()}`)
+  const start = (...a) => { const p = spawn(join(d, 'tools/blood'), a, { env, stdio: ['ignore', 'ignore', 'pipe'] }); p.err = ''; p.stderr.setEncoding('utf8').on('data', t => { p.err += t }); all.push(new Promise(ok => p.on('close', ok))); return p }
+  const begun = () => existsSync(`${d}/begun`) ? readFileSync(`${d}/begun`, 'utf8').split('\n').filter(Boolean) : [], until = async f => { for (let i = 0; !f(); i++) { assert.ok(i < 600, `begun: ${begun()}`); await sleep(20) } }, end = n => writeFileSync(`${d}/end-${n}`, '')
+  try {
+    start('build', 'first'); await until(() => begun().length)
+    const long = [1, 2, 3, 4, 5, 6].map(i => start('build', `long${i}`)); await until(() => long.every(p => p.err))
+    // Two short ones come last. Beside them lies what a killed one left behind.
+    const gone = spawnSync('true').pid; writeFileSync(join(slots, `first-${gone}`), ''); start('build', 'short', '--dev'); start('--json', 'check'); const said = () => readdirSync(slots).filter(f => f.startsWith('first-')).length
+    await until(() => said() === 2); end('first'); await until(() => begun().length === 2); assert.match(begun()[1], /^(short|check)$/)
+    end(begun()[1]); await until(() => begun().length === 3); assert.deepEqual(begun().slice(1).sort(), ['check', 'short'])
+    end(begun()[2]); await until(() => begun().length === 4); assert.match(begun()[3], /^long/); assert.equal(said(), 0)
+  } finally { writeFileSync(`${d}/end`, ''); await Promise.all(all) }
+}))
+
 const small = d => { put(d, { 'workspace.blood': 'Workspace { toolchain: "0.0.26", members: ["engine/*", "games/*", "tools/files"] }\n',
   'package.lock': 'Lock {\n  deps: [\n    LockedDep {\n      name: "math"\n    }\n    LockedDep {\n      name: "kv"\n      caps: [.Fs]\n    }\n    LockedDep {\n      name: "deeper"\n    }\n  ]\n}\n',
   'engine/kit/package.blood': 'Package { name: "kit", deps: [Dep { name: "math", source: .Blood }] }\n', 'engine/kit/kit.blood': 'kit', 'engine/realm/package.blood': 'Package { name: "realm", deps: [Dep { name: "kv", source: .Blood }] }\n', 'engine/realm/realm.blood': 'realm',
