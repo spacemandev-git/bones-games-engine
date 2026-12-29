@@ -57,6 +57,7 @@ A few more that nothing used stand in the [changelog](CHANGELOG.md) under Remove
 | a text of the interface at more than 100 % | it keeps the letters for reading, and grows only as far as its words have room | nothing to do; look once |
 | lamps of a scene by day | no shadow while sun and sky outshine them | `Light.daylit` below 0 for a lamp of your own |
 | `Level.edit` through an experiment of `agent.variant` | builds for players leave out what edits a running scene | `Level.open_varied`, or `BONES_WITH=tuning` |
+| `bones new NAME`, called from a folder outside the engine | it makes the game there and no longer in the engine's `games/` | call it from the engine's folder |
 | `bones go` before you publish | it plays quick builds, neither small nor fast | `bones go NAME --full` at the end |
 
 ### Files made anew
