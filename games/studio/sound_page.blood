@@ -2,12 +2,18 @@ namespace studio
 
 fn several(names: str) -> Vec<str> { [w.trim().clone() for w in names.split(",") if !w.trim().is_empty()] }
 /// A finished file, or what the recipe or the words make.
-fn heard(what: str) -> Result<mixer.Clip, str> needs { std.sys.Fs, std.sys.Stdio } {
+fn heard(what: str) -> Result<mixer.Clip, str> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    if what.ends_with(".tune") {
+        return match tune_of(what, read(what)) {
+            .Ok(t) => .Ok(t.full.clone())
+            .Err(why) => .Err(why)
+        }
+    }
     if what.ends_with(".sfx") || !(what.ends_with(".wav") || what.ends_with(".ogg") || what.ends_with(".qoa")) { return .Ok(recipe_of(what).render()) }
     mixer.decode(what, std.sys.Fs.read(what) ?? [])
 }
 /// Which of these sounds are too much like each other.
-fn likeness(names: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+fn likeness(names: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     if names.len() < 2 {
         say("alike compares two sounds or more, with commas between them")
         return 1
@@ -25,29 +31,44 @@ fn likeness(names: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     for p in mixer.pairs_alike(clips) { say("${hundredths(p.2)}  ${names[p.0]}, ${names[p.1]}${if p.2 > mixer.ALIKE { ": easily taken for each other" } else { "" }}") }
     0
 }
-fn hundredths(x: f32) -> str {
-    let n = (x.clamp(0.0, 1.0) * 100.0).round().to_u64()
-    "${n / 100}.${n / 10 % 10}${n % 10}"
-}
+fn hundredths(x: f32) -> str { hundredths_of(x.clamp(0.0, 1.0)) }
 /// A page with all these recipes, to listen to and to mark what one does not like. It holds the sounds themselves and needs no net. What it says here is for those who cannot hear.
-fn page(names: [str], title: str, out: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    let (clips, items, table): (Vec<mixer.Clip>, Vec<str>, Vec<str>) = ([], [], [])
-    let bad: u64 = 0
+fn page(names: [str], title: str, out: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let (clips, shown, items, table): (Vec<mixer.Clip>, Vec<str>, Vec<str>, Vec<str>) = ([], [], [], [])
+    let (bad, levels): (u64, Vec<Level>) = (0, [])
+    // Tunes are long: several at a time.
+    let tunes = [Row { path: n.clone(), text: read(n) } for n in names if n.ends_with(".tune")]
+    par.chunks(mut tunes, 1) { _, mut x => { x[0].fill() } }
     for n in names {
         let text = read(n)
         let file = n.split("/")
-        let name = file[file.len() - 1].replace(".sfx", "")
+        let name = file[file.len() - 1].replace(".sfx", "").replace(".tune", "")
+        let what = purpose(text)
+        if n.ends_with(".tune") {
+            for t in tunes { if t.path == n {
+                if !t.wrong.is_empty() {
+                    say("$n:\n${t.wrong}")
+                    return 1
+                }
+                items.push(t.item.clone())
+                table.push(t.told.clone())
+                if t.bad { bad += 1 }
+                levels.push(Level { name: name.clone(), loudest: t.loudest, kind: "tune" })
+            } }
+            continue
+        }
         let .Ok(r) = mixer.Recipe.parse(text) else {
             if mixer.Recipe.parse(text) is .Err(why) { say("$n: $why") }
             return 1
         }
-        // What a line that begins with # says is what the sound is for.
-        let what = std.text.join([l.trim()[1..l.trim().len()].trim().clone() for l in text.lines() if l.trim().starts_with("#")], " ")
         let takes: Vec<str> = []
         for k in 0..r.versions() {
             let c = r.take(k).render()
             takes.push("\"${std.enc.base64_str(mixer.qoa_encode(c), .Standard)}\"")
-            if k == 0 { clips.push(move c) }
+            if k == 0 {
+                clips.push(move c)
+                shown.push(name.clone())
+            }
         }
         let c = clips[clips.len() - 1].to_mono()
         let q = mixer.analyse(clips[clips.len() - 1])
@@ -55,14 +76,54 @@ fn page(names: [str], title: str, out: str) -> u8 needs { std.sys.Fs, std.sys.St
         if !faults.is_empty() { bad += 1 }
         let loops = if c.loop_end > 0 { "[${c.loop_start.to_f32() / mixer.SR},${c.loop_end.to_f32() / mixer.SR}]" } else { "null" }
         items.push("{\"name\":${std.json.encode<str>(name.clone())},\"what\":${std.json.encode<str>(what)},\"loop\":$loops,\"takes\":[${std.text.join(takes, ",")}]}")
+        levels.push(Level { name: name.clone(), loudest: q.loudest, kind: if r.loops { "loop" } else { "sound" } })
         table.push("$name  ${tenths(q.seconds)} s  ${tenths(q.loudest)} LUFS${if takes.len() > 1 { "  ${takes.len()} takes" } else { "" }}${if faults.is_empty() { "" } else { "  $faults" }}")
     }
     for l in table { say(l) }
-    for p in mixer.pairs_alike(clips) { if p.2 > mixer.ALIKE { say("alike ${hundredths(p.2)}: ${table[p.0].split("  ")[0]}, ${table[p.1].split("  ")[0]}") } }
+    for p in mixer.pairs_alike(clips) { if p.2 > mixer.ALIKE { say("alike ${hundredths(p.2)}: ${shown[p.0]}, ${shown[p.1]}") } }
+    for l in outliers(levels) { say(l) }
     let html = PAGE.replace("/*TITLE*/", std.json.encode<str>(title.clone()).replace("<", "\\u003c")).replace("/*LIST*/", std.text.join(items, ",\n").replace("<", "\\u003c"))
     save(out, std.bytes.of_str(html))
     say("${names.len()} sounds, $bad with faults: $out")
     0
+}
+/// What a line that begins with # says is what the sound is for.
+fn purpose(text: str) -> str { std.text.join([l.trim()[1..l.trim().len()].trim().clone() for l in text.lines() if l.trim().starts_with("#")], " ").replace("`", "") }
+/// A tune on its way to the page.
+struct Row { path: str, text: str, wrong: str = "", item: str = "", told: str = "", bad: bool = false, loudest: f32 = 0.0 }
+fn Row.fill(mut r: Row) needs { std.tasks.Tasks } {
+    match tune_of(r.path, r.text) {
+        .Err(why) => { r.wrong = why.clone() }
+        .Ok(t) => {
+            let file = r.path.split("/")
+            let name = file[file.len() - 1].replace(".tune", "")
+            let (once, round) = t.song.seconds()
+            r.item = tune_item(t, name, purpose(r.text), r.text)
+            r.told = "$name  ${tenths(once + round)} s  ${tenths(t.loudest)} LUFS  tune, ${megabytes(t.bytes)} once it plays, ${(t.song.repeats() * 100.0).round().to_u64()} of 100 bars return${std.text.join(["\n  ! $f" for f in t.faults], "")}"
+            r.bad = !t.faults.is_empty()
+            r.loudest = t.loudest
+        }
+    }
+}
+/// A tune for the page: both ways it sounds, its notes to draw, and its text.
+fn tune_item(t: Tune, name: str, what: str, text: str) -> str needs { std.tasks.Tasks } {
+    let s = t.song
+    let takes: Vec<str> = ["", ""]
+    par.chunks(mut takes, 1) { i, mut x => { x[0] = "\"${std.enc.base64_str(mixer.qoa_encode(if i == 0 { t.calm } else { t.full }), .Standard)}\"" } }
+    let (parts, at, lead, over): (Vec<str>, f32, f32, f32) = ([], 0.0, s.seconds().0, t.full.loop_start.to_f32() / mixer.SR)
+    let beat = 60.0 / s.tempo
+    for k in s.order {
+        let x = s.sections[k]
+        parts.push("{\"name\":${std.json.encode<str>(x.name.clone())},\"at\":$at,\"notes\":[${std.text.join(["[${hundredths_of(q.at * beat)},${hundredths_of(q.len * beat)},${q.key},${q.inst}]" for q in x.notes], ",")}]}")
+        at += x.bars.to_f32() * s.bar * beat
+    }
+    let voices = ["[${std.json.encode<str>(s.voices[i].name.clone())},${s.instruments[i].drum},${s.voices[i].from <= 0.3 && s.voices[i].with.is_empty()},${s.voices[i].without.is_empty()}]" for i in 0..s.voices.len()]
+    let loops = if s.once { "null" } else { "[$over,${t.full.loop_end.to_f32() / mixer.SR}]" }
+    "{\"name\":${std.json.encode<str>(name.clone())},\"what\":${std.json.encode<str>(what.clone())},\"loop\":$loops,\"takes\":[${std.text.join(takes, ",")}],\"tune\":{\"once\":$lead,\"seconds\":$at,\"parts\":[${std.text.join(parts, ",")}],\"voices\":[${std.text.join(voices, ",")}],\"text\":${std.json.encode<str>(text.clone())}}}"
+}
+fn hundredths_of(x: f32) -> str {
+    let n = (std.f32.max(x, 0.0) * 100.0).round().to_u64()
+    "${n / 100}.${n / 10 % 10}${n % 10}"
 }
 fn tenths(x: f32) -> str {
     let n = (x.abs() * 10.0).round().to_u64()
@@ -85,10 +146,14 @@ li span { display: block; font-size: 14px; }
 button { font: inherit; min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; cursor: pointer; }
 button[aria-pressed=true] { background: CanvasText; color: Canvas; }
 input[type=text] { grid-column: 2 / -1; font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; }
+li canvas, li pre, li .ways { grid-column: 1 / -1; }
+li canvas { width: 100%; height: 132px; cursor: pointer; }
+li pre { margin: 0; padding: 12px; overflow: auto; max-height: 420px; border: 1px solid var(--line); border-radius: 8px; font: 13px/1.5 ui-monospace, monospace; }
+.ways { display: flex; flex-wrap: wrap; gap: 8px; }
 footer { position: fixed; inset: auto 0 0; padding: 10px 16px; display: flex; gap: 16px; justify-content: center; align-items: center; background: Canvas; border-top: 1px solid var(--line); }
 </style>
 <h1></h1>
-<p>Press Dislike on what you do not want and say why. “Copy marks” gives a text to send back; the marks stay in this browser.</p>
+<p>Press Dislike on what you do not want and say why. “Copy marks” gives a text to send back; the marks stay in this browser.<span hidden> A tune is heard at rest or in full, with every layer it has; press its notes to play from there.</span></p>
 <ul></ul>
 <footer><label>Volume <input type="range" min="0" max="1" step="0.01" value="0.7"></label><button id="copy">Copy marks</button></footer>
 <script>
@@ -118,24 +183,59 @@ function decode(text) {
 const key = 'bones sounds ' + TITLE, all = document.querySelector('ul'), volume = document.querySelector('input[type=range]'), copy = document.querySelector('#copy')
 let marks = {}, audio, gain, now; try { marks = JSON.parse(localStorage[key] ?? '{}') } catch {}
 const keep = () => { try { localStorage[key] = JSON.stringify(marks) } catch {} }
-const stop = () => { const n = now; now = null; if (n) { n.button.textContent = 'Play'; n.button.setAttribute('aria-pressed', false); n.node.onended = null; n.node.stop() } }
-function play(s, button) {
-  const same = now?.button === button; stop(); if (same) return
+const stop = () => { const n = now; now = null; if (n) { n.button.textContent = 'Play'; n.button.setAttribute('aria-pressed', false); n.node.onended = null; for (const x of n.all) x.stop(); n.s.draw?.() } }
+const source = (s, i, to) => {
+  const sides = (s.made ??= [])[i] ??= decode(s.takes[i]), buffer = audio.createBuffer(sides.length, sides[0].length, 48000)
+  sides.forEach((x, c) => buffer.copyToChannel(x, c)); const node = audio.createBufferSource(); node.buffer = buffer; if (s.loop) { node.loop = true; [node.loopStart, node.loopEnd] = s.loop }
+  node.connect(to); return node
+}
+function play(s, button, from) {
+  const same = now?.button === button; stop(); if (same && from === undefined) return
   if (!audio) { audio = new AudioContext({ sampleRate: 48000 }); gain = audio.createGain(); gain.connect(audio.destination) }
   audio.resume(); gain.gain.value = volume.value ** 2
-  s.next = (s.next ?? -1) + 1; const i = s.next % s.takes.length, sides = (s.made ??= [])[i] ??= decode(s.takes[i]), buffer = audio.createBuffer(sides.length, sides[0].length, 48000)
-  sides.forEach((x, c) => buffer.copyToChannel(x, c)); const node = audio.createBufferSource(); node.buffer = buffer; if (s.loop) { node.loop = true; [node.loopStart, node.loopEnd] = s.loop }
-  node.connect(gain); now = { node, button }; node.onended = stop; button.textContent = 'Stop'; button.setAttribute('aria-pressed', true); node.start()
+  // A tune plays both ways at once, and one of them is heard: so it changes in the middle of a bar and stays in time.
+  s.next = (s.next ?? -1) + 1
+  if (s.tune) s.gains = s.takes.map((_, i) => { const g = audio.createGain(); g.gain.value = i === s.way ? 1 : 0; g.connect(gain); return g })
+  const all = s.tune ? s.takes.map((_, i) => source(s, i, s.gains[i])) : [source(s, s.next % s.takes.length, gain)], at = audio.currentTime + 0.05
+  now = { s, node: all[0], all, button, began: at - (from ?? 0) }; all[0].onended = stop; button.textContent = 'Stop'; button.setAttribute('aria-pressed', true); for (const n of all) n.start(at, from ?? 0)
+  if (s.tune) follow()
+}
+const follow = () => { if (now?.s.tune) { now.s.draw(); requestAnimationFrame(follow) } }
+/// The notes of a tune from left to right, high ones above, drums below. Returns what the row shows under its name.
+function score(s) {
+  const t = s.tune, ways = document.createElement('div'), c = document.createElement('canvas'), more = document.createElement('button'), text = document.createElement('pre')
+  s.way = 0; ways.className = 'ways'
+  const both = ['At rest', 'In full'].map((n, i) => { const b = document.createElement('button'); b.textContent = n; b.onclick = () => { s.way = i; s.gains?.forEach((g, k) => g.gain.setTargetAtTime(k === i ? 1 : 0, audio.currentTime, 0.05)); show() }; return b })
+  const show = () => { both.forEach((b, i) => b.setAttribute('aria-pressed', i === s.way)); s.draw() }
+  more.textContent = 'Text'; more.setAttribute('aria-pressed', false); text.hidden = true; text.textContent = t.text; more.onclick = () => { text.hidden = !text.hidden; more.setAttribute('aria-pressed', !text.hidden) }
+  const keys = t.parts.flatMap(p => p.notes.filter(n => !t.voices[n[3]][1]).map(n => n[2])), low = Math.min(...keys) - 1, high = Math.max(...keys) + 1, drums = t.voices.map((v, i) => v[1] ? i : -1).filter(i => i >= 0)
+  c.setAttribute('role', 'img'); c.setAttribute('aria-label', `The notes of ${s.name.replaceAll('_', ' ')}; press to play from there`)
+  const place = () => { if (now?.s !== s) return -1; let x = audio.currentTime - now.began; if (s.loop) while (x >= s.loop[1]) x -= s.loop[1] - s.loop[0]; return x >= t.seconds ? x - t.seconds + t.once : x }
+  s.draw = () => {
+    const w = c.clientWidth, h = 132, r = devicePixelRatio, g = c.getContext('2d'), ink = getComputedStyle(c).color, foot = drums.length * 4 + 4; if (!w) return
+    if (c.width !== Math.round(w * r)) { c.width = Math.round(w * r); c.height = h * r }
+    g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h); g.font = '12px system-ui, sans-serif'; const X = x => x / t.seconds * w
+    for (const p of t.parts) {
+      g.globalAlpha = 0.25; g.fillStyle = ink; g.fillRect(X(p.at), 0, 1, h); g.globalAlpha = 0.75; g.fillText(p.name, X(p.at) + 5, 12)
+      for (const [at, len, key, v] of p.notes) {
+        const [, drum, calm, full] = t.voices[v]; g.globalAlpha = (s.way ? full : calm) ? 0.4 + 0.6 * (v === 0) : 0.1; g.fillStyle = ink
+        if (drum) g.fillRect(X(p.at + at), h - foot + 4 + drums.indexOf(v) * 4, 1.5, 3); else g.fillRect(X(p.at + at), 18 + (high - key) / (high - low) * (h - 24 - foot), Math.max(X(len) - 0.5, 1.5), 2.5)
+      }
+    }
+    const x = place(); if (x >= 0) { g.globalAlpha = 1; g.fillStyle = ink; g.fillRect(X(x), 0, 2, h) }
+  }
+  c.onclick = e => play(s, s.go, Math.max(0, e.offsetX / c.clientWidth * t.seconds)); addEventListener('resize', s.draw); ways.append(...both, more); setTimeout(show); return [c, ways, text]
 }
 document.querySelector('h1').textContent = document.title = TITLE
+document.querySelector('p span').hidden = !LIST.some(s => s.tune)
 for (const s of LIST) {
   const row = document.createElement('li'), go = document.createElement('button'), text = document.createElement('div'), name = document.createElement('b'), what = document.createElement('span'), no = document.createElement('button'), why = document.createElement('input')
-  go.textContent = 'Play'; go.setAttribute('aria-pressed', false); go.setAttribute('aria-label', 'Play ' + s.name); go.onclick = () => play(s, go)
-  name.textContent = s.name.replaceAll('_', ' '); what.textContent = [s.what, s.loop && 'goes on until you stop it', s.takes.length > 1 && `${s.takes.length} versions, one after the other`].filter(Boolean).join(' · '); text.append(name, what)
+  go.textContent = 'Play'; go.setAttribute('aria-pressed', false); go.setAttribute('aria-label', 'Play ' + s.name); go.onclick = () => play(s, go); s.go = go
+  name.textContent = s.name.replaceAll('_', ' '); what.textContent = [s.what, s.loop && 'goes on until you stop it', !s.tune && s.takes.length > 1 && `${s.takes.length} versions, one after the other`].filter(Boolean).join(' · '); text.append(name, what)
   no.textContent = 'Dislike'; why.type = 'text'; why.placeholder = 'Why? What should it be like?'; why.setAttribute('aria-label', 'Why not ' + s.name)
   const show = () => { const on = s.name in marks; no.setAttribute('aria-pressed', on); why.hidden = !on; why.value = marks[s.name] ?? '' }
   no.onclick = () => { if (s.name in marks) delete marks[s.name]; else marks[s.name] = ''; keep(); show(); if (!why.hidden) why.focus() }; why.oninput = () => { marks[s.name] = why.value; keep() }
-  show(); row.append(go, text, no, why); all.append(row)
+  show(); row.append(go, text, no, why, ...s.tune ? score(s) : []); all.append(row)
 }
 volume.oninput = () => { if (gain) gain.gain.value = volume.value ** 2 }
 copy.onclick = async () => {
