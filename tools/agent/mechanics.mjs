@@ -50,7 +50,9 @@ const alternatives = (t, words, from = '') => t.split('|').map(x => x.trim()).fi
 })
 const made = new Map()
 /// One line of `says`: groups with a plus between, all of which must stand near each other, in any order; `|` parts what means the same, `$name` is a list of words.txt, `=word` that form alone.
-export function pattern(line, words = vocabulary().words) { if (!made.has(line)) made.set(line, line.split(/ \+ /).map(g => alternatives(g, words))); return made.get(line) }
+export function pattern(line, words = vocabulary().words) { if (!made.has(line)) made.set(line, line.split(/ \+ /).map(g => byFirst(alternatives(g, words)))); return made.get(line) }
+/// The alternatives of a group by their first word, so that a sentence is not held against each of them: its words look up who begins with them.
+function byFirst(list) { const first = new Map(); for (const [n, a] of list.entries()) { const p = a.parts[0]; if (!p) continue; const k = p.w ? '=' + p.w : p.s; if (!first.has(k)) first.set(k, []); first.get(k).push({ ...a, n }) } return first }
 /// A text in sentences of words: { w, s, at, part }, `part` counts the commas passed.
 export function sentences(text) {
   let at = 0
@@ -60,7 +62,11 @@ export function sentences(text) {
 const stands = (words, i, parts) => parts.length > 0 && parts.every((p, k) => { const x = words[i + k]; return x && (p.w ? p.w === x.w || p.w === 'not' && ISNT.test(x.w) : p.s === x.s) })
 /// Where all groups of a pattern stand together in a sentence: the words, or null. Nearest first; no word serves two groups, and at most one comma lies between.
 function together(groups, words) {
-  const spots = groups.map(g => g.flatMap(a => words.flatMap((_, i) => stands(words, i, a.parts) ? [{ i, n: a.parts.length, common: a.common }] : []))); if (spots.some(s => !s.length)) return null
+  const spots = []
+  for (const g of groups) {
+    const at = words.flatMap((x, i) => [g.get(x.s), g.get('=' + x.w), x.w !== 'not' && ISNT.test(x.w) ? g.get('=not') : null].flatMap(l => l?.filter(a => stands(words, i, a.parts)).map(a => ({ i, n: a.parts.length, common: a.common, turn: a.n })) ?? []))
+    if (!at.length) return null; spots.push(at.sort((a, b) => a.turn - b.turn || a.i - b.i))
+  }
   let best = null, room = 7 + groups.length * 2
   // The rarest group first, and no way is followed that is already too long.
   spots.sort((a, b) => a.length - b.length)
