@@ -25,5 +25,3 @@ The map is text. Keep every row the same length. Movement is in cells with Y dow
 - **End** `"All home", "Five in one load count 25, one by one 5."` → `"All six", "Six in one load count 36."`
 - **Sound** `("point", "coin")` → `("point", "soft bright bell")`.
 - **Keys** `k.ready()` → `k.bind("dash", "Dash", app.KEY_SPACE, kit.PAD_A)\nk.ready()`. `let m = g.k.move_stick()` → `let m = g.k.move_stick().scale(if g.k.actions.held("dash") { 1.5 } else { 1.0 })`
-
-Draw in `frame`, after the tiles and before the hero.

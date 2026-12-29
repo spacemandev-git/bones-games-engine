@@ -122,7 +122,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
 ```
 
 ## Instead of a page of your own
-Three things for which people leave the engine and write a page with sliders and a tester. The game above has them.
+For these people leave the engine and write a page with sliders and a tester. The game above has them.
 
 **Turn light, camera and colours while it runs**, and look, without building again. Scene files, and recipes in files, are read again when you save them.
 ```sh
@@ -148,11 +148,9 @@ await v.page.screenshot({ path: 'build/keys.png' })
 await v.close()                                                     // fails when the page or the graphics card reported an error
 ```
 
-**A line in the console** in the same picture as the key: `app.log` where `pressed` is asked, as in `step` above.
-
 ## What is asked most
 - **Keys** are `app.KEY_P`, `app.KEY_7`, `app.KEY_F1`, `app.KEY_LSHIFT`, `app.KEY_UP` and so on: [the table](../../../engine/input/README.md).
-- **The console.** `app.log(line)`, or `g.k.app.log(line)` where there is no `needs { plat.Plat }`, writes to the terminal, and in a browser to the page's console, from a worker too. A line now and then costs nothing; for a state that a tester reads, one line in ten pictures is plenty. `app.mistake(line)` says that something in the game is wrong: `check`, `playtest` and `screenshot` report it.
+- **The console.** `app.log(line)`, or `g.k.app.log(line)` where there is no `needs { plat.Plat }`, writes to the terminal, and in a browser to the page's console. For a state that a tester reads, one line in ten pictures is plenty. `app.mistake(line)` says that something in the game is wrong: `check`, `playtest` and `screenshot` report it.
 - **Chance.** Only `logic.Rng.new(k.seed, "a name for this use")`, never the clock. Tools get 1, players another number each time.
 - **Quality** climbs by itself while the picture is calm. `k.settings.quality = 1` after `ready` holds a step (0 low to 3 ultra), `k.quality.most = 1` lets it climb no further, `k.quality.pick([20.0, 40.0, 60.0, 80.0])` is a number for each step. Rules never ask for it.
 - **Storing a function.** A field may hold a named `fn`, as in `Kind` above; put such a table into a function, not into `Game`, which tools save and take back. An `enum` with a `match` does the same and can be saved.
@@ -162,5 +160,5 @@ await v.close()                                                     // fails whe
 - **A moment that no time names**: `tools/bones screenshot my_moor --until lost` plays on undrawn until a round is lost and films its closing screen. Also `won`, `"lives < 3"`, `"score changes"`, `"goal door"`, `"time >= 90"`; input of `--play` goes first.
 - **A goal that needs more than walking there**: the tester turns to the marker and tries each key, held up to 4 s too. What it cannot guess say beside the goal: `g.k.agent.note("safe by", "press 1, press 4, hold use 3s")`, the goal's name and `by`, then input as for `--play`.
 - **Title and closing screen**: a tool starts in the round and goes on with the next. `tools/bones screenshot my_moor --menus --play "press Enter, …"` has both, with their buttons.
-- **Try the browser build** without a script of your own: `tools/bones playtest my_moor --web` presses every control there, plays the best run and compares; `tools/bones screenshot my_moor --web` shows it.
-- **Anything else**: `tools/bones api kit`, `tools/bones api --find "shake the camera"`. The engine's source has nothing about driving it that is not here or there.
+- **The browser build** without a script: `tools/bones playtest my_moor --web` plays it there, `tools/bones screenshot my_moor --web` shows it.
+- **Anything else**: `tools/bones api kit`, `tools/bones api --find "shake the camera"`.

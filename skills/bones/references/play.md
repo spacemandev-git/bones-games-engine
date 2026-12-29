@@ -26,4 +26,4 @@ A round takes one to three minutes; the first is mostly lost, the third or fourt
 - **Danger out of nowhere, or a loss nobody feels.** What can catch you is seen or heard two seconds before; then a blow, and a moment to get away.
 - **The same deed fifteen times**, or a long way before anything happens.
 
-Try it three ways, with `tools/bones play NAME`: careful, greedy, standing still. The first two should nearly work, the last not.
+Try it three ways with `tools/bones play NAME`: careful, greedy, standing still. The last must lose.
