@@ -2,7 +2,7 @@
 - `mat.Painter`: a mesh that is closed no longer shows its inside while the eye is outside it. Nothing has to be said: it is proven for each mesh, and meshes with a gap, with holes, glass or a shader that moves them stay as they were. A shader of your own that moves points far says how far: `// @reach 1.2`, in the measure of the mesh; without that line such a mesh is never left out.
 
 ### Added
-- `mat.Painter`: a shader that is refused writes its name, the line and the reason into the log by itself. Until now there was only the pink board, unless a game asked `problem`.
+- `mat.Painter`: the log names the shader that was refused, with its line and the reason; also one that only the graphics card's compiler refuses. Before, the line stood there without a name.
 
 ### Faster
 - What stands near is drawn before what it hides, now also for models with levels, which are most things of a scene; floors and ground come after what stands on them; and a mesh draws its outside before its rooms. The picture and the number of draw calls stay the same, fewer pixels are lit only to be painted over. Pixels lit, as multiples of the picture, in the first view of each starter: start_top 3.42 to 1.41, start_third 2.63 to 1.80, start_first 2.04 to 1.45, start_side 1.53 to 1.45, start_world 1.49 to 1.33.
