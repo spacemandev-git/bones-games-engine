@@ -15,10 +15,12 @@ if held { let _ = past.back(mut world) }               // time runs back
 | `Pace`, `Slowdown` | time that runs by what the player does; slow motion that is spent |
 | `Turns` | whose turn it is, with how many actions |
 | `Rooms` | places that stay as they were left |
-| `Marks` | poison, curses, blessings: what lasts on somebody |
+| `Marks` | poison, curses, blessings, worn things: what lasts on somebody for turns or for a time, and the numbers it changes |
 | `Meter` | a bar that daring fills, spent in steps or bit by bit |
 | `Luck` | chances with a memory: likelier after bad luck, certain in the end |
 | `Deck`, `Offer` | a pile, a hand and used cards, or a bag; some of many to choose from |
+| `Slots` | few places for many: heroes in the team, moves at hand, charms by size; who rests, for turns or for a time, and who is lost |
+| `Affixes` | what a found thing has, out of a list: never two alike, one thrown anew, its name |
 | `Stock`, `Flow` | goods that come in, become others and run out, also over hours away |
 | `Standing` | what groups think of the player |
 | `Yard` | crates that are pushed: plates, doors, ice, holes |
@@ -28,8 +30,8 @@ if held { let _ = past.back(mut world) }               // time runs back
 
 - **Say what shall happen, in your own words**: `tools/bones guide "each room remembers what I broke"` answers with the rule, what to settle first and what we would take. `tools/bones guide mechanic rooms rewind` prints them whole, with a tested example each, and what they ask of each other. Without a name it lists all.
 - **They can be saved**: `@derive(logic.State)`, so `logic.save` and `net` take them. Only `Past` is not: it holds structs that need not be saveable, and is as long as you make it.
-- **The same keys give the same game**: chance comes from a `logic.Rng` that you hand over, time is counted in ticks of 1/60 second.
-- **Most rules need no core here**: guards, inventory, timers, talks, friendships, tasks, orders, keys, skill trees, dice, money, needs, clocks, rounds are built with [logic](../logic/README.md) alone, and `tools/bones guide mechanic NAME` shows how.
+- **The same keys give the same game**: chance comes from a `logic.Rng` that you hand over, time is counted in ticks of 1/60 second. A game of turns calls the same parts once a turn: `marks.turn()`, `slots.step()`.
+- **Most rules need no core here**: guards, inventory, timers, talks, friendships, tasks, orders, keys, skill trees, attributes, levels, bodies of parts, dice, money, needs, clocks, rounds are built with [logic](../logic/README.md) alone, and `tools/bones guide mechanic NAME` shows how.
 - When you name four or more things beside the rules, `tools/bones guide` answers with the plan of a whole game and the rules in it.
 
 `Dep { name: "rule", caps: [] }`. The examples are the package `games/mechanics`; how a rule gets its words is told in [library/mechanics](../../library/mechanics/README.md).
