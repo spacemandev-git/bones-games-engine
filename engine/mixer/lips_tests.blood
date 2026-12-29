@@ -1,0 +1,131 @@
+namespace mixer
+
+const TALK: str = "Good evening! My brother came over the mountain, and he brought us a boat full of blue apples."
+
+fn line_of(name: str, move b: Vec<u8>) -> Line {
+    let m = Mixer.new()
+    let s = m.add_speech(name, move b).ok() ?? Sound {}
+    m.line(s) ?? Line { clip: Clip {} }
+}
+/// How well two mouths go together over a line, for one of their four shapes: 1 is the same movement, 0 none in common.
+fn together(a: Line, b: Line, seconds: f32, of: |Mouth| -> f32 from {}) -> f32 {
+    let n = (seconds * 100.0).to_u64()
+    let x = [of(a.mouth(i.to_f32() * 0.01)) for i in 0..n]
+    let y = [of(b.mouth(i.to_f32() * 0.01)) for i in 0..n]
+    let (p, q) = (0.0f32, 0.0f32)
+    for i in 0..n {
+        p += x[i] / n.to_f32()
+        q += y[i] / n.to_f32()
+    }
+    let (xy, xx, yy) = (0.0f32, 0.0f32, 0.0f32)
+    for i in 0..n {
+        xy += (x[i] - p) * (y[i] - q)
+        xx += (x[i] - p) * (x[i] - p)
+        yy += (y[i] - q) * (y[i] - q)
+    }
+    xy / std.f32.max((xx * yy).sqrt(), 1.0e-6)
+}
+
+test "the lips from the sound move as those of the voice that made it, whoever speaks" {
+    for who in ["man", "woman", "child", "old", "narrator"] {
+        let t = (Talker.preset(who, 4) ?? Talker {}).say(TALK)
+        let h = line_of("a.qoa", qoa_encode(t.clip))
+        let s = t.clip.seconds()
+        assert together(t, h, s, { m => m.open }) > 0.65
+        assert together(t, h, s, { m => m.wide }) > 0.6
+        assert together(t, h, s, { m => m.round }) > 0.4
+        assert h.beats.len() * 10 > t.beats.len() * 6 && h.beats.len() <= t.beats.len() + 2
+        // Closed before and after, and between them no wilder than a mouth can be.
+        assert h.mouth(-1.0).open < 0.05 && h.mouth(s + 0.3).open == 0.0
+        for q in h.mouths { for x in [q.1.open, q.1.wide, q.1.round, q.1.press] { assert x >= 0.0 && x <= 1.0 } }
+    }
+}
+test "silence, noise and a hum say nothing much, and nothing breaks" {
+    let quiet = line_of("a.wav", wav_encode(Clip.mono("q", Vec.filled(48000, 0.0f32)), .Pcm16))
+    assert quiet.beats.is_empty() && quiet.mouth(0.5).open == 0.0
+    let r = Rng.new(5)
+    let noise = line_of("a.wav", wav_encode(Clip.mono("n", [r.both() * 0.3 for _ in 0..48000u64]), .Pcm16))
+    assert noise.mouth(0.5).open < 0.3
+    let short = line_of("a.wav", wav_encode(Clip.mono("s", [0.1f32, -0.1, 0.1]), .Pcm16))
+    assert short.mouth(0.0).open < 1.0
+}
+test "a build puts the lips behind the sound, once, and they come back as they were" {
+    let t = Talker { seed: 3 }.say(TALK)
+    for f in [("a.qoa", qoa_encode(t.clip)), ("a.wav", wav_encode(t.clip, .Pcm16))] {
+        let own = line_of(f.0, f.1.clone())
+        let b = match lipped(f.0, f.1) { .Ok(b) => b, .Err(_) => return assert false }
+        assert b.len() > f.1.len() && b.len() < f.1.len() + (t.clip.seconds() * 200.0).to_u64() + 64 && b[0..f.1.len()] == f.1.view_of()
+        assert (lipped(f.0, b).ok() ?? []) == b
+        let m = Mixer.new()
+        let s = m.add_speech(f.0, b.clone()).ok() ?? Sound {}
+        // Nothing is left to do for the player's phone.
+        assert m.listens.is_empty() && (m.seconds(s) - t.clip.seconds()).abs() < 0.001
+        let l = m.line(s) ?? Line { clip: Clip {} }
+        assert l.beats.len() == own.beats.len()
+        for i in 0..(t.clip.seconds() * 50.0).to_u64() { assert far_off(l.mouth(i.to_f32() * 0.02), own.mouth(i.to_f32() * 0.02)) < 0.02 }
+        // A file that was cut off or damaged is heard as one without lips, or refused, and never read past its end.
+        for cut in [1u64, 8, 9, 12, 13, 40, 300] { let _ = m.add_speech(f.0, b[0..b.len() - cut].to_vec()) }
+        for k in 0..24u64 {
+            let bad = b.clone()
+            bad[b.len() - 9 - k] = 255
+            let _ = m.add_speech(f.0, move bad)
+        }
+    }
+    assert lipped("a.qoa", [1, 2, 3]).is_err()
+}
+test "words come when their syllables do, and a subtitle shows whole sentences" {
+    let t = Talker { seed: 3 }.say(TALK)
+    let h = line_of("a.qoa", qoa_encode(t.clip))
+    h.tell(TALK)
+    assert h.words.len() == t.words.len()
+    let (sum, last) = (0.0f32, -1.0f32)
+    for i in 0..h.words.len() {
+        assert h.words[i].t >= last && h.words[i].end > h.words[i].t
+        last = h.words[i].t
+        sum += (h.words[i].t - t.words[i].t).abs() / h.words.len().to_f32()
+    }
+    assert sum < 0.3
+    let (a, b) = h.part(TALK, 0.1, 60)
+    assert TALK[a..b] == "Good evening!"
+    let (c, d) = h.part(TALK, t.clip.seconds() - 0.1, 60)
+    assert TALK[c..d].ends_with("blue apples.") && d - c <= 60
+    // Every part follows the one before, whatever the length and the letters.
+    for text in [TALK, "\u{442}\u{430}\u{43a} \u{43d}\u{435} \u{431}\u{44b}\u{432}\u{430}\u{435}\u{442} \u{43d}\u{438}\u{43a}\u{43e}\u{433}\u{434}\u{430}", "", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] {
+        h.words = []
+        h.tell(text)
+        let end: u64 = 0
+        for i in 0..40u64 {
+            let (x, y) = h.part(text, i.to_f32() * 0.25, 20)
+            assert y >= x && y <= text.len() && y >= end && text.is_char_boundary(x) && text.is_char_boundary(y)
+            end = y
+        }
+    }
+}
+test "a recording is said once, its mouth moves with what is heard, and its memory serves the next" {
+    let m = Mixer.new()
+    let t = Talker { seed: 3 }.say(TALK)
+    let (b, sounds) = (qoa_encode(t.clip), m.sounds.len())
+    let out: Vec<f32> = Vec.filled(1600, 0.0f32)
+    let v = m.say("a.qoa", b.clone(), TALK, Play { bus: SPEECH }).ok() ?? Voice {}
+    let most: f32 = 0.0
+    for i in 0..60u64 {
+        m.render(mut out)
+        assert (m.at(v) - (i + 1).to_f32() / 60.0).abs() < 0.03
+        most = std.f32.max(most, m.mouth(v).open)
+    }
+    assert most > 0.2 && m.part(v, 60) == "Good evening!"
+    // The next one breaks in; the first is over, and has no mouth and no words any more.
+    m.stop(v, 0.0)
+    for _ in 0..4u64 { m.render(mut out) }
+    assert m.at(v) == -1.0 && m.mouth(v).open == 0.0 && m.part(v, 60) == ""
+    for _ in 0..5u64 {
+        let w = m.say("b.qoa", b.clone(), "", Play { bus: SPEECH }).ok() ?? Voice {}
+        for _ in 0..3u64 { m.render(mut out) }
+        assert m.playing(w) && m.part(w, 60) == ""
+        m.stop(w, 0.0)
+        for _ in 0..4u64 { m.render(mut out) }
+    }
+    assert m.sounds.len() == sounds + 1
+    // Long speech stays squeezed: a tenth of what its samples would take.
+    assert m.sounds[sounds].stream && m.sounds[sounds].bytes.len() * 6 < t.clip.l.len() * 4
+}

@@ -15,7 +15,7 @@ export const LOOK = 0.0025
 const MAX = 60 * 60 * 30
 export const HELP = `Steps run one after another, separated by commas or new lines. Time is 2s, 500ms or 30f (frames; 60 per second).
 wait 1s | hold W 2s | hold W+Shift 2s | press Space, or the key alone: Space, Enter | down W ... up W (overlap other steps) | look left 90 [0.5s] | look up 20 | shot NAME (a picture here, with screenshot and playtest --keys)
-click [left|right|middle] [x y] | move x y | wheel -1 | tap x y [0.5s] | type "text" | 3x(press Space, wait 0.5s) | # comment
+click [left|right|middle] [x y] | move x y | wheel -1 | tap x y [0.5s] | click thing 12 (play only: waits for what the game calls spot 12, turns the camera, clicks it) | type "text" | 3x(press Space, wait 0.5s) | # comment
 drag x y to x y [0.5s] | drag finger x y to x y [0.5s] (rests first, so that the thing is taken up) | mouse down [left|right|middle] [x y] ... move x y ... mouse up
 gamepad: pad A [0.5s] | pad down A ... pad up A | stick left 0,1 2s (right, ahead: -1 to 1) | trigger right 1 1s | pad2 to pad4, stick2 to stick4, trigger2 to trigger4 are the other pads
 buttons: A B X Y L1 R1 L3 R3 Back Start Guide Up Down Left Right`
@@ -55,7 +55,7 @@ export function compile(text, { look = LOOK } = {}) {
     else if (v === 'look') {
       const side = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[w[1]?.toLowerCase()]; if (!side) throw new Refusal(`"${s}" is not a look`, 'write: look left 90, look right 45 1s, look up 10')
       const n = secs(w[3], 15), px = num(w[2], 'look') * Math.PI / 180 / look / n; for (let i = 0; i < n; i++) { ev(EV.delta, 0, side[0] * px, side[1] * px); go(1) }
-    } else if (v === 'click') { const at = w.slice(1), b = BUTTONS[at[0]?.toLowerCase()]; if (b) at.shift(); const x = at.length ? num(at[0], 'click') : 0, y = at.length ? num(at[1], 'click') : 0; if (at.length) ev(EV.move, 0, x, y); ev(EV.press, b || 1, x, y); go(4); ev(EV.release, b || 1, x, y); go(2) }
+    } else if (v === 'click') { if (/^thing$/i.test(w.at(-2) ?? '')) throw new Refusal(`"${s}" needs a game that says where the thing is`, 'it is a step of bones play alone, and not within 3x(…)'); const at = w.slice(1), b = BUTTONS[at[0]?.toLowerCase()]; if (b) at.shift(); const x = at.length ? num(at[0], 'click') : 0, y = at.length ? num(at[1], 'click') : 0; if (at.length) ev(EV.move, 0, x, y); ev(EV.press, b || 1, x, y); go(4); ev(EV.release, b || 1, x, y); go(2) }
     else if (v === 'move') { [mx, my] = [num(w[1], 'move'), num(w[2], 'move')]; ev(EV.move, 0, mx, my); go(1) }
     else if (v === 'wheel') { ev(EV.wheel, 0, 0, num(w[1], 'wheel')); go(1) }
     else if (v === 'tap') { const x = num(w[1], 'tap'), y = num(w[2], 'tap'); ev(EV.touch, 1, x, y); go(secs(w[3], 4)); ev(EV.lift, 1, x, y); go(2) }

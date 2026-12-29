@@ -4,7 +4,11 @@
 /// - Who may come in and what is kept: `server.blood`. The way there: `link.blood`.
 /// - A thing in the world: an `entity` in assets/world.scene. Save it while the game runs. `bones scene blocks` tells what it can be.
 ///   What stands in somebody's way must be in the rules too, for they alone say who is where.
+//? world_keys
 /// - A button: `k.bind` in `init`, `k.actions.pressed("name")` in `Game.step`, and a bit of the input. A sound: `k.sound` from words, then `k.hear`.
+//? world_click
+/// - A click: `Game.point`; what it is for goes with the wish (`net.MyPath.want`). A button: `k.bind` in `init`, then `k.actions.pressed("name")`. A sound: `k.sound` from words, then `k.hear`.
+//?
 /// - What stands on the picture: `Game.hud`. The last screen: `k.over(title, stars, rows)`, or `k.ended(title, sentence, won, rows)`.
 /// - Try it: `bones test NAME` plays the rules, `bones playtest NAME` the game alone, `bones run NAME --crowd 100` a full world.
 namespace NAME
@@ -13,10 +17,20 @@ pub struct Game {
     pub k: kit.Kit
     level: kit.Level
     link: Link
+//? world_keys
     /// Where our own next step starts from, where it leads, and how many ticks of the world ago it was.
     was: Walker = Walker {}
     me: Walker = Walker {}
     since: f32 = 0.0
+//? world_click
+    /// Our own figure, and where one can walk: there as soon as the level stands.
+    me: net.MyPath = net.MyPath {}
+    ways: Ways
+    /// How far the camera is turned, where the last click led, and seconds since.
+    turn: f32 = 0.0
+    spot: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    mark: f32 = 9.0
+//?
     bodies: Vec<(u32, Body)> = []
     point: u32
     taken: Vec<bool>
@@ -25,20 +39,41 @@ pub struct Game {
 }
 
 pub fn init() -> Game needs { rhi.Host, plat.Plat, plat.Net } {
+//? world_keys
     let k = kit.Kit.open(kit.KitDesc { title: "TITLE", tagline: "Gather all points together", assets: "games/NAME/assets", mouse_look: false, pause: .Runs })
+//? world_click
+    let k = kit.Kit.open(kit.KitDesc { title: "TITLE", tagline: "Gather all points together. Walk with a click or a tap", assets: "games/NAME/assets", mouse_look: false, touch_controls: false, pause: .Runs })
+    k.bind("turn_left", "Turn the camera left", app.KEY_LEFT, kit.PAD_LB)
+    k.bind("turn_right", "Turn the camera right", app.KEY_RIGHT, kit.PAD_RB)
+//?
     k.ready()
     k.sound("point", "coin")
     let level = kit.Level.open(k, "world")
     let point = k.batch.add_mesh(geo.sphere(0.24, 20), geo.Material { albedo: math.Vec3.new(1.0, 0.65, 0.1), emissive: math.Vec3.new(1.4, 0.9, 0.15), rough: 0.5 })
+//? world_keys
     Game { k, level, link: if app.env("REALM_URL") is .Some(_) { Link.online() } else { Link.alone() }, point, taken: Vec.filled(POINTS.len(), false) }
+//? world_click
+    Game { k, level, link: if app.env("REALM_URL") is .Some(_) { Link.online(who()) } else { Link.alone() }, ways: Ways.of(.None), point, taken: Vec.filled(POINTS.len(), false) }
+//?
 }
 fn Game.step(mut g: Game) needs { std.tasks.Tasks, plat.Net, rhi.Host } {
     // Alone, a new round is a new land.
     if g.k.ticks == 1 && g.link.alone {
         g.link = Link.alone()
+//? world_keys
         g.me = Walker {}
+//? world_click
+        g.link.stand(g.ways)
+        g.me = net.MyPath { path: net.Path { stride: STRIDE } }
+//?
         g.taken = Vec.filled(POINTS.len(), false)
     }
+//? world_click
+    g.me.flow(kit.TICK, RATE)
+    g.mark += kit.TICK
+    g.turn += (g.k.actions.value("turn_left") - g.k.actions.value("turn_right")) * 2.0 * kit.TICK
+    if g.link.beat(g.k.ticks) { g.link.drive(mut g.me, mut g.ways) }
+//? world_keys
     if g.link.beat(g.k.ticks) {
         let m = g.k.move_stick()
         g.was = g.me
@@ -46,15 +81,27 @@ fn Game.step(mut g: Game) needs { std.tasks.Tasks, plat.Net, rhi.Host } {
         g.link.drive(mut g.me, input(m.x, -m.y))
     }
     g.since = (g.since + RATE.to_f32() / 60.0).min(1.0)
+//?
     g.see()
     let all = g.taken.all({ t => t })
     let taken = g.link.taken()
+//? world_keys
     let at = math.Vec3.new(g.me.x, 0.0, g.me.z)
+//? world_click
+    let at = g.here()
+//?
     for i in 0..POINTS.len() { if taken[i] && !g.taken[i] { g.k.hear_at("point", math.Vec3.new(POINTS[i].0, 0.5, POINTS[i].1)) } }
     g.taken = taken
     g.level.step(mut g.k, at)
     // What tools and the playtester see: where one is, where to go, and whether that is done.
     g.k.agent.player(at, 0.0)
+//? world_click
+    let visit = g.link.v
+    g.k.agent.note("me", "walker_${visit.uid}")
+    g.k.agent.note("line", if g.link.alone || visit.state() != .In { "none" } else if visit.direct() { "direct" } else { "socket" })
+    g.k.agent.probe("corrected", g.me.worst)
+    for b in g.bodies { if b.0 != visit.uid { g.k.agent.marker("walker_${b.0}", b.1.at) } }
+//?
     for i in 0..POINTS.len() {
         g.k.agent.marker("point_${i + 1}", math.Vec3.new(POINTS[i].0, 0.0, POINTS[i].1))
         g.k.agent.goal("point_${i + 1}", g.taken[i])
@@ -62,6 +109,27 @@ fn Game.step(mut g: Game) needs { std.tasks.Tasks, plat.Net, rhi.Host } {
     if !all && g.taken.all({ t => t }) { g.k.over("All points found", 3, [ui.Score { label: "Yours", value: "${g.mine}" }, ui.Score { label: "Together", value: "${POINTS.len()}" }, ui.Score { label: "People here", value: "${g.bodies.len()}" }]) }
 }
 fn shirt(who: u64) -> math.Vec3 { [math.Vec3.new(0.75, 0.16, 0.1), math.Vec3.new(0.08, 0.3, 0.75), math.Vec3.new(0.8, 0.5, 0.05), math.Vec3.new(0.35, 0.12, 0.6), math.Vec3.new(0.1, 0.55, 0.5), math.Vec3.new(0.8, 0.75, 0.68)][who % 6] }
+//? world_click
+/// Where we are drawn.
+fn Game.here(g: Game) -> math.Vec3 {
+    let at = g.me.shown()
+    math.Vec3.new(at.0, 0.0, at.1)
+}
+/// A click or a tap: to the point that is under it, or to that place on the ground.
+fn Game.point(mut g: Game) {
+    for i in 0..POINTS.len() { if !g.taken[i] {
+        let (at, r) = (math.Vec3.new(POINTS[i].0, 0.75, POINTS[i].1), 0.4f32)
+        g.k.spot(i + 1, math.Aabb { min: at.sub(math.Vec3.new(r, r, r)), max: at.add(math.Vec3.new(r, r, r)) })
+    } }
+    if !g.k.clicked() { return }
+    let ray = g.k.pointer()
+    let to = ray.0.add(ray.1.scale(ray.0.y / (-ray.1.y).max(0.01)))
+    if g.k.under() is .Some(u) { to = math.Vec3.new(POINTS[u.id - 1].0, 0.0, POINTS[u.id - 1].1) }
+    if !g.ways.lead(mut g.me, (to.x, to.z)) { return }
+    g.spot = to
+    g.mark = 0.0
+}
+//?
 /// Everybody as the server last told, and ourselves as we just went.
 fn Game.see(mut g: Game) needs { rhi.Host } {
     let c = g.link.v.client
@@ -71,12 +139,19 @@ fn Game.see(mut g: Game) needs { rhi.Host } {
     if here.find({ h => h.1 == PERSON && !g.bodies.any({ b => b.0 == h.0 }) }) is .Some(h) {
         g.bodies.push((h.0, Body.new(mut g.k, shirt(h.0.to_u64()))))
     }
+//? world_click
+    let us = g.here()
+//?
     for b in mut g.bodies {
         let .Some(f) = c.sample(b.0) else { continue }
         let to = math.Vec3.new(f[0] * 0.01, 0.0, f[1] * 0.01)
         if b.0 == g.link.v.uid {
+//? world_keys
             to = math.Vec3.new(g.was.x + (g.me.x - g.was.x) * g.since, 0.0, g.was.z + (g.me.z - g.was.z) * g.since)
-            g.mine = f[2].to_u32()
+//? world_click
+            to = us
+//?
+            g.mine = f[TAKEN].to_u32()
         }
         b.1.step(to)
     }
@@ -101,19 +176,46 @@ pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat, plat.Net, std.tasks.Tasks
     if !g.k.begin() { return }
     g.k.pads_page()
     let now = plat.Plat.now_ms().to_u64()
+//? world_keys
     g.link.pump(now)
     let _ = g.level.follow(mut g.k)
     while g.k.tick() { g.step() }
+//? world_click
+    if g.level.follow(mut g.k) {
+        g.ways = Ways.of(g.level.mesh)
+        g.link.stand(g.ways)
+    }
+    if g.level.ready {
+        g.link.pump(now)
+        if g.k.playing() { g.point() }
+        while g.k.tick() { g.step() }
+    }
+//?
     g.link.flush(now)
     // The camera stands south of our own and looks down on them.
     let me = g.link.v.uid
-    let at = if g.bodies.find({ b => b.0 == me }) is .Some(b) { b.1.was.lerp(b.1.at, g.k.ease()) } else { math.Vec3.new(g.me.x, 0.0, g.me.z) }
+    let at = if g.bodies.find({ b => b.0 == me }) is .Some(b) { b.1.was.lerp(b.1.at, g.k.ease()) } else {
+//? world_keys
+        math.Vec3.new(g.me.x, 0.0, g.me.z)
+//? world_click
+        g.here()
+//?
+    }
+//? world_keys
     g.k.view = seq.View.look(at.add(math.Vec3.new(0.0, 8.5, 10.5)), at.add(math.Vec3.new(0.0, 0.6, -1.5)), 0.8)
+//? world_click
+    let round = math.Quat.from_rotation_y(g.turn)
+    g.k.view = seq.View.look(at.add(round.mul_vec3(math.Vec3.new(0.0, 16.0, 12.0))), at.add(round.mul_vec3(math.Vec3.new(0.0, 0.6, -1.5))), 0.8)
+//?
     if !g.k.drawing() { return }
     g.level.draw(mut g.k)
     for b in mut g.bodies { b.1.draw(mut g.k, g.k.ease()) }
     let time = g.k.app.time.to_f32()
     for i in 0..POINTS.len() { if !g.taken[i] { g.k.batch.push(g.point, math.Mat4.from_translation(math.Vec3.new(POINTS[i].0, 0.75 + (time * 2.5 + i.to_f32()).sin() * 0.08, POINTS[i].1))) } }
+//? world_click
+    // Where the last click leads.
+    if g.mark < 0.6 { g.k.batch.push(g.point, math.Mat4.from_scale_rotation_translation(math.Vec3.new(1.2 - g.mark * 1.8, 0.1, 1.2 - g.mark * 1.8), math.Quat.IDENTITY, g.spot)) }
+//?
     if g.k.playing() { g.hud() }
     g.k.show()
 }
