@@ -14,13 +14,14 @@ import { join, resolve } from 'node:path'
 const RECORD = 60
 /// What must agree, by name. How loud a sound has been so far depends on when it is asked, so only its count and tick matter.
 const parts = s => [['the player', s.player], ...[['value', s.values], ['note', s.notes], ['marker', s.markers], ['sound', s.cues]].flatMap(([p, l]) => Object.entries(l || {}).map(([k, v]) => [`the ${p} "${k}"`, p === 'sound' ? v.slice(0, 2) : v]))]
-/// The first thing two states disagree about, in words, or null.
-export function difference(web, native) {
+/// The first thing two states disagree about, in words, or null. `names` says whose they are.
+export function difference(web, native, names = ['in the browser', 'natively']) {
   const a = new Map(parts(web)), say = v => v === undefined ? 'nothing' : JSON.stringify(v)
-  for (const [k, v] of parts(native)) if (JSON.stringify(a.get(k)) !== JSON.stringify(v)) return `${k} is ${say(a.get(k))} in the browser and ${say(v)} natively`
+  for (const [k, v] of parts(native)) if (JSON.stringify(a.get(k)) !== JSON.stringify(v)) return `${k} is ${say(a.get(k))} ${names[0]} and ${say(v)} ${names[1]}`
   return null
 }
-const host = (w, web) => [w.session, w.game, { exe: w.exe, web: web && w.web, size: SIZE, env: w.env, paused: true, idle: 600, lazy: true, blind: !web }]
+// Where no program can be played natively, on Windows, `webDir` is the page that the tester plays in, and stands for it here too.
+const host = (w, web) => [w.session, w.game, { exe: w.exe, web: web ? w.web : w.webDir, size: SIZE, env: w.env, paused: true, idle: 600, lazy: true, blind: !web }]
 /// Has the two pages that `browse` wants load already.
 export const pages = w => { for (let i = 0; i < 2; i++) ahead(...host(w, true)) }
 /// One game from its first tick: `events` in the order they happen, a state every `piece` ticks, a picture with each `rare`th. `real` sends keys through the page itself.
@@ -35,17 +36,17 @@ async function record(w, web, events, ticks, piece, { real = false, draw = 'none
     const state = states.at(-1)[1], errors = web ? (await l.ask('frames 0')).errors : 0; l.close(); return { states, gpu: state.gpuErrors, errors, times, log: wholeLog(p.r) }
   } finally { w.runs.delete(p.r); w.leave(p.r) }
 }
-const compare = (web, native) => { for (let i = 0; i < native.states.length; i++) { const d = difference(web.states[i][1], native.states[i][1]); if (d) return { t: native.states[i][0], text: d } } return null }
+const compare = (web, native, names) => { for (let i = 0; i < native.states.length; i++) { const d = difference(web.states[i][1], native.states[i][1], names); if (d) return { t: native.states[i][0], text: d } } return null }
 
 /// Every state of the best run is compared, for that is quick; a picture costs a weak machine more than a second of play, so while somebody works at the game only every tenth is drawn.
 /// Presses every control on the real keyboard and then the pad, and repeats the best run with pictures. `keys` and `pads` are lists
 /// of { name, code, with }, codes as in lab.mjs; `with` are keys without which it does nothing, such as walking for a sprint. Reports through `w.report`; returns what to say about it.
 export async function browse(w, best, keys, pads) {
   const presses = []; let t = 30; for (const c of [...keys, ...pads]) { for (const k of c.with ?? []) presses.push({ ...press(k), t, c }, { ...release(k), t: t + 24, c }); presses.push({ ...press(c.code), t: t + 6, c }, { x: 0, ...release(c.code), t: t + 24, c }); t += 42 }
-  const inputs = presses.toSorted((a, b) => a.t - b.t), [here, there, a, b] = await Promise.all([record(w, false, inputs, t, EVERY), record(w, true, inputs, t, EVERY, { real: true }), record(w, false, best.events, best.t, RECORD), record(w, true, best.events, best.t, RECORD, { draw: 'last', rare: w.brief ? 10 : 1 })]), off = compare(there, here), facts = [], file = l => l.map(({ c, ...e }) => ({ code: 0, x: 0, y: 0, ...e }))
-  if (off) { const c = inputs.findLast(e => e.t < off.t)?.c, pad = c?.code >= PAD; w.report('browser differs', `${off.text}${c ? `, after "${c.name}" on the ${pad ? 'gamepad' : `keyboard (${keyName(c.code)})`}` : ', before any input'}`, { events: file(inputs), t: off.t }, c ? 'does the page see this input? look at engine/rhi/web/host.js and at what depends on the platform' : 'look for what depends on the platform or on when files arrive', null, true) } else facts.push(`browser: ${keys.length} keys${pads.length ? ` and ${pads.length} pad inputs` : ''} do the same as natively`)
-  const far = compare(b, a)
-  if (far) { if (!off) w.report('browser differs', `the best run goes another way: ${far.text}`, { events: best.events, t: far.t }, 'look for clocks, unseeded random numbers and what depends on when files arrive', null, true) } else facts.push(`the best run ends in the same state there`)
+  const inputs = presses.toSorted((a, b) => a.t - b.t), [here, there, a, b] = await Promise.all([record(w, false, inputs, t, EVERY), record(w, true, inputs, t, EVERY, { real: true }), record(w, false, best.events, best.t, RECORD), record(w, true, best.events, best.t, RECORD, { draw: 'last', rare: w.brief ? 10 : 1 })]), names = w.webDir ? ['with real keys in the page', 'with those of the tester'] : undefined, off = compare(there, here, names), facts = [], file = l => l.map(({ c, ...e }) => ({ code: 0, x: 0, y: 0, ...e }))
+  if (off) { const c = inputs.findLast(e => e.t < off.t)?.c, pad = c?.code >= PAD; w.report('browser differs', `${off.text}${c ? `, after "${c.name}" on the ${pad ? 'gamepad' : `keyboard (${keyName(c.code)})`}` : ', before any input'}`, { events: file(inputs), t: off.t }, c ? 'does the page see this input? look at engine/rhi/web/host.js and at what depends on the platform' : 'look for what depends on the platform or on when files arrive', null, true) } else facts.push(`browser: ${keys.length} keys${pads.length ? ` and ${pads.length} pad inputs` : ''} do the same as ${w.webDir ? 'those of the tester' : 'natively'}`)
+  const far = compare(b, a, w.webDir && ['where it is drawn', 'where it is not'])
+  if (far) { if (!off) w.report('browser differs', `the best run goes another way: ${far.text}`, { events: best.events, t: far.t }, 'look for clocks, unseeded random numbers and what depends on when files arrive', null, true) } else facts.push(`the best run ends in the same state ${w.webDir ? 'in two pages' : 'there'}`)
   const both = `${there.log}\n${b.log}`, log = [...troubles(both, w.game), ...both.split('\n')], first = re => log.find(l => re.test(l))?.slice(0, 900)
   if (there.gpu + b.gpu) w.report('GPU error', `in the browser: ${there.gpu + b.gpu} errors: ${first(/shader refused|\[bones gpu\]|gpu error/i) ?? 'see the log'}`, { events: best.events, t: best.t }, 'the message names the call; browsers check more than native drivers', null, true)
   else if (there.errors + b.errors) w.report('page error', `${there.errors + b.errors} errors in the page: ${first(/page error|error/i) ?? 'see the log'}`, { events: best.events, t: best.t }, remedy(both) || 'the message is the browser\'s own', null, true)
