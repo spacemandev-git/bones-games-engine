@@ -11,13 +11,7 @@ export function files(kind, name) {
   if (!games.includes(kind) || !/^[a-z][a-z_0-9]{1,30}$/.test(name ?? '')) throw Error('Choose ' + games.join(', ') + ' and a new game name in small letters.')
   const page = readFileSync(join(ROOT, 'skills/bones/references', kind + '.md'), 'utf8')
   const main = name + '.blood', scene = 'assets/world.scene'
-  const game = Object.fromEntries(empty(name, kind === 'board' ? 'third' : kind))
-  if (kind === 'board') {
-    game[main] = page.split('```blood\n')[1].split('\n```')[0].replace('namespace my_board', 'namespace ' + name) + '\n'
-    delete game[scene]
-    delete game[name + '_tests.blood']
-    return game
-  }
+  const game = Object.fromEntries(empty(name, kind))
   // A page that prints its files whole: each stands under its name. The name the page prints becomes the one asked for.
   const printed = page.match(/node skills\/bones\/game.mjs \w+ (\w+)/)?.[1], whole = [...page.matchAll(/^`([\w/.]+)`\n```(?:blood|text)\n([\s\S]*?)^```/gm)]
   if (whole.length) {

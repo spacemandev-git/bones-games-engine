@@ -12,6 +12,7 @@ import { items } from '../docs.mjs'
 import { asks, facts } from '../facts.mjs'
 import { ROOT } from '../core.mjs'
 import { empty as blank } from '../empty.mjs'
+import { BARE } from '../build.mjs'
 import { OPS } from '../ops.mjs'
 
 const text = f => readFileSync(join(ROOT, f), 'utf8'), ask = async a => (await guide.run({}, a)).text
@@ -71,8 +72,14 @@ test('a plan names --empty only where it exists', () => {
   const now = answer('a knight in a castle', { ops: { new: { args: { empty: {} } } } }).text, before = answer('a knight in a castle').text
   assert.match(now, /1\. bones new my_game --kind third --empty, /); assert.doesNotMatch(before, /--empty/)
 })
+test('games of moves lead to the kind for them, and what only looks like one does not', () => {
+  for (const i of ['a card game with goblins', 'push crates onto marks in a warehouse', 'chess against the computer', 'match three candies', 'sokoban with penguins on ice', 'a puzzle where you slide boxes', 'tic tac toe', 'minesweeper']) assert.equal(answer(i).kind, 'board', i)
+  for (const i of ['a pirate finds treasure crates on an island', 'a quiz about flags', 'whack a mole', 'tetris with fruit', 'a boarding school at night']) assert.notEqual(answer(i).kind, 'board', i)
+})
 test('topics, packages, techniques and recipes answer as they are called; other words are an idea or a refusal', async () => {
-  for (const [k, t] of Object.entries(topics())) assert.ok((await ask({ topic: k, short: true })).includes(t.text), k)
+  // A long one comes in pages, and all of them together hold every line of it.
+  const whole = async (topic, page = 1) => { const said = await ask({ topic, short: true, page }); return /^Next \(/m.test(said) ? said + '\n' + await whole(topic, page + 1) : said }
+  for (const [k, t] of Object.entries(topics())) { const said = (await whole(k)).split('\n'); for (const l of t.text.split('\n')) assert.ok(said.includes(l), `${k}: ${l}`) }
   assert.match(await ask({ topic: 'nav' }), /^# /); assert.match(await ask({ topic: 'coyote time' }), /^Coyote time — /)
   assert.match(await ask({ topic: 'day and night' }), /^Day and night\n/); assert.match(await ask({ topic: 'door' }), /^doors, keys/)
   assert.match(await ask({ topic: 'how do I make a door' }), /^doors, keys/); assert.match(await ask({ topic: 'snake' }), /^Suggested starter {2}--kind/)
@@ -135,10 +142,10 @@ test('every recipe, topic, starter function, creature and model that a plan poin
   const more = Object.entries(NEEDS).flatMap(([id, n]) => (typeof n.more === 'object' ? Object.values(n.more) : [n.more]).filter(Boolean).map(m => [id, m]))
   for (const [id, m] of more) assert.ok(/^bones (\w+)/.test(m) ? OPS[/^bones (\w+)/.exec(m)[1]] : known[m] || recipe(m) || names.has(m.toLowerCase()), `${id}: ${m}`)
   for (const [id, n] of Object.entries(NEEDS)) for (const g of n.first ?? []) assert.ok(NEEDS[g], `${id}: ${g}`)
-  for (const kind of Object.keys(STARTERS)) assert.ok(existsSync(join(ROOT, 'games/start_' + kind)), kind)
+  for (const kind of Object.keys(STARTERS)) assert.ok(kind in BARE || existsSync(join(ROOT, 'games/start_' + kind)), kind)
   for (const [kind, s] of Object.entries(STARTERS)) { const at = /The place: (assets\/)?(\w+)\.(scene|blood)/.exec(answer('taxes', { kind }).text), f = at?.[2] === 'my_game' ? 'start_' + kind : at?.[2]; if (at) assert.ok(existsSync(join(ROOT, 'games/start_' + kind, at[1] ?? '', `${f}.${at[3]}`)), `${kind}: ${at[0]}`) }
   for (const kind of Object.keys(FACE)) assert.ok(STARTERS[kind], kind)
-  const source = {}, of = kind => source[kind] ??= readdirSync(join(ROOT, 'games/start_' + kind), { recursive: true }).filter(f => /\.(blood|scene|film)$/.test(f)).map(f => ({ f, t: text(`games/start_${kind}/${f}`) }))
+  const source = {}, of = kind => source[kind] ??= kind in BARE ? blank('my_game', kind).map(([f, t]) => ({ f, t })) : readdirSync(join(ROOT, 'games/start_' + kind), { recursive: true }).filter(f => /\.(blood|scene|film)$/.test(f)).map(f => ({ f, t: text(`games/start_${kind}/${f}`) }))
   const there = [...Object.entries(NEEDS).flatMap(([id, n]) => Object.entries(n.in ?? {}).map(([k, f]) => [k, f, id])), ...Object.entries(STARTERS).flatMap(([k, s]) => [...(s.player + s.camera).matchAll(/`([A-Z]\w+\.\w+)`/g)].filter(m => !m[1].startsWith('KitDesc.')).map(m => [k, m[1], 'starter']))]
   for (const [kind, f, id] of there) assert.ok(/\.(scene|blood|film)$/.test(f) ? of(kind).some(x => x.f.endsWith(f)) : of(kind).some(x => new RegExp(`fn ${f.replace('.', '\\.')}\\(`).test(x.t)), `${id}: ${f} in start_${kind}`)
   const cast = readdirSync(join(ROOT, 'engine/figure')).filter(f => f.endsWith('.blood')).map(f => text('engine/figure/' + f)).join('\n'); for (const b of Object.keys(BEASTS)) assert.ok(cast.includes(`"${b}"`), b)

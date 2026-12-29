@@ -296,6 +296,8 @@ pub struct Kit {
     sounds: Vec<Known> = []
     voices: Voices = Voices {}
     bursts: Vec<Burst> = []
+    /// The engine itself is teaching: a name that the game has taught already stays the game's.
+    lending: bool = false
     awaited: Vec<Awaited> = []
     /// For chance in the rules: `logic.Rng.new(k.seed, "loot")`. Another number at every start, and always 1 for tools, tests and pictures: two playtests of one game are the same game.
     /// `SEED=4` before the command, or `?SEED=4` in a browser, asks for one.
@@ -707,10 +709,14 @@ fn Kit.unseen(k: Kit) -> bool { !k.app.shown && k.app.live && !k.at_once() && !k
 /// So many ticks run all the same, for what comes with the first of them needs pipelines, too.
 const EARLY: u32 = 30
 /// A model that the game thinks up while it runs: a sword, a creature, a house, from its recipe as the `model` package explains it. `settings` change its `param`s: "size=2 seed=7";
-/// `files` holds what the recipe uses and prints. The number can be shown and placed at once, and no picture is late for it: the model is seen when its shape is there, then its
+/// `files` holds what the recipe uses and prints; `style art=NAME` is found by itself, as in a scene. The number can be shown and placed at once, and no picture is late for it: the model is seen when its shape is there, then its
 /// shade. With `hulls`, corners a part, `k.models.hulls(k.batch, id)` gives the convex solids for its body as soon as they are there. `k.batch.remove(id)` when nobody wants it any more.
 pub fn Kit.model(mut k: Kit, recipe: str, settings: str, move files: Vec<model.File> = [], hulls: u32 = 0) -> u32 needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
-    k.models.ask(mut k.batch, mut k.spare, model.Making.of(recipe, settings, files, model.Bake { ao_rays: 12, texture: 128 }, hulls))
+    // Of each style there may be one of the game and one of the library; `paper` looks for both.
+    let named = model.style_files([model.File.of("", recipe)])
+    for n in model.style_files(files) { if !named.contains(n) { named.push(n.clone()) } }
+    let styles = [(n.clone(), k.paper(n["styles/".len()..])) for n in named if n.starts_with("styles/")]
+    k.models.ask(mut k.batch, mut k.spare, model.Making.of(recipe, settings, files, model.Bake { ao_rays: 12, texture: 128 }, hulls), styles)
 }
 /// Milliseconds that one picture may take.
 fn Kit.goal(k: Kit) -> f64 {
@@ -825,6 +831,11 @@ pub fn Kit.step(mut k: Kit) {
     k.actions.step()
     for p in 0..k.seats.len() { if p != k.me { k.seats[p].actions.step() } }
     let _ = k.fx.tick()
+    if k.fx.outlived() is .Some(e) { for b in k.bursts { if b.effect == e && !k.missed.contains("burst ${b.name}") {
+        k.missed.push("burst ${b.name}")
+        k.app.mistake("the effect ${b.name} loops, and `burst` plays it once: it had ended when the game moved or stopped it. `k.emit(\"${b.name}\", vfx.Place { pos })` keeps it going until `k.fx.stop`")
+        break
+    } } }
     if held.hits() { k.felt.step(k.ticks) }
 }
 /// How far the picture lies between the last two ticks, 0..1. Draw what moves, and film it, at `was.mix(now, k.alpha())`: on a
@@ -965,7 +976,15 @@ pub fn Kit.sound(mut k: Kit, name: str, words: str) {
     if mixer.Sfx.preset(words, 1).is_none() && !mixer.Sfx.understands(words) { k.app.mistake("sound $name: \"$words\" names nothing that makes a sound, so it is a wooden knock; `bones sound list` has names") } else if std.os.target() is .Wasm {} else if !mixer.Sfx.doubt(words).is_empty() { k.app.log("sound $name: \"$words\": ${mixer.Sfx.doubt(words)}") }
     k.add_sound(name, r)
 }
-pub fn Kit.add_sound(mut k: Kit, name: str, r: mixer.Recipe) { k.sounds.push(Known { name: name.clone(), sound: k.mix.add_recipe(r) }) }
+/// A name taught again means the new sound from now on.
+pub fn Kit.add_sound(mut k: Kit, name: str, r: mixer.Recipe) { if !(k.lending && k.find_sound(name).is_some()) { k.teach_sound(name, k.mix.add_recipe(r)) } }
+fn Kit.teach_sound(mut k: Kit, name: str, sound: mixer.Sound) {
+    for s in mut k.sounds { if s.name == name {
+        s.sound = sound
+        return
+    } }
+    k.sounds.push(Known { name: name.clone(), sound })
+}
 /// The sound of that name, for `k.mix`.
 pub fn Kit.find_sound(k: Kit, name: str) -> Option<mixer.Sound> {
     for s in k.sounds { if s.name == name { return .Some(s.sound) } }
@@ -1006,18 +1025,38 @@ pub fn Kit.shake_of(mut k: Kit, pad: u64, name: str, power: f32) {
 
 /// Teaches the kit an effect: the name of a preset or of a file of library/effects (`hit_impact`), or words: `small puff of dust`, `the boss lands`. `bones vfx describe` shows what they become.
 pub fn Kit.effect(mut k: Kit, name: str, words: str) {
+    let waits = false
     let e = vfx.preset(words) ?? {
         let said = vfx.Effect.describe(words)
         if !said.unknown.is_empty() { k.app.log("effect $name: not understood: ${std.text.join(said.unknown, ", ")}; see it with `bones vfx describe \"$words\"`${if held.senses() { "" } else { "; this build knows plain words only, for no file of the game said more when it was built" }}") }
-        if held.senses() && !said.shelf.is_empty() { k.awaited.push(Awaited { name: name.clone(), words: words.clone(), files: [] }) }
+        waits = held.senses() && !said.shelf.is_empty()
         said.effect
     }
     k.add_effect(name, e)
+    if waits { k.awaited.push(Awaited { name: name.clone(), words: words.clone(), files: [] }) }
 }
-pub fn Kit.add_effect(mut k: Kit, name: str, e: vfx.Effect) { k.bursts.push(Burst { name: name.clone(), effect: k.fx.define(e) }) }
-/// Plays an effect. Unknown names do nothing but say so once in the log, and return an effect that has ended.
+/// A name taught again means the new effect from now on.
+pub fn Kit.add_effect(mut k: Kit, name: str, e: vfx.Effect) {
+    if k.lending && k.knows_burst(name) { return }
+    k.awaited.retain { a => a.name != name }
+    let effect = k.fx.define(e)
+    for b in mut k.bursts { if b.name == name {
+        b.effect = effect
+        return
+    } }
+    k.bursts.push(Burst { name: name.clone(), effect })
+}
+/// Plays an effect once, for one event. One that loops, such as a fire or a cloud of poison, plays for its own seconds and fades; `emit` keeps it going. Unknown names do nothing but say so once in the log, and return an effect that has ended.
 pub fn Kit.burst(mut k: Kit, name: str, pos: math.Vec3) -> vfx.Playing { k.burst_as(name, vfx.Place { pos }) }
 pub fn Kit.burst_as(mut k: Kit, name: str, at: vfx.Place) -> vfx.Playing {
+    for b in k.bursts { if b.name == name { return k.fx.once(b.effect, vfx.Place { seed: at.seed + k.ticks.to_u32() * 7, ..at }) } }
+    k.miss("effect", name, [b.name.clone() for b in k.bursts])
+    vfx.Playing {}
+}
+/// Starts an effect that goes on, if it loops, until `k.fx.stop(h)`: keep the handle that it returns. `k.fx.move_to(h, place)` takes it along.
+///
+///     g.flame = g.k.emit("fire", vfx.Place { pos: hearth, scale: 0.6 })
+pub fn Kit.emit(mut k: Kit, name: str, at: vfx.Place) -> vfx.Playing {
     for b in k.bursts { if b.name == name { return k.fx.play(b.effect, vfx.Place { seed: at.seed + k.ticks.to_u32() * 7, ..at }) } }
     k.miss("effect", name, [b.name.clone() for b in k.bursts])
     vfx.Playing {}

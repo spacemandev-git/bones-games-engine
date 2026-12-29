@@ -100,6 +100,11 @@ test('what recipes take from the library by name goes along with a game that has
   assert.deepEqual(twins(a), [[at('lib/styles/ours.style'), 'library/styles/ours.style'], [join(ROOT, 'library/styles/low-poly.style'), 'styles/low-poly.style'], [join(ROOT, 'library/styles/low-poly@1.style'), 'styles/low-poly@1.style']])
   const r = await exec('node', ['tools/library-files.mjs', a, at('out')]); assert.equal(r.code, 0, r.all); assert.equal(readFileSync(at('out/library/models/barrel.txt'), 'utf8'), readFileSync(join(ROOT, 'library/models/barrel.txt'), 'utf8'))
 })
+test('a style that a recipe in the code of a game names goes along, also with a game without scenes', () => {
+  const put = (f, t) => { mkdirSync(join(at(f), '..'), { recursive: true }); writeFileSync(at(f), t) }
+  put('coded/a.blood', '// style art=real\nconst GEM: str = "model gem\\nstyle art=low-poly main=red\\ng: ball 1"\nconst CUP: str = """\n    model cup\n    style art=comic-ink\n    """\n'); put('coded/a_tests.blood', '"style art=pencil"')
+  assert.deepEqual(named(at('coded')), ['library/styles/comic-ink.style', 'library/styles/low-poly.style']); assert.deepEqual(twins(at('coded')).map(t => t[1]), ['styles/comic-ink.style', 'styles/low-poly.style'])
+})
 test('the effects of the library go along with a game whose words lead to them', () => {
   const src = readFileSync(join(ROOT, 'engine/vfx/senses.blood'), 'utf8'), files = readdirSync(join(ROOT, 'library/effects')).filter(f => f.endsWith('.vfx')).map(f => f.slice(0, -4)).sort()
   // A new file of the library gets a row in LIBRARY, or nobody can name it.
