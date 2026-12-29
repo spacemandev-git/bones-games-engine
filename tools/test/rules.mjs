@@ -136,6 +136,8 @@ export function ofSuite(co, pkgs, m, name, s) {
  */
 const SHAPES = ['cast', 'figure', 'anim', 'held', 'geo', 'par'], LONG = /^cast\.(\w+) (?:stays in bounds|keeps inside the clothes|stays under the clothes|keeps the steel under the cloth|wears nothing inside the shoulders)/
 export const spare = test => { const who = LONG.exec(test)?.[1]; return !!who && who !== 'ranger' && (who !== 'witch' && who !== 'fox' || / near the camera | more moves$/.test(test)) }
+/// Only `--fresh`, `all` or a package asked for by name runs these: a short form `in its worst moves` runs always. It noticed the same in a replay of 12 faults.
+export const rare = test => /^cast\..* every build in every move/.test(test)
 export function ofShapes(co, pkgs, m) { const dirs = SHAPES.filter(n => pkgs.has(n)).map(n => pkgs.get(n).dir + '/'), files = co.files.filter(f => !f.endsWith('.md') && dirs.some(d => f.startsWith(d)) || LOCK.includes(f)); return { files, key: sha(['shapes', SELF, RELEASE.join(' '), co.digest(files), m.settings(), m.base()].join('\n')) } }
 
 /**
