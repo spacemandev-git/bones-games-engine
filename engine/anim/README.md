@@ -12,7 +12,6 @@ let model = batch.add(c.model)
 let walk = anim.bake_stride(c.rig, "walk", anim.Move { forward: 1.4, turn: 0.3, style: anim.Style.of(.Sad) })
 let hail = anim.describe(c.rig, "0 idle; 0.2 arm_r up 150 elbow_r bend 40; 0.8 hold; 1.1 idle")?   // errors say what to fix
 let kick = anim.clip(c.rig, "kick")?
-let img = anim.contact_sheet(c, walk, anim.SheetDesc { turn: 90.0 })   // geo.Image: look at it before you trust a motion
 
 // Playing a clip.
 walk.sample(t, mut pose);  anim.to_world(c.rig, pose, mut world);  c.rig.palette(world, mut skin)

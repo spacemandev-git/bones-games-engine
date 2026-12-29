@@ -4,12 +4,12 @@ import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync
 import { createHash } from 'node:crypto'
 import { join, dirname, basename } from 'node:path'
 import { ROOT, Refusal, exec, inside, output, rel, game, slashed, bare, lock } from './core.mjs'
-import { build, native } from './build.mjs'
+import { build, native, inNode } from './build.mjs'
 import { blocksOf } from './organ.mjs'
 import { STYLE, choiceFile } from './style.mjs'
 import { doubts, shapes, sizes } from './scale.mjs'
 
-const LIB = { model: ['models', '.txt'], sculpt: ['sculpts', '.txt'], vfx: ['effects', '.vfx'], mat: ['materials', '.mat'], sound: ['sounds', '.sfx'] }
+const LIB = { model: ['models', '.txt'], sculpt: ['sculpts', '.txt'], vfx: ['effects', '.vfx'], mat: ['materials', '.mat'], sound: ['sounds', '.sfx'], tune: ['tunes', '.tune'] }
 const act = (choices, about) => ({ type: 'string', pos: 0, required: true, choices, about })
 const what = about => ({ type: 'string', pos: 1, about })
 const SAY = { type: 'string', about: 'what you want, in words' }
@@ -33,10 +33,11 @@ export function source(kind, w) {
 /// Runs a program of ours in a fresh folder of the session, so that sessions never share files. Returns { code, text, made }. The one that draws screens writes only where it is told,
 /// and stands in the workspace: from there it finds the letters of the themes, engine/ui/packs, as a game does.
 export async function program(ctx, g, args = [], env = {}, timeout = 300000) {
-  native()
+  native(g)
   const exe = await build(ctx, g, false), dir = join(ctx.session.dir, 'work', `${g}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`); mkdirSync(join(dir, 'build'), { recursive: true })
   const clean = Object.fromEntries(Object.keys(process.env).filter(k => /^(BONES_|VFX)/.test(k)).map(k => [k, undefined])), assets = join(ROOT, 'games', g, 'assets')
-  const r = await exec(exe, args.map(slashed), { ...ctx, cwd: g === 'ui_tool' ? ROOT : dir, timeout, env: { ...clean, ...(existsSync(assets) ? { BONES_ASSETS: assets } : {}), ...env } })
+  const [run, ...first] = inNode(g) ? [process.execPath, join(ROOT, 'tools/node/run.mjs'), exe] : [exe]
+  const r = await exec(run, [...first, ...args.map(slashed)], { ...ctx, cwd: g === 'ui_tool' ? ROOT : dir, timeout, env: { ...clean, ...(existsSync(assets) ? { BONES_ASSETS: assets } : {}), ...env } })
   const made = readdirSync(join(dir, 'build')).map(f => join(dir, 'build', f))
   // Pictures move to where all pictures of a session are; the rest of the folder goes.
   const kept = made.map(f => { const to = ctx.session.path('shots', `${basename(dir)}-${basename(f)}`); copyFileSync(f, to); return to }); rmSync(dir, { recursive: true, force: true })
@@ -180,7 +181,7 @@ const History = {
 }
 
 /// A scene file as folder and name, the way `scene_view` takes them.
-const staged = f => ({ SCENES: dirname(f), SCENE: basename(f, '.scene') })
+const staged = f => ({ SCENES: slashed(dirname(f)), SCENE: basename(f, '.scene') })
 const sceneOf = w => { const f = w && !/[/\\]/.test(w) && !w.endsWith('.scene') ? firstScene(w) : inside(w ?? '', ROOT, 'scene'); if (!f || !existsSync(f)) throw new Refusal(`there is no scene ${w}`, 'give a .scene file, or a game that has one in its assets'); if (!f.endsWith('.scene')) throw new Refusal(`${w} is not a .scene file`); return f }
 export const scenesOf = g => { const d = join(ROOT, 'games', g, 'assets'); return existsSync(d) ? readdirSync(d, { recursive: true }).filter(f => f.endsWith('.scene')).map(f => join(d, f)).sort() : [] }
 const firstScene = g => scenesOf(game(g))[0]
@@ -192,7 +193,7 @@ const makerOf = g => readdirSync(join(ROOT, 'games', g)).some(f => f.endsWith('.
 const surveyed = (ctx, g, args) => lock(`survey-${g}`, async () => {
   const name = `survey_of_${g}`.slice(0, 40), dir = join(ROOT, 'games', name), put = (f, t) => writeFileSync(join(dir, f), t); rmSync(dir, { recursive: true, force: true }); mkdirSync(dir)
   try {
-    put('package.blood', `Package {\n    name: "${name}"\n    entry: "${name}.main"\n    caps: [.Scheduler, .Fs, .Env, .Stdio]\n    deps: [Dep { name: "${g}", caps: [.Scheduler, .Fs], allow_ffi: true }, Dep { name: "world_tool", caps: [.Scheduler, .Fs, .Env, .Stdio] }, Dep { name: "survey", caps: [.Scheduler] }]\n}\n`)
+    put('package.blood', `Package {\n    name: "${name}"\n    entry: "${name}.main"\n    caps: [.Scheduler, .Fs, .Env, .Stdio, .Clock]\n    deps: [Dep { name: "${g}", caps: [.Scheduler, .Fs], allow_ffi: true }, Dep { name: "world_tool", caps: [.Scheduler, .Fs, .Env, .Stdio, .Clock] }, Dep { name: "survey", caps: [.Scheduler] }]\n}\n`)
     put(`main.blood`, `namespace ${name}\n\nfn main() -> u8 {\n    provide { std.sys.Host, std.tasks.PoolTasks } {\n        try { let _ = world_tool.run("${g}", std.os.args(), { _, some => for s in mut some { provide { std.tasks.Tasks.Deterministic } { s.look(${g}.survey_of(s.seed)) } } })? } catch { world_tool.Failed { why } => {\n            std.sys.Stdio.eprintln("error: $why")\n            return 1\n        } }\n        0\n    }\n}\n`)
     return await program(ctx, name, args)
   } finally { rmSync(dir, { recursive: true, force: true }) }
@@ -333,22 +334,24 @@ export const MAKE = {
     }
   },
   sound: {
-    about: 'Sounds made by the engine: list, render (a preset, .sfx file or words; report, spectrogram, --save .wav or .sfx), print (the recipe), analyse (a .wav, .qoa or .ogg file: loudness, length, clicks, silence, the seam of a loop), alike (how much sounds resemble each other), page (all .sfx files of a folder on one page to listen to and to mark).',
-    args: { do: act(['list', 'render', 'print', 'analyse', 'alike', 'page'], 'what to do'), what: what('preset, .sfx file, words such as "heavy wooden door slams", or a sound file for analyse; several with commas for alike; a folder for page'), save: { ...SAVE, about: SAVE.about + ', .wav or .sfx; for page .html' }, out: OUT },
+    about: 'Sounds and tunes made by the engine: list, render (a preset, .sfx or .tune file or words; report, spectrogram, --save .wav or .sfx), print (the recipe, or what a tune is made of), level (measures how loud .tune files are and writes it into them; tells of .sfx files that stick out), analyse (a .wav, .qoa or .ogg file: loudness, length, clicks, silence, the seam of a loop), alike (how much sounds resemble each other), page (all .sfx and .tune files of a folder on one page to listen to and to mark).',
+    args: { do: act(['list', 'render', 'print', 'analyse', 'alike', 'level', 'page'], 'what to do'), what: what('preset, .sfx or .tune file, words such as "heavy wooden door slams", or a sound file for analyse; several with commas for alike and level; a folder for page and level'), save: { ...SAVE, about: SAVE.about + ', .wav or .sfx; for page .html' }, out: OUT },
     run: async (ctx, a) => {
       if (a.do === 'list') { const r = await program(ctx, 'studio', ['sound', 'list']); r.text = r.text.split('\n').join(', '); return answer(r) }
       const w = need(a, 'what', 'a preset, a file or words')
-      if (a.do === 'alike') return answer(await program(ctx, 'studio', ['sound', 'alike', w.split(',').map(s => { const f = s.trim(); return /\.(wav|ogg|qoa)$/i.test(f) ? inside(f, ROOT, 'sound') : source('sound', f) ?? f }).join(',')]))
+      const known = s => source(/\.tune$/.test(s) ? 'tune' : 'sound', s) ?? source('tune', s), within = d => existsSync(d) && statSync(d).isDirectory() ? readdirSync(d).filter(f => /\.(sfx|tune)$/.test(f)).sort().map(f => join(d, f)) : []
+      if (a.do === 'level') { const dir = within(inside(w, ROOT, 'folder')); return answer(await program(ctx, 'studio', ['sound', 'level', (dir.length ? dir : w.split(',').map(s => known(s.trim()) ?? (() => { throw new Refusal(`there is no sound or tune ${s.trim()}`, 'name a .tune or .sfx file, or a folder of them') })())).join(',')])) }
+      if (a.do === 'alike') return answer(await program(ctx, 'studio', ['sound', 'alike', w.split(',').map(s => { const f = s.trim(); return /\.(wav|ogg|qoa)$/i.test(f) ? inside(f, ROOT, 'sound') : known(f) ?? f }).join(',')]))
       if (a.do === 'page') {
-        const dir = inside(w, ROOT, 'folder'), list = existsSync(dir) && statSync(dir).isDirectory() ? readdirSync(dir).filter(f => f.endsWith('.sfx')).sort() : []
-        if (!list.length) throw new Refusal(`there is no .sfx file in ${w}`, 'name a folder, such as games/NAME/assets/sounds or library/sounds')
-        const to = saving(a.save ?? `build/sounds/${basename(dir)}.html`, '.html'); return answer(await program(ctx, 'studio', ['sound', 'page', list.map(f => join(dir, f)).join(','), rel(dir), to]), [], to)
+        const dir = inside(w, ROOT, 'folder'), list = within(dir)
+        if (!list.length) throw new Refusal(`there is no .sfx or .tune file in ${w}`, 'name a folder, such as games/NAME/assets/sounds, library/sounds or library/tunes')
+        const to = saving(a.save ?? `build/sounds/${basename(dir)}.html`, '.html'); return answer(await program(ctx, 'studio', ['sound', 'page', list.join(','), rel(dir), to]), [], to)
       }
       // The file to write stands behind --save; taken as words, `door.wav` would sound like anything.
       if (a.do !== 'analyse' && /^\S+\.(wav|ogg|mp3|qoa|flac|m4a)$/i.test(w)) throw new Refusal(`sound ${a.do} wants what is to be heard, not the name of a sound file: "${w}"`, existsSync(inside(w, ROOT, 'sound')) ? `bones sound analyse ${w} looks at that file; a new sound: bones sound render "heavy wooden door slams" --save build/door.wav` : `say it in words and give the file with --save: bones sound render "heavy wooden door slams" --save ${/\.wav$/i.test(w) ? /[/\\]/.test(w) ? w : 'build/' + w : 'build/door.wav'}`)
       const out = shot(ctx, 'sound', a.out)
       if (a.do === 'analyse') { const f = inside(w, ROOT, 'sound'); if (!existsSync(f)) throw new Refusal(`there is no file ${w}`); return answer(await program(ctx, 'studio', ['sound', 'analyse', f, out]), [out]) }
-      const f = source('sound', w) ?? w; if (a.do === 'print') return answer(await program(ctx, 'studio', ['sound', 'print', f]))
+      const f = known(w) ?? w; if (a.do === 'print') return answer(await program(ctx, 'studio', ['sound', 'print', f]))
       const to = a.save && saving(a.save, '.wav', '.sfx'); return answer(await program(ctx, 'studio', ['sound', 'render', f, out, to?.endsWith('.wav') ? to : '', to?.endsWith('.sfx') ? to : '']), [out], to)
     }
   },

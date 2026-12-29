@@ -281,7 +281,7 @@ export function names(g) {
   each('file', x => {
     if (!homed && !x.kind) return
     const f = x.text.replace(/^\.\//, ''); if (/^\/|^\w+:/.test(f) || f.includes('..') || files.includes(f) || existsSync(join(ROOT, 'games', g, f))) return
-    const name = basename(f).replace(/\.\w+$/, ''), end = /\.\w+$/.exec(f)?.[0], like = files.filter(q => q.endsWith(end)), kinds = { '.txt': ['models'], '.sfx': ['sounds'], '.vfx': ['effects'], '.mat': x.kind === 'decal' ? ['decals'] : ['materials', 'decals'] }[end] ?? [], shelved = shelf().filter(e => kinds.includes(e.kind)), have = shelved.find(e => e.name === name)
+    const name = basename(f).replace(/\.\w+$/, ''), end = /\.\w+$/.exec(f)?.[0], like = files.filter(q => q.endsWith(end)), kinds = { '.txt': ['models'], '.sfx': ['sounds'], '.tune': ['tunes'], '.vfx': ['effects'], '.mat': x.kind === 'decal' ? ['decals'] : ['materials', 'decals'] }[end] ?? [], shelved = shelf().filter(e => kinds.includes(e.kind)), have = shelved.find(e => e.name === name)
     const n = nearest(f, like), m = n.length || have ? [] : find(shelved, name.replaceAll('_', ' ')).slice(0, 3).map(h => h.entry.name)
     say(x.file.f, x.line, x.kind ?? 'file', `there is no assets/${f}${n.length ? '; near it: ' + n.join(', ') : ''}${have ? `. The library has it: bones assets use ${kinds.length > 1 || kinds[0] !== 'models' ? `"${kinds[0] === 'materials' && have.kind === 'decals' ? 'decal' : have.kind.slice(0, -1)} ${name}"` : name} ${g}` : m.length ? `. In the library: ${m.join(', ')} (bones assets use NAME ${g})` : ''}`)
   })
