@@ -21,6 +21,7 @@
 
 - `ui.Ui.look_last`, and in `.ui` `look=NAME` with `ui.Screens.look(NAME)`: the game draws a button, a field, a place of a grid, a switch, an option, a tab, a window or any other box itself. `ui.Own` tells the drawing how the part stands: pointer, press, focus, chosen, off, its words and its row. Keys, gamepad, touch, focus ring and `shows` stay as they are. `bones check` names a look that nobody draws.
 - `.ui`: `field secret` hides what is typed and does not let it be copied, as `ui.Ui.secret` does in code. No reader is told how long the word is.
+- `ui.Ui.arrows`: `false` for a game that turns its camera with the arrow keys. They walk through buttons then only in a window over the game.
 - `.ui`: `field focus`, and `ui.Ui.focus_new` in code: the field has the cursor when it comes up.
 
 ### Fixed
@@ -35,4 +36,4 @@
 - `bones check`: a field and a list of one name are no longer taken for each other, and a name that the code asks for in a loop does not make others count as never asked.
 
 ### Known limits
-- `ui.minimap` has no marks of its own. The arrow keys move the focus also while they turn a camera.
+- `ui.minimap` has no marks of its own.
