@@ -56,8 +56,10 @@ export function meansGuide(name) {
   if (!Object.hasOwn(OPS, name)) return hasGuide(name)
   const first = Object.entries(OPS[name].args).find(([, s]) => s.pos === 0); return first?.[0] === 'game' ? !existsSync(join(ROOT, 'games/guide')) : first?.[0] === 'do' && !first[1].choices.includes('guide')
 }
+/// The commands of the shell that are no tools: they go on until somebody ends them, or have options of their own.
+export const SHELL = ['share', 'measure', 'telemetry', 'help', 'mcp']
 /// What an unknown command is answered with: the nearest one, by meaning first, and the line to write.
-export function noCommand(name, rest = []) { const all = [...Object.keys(OPS), 'share', 'measure', 'telemetry', 'help', 'mcp'], by = COMMAND[name.toLowerCase()], near = by ? [by] : nearest(name, all); return `there is no command "${name}"${near.length ? '; near it: ' + near.join(', ') : ''}\nDo: ${near.length ? `bones ${[near[0], ...rest.map(quoted)].join(' ')}\nAll commands: bones help` : `pick one of ${all.join(', ')}`}` }
+export function noCommand(name, rest = []) { const all = [...Object.keys(OPS), ...SHELL], by = COMMAND[name.toLowerCase()], near = by ? [by] : nearest(name, all); return `there is no command "${name}"${near.length ? '; near it: ' + near.join(', ') : ''}\nDo: ${near.length ? `bones ${[near[0], ...rest.map(quoted)].join(' ')}\nAll commands: bones help` : `pick one of ${all.join(', ')}`}` }
 export async function main(words) {
   const [name, ...rest] = words
   if (!name || name === 'help' || name === '--help' || name === '-h') { console.log(help(rest[0])); return 0 }

@@ -94,12 +94,11 @@ const BLOCK_NOTES = {
   plants: 'kinds: oak birch pine spruce palm willow cherry dead_tree bush fern reeds flowers maple acacia baobab cypress kapok banana bamboo cactus agave tussock heather mushroom, each with how often it comes.',
   decal: 'file: a .png of the game, or a ready one: bones assets use poster GAME. lies=front is upright, as a poster; floor lies flat.',
   building: 'kind: house inn smithy chapel tower castle. style: timber stone alpine mediterranean temple adobe sky nordic colonial brick. plan, of a castle: court ring wall gate double spur rotunda. People walk in.',
-  npc: 'who: ranger explorer knight witch robot fox giant keeper · wayfarer wanderer rambler · baker-1 smith-7 child-3 folk-20 (any number).',
-  script: 'The game moves a slide: level.slide(NAME, 0..1).'
+  npc: 'who: ranger explorer knight witch robot fox giant keeper · wayfarer wanderer rambler · baker-1 smith-7 child-3 folk-20 (any number).'
 }
 /// The blocks of a scene as a table: name, what it is, a line to copy, then every field as name=default with its choices, range and unit. `names` gives those blocks in full instead.
 /// Said once and not again: fields that stand side by side and differ only in their names (`skin, eye, hair=color`), a block with the fields of another (`moon` as `planet`),
-/// a line to copy that the first sentence already shows, a million as 1e6, and `number` where a range says as much: `haze=0..1` has no default.
+/// a line to copy that the first sentence already shows, a million as 1e6, a range that is every angle, and `number` where a range says as much: `haze=0..1` has no default.
 export function blocksTable(text, names) {
   const parts = text.trimEnd().split(/\n(?=\S)/), want = (names ?? '').split(/[\s,]+/).filter(Boolean)
   if (want.length) { const hit = parts.filter(p => want.includes(p.split(':')[0])); if (!hit.length) throw new Refusal(`no block is called ${want.join(', ')}`, 'take one of: ' + parts.map(p => p.split(':')[0]).join(' ')); return hit.join('\n') + '\n' }
@@ -107,7 +106,7 @@ export function blocksTable(text, names) {
   const short = n => n.replace(/(?<!\d)(?<!\d\.)(-?)1(0{6,})(?!\d)(?!\.\d)/g, (_, sign, zeros) => `${sign}1e${zeros.length}`), seen = []
   for (const p of parts) {
     const [head, ...rows] = p.split('\n'), name = head.split(':')[0], about = head.slice(name.length + 1).trim().split(/(?<=[^.\s]{2}\.) /)[0].replace(/\.$/, '')
-    const fields = rows.map(r => { const m = /^\s+(\S+) (\S+)(?: \[(\w+(?:\/\w+)?)\])?(?: (-?[\d.]+\.\.-?[\d.]+))?(?: (required))?(?: = (\S+))?/.exec(r); if (!m) return [r.trim(), '', '']; const [, f, type, unit, range, must, def] = m, choice = type.includes('|'), is = def ?? (choice || range && /^(number|int)$/.test(type) ? '' : must ? type.toUpperCase() : type); return [f, `=${is}${choice ? `(${type})` : ''}${range ? `${is || choice ? ' ' : ''}${short(range)}` : ''}${unit ? ` ${unit}` : ''}`, `=${is}`] })
+    const fields = rows.map(r => { const m = /^\s+(\S+) (\S+)(?: \[(\w+(?:\/\w+)?)\])?(?: (-?[\d.]+\.\.-?[\d.]+))?(?: (required))?(?: = (\S+))?/.exec(r); if (!m) return [r.trim(), '', '']; const [, f, type, unit, r0, must, def] = m, range = unit === 'deg' && /^-(180|360)\.\.\1$/.test(r0) ? undefined : r0, choice = type.includes('|'), is = def ?? (choice || range && /^(number|int)$/.test(type) ? '' : must ? type.toUpperCase() : type); return [f, `=${is}${choice ? `(${type})` : ''}${range ? `${is || choice ? ' ' : ''}${short(range)}` : ''}${unit ? ` ${unit}` : ''}`, `=${is}`] })
     out.push(`${name}: ${about}${BLOCK_LINES[name] && !about.includes(BLOCK_LINES[name]) ? `   e.g. ${BLOCK_LINES[name]}` : ''}`)
     // A block that has the fields of an earlier one says so, and how its own differ.
     const like = fields.length >= 8 && seen.find(s => s.fields.length === fields.length && s.fields.every((f, i) => f[0] === fields[i][0]))
@@ -118,7 +117,7 @@ export function blocksTable(text, names) {
     }
     seen.push({ name, fields }); if (BLOCK_NOTES[name]) out.push('  ' + BLOCK_NOTES[name])
   }
-  out.push('', 'This is every block and field; name=default, choices in brackets; a, b=x: both are so. What one block\'s fields mean, in sentences: bones scene blocks --name light,decal')
+  out.push('', 'This is every block and field; name=default, choices in brackets; a, b=x: both are so; deg without a range: any angle. What one block\'s fields mean, in sentences: bones scene blocks --name light,decal')
   return out.join('\n') + '\n'
 }
 function answer(r, images = [], saved) {

@@ -13,14 +13,14 @@ const ROOT = join(import.meta.dirname, '..'), URL = 'https://github.com/anomalyc
 const GITHUB = ['name: Blood @\n', `/v@/blood-@-${ARCHIVE}`, 'toolchains/v@', '"#  $RUNNER_TEMP/blood.tgz"']
 const PLACES = {
   'workspace.blood': ['toolchain: "@"'],
-  'README.md': ['sh install.sh --version @', '`workspace.blood` names Blood @,', '`blood toolchain install @`', 'if @ is your default', '`blood toolchain use @`'],
+  'README.md': ['sh install.sh --version @'],
   'engine/p256/README.md': ['`tls` of Blood @'],
   'docs/WINDOWS.md': ['- Blood @, the Windows archive of its [release]'],
   '.github/workflows/check.yml': GITHUB,
   '.github/actions/organ/action.yml': GITHUB,
 }
-/// In README.md: the last version of Bones that needs another Blood, and which. Known from the tags.
-const FORMER = /A checkout of (\S+) needs Blood (\S+): `BLOOD_TOOLCHAIN=(\S+) tools\/blood check`/
+/// In UPGRADE.md: the versions of Bones that need another Blood, the last one first, and the line to write for it. That one is known from the tags.
+const FORMER = /(One compiler takes one version of Bones: )((\S+) needs Blood (\d+\.\d+\.\d+)[^`\n]*)`BLOOD_TOOLCHAIN=(\S+) tools\/blood check`/
 const news = v => `### Fixed\n- This version is made for Blood ${v}. In your checkout: \`git pull\`, \`blood toolchain install ${v}\`, then \`tools/blood pkg fetch\`. A project in a folder of its own: \`blood toolchain use ${v}\`, then \`blood pkg lock\`.\n`
 
 const fail = (...t) => { console.error(t.join('\n')); process.exit(1) }, path = f => join(ROOT, f), read = f => readFileSync(path(f), 'utf8')
@@ -55,9 +55,9 @@ function check(online) {
   }
   const right = online ? sums(now) : seen[0]?.sum; for (const s of seen) if (s.sum !== right) wrong.push(`${s.at}: not the checksum that ${online ? 'the release' : seen[0].at} has`)
   const lock = [...new Set(locked(read('package.lock')))]; if (lock.join() !== now) wrong.push(`package.lock: the libraries are those of Blood ${lock.join(', ') || '(none)'}, but workspace.blood has ${now}. Do: tools/blood pkg lock`)
-  const before = releases(), other = before.find(r => r.blood !== now), said = FORMER.exec(read('README.md'))
-  if (!said) wrong.push('README.md no longer says which Blood the last Bones needs. Do: correct FORMER in tools/blood-version.mjs, if the text was rewritten')
-  else if (other && (said[1] !== other.bones || said[2] !== other.blood || said[3] !== other.blood)) wrong.push(`README.md: "${said[0]}", but the last Bones with another Blood is ${other.bones}, with ${other.blood}`)
+  const before = releases(), other = before.find(r => r.blood !== now), said = FORMER.exec(read('UPGRADE.md'))
+  if (!said) wrong.push('UPGRADE.md no longer says which Blood the last Bones needs. Do: correct FORMER in tools/blood-version.mjs, if the text was rewritten')
+  else if (other && (said[3] !== other.bones || said[4] !== other.blood || said[5] !== other.blood)) wrong.push(`UPGRADE.md: "${said[0]}", but the last Bones with another Blood is ${other.bones}, with ${other.blood}`)
   const made = next().flatMap(f => (f.text.match(MADE) ?? []).map(l => ({ file: f.file, l })))
   for (const { file, l } of made) for (const m of l.matchAll(version)) if (m[2] !== now) wrong.push(`${file}: "${m[0]}" is not released yet, but workspace.blood has ${now}`)
   if (before.length && before[0].blood !== now && !made.length) wrong.push(`nothing says that the next version is made for Blood ${now}; Bones ${before[0].bones} was for ${before[0].blood}. Do: node tools/blood-version.mjs ${now}`)
@@ -69,9 +69,10 @@ function change(to) {
   console.log(`Blood ${was} -> ${to}`)
   for (const [file, texts] of Object.entries(PLACES)) {
     let all = read(file); for (const t of texts) all = all.replace(find(t), () => t.replaceAll('@', to).replace('#', sum))
-    if (file === 'README.md' && other) all = all.replace(FORMER, () => `A checkout of ${other.bones} needs Blood ${other.blood}: \`BLOOD_TOOLCHAIN=${other.blood} tools/blood check\``)
     put(file, all)
   }
+  // The last one goes in front of those before it. On the way back it stands there already, and what came before it goes.
+  if (other) put('UPGRADE.md', read('UPGRADE.md').replace(FORMER, (_, start, list) => { const last = `${other.bones} needs Blood ${other.blood}`, at = list.indexOf(last); return `${start}${at < 0 ? `${last}, ${list}` : list.slice(at)}\`BLOOD_TOOLCHAIN=${other.blood} tools/blood check\`` }))
   for (const f of next()) put(f.file, f.before + f.text.replace(MADE, l => l.replace(version, `$1${to}`)) + f.after)
   // The Blood of the last release is no news; any other is, unless an entry says so already.
   if (before[0]?.blood === to) { if (existsSync(path(NEWS)) && read(NEWS) === news(to)) { rmSync(path(NEWS)); console.log(`  ${NEWS}, taken away`) } }
@@ -82,7 +83,7 @@ function change(to) {
   let copy = ''; try { run('node', ['tools/p256.mjs', '--write'], { stdio: 'inherit' }) } catch { copy = '\n0. engine/p256 is still the copy from the old version, for the reason above. Put tools/p256.mjs right, then: node tools/p256.mjs --write' }
   const { wrong } = check(); if (wrong.length) fail(...wrong)
   // Where people wrote down what a version does or costs. The lines that were just changed are no such thing.
-  const mine = l => { const [, file, text] = /^([^:]+):\d+:(.*)$/.exec(l); return (PLACES[file] ?? []).some(t => find(t.trim()).test(text)) }
+  const mine = l => { const [, file, text] = /^([^:]+):\d+:(.*)$/.exec(l); return (PLACES[file] ?? []).some(t => find(t.trim()).test(text)) || FORMER.test(text) }
   const claims = git('grep', '-nIE', '(Blood v?|[Ss]ince |`[a-z]+` )[0-9]+\\.[0-9]+\\.[0-9]+', '--', ':!CHANGELOG.md', ':!changes', ':!package.lock', ':!site', ':!tools/blood-version.mjs', ':!tools/agent/test').split('\n').filter(l => l && !mine(l))
   console.log(`
 Every place names Blood ${to}. What is left:${copy}
