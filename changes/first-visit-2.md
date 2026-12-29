@@ -4,3 +4,4 @@
 ### Fixed
 - In a browser a game that left the step below Low soon after its first picture stood still until the shaders for four samples a pixel were made, up to a second on a phone. It now goes on as before until they are there, and waits for the glow as well.
 - The light that a slowly changing sky gives no longer holds up the second picture: it eases once its shader is there.
+- Clouds that come after the first picture on a phone's first visit fade in over two and a half seconds, and what they take from the light on the ground with them. They stood there almost at once before.
