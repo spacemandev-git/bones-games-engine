@@ -22,7 +22,7 @@ export async function team({ top, team }) {
 export async function make(h, n) {
   const has = await team(h), made = []
   for (let i = 1; i <= n; i++) { const name = h.team + i; if (has.some(w => w.name === name)) continue
-    if (HOME || h.apart) await git(h.top, 'worktree', 'add', '-q', '-b', name, join(dirname(h.top), name)); else { const r = await exec('sh', ['tools/worktree.sh', name, 'HEAD'], { cwd: h.top }); if (r.code) throw new Refusal(r.all.trim()) } made.push(name) }
+    if (HOME) await git(h.top, 'worktree', 'add', '-q', '-b', name, join(dirname(h.top), name)); else { const r = await exec('sh', ['tools/worktree.sh', name, 'HEAD'], { cwd: h.top }); if (r.code) throw new Refusal(r.all.trim()) } made.push(name) }
   return { all: await team(h), made }
 }
 
@@ -30,13 +30,15 @@ export async function make(h, n) {
 const ITEM = /^(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:pub|priv|linear|extern)\s+)*(struct|enum|trait|fn|const|type|service|layer)\s+(\w[\w.]*)/, TEXT = '"((?:[^"\\\\$]|\\\\.)*)"'
 const CALLS = [[new RegExp(`\\.bind\\(\\s*${TEXT}`, 'g'), 'control'], [/\.bind\([^)]*?\b(KEY_\w+)/g, 'key'], [/\.bind\([^)]*?\b(PAD_\w+)/g, 'button'], [new RegExp(`\\.(?:add_)?sound\\(\\s*${TEXT}`, 'g'), 'sound'], [new RegExp(`\\.(?:add_)?effect\\(\\s*${TEXT}`, 'g'), 'effect'],
   [new RegExp(`\\bagent\\.goal\\(\\s*${TEXT}`, 'g'), 'goal'], [new RegExp(`\\blogic\\.save\\(\\s*${TEXT}`, 'g'), 'save'], [/\bDep\s*\{\s*name:\s*"([^"]+)"/g, 'package']]
-const LINES = '^namespace |^test "|^(entity|prefab) |^(@|pub |priv |linear |extern |struct |enum |trait |fn |const |type |service |layer )|\\.(bind|sound|add_sound|effect|add_effect|goal|save)\\(|Dep *\\{'
+const LINES = '^namespace |^test "|^(entity|prefab) |^(@|pub |priv |linear |extern |struct |enum |trait |fn |const |type |service |layer )|\\.(bind|sound|add_sound|effect|add_effect|goal|save)\\(|Dep *\\{|^screen |^ +(pub )?[a-z_0-9]+: '
 /// The names of the game as it is in `commit`: Map of `key KEY_B` to where it stands.
 export async function names({ top, sub }, commit) {
-  const r = await run(top, 'grep', '-nE', LINES, commit, '--', ...['*.blood', '*.scene'].map(f => sub ? `${sub}/${f}` : f)), all = new Map(), space = new Map(); if (r.code > 1) throw new Refusal(r.all.trim())
+  const r = await run(top, 'grep', '-nE', LINES, commit, '--', ...['*.blood', '*.scene', '*.ui'].map(f => sub ? `${sub}/${f}` : f)), all = new Map(), space = new Map(); if (r.code > 1) throw new Refusal(r.all.trim())
   for (const l of r.out.split('\n')) {
     const m = /^[^:]+:(.+?):(\d+):(.*)$/.exec(l); if (!m) continue; const [, f, n, text] = m, t = text.replace(/(^|\s)\/\/.*$/, ''), put = k => { if (!all.has(k)) all.set(k, `${f}:${n}`) }
     if (f.endsWith('.scene')) { const e = /^(entity|prefab)\s+([\w-]+)/.exec(t); if (e) put(`${e[1]} ${e[2]}`); continue }
+    if (f.endsWith('.ui')) { const s = /^screen\s+(\S+)(?:.*\bkey=(\w+))?/.exec(t); if (s) { put(`screen ${s[1]}`); if (s[2]) put(`key KEY_${s[2].toUpperCase()}`) } continue }
+    const field = basename(f) === 'features.blood' && /^ +(?:pub )?(\w+): /.exec(t)?.[1]; if (field) put(`feature ${field}`)
     const ns = /^namespace\s+(\S+)/.exec(t)?.[1]; if (ns) { space.set(f, ns); continue }
     const item = ITEM.exec(t), test = /^test "([^"]*)"/.exec(t); if (item) put(`${item[1]} ${space.get(f)}.${item[2]}`); if (test) put(`test "${test[1]}" of ${space.get(f)}`)
     for (const [re, what] of CALLS) for (const c of t.matchAll(re)) put(`${what} ${c[1]}`)
@@ -55,7 +57,7 @@ export async function join_(h) {
     const stays = (why, todo) => { out.push(name); said.push(`${name} stays out: ${why}\n  Do: ${todo}`) }, main = await git(h.top, 'branch', '--show-current') || await git(h.top, 'rev-parse', 'HEAD'), mend = `cd ${at} && git merge ${main}, then `
     const open = await git(at, 'status', '--porcelain'); if (open) { stays(`it holds what is not committed:\n${open.replace(/^/gm, '    ')}`, `commit it there: cd ${at}`); continue }
     if (await git(h.top, 'rev-list', '--count', `HEAD..${name}`) === '0') { said.push(`${name}: nothing new`); continue }
-    const { same, packages } = await clashes(h, name); if (same.length) { stays(`it has names that the game has got meanwhile\n${same.map(s => `    ${s.what}: ${s.mine} and ${s.theirs}`).join('\n')}`, `${mend}change them, or leave what is meant to be the same; commit and join again`); continue }
+    const { same, packages } = await clashes(h, name); if (same.length) { stays(`it has names that the game has got meanwhile\n${same.map(s => `    ${s.what}: ${s.mine} and ${s.theirs}`).join('\n')}`, `change them there (cd ${at}), commit and join again. When all of them are meant to be the same: git merge ${main} there, which says so`); continue }
     const r = await run(h.top, 'merge', '--no-edit', name); if (!r.code) { joined.push(name); said.push(`${name} is joined${packages.length ? `; new packages: ${packages.join(', ')}` : ''}`); continue }
     const met = (await git(h.top, 'diff', '--name-only', '--diff-filter=U')).split('\n').filter(Boolean); if (!met.length) throw new Refusal(`git merge ${name}: ${r.all.trim()}`); await git(h.top, 'merge', '--abort')
     stays(`both changed the same lines of ${met.join(', ')}`, `${mend}settle these files${met.some(f => f.endsWith('.scene')) ? ' (things of a feature stand best in a scene of its own: g.level.also("NAME"))' : ''}; commit and join again`)
@@ -68,7 +70,7 @@ export async function part(h) {
   for (const { name, at } of await team(h)) {
     if ((await run(h.top, 'merge-base', '--is-ancestor', name, 'HEAD')).code) { said.push(`${name} stays: its work is not joined`); continue }
     const lost = (await git(at, 'status', '--porcelain', '--ignored')).split('\n').filter(l => l && !/^!! (.*\/)?(build|node_modules|third_party|\.blood)\/$/.test(l)); if (lost.length) { said.push(`${name} stays: ${at} holds what is not committed:\n${lost.join('\n')}`); continue }
-    if (!HOME && !h.apart) { const r = await exec('sh', ['tools/worktree.sh', '--remove', name], { cwd: h.top }); said.push(r.code ? `${name} stays: ${r.all.trim()}` : `${name} is gone`); continue }
+    if (!HOME) { const r = await exec('sh', ['tools/worktree.sh', '--remove', name], { cwd: h.top }); said.push(r.code ? `${name} stays: ${r.all.trim()}` : `${name} is gone`); continue }
     await git(h.top, 'worktree', 'remove', '--force', at); await git(h.top, 'branch', '-q', '-D', name); try { rmdirSync(dirname(at)) } catch {} said.push(`${name} is gone`)
   }
   if (HOME) await sweep(); return said
@@ -78,7 +80,7 @@ async function sweep() {
   const all = dirname(ROOT), ws = join(process.env.BLOOD_CACHE_DIR || join(homedir(), '.cache/blood'), 'v1/ws'), read = f => { try { return readFileSync(f, 'utf8') } catch { return '' } }
   for (const n of readdirSync(all)) { const m = /^(engine-[0-9a-f]+)-\d+$/.exec(n), at = join(all, n); if (!m) continue
     await lock(join(all, `${m[1]}.lock`), () => { if (Object.values(JSON.parse(read(join(at, 'owners')) || '{}')).some(d => existsSync(join(d, 'package.blood')))) return
-      for (const s of existsSync(ws) ? readdirSync(ws) : []) if (read(join(ws, s, 'origin')).includes(`"physical_path":${JSON.stringify(real(at))}`)) rmSync(join(ws, s), { recursive: true, force: true }); rmSync(at, { recursive: true, force: true }) }) }
+      for (const s of existsSync(ws) ? readdirSync(ws) : []) if (['"', '/'].some(e => read(join(ws, s, 'origin')).includes(`"physical_path":${JSON.stringify(real(at)).slice(0, -1)}${e}`))) rmSync(join(ws, s), { recursive: true, force: true }); rmSync(at, { recursive: true, force: true }) }) }
 }
 
 const which = g => { const n = g ?? theOne(); if (!n) throw new Refusal('of which game?', 'name it, or stand in its folder'); game(n); return n }
