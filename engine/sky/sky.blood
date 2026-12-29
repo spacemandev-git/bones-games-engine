@@ -98,6 +98,10 @@ pub struct Sky {
     fine: rhi.Texture
     weather: rhi.Texture
     heaps: rhi.Texture
+    /// What fills `heaps`, from the first cloud in `placed` on, and whether that is done.
+    baker: rhi.Shader
+    heaping: Vec<Fill> = []
+    heaped: bool = false
     /// `rhi.Caps.software`.
     soft: bool = false
     galaxy: rhi.Texture
@@ -213,14 +217,11 @@ fn bake(fills: [Fill]) needs { rhi.Host } {
     c.end()
     let _ = c.submit()
 }
-/// All that `bake` does for the clouds and the night.
-fn fills(shape: rhi.Texture, fine: rhi.Texture, weather: rhi.Texture, heaps: rhi.Texture, galaxy: rhi.Texture, less: u32) -> Vec<Fill> needs { rhi.Host } {
-    let s = rhi.shader(BAKE)
-    let blobs = rhi.buffer_f32(heap_data(), rhi.BUF_STORAGE)
+/// All that `bake` does for the clouds and the night, but for `heap_fill`.
+fn fills(s: rhi.Shader, shape: rhi.Texture, fine: rhi.Texture, weather: rhi.Texture, galaxy: rhi.Texture, less: u32) -> Vec<Fill> needs { rhi.Host } {
     let d3: rhi.Dim = .D3
     let into3 = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, d3, rhi.Format.RGBA8)])
     let into2 = rhi.layout([rhi.Slot.image_write(1, rhi.COMPUTE, .D2, rhi.Format.RGBA8)])
-    let with_blobs = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, d3, rhi.Format.RGBA8), rhi.Slot.read(2, rhi.COMPUTE)])
     let from3 = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, d3, rhi.Format.RGBA8), rhi.Slot.texture(3, rhi.COMPUTE, d3)])
     let all: Vec<Fill> = []
     let (shape_size, fine_size) = (SHAPE_SIZE / less, FINE_SIZE / less)
@@ -232,10 +233,16 @@ fn fills(shape: rhi.Texture, fine: rhi.Texture, weather: rhi.Texture, heaps: rhi
         let n = std.num.max((j.1 >> m) / 4, 1)
         all.push(Fill.new(halve, rhi.group(from3, [rhi.Bind.view(0, level(j.0, d3, m)), rhi.Bind.view(3, level(j.0, d3, m - 1))]), n, n, n))
     } }
-    all.push(Fill.new(rhi.compute(s, "heaps", [with_blobs]), rhi.group(with_blobs, [rhi.Bind.view(0, level(heaps, d3, 0)), rhi.Bind.buffer(2, blobs)]), shape_size / 4, shape_size / 4, shape_size / 4))
     all.push(Fill.new(rhi.compute(s, "weather_map", [into2]), rhi.group(into2, [rhi.Bind.texture(1, weather)]), 128 / less, 128 / less, 1))
     all.push(Fill.new(rhi.compute(s, "milky_way", [into2]), rhi.group(into2, [rhi.Bind.texture(1, galaxy)]), 128 / less, 64 / less, 1))
     all
+}
+
+/// The shapes of single clouds. Only `Sky.placed` shows them, and every point asks nearly two thousand lobes: on a phone's card 1.5 s, more than all else together.
+fn heap_fill(s: rhi.Shader, heaps: rhi.Texture, less: u32) -> Fill needs { rhi.Host } {
+    let layout = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D3, rhi.Format.RGBA8), rhi.Slot.read(2, rhi.COMPUTE)])
+    let n = SHAPE_SIZE / less / 4
+    Fill.new(rhi.compute(s, "heaps", [layout]), rhi.group(layout, [rhi.Bind.view(0, level(heaps, .D3, 0)), rhi.Bind.buffer(2, rhi.buffer_f32(heap_data(), rhi.BUF_STORAGE))]), n, n, n)
 }
 
 /// Makes everything and lends it to the frame. Call before the first `Frame.begin`.
@@ -260,7 +267,8 @@ pub fn Sky.new(mut f: gfx.Frame, desc: SkyDesc) -> Sky needs { rhi.Host } {
     let weather = tex2(1024 / less, 1024 / less, rhi.Format.RGBA8)
     let heaps = tex3(SHAPE_SIZE / less, SHAPE_SIZE / less, SHAPE_SIZE / less, 1, rhi.Format.RGBA8)
     let galaxy = tex2(1024 / less, 512 / less, rhi.Format.RGBA8)
-    let due = fills(shape, fine, weather, heaps, galaxy, less)
+    let baker = rhi.shader(BAKE)
+    let due = fills(baker, shape, fine, weather, galaxy, less)
     if !rhi.caps().first_visit || !whole || soft {
         bake(due)
         due.clear()
@@ -303,6 +311,7 @@ pub fn Sky.new(mut f: gfx.Frame, desc: SkyDesc) -> Sky needs { rhi.Host } {
 
     let sky = Sky {
         due
+        baker
         desc
         full: desc
         air: Air.new()
@@ -568,6 +577,15 @@ fn Sky.lacks_clouds(mut s: Sky, v: View) -> bool needs { rhi.Host } {
     }
     false
 }
+/// Whether single clouds can be drawn. The first of them makes their shapes; in a running game it comes once their shader is there, so that no picture waits.
+fn Sky.has_heaps(mut s: Sky) -> bool needs { rhi.Host } {
+    if s.heaped || s.placed.is_empty() { return s.heaped }
+    if s.heaping.is_empty() { s.heaping.push(heap_fill(s.baker, s.heaps, if s.soft { 4 } else { 1 })) }
+    if s.index > 0 && !rhi.ready(s.heaping[0].pipe) { return false }
+    bake(s.heaping)
+    s.heaped = true
+    true
+}
 /// Uploads this frame's sky and returns the matching environment for `Frame.begin`. `w` and `h` are the screen's.
 pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs { rhi.Host } {
     if s.sized(w) != s.w || s.sized(h) != s.h {
@@ -601,7 +619,7 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
         s.redo_tables = true
     }
     let layers = [x for x in [e.low, e.mid] if x.cover > 0.001 && x.height > 1.0]
-    let placed = std.num.min(s.placed.len(), 8)
+    let placed = if s.has_heaps() { std.num.min(s.placed.len(), 8) } else { 0 }
     let boxes = std.num.min(s.boxes.len(), 8)
     if !s.foggy && (e.fog > 0.0 || boxes > 0) {
         s.foggy = true
