@@ -2,6 +2,8 @@
 - In Safari, which makes shaders one after the other, a game's first picture waits only for what it draws with. The rest is made after it, one at a time, while the game runs. Before, it waited for everything the game ever asked for.
 - In Safari the first pictures do without what may come later, such as grass, plants, glass and effects, as in Chrome.
 - A browser build is one game file for both visits. Up to now the second visit, which may use several threads, downloaded another file as large as the first. `game.threads.wasm` is gone; `game.wasm` runs on one thread and on several. Building a game for browsers takes one link instead of two.
+- In a browser something new that comes while a game runs, such as a model with a shader of its own, no longer stops the pictures until its shaders are made. The game goes on without it, and it appears when all it is drawn with is ready. What is drawn only once, such as a portrait, waits as before, and so does everything where tools count frames; `BONES_WHOLE=1` in the address waits for all.
+- Without WebGPU a running game does without grass, plants, glass and effects until their shaders are made, as in Chrome with WebGPU, and gets two shaders at a time instead of sixteen or more.
 
 ### Added
 - In a phone's browser the picture reaches under the notch and to the round corners, and menus, HUD and thumb buttons keep clear of them: `app.App.edges` tells them there too. Up to now a phone on its side showed bars left and right.
