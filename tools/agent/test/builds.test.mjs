@@ -138,6 +138,8 @@ test('a session is still there when the shell forgot its name, and two assistant
   // Who has several is not guessed for, and what was hours ago does not count.
   assert.equal(as('a', 'props'), 'props'); assert.deepEqual(said, []); assert.equal(as('a'), 'main'); assert.match(said[0], /^note: BONES_SESSION is not set, and you have used lamps, props here: this is session main/)
   assert.equal(as('a', '', T + 9e6), 'main'); assert.deepEqual(said, []); assert.equal(as('c', '../x'), '../x'); assert.ok(!existsSync(join(d, '../x'))); assert.ok(!readFileSync(join(d, 'main/by.json'), 'utf8').includes('"a"'))
+  // A note that cannot be put in its place, as on Windows when two commands start at once, stops nobody and leaves nothing.
+  mkdirSync(join(d, 'full/by.json/x'), { recursive: true }); assert.equal(as('a', 'full'), 'full'); assert.deepEqual(readdirSync(join(d, 'full')), ['by.json'])
 }))
 test('a build of wasm at -O3 refuses a Clang or a linker that makes wrong code, says which it found, and takes every other', temp(d => {
   const at = f => join(d, f).replaceAll('\\', '/'), run = (cwd, args, clang, ld) => { put(d, { clang: `#!/bin/sh\necho '${clang}'\n`, 'wasm-ld': `#!/bin/sh\necho '${ld}'\n` }); return spawnSync('sh', args, { cwd, encoding: 'utf8', env: { ...process.env, BLOOD_CC: at('clang'), BONES_WASM_LD: at('wasm-ld') } }) }

@@ -154,7 +154,7 @@ Of the 170, 111 need sockets, processes, signals or temporary folders, 46 call C
 **A game in a folder of its own, with this PC's card** (`tools/agent/test/place.test.mjs`, long cases, `e28d20bb8`). It ran once.
 
 - Passed: a new game, the paths that are refused, `bones go` and `go --web` (without the headers both play in the browser), a game made over MCP, and an engine that is untouched at the end.
-- Open: of several commands that start at the same moment in one session, one can end with `EPERM: operation not permitted, rename … by.json`. Start it again, or one after the other. `bones check` failed so, and the lint, test, picture and playtest beside it were not judged.
+- Mended after that and not tried again: of several commands that started at the same moment in one session, one could end with `EPERM: operation not permitted, rename … by.json`. `bones check` failed so, and the lint, test, picture and playtest beside it were not judged.
 - Open: `bones play` with `hold W 1s` ended once at tick 67 and not at 61. Seven tries after that were right. What comes behind it in that case did not run: taking models and figures, and `pack`.
 - Not possible without the headers: two native builds at once.
 
@@ -168,7 +168,7 @@ Of the 170, 111 need sockets, processes, signals or temporary folders, 46 call C
 | Seven starters packed for players, picture 180 of each | twice the same to the byte, and as it should be. From the start to the end of picture 180 it took 12 to 21 s the first time and 3 to 5 s the second |
 | Telemetry | a small game sent its two letters through WinHTTP, and they arrived |
 
-Not tried with 0.10 on the Radeon: F2, dragging, the wheel and saves in a window, for nobody was signed in at its screen. The tests of `ui` for dragging with mouse, finger and keys pass there, without a window. The times of a frame were not measured.
+Not tried with 0.10 on the Radeon: F2, dragging, the wheel and saves in a window. The tests of `ui` for dragging with mouse, finger and keys pass there, without a window. The times of a frame were not measured.
 
 With the tools: `bones go` of a small game took 216 s the first time and 110 s after that, in a folder with a blank in its path. `build --web` of the same game took 26 s with Clang 23.1.8; `start_tiles` from nothing, with four threads, 250 s.
 
