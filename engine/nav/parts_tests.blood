@@ -1,0 +1,134 @@
+namespace nav
+
+/// A valley of 60 m with a ridge across it, whose walls nobody climbs and whose flat top crosses several tiles; `gate` metres of it are left out.
+priv fn ridge(gate: f32) -> geo.Heights {
+    geo.Heights.from_fn(121, 0.5) { x, z => if x.abs() < 6.0 && z.abs() > gate * 0.5 { 5.0 } else { 0.0 } }
+}
+priv fn at(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+priv fn on_foot() -> Bake { Bake { walker: Walker { jump_up: 0.0, jump_far: 0.0, drop: 0.0 } } }
+
+test "with an entrance no goal lies on the flat top of a ridge" {
+    provide { std.tasks.PoolTasks } {
+        let (w, s) = (World.new(), Search.new())
+        w.ground(ridge(8.0))
+        let (up, down, home) = (at(0.0, 5.0, 20.0), at(20.0, 0.0, 20.0), at(-20.0, 0.0, 0.0))
+        let m = Mesh.bake(w, on_foot())
+        // As it is without one: a goal up there, and a way that ends at the foot.
+        assert m.nearest(up, 2.0).found() && m.path(mut s, home, up, Filter {}).partial
+        let (a, b, c) = (m.part(m.nearest(up, 2.0)), m.part(m.nearest(down, 2.0)), m.part(m.nearest(home, 2.0)))
+        assert b == c && a != b && a != NOWHERE && m.part(Spot {}) == NOWHERE
+        w.entrance(home)
+        assert m.update(w) > 0
+        assert !m.nearest(up, 2.0).found() && m.nearest(down, 2.0).found()
+        assert m.path(mut s, home, down, Filter {}).found()
+        for i in 0..200u64 { assert m.random(i).pos.y < 1.0 }
+        assert m.report().contains("out of reach")
+        // A bake from the start says the same, and one that has no entrance on its land leaves everything as it is.
+        assert Mesh.bake(w, on_foot()).sum() == m.sum()
+        let far = World.new()
+        far.ground(ridge(8.0))
+        far.entrance(at(500.0, 0.0, 0.0))
+        assert Mesh.bake(far, on_foot()).nearest(up, 2.0).found()
+    }
+}
+test "each side of a wall is a part, a second entrance opens it, and a gate joins them" {
+    provide { std.tasks.PoolTasks } {
+        let w = World.new()
+        w.ground(ridge(0.0))
+        let (left, right) = (at(-20.0, 0.0, 3.0), at(20.0, 0.0, -3.0))
+        w.entrance(left)
+        let m = Mesh.bake(w, on_foot())
+        assert m.nearest(left, 2.0).found() && !m.nearest(right, 2.0).found()
+        w.entrance(right)
+        let _ = m.update(w)
+        assert m.part(m.nearest(left, 2.0)) != m.part(m.nearest(right, 2.0)) && m.part(m.nearest(right, 2.0)) != NOWHERE
+        w.reground(0, ridge(6.0), at(-6.0, 0.0, -3.0), at(6.0, 5.0, 3.0))
+        let _ = m.update(w)
+        assert m.part(m.nearest(left, 2.0)) == m.part(m.nearest(right, 2.0))
+    }
+}
+test "where one only gets down is reached and yet a part of its own" {
+    provide { std.tasks.PoolTasks } {
+        let w = World.new()
+        // A ledge 3 m high beside the floor: jumped down from, never up to.
+        let _ = w.add(geo.box(at(20.0, 1.0, 20.0)), math.Mat4.from_translation(at(0.0, -0.5, 0.0)))
+        let _ = w.add(geo.box(at(8.0, 4.0, 20.0)), math.Mat4.from_translation(at(-14.0, 1.0, 0.0)))
+        let (high, low) = (at(-14.0, 3.0, 0.0), at(5.0, 0.0, 0.0))
+        w.entrance(high)
+        let m = Mesh.bake(w, Bake {})
+        assert m.nearest(low, 1.0).found() && m.part(m.nearest(low, 1.0)) != m.part(m.nearest(high, 1.0))
+        let from_below = World.new()
+        let _ = from_below.add(geo.box(at(20.0, 1.0, 20.0)), math.Mat4.from_translation(at(0.0, -0.5, 0.0)))
+        let _ = from_below.add(geo.box(at(8.0, 4.0, 20.0)), math.Mat4.from_translation(at(-14.0, 1.0, 0.0)))
+        from_below.entrance(low)
+        assert !Mesh.bake(from_below, Bake {}).nearest(high, 1.0).found()
+    }
+}
+test "somebody who stands where no entrance leads stays there" {
+    provide { std.tasks.PoolTasks } {
+        let w = World.new()
+        w.ground(ridge(8.0))
+        let m = Mesh.bake(w, on_foot())
+        let c = Crowd.new()
+        let id = c.add(m, at(0.0, 5.0, 20.0), Body {})
+        w.entrance(at(-20.0, 0.0, 0.0))
+        let _ = m.update(w)
+        for _ in 0..90u32 { c.tick(m) }
+        assert (c.pos(id).y - 5.0).abs() < 0.1
+    }
+}
+test "one height, a shape or a link more is another sum, and taken back the old one" {
+    provide { std.tasks.PoolTasks } {
+        let (g, h) = (ridge(8.0), ridge(8.0))
+        assert g.sum() == h.sum() && g.sum() != 0
+        h.h[70 * 121 + 20] += 0.001
+        assert g.sum() != h.sum()
+        h.h[70 * 121 + 20] = 0.0
+        h.ground = Vec.filled(121 * 121, geo.GRASS.to_u8())
+        h.ground[5] = geo.MUD.to_u8()
+        assert g.sum() != h.sum() && geo.Heights { origin_x: 1.0, ..g.clone() }.sum() != g.sum()
+        let w = World.new()
+        w.ground(g)
+        let crate = w.add(geo.box(at(2.0, 2.0, 2.0)), math.Mat4.from_translation(at(-20.0, 1.0, 0.0)))
+        let m = Mesh.bake(w, Bake {})
+        let was = m.sum()
+        assert was == Mesh.bake(w, Bake {}).sum()
+        let e = World.new()
+        h.ground.clear()
+        h.h[70 * 121 + 20] = 0.02
+        e.ground(h)
+        let _ = e.add(geo.box(at(2.0, 2.0, 2.0)), math.Mat4.from_translation(at(-20.0, 1.0, 0.0)))
+        assert Mesh.bake(e, Bake {}).sum() != was
+        w.move_shape(crate, math.Mat4.from_translation(at(-20.0, 1.0, 9.0)))
+        let _ = m.update(w)
+        assert m.sum() != was
+        w.move_shape(crate, math.Mat4.from_translation(at(-20.0, 1.0, 0.0)))
+        let _ = m.update(w)
+        assert m.sum() == was
+    }
+}
+test "a narrow door and a gap are found where the plan wants three metres, and nothing else" {
+    provide { std.tasks.PoolTasks } {
+        let w = World.new()
+        let floor = w.add(geo.box(at(40.0, 1.0, 40.0)), math.Mat4.from_translation(at(0.0, -0.5, 0.0)))
+        // A wall across with a door of 1.4 m at x 5 and one of 4 m at x -10; a block 1.6 m from the east side of a hut.
+        for (x0, x1) in [(-20.0f32, -12.0f32), (-8.0, 4.3), (5.7, 20.0)] { let _ = w.add(geo.box(at(x1 - x0, 3.0, 0.4)), math.Mat4.from_translation(at((x0 + x1) * 0.5, 1.5, 0.0))) }
+        let _ = w.add(geo.box(at(6.0, 3.0, 6.0)), math.Mat4.from_translation(at(0.0, 1.5, 10.0)))
+        let _ = w.add(geo.box(at(2.0, 3.0, 6.0)), math.Mat4.from_translation(at(5.6, 1.5, 10.0)))
+        w.entrance(at(-15.0, 0.0, -15.0))
+        let m = Mesh.bake(w, on_foot())
+        let n = m.narrower_than(w, 3.0)
+        assert n.len() == 2
+        assert (n[0].at.x - 3.8).abs() < 0.5 && (n[0].at.z - 10.0).abs() < 0.6 && n[0].area > 3.0 && n[0].area < 8.0
+        assert (n[1].at.x - 5.0).abs() < 0.5 && n[1].at.z.abs() < 0.6
+        assert m.narrower_than(w, 1.1).len() == 0 && m.narrower_than(w, 0.5).len() == 0
+        // Then the door of 4 m as well.
+        assert m.narrower_than(w, 4.6).any { q => (q.at.x + 10.0).abs() < 0.6 && q.at.z.abs() < 0.9 }
+        // On the map from the walls of the hut, whichever way it is turned.
+        let hut = w.add(geo.box(at(2.0, 3.0, 2.0)), math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(std.f32.PI * 0.25), at(-15.0, 1.5, 15.0)))
+        for (p, far) in [(at(-15.0, 0.0, 10.0), 5.0 - 1.4142f32), (at(-13.0, 0.0, 17.0), 2.8284f32 - 1.0), (at(-15.0, 0.0, 15.2), -0.8586f32)] { assert (w.outside(hut, p, 1.8) - far).abs() < 0.001 }
+        // On its roof, and under it, nothing is in the way.
+        assert w.outside(hut, at(-15.0, 3.0, 15.0), 1.8) == std.f32.INFINITY && w.outside(hut, at(-15.0, -5.0, 15.0), 1.8) == std.f32.INFINITY
+        assert w.outside(floor, at(0.0, 0.0, 0.0), 1.8) == std.f32.INFINITY
+    }
+}
