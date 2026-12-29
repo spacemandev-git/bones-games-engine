@@ -143,11 +143,32 @@ Tried on 29 December 2026. Most of it was before the last faults were mended; wh
 | Without Microsoft's headers, Radeon RX 6600M, no graphics card used | |
 | --- | --- |
 | Passed | `check` `docs:first` `no-adapter` `list` `fold` `lint` `picture` `snippets` `workgroup` `web-first` `styles` `size:parts` |
-| Failed on Windows only | `tools:place` where the engine's folder is write protected; one case of `go`: a failed test is told as one that does not compile. TODO(TO MEASURE: after their mends) |
+| Failed on Windows only, and pass now | Five cases of `tools:place`: an engine whose folder is write protected could serve a game only once. One case each of `go` and `loads` and seven of the tests of `tools/`: there the tests were wrong, not the tools. With `loads` a second fault showed: `bones test GAME "a title nobody has"` said that the game has no tests |
 | Not tried there, for they need the headers | `host` `places` `bake` `font` `world-data`, most of `docs:more` |
-| The tests of packages that need no card, 4441, as WebAssembly | TODO(TO MEASURE: how many pass) |
+| The tests of packages that need no card, 4441, built as WebAssembly and run in Node (`baea80921`, before the last mends) | 4181 passed, 90 failed, 170 cannot be judged this way |
 
-TODO(TO MEASURE: on the Radeon with 0.10: the card tests, times of the starters, F2 and dragging, the wheel, saves, telemetry.)
+Of the 90 that failed, 74 failed on Linux too. 13 failed only because they were built for the browser, which leaves those parts out on purpose: ten of the package `agent` pass in Blood's interpreter, three about gamepads in `ui` pass as a native program on this PC.
+The last three are the pages of `games/ui_demo`. Why they failed there is not known; as native programs they pass after the last mends, see above.
+Of the 170, 111 need sockets, processes, signals or temporary folders, 46 call C, and 13 were not started, for they need real threads or start programs of others.
+
+**A game in a folder of its own, with this PC's card** (`tools/agent/test/place.test.mjs`, long cases, `e28d20bb8`). It ran once.
+
+- Passed: a new game, the paths that are refused, `bones go` and `go --web` (without the headers both play in the browser), a game made over MCP, and an engine that is untouched at the end.
+- Open: of several commands that start at the same moment in one session, one can end with `EPERM: operation not permitted, rename … by.json`. Start it again, or one after the other. `bones check` failed so, and the lint, test, picture and playtest beside it were not judged.
+- Open: `bones play` with `hold W 1s` ended once at tick 67 and not at 61. Seven tries after that were right. What comes behind it in that case did not run: taking models and figures, and `pack`.
+- Not possible without the headers: two native builds at once.
+
+**Native programs of `baea80921` on the Radeon RX 6600M**, built on another PC, one after the other. This was before the last mends, and has not been repeated since.
+
+| Radeon RX 6600M | Passed |
+| --- | --- |
+| Card tests (`games/gputest`) | 377 of 388. Ten of the eleven failed on the RTX 5080 and on Linux too. Only on this card: a spot with the usual rim, drawn in two ways, differs in 123 pixels where the test wants fewer than 122 (`shaped_tests.blood:174`); it failed there with 0.9 too |
+| `gfx` · `rhi` · `telemetry` | 102 of 102 · 11 of 11 · 16 of 16 |
+| `kit` · `ui` · `plat` | 147 of 148 · 195 of 201 · 6 of 7. The same eight failed on the RTX 5080 |
+| Seven starters packed for players, picture 180 of each | twice the same to the byte, and as it should be. From the start to the end of picture 180 it took 12 to 21 s the first time and 3 to 5 s the second |
+| Telemetry | a small game sent its two letters through WinHTTP, and they arrived |
+
+Not tried with 0.10 on the Radeon: F2, dragging, the wheel and saves in a window, for nobody was signed in at its screen. The tests of `ui` for dragging with mouse, finger and keys pass there, without a window. The times of a frame were not measured.
 
 With the tools: `bones go` of a small game took 216 s the first time and 110 s after that, in a folder with a blank in its path. `build --web` of the same game took 26 s with Clang 23.1.8; `start_tiles` from nothing, with four threads, 250 s.
 
