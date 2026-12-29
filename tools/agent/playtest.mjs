@@ -549,11 +549,12 @@ export async function playtest(ctx, g, o = {}) {
   // Not where the tester itself plays in pages: a browser each, and those would stand beside them all the time.
   let soon = () => { soon = () => {}; if (!w.exe) return; if (w.web) Promise.resolve(w.web).then(d => { w.web = d; if (!w.over && !w.signal?.aborted) pages(w) }).catch(() => {}); ctx.soon?.(w.env) }
   try {
-    say('starting'); w.lab.fill(!w.blind); if (!helped() || way) soon(); let base = { events: [], t: 30 }; const first = await Run.open(w, base), zero = await first.link.ask('state'); first.close()
+    say('starting'); w.lab.fill(!w.blind); if (way ? w.web : !helped()) soon(); let base = { events: [], t: 30 }; const first = await Run.open(w, base), zero = await first.link.ask('state'); first.close()
     w.bounds = zero.bounds; w.look = zero.look; const names = Object.keys(zero.goals), declared = Object.keys(zero.controls).length > 0, controls = Object.entries(declared ? zero.controls : DEFAULT).map(([name, key]) => ({ name, key })); w.start = zero.player; w.floor = Math.min(zero.player?.[1] ?? 0, ...Object.values(zero.markers).map(m => m[1])) - 15
     let again; if (way) { say('the way of last time'); try { again = await goAgain(w, way, names, s => hazard(w, s)) } catch (e) { if (!e.crash) throw e; crash(w, e, e.history) } }
     if (again?.lost) return await playtest(ctx, g, { ...o, again: false, lost: `the way that won last time wins no more (${again.lost}), so another was looked for` })
-    if (again) facts.push('the way that won last time still wins, so no other was looked for (--full does)')
+    // Natively the picture's game waits until the way is played: begun beside the others on four full cores it only took longer.
+    if (way) soon(); if (again) facts.push('the way that won last time still wins, so no other was looked for (--full does)')
     // Same input, same game? In two processes, then once more after going back in one of them.
     const mixed = () => watch(w, base, mashAll(controls), 240), [a, b] = await Promise.all([mixed(), mixed()]), sure = same(a, b)
     if (!sure) w.report('not deterministic', `two runs with the same input differ in: ${differs(a, b).join(', ')}`, { events: [], t: 60 }, 'look for clocks, unseeded random numbers or work that depends on threads')
