@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The faces in every art style, drawn by the place `portraits` of games/show_styles, on labelled sheets. See notes/next/faces/styles.md.
+// The faces in every art style, drawn by the place `portraits` of games/show_styles, on labelled sheets.
 //
 //   node games/show_styles/faces.mjs                         the head that the engine draws, into build/styles/usual: a sheet a style, and `all-1`, `all-2` for one look
 //        --head NAME                                    `face try=NAME` beside it, for an engine that has a head on trial
