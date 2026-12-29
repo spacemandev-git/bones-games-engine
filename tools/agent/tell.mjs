@@ -5,7 +5,6 @@ import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { ROOT, Refusal, alive, sleep } from './core.mjs'
 import { Link, Runs } from './link.mjs'
-import { receive } from '../telemetry.mjs'
 
 /// Ends a game in order when it has something to tell: its last letter leaves when it is closed, and a game that is killed tells no more.
 export async function closed(r) {
@@ -23,7 +22,7 @@ export function tellOption(ops) {
   const op = ops.run, run = op.run
   op.args.tell = { type: 'string', value: /\.\w+$|[\\/]/, about: 'what the game tells about itself (docs/TELEMETRY.md): in words here, until the game ends or Ctrl-C ends it. With a file, --tell out.jsonl, the command returns and the letters go there: bones telemetry read out.jsonl. The game asks nobody then and sends nothing elsewhere' }
   op.run = async (ctx, a) => {
-    if (a.tell === undefined) return run(ctx, a); if (a.crowd !== undefined) throw new Refusal('--tell is for one game, and a crowd has none', 'leave out --crowd'); const file = a.tell && resolve(a.tell), at = file ? await besides(file) : await receive({ port: 0, say: l => { for (const x of l) ctx.say(x) } })
+    if (a.tell === undefined) return run(ctx, a); if (a.crowd !== undefined) throw new Refusal('--tell is for one game, and a crowd has none', 'leave out --crowd'); const file = a.tell && resolve(a.tell), at = file ? await besides(file) : await (await import('../telemetry.mjs')).receive({ port: 0, say: l => { for (const x of l) ctx.say(x) } })
     let r, mine; try { r = await run({ ...ctx, tell: at.url }, a); mine = Runs.list(ctx.session).filter(x => x.game === a.game && x.env.BONES_TELL === at.url).at(-1) } catch (e) { at.close(); throw e }
     if (file) { at.of(mine?.pid ?? 0); return { ...r, text: `${r.text}\nwhat it tells goes to ${a.tell}: bones telemetry read ${a.tell}` } }
     ctx.say(`${r.text}\nlistening to what it tells: a first letter after about 15 s, then one a minute, and the last when the game ends. Ctrl-C ends it`)
