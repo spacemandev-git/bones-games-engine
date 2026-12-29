@@ -406,6 +406,7 @@ const ALIKE = circles(['jump leap hop', 'hurt damage hit harm', 'save store keep
 const purpose = {
   'logic.save': 'save progress slot checkpoint',
   'kit.KitDesc': 'change time of day sun height daylight first person camera orbit view bird eye overhead',
+  'kit.Level.open': 'load a level from its scene file',
   'kit.Chaser.step': 'enemy follows player pursue',
   'kit.Kit.pointer': 'aim with mouse click screen ray',
   'seq.Shake.add': 'shake the camera',
