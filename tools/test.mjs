@@ -18,6 +18,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, openSync, closeSync } from 'node:fs'
 import { availableParallelism, freemem, totalmem } from 'node:os'
 import { join, resolve } from 'node:path'
+import { quiet } from './quiet.mjs'
 import * as rules from './test/rules.mjs'; import * as store from './test/store.mjs'; import { suites as every } from './test/suite.mjs'
 
 const WIN = process.platform === 'win32', ROOT = join(import.meta.dirname, '..'), OUT = join(ROOT, 'build/test'), t0 = Date.now(), GB = 2 ** 30, from = process.cwd(), { closure } = rules
@@ -84,8 +85,10 @@ if (flags.changed) {
     const more = run.filter(a => !s.run.includes(a)).join(' '), own = `${n} of ${more && more.length < 200 ? more : `less, ${rules.sha(...run).slice(0, 6)}`}`; suites[own] = { ...s, run }; return [own]
   })
 }
+// Suites that this system cannot run at all, by the reason that stands in their file.
+const away = {}; others = others.filter(n => { const s = suites[n].system; if (!s || s[0] === process.platform) return true; (away[s[1]] ??= []).push(n); return false })
 if (flags['no-gpu']) { others = others.filter(s => !suites[s].card || suites[s].bare); for (const s of others) if (suites[s].bare) Object.assign(suites[s], { run: suites[s].bare, card: false }) }
-if (!some.length && !others.length) { console.log('nothing to test'); process.exit(0) }
+if (!some.length && !others.length && !Object.keys(away).length) { console.log('nothing to test'); process.exit(0) }
 
 // What has passed before with the same content is not run again. `kept`: those passes. `spared`: the cases of `cast` that a normal run leaves to `--fresh` and to the next change of a character.
 const kept = new Map(), left = Object.fromEntries(others.map(s => [s, suites[s]])); let spared = 0
@@ -124,12 +127,12 @@ const opens = p => p.todo.some(t => drawing.has(t)), drawn = some.filter(opens),
 const jobs = [...(width === 1 ? deal(some, 1, 'cpu') : [...deal(drawn, lanes, 'gpu'), ...deal(plain, drawn.length ? width - lanes : width, 'cpu')]), ...Object.entries(left).map(([name, s]) => ({ name, says: '', ...s, guess: (times[`suite ${name}`] ?? s.guess * 1000) / 1000 }))].sort((a, b) => b.guess - a.guess)
 /// After how many minutes a job is stopped. Others may hold the graphics card.
 const minutes = j => Math.max(j.limit ?? (j.tests ? 30 : 15), j.extra || j.card ? 40 : 0) * (WIN ? 2 : 1)  // with an empty store `size` and `styles` need over 15 minutes on Windows
-/// What Windows left out, and why.
-const out = [...whole || flags.changed ? Object.entries(UNIX).map(([why, s]) => `${s.join(' ')} (${why})`) : [], ...Object.entries(closed).map(([why, n]) => `${n} test${n > 1 ? 's' : ''} of the package ${why}`), ...WIN && process.env.BONES_OVERLOAD !== '1' && others.includes('web-profile') ? ['1 case of the suite web-profile (it overloads the graphics card, see docs/WINDOWS.md)'] : []].join(', ')
+/// What this system left out, and why.
+const SYSTEM = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }[process.platform] ?? process.platform, out = [...Object.entries(away).map(([why, s]) => `${s.join(' ')} (${why})`), ...whole || flags.changed ? Object.entries(UNIX).map(([why, s]) => `${s.join(' ')} (${why})`) : [], ...Object.entries(closed).map(([why, n]) => `${n} test${n > 1 ? 's' : ''} of the package ${why}`), ...WIN && process.env.BONES_OVERLOAD !== '1' && others.includes('web-profile') ? ['1 case of the suite web-profile (it overloads the graphics card, see docs/WINDOWS.md)'] : []].join(', ')
 /// What was not run, and since when that is known.
 const before = () => {
   const t = [...kept.keys()].filter(k => !k.startsWith('suite ') || pkgs.has(k)).length, all = [...kept.values()], when = all.map(p => p.when).sort(), far = all.filter(p => p.where !== 'here'), day = w => new Date(w + 'Z').toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-  return [all.length && `not run again: ${t} tests and ${all.length - t} suites that passed with the same content, ${day(when[0])}${when.at(-1) === when[0] ? '' : ` to ${day(when.at(-1))}`}${far.length ? `, ${far.length} of them on ${[...new Set(far.map(p => p.where))].join(' and ')}` : ''}`, spared && `${spared} cases of cast left out until a character changes`, out && `NOT RUN on Windows: ${out}`].filter(Boolean).map(l => '; ' + l).join('')
+  return [all.length && `not run again: ${t} tests and ${all.length - t} suites that passed with the same content, ${day(when[0])}${when.at(-1) === when[0] ? '' : ` to ${day(when.at(-1))}`}${far.length ? `, ${far.length} of them on ${[...new Set(far.map(p => p.where))].join(' and ')}` : ''}`, spared && `${spared} cases of cast left out until a character changes`, out && `NOT RUN on ${SYSTEM}: ${out}`].filter(Boolean).map(l => '; ' + l).join('')
 }
 if (flags.list) {
   for (const j of jobs) console.log(`${j.name}${flags.v ? ` (at most ${minutes(j)} minutes)` : ''}${j.tests ? `: ${j.tests.length} tests of ${j.says}` : ''}`)
@@ -185,19 +188,14 @@ function end(pids) {
 }
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { end([...running].map(j => j.pid)); process.exit(130) })
 let failed = 0, slots = width + 2
-/// A job that draws waits while somebody measures, before its own time begins: tools/card-free.sh. What it starts is not asked again.
-const run = j => {
-  if (!j.card || !process.env.BONES_CARD_LOCK) return work(j)
-  // It counts as running all the while: the queue is done when nothing runs.
-  const p = spawn('sh', ['tools/card-free.sh'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true }); j.pid = p.pid; running.add(j)
-  return new Promise(done => { p.on('error', done); p.on('close', done) }).then(() => work(j))
-}
+/// A job waits while somebody measures, before its own time begins. It counts as running meanwhile, for the queue is done when nothing runs. What it starts is not asked again.
+const run = async j => { running.add(j); await quiet(); return work(j) }
 /// A suite in parts has a colon in its names, which no file of Windows may have.
 const file = j => j.name.replace(/[^\w.-]+/g, '-').slice(0, 80)
 const GONE = /store_error: cannot read this file \(games\/(test_\w+_\d+|docs_\w+)\//
 const work = j => new Promise(done => {
   j.log = join(OUT, `${file(j)}.log`); const fd = openSync(j.log, 'w'), at = j.at = Date.now()
-  const p = spawn(j.run[0], j.run.slice(1), { env: { BONES_HEADLESS: '1', ...process.env, BONES_CARD_LOCK: undefined, BLOOD_DB: undefined, BONES_STORE: `test-${j.db ?? file(j)}`, BLOOD_NO_VERDICT_CACHE: '1' }, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); j.pid = p.pid; running.add(j)
+  const p = spawn(j.run[0], j.run.slice(1), { env: { BONES_HEADLESS: '1', ...process.env, BONES_MEASURING: '1', BLOOD_DB: undefined, BONES_STORE: `test-${j.db ?? file(j)}`, BLOOD_NO_VERDICT_CACHE: '1' }, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); j.pid = p.pid; running.add(j)
   const timer = setTimeout(() => { j.late = true; end([p.pid]) }, minutes(j) * 60000)
   p.on('error', e => { j.code = 127; writeFileSync(j.log, String(e)) })
   p.on('close', code => {
@@ -209,6 +207,7 @@ const work = j => new Promise(done => {
     if (slow) { again.push({ ...j, name: `${j.name}-again`, db: j.db ?? j.name, of: j.name, second: true, late: undefined, code: undefined }); if (flags.v) console.log(`slow ${j.name} ${j.s.toFixed(0)} s, once more at the end`) }
     else if (why) { failed++; console.log(`FAIL ${j.name}${j.second ? ', also alone' : ''} (all of it in build/test/${file(j)}.log)\n${why}`) }
     else {
+      if (!j.tests) j.note ??= /^NOTE (.+)$/m.exec(read(j))?.[1]
       if (j.second) late.push(j.tests ? j.says : j.of)
       if (!j.tests && j.dep) keep(j.dep, `suite ${j.second ? j.of : j.name}`, [[j.second ? j.of : j.name, { when: new Date().toISOString().slice(0, 16), where: 'here', ms: Math.round(j.s * 1000) }]])
       if (flags.v) console.log(`ok   ${j.name} ${j.s.toFixed(0)} s${j.tests ? `, ${j.tests.length} tests of ${j.says}` : ''}`)

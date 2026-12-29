@@ -104,9 +104,13 @@ pub struct KitDesc {
     /// Antialiasing over time (`gfx.Post.taa`) on every quality level. It costs as much as half a million pixels more.
     /// Edges then hold still in motion; slow pans get a little softer, and so does the detail of moving cloth and water.
     pub taa: bool = false
-    /// `taa` from one sample a pixel instead of four (`gfx.Post.one_sample`), on every quality level. It saves a sixth to a fifth of the card's time; thin bright lines flicker 3.5 times as
-    /// much while the camera turns, as much as without `taa`. For dense scenes on weak cards; not for wires, blades of grass or thin bright bars. No quality level switches it on.
+    /// One sample a pixel instead of four (`gfx.Post.one_sample`), on every quality level, with `taa` or without: on phones it can halve the time of a picture. Thin lines get a little rougher.
+    /// Not for wires, blades of grass or thin bright bars. `BONES_ONE_SAMPLE=1` or `0`, also in the address of a page, goes before it: to compare the two.
     pub one_sample: bool = false
+    /// Where even Low is too much for the graphics card, as on many phones, the game goes a step below it by itself and says so in the log: one sample a pixel, no glow, no shade in corners,
+    /// coarser clouds, and an even 30 pictures a second if 60 are still too many (`app.Quality.allow_lean`, `gfx.Frame.lean`). False forbids it. `BONES_LEAN=1` shows it, `0` forbids it, also in the
+    /// address of a page.
+    pub lean: bool = true
     /// Music, or none.
     pub song: Option<mixer.SongDesc> = Option.None
     /// Up to 4 play at one screen, each with a part of the window: see `Kit.turn_to`.
@@ -156,7 +160,7 @@ pub struct Kit {
     pub air: Vec<sky.Sky>
     /// Worlds and stars of a game in space, one or none: see `Kit.space` and the blocks `planet`, `asteroids` and `nebula` of a scene.
     pub cosmos: Vec<Cosmos> = []
-    /// Used instead of the sky's own when `KitDesc.sky` is off; of these, `sun_width`, `contact`, `roofs` and `mirror` count always. A level writes its `sun` and `sky` blocks here when it is built: set yours after `Level.follow` said true.
+    /// Used instead of the sky's own when `KitDesc.sky` is off; of these, `sun_width`, `contact`, `roofs`, `mirror` and `cracks` count always. A level writes its `sun` and `sky` blocks here when it is built: set yours after `Level.follow` said true.
     pub env: gfx.Environment = gfx.Environment {}
     volume: Option<gfx.Baked> = Option.None
     volume_path: str = ""
@@ -169,6 +173,8 @@ pub struct Kit {
     worn_look: Option<(f32, f32)> = Option.None
     /// How many figures have had their light in this picture, see `show_figure`.
     lit_figures: u32 = 0
+    /// Whose pose was asked for in this picture, see `Actor.due`.
+    poses: u64 = 0
     /// How far the eye was open in the last picture.
     open_eye: f32 = 1.0
     /// Fog that the scene gives in colours of its own, in place of the weather's.
@@ -284,6 +290,7 @@ pub struct Kit {
     again: u32 = 0
     caught: bool = false
     sounds: Vec<Known> = []
+    voices: Voices = Voices {}
     bursts: Vec<Burst> = []
     awaited: Vec<Awaited> = []
     /// For chance in the rules: `logic.Rng.new(k.seed, "loot")`. Another number at every start, and always 1 for tools, tests and pictures: two playtests of one game are the same game.
@@ -411,8 +418,15 @@ pub fn Kit.open(move d: KitDesc) -> Kit needs { rhi.Host, plat.Plat } {
     // First, so that a tool can connect while the shaders are being compiled.
     let bot = agent.Agent.open()
     // Told before the first pipeline: those for four samples then wait until somebody wants them.
-    if d.taa && d.one_sample { let _ = rhi.single(true) }
+    if app.env("BONES_ONE_SAMPLE") is .Some(v) { d.one_sample = v == "1" }
+    if d.one_sample { let _ = rhi.single(true) }
+    // How finely this device drew the last time belongs to that, too.
+    let q = app.Quality.start()
+    // Tools see the same picture on every machine.
+    if bot.on { q.fix(2) }
+    if d.lean { q.allow_lean() }
     let f = gfx.Frame.bare()
+    f.lean(q.lean)
     let u = ui.Ui.new()
     let s = ui.Settings { quality: ui.AUTOMATIC }
     let themes = ui.themes()
@@ -427,9 +441,6 @@ pub fn Kit.open(move d: KitDesc) -> Kit needs { rhi.Host, plat.Plat } {
             seq.Rig.new(seq.RigDesc {})
         }
     }
-    let q = app.Quality.start()
-    // Tools see the same picture on every machine.
-    if bot.on { q.fix(2) }
     let batch = first_batch(f)
     let k = Kit {
         quality: q
@@ -597,11 +608,13 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
     for g in mut k.cover { g.walkers.clear() }
     k.lights.clear()
     k.lit_figures = 0
+    k.poses = 0
     let pad = k.hold_pads()
     // Screens, buttons and all that a game asks behind `drawing` hear a key only in a picture: a tool that skips pictures must not skip that one, nor any while a window is open.
     if !k.drawn && !k.agent.recording() && !k.agent.senses() { k.drawn = k.has_screens && k.aside || k.offers.open || k.pad.hit.any({ h => h }) || pressed_in(k.app.input) }
     if unseen { for h in mut k.pad.hit { h = false } }
     if held.videos() { k.play_videos() }
+    if held.streams() && !k.voices.says.is_empty() { k.go_on_saying() }
     if !k.seats.is_empty() { k.gather() }
     let playing = k.menu == .Play
     if playing && k.desc.stick_points && !k.aside {
@@ -624,6 +637,7 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
         for b in k.settings.bindings.list { if b.pad < 15 { k.agent.pad(b.action, b.pad) } }
         k.agent.heading(k.rig.heading())
         if k.desc.mouse_look { k.agent.mouse_look(LOOK) }
+        if k.spots.list.len() > 0 { k.tell_spots() }
         k.agent.note("menu", match k.menu { .Title => "title", .Play => "play", .Pause => "pause", .Settings => "settings", .Over => "over", .Page => "page" })
         if k.agent.command("restart") { k.start() }
         for m in [("title", Menu.Title), ("pause", Menu.Pause), ("settings", Menu.Settings), ("over", Menu.Over), ("page", Menu.Page), ("play", Menu.Play)] { if k.agent.command("menu ${m.0}") {
@@ -826,6 +840,7 @@ pub fn Kit.start(mut k: Kit) {
     for r in mut k.rooms { r.whose = .None }
     k.fresh = true
     k.ticks = 0
+    k.hush()
     k.go(.Play)
 }
 /// Whether time goes on behind the page that is open.
@@ -1011,6 +1026,10 @@ pub fn Kit.shoot(mut k: Kit, name: str, from: math.Vec3, to: math.Vec3, speed: f
 }
 
 //# Drawing
+/// Says something to a player who hears the screen instead of seeing it, and to nobody else: what happened (`"Goal! 2 to 1"`), what to do, whose turn it is. Call it once, when it happens.
+/// It waits for the end of the reader's sentence, or with `now` breaks into it. The menus, short messages, prompts, bubbles and talks of `kit` do it by themselves.
+pub fn Kit.announce(mut k: Kit, text: str, now: bool = false) { k.ui.announce(text, now) }
+fn Kit.tell_reader(mut k: Kit) needs { plat.Plat } { if std.os.target() is .Wasm { k.app.tell(k.ui.tells()) } }
 /// False on frames a tool only simulates; the frame is then finished already.
 pub fn Kit.drawing(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
     k.signs.ticking = false
@@ -1032,6 +1051,7 @@ pub fn Kit.drawing(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
         k.menus()
         k.ui.finish()
         k.app.keyboard(k.ui.wants_keyboard())
+        k.tell_reader()
     }
     // A game that aims only where it draws has not aimed since: that picture is of long ago, and whoever has left it is not lost.
     let stale = k.view == k.aimed
@@ -1055,6 +1075,7 @@ fn Kit.lens(mut k: Kit) -> gfx.Camera {
 /// Text in every language, see `ui.Canvas.speak`: call it each drawn frame when the interface is complete, right before `show`
 /// (or `open_scene`, or `show_flat`). Games that only write Latin, Greek and Cyrillic leave it out and stay smaller.
 pub fn Kit.speak(mut k: Kit) needs { rhi.Host, plat.Plat } {
+    if held.streams() { k.show_words() }
     if held.signs() { k.put_signs() }
     if k.reel.is_some() { k.show_offer() } else if !k.app.veiled { k.menus() }
     k.ui.finish()
@@ -1117,6 +1138,7 @@ pub fn Kit.open_scene(mut k: Kit) -> rhi.Cmd needs { rhi.Host, plat.Plat } {
 }
 /// How finely the pictures are drawn.
 fn Kit.grade(mut k: Kit) needs { rhi.Host } {
+    k.frame.lean(k.quality.lean)
     k.frame.grade(k.quality.tier, k.quality.scale)
     k.frame.post.taa = k.desc.taa
     k.frame.post.one_sample = k.desc.one_sample
@@ -1141,6 +1163,7 @@ fn Kit.weather_for(mut k: Kit, w: u32, h: u32, cam: gfx.Camera) -> gfx.Environme
         e.contact = k.env.contact
         e.roofs = k.env.roofs
         e.mirror = k.env.mirror
+        e.cracks = k.env.cracks
         e.fog_hues = k.env.fog_hues
         e.fog_near = k.env.fog_near
         e.fog_far = k.env.fog_far
@@ -1149,6 +1172,14 @@ fn Kit.weather_for(mut k: Kit, w: u32, h: u32, cam: gfx.Camera) -> gfx.Environme
         e.open = true
         e.fog_density = 0.0
         e.fog_hues = false
+        if k.cosmos[0].airless {
+            e.skylight = AIRLESS_FILL
+            // Effects read these three, surfaces the sky.
+            e.zenith = AIRLESS_SHADE
+            e.horizon = AIRLESS_SHADE
+            e.ground = AIRLESS_SHADE
+            if k.scene_width.is_none() { e.sun_width = AIRLESS_SUN }
+        }
     }
     if k.air_now is .Some(a) { e.wetness = std.f32.max(e.wetness, a.wet) }
     if k.worn_look is .Some(q) {
@@ -1276,6 +1307,7 @@ pub fn Kit.close_scene(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, plat.Plat }
 /// `sprite.Painter`: call it instead of `show`.
 pub fn Kit.show_flat(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, plat.Plat } {
     k.ui.whole()
+    if held.streams() && !k.spoke { k.show_words() }
     if held.signs() { if !k.spoke { k.put_signs() } }
     k.renew_images()
     if k.reel is .Some(r) {
@@ -1302,6 +1334,7 @@ pub fn Kit.show_flat(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, plat.Plat } {
     k.spoke = false
     k.cursor.draw(mut k.ui.canvas, k.ui.scale, k.ui.theme.accent)
     k.app.keyboard(k.ui.wants_keyboard())
+    k.tell_reader()
     // Only when something is wrong: a run replayed with pictures must report the same as one without.
     // A page for players has no tool that listens, and is 16 kB smaller without this.
     if k.agent.on && held.link() {
@@ -1409,7 +1442,10 @@ fn Kit.menus(mut k: Kit) needs { plat.Plat } {
                 .Resume => k.go(.Play)
                 .Restart => k.start_over()
                 .Settings => k.open_settings(.Pause)
-                .Quit => k.go(.Title)
+                .Quit => {
+                    k.hush()
+                    k.go(.Title)
+                }
             }
         }
         .Settings => {

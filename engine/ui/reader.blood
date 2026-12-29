@@ -1,0 +1,221 @@
+namespace ui
+
+//# For players who hear the screen
+/// What a part of the interface is to a screen reader.
+@derive(Copy, Eq) pub enum Role { Text, Heading, Button, Switch, Slider, Choice, Field, Secret, Tab, Row, Meter, Picture, Dialog }
+/// One part of the interface as a screen reader says it, see `Ui.heard`.
+pub struct Heard {
+    /// The same in every picture as long as the part is there. `app.EV_READER` names it.
+    pub id: u32
+    pub role: Role
+    pub name: str = ""
+    /// What a slider, a choice, a field or a bar says now, the right end of a row, the count of a thing. Never what stands in a field for a password.
+    pub value: str = ""
+    /// Of a slider and a bar 0 to 1, of a choice which one.
+    pub at: f32 = 0.0
+    /// Of a slider how far one step goes, 0 to 1, of a choice how many there are.
+    pub of: f32 = 0.0
+    /// A switch that is on, or what is chosen of several.
+    pub on: bool = false
+    /// It is there, but cannot be used now.
+    pub off: bool = false
+    pub focus: bool = false
+    /// Where it is, in pixels. In a list that scrolls that can be outside of what is seen.
+    pub r: Rect
+}
+/// What a reader did: `x` of an `app.EV_READER`, whose `code` is the part and `y` the value for `READER_SET`: 0 to 1 for a slider, which one for a choice.
+/// `READER_WRITE` chooses all that stands in a field, and what comes as `EV_TEXT` behind it takes its place.
+pub const READER_FOCUS: f32 = 1.0
+pub const READER_PRESS: f32 = 2.0
+pub const READER_SET: f32 = 3.0
+pub const READER_WRITE: f32 = 4.0
+
+/// Whether a part has a say while a dialog is open: `shows` and `heard` go through the same parts.
+fn speaks(n: Node, modal: u32) -> bool { n.layer >= modal && !(n.kind is .Group | .Stick) }
+fn role_of(n: Node) -> Option<Role> {
+    match n.kind {
+        // The large title of a screen is made of lines in a box.
+        .Group => if n.call.is_empty() { .None } else { .Some(.Heading) }
+        .Text => .Some(if n.b == HEAD { .Heading } else { .Text })
+        .Keys | .Speedo => .Some(.Text)
+        .Button | .Slot | .Swatch | .Pad => .Some(.Button)
+        .Drawn => if n.acts { .Some(.Button) } else if n.text.is_empty() { .None } else { .Some(.Text) }
+        .Toggle => .Some(.Switch)
+        .Slider => .Some(.Slider)
+        .Choice => .Some(.Choice)
+        .Field => .Some(if n.told.is_empty() { .Field } else { .Secret })
+        .Tab => .Some(.Tab)
+        .Row => .Some(.Row)
+        .Bar | .Gauge => .Some(.Meter)
+        .Icon | .Picture | .Minimap => if n.call.is_empty() { .None } else { .Some(.Picture) }
+        _ => .None
+    }
+}
+/// `Node.b` of a text that is a heading.
+const HEAD: f32 = 1.0
+/// The name in a label: "Buy" of "Buy##2", "close" of "##close", which the game's own words may translate as `ui.close`.
+fn Ui.plain(u: Ui, label: str) -> str {
+    let k = label.find("##") ?? label.len()
+    if k == 0 && label.len() > 2 {
+        let word = label[2..label.len()]
+        return u.strings.known("ui.$word") ?? word.clone()
+    }
+    let t = label[0..k]
+    if t.starts_with("@") && t.len() > 1 { u.strings.known(t[1..t.len()]) ?? t[1..t.len()].clone() } else { t.clone() }
+}
+/// What a reader calls it, or "" for something that nobody named.
+fn Ui.called(u: Ui, n: Node) -> str {
+    let t: str = if !n.call.is_empty() { n.call.clone() } else { match n.kind {
+        // The label of a field is not on the screen. What stands in it while it is empty is.
+        .Field => if n.more.is_empty() { u.plain(n.name) } else { n.more.clone() }
+        .Keys => if n.more.is_empty() { n.text.clone() } else { n.more.clone() }
+        .Drawn if !n.acts && (n.name == "bubble" || n.name == n.text) => n.text.clone()
+        .Bar | .Gauge | .Slot | .Drawn | .Swatch | .Pad | .Speedo => if n.told.is_empty() { u.plain(n.name) } else { n.told.clone() }
+        _ => if n.text.is_empty() { u.plain(n.name) } else { n.text.clone() }
+    } }
+    sign_words(bare(t)).trim().clone()
+}
+fn Ui.value_of(n: Node) -> str {
+    let t: str = match n.kind {
+        .Slider | .Choice | .Row => n.more.clone()
+        .Field => if n.told.is_empty() { return n.text.clone() } else { "" }
+        .Bar | .Gauge => if n.text.is_empty() { "${(n.a * 100.0).round().to_u32()}%" } else { n.text.clone() }
+        .Slot | .Drawn => n.text.clone()
+        .Keys => if n.more.is_empty() { "" } else { n.text.clone() }
+        .Speedo => "${number(n.a, 0)} ${n.more}"
+        _ => ""
+    }
+    sign_words(bare(t)).trim().clone()
+}
+fn short_id(id: u64) -> u32 { (id & 0xffffffff).to_u32() }
+/// What the interface says in the last finished picture, in reading order, for a screen reader: the names, values and states that `shows` tells a program, with what each part is. While a
+/// dialog is open it comes first and nothing outside of it is there. What a list has rolled out of sight is there: the focus rolls it back.
+pub fn Ui.heard(u: Ui) -> Vec<Heard> {
+    let all: [Node] = if u.done { u.nodes } else { u.before }
+    let modal = u.was_modal
+    let out: Vec<Heard> = []
+    if modal > 0 { for n in all { if n.layer == modal && n.parent == 0 && !n.part && n.kind is .Group && n.area.look is .Panel {
+        out.clear()
+        out.push(Heard { id: short_id(n.id), role: .Dialog, name: u.plain(n.name), r: u.pixels(n.r) })
+    } } }
+    for n in all {
+        let .Some(role) = role_of(n) else { continue }
+        // What explains a part, and short messages, are spoken when they come up.
+        if n.layer < modal || n.layer >= NEWS || u.alone && n.layer == 0 || n.r.w < 1.0 || n.r.h < 1.0 { continue }
+        let h = Heard { id: short_id(n.id), role, name: u.called(n), value: Ui.value_of(n), off: n.off, focus: n.acts && u.focus == n.id && (u.nav || u.typing), r: u.pixels(n.r) }
+        if h.value == h.name { h.value = "" }
+        if h.name.is_empty() && h.value.is_empty() && !n.acts { continue }
+        match role {
+            .Switch | .Tab | .Row | .Button => h.on = n.on
+            .Slider | .Choice => {
+                h.at = n.a
+                h.of = n.b
+            }
+            .Meter => h.at = n.a
+            // A dialog has the name that it begins with: its heading, or what it asks.
+            .Heading | .Text => if out.len() == 1 && out[0].role == .Dialog { out[0].name = h.name.clone() }
+            _ => {}
+        }
+        out.push(h)
+    }
+    out
+}
+fn Ui.pixels(u: Ui, r: Rect) -> Rect { rect(r.x * u.scale, r.y * u.scale, r.w * u.scale, r.h * u.scale) }
+/// The layer of short messages; what explains a part lies above it.
+const NEWS: u32 = 80
+
+/// Says something to a player who hears the screen, and to nobody else: a hint, a point that was won, whose turn it is. It waits until the reader has finished its sentence; with `now` it
+/// interrupts it, for what cannot wait. Call it once, when it happens. `toast` does it by itself, and so do the prompts and bubbles of `kit`.
+pub fn Ui.announce(mut u: Ui, text: str, now: bool = false) {
+    let t = sign_words(bare(u.shown(text)))
+    if t.trim().is_empty() { return }
+    // Where nobody fetches them the oldest go.
+    if u.news.len() >= 8 { u.news = u.news.slice(1, u.news.len()) }
+    u.news.push((t, now))
+}
+/// The same for something that a game says anew in every picture: once, and again when it has been away for ten seconds. `who` goes before it.
+pub fn Ui.announce_once(mut u: Ui, who: str, words: str) {
+    let h = hash_text(words, hash_text(who, 7))
+    let at = u.frame
+    if (u.aired.find_index { q => q.0 == h }) is .Some(i) {
+        let again = u.aired[i].1 + 600 < at
+        u.aired[i].1 = at
+        if !again { return }
+    } else {
+        u.aired.retain { q => q.1 + 600 >= at }
+        u.aired.push((h, at))
+    }
+    let t = u.shown(words)
+    u.announce(if who.is_empty() { t } else { "${u.shown(who)}: $t" })
+}
+/// Whether a screen reader has shown itself: nobody can ask for one, but it presses, sets or moves to parts in a way that nothing else does.
+pub fn Ui.has_reader(u: Ui) -> bool { u.hears }
+
+/// Takes what a reader did. Afterwards all goes on as if the player had come there with the keys.
+fn Ui.obey(mut u: Ui, events: [app.Event]) {
+    u.given = .None
+    u.poked = 0
+    u.found = false
+    for e in events {
+        if e.kind != app.EV_READER { continue }
+        u.hears = true
+        for n in u.nodes {
+            if short_id(n.id) != e.code || n.layer < u.was_modal || n.off || !(n.acts || n.kind is .Pad) { continue }
+            u.found = true
+            if n.kind is .Pad {
+                if e.x == READER_PRESS { u.poked = n.id }
+                break
+            }
+            u.focus = n.id
+            u.nav = true
+            if e.x == READER_PRESS { u.accept = true }
+            if e.x == READER_SET { u.given = .Some((n.id, e.y)) }
+            break
+        }
+    }
+}
+/// The value that a reader gave to the part `id` in this picture.
+fn Ui.given_to(u: Ui, id: u64) -> Option<f32> { if u.given is .Some(g) { if g.0 == id { return .Some(g.1) } }; .None }
+
+/// What a screen reader has to be told since the last call, for `app.App.tell`; "" when nothing changed. Call it in every frame after `finish`; `kit` does. It looks at the interface four
+/// times a second, and at once when the focus moves or a dialog opens. Until a reader has shown itself it does so only while something can be pressed: a display in play costs nothing,
+/// under fingers it tells of their buttons alone, of which one leads to the menu.
+pub fn Ui.tells(mut u: Ui) -> str {
+    let out = ""
+    let at = if u.nav || u.typing { u.focus } else { 0 }
+    u.untold += u.dt
+    if at != u.told_at || u.was_modal != u.told_in || u.untold >= 0.25 {
+        u.told_at = at
+        u.told_in = u.was_modal
+        u.untold = 0.0
+        let all = u.hears || (u.nodes.any { n => n.acts && !n.far })
+        let text = ""
+        if all || (u.nodes.any { n => n.kind is .Pad }) { for h in u.heard() { if all || h.role == .Button { h.line(mut text) } } }
+        // A menu that has gone is told once: an empty list.
+        let h = if text.is_empty() { 0 } else { hash_text(text, 7) }
+        if h != u.told_as {
+            u.told_as = h
+            out = "screen\t${(u.w * u.scale).round().to_u32()}\t${(u.h * u.scale).round().to_u32()}\t${u.strings.language()}\n$text"
+        }
+        if u.hears && u.nav { u.tell_tip() }
+    }
+    for q in u.news { out.push("say\t${if q.1 { "1" } else { "0" }}\t${tidy(q.0)}\n") }
+    u.news.clear()
+    out
+}
+/// The page that explains the part with the focus.
+fn Ui.tell_tip(mut u: Ui) {
+    let words = std.text.join([bare(n.text) for n in u.nodes if n.layer >= TIPS && !n.text.is_empty()], ". ")
+    if words != u.told_tip {
+        u.told_tip = words.clone()
+        u.announce(words)
+    }
+}
+/// No tab and no new line: they part the text for the page.
+fn tidy(t: str) -> str { t.replace("\n", " ").replace("\t", " ") }
+fn Heard.line(h: Heard, mut out: str) {
+    let role = match h.role { .Text => "text", .Heading => "heading", .Button => "button", .Switch => "switch", .Slider => "slider", .Choice => "choice", .Field => "field", .Secret => "secret", .Tab => "tab", .Row => "row", .Meter => "meter", .Picture => "picture", .Dialog => "dialog" }
+    out.push("$role\t${h.id}\t${if h.on { "+" } else { "" }}${if h.off { "-" } else { "" }}${if h.focus { "*" } else { "" }}")
+    for v in [h.r.x, h.r.y, h.r.w, h.r.h] { out.push("\t${v.round().to_i32()}") }
+    out.push("\t${number(h.at, 3)}\t${number(h.of, 3)}\t${tidy(h.name)}\t${tidy(h.value)}\n")
+}

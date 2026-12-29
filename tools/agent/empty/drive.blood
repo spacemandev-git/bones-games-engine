@@ -1,6 +1,7 @@
-/// NAME: an empty game, wired and running. VEHICLE gathers points before the time is up. Make it yours, from the top down.
+/// NAME: an empty game, wired and running. VEHICLE races from gate to gate, and only gates give time. Make it yours, from the top down.
 /// - Its name, its camera, its music: `init`. Title, pause and settings are there already.
-/// - The rules: `Round.tick`. They draw nothing, so a test can play them. What they call won or lost ends the game.
+/// - The rules: `Round.tick`. They draw nothing, so a test can play them. What they call won or lost ends the game. Yours may be quite others; what a player
+///   needs stays: a goal, a choice, somebody or something against you, a rise, an answer to every press, a reason to play again. `bones guide play` tells how.
 /// - A thing in the world: an `entity` in assets/world.scene. Save it while the game runs. `bones scene blocks` tells what it can be.
 /// - What happens in it: `Game.step`, 60 times a second. `level.find("name")` says where an entity is.
 /// - A button: `k.bind` in `init`, then `k.actions.pressed("name")`. A sound: `k.sound` from words, then `k.hear`.
@@ -11,14 +12,40 @@
 namespace NAME
 
 @derive(Copy, Eq) pub enum End { Open, Won, Lost }
-/// The rules: `need` points within `left` seconds.
-@derive(Copy) pub struct Round { pub need: u32, pub left: f32 = 90.0, pub points: u32 = 0 }
-/// One tick of 1/60 second in which the player found this many points.
-pub fn Round.tick(mut r: Round, found: u32) -> End {
-    r.points += found
+/// The rules: `need` gates before the time is up, `lap` of them a lap. A gate gives time, every lap less of it. The choice: whoever takes the next one within `CHAIN` seconds builds a
+/// chain, and a gate counts as much as the chain is long; who is too fast for the bend loses it.
+@derive(Copy) pub struct Round { pub need: u32, pub lap: u32 = 5, pub left: f32 = START, pub gates: u32 = 0, pub chain: u32 = 0, pub warm: f32 = 0.0, pub score: u32 = 0 }
+//? race
+const START: f32 = 18.0
+const GIVES: f32 = 9.0
+const CHAIN: f32 = 8.0
+//? boat
+const START: f32 = 18.0
+const GIVES: f32 = 9.0
+const CHAIN: f32 = 8.0
+//? flight
+const START: f32 = 20.0
+const GIVES: f32 = 9.0
+const CHAIN: f32 = 9.0
+//?
+/// One tick of 1/60 second in which the player took this many gates.
+pub fn Round.tick(mut r: Round, taken: u32) -> End {
     r.left = (r.left - kit.TICK).max(0.0)
-    if r.points >= r.need { .Won } else if r.left == 0.0 { .Lost } else { .Open }
+    r.warm = (r.warm - kit.TICK).max(0.0)
+    if r.warm == 0.0 { r.chain = 0 }
+    for _ in 0..taken {
+        r.chain += 1
+        r.warm = CHAIN
+        r.score += r.chain
+        r.left += r.gives()
+        r.gates += 1
+    }
+    if r.gates >= r.need { .Won } else if r.left == 0.0 { .Lost } else { .Open }
 }
+/// Seconds that the next gate gives: a sixth less with every lap.
+pub fn Round.gives(r: Round) -> f32 { GIVES * (1.0 - (r.gates / r.lap).to_f32() / 6.0).max(0.4) }
+/// What is kept between visits: the number to beat.
+@derive(Copy, logic.State) pub struct Best { pub score: u32 = 0 }
 
 pub struct Game {
     pub k: kit.Kit
@@ -38,11 +65,12 @@ pub struct Game {
     model: u32
 //?
     round: Round = Round { need: 1 }
+    best: Best
 }
 
 pub fn init() -> Game needs { rhi.Host, plat.Plat } {
     let k = kit.Kit.open(kit.KitDesc {
-        title: "TITLE", tagline: "Gather all points before the time is up", assets: "games/NAME/assets", mouse_look: false
+        title: "TITLE", tagline: "Only gates give time. Take them all", assets: "games/NAME/assets", mouse_look: false, song: .Some(mixer.SongDesc { mood: .Action })
 //? race
         camera: "chase distance 6.2 height 1.5"
 //? boat
@@ -58,31 +86,38 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat } {
 //? race boat
     k.bind("again", "Start again", app.KEY_R, kit.PAD_Y)
 //?
+    // What answers a press or a blow: sound, sparks, a push of the camera, a shake of the pad. The words: `kit.HITS`.
+    k.hits("")
     k.ready()
 //? race boat
     // The triggers of a gamepad.
     let _ = k.actions.add("pedals", "-LT RT")
 //?
-    k.sound("point", "coin")
+    k.sound("late", "click")
+    k.sound("chain", "powerup")
+//? race
+    k.sound("skid", "slide")
 //? flight
-    k.sound("crash", "explosion")
+    k.sound("boost", "whoosh")
 //?
+    let best = Best {}
+    let _ = logic.load("best", mut best)
     let level = kit.Level.open(k, "world")
 //? race
     // Others: city_car, sports_car, truck, off_road, bus.
     let ride = kit.Ride.new(mut k, vehicle.rally_car(), math.Vec3.new(0.62, 0.06, 0.03), math.Vec3.ZERO, 0.0)
-    Game { k, level, ride }
+    Game { k, level, ride, best }
 //? boat
     let boat = vehicle.Boat.new(vehicle.speedboat())
     let body = boat.desc.body(math.Vec3.ZERO, 0.0)
     let model = k.batch.add(vehicle.boat_model(boat.desc, boat.middle, vehicle.Paint { body: math.Vec3.new(0.7, 0.7, 0.66), second: math.Vec3.new(0.62, 0.06, 0.03) }))
-    Game { k, level, boat, body, was: body, model }
+    Game { k, level, best, boat, body, was: body, model }
 //? flight
     let plane = vehicle.Plane.new(vehicle.trainer_plane())
     let body = plane.desc.body(math.Vec3.ZERO, 0.0)
     let model = k.batch.add(vehicle.plane_model(plane.desc, vehicle.Paint { body: math.Vec3.new(0.74, 0.74, 0.7), second: math.Vec3.new(0.62, 0.05, 0.03) }))
     let wheels: Vec<u32> = [k.batch.add(vehicle.wheel_model(w.radius, w.width, 0)) for w in plane.desc.gear]
-    Game { prop: k.batch.add(vehicle.prop_model(plane.desc.prop_radius, 2, 0.16)), k, level, plane, body, was: body, model, wheels }
+    Game { prop: k.batch.add(vehicle.prop_model(plane.desc.prop_radius, 2, 0.16)), k, level, best, plane, body, was: body, model, wheels }
 //?
 }
 /// A new round: everything back to where the scene has it.
@@ -103,14 +138,16 @@ fn Game.restart(mut g: Game) {
     g.body.vel = g.body.forward().scale(44.0)
     g.was = g.body
 //?
-    g.round = Round { need: g.level.left() }
+    // Three laps: the gates stand again when the last of them is taken.
+    g.round = Round { need: g.level.left() * 3, lap: g.level.left() }
 }
-fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
+fn Game.step(mut g: Game) needs { plat.Plat, std.tasks.Tasks } {
     if g.k.ticks == 1 { g.restart() }
     let stick = g.k.move_stick()
 //? race boat
     let pedal = (stick.y + g.k.actions.value("pedals")).clamp(-1.0, 1.0)
 //? race
+    if g.k.actions.pressed("hand") { g.k.hear_at("skid", g.ride.body.pos) }
     let hand: f32 = if g.k.actions.held("hand") { 1.0 } else { 0.0 }
     g.ride.step(g.level.world, vehicle.Drive { throttle: pedal.max(0.0), brake: (-pedal).max(0.0), steer: stick.x, hand })
     // Numbers the tools may see: `bones play` prints them.
@@ -125,6 +162,7 @@ fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
 //? flight
     g.was = g.body
     // The stick asks for a bank in radians and a climb in metres per second, and the aeroplane does the rest.
+    if g.k.actions.pressed("boost") { g.k.hear("boost") }
     let s = g.plane.guide(g.body, stick.x * 0.95, stick.y * 11.0, kit.TICK)
     fly(mut g.plane, mut g.body, vehicle.Stick { throttle: if g.k.actions.held("boost") { 1.0 } else { 0.62 }, ..s }, g.level.world)
     let at = g.body.pos
@@ -136,13 +174,27 @@ fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
     for point in g.level.take(at, 15.0) {
 //?
         found += point.1
-        g.k.hear_at("point", point.2)
+        let _ = g.k.hit("pickup", kit.Hit { pos: point.2, power: 2.0 })
+        g.k.number_at(point.2.add(math.Vec3.new(0.0, 2.0, 0.0)), (g.round.chain + 1).to_f32(), .Good, 1.4)
     }
     g.level.step(mut g.k, at)
-    let rows = [ui.Score { label: "Points", value: "${g.round.points + found} / ${g.round.need}" }, ui.Score { label: "Time left", value: "${g.round.left.to_u32()} s" }]
-    match g.round.tick(found) {
-        .Won => g.k.over("You found them all", if g.round.left > 30.0 { 3 } else { 2 }, rows)
-        .Lost => g.k.over("The time is up", 0, rows)
+    // The last five seconds are heard, and the music drives as the time runs out.
+    let before = g.round.left
+    let end = g.round.tick(found)
+    if found > 0 && g.round.chain > 1 { g.k.hear("chain") }
+    if g.round.left < 5.0 && before.floor() != g.round.left.floor() { g.k.hear("late") }
+    g.k.intensity(1.0 - g.round.left / 15.0)
+    if end == .Open && g.level.left() == 0 { g.level.reset() }
+    let top = g.round.score > g.best.score
+    if top && end != .Open {
+        g.best.score = g.round.score
+        let _ = logic.save("best", g.best, 1)
+    }
+    let rows = [ui.Score { label: "Score", value: "${g.round.score}", best: top }, ui.Score { label: "Best", value: "${g.best.score}" }]
+    // One sentence says why it ended, and what to try next.
+    match end {
+        .Won => g.k.ended("All gates taken", "Gates in one chain count more and more.", true, rows)
+        .Lost => g.k.ended("Out of time", "${g.round.need - g.round.gates} gates were left.", false, rows)
         .Open => {}
     }
 //? race boat
@@ -153,8 +205,8 @@ fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
 //?
 //? flight
     if g.plane.impact > 4.0 || at.y < g.level.height(at.x, at.z) - 1.0 {
-        g.k.hear("crash")
-        g.k.over("Down to earth", 0, rows)
+        let _ = g.k.hit("blast", kit.Hit { pos: at })
+        g.k.ended("Down to earth", "Slower, or higher.", false, rows)
     }
 //?
 }
@@ -185,8 +237,10 @@ fn Game.hud(mut g: Game) {
     let speed = g.body.speed().abs() * 3.6
 //?
     g.k.ui.open("count", ui.Area { anchor: .TopLeft, dx: 22.0, dy: g.k.corner(), gap: 4.0 })
-    g.k.ui.scene_text("${g.round.points} / ${g.round.need}", 30.0)
-    g.k.ui.scene_text("${g.round.left.ceil().to_u32()} s", 20.0)
+    g.k.ui.scene_text("${g.round.left.ceil().to_u32()} s", if g.round.left < 5.0 { 44.0 } else { 30.0 })
+    g.k.ui.scene_text("Gate ${g.round.gates} / ${g.round.need}", 20.0)
+    if g.round.chain > 1 { g.k.ui.scene_text("Chain ${g.round.chain}", 20.0) }
+    if g.round.gates == 0 { g.k.ui.scene_text("Every gate gives ${g.round.gives().round().to_u32()} s. The next within ${CHAIN.to_u32()} s makes a chain", 20.0) }
     g.k.ui.close()
     g.k.ui.open("speed", ui.Area { anchor: .BottomRight, dx: 26.0, dy: 20.0 })
     g.k.ui.scene_text("${speed.round().to_u32()} km/h", 30.0)

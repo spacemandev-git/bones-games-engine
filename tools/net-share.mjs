@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'; import { tmpdir } f
 const T0 = Date.now(), times = [], players = +(process.argv[2] ?? 16), dir = process.argv[3], sleep = ms => new Promise(r => setTimeout(r, ms)), kids = [], log = [], why = [], results = {}, port = 21000 + process.pid % 20000, away = port + 1
 process.on('exit', () => { for (const k of kids) k.kill(); rmSync(`build/agent/share-${process.pid}`, { recursive: true, force: true }) }); for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => process.exit(130))
 const hear = (who, text) => { for (const l of String(text).split('\n')) if (l) { log.push(`${who}: ${l}`); times.push(((Date.now() - T0) / 1000).toFixed(1)); const r = /net: result (\{.*\})/.exec(l); if (r) (results[who] ??= []).push(JSON.parse(r[1])); if (/trap|failure|DESYNC|gpu\]/.test(l)) why.push(`${who}: ${l}`) } }
-const until = async (f, s, what) => { for (const t = Date.now(); Date.now() - t < s * 1000 && !why.length;) { const x = await f(); if (x) return x; await sleep(50) } throw Error(why[0] ?? `waited in vain for ${typeof what === 'function' ? what() : what}`) }
+const until = async (f, s, what) => { for (const t = Date.now(); Date.now() - t < s * 1000 && !why.length;) { const x = await f(); if (x) return x; await sleep(50) } throw Error(why[0] ?? `too slow: waited in vain for ${typeof what === 'function' ? what() : what}`) }
 const tmp = mkdtempSync(join(tmpdir(), 'share-')); execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=play.test', '-keyout', join(tmp, 'k'), '-out', join(tmp, 'c')], { stdio: 'ignore' })
 const tls = { key: readFileSync(join(tmp, 'k')), cert: readFileSync(join(tmp, 'c')) }; rmSync(tmp, { recursive: true }); let carried = 0, closing = false
 const proxy = createServer(tls, (q, r) => { const u = request({ port, host: '127.0.0.1', path: q.url, method: q.method, headers: { ...q.headers, 'x-forwarded-for': '203.0.113.7' } }, a => { r.writeHead(a.statusCode, a.headers); a.pipe(r) }); u.on('error', () => r.destroy()); q.pipe(u) })
@@ -35,10 +35,11 @@ try {
   for (const n of names) { native(n, code); await sleep(60) }
   await until(() => there('host') >= players - 2, 60, `${players - 2} guests in the room`); const full = Date.now() - t0
   await until(() => both(host, () => { gauge.frames.length = 0; gauge.sent = 0; gauge.packets = 0 }), 5, 'the host'); const c0 = carried; await sleep(4000)
-  const parts = await both(host, () => gauge), f = parts.at(-1).frames.sort((a, b) => a - b), sum = k => parts.reduce((n, g) => n + g[k], 0), cost = { ms: +f[f.length >> 1].toFixed(2), worst: +f.at(-1).toFixed(1), frames: f.length / 4, kbit: Math.round(sum('sent') * 8 / 4000), packets: sum('packets') / 4 }, relayed = Math.round((carried - c0) * 8 / 4000)
+  const parts = await both(host, () => gauge), f = parts.at(-1).frames.sort((a, b) => a - b); if (!f.length) throw Error('too slow: the host drew no picture in four seconds')
+  const sum = k => parts.reduce((n, g) => n + g[k], 0), cost = { ms: +f[f.length >> 1].toFixed(2), worst: +f.at(-1).toFixed(1), frames: f.length / 4, kbit: Math.round(sum('sent') * 8 / 4000), packets: sum('packets') / 4 }, relayed = Math.round((carried - c0) * 8 / 4000)
   if (dir) { await shoot(host, join(dir, 'share-host.png')); await shoot(guest, join(dir, 'share-guest.png')) }
   native(late, code); await both(host, () => { gauge.hide(true); gauge.packets = 0 }); await sleep(3000); const quiet = Math.round((await both(host, () => { gauge.hide(false); return gauge.packets / 3 })).reduce((a, b) => a + b))
-  if (quiet < 10 * (players - 1)) why.push(`the hidden host sent only ${quiet} packets a second to ${players - 1} others`)
+  if (quiet < 10 * (players - 1)) why.push(`too slow: the hidden host sent only ${quiet} packets a second to ${players - 1} others`)
   const all = ['host', 'guest', ...names, late]; await until(() => all.every(n => results[n]?.length), 40, () => `the end of the match from everybody; missing: ${all.filter(n => !results[n])}`)
   const same = new Set(all.map(n => JSON.stringify(results[n][0]))); if (same.size !== 1) why.push(`different ends: ${all.map(n => `${n} ${JSON.stringify(results[n][0])}`).join(', ')}`)
   if (results.host[0].seats !== players) why.push(`${results.host[0].seats} people at the end instead of ${players}`)
@@ -49,4 +50,4 @@ try {
   if (dir) await shoot(guest, join(dir, 'share-left.png'))
   console.log(JSON.stringify({ players, sameEnd: same.size === 1, sameWithoutHost: second.size === 1, gpuErrors: gpu, secondsUntilAllWereIn: +(full / 1000).toFixed(1), host: { ...cost, hiddenPackets: quiet }, relayKbit: relayed, newHostAfterMs: heir, lines: log.filter(l => /direct line/.test(l)).slice(-1)[0] }))
 } catch (e) { why.unshift(e.message); } finally { closing = true; await b.close(); proxy.close() }
-if (why.length) { console.error([...new Set(why)].slice(0, 6).join('\n'), '\n' + said + log.map((l, i) => `${times[i]} ${l}`).slice(-(process.env.LINES ?? 60)).join('\n')) } process.exit(why.length ? 1 : 0)
+if (why.length) { console.error([...new Set(why)].slice(0, 6).join('\n'), '\n' + said + log.map((l, i) => `${times[i]} ${l}`).slice(-(process.env.LINES ?? 60)).join('\n')) } process.exit(!why.length ? 0 : why.every(w => w.startsWith('too slow')) ? 75 : 1) // 75: tools/test.mjs tries once more, alone

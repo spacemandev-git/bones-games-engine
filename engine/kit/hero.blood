@@ -54,21 +54,28 @@ pub struct Actor {
     dressed: Vec<cast.Actor> = []
     /// Metres from the camera, which chooses the level of detail of a dressed one.
     far: f32 = 0.0
-    /// Its joints after the last tick and the one before, and the skin of a dressed one before.
+    /// Its joints after the last tick and the one before; none for one whose whole pose waits for the picture.
     last: Vec<anim.Xf> = []
     old: Vec<anim.Xf> = []
-    skin_was: Vec<math.Mat4> = []
+    /// Where it stood and looked in those two.
+    spots: [Tread; 2] = [Tread {}; 2]
     /// How far the picture lies between those two.
     ease: f32 = 1.0
+    /// Seconds of ticks that what a dressed one wears, its arms and its face have not followed yet; and whether they never did.
+    owed: f32 = 0.0
+    raw: bool = true
     /// Posed since the last tick that was shown, the tick that `show` saw last (`std.u64.MAX`: never shown), and whether it came to that tick without a new pose.
     posed: bool = false
     seen: u64 = std.u64.MAX
     rests: bool = false
     /// Times its colours, see `Kit.flash`.
     pub tint: math.Vec4 = math.Vec4 { x: 1.0, y: 1.0, z: 1.0, w: 1.0 }
+    /// What the face of a dressed one shows from the next picture on: a mood, and the mouth of who speaks, see `Kit.speaker`.
+    pub face: anim.Face = anim.Face {}
     /// What it has on by `equip`, see `gear.blood`.
     wears: Worn = Worn {}
 }
+@derive(Copy) struct Tread { pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, yaw: f32 = 0.0 }
 pub fn Actor.new(mut b: gfx.Batch, d: anim.HumanDesc) -> Actor needs { rhi.Host } {
     let c = d.make()
     let a = Actor { model: b.add(c.model), pose: c.rig.rest.clone(), world: c.rig.rest.clone(), skin: Vec.filled(c.rig.skin.len(), math.Mat4.IDENTITY), rig: c.rig }
@@ -182,33 +189,104 @@ pub fn Actor.height(a: Actor) -> f32 {
     for c in a.dressed { return c.cast.height }
     1.75
 }
-/// Lets what a dressed one wears and its face follow the pose. Call it after the pose is final: once a tick, or once for one that keeps its pose.
+/// Says that the pose is final: once a tick, or once for one that keeps its pose. What a dressed one wears, its arms and its face follow when it is shown,
+/// once a picture however many ticks went by; `pose` and `world` hold the body of this tick.
 pub fn Actor.settle(mut a: Actor, pos: math.Vec3, yaw: f32) {
-    a.old = std.mem.replace(mut a.last, a.world.clone())
-    for c in mut a.dressed {
-        a.skin_was = c.skin.clone()
-        c.walker.at = pos
-        c.walker.yaw = yaw
-        c.pose = a.pose.clone()
-        c.world = a.world.clone()
-        c.layer(TICK) { _x, _z => pos.y }
-        c.finish(cast.Act {}, TICK)
-    }
-    if held.gear() { a.sway(pos, yaw) }
+    let was = std.mem.replace(mut a.last, a.world.clone())
+    a.tread(pos, yaw)
+    a.old = was
+    if a.seen == std.u64.MAX { a.anew() }
+}
+/// The same for one whose body waits for the picture as well: see `Npc.show`.
+fn Actor.tread(mut a: Actor, pos: math.Vec3, yaw: f32) {
+    a.old.clear()
+    a.spots = [a.spots[1], Tread { pos, yaw }]
+    a.owed = std.f32.min(a.owed + TICK, 1.0)
     a.posed = true
     // Nobody has seen it as it stood before.
     if a.seen == std.u64.MAX { a.anew() }
 }
 /// Forgets the pose before the last tick: it was put here at once.
 fn Actor.anew(mut a: Actor) {
-    a.old = a.last.clone()
-    a.skin_was.clear()
+    if !a.old.is_empty() { a.old = a.last.clone() }
+    a.spots[0] = a.spots[1]
+}
+/// Where it stands and looks in this picture.
+fn Actor.spot(a: Actor) -> Tread {
+    let (from, to) = (a.spots[0], a.spots[1])
+    Tread { pos: from.pos.mix(to.pos, a.ease), yaw: from.yaw + seq.wrap(to.yaw - from.yaw) * a.ease }
+}
+/// A joint of the body in this picture.
+fn Actor.eased(a: Actor, i: u64) -> anim.Xf { if a.ease < 1.0 && i < a.old.len() { a.old[i].mix(a.world[i], a.ease) } else { a.world[i] } }
+/// Whoever is lower than these shares of the picture gets a new pose in every 2nd or 3rd tick, and in every 8th outside of it.
+const SMALL: f32 = 0.06
+const TINY: f32 = 0.025
+const UNSEEN: u64 = 8
+/// The longest step of cloth and arms, seconds, and how many of them make up for a gap.
+const STRIDE: f32 = 8.0 * TICK
+const CATCH_UP: f32 = 4.0 * STRIDE
+/// In every how many ticks somebody at `at` gets a new pose.
+fn Kit.pose_every(k: Kit, at: math.Vec3, tall: f32) -> u64 {
+    if k.at_once() { return 1 }
+    let v = k.view
+    let to = at.add(math.Vec3.Y.scale(tall * 0.5)).sub(v.eye)
+    let aspect = if k.seats.is_empty() { k.app.w.to_f32() / k.app.h.to_f32().max(1.0) } else { k.rig.aspect }
+    let (half, corner) = ((v.fov * 0.5).tan(), (1.0 + aspect * aspect).sqrt())
+    let along = to.dot(v.rot.mul_vec3(math.Vec3.NEG_Z))
+    let across = (to.length_sq() - along * along).max(0.0).sqrt()
+    // A cone round the picture, wider by three heights: about as far as a shadow falls.
+    let (open, wide): (f32, f32) = if v.wide > 0.0 { (0.0, v.wide * 0.5 * corner) } else { (half * corner, 0.0) }
+    if across - along * open > wide + 3.0 * tall * (1.0 + open * open).sqrt() { return UNSEEN }
+    let part = tall / (if v.wide > 0.0 { v.wide } else { 2.0 * half * to.length().max(0.01) })
+    if part > SMALL { 1 } else if part > TINY { 2 } else { 3 }
+}
+/// Seconds by which its pose has to go on for this picture, 0 where it stays: see `pose_every`. Those who wait are dealt over the pictures.
+fn Actor.due(mut a: Actor, mut k: Kit, at: math.Vec3) -> f32 {
+    if held.gear() { a.follow(mut k) }
+    if a.seen != k.ticks {
+        a.rests = !a.posed
+        a.seen = k.ticks
+    }
+    a.posed = false
+    // What is posed once, as a hand that holds a torch, or not in every tick, stays as it is between the ticks.
+    a.ease = if a.rests { 1.0 } else { k.ease() }
+    a.far = k.view.eye.distance(at)
+    k.poses += 1
+    let back = (1.0 - a.ease) * TICK
+    let dt = a.owed - back
+    if a.raw { dt = dt.max(TICK) }
+    if !anim.passes(dt) { return 0.0 }
+    let (every, ticks) = (k.pose_every(at, a.height()), (dt / TICK + 0.5).to_u64())
+    if !a.raw && ticks < every && every > 1 && (k.ticks + k.poses) % every >= ticks { return 0.0 }
+    a.owed = back
+    dt
+}
+/// What a dressed one wears, its arms, its face and its hair, `dt` seconds after they were made last.
+fn Actor.catch_up(mut a: Actor, dt: f32) {
+    if !anim.passes(dt) { return }
+    a.raw = false
+    if a.dressed.is_empty() { return }
+    let at = a.spot()
+    let (pose, world) = (a.pose.clone(), [a.eased(i) for i in 0..a.world.len()])
+    if a.ease < 1.0 && !a.old.is_empty() { for i in 0..pose.len() { pose[i] = if a.rig.parent[i] < 0 { world[i] } else { world[a.rig.parent[i].to_u64()].inverse().mul(world[i]) } } }
+    let left = dt.min(CATCH_UP)
+    while anim.passes(left) {
+        let step = left.min(STRIDE)
+        for c in mut a.dressed {
+            c.walker.at = at.pos
+            c.walker.yaw = at.yaw
+            c.pose = pose.clone()
+            c.world = world.clone()
+            c.layer(step) { _x, _z => at.pos.y }
+            c.finish(cast.Act { face: a.face }, step)
+        }
+        if held.gear() { a.sway(at, pose, world, step) }
+        left -= step
+    }
 }
 /// A joint such as `anim.HAND + anim.RIGHT` in the body's own space, as it was drawn last: for things in a hand. Call it after `show`.
 pub fn Actor.joint(a: Actor, part: u32) -> math.Mat4 {
-    let i = a.rig.of(part).to_u64()
-    let now = a.world[i].to_mat4()
-    if a.ease < 1.0 && i < a.old.len() { ease_matrix(a.old[i].to_mat4(), now, a.ease) } else { now }
+    a.eased(a.rig.of(part).to_u64()).to_mat4()
 }
 /// Between two places of a thing that turned little.
 fn ease_matrix(a: math.Mat4, b: math.Mat4, t: f32) -> math.Mat4 {
@@ -217,38 +295,26 @@ fn ease_matrix(a: math.Mat4, b: math.Mat4, t: f32) -> math.Mat4 {
 }
 /// Draws it as this frame's view sees it: from far away with fewer triangles. Call after the view is set.
 pub fn Actor.show(mut a: Actor, mut k: Kit, at: math.Mat4) {
-    if held.gear() { a.follow(mut k) }
+    let dt = a.due(mut k, axis(at.w_axis))
+    a.put(mut k, at, dt)
+}
+fn Actor.put(mut a: Actor, mut k: Kit, at: math.Mat4, dt: f32) {
+    a.catch_up(dt)
     k.show_figure(at, a.height())
-    a.far = k.view.eye.distance(math.Vec3.new(at.w_axis.x, at.w_axis.y, at.w_axis.z))
-    if a.seen != k.ticks {
-        a.rests = !a.posed
-        a.seen = k.ticks
-    }
-    a.posed = false
-    // What is posed once, as a hand that holds a torch, or not in every tick, stays as it is between the ticks.
-    a.ease = if a.rests { 1.0 } else { k.ease() }
     for g in mut k.cover { if a.far < 30.0 { g.walkers.push(math.Vec4.new(at.w_axis.x, at.w_axis.y, at.w_axis.z, 0.55)) } }
     a.draw(mut k.batch, at)
 }
+/// Without a kit: in the pose of the last `show`, or as it stands now if there was none.
 pub fn Actor.draw(mut a: Actor, mut b: gfx.Batch, at: math.Mat4) {
+    if a.raw { a.catch_up(TICK) }
     for c in a.dressed {
         let h = a.far / c.cast.height
         let level: u64 = if h < c.levels[0] { 0 } else if h < c.levels[1] { 1 } else { 2 }
         let model = if held.gear() && !a.wears.bare.is_empty() { a.wears.bare[std.num.min(level, a.wears.bare.len() - 1)] } else { c.models[std.num.min(level, c.models.len() - 1)] }
-        if a.ease >= 1.0 || a.skin_was.len() != c.skin.len() {
-            if held.gear() { a.draw_worn(mut b, at, c.skin, level) }
-            return b.push_skinned_tinted(model, at, c.skin, a.tint)
-        }
-        let mid = [ease_matrix(a.skin_was[i], c.skin[i], a.ease) for i in 0..c.skin.len()]
-        if held.gear() { a.draw_worn(mut b, at, mid, level) }
-        return b.push_skinned_tinted(model, at, mid, a.tint)
+        if held.gear() { a.draw_worn(mut b, at, c.skin, level) }
+        return b.push_skinned_tinted(model, at, c.skin, a.tint)
     }
-    a.rig.palette(a.world, mut a.skin)
-    if a.ease < 1.0 && a.old.len() == a.world.len() {
-        let was = a.skin.clone()
-        a.rig.palette(a.old, mut was)
-        for i in 0..was.len() { a.skin[i] = ease_matrix(was[i], a.skin[i], a.ease) }
-    }
+    a.rig.palette([a.eased(i) for i in 0..a.world.len()], mut a.skin)
     b.push_skinned_tinted(a.model, at, a.skin, a.tint)
 }
 
@@ -331,6 +397,7 @@ pub fn Hero.step(mut h: Hero, mut w: phys.World, go: math.Vec3, fast: bool, jump
     h.walker.at = math.Vec3.new(before.x, feet.y, before.z)
     h.walker.yaw = h.looked
     h.walker.grip = 30.0
+    h.walker.weight = geo.weight_of(w.gravity)
     // `Facing` leads the head.
     h.walker.heed = 0.0
     let me = h.body.body
