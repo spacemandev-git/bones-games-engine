@@ -116,11 +116,8 @@ the middle of three rounds taken in turns. "Code" is the median time of the game
 | anim_demo, 4,000 dancers | 56 | 56 | 56 | 3.0 ms | 3.0 ms | 3.8 ms |
 | cloth_demo, curtain | 60 | 56 | 54 | 4.3 ms | 3.8 ms | 3.6 ms |
 
-The first two rows gain more than the work itself does, which is about two to two and a half times as fast: a game that falls behind does up
-to three ticks in one frame to catch up, and so falls behind further. With threads it no longer does. A few fps up or down at 60 are chance.
-
-How much, depends on the machine. On a 24-core Linux PC the walkers do the same (18 to 60 fps, 55.4 to 9.9 ms), but the heap of 6,000 goes only
-from 10 to 14 fps (103.8 to 70.5 ms): four threads are 1.5 times as fast there, too little to catch up while the bodies fall.
+The first two rows gain more than the work itself does, which is about twice as fast: a game that falls behind does up to three ticks in one frame to catch up. A few fps up or down at 60 are chance.
+How much depends on the machine: on a 24-core Linux PC the walkers do the same, but the heap of 6,000 goes only from 10 to 14 fps.
 
 ## Jobs too small to share
 Waking a helper costs some microseconds. A place in the code whose work took under 0.03 ms the last time, or was all in one piece, is begun alone, and
@@ -164,19 +161,7 @@ Each step refuses anything it does not know exactly: an object that is no bitcod
 arguments of another kind. Then the build says so in one line, `GAME runs on one thread in browsers: threads: …`, and links `game.wasm` for one thread.
 Expect that after an update of Blood, and run `node tools/test-threads.mjs`.
 
-**What to ask for in Blood:** one switch, for instance `BLOOD_CPU=-matomics`, that adds `+atomics` to the features of every function for
-wasm32. It makes step 1 unnecessary, and that is the only fragile one. Today the switch is taken without a word and does nothing:
-
-    namespace add
-    @export("add")
-    pub fn add(n: u64) -> u64 { let a = std.sync.Atomic.new(n)
-        let _ = a.fetch_add(1, .AcqRel)
-        a.load(.Acquire) }
-
-    BLOOD_CPU=-matomics blood build add --target wasm32-unknown-unknown --emit cdylib    (linked with --shared-memory --import-memory)
-    wasm-ld: error: --shared-memory is disallowed by ….lto.o because it was not compiled with 'atomics' or 'bulk-memory' features.
-
-With a lock in the wasm allocator and a task service that takes a function to run on the other threads, steps 2 and 3 would go too.
+**What would make this unnecessary in Blood:** a switch that adds `+atomics` for wasm32 (step 1, the only fragile one), a lock in the wasm allocator, and a task service that takes a function to run on the other threads (steps 2 and 3).
 
 ## Waiting on the game's thread
 A page may not sleep, so the game waits awake, in two places, and does the same in its worker. **The allocator's lock** is held for some tens of nanoseconds: threads keep freed

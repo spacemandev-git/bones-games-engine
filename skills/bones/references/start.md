@@ -26,7 +26,7 @@ Two of these at once? Make the game first, alone and small. One thing cannot wai
 
 ## Find or get the engine
 
-Games live inside an engine checkout, in `games/NAME`. The checkout is the folder that holds `tools/bones` and `engine/`. Look in this order:
+A game lives in `games/NAME` of an engine checkout, or in any folder with the engine beside it (`tools/bones guide start`). The checkout is the folder that holds `tools/bones` and `engine/`. Look in this order:
 1. The current folder and its parents.
 2. This skill's own real path (follow links): in a checkout it is `CHECKOUT/skills/bones`. A copied skill names its checkout in the file `.installed-by-bones` beside `SKILL.md`.
 3. Ask the user where to put it, then:

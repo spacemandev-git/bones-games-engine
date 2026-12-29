@@ -11,6 +11,8 @@ input, sound, menus) and a `kit.Level` read from `assets/NAME.scene`.
 2. Change the rules in `NAME.blood`: `step` runs 60 times a second, `hud` draws the interface.
 3. `bones go NAME` after every edit: check, tests, playtest and a picture in one. At the end `bones preflight NAME`, and `bones go NAME --full` with the builds that players get.
 4. Is it a game yet? `bones guide play`: a goal, somebody against you, a choice, an answer to every press.
+**In a folder of its own**, with one engine for many games: stand there and call the engine by its path, `/path/to/bones/tools/bones new fox`, then in `fox` `/path/to/bones/tools/bones go`. All commands work there, the name of the game may be left out, and what they make lies in its `build/`. `bones pack fox` makes what you hand out, under `build/release/`.
+**Several agents on one game**, or several features on branches: `bones feature add my_game shop` writes `games/my_game/shop.blood`. All of the feature goes in there: its state, keys, rules, picture and words, with `shop_tests.blood` beside it. Two lines in `features.blood` join it, and Git keeps those of both branches. Its things in the world go into `assets/shop.scene`, which `g.level.also("shop")` in `.Open` adds; never into `world.scene`, where two branches would meet. For games made with `--empty` for one player; the command says what to add to another.
 `bones api --find "shake the camera"` finds a call by what it does, `bones api gfx.Batch` explains one type.
 
 ## gameplay
@@ -171,6 +173,7 @@ bones scene near GAME --name well               what stands around it
 bones scene edit GAME --say "move well by 2,0,0; set lamp light.power=8"
 bones scene undo GAME
 ```
+**By hand:** in a build for trying, F2 (or two fingers held) stops the round, and what one drags changes its own lines of the file: `entity barrel at=5.2,0,3.4` becomes `at=1.3,0,14.03`. What a rule places stays with its rule until "Set free" makes `spot at=…` lines of `place row of 3 …`. In a browser the tool that opened the page writes the file. Not in a game with several players, nor in builds for players.
 The same tree twenty times looks unfinished: write `vary` beside `terrain`, and give a `path` something to be laid with: `path points=0,20;0,-8 width=2 of=stones` (cobbles, planks). What covers the ground, plants, the hour and the weather: `bones guide ground`.
 
 Every block at work: `games/scene_view/assets/yard.scene`. `bones scene guide` prints the edit and place commands. Give places as relations ("place along the street, every 6 m"), not as numbers: the rules keep them true.

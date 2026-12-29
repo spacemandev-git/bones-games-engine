@@ -55,22 +55,7 @@ The game waits for both files, so its first effect is there however slow the lin
 - `node tools/test/webgl.mjs GAME` compares the same frame of a build both ways: slowly at first, so that both build the world in the same frame of the game, or waves and
   clouds would be moments apart. It takes out of both what is no fault of either: the driver's taste in sharpening slanted textures, and the quality steps of the clock; `--played` leaves them in. `tools/test-web-host.mjs "without WebGPU"` tests the way itself, and
   `tools/test.sh webgl` starts every starter and show game this way, on the graphics card and without one: each has to show a picture. `node tools/web-paths.mjs GAME` measures all three ways.
-
-Speed at 1920x1080: medians of three runs, both ways in turn, in Chromium on Linux, x86-64, 24 cores, NVIDIA. **The machine was busy with other work** (load 25 to 55),
-so compare the two ways, not these numbers with another machine's.
-
-| | WebGPU: frames per second | WebGL2 | WebGPU: seconds until the world stands | WebGL2 |
-| --- | --- | --- | --- | --- |
-| `start_third` | 60 | 49 (41 to 59) | 4.0 | 3.6 |
-| `start_click` | 60 | 57 (39 to 60) | 5.1 | 3.8 |
-| `start_top` | 60 | 60 | 4.9 | 2.9 |
-| `start_first` | 60 | 59 (54 to 60) | 3.5 | 3.5 |
-| `start_side` | 60 | 59 (56 to 60) | 4.3 | 5.0 |
-| `start_world` | 60 (37 to 60) | 59 (55 to 59) | 3.4 | 3.9 |
-
-- Measured before `start_world` had its meadow. Frames were counted behind the title, once the world stood. The screen allows 60, so a WebGPU game may have more to spare than the table shows.
-- Single starts took 2 to 10 seconds in both ways, without the download and with shaders that the driver knew: too far apart to call one of them faster. The first start
-  ever compiles them all: 33 seconds once in `start_coop` over WebGL2, 39 once in `start_side` over WebGPU, on that machine under more load (70 to 80).
+- **Draws that follow each other with the same pipeline, groups, buffers and base vertex become one call** where the browser has `WEBGL_multi_draw`. Ten ranges of one mesh in a row are one call; change the material between them and they are ten.
 
 ## Compressed textures
 `Format.BC1` to `BC7`, `ASTC4`, `ASTC6`, `ASTC8`, `ETC2_*` and `EAC_*`, plain and `_SRGB`, are optional: `caps().bc`, `.astc` and `.etc2` say which a card has, and
