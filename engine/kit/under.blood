@@ -2,8 +2,8 @@ namespace kit
 
 //# What the pointer is on, and what can be done with it
 @derive(Copy, Eq) enum Says { Nothing, Click, Right }
-/// The finger that is a click when it lifts, or the right button when it rests. `says` holds for one picture.
-@derive(Copy) struct Rest { id: u32 = 0, on: bool = false, x: f32 = 0.0, y: f32 = 0.0, long: f32 = 0.0, says: Says = Says.Nothing }
+/// The finger that is a click when it lifts, or the right button when it rests. `says` holds for one picture. `shuts`: it came down beside an open menu, and lifting it is no click.
+@derive(Copy) struct Rest { id: u32 = 0, on: bool = false, x: f32 = 0.0, y: f32 = 0.0, long: f32 = 0.0, shuts: bool = false, says: Says = Says.Nothing }
 /// Seconds after which a finger is the right button, and units that it may wander until then.
 const RESTS: f32 = 0.5
 const WANDERS: f32 = 12.0
@@ -50,7 +50,7 @@ fn Rest.hear(mut r: Rest, i: app.Input, taken: [u32], near: f32, dt: f32) {
         if r.on && e.code == r.id && (e.kind == app.EV_TOUCH_MOVE || e.kind == app.EV_TOUCH_UP) && math.Vec2.new(e.x - r.x, e.y - r.y).length() > near { r.on = false }
         if r.on && e.code == r.id && e.kind == app.EV_TOUCH_UP {
             r.on = false
-            r.says = .Click
+            r.says = if r.shuts { .Nothing } else { .Click }
         }
     }
     if !r.on { return }
@@ -71,6 +71,7 @@ fn Kit.point(mut k: Kit, playing: bool) -> bool {
     }
     if k.desc.right_button && playing { k.rest.hear(k.app.input, k.ui.grabbed, WANDERS * k.ui.scale, k.app.dt) } else { k.rest = Rest {} }
     if !k.offers.open { return false }
+    k.rest.shuts = true
     let back = k.app.input.hit(app.KEY_ESCAPE) || k.pad.hit[k.pad.no.to_u64()]
     let beside = k.laid && k.ui.pressed && !(k.ui.rect_of("offer") is .Some(r) && r.has(k.ui.mx, k.ui.my))
     if back || beside || !playing || k.app.input.button_pressed[3] {
@@ -101,6 +102,12 @@ pub fn Kit.spot(mut k: Kit, id: u64, box: math.Aabb) {
     if k.spots.list.len() > 0 && !k.spots.fresh(k.spots.list[0], t) { k.spots.list = [q for q in k.spots.list if k.spots.fresh(q, t)] }
     k.spots.list.push(if k.signs.ticking { Mark { id, box, tick: t } } else { Mark { id, box, frame: f } })
 }
+/// For tools: every thing in the picture that was just shown, and what the pointer is on.
+fn Kit.tell_spots(mut k: Kit) {
+    let things = [agent.Thing { id: q.id, far: q.box.center().distance(k.view.eye), at: k.pixel_of(q.box.center()) } for q in k.spots.list if k.spots.fresh(q, k.ticks)]
+    let on = if k.ui.busy { "the interface" } else if k.under() is .Some(u) { "thing ${u.id}" } else { "" }
+    k.agent.pointing(move things, on, k.caught)
+}
 fn Marks.fresh(s: Marks, q: Mark, tick: u64) -> bool { if q.tick > 0 { q.tick + 1 >= tick && q.tick <= tick } else { q.frame >= s.last } }
 /// The nearest thing of `spot` under the mouse or the finger, in the middle of the picture while the mouse is caught. A finger need not be exact. Walls do not count: where one may stand
 /// between, ask `level.hides("", g.k.view.eye, u.at)`.
@@ -127,16 +134,31 @@ fn pick(list: [(u64, math.Aabb)], ray: (math.Vec3, math.Vec3), wide: f32, parall
             }
             continue
         }
-        if far <= 0.0 || miss == 0.0 { continue }
-        let p = ray.0.add(ray.1.scale(far))
-        let q = p.max(b.min).min(b.max)
-        let off = p.distance(q) / std.f32.max(wide * (if parallel { 1.0 } else { far }), 1.0e-6)
+        if far <= 0.0 || miss == 0.0 || wide <= 0.0 { continue }
+        let (gap, q) = nearest(b, ray, far, parallel)
+        let off = gap / wide
         if off < miss {
             miss = off
             best = .Some(Under { id, at: q })
         }
     }
     best
+}
+/// By how much a ray passes a box as the picture shows it, for a lens at one metre from the eye, and the place on the box. For a large thing that is at its outline, not beside its middle, which is
+/// `far` away. The distance over the way there has one lowest point, so thirds find it.
+fn nearest(b: math.Aabb, ray: (math.Vec3, math.Vec3), far: f32, parallel: bool) -> (f32, math.Vec3) {
+    let round = b.max.sub(b.min).length() * 0.5
+    let (lo, hi) = (std.f32.max(far - round, 0.001), far + round)
+    for _ in 0..24u32 {
+        let (x, y) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0)
+        if gap_at(b, ray, x, parallel) < gap_at(b, ray, y, parallel) { hi = y } else { lo = x }
+    }
+    let t = (lo + hi) * 0.5
+    (gap_at(b, ray, t, parallel), ray.0.add(ray.1.scale(t)).max(b.min).min(b.max))
+}
+fn gap_at(b: math.Aabb, ray: (math.Vec3, math.Vec3), t: f32, parallel: bool) -> f32 {
+    let p = ray.0.add(ray.1.scale(t))
+    p.distance(p.max(b.min).min(b.max)) / (if parallel { 1.0 } else { t })
 }
 /// Metres along a ray to a box; 0 from within.
 fn meets(b: math.Aabb, ray: (math.Vec3, math.Vec3)) -> Option<f32> {
