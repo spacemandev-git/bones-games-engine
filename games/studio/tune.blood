@@ -1,0 +1,145 @@
+namespace studio
+
+/// A tune as it sounds in a game: what is heard once, one round, and how the next begins, so that it can go on without a seam. `full`: intensity 1 and every layer; else at rest, 0.3 and no layer.
+fn played(song: mixer.Song, full: bool) -> mixer.Clip {
+    let m = mixer.Mixer.new()
+    let v = m.play_music(mixer.Player.new(song.clone()))
+    m.intensity(v, if full { 1.0 } else { 0.3 })
+    if full { for n in song.layers() { let _ = m.layer(v, n, true) } }
+    let (once, round) = song.seconds()
+    // The last notes of a round die away under the beginning of the next one.
+    let over = if song.once { song.hall * 1.5 + 1.0 } else { std.f32.min(round, 4.0) }
+    let c = m.record(song.name, once + round + over)
+    if !song.once {
+        c.loop_start = ((once + over) * mixer.SR).round().to_u64()
+        c.loop_end = std.num.min(((once + round + over) * mixer.SR).round().to_u64(), c.frames())
+    }
+    c
+}
+/// What a tune is like: at rest and in full, and all that stands out.
+struct Tune { song: mixer.Song, calm: mixer.Clip, full: mixer.Clip, bytes: u64, loudest: f32, faults: Vec<str>, voices: str = "" }
+fn tune_of(path: str) -> Result<Tune, str> needs { std.sys.Fs, std.tasks.Tasks } {
+    let song = match mixer.Song.parse(read(path)) {
+        .Ok(s) => s.clone()
+        .Err(why) => return .Err(why)
+    }
+    let made: Vec<mixer.Clip> = [mixer.Clip {}, mixer.Clip {}]
+    par.spread(mut made, 1) { i, mut x => { x[0] = played(song, i == 1) } }
+    let full = made.pop() ?? mixer.Clip {}
+    let calm = made.pop() ?? mixer.Clip {}
+    let p = mixer.Player.new(song.clone())
+    let bytes = p.weight()
+    let loudest = calm.loudest().max(full.loudest())
+    let faults = song.doubts()
+    let off = loudest - mixer.TUNE_LUFS
+    if off.abs() > 1.0 { faults.push("${tenths(off.abs())} dB ${if off > 0.0 { "louder" } else { "softer" }} than tunes are (${tenths(loudest)} LUFS at its loudest, not ${tenths(mixer.TUNE_LUFS)}): bones sound level $path") }
+    // Square waves and few bits are steps by themselves: a click is looked for in what the other voices play.
+    let smooth = song.clone()
+    let hard = false
+    for i in 0..song.instruments.len() {
+        let r = song.instruments[i].recipe.clone()
+        if r.bits > 0.0 || r.hold > 1.0 || r.layers.any({ l => l.kind == .Square }) {
+            smooth.instruments[i].gain = 0.0
+            hard = true
+        }
+    }
+    let heard: Vec<str> = ["", "", "", ""]
+    par.spread(mut heard, 1) { i, mut x => { if i < 2 { x[0] = mixer.analyse(if i == 0 { calm } else { full }).problems() } else if hard { x[0] = mixer.analyse(played(smooth, i == 3)).problems() } } }
+    for i in 0..4u64 { for l in heard[i].trim().split("\n") { if !l.trim().is_empty() && l.contains("CLICKS") == (hard && i > 1) && (i < 2 || l.contains("CLICKS")) { faults.push("${if i % 2 == 0 { "at rest" } else { "in full" }}: ${l.trim()}") } } }
+    .Ok(Tune { song, calm: move calm, full: move full, bytes, loudest, faults })
+}
+/// How loud each voice is alone, against all together.
+fn balance(t: Tune) -> str needs { std.tasks.Tasks } {
+    let each: Vec<f32> = Vec.filled(t.song.voices.len(), 0.0f32)
+    let song = t.song.clone()
+    par.spread(mut each, 1) { i, mut x => { x[0] = played(song.alone(i), song.voices[i].without.is_empty()).loudest() } }
+    let out = "voices alone, against all together:"
+    for i in 0..each.len() {
+        let d = each[i] - t.loudest
+        out.push("\n  ${song.voices[i].name} ${tenths(d)} dB${if each[i] < -100.0 { ": never heard" } else if d < (if song.instruments[i].drum { -32.0 } else { -24.0 }) { ": hardly heard; make it louder or leave it out" } else { "" }}")
+    }
+    out
+}
+fn megabytes(n: u64) -> str { "${tenths(n.to_f32() / 1.0e6)} MB" }
+/// `sound render FILE.tune`: what it is, what stands out, how loud its voices are, a spectrogram and the sound.
+fn tune_told(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    match tune_of(a[2]) {
+        .Err(why) => {
+            say("${a[2]}:\n$why")
+            1
+        }
+        .Ok(t) => {
+            say(t.song.text().trim())
+            say("${tenths(t.calm.loudest())} LUFS at rest, ${tenths(t.full.loudest())} in full (tunes ${tenths(mixer.TUNE_LUFS)}, sounds up to -14, loops up to -21); ${megabytes(t.bytes)} once it plays; ${(t.song.repeats() * 100.0).round().to_u64()} of 100 bars return in a round")
+            say(balance(t))
+            for f in t.faults { say("  ! $f") }
+            save(a[3], mixer.png(mixer.spectrogram(t.full, 960, 360)))
+            if !a[4].is_empty() { save(a[4], mixer.wav_encode(t.full, .Pcm16)) }
+            0
+        }
+    }
+}
+/// The text with this level in it: in the line that is there, or a new one below the name.
+fn levelled(text: str, level: f32) -> str {
+    let line = "level ${tenths(level)}"
+    let had = text.lines().any({ l => l.trim().starts_with("level ") })
+    let out: Vec<str> = []
+    for l in text.lines() {
+        if l.trim().starts_with("level ") { out.push(line.clone()) } else {
+            out.push(l.clone())
+            if !had && l.trim().starts_with("tune ") { out.push(line.clone()) }
+        }
+    }
+    "${std.text.join(out, "\n").trim_end()}\n"
+}
+/// `sound level FILES`: measures, writes the level of tunes, and tells which sounds lie far from their like. The loudness of a sound is its maker's choice, so it is only told.
+fn level_out(names: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let bad = false
+    let all: Vec<Level> = []
+    for n in names {
+        if !n.ends_with(".tune") {
+            match heard(n) {
+                .Ok(c) => all.push(Level { name: n.clone(), loudest: c.loudest(), kind: if c.loop_end > 0 { "loop" } else { "sound" } })
+                .Err(why) => {
+                    say("$n: $why")
+                    bad = true
+                }
+            }
+            continue
+        }
+        let text = read(n)
+        match mixer.Song.parse(text) {
+            .Err(why) => {
+                say("$n:\n$why")
+                bad = true
+            }
+            .Ok(s) => {
+                let song = s.clone()
+                // The limiter at the end of the mixer holds back what is far too loud: a second look finds the rest.
+                for _ in 0..3u64 {
+                    let off = mixer.TUNE_LUFS - played(song, false).loudest().max(played(song, true).loudest())
+                    if off.abs() < 0.05 { break }
+                    song.level = ((song.level + off) * 10.0).round() / 10.0
+                }
+                save(n, std.bytes.of_str(levelled(text, song.level)))
+                say("$n: level ${tenths(song.level)}, was ${tenths(s.level)}")
+            }
+        }
+    }
+    for l in outliers(all) { say(l) }
+    if bad { 1 } else { 0 }
+}
+/// How loud something is at its loudest. `kind`: sound, loop or tune.
+struct Level { name: str, loudest: f32, kind: str }
+/// Which of many are more than 7 dB away from the middle of their kind.
+fn outliers(all: [Level]) -> Vec<str> {
+    let out: Vec<str> = []
+    for kind in ["sound", "loop", "tune"] {
+        let l = [x.loudest for x in all if x.kind == kind]
+        if l.len() < 4 { continue }
+        l.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+        let middle = l[l.len() / 2]
+        for x in all { if x.kind == kind && (x.loudest - middle).abs() > 7.0 { out.push("${x.name} is ${tenths((x.loudest - middle).abs())} dB ${if x.loudest > middle { "louder" } else { "softer" }} than the middle of ${l.len()} ${kind}s (${tenths(middle)} LUFS)") } }
+    }
+    out
+}
