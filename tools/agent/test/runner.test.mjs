@@ -52,8 +52,9 @@ test('a failure is never kept, and what passed beside it is', () => {
 })
 test('a suite that opens a card waits while somebody measures, and everything runs all the same', { skip: process.platform === 'win32' }, () => {
   const lock = join(at, 'build/measuring'), other = spawn('sleep', ['600']); cpSync(join(ROOT, 'tools/card-free.sh'), join(at, 'tools/card-free.sh')); put('tools/test/suites/cards.mjs', `export default { run: ['sh', '-c', '[ ! -e build/measuring ] && echo cards >> ran'], of: ['docs/'], reads: [], guess: 1, card: true }\n`)
-  mkdirSync(lock, { recursive: true }); writeFileSync(join(lock, `me-too.${other.pid}`), ''); const gone = spawn('sh', ['-c', `sleep 3; rm -r '${lock}'`])
-  try { const r = run(['--fresh'], { BONES_CARD_LOCK: lock, BONES_CARD_LOOK: '0.05' }); assert.equal(r.code, 0, r.out); assert.deepEqual(r.ran, ['cards', ...ALL, 'words']); assert.match(r.out, /waiting: me-too\.\d+ measures/) } finally { other.kill(); gone.kill(); rmSync(join(at, 'tools/test/suites/cards.mjs')); rmSync(join(at, 'tools/card-free.sh')); run() }
+  mkdirSync(lock, { recursive: true }); writeFileSync(join(lock, `me-too.${other.pid}`), ''); // Between two looks at the lock the script calls `sleep`, having said that it waits: this one ends the measurement.
+  put('build/bin/sleep', `#!/bin/sh\nrm -rf '${lock}'\n`, 0o755)
+  try { const r = run(['--fresh'], { BONES_CARD_LOCK: lock, PATH: `${join(at, 'build/bin')}:${process.env.PATH}` }); assert.equal(r.code, 0, r.out); assert.deepEqual(r.ran, ['cards', ...ALL, 'words']); assert.match(r.out, /waiting: me-too\.\d+ measures/) } finally { other.kill(); rmSync(join(at, 'build/bin'), { recursive: true }); rmSync(join(at, 'tools/test/suites/cards.mjs')); rmSync(join(at, 'tools/card-free.sh')); run() }
 })
 test('too slow is not wrong: one more try, alone, and the last line says so', () => {
   say('low.pure', 'slow'); let r = run(['--fresh']); assert.equal(r.code, 0, r.out); assert.equal(r.ran.filter(t => t === 'low.pure').length, 2); assert.match(r.out, /too slow beside the others, passed alone: low\.pure/)

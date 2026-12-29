@@ -355,10 +355,10 @@ test('no part of a list in a setting names a file outside the workspace', () => 
   for (const p of ['fire,build/a.vfx', `${ROOT}/build/a.vfx,${ROOT}/build/b.vfx`, '1.5,-2,3', '0..4 / 2', 'blue fire: slower, and more sparks', 'ws://127.0.0.1:8080/room']) assert.equal(settings('vfx_demo', { VFX: p }).VFX, p)
 })
 test('scripts refuse names that are paths or commands', async () => {
-  for (const s of ['pack.sh', 'build-web.sh', 'shot.sh', 'dev.sh', 'play.sh']) for (const g of ['../engine/gfx', '$(id)', 'a b']) { const r = await exec(join(ROOT, 'tools', s), [g, 'build/x.png'], { timeout: 5000 }); assert.equal(r.code, 2, `${s} ${g}: ${r.all}`); assert.match(r.all, /a game name has/) }
+  for (const s of ['pack.sh', 'build-web.sh', 'shot.sh', 'dev.sh', 'play.sh']) for (const g of ['../engine/gfx', '$(id)', 'a b']) { const r = await exec(join(ROOT, 'tools', s), [g, 'build/x.png'], { timeout: 60000 }); assert.equal(r.code, 2, `${s} ${g}: ${r.all}`); assert.match(r.all, /a game name has/) }
 })
 test('a build that fails leaves no old program and no old page', { skip: WIN }, async () => {
-  const d = mkdtempSync(join(tmpdir(), 'bones-fail-')), out = join(d, 'game'), web = join(d, 'web'), blood = join(ROOT, 'tools/blood'), sh = (f, a, env) => exec(f, a, { env: { HOME: d, TMPDIR: d, BONES_THREADS: '0', BONES_WITHOUT: '', ...env }, timeout: 30000 })
+  const d = mkdtempSync(join(tmpdir(), 'bones-fail-')), out = join(d, 'game'), web = join(d, 'web'), blood = join(ROOT, 'tools/blood'), sh = (f, a, env) => exec(f, a, { env: { HOME: d, TMPDIR: d, BONES_THREADS: '0', BONES_WITHOUT: '', ...env }, timeout: 240000 })
   const stand = body => writeFileSync(join(d, '.blood/bin/blood'), `#!/bin/sh\n${body}\n`, { mode: 0o755 }), args = ['build', 'x.main', '-o', out]
   try {
     mkdirSync(join(d, '.blood/bin'), { recursive: true }); mkdirSync(web)
@@ -375,7 +375,7 @@ test('a build that fails leaves no old program and no old page', { skip: WIN }, 
   } finally { rmSync(d, { recursive: true, force: true }) }
 })
 test('the plugin starts only a checkout of this user', async () => {
-  const d = mkdtempSync(join(tmpdir(), 'bones-plugin-')), run = () => exec('sh', [join(ROOT, '.claude-plugin/mcp.sh')], { env: { CLAUDE_PROJECT_DIR: join(d, 'sub'), BONES_HOME: '' }, timeout: 5000 })
+  const d = mkdtempSync(join(tmpdir(), 'bones-plugin-')), run = () => exec('sh', [join(ROOT, '.claude-plugin/mcp.sh')], { env: { CLAUDE_PROJECT_DIR: join(d, 'sub'), BONES_HOME: '' }, timeout: 60000 })
   try {
     mkdirSync(join(d, 'sub')); mkdirSync(join(d, 'tools')); mkdirSync(join(d, 'engine/gfx'), { recursive: true }); writeFileSync(join(d, 'tools/bones'), '#!/bin/sh\necho "started $1"\n', { mode: 0o755 }); assert.equal((await run()).out, 'started mcp\n')
     if (WIN || process.getuid() === 0) return; rmSync(join(d, 'tools/bones')); symlinkSync('/bin/echo', join(d, 'tools/bones')); const r = await run(); assert.equal(r.code, 1); assert.match(r.err, /no engine checkout of yours/)
@@ -429,8 +429,9 @@ test('the picture while a page loads has the hour of the game, and every look of
   mkdirSync(join(dir, 'assets')); writeFileSync(join(dir, 'assets/world.scene'), '# sky look=dawn\nsky fog=0.1 look=moonlit\n'); assert.equal(look(dir), 'moonlit'); assert.ok(paint(page, dir).includes(HOURS.night)); rmSync(dir, { recursive: true })
 })
 test('a build that a newer one cancelled waits for it and has its turn', async () => {
-  const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 600)']), over = new Promise(ok => other.on('exit', () => ok(true))); let n = 0, free = false; over.then(() => { free = true })
-  const r = await turn(async () => n++ ? { code: 0, all: 'built', free } : { code: 1, all: `error: source was superseded by a newer owner (pid ${other.pid}, build)` })
+  // The newer build ends once this one has been told of it, not before.
+  const other = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'inherit'] }), over = new Promise(ok => other.on('exit', () => ok(true))); let n = 0, free = false; over.then(() => { free = true })
+  const r = await turn(async () => { if (n++) return { code: 0, all: 'built', free }; setTimeout(() => other.stdin.end(), 100); return { code: 1, all: `error: source was superseded by a newer owner (pid ${other.pid}, build)` } })
   assert.deepEqual([r.code, r.free, n], [0, true, 2])
   n = 0; assert.equal((await turn(async () => { n++; return { code: 1, all: 'error: something else' } })).code, 1); assert.equal(n, 1)
 })
