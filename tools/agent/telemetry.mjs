@@ -45,10 +45,10 @@ const num = x => !Number.isFinite(x) ? '?' : String(Math.abs(x) >= 100 ? Math.ro
 export function words(path, x) {
   const out = []; for (const [, e] of things(KINDS[path], x)) {
     const f = said(facts(e.attributes)), more = f && ' ' + f
-    if (path === '/v1/logs') out.push(`${time(e.timeUnixNano)}  ${e.severityNumber > 16 ? 'ERROR ' : ''}${nameOf(e)}${more}`)
+    if (path === '/v1/logs') out.push(`${time(e.timeUnixNano)}  ${e.severityNumber > 16 ? 'ERROR ' : ''}${nameOf(e)}${more.replaceAll(` ${nameOf(e)}.`, ' ')}`)
     else if (path === '/v1/traces') out.push(`${time(e.startTimeUnixNano)}  ${e.name} took ${num(Number(BigInt(e.endTimeUnixNano) - BigInt(e.startTimeUnixNano)) / 1e6)} ms${more}`)
     else for (const p of (e.sum ?? e.histogram ?? e.gauge).dataPoints) { const f = said(facts(p.attributes)), n = Number(p.count), s = Spread.of(p)
-      out.push(`${' '.repeat(12)}  ${e.name}${f && ' ' + f} ${e.histogram ? n ? `${n} times: half under ${num(s.at(0.5))}, 95 % under ${num(s.at(0.95))}${p.max === undefined ? '' : `, most ${num(p.max)}`}${unit(e.unit)}` : 'not once' : `${e.sum ? e.sum.aggregationTemporality === 2 ? 'so far ' : '+' : 'now '}${num(point(p))}${unit(e.unit)}`}`) }
+      out.push(`${' '.repeat(12)}  ${e.name}${f && ' ' + f} ${e.histogram ? n ? `${many(n, 'time')}: half under ${num(s.at(0.5))}, 95 % under ${num(s.at(0.95))}${p.max === undefined ? '' : `, most ${num(p.max)}`}${unit(e.unit)}` : 'not once' : `${e.sum ? e.sum.aggregationTemporality === 2 ? 'so far ' : '+' : 'now '}${num(point(p))}${unit(e.unit)}`}`) }
   }
   return out
 }

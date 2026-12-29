@@ -1,7 +1,7 @@
 // node --test tools/agent/test/telemetry.test.mjs: what games tell is taken on this machine alone, checked, said in words and summed up rightly, also from the files of a Collector. No game is built.
 import { test } from 'node:test'; import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'; import { spawn, spawnSync } from 'node:child_process'; import { tmpdir } from 'node:os'; import { join } from 'node:path'
-import { ROOT, alive, sleep } from '../core.mjs'; import { Spread, Sum, faults, report, words } from '../telemetry.mjs'; import { receive } from '../../telemetry.mjs'; import { named } from '../../web-settings.mjs'
+import { ROOT, Session, alive, sleep } from '../core.mjs'; import { Runs, start } from '../link.mjs'; import { tellOption } from '../tell.mjs'; import { Spread, Sum, faults, report, words } from '../telemetry.mjs'; import { receive } from '../../telemetry.mjs'; import { named } from '../../web-settings.mjs'
 import { game } from './letters.mjs'
 
 const summed = (...letters) => { const s = new Sum(); for (const [p, x] of letters) { assert.deepEqual(faults(p, x), []); s.take(p, x) } return s }, one = s => { const l = s.results(); assert.equal(l.length, 1); return l[0] }
@@ -67,3 +67,17 @@ test('a line cut off is told and the others count; a packed file and a missing o
   writeFileSync(join(d, 'z'), Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0, 1, 2, 10, 3])); const z = bones('telemetry', 'read', join(d, 'z')); assert.equal(z.status, 1); assert.match(z.stderr, /packed or no text/); assert.match(bones('telemetry', 'read', join(d, 'none')).stderr, /there is no file/); assert.match(bones('telemetry', 'sum').stderr, /no word "sum"/)
 }))
 test('no link can switch it on, and it is no --env', () => { assert.throws(() => named('web_settings: ["BONES_TELL"]'), /a link may not say BONES_TELL/); const r = bones('run', 'agent_demo', '--env', 'BONES_TELL=http://127.0.0.1:1'); assert.equal(r.status, 1); assert.match(r.stderr, /BONES_TELL is set by the tools/) })
+// A program that stands in for a game: it sends one letter to where BONES_TELL says, and goes on until it is told to end or, with `short`, ends by itself.
+const stand = short => { const a = game('town', { run: 'a' }), [path, x] = a.logs(['died', { level: 3 }]); return `fetch(process.env.BONES_TELL + ${JSON.stringify(path)}, { method: 'POST', headers: { 'content-type': 'application/json' }, body: ${JSON.stringify(JSON.stringify(x))} }).then(r => { ${short ? 'process.exit(0)' : 'setInterval(() => {}, 1000)'} })` }
+const ran = async (short, tell, more = {}, then = () => {}) => {
+  const session = new Session(`test-tell-${process.pid}`), said = [], ops = { run: { args: {}, run: async (ctx, a) => { const p = start(ctx.session, a.game, { exe: process.execPath, args: ['-e', stand(short)], plain: true, env: { BONES_TELL: ctx.tell } }); Runs.keep(ctx.session, p.r); return { text: `${p.r.id} is running` } } } }; tellOption(ops)
+  try { const r = await ops.run.run({ session, signal: AbortSignal.timeout(20000), say: t => said.push(t), ...more }, { game: 'agent_demo', tell }), left = Runs.list(session); await then(left); return { said, ...r, left } } finally { for (const r of Runs.list(session)) Runs.stop(session, r); rmSync(session.dir, { recursive: true, force: true }) }
+}, nix = { skip: process.platform === 'win32' }
+test('--tell stays in front, says what comes, and ends with the game, or ends the game when it is ended itself', nix, async () => {
+  const r = await ran(true, ''); assert.ok(r.said.some(t => /died level=3$/.test(t)), r.said.join('\n')); assert.match(r.text, /agent_demo has ended\. It told 1 letter$/)
+  const stop = new AbortController(), s = []; const e = await ran(false, '', { signal: stop.signal, say: t => { s.push(t); if (/died/.test(t)) stop.abort() } }); assert.match(e.text, /told 1 letter$/); assert.deepEqual(e.left, [])
+})
+test('--tell with a file leaves the game running and fills the file', nix, folder(async d => {
+  const file = join(d, 'deep/out.jsonl'), r = await ran(false, file, {}, async ([run]) => { for (let i = 0; !readFileSync(file, 'utf8') && i < 500; i++) await sleep(20); assert.ok(alive(run.pid)) }); assert.match(r.text, /is running\nwhat it tells goes to .*out\.jsonl/); assert.match(readFileSync(file, 'utf8'), /^\{"resourceLogs".*\}\n$/)
+}))
+test('--tell takes a file only when the next word looks like one', () => { const op = { args: { game: { type: 'string', pos: 0 }, window: { type: 'boolean' } }, run() {} }; tellOption({ run: op }); const v = op.args.tell.value; for (const f of ['out.jsonl', 'build/told', '../x']) assert.ok(v.test(f), f); for (const f of ['my_game', '--window', '']) assert.ok(!v.test(f), f) })

@@ -26,7 +26,7 @@ export function tellOption(ops) {
     if (a.tell === undefined) return run(ctx, a); if (a.crowd !== undefined) throw new Refusal('--tell is for one game, and a crowd has none', 'leave out --crowd'); const file = a.tell && resolve(a.tell), at = file ? await besides(file) : await receive({ port: 0, say: l => { for (const x of l) ctx.say(x) } })
     let r, mine; try { r = await run({ ...ctx, tell: at.url }, a); mine = Runs.list(ctx.session).filter(x => x.game === a.game && x.env.BONES_TELL === at.url).at(-1) } catch (e) { at.close(); throw e }
     if (file) { at.of(mine?.pid ?? 0); return { ...r, text: `${r.text}\nwhat it tells goes to ${a.tell}: bones telemetry read ${a.tell}` } }
-    ctx.say(`${r.text}\nlistening to what it tells; the first letter comes after about 15 s, and Ctrl-C ends the game`)
+    ctx.say(`${r.text}\nlistening to what it tells: a first letter after about 15 s, then one a minute, and the last when the game ends. Ctrl-C ends it`)
     while (mine && alive(mine.pid) && !ctx.signal.aborted) await sleep(100)
     if (mine && alive(mine.pid)) await closed(mine); await sleep(300); if (mine) Runs.stop(ctx.session, mine); at.close()
     return { text: `${a.game} has ended. It told ${at.letters} letter${at.letters === 1 ? '' : 's'}${at.bad ? `, and ${at.bad} that a Collector would not take` : ''}`, ok: !at.bad }

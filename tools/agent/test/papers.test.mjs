@@ -8,11 +8,12 @@ import { dirname, join, normalize } from 'node:path'
 import { ROOT } from '../core.mjs'
 import { OPS } from '../ops.mjs'
 import { webOptions } from '../browser.mjs'
+import { tellOption } from '../tell.mjs'
 import { parse } from '../cli.mjs'
 import { all } from '../api.mjs'
 import * as blood from '../build.mjs'
 
-webOptions(OPS)
+webOptions(OPS); tellOption(OPS)
 const tracked = execFileSync('git', ['ls-files', '-co', '--exclude-standard'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 28 }).split('\n').filter(f => f && existsSync(join(ROOT, f)))
 /// What people read. Not what is told of the past (the change log, notes, finished trials) nor the texts that things are made of.
 export const PAPERS = tracked.filter(f => /\.md$/.test(f) && !/^(CHANGELOG|changes\/|notes\/|site\/|tools\/research\/|trials\/|library\/(models|sculpts))/.test(f) || f === 'docs/llms.txt')
@@ -45,7 +46,7 @@ function words(s) {
 const finds = (what, look) => test(what, () => { const bad = []; for (const f of PAPERS) if (f !== 'UPGRADE.md') for (const c of code(f)) for (const why of look(c, f) ?? []) bad.push(`${f}:${c.at} ${why}`); assert.deepEqual([...new Set(bad)], []) })
 
 // Programs of their own, with options that only they know.
-const OWN = ['record', 'players', 'bench', 'bench_models', 'share', 'measure', 'help', 'mcp', 'version']
+const OWN = ['record', 'players', 'bench', 'bench_models', 'share', 'measure', 'telemetry', 'help', 'mcp', 'version']
 finds('every command of the tools is one, with options that it has', ({ line, kind }) => {
   if (kind === 'blood') return; const bad = []
   for (const m of line.matchAll(/(?:^|[\s(;&])(?:\.\/)?(?:tools\/)?bones ([a-z_]+)(?=\s|$)([^\n]*)/g)) {
