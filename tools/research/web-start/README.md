@@ -1,7 +1,7 @@
 # Does a game start sooner on the real iPhone?
 
 `tools/phone-panel.mjs GAME` puts a panel into a build that says what no tool can look at on a phone: when the picture stood, how many pipelines it waited for, which files were new. It works in builds
-from before and after 0.10 alike.
+from before and after 0.10 alike. The phone has to open it from a secure page (`https`).
 
     # on the building machine: the build of today and that of 0.9 with the same game file as then, each with the panel
     node tools/phone-panel.mjs start_third                                   # build/web/start_third-phone
