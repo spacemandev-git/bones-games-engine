@@ -1,0 +1,108 @@
+namespace realm
+
+// Words that wait for the disk, and bans that cannot hold.
+
+const SOLD: u16 = 40
+/// Sells something in the tick it is told to, and says so when that is safe.
+struct Shop { sells: u32 = 0 }
+impl World for Shop {
+    fn admit(mut w: Shop, mut store: Store, who: Login) -> Result<u32, str> { .Ok(std.bytes.load_u32_le(who.extra, 0)) }
+    fn enter(mut w: Shop, mut s: net.Server, mut store: Store, uid: u32) {}
+    fn leave(mut w: Shop, mut s: net.Server, mut store: Store, uid: u32) {}
+    fn mail(mut w: Shop, mut s: net.Server, mut store: Store, uid: u32, m: net.Mail) {}
+    fn tick(mut w: Shop, mut s: net.Server, mut store: Store, tick: u32) {
+        if w.sells == 0 { return }
+        let _ = store.set("sold", [w.sells.to_u8()])
+        store.tell_safe(5, SOLD, [w.sells.to_u8()])
+        w.sells = 0
+    }
+}
+/// One tick; how often each was told that something is sold.
+fn trade_day(mut g: Gate, mut w: Shop, mut store: Store, mut bots: Vec<Bot>, now: u64) -> Vec<u64> needs { std.tasks.Tasks } {
+    for b in mut bots {
+        let out: Vec<Vec<u8>> = []
+        b.s.flush(now, mut out)
+        for p in move out { g.heard(now, b.from, move p) }
+    }
+    g.step(mut w, mut store, now)
+    g.look(now)
+    g.finish(now)
+    g.door_left = 1 << 60
+    g.door(now)
+    for b in mut bots {
+        for p in g.out { if p.0 == b.from { b.take(now, p.1) } }
+        for v in mut g.guests { if v.from == b.from { for p in std.mem.take(mut v.out) { b.take(now, p) } } }
+    }
+    g.out.clear()
+    [b.told.count({ m => m.call == SOLD }) for b in bots]
+}
+test "`tell_safe`: nobody hears of it before the disk is done, and who came back meanwhile hears it once" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(9, 9), Shop {})
+        let line = Line.new()
+        defer Line.close(move line)
+        let desk = line.desk()
+        let store = Store { rows: std.SecureMap.with_key<str, Row>(std.crypto.SipKey.from_bytes([5u8; 16])), every: 0 }
+        let bots: Vec<Bot> = [Bot.new(g, HOME + 1, 5, 1), Bot.new(g, HOME + 2, 6, 1)]
+        let t: u64 = 1000
+        for _ in 0..6u32 {
+            let _ = trade_day(mut g, mut w, mut store, mut bots, t)
+            t += 50
+        }
+        assert g.inside == 2
+        w.sells = 3
+        for _ in 0..10u32 {
+            assert trade_day(mut g, mut w, mut store, mut bots, t) == [0u64, 0]
+            store.pump(desk, t)
+            t += 50
+        }
+        // The saving thread has it, and is slow. They leave, and come back.
+        assert desk.work.try_recv() is .Ok(j) && j.round == 1 && j.writes.len() == 1
+        bots.push(Bot.new(g, HOME + 3, 5, 1))
+        for _ in 0..6u32 {
+            assert trade_day(mut g, mut w, mut store, mut bots, t) == [0u64, 0, 0]
+            store.pump(desk, t)
+            t += 50
+        }
+        assert desk.back.try_send(.Saved { round: 1, ms: 9 }) is .Ok(_)
+        store.pump(desk, t)
+        for _ in 0..4u32 {
+            let _ = trade_day(mut g, mut w, mut store, mut bots, t)
+            t += 50
+        }
+        assert trade_day(mut g, mut w, mut store, mut bots, t) == [0u64, 0, 1] && store.later.is_empty()
+    }
+}
+test "`tell_safe` in a world that keeps nothing, and with nothing to save, is told with the next step" {
+    let (store, disk) = (blank(), Store { rows: std.SecureMap.with_key<str, Row>(std.crypto.SipKey.from_bytes([5u8; 16])) })
+    let _ = store.set("a", [1])
+    let both = [move store, move disk]
+    for s in mut both {
+        s.tell_safe(1, 7, [1])
+        s.tell_safe(2, 7, [2])
+        assert [m.to for m in s.safe_words()] == [1u32, 2] && s.safe_words().is_empty()
+    }
+}
+test "a ban of a guest keeps out their address when that is asked for, and else says that it does nothing" {
+    let (g, w, store) = (town(9, 9), Inn {}, blank())
+    let who = FIRST_GUEST + 12
+    g.accounts = true
+    g.guests.push(Guest { from: HOME, share: g.share_of(HOME), session: Bot.new(g, HOME, 1, 1).s, uid: who, account: who })
+    g.inside = 1
+    let at = g.guests[0].share
+    // Somebody who is not here, with and without their address.
+    w.wish = [.Ban { uid: who + 1, hours: 1, why: "rude", address: true }, .Ban { uid: 77, hours: 1, why: "rude" }, .Role { uid: who, role: .Admin }]
+    g.grant(mut w, mut store, 1000, 5000)
+    assert g.news.len() == 3 && g.news[0].contains("not here") && g.news[1].contains("77 does nothing") && g.news[2].contains("cannot be made admin") && store.len() == 0
+    g.news.clear()
+    w.wish = [.Ban { uid: who, hours: 1, why: "rude", address: true }]
+    g.grant(mut w, mut store, 1000, 5000)
+    assert g.news.is_empty() && ban_at(store, at) is .Some(b) && b.until == 8600 && g.guests[0].parting != 0
+    g.guests[0].uid = who
+    g.guests[0].parting = 0
+    g.inside = 1
+    w.wish = [.Ban { uid: who, hours: 1, why: "rude" }]
+    g.grant(mut w, mut store, 1000, 5000)
+    // Sent away all the same.
+    assert g.news.len() == 1 && g.news[0].contains("no account") && g.guests[0].parting != 0
+}
