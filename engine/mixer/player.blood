@@ -25,6 +25,9 @@ pub struct Player {
     cursor: u64 = 0
     bar: i64 = -1
     on: [bool; 7] = [false; 7]
+    /// Of a written song: the layers that the game has turned on, and which voices sound in this bar.
+    layers: Vec<str> = []
+    awake: Vec<bool> = []
     hall: Fx
     /// Samples of the score per sample played: another tempo than its own while it meets the next song.
     rate: f64 = 1.0
@@ -93,7 +96,8 @@ fn Player.lay_out(p: Player, z: u64) -> Making {
     let q = p.song.instruments[inst.to_u64()].drum
     // Long enough for the longest note, and its release.
     let hold: f32 = 0.0
-    for s in p.song.sections { for n in s.notes { if n.inst == inst { hold = std.f32.max(hold, n.len) } } }
+    // Of a written song each recording is as long as the notes that use it: a long note in the bass costs nothing in the melody.
+    for s in p.song.sections { for n in s.notes { if n.inst == inst && (p.song.voices.is_empty() || q || zone_key(n.key) == key) { hold = std.f32.max(hold, n.len) } } }
     let secs = hold * 60.0 / p.song.tempo + p.song.instruments[inst.to_u64()].release * 1.5 + 0.1
     let hz = if q { 440.0 * std.f32.exp2((key.to_f32() - 60.0) / 12.0) } else { 440.0 * std.f32.exp2((key.to_f32() - 69.0) / 12.0) }
     Making.new(p.song.instruments[inst.to_u64()].recipe.tuned(hz, secs))
@@ -104,19 +108,19 @@ fn Player.next(p: Player) -> Option<u64> {
     if p.begun is .Some(z) { return .Some(z) }
     for v in p.live { if p.zones[v.zone].data.d.is_empty() { return .Some(v.zone) } }
     if p.missing(p.first(), if p.turn == 0 && !p.bridge { 0 } else { p.cursor }, std.f32.INFINITY) is .Some(z) { return .Some(z) }
-    if p.missing(plan(p.intensity, p.turn), 0, std.f32.INFINITY) is .Some(z) { return .Some(z) }
+    if p.missing(p.song.plan(p.intensity, p.turn), 0, std.f32.INFINITY) is .Some(z) { return .Some(z) }
     for z in 0..p.zones.len() { if p.zones[z].data.d.is_empty() { return .Some(z) } }
     .None
 }
 /// The section that plays, or begins the song.
-fn Player.first(p: Player) -> u64 { if p.turn == 0 && !p.bridge { plan(p.intensity, 0) } else { p.section } }
+fn Player.first(p: Player) -> u64 { if p.turn == 0 && !p.bridge { p.song.plan(p.intensity, 0) } else { p.section } }
 /// The first note of a section from `cursor` to beat `end` that will sound and has no recording yet.
 fn Player.missing(p: Player, section: u64, cursor: u64, end: f32) -> Option<u64> {
     let notes = p.song.sections[section].notes
     for i in cursor..notes.len() {
         let q = notes[i]
         if q.at >= end { break }
-        if p.intensity < p.song.enter[part_index(q.part)] { continue }
+        if !p.opens(q) { continue }
         let z = p.zone(q)
         if z < p.zones.len() && p.zones[z].data.d.is_empty() { return .Some(z) }
     }
@@ -129,7 +133,7 @@ fn Player.stays_out(p: Player) -> bool {
     if p.left == 0 || !p.silent { return false }
     for v in p.live { if p.zones[v.zone].data.d.is_empty() { return true } }
     let (end, whole) = ((p.at.to_f64() / p.beat()).to_f32() + p.song.bar, p.song.sections[p.first()].bars.to_f32() * p.song.bar)
-    p.missing(p.first(), p.cursor, end) is .Some(_) || (end > whole && p.missing(plan(p.intensity, p.turn), 0, end - whole) is .Some(_))
+    p.missing(p.first(), p.cursor, end) is .Some(_) || (end > whole && p.missing(p.song.plan(p.intensity, p.turn), 0, end - whole) is .Some(_))
 }
 /// The recording nearest to a note; their number if its instrument has none.
 fn Player.zone(p: Player, q: Note) -> u64 {
@@ -148,8 +152,14 @@ fn Player.zone(p: Player, q: Note) -> u64 {
 fn plan(intensity: f32, turn: u64) -> u64 {
     if intensity < 0.35 { [0u64, 1, 2][turn % 3] } else if intensity < 0.7 { [0u64, 2, 1, 3][turn % 4] } else { [4u64, 3, 4, 1][turn % 4] }
 }
+fn Song.plan(s: Song, intensity: f32, turn: u64) -> u64 {
+    let n = s.order.len()
+    if n == 0 { plan(intensity, turn) } else if turn < n { s.order[turn] } else { s.order[s.again + (turn - s.again) % (n - s.again)] }
+}
+/// Whether a note's part or voice plays at this intensity, with these layers. Bars ask this once.
+fn Player.opens(p: Player, q: Note) -> bool { if p.song.voices.is_empty() { p.intensity >= p.song.enter[part_index(q.part)] } else { p.song.voices[q.inst.to_u64()].plays(p.intensity, p.layers) } }
 fn Player.enter_section(mut p: Player) {
-    p.section = plan(p.intensity, p.turn)
+    p.section = p.song.plan(p.intensity, p.turn)
     p.turn += 1
     p.at = 0
     p.cursor = 0
@@ -158,14 +168,18 @@ fn Player.enter_section(mut p: Player) {
 /// The section playing, and the bar within it from 0.
 pub fn Player.place(p: Player) -> (str, u32) { (p.song.sections[p.section].name.clone(), std.num.max(p.bar, 0i64).to_u32()) }
 /// Whether a layer sounds in this bar.
-pub fn Player.sounding(p: Player, part: Part) -> bool { p.on[part_index(part)] }
+pub fn Player.sounding(p: Player, part: Part) -> bool {
+    for i in 0..p.awake.len() { if p.awake[i] && p.song.voices[i].part == part { return true } }
+    p.awake.is_empty() && p.on[part_index(part)]
+}
 fn part_index(p: Part) -> u64 { match p { .Pad => 0, .Arp => 1, .Bass => 2, .Lead => 3, .Perc => 4, .Drums => 5, .Counter => 6 } }
 /// Whether a part plays on. Bars decide by intensity; the bar before a new song and songs on their way out have their own rules.
-fn Player.allows(p: Player, part: Part, wait: i64) -> bool {
+fn Player.allows(p: Player, q: Note, wait: i64) -> bool {
+    let part = q.part
     if wait >= p.ends { return false }
     if p.bridge { return part != .Lead && part != .Counter && part != .Arp }
     if wait >= p.thin && (part == .Lead || part == .Counter || !p.near && part != .Drums && part != .Perc) { return false }
-    p.on[part_index(part)]
+    if p.awake.is_empty() { p.on[part_index(part)] } else { p.awake[q.inst.to_u64()] }
 }
 /// Starts a note `wait` samples from now, borrowing the nearest recorded one.
 fn Player.start(mut p: Player, q: Note, wait: u64, beat: f64, cue: bool) {
@@ -174,7 +188,7 @@ fn Player.start(mut p: Player, q: Note, wait: u64, beat: f64, cue: bool) {
     let z = p.zone(q)
     if z == p.zones.len() { return }
     let step = (std.f64.exp2((q.key.to_f64() - p.zones[z].key.to_f64()) / 12.0) * 4294967296.0).to_i64()
-    let g = q.vel * q.vel * p.song.instruments[i].gain * 1.1
+    let g = q.vel * q.vel * p.song.instruments[i].gain * 1.1 * (if p.song.level == 0.0 { 1.0 } else { db(p.song.level) })
     let hold = if drum { std.i64.MAX.to_u64() } else { (q.len.to_f64() * beat).to_u64() }
     let pan = p.song.instruments[i].pan + (q.key.to_f32() - 64.0) * (if drum || q.part == .Bass { 0.0 } else { 0.012 })
     let v = Live { zone: z, step, gl: 0.0, gr: 0.0, wait, left: hold, fall: decay60(p.song.instruments[i].release * 1.6), cue }
@@ -190,7 +204,7 @@ fn Player.start(mut p: Player, q: Note, wait: u64, beat: f64, cue: bool) {
 fn Player.beat(p: Player) -> f64 { 60.0 / p.song.tempo.to_f64() * 48000.0 }
 fn Player.length(p: Player) -> u64 { (p.song.sections[p.section].bars.to_f64() * p.song.bar.to_f64() * p.beat()).to_u64() }
 /// Whether the intensity has moved so far from this section that half of it is enough.
-fn Player.far(p: Player) -> bool { !p.bridge && ((p.intensity >= 0.75 && p.section != 4 && p.section != 3) || (p.intensity < 0.3 && p.section >= 2)) }
+fn Player.far(p: Player) -> bool { !p.bridge && p.song.order.is_empty() && ((p.intensity >= 0.75 && p.section != 4 && p.section != 3) || (p.intensity < 0.3 && p.section >= 2)) }
 /// Plays the next block of music into `l` and `r`, which must be silent. False once a song that was sent away has died down.
 /// While nobody listens (`mute`) only its time goes on, and what is there stays silent.
 fn Player.run(mut p: Player, mute: bool, mut l: [f32], mut r: [f32]) -> bool {
@@ -204,7 +218,7 @@ fn Player.run(mut p: Player, mute: bool, mut l: [f32], mut r: [f32]) -> bool {
     if p.turn == 0 && !p.bridge { p.enter_section() }
     let total = p.length()
     let half = total / 2
-    if p.at >= total || (p.far() && p.at >= half && p.at < half + n) {
+    if p.at >= total && !p.bridge && p.song.once && p.turn >= p.song.order.len() { p.ends = std.num.min(p.ends, 0i64) } else if p.at >= total || (p.far() && p.at >= half && p.at < half + n) {
         p.bridge = false
         p.riser = .None
         p.enter_section()
@@ -229,10 +243,11 @@ fn Player.run(mut p: Player, mute: bool, mut l: [f32], mut r: [f32]) -> bool {
         if bar != p.bar {
             p.bar = bar
             for k in 0..PARTS { p.on[k] = p.intensity >= p.song.enter[k] }
+            p.awake = [v.plays(p.intensity, p.layers) for v in p.song.voices]
         }
         let wait = when - std.num.min(when, p.at)
         if p.rate != 1.0 { wait = (wait.to_f64() / p.rate).to_u64() }
-        if p.allows(q.part, wait.to_i64()) { p.start(q, wait, beat / p.rate, false) }
+        if p.allows(q, wait.to_i64()) { p.start(q, wait, beat / p.rate, false) }
     }
     p.cue(n, beat)
     p.at += ahead
