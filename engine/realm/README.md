@@ -241,6 +241,8 @@ at the same time. Times are mostly waiting for a core; bytes and errors do not s
 A thousand browsers on direct lines took 0.35 of a core, on their WebSockets 0.34, on UDP 0.24. What the line does for them, on a way of 100 ms there and back with 5 % of the packets lost: half of their inputs count
 within 142 ms instead of 267, and nothing stands still ([all of it](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/notes/next/net/line.md)).
 
+`--tell` with 500 players and a Collector on the same machine: 2 to 4 µs a tick in the middle, 24 µs in the worst of 1,060 ticks, in which a letter was written; the processor time of the server was the same with and without (3.7 s in 36 s). Without `--tell` it is one question a tick.
+
 `--snapshot-every 2` saves traffic, not much work: it is not the way to more players. Saving is measured below: a power cut costs about a second, and 1,200 kills at random moments halved no trade.
 
 ## Limits against strangers
