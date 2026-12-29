@@ -12,7 +12,7 @@ const srv = createServer((q, r) => { try { let p = decodeURIComponent(new URL(q.
 await new Promise(r => srv.once('listening', r)); let bad = 0
 const how = phone ? { viewport: { width: 390, height: 664 }, deviceScaleFactor: 1.5, isMobile: true, hasTouch: true } : { viewport: { width: 960, height: 540 } }
 for (const game of games) {
-  const root = join('build/web', game), files = readdirSync(root, { recursive: true }).map(f => join(root, f)).filter(f => statSync(f).isFile() && !f.endsWith('.threads.wasm')), gzip = files.reduce((n, f) => n + gzipSync(readFileSync(f)).length, 0)
+  const root = join('build/web', game), files = readdirSync(root, { recursive: true }).map(f => join(root, f)).filter(f => statSync(f).isFile()), gzip = files.reduce((n, f) => n + gzipSync(readFileSync(f)).length, 0)
   const b = await launch(), p = await (await b.newContext(how)).newPage(), said = []; p.on('console', m => { if (m.type() === 'error' && !m.text().includes('404')) said.push(m.text().slice(0, 200)) }); p.on('pageerror', e => said.push(e.message))
   await everywhere(p, () => { globalThis.took = []; const own = WebAssembly.instantiate; WebAssembly.instantiate = async (...a) => { const i = await own(...a), x = (i.instance ?? i).exports, e = { ...x, bones_frame: g => { const t = performance.now(), r = x.bones_frame(g); took.push(performance.now() - t); return r } }; return i.instance ? { module: i.module, instance: { exports: e } } : { exports: e } } })
   const t0 = Date.now(), at = async n => { await p.waitForFunction(n => window.bones?.frames >= n || document.getElementById('m')?.style.display === 'grid', n, { timeout: 60000, polling: 50 }); return +((Date.now() - t0) / 1000).toFixed(1) }

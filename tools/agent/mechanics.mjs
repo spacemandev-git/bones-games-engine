@@ -1,0 +1,125 @@
+// Rules of games that people describe in everyday words: "I can go back in time after dying", "each room remembers what I broke".
+// Each is one text file in library/mechanics (its README says how one is written); here they are read, found in a sentence, and answered.
+// No model and no network: the same words give the same answer.
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { ROOT, Refusal, nearest } from './core.mjs'
+import { stem as ending } from './idea.mjs'
+
+const DIR = join(ROOT, 'library/mechanics'), FIELDS = ['says', 'not', 'does', 'decide', 'build', 'show', 'with', 'test', 'traits', 'kinds', 'code', 'hear', 'miss']
+/// The longest answer about rules alone, in characters, and the most rules in it.
+export const LIMIT = 2500, MOST = 6
+const DENIES = /(^|[ |=])(no|not|never|without|cant|cannot|dont|nobody|nothing|none|wont|doesnt|isnt|arent)\b/
+const NO = /^(no|not|without|never|dont|cant|cannot|nobody|nothing|none|wont|doesnt|isnt|arent)$/, ARTICLE = /^(a|an|the)$/
+// Buildings are a building: here nobody asks whether it is a thing or a deed.
+const stem = w => ending(w.length > 5 && w.endsWith('ings') ? w.slice(0, -1) : w)
+const cut = t => t.toLowerCase().replace(/['’]/g, '').split(/[^a-z0-9]+/).filter(w => w && !ARTICLE.test(w))
+
+/// A text of `name  value` lines under `# name: title`; a line that begins with spaces goes on with the field above it.
+export function parse(text, file = '') {
+  const lines = text.split(/\r?\n/), head = /^# ([a-z][a-z0-9_]*): (.+)$/.exec(lines[0]); if (!head) throw new Error(`${file}: the first line is "# name: what it is in a few words"`)
+  const e = { name: head[1], title: head[2].trim() }; let at = null
+  for (const [i, l] of lines.slice(1).entries()) {
+    if (!l.trim()) continue
+    const m = /^([a-z]+) +(\S.*)$/.exec(l), more = /^ +(\S.*)$/.exec(l)
+    if (m && FIELDS.includes(m[1])) { at = m[1]; if (e[at]) throw new Error(`${file}:${i + 2}: "${at}" stands twice`); e[at] = [m[2].trim()] } else if (more && at) e[at].push(more[1].trim()); else throw new Error(`${file}:${i + 2}: "${l.slice(0, 40)}" is none of: ${FIELDS.join(', ')}`)
+  }
+  for (const f of ['says', 'does', 'decide', 'build', 'test', 'hear']) if (!e[f]) throw new Error(`${file}: "${f}" is missing`)
+  return e
+}
+let kept
+/// Everything that library/mechanics holds: { all: [entry], words: Map, pairs: [{ a, b, ask }] }.
+export function vocabulary() {
+  if (kept) return kept
+  const files = existsSync(DIR) ? readdirSync(DIR).filter(f => f.endsWith('.txt')).sort() : [], read = f => readFileSync(join(DIR, f), 'utf8'), rows = f => files.includes(f) ? read(f).split(/\r?\n/).filter(l => l && !l.startsWith('#')) : []
+  const words = new Map(rows('words.txt').map(l => { const i = l.indexOf(' '); return [l.slice(0, i), l.slice(i).trim()] }))
+  const pairs = rows('together.txt').map(l => { const m = /^(\w+) \+ (\w+): (.+)$/.exec(l); if (!m) throw new Error(`together.txt: "${l.slice(0, 40)}" is not "trait + trait: question"`); return { a: m[1], b: m[2], ask: m[3] } })
+  const all = files.filter(f => !['words.txt', 'together.txt'].includes(f)).map(f => { const e = parse(read(f), f); if (e.name + '.txt' !== f) throw new Error(`${f} calls itself ${e.name}`); return e })
+  return kept = { all, words, pairs }
+}
+const alternatives = (t, words, from = '') => t.split('|').map(x => x.trim()).filter(Boolean).flatMap(x => {
+  if (x[0] === '$') { const c = x.slice(1); if (!words.has(c) || from.includes(x)) throw new Error(`no words are called ${x}`); return alternatives(words.get(c), words, from + x).map(a => ({ ...a, common: true })) }
+  const exact = x[0] === '='; return [{ parts: cut(exact ? x.slice(1) : x).map(w => exact || NO.test(w) ? { w } : { s: stem(w) }) }]
+})
+const made = new Map()
+/// One line of `says`: groups with a plus between, all of which must stand near each other, in any order; `|` parts what means the same, `$name` is a list of words.txt, `=word` that form alone.
+export function pattern(line, words = vocabulary().words) { if (!made.has(line)) made.set(line, line.split(/ \+ /).map(g => alternatives(g, words))); return made.get(line) }
+/// A text in sentences of words: { w, s, at, part }, `part` counts the commas passed.
+export function sentences(text) {
+  let at = 0
+  return text.split(/[.;!?\n]|\s[-–—]\s/).map(t => t.split(/[,:()]/).flatMap((c, part) => cut(c).map(w => ({ w, s: stem(w), at: at++, part })))).filter(l => l.length)
+}
+const stands = (words, i, parts) => parts.length > 0 && parts.every((p, k) => { const x = words[i + k]; return x && (p.w ? p.w === x.w : p.s === x.s) })
+/// Where all groups of a pattern stand together in a sentence: the words, or null. Nearest first; no word serves two groups, and at most one comma lies between.
+function together(groups, words) {
+  const spots = groups.map(g => g.flatMap(a => words.flatMap((_, i) => stands(words, i, a.parts) ? [{ i, n: a.parts.length, common: a.common }] : []))); if (spots.some(s => !s.length)) return null
+  let best = null, room = 7 + groups.length * 2
+  // The rarest group first, and no way is followed that is already too long.
+  spots.sort((a, b) => a.length - b.length)
+  const go = (k, took, lo, hi) => {
+    if (k === spots.length) { room = hi - lo; best = took; return }
+    for (const s of spots[k]) { const l = Math.min(lo, s.i), h = Math.max(hi, s.i + s.n - 1); if (h - l < room && words[h].part - words[l].part < 2 && !took.some(t => s.i < t.i + t.n && t.i < s.i + s.n)) go(k + 1, [...took, s], l, h) }
+  }
+  go(0, [], Infinity, -1); return best && { words: best.flatMap(s => words.slice(s.i, s.i + s.n)), weight: best.reduce((n, s) => n + (s.common ? 1 : 2) + (s.n - 1), 0) }
+}
+/// The rules a text describes, in the order they were said: [{ ...entry, words, weight }]; `out` are those it rules out ("no rewinding").
+export function find(text) {
+  const { all } = vocabulary(), said = sentences(text), hits = [], out = []
+  for (const e of all) {
+    // A near miss silences its own sentence, not what is said before and after it.
+    const heard = said.filter(s => !e.not?.some(n => together(pattern(n.split(' = ')[0]), s))); let best = null, denied = false
+    for (const line of e.says) for (const s of heard) {
+      const h = together(pattern(line), s); if (!h || best && h.weight <= best.weight) continue
+      // "No rewinding" and "without cards" want none of it; a rule that is made of a "not" ("I can not shoot until …") is meant as it stands.
+      const first = s.indexOf(h.words.reduce((a, b) => a.at < b.at ? a : b))
+      if (!DENIES.test(line) && s.slice(Math.max(0, first - 2), first).some(x => /^(no|without|never)$/.test(x.w))) denied = true; else best = h
+    }
+    if (best) hits.push({ ...e, ...best }); else if (denied) out.push(e.name)
+  }
+  // What rests on some of the words of another, longer find says the same thing with less.
+  const own = hits.filter(a => !hits.some(b => b !== a && b.words.length > a.words.length && a.words.every(x => b.words.some(y => y.at === x.at))))
+  const strong = own.sort((a, b) => b.weight - a.weight).slice(0, MOST), start = h => Math.min(...h.words.map(x => x.at))
+  return { hits: strong.sort((a, b) => start(a) - start(b)), out }
+}
+/// What has to be settled when several rules meet: [{ names, ask }]. What one entry says of another goes before what follows from the traits of both.
+export function meetings(list) {
+  const { pairs } = vocabulary(), out = []
+  for (const [i, a] of list.entries()) for (const b of list.slice(i + 1)) {
+    const said = [[a, b], [b, a]].map(([x, y]) => x.with?.find(l => l.startsWith(y.name + ': '))?.slice(y.name.length + 2)).find(Boolean); if (said) { out.push({ names: [a.name, b.name], ask: said }); continue }
+    const t = e => e.traits?.[0].split(/\s+/) ?? [], p = pairs.find(p => t(a).includes(p.a) && t(b).includes(p.b) || t(a).includes(p.b) && t(b).includes(p.a)); if (p) out.push({ names: [a.name, b.name], ask: p.ask })
+  }
+  return out
+}
+const join1 = l => l.join(' ')
+/// One rule in two lines: how it is built, and what to settle first with what we would take.
+export const brief = e => `- ${e.title} (${e.name}): ${join1(e.build)}\n  Settle: ${e.decide.join(' ')}`
+/// The same in one line: how it begins and the first sentence with a call, or with `n` 1 that sentence alone.
+const calls = (e, n = 2) => { const all = join1(e.build).split(/(?<=[.;]) (?=[A-Z`])/), code = all.find(x => /`[^`]*[.(][^`]*`/.test(x)) ?? all[0]; return `- ${e.title} (${e.name}): ${n > 1 && code !== all[0] ? all[0] + ' ' : ''}${code}` }
+/// Rules and what they ask of each other, as a part of a plan. `room` letters at most: questions go before the second line of a rule.
+export function section(list, room) {
+  if (!list.length) return ''
+  const asks = meetings(list).map(m => `- ${m.names.join(' + ')}: ${m.ask}`), names = list.map(e => e.name).join(' ')
+  const write = (full, some, n) => ['What you asked for, as rules', ...list.map((e, i) => i < full ? brief(e) : calls(e, n)), ...(some ? ['Together, settle first', ...asks.slice(0, some)] : []), `Each with a tested example: bones guide mechanic ${names}`].join('\n')
+  for (const some of [asks.length, 3, 2, 1].filter((n, i, l) => n <= asks.length && l.indexOf(n) === i)) for (let full = list.length; full >= 0; full--) { const t = write(full, some); if (t.length <= room) return t }
+  return write(0, Math.min(1, asks.length), 1)
+}
+/// The answer for a sentence that says rules and no kind of game.
+export function answerRules(found) {
+  const kinds = found.hits.flatMap(e => e.kinds?.[0].split(/\s+/) ?? []), count = k => kinds.filter(x => x === k).length, best = [...new Set(kinds)].sort((a, b) => count(b) - count(a)).slice(0, 3)
+  const foot = `Begin with the rule alone: a struct and a function without pictures, tested by \`bones test\`; then what is seen and heard.${best.length ? ` Starters that suit it: ${best.map(k => '--kind ' + k).join(', ')}.` : ''} A plan of the whole game: say who the player is and from where it is seen`
+  return section(found.hits, LIMIT - foot.length - 1) + '\n' + foot
+}
+/// The file of an entry's example and its code, or null.
+export function example(e) { const f = e.code && join(ROOT, 'games/mechanics', e.code[0] + '.blood'); return f && existsSync(f) ? readFileSync(f, 'utf8').replace(/^namespace mechanics\n+/, '').trimEnd() : null }
+/// All of one rule, with its example.
+export function whole(e, code = true) {
+  const list = (h, l) => l?.length ? [h, ...l.map(x => '- ' + x)] : [], ex = code && example(e)
+  return [`# ${e.name}: ${e.title}`, join1(e.does), '', `Build: ${join1(e.build)}`, ...list('Settle first, with what we would take:', e.decide), ...list('Seen and heard:', e.show), ...list('With other rules:', e.with), `Proved by: ${join1(e.test)}`, ...(e.kinds ? [`Starters that suit it: ${e.kinds[0].split(/\s+/).join(', ')}`] : []),
+    ...(ex ? ['', `A whole example, built and tested with the engine (games/mechanics/${e.code[0]}.blood). It needs \`Dep { name: "rule", caps: [.Scheduler] }\` and \`Dep { name: "logic", caps: [.Scheduler] }\`:`, '```blood', ex, '```'] : [])].join('\n')
+}
+/// `bones guide mechanic`, with names after it or without.
+export function lookup(names) {
+  const { all } = vocabulary(); if (!names.length) return `Rules of games, each with what to settle, how it is built, and a tested example: bones guide mechanic NAME. Or say in a sentence what shall happen: bones guide "each room remembers what I broke"\n${all.map(e => `  ${e.name}: ${e.title}`).join('\n')}`
+  const list = names.map(n => all.find(e => e.name === n) ?? (() => { const near = nearest(n, all.map(e => e.name)); throw new Refusal(`no rule is called "${n}"${near.length ? '; near it: ' + near.join(', ') : ''}`, 'bones guide mechanic lists them all; or say in a sentence what shall happen') })())
+  const asks = meetings(list).map(m => `- ${m.names.join(' + ')}: ${m.ask}`); return [...list.map(e => whole(e)), ...(asks.length ? ['Together, settle first\n' + asks.join('\n')] : [])].join('\n\n')
+}

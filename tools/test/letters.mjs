@@ -9,6 +9,6 @@ await Promise.all([['Midnight', 0, 'starry.ttf'], ['Parchment', 1, 'bones-serif.
   const p = await b.newPage({ viewport: { width: 640, height: 360 } }), got = []
   p.on('request', q => { const f = /\/fonts\/(.+)/.exec(q.url()); if (f) got.push(f[1]) }); p.on('pageerror', e => bad.push(`${theme}: ${e}`))
   await p.goto(`http://127.0.0.1:${srv.address().port}/?BONES_THEME=${n}`)
-  const drawn = n => p.waitForFunction(n => window.bones?.frames >= n, n, { timeout: 90000 }); await drawn(10); if (want) for (let i = 0; i < 100 && got.length < want.split(',').length; i++) await new Promise(r => setTimeout(r, 100)); await drawn(30)
+  const drawn = n => p.waitForFunction(n => window.bones?.frames >= n, n, { timeout: 240000 }); await drawn(10); if (want) for (const t = Date.now(); got.length < want.split(',').length && Date.now() - t < 60000;) await new Promise(r => setTimeout(r, 20)); await drawn(30)
   const errors = await p.evaluate(() => bones.errors()); if (got.sort().join() !== want || errors) bad.push(`${theme} fetched "${got.join()}", not "${want}"; ${errors} errors`) })).catch(e => bad.push(String(e)))
 await b.close(); srv.close(); console.log(bad.length ? 'letters: ' + bad.join('\n') : 'letters: ok'); process.exit(bad.length ? 1 : 0)

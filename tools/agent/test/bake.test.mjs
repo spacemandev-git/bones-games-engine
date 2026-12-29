@@ -7,17 +7,19 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path'
 import { ROOT, exec } from '../core.mjs'
 
+// A busy machine for this test alone: on Linux its program and three that only count share one core. Elsewhere nothing holds a program to a core, so all cores are kept busy.
+const ONE = process.platform === 'linux' ? ['taskset', '-c', /^Cpus_allowed_list:\s*(\d+)/m.exec(readFileSync('/proc/self/status', 'utf8'))[1]] : []
 const bake = async (game, dir, threads) => {
   const out = join(ROOT, 'build/bake-test', dir, game); mkdirSync(out, { recursive: true })
-  const r = await exec(join(ROOT, 'tools/bake.sh'), [`games/${game}/assets`, out], { env: { BLOOD_THREADS: String(threads) } }); assert.equal(r.code, 0, r.all)
+  const [cmd, ...args] = [...dir === 'busy' ? ONE : [], join(ROOT, 'tools/bake.sh'), `games/${game}/assets`, out], r = await exec(cmd, args, { env: { BLOOD_THREADS: String(threads) } }); assert.equal(r.code, 0, r.all)
   return Object.fromEntries(readdirSync(out).sort().map(f => [f, readFileSync(join(out, f))]))
 }
 test('the same scene gives the same bytes on one thread of a busy machine and on many of a quiet one', async () => {
   rmSync(join(ROOT, 'build/bake-test'), { recursive: true, force: true })
   const games = ['start_side', 'start_first'], quiet = []
   for (const g of games) quiet.push(await bake(g, 'quiet', 8))
-  // Twice as many programs as cores: each gets half a core or less, so all takes longer than before.
-  const others = Array.from({ length: cpus().length * 2 }, () => spawn(process.execPath, ['-e', 'const end = Date.now() + 60000; while (Date.now() < end);'], { stdio: 'ignore' }))
+  // It gets a quarter of a core, or half a one, so all takes longer than before.
+  const spin = [process.execPath, '-e', 'const end = Date.now() + 300000; while (Date.now() < end);'], [cmd, ...args] = [...ONE, ...spin], others = Array.from({ length: ONE.length ? 3 : cpus().length * 2 }, () => spawn(cmd, args, { stdio: 'ignore' }))
   try {
     for (const [i, g] of games.entries()) {
       const busy = await bake(g, 'busy', 1), names = Object.keys(busy)

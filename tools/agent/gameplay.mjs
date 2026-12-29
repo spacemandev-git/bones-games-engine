@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, Refusal } from './core.mjs'
 import { clearly } from './idea.mjs'
+import { find, section } from './mechanics.mjs'
 
 export const ideaArg = { type: 'string', about: 'game description in everyday words, for example "a forgiving platformer with heavy hits but no camera shake"' }
 const words = s => s.toLowerCase().replaceAll('a*', 'a star ').replace(/['’]/g, '').replace(/[^a-z0-9]+/g, ' ').trim()
@@ -44,15 +45,16 @@ export function plan(idea) {
   const mixed = hits.findIndex(row => row.name === 'Mixed lighting')
   if (mixed >= 0 && (omit.includes('Baked lighting') || (!hits.some(row => row.name === 'Baked lighting') && !['mixed lighting', 'hybrid lighting'].some(p => has(yes, p))))) hits.splice(mixed, 1)
   const kind = genres.find(([, ...terms]) => terms.some(t => has(yes, t) && !has(no, t)))?.[0] ?? clearly(idea)
-  return { kind, hits, omit }
+  return { kind, hits, omit, rules: find(idea).hits }
 }
 
-export function advice({ kind, hits, omit }, short = false) {
+export function advice({ kind, hits, omit, rules = [] }, short = false) {
   const lines = []
   if (kind) lines.push('Suggested starter  --kind ' + kind)
   if (omit.length) lines.push('Leave out  ' + omit.join(', '))
+  if (rules.length) lines.push(section(rules, 1300))
   if (hits.length) lines.push(...hits.map(t => short ? t.name : t.name + ' — ' + t.how))
-  else if (!omit.length) lines.push('No technique matches. Try a concrete action or browse bones guide gameplay.')
+  else if (!omit.length && !rules.length) lines.push('No technique matches. Try a concrete action or browse bones guide gameplay.')
   return lines.join('\n')
 }
 

@@ -1,0 +1,219 @@
+/// What a scene is made of for whoever needs no picture of it: a server, a tool, a test. `Level` stands things up with the same functions.
+namespace kit
+
+/// The ground of a scene and everything on it that stays where it is, without a window, a graphics card or a `Kit`. A server that opens the
+/// scene of its game has the same land, the same walls and the same ways as every player: `ground.walks().sum() == level.mesh.sum()`.
+/// What scripts move, what physics carries, doors, people and cars are not in it.
+pub struct Ground {
+    /// Every entity with its place and its blocks: `ground.flat.find("start")`.
+    pub flat: scene.Flat
+    /// Heights of the ground, or none when the scene has no `terrain`.
+    pub heights: Option<geo.Heights> = .None
+    /// Ground, walls, houses and trunks for physics. More may be added.
+    pub world: phys.World
+    /// The same for whoever finds a way.
+    pub places: nav.World
+    /// What is wrong with the scene or its files, a sentence each: what cannot be read does not stand here.
+    pub problems: Vec<str> = []
+}
+/// Opens the scene file at `path`; what it names lies in the same folder. `look` is that of the game (`KitDesc.look`): plants without a season ask for it.
+pub fn Ground.open(path: str, look: str = "") -> Ground needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(path)?
+    let dir = std.path.parent(path) ?? ""
+    let libs: Vec<str> = []
+    for n in scene.parse(text, schemas()).includes() { libs.push(std.sys.Fs.read_text(std.path.join(dir, n))?) }
+    Ground.of(text, libs, look) { n => std.sys.Fs.read(std.path.join(dir, n)) ?? [] }
+}
+/// The same from the text of a scene, of the scenes it includes, and from `read`, which gives the bytes of a file or none.
+pub fn Ground.of(text: str, libs: [str], look: str = "", read: |str| -> Vec<u8> from {}) -> Ground needs { std.tasks.Tasks } {
+    let s = schemas()
+    let d = scene.parse(text, s)
+    for t in libs { d.link(scene.parse(t, s)) }
+    let wrong = [p.text() for p in d.problems if !(p.severity is .Note)]
+    let l = Level { world: phys.World.new(), schemas: s.clone(), file: scene.Watch.new(""), path: "", places: nav.World.new(), crowd: nav.Crowd.new(), search: nav.Search.new() }
+    let before = d.flatten(s)
+    // The ground.
+    let (trails, basins, worn): (Vec<Trail>, Vec<Basin>, bool) = ([], [], false)
+    for i in before.items {
+        if i.block("terrain").is_some() { worn = trodden_by_itself(i, s) }
+        if i.block("water") is .Some(w) { basins.push(basin_of(i, w, s)) }
+        if i.block("path") is .Some(p) && !i.tags.contains("plan") { trails.append_move(trails_of(i, p, s)) }
+    }
+    if worn { trails.append_move(ways_between(before, s, basins)) }
+    l.land = land_of(before, s)
+    if l.land.on {
+        let g = l.land.shaped(basins).0
+        l.ground_body = l.world.add(phys.BodyDesc { shape: l.world.heights(g), kind: .Static, ground: geo.GRASS, friction: 0.8 })
+        l.places.ground(g)
+        l.ground = .Some(g)
+    }
+    l.ways = trails
+    l.wets = basins
+    // Models and houses.
+    for i in before.items { for b in i.blocks { if b.word == "model" && !l.props.any({ p => p.key == prop_key(b) }) {
+        l.props.push(solid_prop(b, read) catch { model.Bad { text: why } => {
+            wrong.push(if why.starts_with(b.raw("file")) { why } else { "${b.raw("file")}: $why" })
+            continue
+        } })
+    } } }
+    let (land, map) = (l.land, l.ground.clone())
+    let boxes: Vec<(str, math.Aabb)> = [(p.key.clone(), p.box) for p in l.props]
+    meet(mut l.homes, before, s)
+    for q in l.homes { boxes.push((q.text.clone(), q.footing.box)) }
+    let bad: Vec<scene.Problem> = []
+    let _ = d.resolve(s, { m => box_of(boxes, m) }, { x, z => height_of(map, land, x, z) }, mut bad)
+    let b = d.build(s, { m => box_of(boxes, m) }, { x, z => height_of(map, land, x, z) })
+    furnish(mut b, l.homes)
+    for p in b.flat.problems { bad.push(p.clone()) }
+    for p in bad { if p.severity is .Error { wrong.push(p.text()) } }
+    // What stands on it.
+    for i in b.flat.items { if i.block("terrain").is_some() { if i.block("vary") is .Some(v) { l.habit = habit(v, s) } } }
+    let carried = l.find_movers(b.flat)
+    for n in 0..b.flat.items.len() { if l.stand_up(b, n.to_u32(), carried[n] >= 0) is .Some(why) { wrong.push(why) } }
+    l.world.refresh()
+    if l.ground is .Some(g) && held.woods() {
+        let q = sowing(b.flat, s, l.land.size, l.ways, season_in(b.flat, look))
+        q.plan.damp = damp_of(g, l.wets)
+        for w in q.wrong { wrong.push(w.clone()) }
+        if !q.plan.rules.is_empty() {
+            let no = q.plan.problem(g)
+            if no.is_empty() { l.stand_trunks(l.scattered(q, g).0, q) } else { wrong.push("plants: $no") }
+        }
+    }
+    Ground { flat: b.flat.clone(), heights: l.ground.clone(), world: l.world.clone(), places: l.places.clone(), problems: wrong }
+}
+/// Height of the ground in metres; 0 where the scene has none.
+pub fn Ground.height(g: Ground, x: f32, z: f32) -> f32 { if g.heights is .Some(h) { h.height(x, z) } else { 0.0 } }
+/// Where one can walk, as finely as `Level.mesh`.
+pub fn Ground.walks(g: Ground) -> nav.Mesh needs { std.tasks.Tasks } { nav.Mesh.bake(g.places, WALKS) }
+
+/// What a model is for physics: its hulls and its box, without a look.
+fn solid_prop(b: scene.Block, read: |str| -> Vec<u8> from {}) -> Prop needs { std.tasks.Tasks } fails { model.Bad } {
+    let (file, key) = (b.raw("file").to_owned(), prop_key(b))
+    let bytes = read(file)
+    if bytes.is_empty() { fail model.Bad { text: "$file cannot be read" } }
+    if file.ends_with(".txt") {
+        let files = recipe_files(b, read)
+        let art = model.choice_of([model.File { name: n.clone(), bytes: read(n) } for n in model.style_files(files)])?
+        let q = model.build_files(file, files, b.raw("with").to_owned(), art)?
+        return Prop { key, model: NONE, hulls: q.hulls(HULL), box: q.bounds() }
+    }
+    let sides: Vec<gltf.File> = if fbx(file) { [gltf.File { name: w.clone(), bytes: read(beside(file, w)) } for w in gltf.depends_any(file, bytes) ?? []] } else { [] }
+    let m = (gltf.read_any(file, bytes, gltf.Options { files: sides, textures: false }) catch { gltf.Error { message } => fail model.Bad { text: "$file cannot be read: $message" } }).model
+    gltf.turn(mut m)
+    if b.has("part") { m = gltf.part(m, b.raw("part").to_owned()) catch { gltf.Error { message } => fail model.Bad { text: "$file: $message" } } }
+    let hulls = gltf.baked(m)
+    let box = hulls[0].bounds()
+    for q in hulls { box = math.Aabb { min: box.min.min(q.bounds().min), max: box.max.max(q.bounds().max) } }
+    Prop { key, model: NONE, hulls, box }
+}
+/// Stands up what entity `n` bumps into, as far as it stays where it is. Says what keeps it from standing.
+fn Level.stand_up(mut l: Level, b: scene.Built, n: u32, carried: bool) -> Option<str> {
+    let i = b.flat.items[n.to_u64()]
+    if b.flat.tagged(n, "stock") { return .None }
+    let ghost = i.block("pickup").is_some() || b.flat.tagged(n, "ghost")
+    let (parts, t): (Vec<(u32, math.Vec3, math.Quat)>, Thing) = ([], Thing { id: i.id.clone() })
+    let range = b.solids.range(n)
+    if !ghost { for q in range.0..range.1 {
+        let o = b.solids.all[q]
+        let g = i.blocks[o.block.to_u64()]
+        if g.word != "model" {
+            l.stand_solid(o, !carried && !b.flat.tagged(n, "soft"), mut parts, mut t.nav)
+            continue
+        }
+        for p in 0..l.props.len() { if l.props[p].key == prop_key(g) {
+            let (at, own) = l.prop_at(i, g, n, o.block, range.1 - range.0 == 1)
+            l.stand_prop(p, at, own.2, !carried && i.block("body").is_none(), mut parts, mut t.nav)
+        } }
+    } }
+    let stays = if i.block("body") is .Some(g) { l.schemas.value(g, "kind") != "dynamic" && l.schemas.value(g, "kind") != "kinematic" } else { true }
+    if stays && !carried { l.give_body(mut t, i, parts, false) }
+    let .Some(g) = i.block("building") else { return .None }
+    let h = house_of(g, l.schemas)
+    let bad = h.problem()
+    if !bad.is_empty() { return .Some("${i.name}: $bad") }
+    let breaks = l.schemas.value(g, "breaks")
+    if breaks != "no" && !carried {
+        l.stand_walls(mut t, i, h, breaks == "open")
+        for w in walls_of(h, breaks == "open") {
+            let (pos, rot, _) = split(i.world.mul(math.Mat4.from_translation(w.0)))
+            let _ = l.world.add(phys.BodyDesc { shape: l.world.box(w.1.scale(2.0)), kind: .Static, pos, rot })
+        }
+        return .None
+    }
+    let (pos, rot, _) = split(math.Mat4.from_translation(math.Vec3.new(0.0, SILL, 0.0)).mul(i.world))
+    l.stand_house(mut t, h.build(), pos, rot)
+    .None
+}
+
+// What `Level` and `Ground` both stand up.
+
+/// Where a model stands, and how this copy differs from the others.
+fn Level.prop_at(l: Level, i: scene.Item, g: scene.Block, n: u32, block: u32, alone: bool) -> (math.Mat4, (math.Mat4, math.Vec4, f32)) {
+    let s = l.schemas
+    let at = i.world.mul(scene.trs(s.vec(g, "offset"), s.vec(g, "rot"), math.Vec3.ONE))
+    let own = varied(if i.block("vary") is .Some(v) { habit(v, s) } else { l.habit }, alone && grows(g.raw("file")), n, block, at)
+    (at.mul(own.0), own)
+}
+/// The hulls of model `p` at `at`, `by` times as large as others of its kind; with `ways` people walk round it.
+fn Level.stand_prop(mut l: Level, p: u64, at: math.Mat4, by: f32, ways: bool, mut parts: Vec<(u32, math.Vec3, math.Quat)>, mut nav: Vec<u32>) {
+    let ((pos, rot, size), key) = (split(at), l.props[p].key.clone())
+    for h in 0..l.props[p].hulls.len() {
+        let name = "$key#$h ${scene.vec3_text(size)}"
+        let shape = l.shapes.get_cloned(name) ?? l.hull_for("$key#$h", l.props[p].hulls[h], size, by)
+        if shape == NONE { continue }
+        l.shapes.insert(name, shape)
+        parts.push((shape, pos, rot))
+        if ways { nav.push(l.places.add(scaled(l.props[p].hulls[h], size), math.Mat4.from_rotation_translation(rot, pos))) }
+    }
+}
+fn Level.stand_solid(mut l: Level, o: scene.Solid, ways: bool, mut parts: Vec<(u32, math.Vec3, math.Quat)>, mut nav: Vec<u32>) {
+    parts.push(l.solid_body(o.kind, o.unit))
+    if ways { nav.push(l.places.add(o.kind.mesh(split(o.unit).2, 10), o.unit)) }
+}
+fn Level.stand_house(mut l: Level, mut t: Thing, q: town.Town, pos: math.Vec3, rot: math.Quat) {
+    for x in q.solids {
+        let (at, turn) = (pos.add(rot.mul_vec3(x.pos)), rot.mul(x.rot))
+        let id = l.world.add(phys.BodyDesc { shape: l.world.box(x.half.scale(2.0)), kind: .Static, pos: at, rot: turn, ground: x.ground })
+        t.fixed.push((id, at, turn))
+    }
+    for n in rooms_of(mut l.places, q, pos, rot) { t.nav.push(n) }
+    // Roofs: balls roll off them, and cameras stay outside.
+    for x in q.hulls { if l.world.hull(x) is .Some(shape) {
+        let id = l.world.add(phys.BodyDesc { shape, kind: .Static, pos, rot, ground: geo.WOOD })
+        t.fixed.push((id, pos, rot))
+    } }
+}
+/// The walls of a house that breaks, for whoever finds a way.
+fn Level.stand_walls(mut l: Level, mut t: Thing, i: scene.Item, h: town.House, open: bool) {
+    for b in walls_of(h, open) { t.walls.push((l.places.add(geo.box(b.1.scale(2.0)), i.world.mul(math.Mat4.from_translation(b.0))), i.world.transform_point3(b.0.sub(math.Vec3.new(0.0, b.1.y, 0.0))))) }
+}
+/// Where the plants of `q` stand, and how many found their place taken.
+fn Level.scattered(l: Level, q: Sowing, g: geo.Heights) -> (foliage.Scatter, u64) needs { std.tasks.Tasks } {
+    let s = foliage.Scatter.new(q.plan.clone(), g)
+    let off = [p.id for p in s.plants if l.in_the_way(p, q.plan.kinds[p.species.to_u64()])]
+    for id in off { let _ = s.remove(id) }
+    (s, off.len())
+}
+/// Trunks stop people, cars and whoever finds a way.
+fn Level.stand_trunks(mut l: Level, s: foliage.Scatter, q: Sowing) {
+    let posts = geo.Mesh { name: "trunks" }
+    for p in s.plants {
+        let d = q.plan.kinds[p.species.to_u64()]
+        let r = d.trunk * p.scale
+        if p.scale <= 0.0 || r < TWIG || p.id >> 28 >= q.solid.len().to_u32() || !q.solid[(p.id >> 28).to_u64()] { continue }
+        // Rounded, so that hundreds of trees share a few shapes.
+        let (wide, tall) = ((r * 25.0).ceil() / 25.0, (d.height * p.scale * 0.8).clamp(1.0, 12.0).round())
+        l.trunks.push(l.world.add(phys.BodyDesc { shape: l.world.capsule(wide, tall.max(wide * 2.0 + 0.1)), kind: .Static, pos: p.pos.add(math.Vec3.new(0.0, tall * 0.5, 0.0)) }))
+        let b = geo.box(math.Vec3.new(wide * 1.8, 2.4, wide * 1.8))
+        for v in 0..b.vertex_count() {
+            b.pos[v * 3] += p.pos.x
+            b.pos[v * 3 + 1] += p.pos.y + 0.9
+            b.pos[v * 3 + 2] += p.pos.z
+        }
+        posts = fused(move posts, b)
+    }
+    if posts.idx.is_empty() { return }
+    l.grove_shape = l.places.add(posts, math.Mat4.IDENTITY)
+    l.world.refresh()
+}

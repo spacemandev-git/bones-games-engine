@@ -1,0 +1,3 @@
+### Added
+- `tools/bones guide "each room remembers what I broke"`: rules in everyday words. Nineteen of them, from turning back time to secret votes, are understood in a sentence, alone or inside the idea of a whole game: how each is built, what to settle first with what we would take, and what two of them ask of each other. `bones guide mechanic NAME` prints one with a tested example; `bones new --idea` answers with them, too.
+- `rule`, a package: the cores that such rules need and the engine lacked, as plain data to save and test: `Past`, `Echo`, `Pace`, `Turns`, `Rooms`, `Marks`, `Meter`, `Luck`, `Deck`, `Offer`, `Stock`, `Standing`, `Yard`, `Larder`, `Wear`, `Ballot`.
