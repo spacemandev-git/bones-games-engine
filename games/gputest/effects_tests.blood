@@ -1,0 +1,71 @@
+namespace gputest
+
+// Effects in the hands of the kit: what fades out softly in a frame of one pass, and what hangs on something that moves.
+
+const DUSTY: u32 = 256
+/// How far the eye turns and somebody runs from one picture to the next.
+@derive(Copy) struct Dusty { turn: f32 = 0.0, run: f32 = 0.0, feet: bool = false }
+const CLOUDS: str = "effect clouds\nloop yes\nlayer a sprites\n burst 60\n life 9999\n shape disc 3\n offset 0 0.25 0\n look dust\n size 0.5..0.7\n soft 0.5\n lit 0\n alpha 0.8\n color #ffffff\n"
+/// Dust close about two legs.
+const FEET: str = "effect feet\nloop yes\nlayer a sprites\n burst 40\n life 9999\n shape box 0.5 0.12 0.12\n offset 0 0.25 0\n look dust\n size 0.12..0.2\n soft 0.1\n lit 0\n alpha 0.9\n color #ffffff\n"
+/// The last of a few pictures of each, and how many passes that took.
+fn swept(all: [Dusty]) -> Vec<(Vec<u8>, u32)> needs { rhi.Host, plat.Plat } {
+    let k = kit.Kit.open(kit.KitDesc { title: "t", sky: false, mouse_look: false, pause_away: false })
+    k.quality.hold(2)
+    k.frame.post = gfx.Post { bloom: 0.0, fxaa: false, sharpen: 0.0, ao: 0.85, ..gfx.Post.STILL }
+    k.add_effect("clouds", vfx.parse(CLOUDS).effect)
+    k.add_effect("feet", vfx.parse(FEET).effect)
+    let floor = k.batch.add_mesh(geo.box(math.Vec3.new(60.0, 1.0, 60.0)), geo.Material { rough: 1.0, albedo: math.Vec3.new(0.1, 0.13, 0.08) })
+    let leg = k.batch.add_mesh(geo.box(math.Vec3.new(0.14, 1.8, 0.14)), geo.Material { rough: 0.7, albedo: math.Vec3.new(0.5, 0.1, 0.05) })
+    k.ready()
+    k.menu = .Play
+    k.agent.prof.on = true
+    let out: Vec<(Vec<u8>, u32)> = []
+    for x in all {
+        k.fx.clear()
+        let _ = k.burst(if x.feet { "feet" } else { "clouds" }, math.Vec3.ZERO)
+        let n: u32 = 0
+        for i in 0..24u32 {
+            let before = k.agent.prof.passes()
+            assert k.begin()
+            while k.tick() {}
+            let back = 23.0 - i.to_f32()
+            k.batch.push(floor, math.Mat4.from_translation(math.Vec3.new(0.0, -0.5, 0.0)))
+            for side in [-0.12f32, 0.12] { k.batch.push(leg, math.Mat4.from_translation(math.Vec3.new(side - x.run * back, 0.9, 0.0))) }
+            k.view = seq.View { eye: math.Vec3.new(0.0, 1.3, if x.feet { 5.0 } else { 4.0 }), rot: math.Quat.from_rotation_y(x.turn * back).mul(math.Quat.from_rotation_x(if x.feet { -0.2 } else { -0.2 })) }
+            k.show()
+            n = k.agent.prof.passes() - before
+        }
+        out.push((rhi.read_pixels(rhi.SCREEN, DUSTY, DUSTY, true), n))
+    }
+    assert rhi.take_error() == ""
+    out
+}
+/// Pixels where the first picture has less of the white smoke than the second.
+fn lacks(a: [u8], b: [u8]) -> u32 {
+    let n: u32 = 0
+    for i in 0..a.len() / 4 { if a[i * 4 + 2].to_u32() + 25 < b[i * 4 + 2].to_u32() { n += 1 } }
+    n
+}
+test "smoke fades before the ground as softly in one pass as in two while the eye turns and somebody runs through" {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
+        assert plat.Plat.open("test", DUSTY, DUSTY, 1) == 0
+        let all = [Dusty {}, Dusty { turn: 0.07 }, Dusty { turn: -0.07 }, Dusty { feet: true }, Dusty { feet: true, run: 0.1 }]
+        let one = swept(all)
+        // From here on a shader of the game reads the finished scene, so every frame has its late pass.
+        let s = rhi.shader("${gfx.PRELUDE}@group(1) @binding(0) var<storage, read_write> out: vec4f;\n@compute @workgroup_size(1) fn main() { out = textureLoad(bones_scene_color, vec2i(0), 0); }")
+        let f = gfx.Frame.new()
+        let _ = rhi.compute(s, "main", [f.layout, rhi.layout([rhi.Slot.storage(0, rhi.COMPUTE)])])
+        let two = swept(all)
+        let (off, lack): (Vec<u32>, Vec<u32>) = ([], [])
+        for i in 0..all.len() {
+            assert one[i].1 < two[i].1
+            off.push(apart(one[i].0, two[i].0, 12))
+            lack.push(lacks(one[i].0, two[i].0))
+        }
+        app.log("pixels that differ: $off, that lack smoke: $lack")
+        // What still differs is the rim of things, for the depth of the last picture is half as fine.
+        for i in 1..3u64 { assert off[i] < off[0] * 2 + 100 }
+        assert lack[4] < lack[3] + 20
+    }
+}
