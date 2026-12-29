@@ -44,7 +44,7 @@ export function told({ idle, run, won, defeats, quiet, keys, sounds, has }) {
   if (keys.length) add(`no answer to ${keys.map(c => `"${c.name}" (${keyName(c.key)})`).join(', ')}: it works, but nothing is heard or sprayed`, '`k.hear_at(name, feet)` and `k.hit("light", kit.Hit { pos })` in the tick of the press, also when it is refused')
   if (sounds < 3) add(`${sounds ? `${sounds} sound${sounds > 1 ? 's' : ''}` : 'no sound'} in the whole round`, 'Finding, losing, danger that comes near and the end each want their own')
   if (!has.best) add('no number is kept to beat', '`logic.save("best", best, 1)`, and the last screen names it: bones guide third end')
-  if (!has.luck) add('every round is the same', '`logic.Rng.new(k.seed, "places")` for where things stand or who comes; not needed where levels follow each other')
+  if (!has.luck) add('every round is the same', '`logic.Rng.new(k.seed, "places")` for where things stand or who comes; not needed on a race track or where levels follow each other')
   return out
 }
 /// Watches the game that `w` plays; at most `most` ms of the clock. `base` is where play begins, `best` the run that won.
