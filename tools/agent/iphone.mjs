@@ -16,18 +16,18 @@ export function onPhone(t) {
   if (/explicitly trusted|invalid code signature/i.test(t)) return 'on the phone, once for your developer account, and with internet: Settings, General, VPN & Device Management, your name under Developer App, Trust'
   if (/automation mode|UI Automation|not authorized for performing UI testing/i.test(t)) return 'on the phone: Settings, Developer, Enable UI Automation, on. If it asks for the passcode, type it and run this again'
   if (/\bLocked\b|could not be, unlocked|is locked|passcode/i.test(t)) return 'unlock the phone, and leave it unlocked while you try things'
-  if (/RSD device|took longer than|connection was (interrupted|invalidated)/i.test(t)) return 'Xcode has lost the phone, as it does now and then: pull the cable, plug it in again, unlock the phone and run this again'
+  if (/RSD device|took longer than|connection was (interrupted|invalidated)/i.test(t)) return 'Xcode has lost the phone, as it does now and then, most often right after a game was stopped: wait half a minute and run this again. Only if that does not help, pull the cable, plug it in again, unlock the phone and run this again'
   return null
 }
 /// Runs one of Xcode's programs. One that never comes back is stopped, and what helps then is said.
 const ran = async (cmd, args, o) => { try { return await exec(cmd, args, o) } catch (e) { const todo = e.refusal && onPhone(e.message); throw todo ? new Refusal('the phone does not answer Xcode', todo) : e } }
 const devicectl = async (x, args, o = {}) => { // its words are for people; what it says for programs goes into a file
-  const dir = mkdtempSync(join(tmpdir(), 'bones-')), f = join(dir, 'a.json')
-  try { const r = await ran('/usr/bin/xcrun', ['devicectl', '--quiet', '--json-output', f, ...args], { timeout: args.includes('install') ? 180000 : 30000, signal: o.signal, env: x.env }); if (r.code && !o.may) throw new Refusal(`the phone: ${args.slice(0, 3).join(' ')} failed\n${r.all.trim().split('\n').slice(0, 6).join('\n')}`, onPhone(r.all) ?? 'look whether it is on the cable, unlocked and on: tools/bones phone check GAME --system ios'); try { return JSON.parse(readFileSync(f, 'utf8')).result } catch { return null } } finally { rmSync(dir, { recursive: true, force: true }) }
+  const dir = mkdtempSync(join(tmpdir(), 'bones-')), f = join(dir, 'a.json'), long = args.includes('install'), slow = setTimeout(() => o.ctx?.progress?.(`the phone has not answered Xcode yet: ${long ? 'this waits up to three minutes' : 'right after a stop it often takes half a minute, so this waits up to a minute'}`), long ? 60000 : 10000)
+  try { const r = await ran('/usr/bin/xcrun', ['devicectl', '--quiet', '--json-output', f, ...args], { timeout: long ? 180000 : 60000, signal: o.ctx?.signal, env: x.env }); if (r.code && !o.may) throw new Refusal(`the phone: ${args.slice(0, 3).join(' ')} failed\n${r.all.trim().split('\n').slice(0, 6).join('\n')}`, onPhone(r.all) ?? 'look whether it is on the cable, unlocked and on: tools/bones phone check GAME --system ios'); try { return JSON.parse(readFileSync(f, 'utf8')).result } catch { return null } } finally { clearTimeout(slow); rmSync(dir, { recursive: true, force: true }) }
 }
 /// The phones in what `devicectl list devices` tells, those that are there: { udid, own (what its owner calls it), name (what we call it), model, os, paired, developer }.
 export const read = l => (l?.devices ?? []).filter(d => /^(iOS|iPadOS)$/.test(d.hardwareProperties?.platform) && d.hardwareProperties.reality !== 'virtual' && d.connectionProperties?.transportType === 'wired').map(({ hardwareProperties: h, deviceProperties: p, connectionProperties: c }) => ({ udid: h.udid, own: p.name, model: h.marketingName ?? h.productType, os: p.osVersionNumber, paired: c.pairingState === 'paired', developer: p.developerModeStatus === 'enabled' })).map((d, i, all) => ({ ...d, name: hide(called(d.udid, all), d.udid, d.own) }))
-export const phones = async (x, ctx) => read(await devicectl(x, ['list', 'devices'], { signal: ctx?.signal, may: true }))
+export const phones = async (x, ctx) => read(await devicectl(x, ['list', 'devices'], { ctx, may: true }))
 /// The phone that `name` means: our name for it, its own one or its number, or "phone" for the only one. Not its model, for a simulator is called so. Undefined when it is none, so that a simulator may be meant.
 export function pick(all, name) {
   if (name !== 'phone') return all.find(d => [d.udid, d.own, d.name].some(n => n?.toLowerCase() === name.toLowerCase()))
@@ -39,16 +39,16 @@ export const lacking = d => !d.paired ? onPhone('not paired') : !d.developer ? o
 export const fit = d => { const todo = lacking(d); if (todo) throw new Refusal(`${d.name} (${d.model}) is not ready for apps to try`, todo); return d }
 
 /// Refuses while the phone is locked with a passcode: iOS then starts no app, and a build before that would be waited for in vain. Asleep without a passcode it may be: a start wakes it.
-export async function open(ctx, x, d) { if ((await devicectl(x, ['device', 'info', 'lockState', '--device', d.udid], { signal: ctx.signal, may: true }))?.passcodeRequired) throw new Refusal(`${d.name} is locked`, `${onPhone('is locked')}. Between two starts it locks itself again. A phone for trying only may do without a passcode: then it may sleep, and a start wakes it`) }
+export async function open(ctx, x, d) { if ((await devicectl(x, ['device', 'info', 'lockState', '--device', d.udid], { ctx, may: true }))?.passcodeRequired) throw new Refusal(`${d.name} is locked`, `${onPhone('is locked')}. Between two starts it locks itself again. A phone for trying only may do without a passcode: then it may sleep, and a start wakes it`) }
 /// Brings a game that runs to the front as it is. This wakes a phone that sleeps, and takes it past a lock screen without a passcode.
-export const wake = (ctx, x, d, id) => devicectl(x, ['device', 'process', 'launch', '--device', d.udid, id], { signal: ctx.signal })
+export const wake = (ctx, x, d, id) => devicectl(x, ['device', 'process', 'launch', '--device', d.udid, id], { ctx })
 /// Puts an app on the phone and gives its place there (`at`).
-export const install = async (ctx, x, d, app, id) => place((await devicectl(x, ['device', 'install', 'app', '--device', d.udid, app], { signal: ctx.signal }))?.installedApplications?.find(p => p.bundleID === id)?.installationURL) ?? at(ctx, x, d, id)
+export const install = async (ctx, x, d, app, id) => place((await devicectl(x, ['device', 'install', 'app', '--device', d.udid, app], { ctx }))?.installedApplications?.find(p => p.bundleID === id)?.installationURL) ?? at(ctx, x, d, id)
 /// Copies a folder into the own folder of an app that is there to be tried.
-export const copy = (ctx, x, d, id, from, to) => devicectl(x, ['device', 'copy', 'to', '--device', d.udid, '--domain-type', 'appDataContainer', '--domain-identifier', id, '--source', from, '--destination', to], { signal: ctx.signal })
+export const copy = (ctx, x, d, id, from, to) => devicectl(x, ['device', 'copy', 'to', '--device', d.udid, '--domain-type', 'appDataContainer', '--domain-identifier', id, '--source', from, '--destination', to], { ctx })
 /// The number of the running game on the phone, or undefined.
-export async function pid(ctx, x, d, app) { const l = await devicectl(x, ['device', 'info', 'processes', '--device', d.udid], { signal: ctx.signal }); return l?.runningProcesses?.find(p => p.executable?.includes(`/${app}.app/${app}`))?.processIdentifier }
-export async function end(ctx, x, d, app) { const n = await pid(ctx, x, d, app); if (n) await devicectl(x, ['device', 'process', 'terminate', '--kill', '--device', d.udid, '--pid', String(n)], { signal: ctx.signal, may: true }); return !!n }
+export async function pid(ctx, x, d, app) { const l = await devicectl(x, ['device', 'info', 'processes', '--device', d.udid], { ctx }); return l?.runningProcesses?.find(p => p.executable?.includes(`/${app}.app/${app}`))?.processIdentifier }
+export async function end(ctx, x, d, app) { const n = await pid(ctx, x, d, app); if (n) await devicectl(x, ['device', 'process', 'terminate', '--kill', '--device', d.udid, '--pid', String(n)], { ctx, may: true }); return !!n }
 
 // ---- fingers and pictures
 /// Whether a play needs the glass: the link of a simulator knows a tap and keys, but none of these.
@@ -106,11 +106,11 @@ export async function show(ctx, x, d, { url, port, secret, turn, safari }, sign)
   await open(ctx, x, d); const { file, key } = await own(ctx, x, d, 'page', sign), there = await at(ctx, x, d, PAGES), mark = join(file, '../on-the-phone'), now = `${key} ${there}`
   if (!there || !existsSync(mark) || readFileSync(mark, 'utf8') !== now) { writeFileSync(mark, `${key} ${await install(ctx, x, d, file, PAGES)}`) }
   const set = { BONES_PAGE: safari ? '' : url, BONES_PAGE_PORT: port, BONES_PAGE_SECRET: secret, BONES_PAGE_TURN: turn }, env = { ...x.env, ...Object.fromEntries(Object.entries(set).map(([k, v]) => ['DEVICECTL_CHILD_' + k, String(v)])) }
-  await devicectl({ env }, ['device', 'process', 'launch', '--terminate-existing', '--device', d.udid, PAGES], { signal: ctx.signal }); if (safari) await devicectl(x, ['device', 'process', 'launch', '--device', d.udid, '--payload-url', url, SAFARI], { signal: ctx.signal })
+  await devicectl({ env }, ['device', 'process', 'launch', '--terminate-existing', '--device', d.udid, PAGES], { ctx }); if (safari) await devicectl(x, ['device', 'process', 'launch', '--device', d.udid, '--payload-url', url, SAFARI], { ctx })
 }
 export const PAGES = 'bones.page', SAFARI = 'com.apple.mobilesafari'
 /// Where an app lies on the phone, another place after every install; undefined when it is not there.
-export const at = async (ctx, x, d, id) => place((await devicectl(x, ['device', 'info', 'apps', '--device', d.udid, '--bundle-id', id], { signal: ctx.signal, may: true }))?.apps?.find(p => p.bundleIdentifier === id)?.url)
+export const at = async (ctx, x, d, id) => place((await devicectl(x, ['device', 'info', 'apps', '--device', d.udid, '--bundle-id', id], { ctx, may: true }))?.apps?.find(p => p.bundleIdentifier === id)?.url)
 const place = url => /\/([0-9A-F-]{36})\/[^/]+\.app/i.exec(url ?? '')?.[1] ?? url
 /// Plays `todo` (see `touches`) on the glass of `d` with `id` in front, then takes one picture into `file`. Every call starts the test anew, which takes some seconds.
 export async function touch(ctx, x, d, id, todo, file, sign = []) {

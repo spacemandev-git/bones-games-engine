@@ -334,8 +334,10 @@ export const page = {
   async again(ctx, a, args, note, there) { for (let i = 0; i < 200 && !await there(); i++) await sleep(50); const d = await device(ctx, args); await awake(d); await chrome(ctx, d, async (ask, to) => wide(await to(note.tab), a)) },
   async film(ctx, a, args, note, file, todo) {
     const d = await device(ctx, args); await awake(d); await chrome(ctx, d, async (ask, to) => {
-      const t = await to(note.tab), front = async () => (await t('Runtime.evaluate', { expression: 'document.visibilityState==="visible"&&document.hasFocus()' })).result.value; await t('Page.bringToFront'); if (!await front()) await d.sh(`am start -n ${CHROME}`); for (let i = 0; i < 40 && !await front(); i++) await sleep(50); if (!await front()) throw new Refusal('our page is not in front on the phone, so nothing is touched or filmed', 'look at the phone, or give the start again')
-      if (todo) { await act(ctx, d, a, todo, CHROME); await sleep(200) } writeFileSync(file, Buffer.from((await t('Page.captureScreenshot', { format: 'png' })).data, 'base64')) // the page alone, and nothing of the phone that lies over it
+      // The page still calls itself seen when the home screen lies over Chrome, so the phone is asked, too.
+      const t = await to(note.tab), seen = async () => await front(d, { id: CHROME.split('/')[0] }) && (await t('Runtime.evaluate', { expression: 'document.visibilityState==="visible"&&document.hasFocus()' })).result.value, sure = async () => { if (!await seen()) throw new Refusal('our page is not in front on the phone, so nothing is touched or filmed', 'look at the phone, or give the start again') }
+      await t('Page.bringToFront'); if (!await seen()) await d.sh(`am start -n ${CHROME}`); for (let i = 0; i < 40 && !await seen(); i++) await sleep(50); await sure()
+      if (todo) { await act(ctx, d, a, todo, CHROME); await sleep(200) } const { data } = await t('Page.captureScreenshot', { format: 'png' }); await sure(); writeFileSync(file, Buffer.from(data, 'base64')) // the page alone, and nothing of the phone that lies over it
     })
   },
   async close(ctx, args, note) { const d = await device(ctx, args); if (note.tab) await chrome(ctx, d, ask => ask('Target.closeTarget', { targetId: note.tab }).catch(() => {})); await d.adb(['reverse', '--remove', `tcp:${PORT}`]) }
