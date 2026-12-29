@@ -1,6 +1,6 @@
 // The command-line programs as WebAssembly in Node (tools/node): they do what native ones do, on every system, and without Microsoft's SDK on Windows.
 import { test, before, after } from 'node:test'; import assert from 'node:assert/strict'; import { spawnSync } from 'node:child_process'; import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path'
-import '../../windows.mjs'; import { ROOT, Session, slashed } from '../core.mjs'; import { inNode } from '../build.mjs'; import { program } from '../make.mjs'
+import '../../windows.mjs'; import { ROOT, Session, slashed } from '../core.mjs'; import { inNode } from '../build.mjs'; import { program } from '../make.mjs'; import { choiceFile } from '../style.mjs'
 
 const RUN = join(ROOT, 'tools/node/run.mjs'), out = join(ROOT, 'build/node'), wasm = join(out, 'model_demo.wasm'); let dir
 const made = f => { const r = spawnSync(f[0], f.slice(1), { cwd: ROOT, encoding: 'utf8', shell: false }); assert.equal(r.status, 0, r.stdout + r.stderr) }
@@ -28,8 +28,8 @@ test('one thread and four write the same bytes', () => {
   const a = ['1', '4'].map(n => { const r = run(['export', join(ROOT, 'library/models/barrel.txt'), `${n}.glb`, '', '1,0.3', '', ''], { BONES_THREADS: n }); assert.equal(r.code, 0, r.text); return readFileSync(join(dir, `${n}.glb`)) }); assert.ok(a[0].equals(a[1]))
 })
 test('and the native program writes them too: twenty models of the library', { skip: inNode('model_demo') && 'here is no native one' }, () => {
-  const native = join(out, 'model_demo'); made([join(ROOT, 'tools/blood'), 'build', 'model_demo.main', '-o', native]); const all = readdirSync(join(ROOT, 'library/models')).filter(f => f.endsWith('.txt')).sort(), names = all.filter((_, i) => i % Math.floor(all.length / 20) === 0).slice(0, 20), differ = []
-  for (const n of names) { const args = o => ['export', join(ROOT, 'library/models', n), o, '', '', '', '']; assert.equal(run(args('w.glb')).code, 0); assert.equal(spawnSync(native, args('n.glb'), { cwd: dir }).status, 0); if (!readFileSync(join(dir, 'w.glb')).equals(readFileSync(join(dir, 'n.glb')))) differ.push(n) }
+  const native = join(out, 'model_demo'); made([join(ROOT, 'tools/blood'), 'build', 'model_demo.main', '-o', native]); const all = readdirSync(join(ROOT, 'library/models')).filter(f => f.endsWith('.txt')).sort(), names = all.filter((_, i) => i % Math.floor(all.length / 20) === 0).slice(0, 20), differ = [], styles = `--choice=${choiceFile({ session: new Session('test-node') }, {})}`
+  for (const n of names) { const args = o => ['export', join(ROOT, 'library/models', n), o, '', '', '', '', styles], w = run(args('w.glb')), r = spawnSync(native, args('n.glb'), { cwd: dir, encoding: 'utf8' }); assert.equal(w.code, 0, w.text); assert.equal(r.status, 0, r.stdout + r.stderr); if (!readFileSync(join(dir, 'w.glb')).equals(readFileSync(join(dir, 'n.glb')))) differ.push(n) }
   assert.deepEqual(differ, [])
 })
 test('tools/bones uses these programs on Windows, and what they say names files as elsewhere', { skip: process.platform !== 'win32' && 'the others build native ones' }, async () => {
