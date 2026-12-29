@@ -523,7 +523,7 @@ packages: ui
 about: widgets that fit every screen
 `k.ui` draws widgets by name, sized in units that fit every screen. `bones state` shows a note `interface` with clipped, overlapping, off-screen, too small or
 low-contrast widgets of the present frame; `bones preflight GAME --only interface` looks at every screen at five sizes.
-**One look for title, menus, counters and end**: `KitDesc.theme: "Timber"`, or Midnight, Parchment, Redline, Meadow, Relay, Lagoon, Brass, Neon, Chalk, Blocks, Comic, Arcade, Plain; each brings its letters, frames, buttons, movements and sounds. Without a name the game gets one that suits it, and a line of the console says which. `"old"` is the look of Bones 0.7. Your own is a few lines of text in the same field. Letters set free, turned, bent or dancing: `Canvas.free`, `Canvas.letters`.
+**One look for title, menus, counters and end**: `KitDesc.theme: "Timber"`, or Midnight, Parchment, Redline, Meadow, Relay, Lagoon, Brass, Neon, Chalk, Blocks, Comic, Arcade, Plain; each brings its letters, frames, buttons, movements and sounds. Without a name the game gets one that suits it, and a line of the console says which. Your own is a few lines of text in the same field. Letters set free, turned, bent or dancing: `Canvas.free`, `Canvas.letters`.
 **Marks in the world**, one line each, in `step`. Each player of a split screen sees them in their part:
 ```blood
 if g.k.prompt_at(feet, chest, "use", "Open") { .. }   // the key and "Open" over the nearest; hold: 0.8 for a long press; every tick
