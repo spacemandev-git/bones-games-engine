@@ -13,11 +13,11 @@ export const PADS = ['a', 'b', 'x', 'y', 'back', 'guide', 'start', 'l3', 'r3', '
 export const padName = b => PADS[b % 256] ? PADS[b % 256][0].toUpperCase() + PADS[b % 256].slice(1) : `button ${b}`
 export const LOOK = 0.0025
 const MAX = 60 * 60 * 30
-export const HELP = `Steps run one after another, separated by commas or new lines. Time is 2s, 500ms or 30f (frames; 60 per second).
+export const HELP = `Steps one after another, separated by commas or new lines. Time: 2s, 500ms or 30f (frames; 60 per second).
 wait 1s | hold W 2s | hold W+Shift 2s | press Space, or the key alone: Space, Enter | down W ... up W (overlap other steps) | look left 90 [0.5s] | look up 20 | shot NAME (a picture here, with screenshot and playtest --keys)
 click [left|right|middle] [x y] | move x y | wheel -1 | tap x y [0.5s] | click thing 12 (play only: waits for what the game calls spot 12, turns the camera, clicks it) | type "text" | 3x(press Space, wait 0.5s) | # comment
-drag x y to x y [0.5s] | drag finger x y to x y [0.5s] (rests first, so that the thing is taken up) | mouse down [left|right|middle] [x y] ... move x y ... mouse up
-gamepad: pad A [0.5s] | pad down A ... pad up A | stick left 0,1 2s (right, ahead: -1 to 1) | trigger right 1 1s | pad2 to pad4, stick2 to stick4, trigger2 to trigger4 are the other pads
+drag x y to x y [0.5s] | drag finger x y to x y [0.5s] (rests first, to take the thing up) | mouse down [left|right|middle] [x y] ... move x y ... mouse up
+gamepad: pad A [0.5s] | pad down A ... pad up A | stick left 0,1 2s (right, ahead: -1 to 1) | trigger right 1 1s | pad2, stick2, trigger2 (to 4): the other pads
 buttons: A B X Y L1 R1 L3 R3 Back Start Guide Up Down Left Right`
 /// The numbers of a gamepad in such a file, for the help of `play`.
 export const PAD_NUMBERS = `In such lines kind 15 is a button (x 1 down, 0 up), 16 an axis. Buttons: ${PADS.map((_, i) => `${padName(i)} ${i}`).join(', ')}. Axes: left stick 0 (right 1) and 1 (ahead -1), right stick 2 and 3, triggers 4 and 5 (0 to 1). Add 256 for the second pad, 512 for the third, 768 for the fourth`
