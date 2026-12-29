@@ -3,7 +3,7 @@
 //   node phone-web.mjs     the server, a run of link.mjs: what to serve comes in BONES_PAGE, and it takes orders on the private socket in BONES_LINK
 import { createServer, request } from 'node:http'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync, watch } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync, watch } from 'node:fs'
 import { extname, join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { ISOLATED } from '../browser.mjs'
@@ -12,7 +12,7 @@ import * as blood from './build.mjs'
 import { Runs, readLog, start } from './link.mjs'
 import { load, suspicious } from './png.mjs'
 import { dial } from './cable.mjs'
-import { shotFile, spent, step } from './phone.mjs'
+import { digests, shotFile, spent, step } from './phone.mjs'
 
 /// The port of the page on the phone. Always the same one, for a browser keeps saves and compiled shaders by the address. The next one is for the cable of an iPhone.
 export const PORT = 8126
@@ -58,9 +58,9 @@ export async function serve({ game, dir, say = console.log }) {
     order(o) { used = Date.now(); if (o.dir) root = realpathSync(o.dir); if (o.note) kept.note = o.note; if (o.files) { again.clear(); const at = Date.now(); for (const r of open) r.write(`event: files\ndata: ${JSON.stringify(Object.fromEntries(o.files.map(f => [f, at])))}\n\n`) } if (o.again) for (const r of open) r.write('event: again\ndata: \n\n'); return state(o.from ?? 0) } }
 }
 /// Keeps connections to the page's app on an iPhone waiting (tools/ios/page.m): it joins each of its browser's to one of them, for a phone cannot call this computer through its cable.
-export async function wait(srv, udid, port, secret, { idle = 6, over = () => false } = {}) {
+export async function wait(srv, udid, port, secret, { idle = 6, over = () => false, call = dial } = {}) {
   let free = 0; while (!over()) {
-    if (free >= idle) { await sleep(20); continue } const s = await dial(udid, port); if (!s) { await sleep(300); continue }
+    if (free >= idle) { await sleep(20); continue } const s = await call(udid, port); if (!s) { await sleep(300); continue }
     free++; s.taken = () => { s.taken = () => {}; free-- }; s.on('close', () => s.taken()); s.on('error', () => {}); s.write(secret + '\n'); srv.emit('connection', s); s.resume()
   }
 }
@@ -71,8 +71,7 @@ const orders = (r, o = {}) => new Promise((ok, no) => { const q = request({ sock
 const runs = (ctx, s) => Runs.list(ctx.session).filter(r => r.part === 'page' && r.system === s), found = (ctx, g, s) => runs(ctx, s).filter(r => r.game === g).at(-1)
 const closed = (g, s) => new Refusal(`the page of ${g} is not open on a phone`, `tools/bones phone start ${g} --web --system ${s}`)
 const line = ([, k, ms, t]) => `${(ms / 1000).toFixed(1).padStart(6)} s  ${{ log: '', info: '', fault: 'ERROR ' }[k] ?? k + ': '}${t}`
-/// What every file of a build holds, to say what an edit changed: { name: digest }.
-const files = (d, at = '') => Object.fromEntries(readdirSync(join(d, at), { withFileTypes: true }).flatMap(e => e.isDirectory() ? Object.entries(files(d, at + e.name + '/')) : [[at + e.name, createHash('sha256').update(readFileSync(join(d, at, e.name))).digest('hex').slice(0, 16)]]))
+/// What an edit changed in a build.
 export const differ = (was, now) => [...new Set([...Object.keys(was), ...Object.keys(now)])].filter(f => f !== 'index.html' && was[f] !== now[f]).sort()
 /// Waits until the page that was opened as number `load` shows its first picture, or says that it cannot. `heard` gets each line until then. Gives { first, faults, lines }.
 export async function until(ask, load, { heard = () => {}, signal, most = 300000, tick = 60 } = {}) {
@@ -88,7 +87,7 @@ export async function until(ask, load, { heard = () => {}, signal, most = 300000
 /// One round, the same for the first start and after each edit: build, hand over, load, first picture. `only`: null when the build brought nothing new.
 async function round(ctx, a, args, s, page, only) {
   const g = a.game, set = new URLSearchParams(settings(g, args.env)).toString(), path = `/${g}/${set && '?' + set}`; let r = found(ctx, g, s), was = r && await orders(r).catch(() => null); if (r && !was) { Runs.stop(ctx.session, r); r = null }
-  const dir = await step(ctx, 'build', () => blood.build({ ...ctx, quick: !args.full }, g, true)), now = files(dir), fresh = was && differ(was.note?.files ?? {}, now); if (only && was?.seen && !fresh.length) return null
+  const dir = await step(ctx, 'build', () => blood.build({ ...ctx, quick: !args.full }, g, true)), now = digests(dir), fresh = was && differ(was.note?.files ?? {}, now); if (only && was?.seen && !fresh.length) return null
   if (!r) {
     for (const o of runs(ctx, s)) { await page.close(ctx, args, (await orders(o).catch(() => ({}))).note ?? {}); Runs.stop(ctx.session, o) } // one page at a time has the port
     const p = start(ctx.session, g, { child: { cmd: process.execPath, args: [import.meta.filename], env: { BONES_PAGE: JSON.stringify({ game: g, dir, cable: await page.cable?.(ctx, args) }) } }, part: 'page', headless: false, idle: 0 }); p.r.system = s; Runs.keep(ctx.session, p.r); r = p.r

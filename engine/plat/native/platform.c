@@ -304,7 +304,9 @@ static size_t in_games(const uint8_t *p, size_t n) { if (n < 6 || memcmp(p, "gam
 // Assets come from $BONES_ASSETS, or the working folder, or beside the program (Contents/Resources in an app folder). A release holds them there
 // without the folder they have in the repository, while a game goes on asking for `games/NAME/assets/FILE`. Gives how many letters of `p` were left out so.
 static size_t asset_path(char *o, size_t cap, const uint8_t *p, size_t n, int local) {
-  const char *r = getenv("BONES_ASSETS"), *base; char root[1024]; struct stat st; size_t k = r ? 0 : in_games(p, n);
+  const char *r = getenv("BONES_ASSETS"), *base, *fresh = getenv("BONES_FRESH"); char root[1024]; struct stat st; size_t k = r ? 0 : in_games(p, n);
+  // An app that is being made is not installed again for a changed file: it lies in a folder beside it (tools/agent/phone.mjs). Names of folders are not looked for there, for it holds only a few of their files.
+  if (fresh && !r && k < n && !full_path(p, n)) { snprintf(root, sizeof root, "%s/", fresh); path_of(o, cap, root, p + k, n - k); if (!stat(o, &st) && (st.st_mode & S_IFMT) == S_IFREG) return k; }
   static int release; if (release && k && k < n && (base = SDL_GetBasePath())) { path_of(o, cap, base, p + k, n - k); if (!stat(o, &st)) return k; } // found so before: files are looked at many times a second
   snprintf(root, sizeof root, "%s/", r ? r : "."); path_of(o, cap, root, p, n);
   const char *s = getenv("BONES_SCRIPT"); if (!local && r && s && strlen(s) == n && !memcmp(s, p, n) && !stat(s, &st)) { snprintf(o, cap, "%s", s); return 0; } // named by whoever starts the game, from where they are

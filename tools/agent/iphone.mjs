@@ -42,6 +42,8 @@ export async function open(ctx, x, d) { if ((await devicectl(x, ['device', 'info
 /// Brings a game that runs to the front as it is. This wakes a phone that sleeps, and takes it past a lock screen without a passcode.
 export const wake = (ctx, x, d, id) => devicectl(x, ['device', 'process', 'launch', '--device', d.udid, id], { signal: ctx.signal })
 export const install = (ctx, x, d, app) => devicectl(x, ['device', 'install', 'app', '--device', d.udid, app], { signal: ctx.signal })
+/// Copies a folder into the own folder of an app that is there to be tried.
+export const copy = (ctx, x, d, id, from, to) => devicectl(x, ['device', 'copy', 'to', '--device', d.udid, '--domain-type', 'appDataContainer', '--domain-identifier', id, '--source', from, '--destination', to], { signal: ctx.signal })
 /// The number of the running game on the phone, or undefined.
 export async function pid(ctx, x, d, app) { const l = await devicectl(x, ['device', 'info', 'processes', '--device', d.udid], { signal: ctx.signal }); return l?.runningProcesses?.find(p => p.executable?.includes(`/${app}.app/${app}`))?.processIdentifier }
 export async function end(ctx, x, d, app) { const n = await pid(ctx, x, d, app); if (n) await devicectl(x, ['device', 'process', 'terminate', '--kill', '--device', d.udid, '--pid', String(n)], { signal: ctx.signal, may: true }); return !!n }

@@ -46,3 +46,7 @@ test('a game listens for the cable only when it is built to be tried, and never 
 test('the glass is touched and filmed only when the lock screen is gone and the screen lit', () => {
   const m = readFileSync(join(ROOT, 'tools/ios/touch.m'), 'utf8'), loop = m.slice(m.indexOf('for (NSDictionary *s in steps)')); assert.ok(loop.indexOf('XCTAssertTrue(seen()') > 0 && loop.indexOf('XCTAssertTrue(seen()') < loop.indexOf('s[@"wait"]')); assert.match(m, /lockstate/); assert.match(m, /displayStatus/)
 })
+test('what shows a page listens on the phone alone, and takes connections of this Mac only with the secret', () => {
+  const m = readFileSync(join(ROOT, 'tools/ios/page.m'), 'utf8'), p = readFileSync(join(ROOT, 'tools/ios/page.plist'), 'utf8'); assert.ok(!/INADDR_ANY|in6addr_any/.test(m)); assert.equal(m.match(/\bbind\(/g).length, 1); assert.match(m, /memcmp\(b, secret/); assert.ok(m.indexOf('memcmp(b, secret') < m.indexOf('[waiting addObject'))
+  assert.match(p, /NSAllowsLocalNetworking/); assert.ok(!/NSAllowsArbitraryLoads|UsageDescription/.test(p))
+})

@@ -1,9 +1,12 @@
 // What of `bones phone … --system android` needs neither an SDK nor a phone: archives, the manifest, input, and what a store asks.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { zip, unzip } from '../zip.mjs'
 import { about } from '../phone.mjs'
-import { MIN, TARGET, alignment, manifest, steps, gadgets, judge } from '../android.mjs'
+import { MIN, TARGET, alignment, manifest, steps, gadgets, judge, beside, Device } from '../android.mjs'
 
 test('an archive gives back what went in, and libraries begin at a page', () => {
   const in_ = [{ name: 'a.txt', data: Buffer.from('a'.repeat(999)) }, { name: 'b.bin', data: Buffer.from([1, 2, 3]) }, { name: 'lib/arm64-v8a/libmain.so', data: Buffer.alloc(5000, 7), stored: true }, { name: 'ä.txt', data: Buffer.alloc(0) }]
@@ -37,4 +40,23 @@ test('the check for the store names what is missing, and nothing once all is the
   const a = about('start_third'), todo = l => l.filter(([m]) => m === '-').map(([, t]) => t.split(' ')[0]); assert.deepEqual(todo(judge(a, { own: false, icon: null })), ['id:', 'name:', 'version', 'icon:', 'key:'])
   const full = { ...a, given: new Set(['id', 'name', 'version', 'build']) }; assert.deepEqual(todo(judge(full, { own: true, icon: { w: 1024, h: 1024 } })), []); assert.deepEqual(todo(judge(full, { own: true, icon: { w: 256, h: 256 } })), ['icon:'])
   assert.ok(judge({ ...full, online: true }, { own: true }).some(([, t]) => /what your servers keep/.test(t)))
+})
+test('a game that asks a site gets the permission, and the store hears why', () => {
+  const a = { ...about('start_third'), asks: true }; assert.equal(about('start_third').asks, false); assert.match(manifest(a, { debug: false }), /permission\.INTERNET/); assert.ok(judge(a, { own: true, icon: null }).some(([, t]) => /asks a site/.test(t)))
+})
+// A phone made of a folder: this adb runs in it what the shell and `run-as` of a phone are told.
+test('a new program and changed files are laid beside the app, by its own user, and taken away when they are as installed again', { skip: process.platform === 'win32' }, async () => {
+  const d = mkdtempSync(join(tmpdir(), 'bones-test-')), adb = join(d, 'adb'), own = join(d, 'data'), pack = join(d, 'pack'), bin = join(d, 'bin'), run = (f, t) => { writeFileSync(f, `#!/bin/sh\n${t}\n`); chmodSync(f, 0o755) }, cache = f => join(own, 'code_cache', f)
+  try {
+    for (const f of [own, pack, bin, join(d, 'tmp')]) mkdirSync(f); run(join(bin, 'run-as'), `shift; [ ! -e ${join(d, 'refuses')} ] || { echo "run-as: package not debuggable" >&2; exit 1; }; cd ${own} && exec "$@"`)
+    run(adb, `shift 2; at() { printf %s "$1" | sed "s#/data/local/tmp#${join(d, 'tmp')}#g"; }; case $1 in shell) PATH=${bin}:$PATH exec sh -c "$(at "$2")" ;; push) cp -R "$2" "$(at "$3")" ;; esac`)
+    writeFileSync(join(pack, 'a.scene'), 'new'); writeFileSync(join(pack, 'b.txt'), 'same'); const phone = new Device({ adb }, 'X'), a = { id: 'bones.test', game: 'test_beside_1' }, p = { dir: pack, libs: [['libSDL3.so', Buffer.from('sdl')], ['libmain.so', Buffer.from('two')]] }, base = { program: '1', files: { 'a.scene': 'A', 'b.txt': 'B' } }
+    const go = (less, now, was = { base }) => beside({}, phone, a, p, less, was, now)
+    assert.ok(await go({ program: true, files: ['a.scene'] }, { program: '2', files: { 'a.scene': 'A2', 'b.txt': 'B' } })); assert.equal(readFileSync(cache('libmain.so'), 'utf8'), 'two'); assert.equal(statSync(cache('libmain.so')).mode & 0o222, 0); assert.equal(readFileSync(cache('fresh/a.scene'), 'utf8'), 'new'); assert.ok(!existsSync(cache('fresh/b.txt'))); assert.deepEqual(readdirSync(join(d, 'tmp')), [])
+    assert.ok(await go({ program: true, files: ['a.scene'] }, base)); assert.ok(!existsSync(cache('libmain.so'))); assert.ok(!existsSync(cache('fresh')))
+    writeFileSync(join(d, 'refuses'), ''); assert.equal(await go({ program: true, files: [] }, { ...base, program: '3' }), false)
+  } finally { rmSync(d, { recursive: true, force: true }); rmSync(join(import.meta.dirname, '../../../build/phone/android/test_beside_1'), { recursive: true, force: true }) }
+})
+test('only an app to be tried looks beside itself for a program', () => {
+  const j = readFileSync(join(import.meta.dirname, '../../../engine/plat/native/GameActivity.java'), 'utf8'), at = j.slice(j.indexOf('attachBaseContext')); assert.ok(at.indexOf('FLAG_DEBUGGABLE') > 0 && at.indexOf('FLAG_DEBUGGABLE') < at.indexOf('getCodeCacheDir')); assert.equal(j.split('getCodeCacheDir').length, 3)
 })

@@ -5,14 +5,14 @@ import { existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, 
 import { homedir, tmpdir } from 'node:os'
 import { join, delimiter } from 'node:path'
 import { spawn } from 'node:child_process'
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { ROOT, Refusal, exec, rel, hasAgent, lock, sleep } from './core.mjs'
 import * as blood from './build.mjs'
 import { compile, split, EV, PADS, KEYS } from './script.mjs'
 import { load, save, suspicious } from './png.mjs'
 import { Runs, using } from './link.mjs'
 import { zip, unzip } from './zip.mjs'
-import { shotFile, step } from './phone.mjs'
+import { cOf, cPackages, digest, gather, lacks, noted, packed, rgb, shotFile, square, step } from './phone.mjs'
 import { PORT } from './phone-web.mjs'
 
 /// Android 9 has Vulkan 1.1 on every 64-bit phone that came with it, and Blood needs its C library. 36 is what Google Play asks of new apps and updates since 31 August 2026.
@@ -53,7 +53,7 @@ export function manifest(a, { debug }) {
   <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true"/>
   <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
   <uses-feature android:name="android.hardware.gamepad" android:required="false"/>
-${a.online ? '  <uses-permission android:name="android.permission.INTERNET"/>\n' : ''}  <application android:label="${label(a.name)}" android:icon="@mipmap/icon" android:theme="@style/Game" android:appCategory="game" android:isGame="true" android:allowBackup="true" android:hasCode="true" android:extractNativeLibs="false" android:enableOnBackInvokedCallback="false"${debug ? ' android:debuggable="true"' : ''}>
+${a.online || a.asks ? '  <uses-permission android:name="android.permission.INTERNET"/>\n' : ''}  <application android:label="${label(a.name)}" android:icon="@mipmap/icon" android:theme="@style/Game" android:appCategory="game" android:isGame="true" android:allowBackup="true" android:hasCode="true" android:extractNativeLibs="false" android:enableOnBackInvokedCallback="false"${debug ? ' android:debuggable="true"' : ''}>
     <meta-data android:name="SDL_ENV.SDL_ANDROID_TRAP_BACK_BUTTON" android:value="1"/>
     <meta-data android:name="SDL_ENV.SDL_ORIENTATIONS" android:value="${turns}"/>
     <activity android:name="${ACTIVITY}" android:label="${label(a.name)}" android:exported="true" android:launchMode="singleInstance" android:alwaysRetainTaskState="true" android:screenOrientation="${turn}" android:preferMinimalPostProcessing="true"
@@ -64,25 +64,16 @@ ${a.online ? '  <uses-permission android:name="android.permission.INTERNET"/>\n'
 </manifest>
 `
 }
-/// A picture on a square of one colour, `share` of it wide: what is seen through covers nobody's icon.
-function onSquare(im, n, share, hex) {
-  const c = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)), px = Buffer.alloc(n * n * 4, 255); for (let i = 0; i < n * n; i++) { px[i * 4] = c[0]; px[i * 4 + 1] = c[1]; px[i * 4 + 2] = c[2] }
-  if (im) { const w = Math.max(1, Math.round(n * share)), o = (n - w) >> 1, side = Math.min(im.w, im.h), ox = (im.w - side) >> 1, oy = (im.h - side) >> 1
-    for (let y = 0; y < w; y++) for (let x = 0; x < w; x++) { const x0 = Math.floor(x * side / w), x1 = Math.max(x0 + 1, Math.floor((x + 1) * side / w)), y0 = Math.floor(y * side / w), y1 = Math.max(y0 + 1, Math.floor((y + 1) * side / w)); let s = [0, 0, 0], k = 0
-      for (let v = y0; v < y1; v++) for (let u = x0; u < x1; u++) { const i = ((v + oy) * im.w + u + ox) * 4, al = im.px[i + 3] / 255; for (let j = 0; j < 3; j++) s[j] += im.px[i + j] * al + c[j] * (1 - al); k++ }
-      for (let j = 0; j < 3; j++) px[((y + o) * n + x + o) * 4 + j] = Math.round(s[j] / k) } }
-  return { w: n, h: n, px }
-}
-/// The icon of the game: its own, else a picture of it, made once.
-async function iconOf(ctx, a) {
+/// The icon of the game: its own, else a picture of it, made once. To take one the game is built for this computer, which a quick try does not wait for: it has a plain colour until then.
+async function iconOf(ctx, a, full = true) {
   if (a.icon) return load(a.icon); const f = home(a.game, 'picture.png')
-  if (!existsSync(f)) try { const exe = await blood.build(ctx, a.game, false), assets = join(a.dir, 'assets'); await exec(exe, [], { signal: ctx.signal, timeout: 120000, env: { BONES_HEADLESS: '1', BONES_FRAMES: '60', BONES_SIZE: '512x512', BONES_SHOT: f, ...(existsSync(assets) ? { BONES_ASSETS: assets } : {}) } }) } catch (e) { if (ctx.signal?.aborted) throw e }
+  if (!existsSync(f) && full) try { const exe = await blood.build(ctx, a.game, false), assets = join(a.dir, 'assets'); await exec(exe, [], { signal: ctx.signal, timeout: 120000, env: { BONES_HEADLESS: '1', BONES_FRAMES: '60', BONES_SIZE: '512x512', BONES_SHOT: f, ...(existsSync(assets) ? { BONES_ASSETS: assets } : {}) } }) } catch (e) { if (ctx.signal?.aborted) throw e }
   return existsSync(f) ? load(f) : null
 }
-async function resources(ctx, a) {
-  const d = fresh(a.game, 'res'), put = (f, t) => { mkdirSync(join(d, f, '..'), { recursive: true }); typeof t === 'string' ? writeFileSync(join(d, f), t) : save(join(d, f), t) }, icon = await iconOf(ctx, a), head = '<?xml version="1.0" encoding="utf-8"?>\n', ns = 'xmlns:android="http://schemas.android.com/apk/res/android"'
+async function resources(ctx, a, full) {
+  const d = fresh(a.game, 'res'), put = (f, t) => { mkdirSync(join(d, f, '..'), { recursive: true }); typeof t === 'string' ? writeFileSync(join(d, f), t) : save(join(d, f), t) }, icon = await iconOf(ctx, a, full), head = '<?xml version="1.0" encoding="utf-8"?>\n', ns = 'xmlns:android="http://schemas.android.com/apk/res/android"'
   // The system cuts a circle or a rounded square out of the middle two thirds.
-  put('mipmap-xxxhdpi/front.png', onSquare(icon, 432, 2 / 3, a.start))
+  put('mipmap-xxxhdpi/front.png', square(icon, 432, rgb(a.start), 2 / 3))
   put('mipmap-anydpi/icon.xml', `${head}<adaptive-icon ${ns}><background android:drawable="@color/start"/><foreground android:drawable="@mipmap/front"/></adaptive-icon>\n`)
   put('values/colors.xml', `${head}<resources><color name="start">${a.start}</color></resources>\n`)
   if (a.start_picture) put('drawable-nodpi/start_picture.png', load(a.start_picture))
@@ -93,7 +84,7 @@ async function resources(ctx, a) {
 }
 // The Java half of SDL and ours: the start picture (engine/plat/native/GameActivity.java), and SDLInputConnection.java in place of SDL's own, which says why. It never changes with a game, so it is made into Android's form once.
 async function dex(ctx, k) {
-  const jar = join(ROOT, 'engine/plat/third_party/sdl3/android-arm64/lib/classes.jar'), ours = ['SDLInputConnection.java', 'GameActivity.java'].map(f => join(ROOT, 'engine/plat/native', f)), key = createHash('sha256').update(readFileSync(jar)).update(ours.map(f => readFileSync(f, 'utf8')).join()).update(k.tools).digest('hex').slice(0, 12), d = home('shared', `dex-${key}`), f = join(d, 'classes.dex')
+  const jar = join(ROOT, 'engine/plat/third_party/sdl3/android-arm64/lib/classes.jar'), ours = ['SDLInputConnection.java', 'GameActivity.java'].map(f => join(ROOT, 'engine/plat/native', f)), key = digest(readFileSync(jar), ...ours.map(f => readFileSync(f)), k.tools), d = home('shared', `dex-${key}`), f = join(d, 'classes.dex')
   if (!existsSync(f)) {
     const cut = join(d, 'sdl.jar'), made = join(d, 'ours.jar'); rmSync(d, { recursive: true, force: true }); mkdirSync(d); writeFileSync(cut, zip(unzip(readFileSync(jar)).filter(e => !/\/SDLInputConnection\.class$/.test(e.name))))
     await run(ctx, join(k.java, 'bin/javac'), ['--release', '11', '-Xlint:-options', '-encoding', 'UTF-8', '-cp', [k.platform, cut].join(delimiter), '-d', join(d, 'made'), ...ours], { what: 'our two classes' }); writeFileSync(made, zip(walk(join(d, 'made'))))
@@ -101,60 +92,62 @@ async function dex(ctx, k) {
   }
   return readFileSync(f)
 }
-async function program(ctx, k, g) {
+async function program(ctx, k, g, full_) {
   if (/\s/.test(ROOT)) throw new Refusal('the path of this copy has a space, and the linker cannot take one', 'move the folder'); const full = home(g, 'full', 'libmain.so'), f = home(g, 'libmain.so'); mkdirSync(join(full, '..'), { recursive: true })
-  ctx.progress?.(`building ${g} for Android`)
-  const r = await exec(join(ROOT, 'tools/blood'), ['build', `${g}.main`, '--target', 'android-arm64', '-o', full], { signal: ctx.signal, timeout: 1800000, env: { ANDROID_NDK_HOME: k.ndk, BONES_ANDROID_OBJECTS: home('shared', 'objects'), BLOOD_CC: join(ROOT, 'tools/android-cc.sh') } })
+  const c = cOf(cPackages(g), 'linux'), list = home(g, 'c.txt'), lines = c.files.map(([f, flags]) => `${f} ${flags.join(' ')}\n`).join(''); if (!existsSync(list) || readFileSync(list, 'utf8') !== lines) writeFileSync(list, lines)
+  const r = await exec(join(ROOT, 'tools/blood'), ['build', `${g}.main`, '--target', 'android-arm64', ...(full_ ? [] : blood.QUICK), '-o', full], { signal: ctx.signal, timeout: 1800000, env: { ANDROID_NDK_HOME: k.ndk, BONES_ANDROID_OBJECTS: home('shared', 'objects'), BONES_ANDROID_C: list, BONES_ANDROID_LIBS: c.libs.filter(l => !['SDL3', 'm', 'dl', 'pthread'].includes(l)).map(l => '-l' + l).join(' '), BLOOD_CC: join(ROOT, 'tools/android-cc.sh') } })
   if (r.code) throw new Refusal(`${g} does not build for Android\n${blood.refusals(r.all).slice(0, 8).join('\n') || r.all.trim().split('\n').slice(-8).join('\n')}`)
   await strip(ctx, k, full, f); return readFileSync(f)
 }
 const strip = (ctx, k, from, to) => { const pre = join(k.ndk, 'toolchains/llvm/prebuilt'); return run(ctx, join(pre, readdirSync(pre)[0], 'bin/llvm-strip'), ['--strip-unneeded', '-o', to, from]) }
 // SDL comes with 9 MB of notes for a debugger, which no player needs.
-async function sdl(ctx, k) { const from = join(ROOT, 'engine/plat/third_party/sdl3/android-arm64/lib/libSDL3.so'), f = home('shared', `libSDL3-${createHash('sha256').update(readFileSync(from)).digest('hex').slice(0, 12)}.so`); if (!existsSync(f)) await strip(ctx, k, from, f); return readFileSync(f) }
-/// All files of an app, as they lie in it: { files, table }. For a store the resources have another form.
-async function parts(ctx, k, a, { store }) {
-  const code = await program(ctx, k, a.game), out = fresh(a.game, 'pack'); await run(ctx, join(ROOT, 'tools/pack-assets.sh'), [a.game, out]); await run(ctx, join(ROOT, 'tools/bake.sh'), [join('games', a.game, 'assets'), join(out, 'assets')])
-  const own = join(out, 'assets'), lic = join(out, 'licences'), files = [...walk(own).filter(f => !f.name.split('/').some(p => p.startsWith('.')))]
-  for (const [n, f] of [['bones.txt', 'LICENSE'], ['third-party.txt', 'THIRD_PARTY.md'], ['fonts-ofl.txt', 'engine/ui/fonts/OFL.txt']]) files.push({ name: `licences/${n}`, data: readFileSync(join(ROOT, f)) }); files.push(...walk(lic).map(f => ({ ...f, name: 'licences/' + f.name })))
-  const res = await resources(ctx, a), man = home(a.game, 'AndroidManifest.xml'), flat = home(a.game, 'res.zip'), linked = home(a.game, 'res.apk'), aapt = join(k.tools, 'aapt2'); writeFileSync(man, manifest(a, { debug: !store }))
-  await run(ctx, aapt, ['compile', '--dir', res, '-o', flat], { what: 'the resources' }); await run(ctx, aapt, ['link', '-o', linked, '-I', k.platform, '--manifest', man, ...(store ? ['--proto-format'] : []), flat], { what: 'the manifest' })
-  return { meta: unzip(readFileSync(linked)), dex: await dex(ctx, k), libs: [['libSDL3.so', await sdl(ctx, k)], ['libmain.so', code]], assets: files }
+async function sdl(ctx, k) { const from = join(ROOT, 'engine/plat/third_party/sdl3/android-arm64/lib/libSDL3.so'), f = home('shared', `libSDL3-${digest(readFileSync(from))}.so`); if (!existsSync(f)) await strip(ctx, k, from, f); return readFileSync(f) }
+/// All files of an app, as they lie in it. For a store the resources have another form.
+async function parts(ctx, k, a, { store, full }) {
+  const code = await step(ctx, 'build', () => program(ctx, k, a.game, full)), { dir, files } = await packed(ctx, a.game, full), man = manifest(a, { debug: !store }), aapt = join(k.tools, 'aapt2'), pic = home(a.game, 'picture.png')
+  return step(ctx, 'resources', async () => {
+    const own = f => f && existsSync(f) ? readFileSync(f) : '', key = () => digest(man, a.start, own(a.icon ?? pic), own(a.start_picture), k.tools, k.platform, resources + square), at = home(a.game, 'made', store ? 'store.apk' : 'try.apk'), mark = at + '.key'
+    if (full && !own(a.icon ?? pic) || !existsSync(at) || String(own(mark)) !== key()) {
+      rmSync(mark, { force: true }); const res = await resources(ctx, a, full), f = home(a.game, 'AndroidManifest.xml'), flat = home(a.game, 'res.zip'); writeFileSync(f, man); await run(ctx, aapt, ['compile', '--dir', res, '-o', flat], { what: 'the resources' })
+      await run(ctx, aapt, ['link', '-o', at, '-I', k.platform, '--manifest', f, ...(store ? ['--proto-format'] : []), flat], { what: 'the manifest' }); writeFileSync(mark, key())
+    }
+    return { meta: unzip(readFileSync(at)), dex: await dex(ctx, k), libs: [['libSDL3.so', await sdl(ctx, k)], ['libmain.so', code]], dir, files, assets: Object.keys(files).map(name => ({ name, data: readFileSync(join(dir, name)) })) }
+  })
 }
 const debugKey = async (ctx, k) => { const f = home('shared', 'debug.keystore'); if (!existsSync(f)) await run(ctx, join(k.java, 'bin/keytool'), ['-genkeypair', '-keystore', f, '-storepass', 'android', '-keypass', 'android', '-alias', 'androiddebugkey', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000', '-dname', 'CN=Android Debug,O=Android,C=US'], { what: 'the key for trying' }); return f }
 const mb = n => `${(n / 1048576).toFixed(1)} MB`
 const pages = libs => libs.filter(([, b]) => alignment(b) < PAGE).map(([n]) => n)
 
 /// The .apk to try. It takes settings and can be looked into, so it is not for players.
-async function apk(ctx, a) {
-  const k = need(); return lock(`android-${a.game}`, async () => {
-    const p = await parts(ctx, k, a, { store: false }), f = home(a.game, `${a.game}.apk`), raw = f + '.raw', bad = pages(p.libs); if (bad.length) throw new Refusal(`${bad.join(', ')} cannot start on phones with memory pages of 16 KB`, 'link with -Wl,-z,max-page-size=16384')
-    writeFileSync(raw, zip([...p.meta, { name: 'classes.dex', data: p.dex }, ...p.libs.map(([n, data]) => ({ name: `lib/${ABI}/${n}`, data, stored: true })), ...p.assets.map(e => ({ ...e, name: 'assets/' + e.name }))], PAGE))
-    await run(ctx, join(k.tools, 'zipalign'), ['-c', '-P', '16', '4', raw], { what: 'zipalign -c -P 16 4' })
-    await run(ctx, join(k.tools, WIN ? 'apksigner.bat' : 'apksigner'), ['sign', '--ks', await debugKey(ctx, k), '--ks-pass', 'pass:android', '--out', f, raw], { env: javaEnv(k), what: 'signing' }); rmSync(raw, { force: true }); rmSync(f + '.idsig', { force: true })
-    return { file: f, text: `${rel(f)}: ${mb(statSync(f).size)}, ${a.name} ${a.version} (${a.build}), ${a.id}, signed with a key for trying` }
-  }, { signal: ctx.signal })
-}
+const apk = (ctx, k, a, p, full) => step(ctx, 'sign', async () => {
+  const f = home(a.game, `${a.game}.apk`), raw = f + '.raw', bad = pages(p.libs); if (bad.length) throw new Refusal(`${bad.join(', ')} cannot start on phones with memory pages of 16 KB`, 'link with -Wl,-z,max-page-size=16384')
+  writeFileSync(raw, zip([...p.meta, { name: 'classes.dex', data: p.dex }, ...p.libs.map(([n, data]) => ({ name: `lib/${ABI}/${n}`, data, stored: true })), ...p.assets.map(e => ({ ...e, name: 'assets/' + e.name }))], PAGE))
+  await run(ctx, join(k.tools, 'zipalign'), ['-c', '-P', '16', '4', raw], { what: 'zipalign -c -P 16 4' })
+  await run(ctx, join(k.tools, WIN ? 'apksigner.bat' : 'apksigner'), ['sign', '--ks', await debugKey(ctx, k), '--ks-pass', 'pass:android', '--out', f, raw], { env: javaEnv(k), what: 'signing' }); rmSync(raw, { force: true }); rmSync(f + '.idsig', { force: true })
+  return { file: f, text: `${rel(f)}: ${mb(statSync(f).size)}, ${a.name} ${a.version} (${a.build}), ${a.id}, signed with a key for trying${full ? '' : QUICK}` }
+})
+const QUICK = '\na QUICK build: it plays the same and is slower than what players get. For a judgement of speed: --full', whole = (ctx, a, f) => lock(`android-${a.game}`, f, { signal: ctx.signal })
 
 // ---- the file for the store
 const field = (n, v) => { const b = typeof v === 'number' ? Buffer.from([v]) : Buffer.isBuffer(v) ? v : Buffer.from(v); return typeof v === 'number' ? Buffer.from([n << 3, v]) : Buffer.concat([Buffer.from([n << 3 | 2, b.length]), b]) }
 /// How Google Play shall make the packages: libraries unpacked and at pages of 16 KB. Fields of config.proto and files.proto of bundletool 1.18.3.
 const bundleConfig = () => Buffer.concat([field(1, field(2, '1.18.3')), field(2, field(2, Buffer.concat([field(1, 1), field(2, 2)])))]), nativeTable = () => field(1, Buffer.concat([field(1, `lib/${ABI}`), field(2, field(1, field(1, 3)))]))
 async function bundle(ctx, a) {
-  const k = need(); return lock(`android-${a.game}`, async () => {
-    const p = await parts(ctx, k, a, { store: true }), bad = pages(p.libs); if (bad.length) throw new Refusal(`${bad.join(', ')} cannot start on phones with memory pages of 16 KB`, 'link with -Wl,-z,max-page-size=16384')
+  const k = need(); return whole(ctx, a, async () => {
+    const p = await parts(ctx, k, a, { store: true, full: true }), bad = pages(p.libs); if (bad.length) throw new Refusal(`${bad.join(', ')} cannot start on phones with memory pages of 16 KB`, 'link with -Wl,-z,max-page-size=16384')
     const own = process.env.BONES_UPLOAD_KEY, f = home(a.game, `${a.game}-${a.version}-${a.build}${own ? '' : '-debugkey'}.aab`)
     const files = [{ name: 'BundleConfig.pb', data: bundleConfig() }, ...p.meta.map(e => ({ ...e, stored: false, name: 'base/' + (e.name === 'AndroidManifest.xml' ? 'manifest/' : '') + e.name })), { name: 'base/dex/classes.dex', data: p.dex }, { name: 'base/native.pb', data: nativeTable() }, ...p.libs.map(([n, data]) => ({ name: `base/lib/${ABI}/${n}`, data })), ...p.assets.map(e => ({ ...e, name: 'base/assets/' + e.name }))]
     writeFileSync(f, zip(files, 1))
     if (own && !existsSync(own)) throw new Refusal('BONES_UPLOAD_KEY names a file that is not there', 'docs/PHONES_ANDROID.md, "Your key", has the command that makes one'); if (own && !process.env.BONES_UPLOAD_PASSWORD) throw new Refusal('the upload key needs its password', 'set BONES_UPLOAD_PASSWORD for this one command; it is written nowhere')
     const s = await exec(join(k.java, 'bin/jarsigner'), ['-keystore', own ?? await debugKey(ctx, k), '-storepass:env', 'KEYPASS', '-sigalg', 'SHA256withRSA', '-digestalg', 'SHA-256', f, own ? process.env.BONES_UPLOAD_ALIAS ?? 'upload' : 'androiddebugkey'], { env: { KEYPASS: own ? process.env.BONES_UPLOAD_PASSWORD : 'android' }, signal: ctx.signal }); if (s.code) { rmSync(f, { force: true }); throw new Refusal(`the file could not be signed\n${s.all.trim().split('\n').slice(-4).join('\n')}`, 'check BONES_UPLOAD_KEY, BONES_UPLOAD_ALIAS (else "upload") and BONES_UPLOAD_PASSWORD') }
-    const icon = home(a.game, 'store-icon-512.png'); save(icon, onSquare(await iconOf(ctx, a), 512, 1, a.start)); return { file: f, icon, size: statSync(f).size, own: !!own }
-  }, { signal: ctx.signal })
+    const icon = home(a.game, 'store-icon-512.png'); save(icon, square(await iconOf(ctx, a), 512, rgb(a.start))); return { file: f, icon, size: statSync(f).size, own: !!own }
+  })
 }
 
 // ---- phones and emulators
 const deviceHome = () => process.env.ANDROID_AVD_HOME ?? join(ROOT, 'build/phone/android/avd')
 /// A phone or emulator as one asks it: `sh` runs a line in its shell and gives the text.
-class Device {
+export class Device {
   constructor(k, serial) { this.k = k; this.serial = serial }
   adb(args, o = {}) { return exec(this.k.adb, ['-s', this.serial, ...args], { timeout: 60000, ...o }) }
   async sh(line, o) { const r = await this.adb(['shell', line], o); if (/device .*(offline|not found)|no devices/.test(r.err)) throw new Refusal(`${this.serial} does not answer: ${r.err.trim()}`, 'look at: adb devices'); return r.all.trim() }
@@ -181,19 +174,35 @@ async function wake(ctx, k, name) {
   const s = `emulator-${port}`; for (let t0 = Date.now(); Date.now() - t0 < 300000;) { ctx.progress?.(`the emulator starts: ${Math.round((Date.now() - t0) / 1000)} s`); if (ctx.signal?.aborted) throw new Refusal('cancelled'); if ((await exec(k.adb, ['-s', s, 'shell', 'getprop sys.boot_completed'], { timeout: 20000 }).catch(() => ({ out: '' }))).out.trim() === '1') return s; if (over) break; await sleep(1000) }
   throw new Refusal(`the emulator ${name} did not start`, `its log:\n${readFileSync(log, 'utf8').trim().split('\n').slice(-6).join('\n')}`)
 }
-async function put(ctx, a) {
-  const b = await apk(ctx, a), d = await device(ctx, a), r = await d.adb(['install', '-r', '-d', b.file], { timeout: 300000, signal: ctx.signal })
-  if (/INSTALL_FAILED_UPDATE_INCOMPATIBLE/.test(r.all)) throw new Refusal(`${a.id} is on ${d.serial} already, signed with another key`, `take it off, with all it has saved: adb -s ${d.serial} uninstall ${a.id}`)
-  if (r.code || /Failure/.test(r.all)) throw new Refusal(`${d.serial} did not take the app\n${r.all.trim().split('\n').slice(-3).join('\n')}`); return { d, b }
+/// Puts the game on the phone. Where the app is there already and only its program or some of its files changed, just these are laid beside it: nothing is packed, signed or installed, and what the phone has compiled of its
+/// shaders stays. `anew`: the whole app all the same.
+async function put(ctx, a, args, anew) {
+  const k = need(), d = await device(ctx, args), note = noted('android', a.game, d.serial); return whole(ctx, a, async () => {
+    const p = await parts(ctx, k, a, { full: args.full }), now = { shell: digest(...p.meta.flatMap(e => [e.name, e.data]), p.dex, p.libs[0][1]), program: digest(p.libs[1][1]), files: p.files }, was = !anew && note.get(), where = () => d.sh(`pm path ${a.id}`), less = was && lacks(was, now), kind = args.full ? '' : QUICK
+    if (less && await where() === was.there && await step(ctx, 'send', () => beside(ctx, d, a, p, less, was, now))) { note.set({ ...now, there: was.there, base: was.base }); const l = [less.program && 'its program', ...less.files].filter(Boolean); return { d, laid: now.program !== was.base.program, text: `${a.name} is on ${d.serial}; ${l.length ? `sent only ${l.slice(0, 5).join(', ')}${l.length > 5 ? ` and ${l.length - 5} more` : ''}` : 'nothing had changed'}${kind}` } }
+    const b = await apk(ctx, k, a, p, args.full), r = await step(ctx, 'install', () => d.adb(['install', '-r', '-d', b.file], { timeout: 300000, signal: ctx.signal })); note.set(null)
+    if (/INSTALL_FAILED_UPDATE_INCOMPATIBLE/.test(r.all)) throw new Refusal(`${a.id} is on ${d.serial} already, signed with another key`, `take it off, with all it has saved: adb -s ${d.serial} uninstall ${a.id}`)
+    if (r.code || /Failure/.test(r.all)) throw new Refusal(`${d.serial} did not take the app\n${r.all.trim().split('\n').slice(-3).join('\n')}`); note.set({ ...now, there: await where(), base: { program: now.program, files: now.files } }); return { d, text: b.text }
+  })
+}
+/// Lays a new program and changed files beside the app (GameActivity.java looks there), as the app's own user. The system empties that folder at every install. False when the phone does not allow it.
+export async function beside(ctx, d, a, p, less, was, now) {
+  if (!less.program && !less.files.length) return true; const from = home(a.game, 'beside'), to = `/data/local/tmp/bones-${a.game}`, own = Object.keys(now.files).filter(f => now.files[f] !== was.base.files[f]), back = now.program === was.base.program
+  gather(p.dir, less.files.length ? own : [], join(from, 'fresh')); rmSync(join(from, 'libmain.so'), { force: true }); if (less.program && !back) writeFileSync(join(from, 'libmain.so'), p.libs[1][1])
+  await d.sh(`rm -rf ${to}`); await run(ctx, d.k.adb, ['-s', d.serial, 'push', from, to])
+  // Android loads a program from there only when nobody may write to it.
+  const act = [less.program && (back ? 'rm -f code_cache/libmain.so' : `cp ${to}/libmain.so code_cache/new.so && chmod 500 code_cache/new.so && mv -f code_cache/new.so code_cache/libmain.so`), less.files.length && `rm -rf code_cache/fresh${own.length ? ` && cp -R ${to}/fresh code_cache/fresh` : ''}`].filter(Boolean).join(' && ')
+  const r = await d.sh(`run-as ${a.id} sh -c ${quoted(`mkdir -p code_cache && ${act} && echo laid`)}; rm -rf ${to}`, { timeout: 120000 }); return /^laid$/m.test(r)
 }
 const quoted = s => `'${String(s).replaceAll("'", `'\\''`)}'`
 const inFiles = (id, f) => `/data/user/0/${id}/files/${f}`
 /// Starts the app anew. A game with an agent opens its link, and is then a running game like any other: `bones state`, `look`, `play` and `log` speak to it.
-async function begin(ctx, a, args) {
-  const { d, b } = await put(ctx, a), linked = hasAgent(a.game), id = `${a.game}-${randomBytes(3).toString('hex')}`, token = randomBytes(24).toString('hex'), set = { ...(args.env ?? {}), ...(linked ? { BONES_LINK: `@${id}`, BONES_LINK_TOKEN: token } : {}) }; for (const r of Runs.list(ctx.session)) if (r.phone && r.game === a.game) Runs.stop(ctx.session, r)
+async function begin(ctx, a, args, anew) {
+  const { d, laid, text } = await put(ctx, a, args, anew), linked = hasAgent(a.game), id = `${a.game}-${randomBytes(3).toString('hex')}`, token = randomBytes(24).toString('hex'), set = { ...(args.env ?? {}), ...(linked ? { BONES_LINK: `@${id}`, BONES_LINK_TOKEN: token } : {}) }; for (const r of Runs.list(ctx.session)) if (r.phone && r.game === a.game) Runs.stop(ctx.session, r)
   if (Object.entries(set).some(([k, v]) => /[\n=]/.test(k) || /\n/.test(v))) throw new Refusal('a setting may not hold a line break'); await d.sh(`input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard${d.serial.startsWith('emulator-') ? '; settings put secure immersive_mode_confirmations confirmed; settings put system screen_off_timeout 1800000' : ''}`) // the hint of the system about full screens would lie over the game
   writeFileSync(home(a.game, 'since'), await d.sh('date "+%m-%d %H:%M:%S.000"'))
   const r = await d.sh(`am start -S -W -n ${a.id}/${ACTIVITY} --es bones ${quoted(Object.entries(set).map(([k, v]) => `${k}=${v}`).join('\n'))}`), ms = /TotalTime: (\d+)/.exec(r)?.[1]; if (/Error/.test(r)) throw new Refusal(`${a.id} did not start\n${r}`)
+  if (laid && /the program beside the app: /.test(await said(d, a, 200))) { ctx.say?.('the phone takes no new program beside the app, so it is installed whole'); return begin(ctx, a, args, true) }
   let pid = 0; for (let i = 0; i < 20 && !(pid = await d.pid(a.id)); i++) await sleep(100); if (!pid) throw new Refusal(`${a.name} ended at once`, `its log:\n${await said(d, a, 30)}`)
   if (linked) {
     // The program that hears the log is the run's process: it ends with the app.
@@ -201,12 +210,12 @@ async function begin(ctx, a, args) {
     const fd = openSync(log, 'w', 0o600), p = spawn(d.k.adb, ['-s', d.serial, 'shell', `logcat -v raw -s bones --pid=${pid} & L=$!; while [ -d /proc/${pid} ]; do sleep 1; done; sleep 1; kill $L`], { stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); p.unref()
     Runs.keep(ctx.session, { id, game: a.game, pid: p.pid, sock, token, log, dir, save, web: false, blind: false, window: true, linked: true, started: Date.now(), env: set, phone: { adb: d.k.adb, serial: d.serial, id: a.id, at: inFiles(a.id, 'shot.png') } })
     // The first start after an install compiles every shader; a picture taken before that would show nothing.
-    ctx.progress?.(`${a.name} loads`); for (const t0 = Date.now(); ;) {
+    await step(ctx, 'load', async () => { for (const t0 = Date.now(); ;) {
       // Before the game listens, adb takes a call and drops it.
-      try { const r = Runs.find(ctx.session, id); if (!r) throw new Refusal(`${a.name} ended while it loaded`, `its log:\n${await said(d, a, 30)}`); await using(r, l => l.ask('state', { timeout: 300000 })); break } catch (e) { if (!e.gone && !/before it could be reached/.test(e.message) || !await d.pid(a.id) || Date.now() - t0 > 300000 || ctx.signal?.aborted) throw e; await sleep(300) }
-    }
+      try { const r = Runs.find(ctx.session, id); if (!r) throw new Refusal(`${a.name} ended while it loaded`, `its log:\n${await said(d, a, 30)}`); await using(r, async l => { for (let n = 0; n < 200 && !((await l.ask('state', { timeout: 300000 })).tick > 30); n++) await sleep(50) }); break } catch (e) { if (!e.gone && !/before it could be reached/.test(e.message) || !await d.pid(a.id) || Date.now() - t0 > 300000 || ctx.signal?.aborted) throw e; await sleep(100) }
+    } })
   }
-  return { d, text: `${b.text}\nstarted on ${d.serial}${ms ? `, its window stood after ${ms} ms` : ''}${linked ? `; bones state, look, play and log speak to it, too` : ''}` }
+  return { d, linked, text: `${text}\nstarted on ${d.serial}${ms ? `, its window stood after ${ms} ms` : ''}${linked ? `; bones state, look, play and log speak to it, too` : ''}` }
 }
 /// What the game and the system said about it since it was started last.
 async function said(d, a, lines) {
@@ -322,20 +331,21 @@ export function judge(a, { own = !!process.env.BONES_UPLOAD_KEY, icon = a.icon &
   say(has('version') && has('build'), `version ${a.version}, build ${a.build}: every file for the store needs a higher build`, `version and build: write "version 1.0" and "build 1" in ${f}; the build must grow with every file for the store`)
   say(icon && icon.w === icon.h && icon.w >= 512, 'icon', icon ? `icon: ${icon.w}x${icon.h}; the store needs a square of 512 or more` : `icon: there is no games/${a.game}/icon.png; until then a picture of the game stands in`)
   say(own, 'your upload key signs it', 'key: a key for trying signs it, which the store refuses. Your own: docs/PHONES_ANDROID.md, "Your key"')
-  l.push(['+', `Android ${MIN} (9) and newer, made for ${TARGET} (16), which the store asks since 31 August 2026; 64 bit only; libraries for memory pages of 16 KB`], ['+', a.online ? 'permission: INTERNET, because the game builds on net' : 'no permissions'])
-  l.push(['?', a.online ? 'data safety: the game speaks to others over the network. Say in the store what your servers keep: names, texts, addresses' : 'data safety: the engine sends nothing and collects nothing. Say so in the store, unless you added something'], ['?', 'in the Play Console by hand: privacy policy (an address on the web), age rating, target audience, description, two or more pictures, a banner of 1024x500'])
+  l.push(['+', `Android ${MIN} (9) and newer, made for ${TARGET} (16), which the store asks since 31 August 2026; 64 bit only; libraries for memory pages of 16 KB`], ['+', a.online || a.asks ? `permission: INTERNET, because the game ${a.online ? 'builds on net' : 'asks a site (plat.Ask)'}` : 'no permissions'])
+  l.push(['?', a.online || a.asks ? 'data safety: the game speaks to others over the network. Say in the store what your servers keep: names, texts, addresses' : 'data safety: the engine sends nothing and collects nothing. Say so in the store, unless you added something'], ['?', 'in the Play Console by hand: privacy policy (an address on the web), age rating, target audience, description, two or more pictures, a banner of 1024x500'])
   return l
 }
 const report = (a, l) => l.map(([m, t]) => `${{ '+': 'ok  ', '-': 'todo', '?': 'you ' }[m]} ${t}`).join('\n')
 
 export const does = {
   async check(ctx, a) { const k = kit(), m = missing(k); return { ok: !m.length, text: `${m.length ? m.map(t => `missing: ${t}`).join('\n') + `\nDo: ${HOW}` : `ok   everything to build is there (${k.sdk.split('/').pop()}, build-tools ${k.tools.split('/').pop()}, NDK ${k.ndk.split('/').pop()})`}${k.emulator || !k.sdk ? '' : '\nno emulator: a phone with USB debugging does, too'}\n\nFor Google Play:\n${report(a, judge(a))}` } },
-  async build(ctx, a) { return { text: (await apk(ctx, a)).text } },
-  async install(ctx, a, args) { const { d, b } = await put(ctx, { ...a, ...args.device && { device: args.device } }); return { text: `${b.text}\ninstalled on ${d.serial}` } },
-  async start(ctx, a, args) { const { text } = await begin(ctx, { ...a, device: args.device }, args); return { text } },
+  async build(ctx, a) { const k = need(); return whole(ctx, a, async () => ({ text: (await apk(ctx, k, a, await parts(ctx, k, a, { full: true }), true)).text })) },
+  async install(ctx, a, args) { const { d, text } = await put(ctx, a, args); return { text: `${text}\ninstalled on ${d.serial}` } },
+  async start(ctx, a, args) { return { text: (await begin(ctx, a, args)).text } },
   async stop(ctx, a, args) { const d = await device(ctx, args); await d.sh(`am force-stop ${a.id}`); for (const r of Runs.list(ctx.session)) if (r.phone && r.game === a.game) { await d.adb(['forward', '--remove', `localfilesystem:${r.sock}`]); Runs.stop(ctx.session, r) } return { text: `${a.name} is stopped on ${d.serial}` } },
   async picture(ctx, a, args) { return seen(ctx, await device(ctx, args), a, args.out) },
-  async play(ctx, a, args) { steps(args.play); let d = await device(ctx, args), text = ''; if (!await d.pid(a.id)) { ({ d, text } = await begin(ctx, { ...a, device: args.device }, args)); await sleep(3000) } await act(ctx, d, a, args.play); await sleep(200); return seen(ctx, d, a, args.out, text) },
+  // A game without a link cannot be asked whether it plays yet.
+  async play(ctx, a, args) { steps(args.play); let d = await device(ctx, args), text = ''; if (!await d.pid(a.id)) { let linked; ({ d, linked, text } = await begin(ctx, a, args)); if (!linked) await sleep(3000) } await act(ctx, d, a, args.play); await sleep(200); return seen(ctx, d, a, args.out, text) },
   async log(ctx, a, args) { const d = await device(ctx, args); return { text: await said(d, a, args.lines ?? 40) || 'the log is empty' } },
   async store(ctx, a) {
     const b = await bundle(ctx, a), l = judge(a, { own: b.own }), todo = l.filter(([m]) => m === '-').length; if (b.size > 200 * 1048576) l.unshift(['-', `size: ${mb(b.size)}, and the store takes 200 MB`])
