@@ -436,16 +436,16 @@ const reached = (code, names, { l, by, whole } = pieces(code)) => { if (whole ||
 const larder = (page, step) => { const { params } = page, have = new Map(), known = new Set(), used = new Set(), off = params.get('BONES_KEPT') === '0'; let keeps = false; try { keeps = BUILD && !off && params.get('BONES_HEADLESS') !== '1' && !!globalThis.caches && /^http/.test(page.base) } catch { }
   // `game` hears of the file that is played: without it nobody knows whether game.kept belongs to it.
   let game; const played = new Promise(r => { game = r }), fill = all => { for (const [k, b] of all) if (!known.has(k)) { known.add(k); have.set(k, b) } }
-  const ahead = !off && AHEAD ? baked(page, played).then(all => { fill(all); step('made beforehand') }).catch(e => console.warn(`[bones] game.kept is left out, ${e.message || e}; the game makes its things itself`)) : null
-  const rest = () => setTimeout(() => have.clear(), 120000), soonest = what => Promise.race([Promise.all([what, ahead]), new Promise(r => setTimeout(r, ahead ? 1500 : 400))]) // a store or a line that hangs holds up nobody
+  if (!off && AHEAD) baked(page, played).then(all => { fill(all); step('made beforehand') }).catch(e => console.warn(`[bones] game.kept is left out, ${e.message || e}; the game makes its things itself`))
+  const rest = () => setTimeout(() => have.clear(), 120000)
   // A result is given out once, and its memory is free. -1: not there, and wanted; -2: not wanted. An empty one is forgotten: it was damaged.
   const take = (k, room) => { const b = have.get(k); if (!b) return known.has(k) || !keeps ? -2 : -1; if (room >= b.length) { have.delete(k); used.add(k) } return b }
-  if (!keeps) return { game, ready: () => soonest(), take, put: () => {}, rest }
+  if (!keeps) return { game, ready: () => {}, take, put: () => {}, rest }
   const dir = new URL('kept/', page.base).href, mine = `bones ${new URL('.', page.base).pathname} `, name = mine + BUILD; let visit = 1, wait = [], going = false, bell
   const stored = (async () => { if (!await caches.has(name)) return; const c = await caches.open(name), r = await c.match(dir + 'index'), x = r && await r.json(); if (!x) return; visit = x.visit + 1
     fill((await Promise.all(Object.entries(x.all).map(async ([k, [n]]) => { const r = await c.match(dir + k), b = r && new Uint8Array(await r.arrayBuffer()); return b?.length === n ? [[k, b]] : [] }))).flat()); step('kept results') })().catch(() => {})
   const soon = () => { if (going) bell ||= setTimeout(() => { bell = 0; try { page.stow({ name, mine, dir, visit, used: [...used], put: wait }) } catch { } wait = [] }, 1000) }
-  return { game, ready: () => soonest(stored), take,
+  return { game, ready: () => Promise.race([stored, new Promise(r => setTimeout(r, 400))]), take, // a store that hangs holds up nobody
     put: (k, b) => { if (!b.length) { have.delete(k); known.delete(k); return } if (known.has(k)) return; known.add(k); used.add(k); wait.push([k, b.buffer]); soon() },
     rest: () => { going = true; soon(); rest() } } }
 // Starts that worker and ends it when all is written. Always on the page, also for a game in a worker: there Firefox now and then never comes back from `new Worker`.
@@ -467,8 +467,9 @@ const stow = () => { const load = async (c, at) => { try { return await (await c
     let sum = weigh(x) + all.reduce((a, e) => a + e[1], 0); for (const [t, n, o] of all.sort((a, b) => a[0] - b[0])) if (!t || sum > Math.min(256 << 20, quota / 5)) { sum -= n; await caches.delete(o) } }
   onmessage = async ({ data }) => { try { await (navigator.locks ? navigator.locks.request('bones kept', () => work(data)) : work(data)) } catch { } postMessage(0) } }
 // What the build made beforehand (game.kept, tools/web-kept.mjs), for the first visit too: a map of keys and bytes. It counts only for the very game.wasm it came from, which carries the same name.
-const baked = async (page, game) => { const r = await page.fetch('game.kept' + BUILD); if (!r.ok) throw Error('it is not there'); const b = new Uint8Array(await new Response(new Blob([await r.arrayBuffer()]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()), v = new DataView(b.buffer), str = (at, n) => String.fromCharCode(...b.subarray(at, at + n)), [own] = WebAssembly.Module.customSections(await game, 'bones.kept')
-  if (str(0, 40) !== 'BONESKPT' + AHEAD || !own || String.fromCharCode(...new Uint8Array(own)) !== AHEAD) throw Error('it belongs to another build'); const n = v.getUint32(40, true), all = new Map(); let at = 44 + n * 40
+// Asked for when game.wasm is there, from which it would take the line. The game does not wait for it: what has not come when it is needed, the game makes.
+const baked = async (page, game) => { const other = Error('it belongs to another build'), [own] = WebAssembly.Module.customSections(await game, 'bones.kept'); if (!own || String.fromCharCode(...new Uint8Array(own)) !== AHEAD) throw other; const r = await page.fetch('game.kept' + BUILD); if (!r.ok) throw Error('it is not there'); const b = new Uint8Array(await new Response(new Blob([await r.arrayBuffer()]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()), v = new DataView(b.buffer), str = (at, n) => String.fromCharCode(...b.subarray(at, at + n))
+  if (str(0, 40) !== 'BONESKPT' + AHEAD) throw other; const n = v.getUint32(40, true), all = new Map(); let at = 44 + n * 40
   for (let i = 44; i < 44 + n * 40; i += 40) { const size = v.getUint32(i + 32, true); let x = b.slice(at, at += size); if (x.length < size) throw Error('it is cut off')
     if (v.getUint32(i + 36, true)) { const m = size >> 2, y = x, w = new Int32Array(m); let last = 0; for (let k = 0; k < m; k++) { const z = y[k] | y[m + k] << 8 | y[2 * m + k] << 16 | y[3 * m + k] << 24; w[k] = last = last + (z >>> 1 ^ -(z & 1)) | 0 } x = y.slice(); x.set(new Uint8Array(w.buffer)) } all.set(str(i, 32), x) } return all }
 // The game: the graphics card, the game's file and its frames. `page` is what `face` made, or stands for it in a worker.

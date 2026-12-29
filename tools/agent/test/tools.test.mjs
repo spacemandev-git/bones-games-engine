@@ -452,7 +452,7 @@ test('a page for the Home Screen has the game\'s own title, and its icon where t
     writeFileSync(join(dir, 'moon.blood'), 'kit.Page { title: "Mods" }\nkit.Kit.open(kit.KitDesc {\n  sky: false, title: "Moon Garden", tagline: "x" })'); assert.equal(title(dir, 'moon'), 'Moon Garden') } finally { rmSync(dir, { recursive: true, force: true }) }
   const [html, json] = app('<title>Bones</title>', 'Moon "9"', [512, 512]), told = JSON.parse(json)
   assert.match(html, /<link rel="manifest" href="\.\/web-app\.json">.*apple-touch-icon.*<title>Bones<\/title>/); assert.equal(told.name, 'Moon "9"'); assert.equal(told.display, 'fullscreen'); assert.equal(told.icons[0].sizes, '512x512')
-  const bare = app('<title>Bones</title>', 'Moon'); assert.ok(!bare[0].includes('icon')); assert.equal(JSON.parse(bare[1]).icons, undefined)
+  const bare = app('<title>Bones</title>', 'Moon'); assert.ok(!bare[0].includes('icon.png') && bare[0].includes('<link rel="icon" href="data:,">')); assert.equal(JSON.parse(bare[1]).icons, undefined)
 })
 test('the picture while a page loads has the hour of the game, and every look of the sky has one', async () => {
   const { HOURS, hour, look, paint } = await import('../../wasm/evening.mjs'), dir = mkdtempSync(join(tmpdir(), 'bones-evening-'))

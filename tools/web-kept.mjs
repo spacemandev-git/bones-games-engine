@@ -4,12 +4,13 @@
 // - A result has the key that the game gave it: the engine's version and every word, file and setting it was made from. A file that was changed later has another key, and the game makes it anew.
 // - The whole file counts only for the very game.wasm it came from. Both carry one name, made from all of the game's code, game.kept in its head and game.wasm in a section `bones.kept`; host.js compares them.
 // - The game is played twice, as on a phone and as on a desktop, with other clocks. What is not the same to the bit in both, or asked for in one alone, stays out.
-// Only what comes sooner over a phone's line than a phone makes it goes in. A build with BONES_BAKE=0 has none of it. A fault here stops no build: the game then makes everything itself.
+// Only what comes clearly sooner over a phone's line than it is made goes in. A build with BONES_BAKE=0 has none of it. A fault here stops no build: the game then makes everything itself.
 import { createHash } from 'node:crypto'; import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'; import { gzipSync } from 'node:zlib'; import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import { CARDS, alone } from './wasm/alone.mjs'
 const SECTION = 'bones.kept', MARK = 'BONESKPT', LINE = 20e6 / 8000 // bytes in a millisecond at 20 Mbit/s
-const CLEAR = 1.5 // how many times longer than its way a result has to take: one that takes about as long gains nothing, and would be in the file or not as the machine is busy
-const LEAST = 5, PHONE = 2 // ms here: less is not worth a line in the list; and a phone's browser takes at least twice as long as this machine, whose start is timed without what stands in its way
+// What a result has to save, in ms of this machine's time: at least LEAST, and CLEAR times what its way costs. That is counted twice, for the files of the level come over the same line and wait as long as it takes.
+// A result that takes about as long as its way gains nothing, and would be in the file or not as the machine is busy.
+const LEAST = 5, CLEAR = 1.5
 const leb = n => { const o = []; do { o.push(n & 127 | (n > 127 ? 128 : 0)); n >>>= 7 } while (n); return o }
 /** A game.wasm without the name that an earlier run gave it. */
 export const bare = b => { for (let p = 8; p < b.length;) { const from = p, id = b[p++]; let n = 0, s = 0, x; do { x = b[p++]; n += (x & 127) * 2 ** s; s += 7 } while (x & 128); if (id === 0 && b.toString('latin1', p + 1, p + 1 + b[p]) === SECTION) return Buffer.concat([b.subarray(0, from), b.subarray(p + n)]); p += n } return b }
@@ -22,7 +23,7 @@ export const pack = (name, all) => { const head = Buffer.alloc(44 + all.length *
   return gzipSync(Buffer.concat([head, ...all.map(([, b, way]) => way ? steps(b) : b)]), { level: 9 }) }
 /** What is worth its way out of two rounds of the same game: [key, bytes, way, ms, size]. */
 export const worth = ([a, b]) => { const other = new Map(b.map(r => [r[0], r])), out = []; for (const [key, x, ms] of a) { const o = other.get(key); if (!o || Buffer.compare(x, o[1])) continue
-    const [plain, stepped] = [x, steps(x)].map(y => gzipSync(y, { level: 9 }).length), size = Math.min(plain, stepped), least = Math.min(ms, o[2]); if (least >= LEAST && least * PHONE >= size / LINE * CLEAR) out.push([key, x, +(stepped < plain), least, size]) } return out }
+    const [plain, stepped] = [x, steps(x)].map(y => gzipSync(y, { level: 9 }).length), size = Math.min(plain, stepped), least = Math.min(ms, o[2]); if (least >= LEAST && least >= 2 * size / LINE * CLEAR) out.push([key, x, +(stepped < plain), least, size]) } return out }
 
 // What this thread itself has worked, in ms. By the clock on the wall the same game brought two results or three, as busy as the machine was. Before node 23.9 there is only that one.
 const worked = () => { const u = process.threadCpuUsage?.(); return u ? (u.user + u.system) / 1000 : performance.now() }
