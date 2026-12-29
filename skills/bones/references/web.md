@@ -15,7 +15,7 @@ tools/pack.sh my_game "My Game"                    # build/release/my_game: an a
 | the same two without WebGPU | 0.17 MB (0.22) more |
 | for comparison: three.js 0.188 alone, minified with one lit cube; with bloom, sky, water and the glTF loader | 0.11 MB (0.14); 0.15 MB (0.18) |
 
-So Bones begins about 1.7 MB heavier. Its models, land, materials and sounds are texts of a few KB, made in the browser; in three.js they are files, and physics, menus and sound come on top. Five whole games built on both sides sent 1.1 to 3.0 MB with Bones and 0.9 to 9.6 with three.js ([the table](../../../docs/PERFORMANCE.md#five-games)).
+So Bones begins about 1.7 MB heavier. Its models, land, materials and sounds are texts of a few KB, made in the browser; in three.js they are files, and physics, menus and sound come on top. Five whole games built on both sides sent 1.1 to 3.0 MB with Bones and 0.9 to 9.6 with three.js ([the table](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#five-games)).
 
 The build leaves out what no file of the game names: castles, cars, FBX and so on (`node tools/wasm/held.mjs --why my_game`). A level that names one later needs a new build; until then the log says what is missing.
 

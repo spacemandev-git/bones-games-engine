@@ -434,6 +434,13 @@ test('models need no graphics driver, and a program that does names the command 
   assert.doesNotMatch(refusals("error: native link failed\nmy.c:2:10: fatal error: 'mine.h' file not found").join(), /fetch-native/)
 })
 
+test('a package names what a link may say to a delivered game, and never a script, a server or a key', async () => {
+  const { named, write } = await import('../../web-settings.mjs'), host = readFileSync(join(ROOT, 'engine/rhi/web/host.js'), 'utf8')
+  assert.deepEqual(named('Package { name: "a" }'), []); assert.deepEqual(named('// web_settings: ["LEVEL", "SEED",]\nPackage { name: "a" }'), ['LEVEL', 'SEED'])
+  for (const n of ['BONES_SCRIPT', 'BONES_RELAY', 'BONES_LINK', 'REALM_URL', 'REALM_KEY', 'MY_SERVER_URL', 'LOGIN_TOKEN']) assert.throws(() => named(`web_settings: ["${n}"]`), /anybody can write one/)
+  assert.throws(() => named('web_settings: [level]'), /no name of a setting/)
+  assert.match(write(host, ['LEVEL', 'SEED']), /^const NAMED = 'LEVEL SEED'$/m); assert.match(host, /^const NO_LINK = ''$/m); assert.throws(() => write('x', []), /no place/)
+})
 test('a page for the Home Screen has the game\'s own title, and its icon where there is one', async () => {
   const { app, title } = await import('../../web-app.mjs'), dir = mkdtempSync(join(tmpdir(), 'bones-app-'))
   try { writeFileSync(join(dir, 'a_tests.blood'), 'kit.KitDesc { title: "Of a test" }'); assert.equal(title(dir, 'moon_base_2'), 'Moon Base 2')

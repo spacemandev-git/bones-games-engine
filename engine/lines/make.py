@@ -93,5 +93,5 @@ with open(os.path.join(here, 'tables.blood'), 'w') as w:
     for n, s in data.items(): w.write(f'\n/// {note[n]}\nconst {n}: str = "{s}"\n')
     for pre, names in (('B_', BIDI), ('L_', LINE), ('G_', [x.upper()[:9] for x in CLUSTER])):
         w.write('\n'); w.write(''.join(f'const {pre}{x}: u8 = {i}\n' for i, x in enumerate(names)))
-    w.write('\n'); w.write(''.join(f'pub const {n}: u32 = {scripts.index(s)}\n' for n, s in (('COMMON', 'Zyyy'), ('INHERITED', 'Zinh'), ('LATIN', 'Latn'), ('ARABIC', 'Arab'), ('HEBREW', 'Hebr'), ('HAN', 'Hani'), ('HIRAGANA', 'Hira'), ('KATAKANA', 'Kana'), ('HANGUL', 'Hang'), ('BOPOMOFO', 'Bopo'), ('THAI', 'Thai'), ('LAO', 'Laoo'), ('KHMER', 'Khmr'), ('MYANMAR', 'Mymr'))))
+    w.write('\n'); w.write(''.join(f'pub const {n}: u32 = {scripts.index(s)}\n' for n, s in (('COMMON', 'Zyyy'), ('INHERITED', 'Zinh'), ('LATIN', 'Latn'), ('HAN', 'Hani'), ('HIRAGANA', 'Hira'), ('KATAKANA', 'Kana'), ('HANGUL', 'Hang'), ('BOPOMOFO', 'Bopo'))))
 print(len(runs), 'runs', len(kinds), 'kinds', len(scripts), 'scripts', {k: len(v) for k, v in data.items()})

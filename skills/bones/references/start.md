@@ -32,7 +32,7 @@ Games live inside an engine checkout, in `games/NAME`. The checkout is the folde
 3. Ask the user where to put it, then:
 
 ```sh
-git clone https://github.com/spacemandev-git/bones-games-engine bones && cd bones
+git clone --depth 1 https://github.com/spacemandev-git/bones-games-engine bones && cd bones   # the newest state; `git fetch --unshallow` brings its history
 sh tools/fetch-native.sh        # graphics and window libraries, checksums verified
 npm ci                          # playwright-core, for browser pictures
 npx playwright-core install chromium   # in this folder: elsewhere npx fetches another version
@@ -73,7 +73,7 @@ tools/bones preflight my_game                        # everything at once, befor
 They stand on `engine/kit`, which holds the window, camera, input, menus and sound, and most keep their world in `assets/NAME.scene`, which the running game follows. Without `--kind` you get the starter: a landscape and a
 walking hero. `tools/bones guide` lists short guides by topic; `docs/RECIPES.md` has short code for common wishes.
 
-Your first Bones game? The checkout's `docs/FIRST_GAME.md` builds a complete one in five steps, and `games/first_game` is the result: rules with tests, sky, effects, sound, HUD, a win and a loss, without threads.
+Your first Bones game? The checkout's `docs/FIRST_GAME.md` builds a complete one in five steps: rules with tests, sky, effects, sound, HUD, a win and a loss, without threads.
 
 Work in this order, and keep the game running at every step:
 1. **One sentence**: who is the player, what do they want, what is in the way, how do they win. Unclear? Ask the user one question, not five.
