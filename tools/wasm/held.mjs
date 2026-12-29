@@ -39,7 +39,7 @@ export const PARTS = {
   stuffs: /\b(materials?|decals?)\b|\.mat\b|\bworn\b(?!\s*\(\s*\))/, models: /\.(glb|gltf|fbx|obj|stl|ply)\b/i,
   // Only what a model file holds tells, see `inside`.
   reliefs: /(?!)/, squeezed: /(?!)/,
-  takes: /\.bvh\b|\.(learn_file|recorded)\s*\(/i, images: /\.(png|jpe?g|webp|bmp|gif)\b/i, png: /\.png\b/i, jpeg: /\.(jpe?g|cast)\b/i, webp: /\.(webp|gif|bmp|qoi|ppm)\b/i, fbx: /\.fbx\b/i, obj: /\.obj\b/i, ply: /\.ply\b/i, packs: /\.(pack|cast)\b|\bpack:|\bStoreDesc\.pack\b/i, sounds: /\.(wav|qoa|ogg)\b/i, streams: /\badd_stream\b/, greens: /\bcover\b|\.grows\s*\(/, woods: /\bplants(?=\s+[\w-]+\s*=|\s+["$])|\bword:\s*"plants"/, pictures: /\bstandees?\b|\.doll\s*\(/i,
+  takes: /\.bvh\b|\.(learn_file|recorded)\s*\(/i, images: /\.(png|jpe?g|webp|bmp|gif)\b/i, png: /\.png\b/i, jpeg: /\.(jpe?g|cast)\b/i, webp: /\.(webp|gif|bmp|qoi|ppm)\b/i, fbx: /\.fbx\b/i, obj: /\.obj\b/i, ply: /\.ply\b/i, packs: /\.(pack|cast)\b|\bpack:|\bStoreDesc\.pack\b/i, sounds: /\.(wav|qoa|ogg)\b/i, streams: /\badd_(stream|speech)\b|\bk(it)?\.say\s*\(|\.(speaker|recording)\s*\(/, greens: /\bcover\b|\.grows\s*\(/, woods: /\bplants(?=\s+[\w-]+\s*=|\s+["$])|\bword:\s*"plants"/, pictures: /\bstandees?\b|\.doll\s*\(/i,
   // A name put together in code has its ending somewhere; `k.videos` is where a game reaches one that it has.
   videos: /\.(mp4|m4v|mov|webm)\b/i,
   // A game that is missed here still has its models and people, but all at once. `Track.build(` is a game's own; `s.build(` is the stage's only in a game that has one.
@@ -65,7 +65,7 @@ export const PARTS = {
   // A game that uses the raw link itself, or a build whose caller asks for it below. Grafts cannot open it.
   link: /\blink_(recv|send)\s*\(/,
   // The marks are called by the code of a game, by `kit` or by `ui`, or named in a screen of `ui.Screens`: `mark over=door`.
-  signs: /^\s*mark\s+[\w{"]|\.((prompt|number|marker|says)_at|bar_over|(prompt|bar|number|marker|says)_on)\s*\(/m,
+  signs: /^\s*mark\s+[\w{"]|\.((prompt|number|marker|says)_at|bar_over|(prompt|bar|number|marker|says)_on|speaker)\s*\(|\bk(it)?\.say\s*\(/m,
   // A screen of `ui.Screens` that is written in, from `assets/NAME.ui` or a text of the code.
   ui_fields: /^\s*field\b/m, ui_abilities: /^\s*abilities\s+[\w{]/m, ui_wheels: /^\s*wheel\s+[\w{]/m,
   // Edits of a running scene. `Level.open_varied` needs only the link.
