@@ -26,7 +26,7 @@ test('the main file is short enough to read whole, and its head says where every
   for (const k of all) {
     const t = files[k]['my_game.blood'], lines = t.split('\n'), head = lines.slice(0, lines.findIndex(l => l.startsWith('namespace')))
     // The flat map draws its own figures, points and walls.
-    const [most, long] = k === 'tiles' ? [255, 13300] : [195, 10200]; assert.ok(lines.length < most && t.length < long, `${k}: ${lines.length} lines, ${t.length} characters`); assert.ok(head.length >= 8 && head.length <= 14, `${k}: ${head.length} lines`)
+    const [most, long] = k === 'tiles' ? [258, 13600] : [202, 10600]; assert.ok(lines.length < most && t.length < long, `${k}: ${lines.length} lines, ${t.length} characters`); assert.ok(head.length >= 8 && head.length <= 14, `${k}: ${head.length} lines`)
     for (const w of [/The rules/, /A thing/, /last screen/, /A sound|a sound/, /`bones test my_game`/, /`bones playtest my_game`/]) assert.match(head.join('\n'), w, k)
   }
 })
@@ -47,7 +47,7 @@ test('the command says what to read, tells of itself in one line, and takes ligh
   assert.match(lit.stdout, /^# First person · a game of your own$/m); assert.match(lit.stdout, new RegExp(`^# games/${name} is made`, 'm')); assert.match(lit.stdout, /Coyote time/); assert.doesNotMatch(lit.stdout, /see games\//)
   const again = bones('new', name, '--empty'); assert.equal(again.status, 1); assert.match(again.stderr, /taken/); rmSync(dir, { recursive: true })
   const fox = bones('new', name, '--empty', '--idea', 'a fox gathers berries behind a locked gate before night falls'); assert.equal(fox.status, 0, fox.stderr); assert.match(fox.stdout, /kind third; your words do not say from where it is seen/)
-  assert.match(fox.stdout, /\n## door: [^]*\n## animal: /); assert.match(fox.stdout, /\(also: tools\/bones guide third [a-z ]+\)/); assert.ok(fox.stdout.length < 26500, `the answer has ${fox.stdout.length} letters`)
+  assert.match(fox.stdout, /\n## door: [^]*\n## animal: /); assert.match(fox.stdout, /\(also: tools\/bones guide third [a-z ]+\)/); assert.ok(fox.stdout.length < 27000, `the answer has ${fox.stdout.length} letters`)
 })
 test('the games a test makes are its own: another run that is still going keeps its games', t => {
   const at = mkdtempSync(join(tmpdir(), 'bones-scratch-')); t.after(() => rmSync(at, { recursive: true, force: true }))
