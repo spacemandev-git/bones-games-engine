@@ -298,6 +298,7 @@ Each name links to a README with the API by example, and with measured costs and
 ### Gameplay
 - **[kit](engine/kit/README.md)**: what every small game needs, wired together: window, camera, keys and gamepad, menus, settings, heroes, vehicles, levels from a scene file. A word each gives a scene grass and flowers on its ground, paths of stone, and trees that differ; and title, menus and counters share one of 14 themes, or one of your own. A game fits in 200 lines. Up to four players at one screen, and further cameras for monitors, mirrors and maps.
 - **[logic](engine/logic/README.md)**: game state that can be saved, compared and replayed; input actions with rebinding; guards that see and hear; quests, dialogue, timers.
+- **[rule](engine/rule/README.md)**: rules that people describe in everyday words, as cores to build on: turning back time, echoes, turns, curses, luck, decks, goods that flow, secret votes.
 - **[nav](engine/nav/README.md)**: paths over ground, jumps, ladders and doors; crowds and formations; flyers, swimmers and cars.
 
 ### Mods and organs
@@ -468,7 +469,7 @@ The package READMEs name further limits.
 
 ## Packages
 
-86 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+87 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
@@ -476,11 +477,11 @@ The package READMEs name further limits.
 | Look | `sky` `gi` `rays` `mat` `press` `vgeo` `vfx` `motes` `wgsl` |
 | World | `space` `globe` `stage` `terrain` `voxel` `foliage` `town` `worlds` `pieces` `dungeon` `gen` `plans` `floorplan` `city` `water` `scene` `survey` `surveyed` |
 | Motion | `phys` `vehicle` `cloth` `ruin` `fluid` `anim` `cast` `figure` |
-| Play | `kit` `logic` `nav` `net` `lobby` `rtc` `p256` `ws` `realm` `organ` `graft` `nerve` `wasm` `residents` |
+| Play | `kit` `logic` `rule` `nav` `net` `lobby` `rtc` `p256` `ws` `realm` `organ` `graft` `nerve` `wasm` `residents` |
 | Senses | `mixer` `video` `ui` `sprite` `art` `draw` `style` `puppet` `standee` `letters` `lines` `seq` `theatre` |
 | Making | `model` `live` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` `pilot` `tester` `sculpt` |
 
-How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 45 other suites), `tools/blood lint`.
+How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 49 other suites), `tools/blood lint`.
 Use `tools/blood` instead of `blood`: it limits how many compilers run at once.
 
 ## Contributing

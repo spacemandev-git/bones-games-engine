@@ -37,12 +37,20 @@ const RECENT: u64 = 4096
     pub from: f32 = 0.0
     /// Seconds until it is at full loudness.
     pub fade_in: f32 = 0.0
+    /// No more than so many of this sound at once, 0 for no limit: those that still play, or with `within` those that began in the last so many seconds, so that
+    /// twenty people at work are no noise. One that would be louder at the ears takes the place of the quietest; else the result is a voice that has already ended.
+    pub most: u32 = 0
+    pub within: f32 = 0.0
     /// Where it is in the world. Without a place it goes straight to the ears.
     pub place: Option<Place> = Option<Place>.None
 }
 
 @derive(Copy, Eq) enum Source { Clip, Stream, Motor, Music }
-struct Stored { name: str, l: Vec<f32> = [], r: Vec<f32> = [], frames: u64 = 0, rate: u32 = 48000, loop_start: u64 = 0, loop_end: u64 = 0, loud: f32 = 0.2, stream: bool = false, bytes: Vec<u8> = [], track: Track = Track {}, origin: Origin = Origin {}, work: Vec<Making> = [] }
+struct Stored { name: str, l: Samples = Samples {}, r: Samples = Samples {}, frames: u64 = 0, rate: u32 = 48000, loop_start: u64 = 0, loop_end: u64 = 0, loud: f32 = 0.2, stream: bool = false, bytes: Vec<u8> = [], track: Track = Track {}, origin: Origin = Origin {}, work: Vec<Making> = [], takes: Vec<u64> = [], last: u64 = 0, begun: Vec<Begun> = [], again: Vec<Recipe> = [], used: u64 = 0 }
+/// One of the sounds that `Play.most` counts: its voice, the moment it begins, and how loud it was at the ears then.
+@derive(Copy) struct Begun { v: Voice, at: u64, level: f32 }
+/// Loops this long are let go of when nobody has played them for `Mixer.forget`: 4 s are 400 kB a side.
+const LONG: u64 = 192000
 
 @derive(Copy) struct Slot {
     on: bool = false
@@ -132,6 +140,11 @@ pub struct Mixer {
     pub folds: f32 = 1.0
     /// Voices mixed at once. Loops beyond it fall silent and come back; one-shots play out unheard.
     pub max_voices: u32 = 64
+    /// Seconds after which a long loop made from a recipe, a bed of wind or rain, gives its memory back while nobody plays it. Played again it is made again, behind
+    /// the pictures as at first, and comes in where it would have been. `std.f32.INFINITY` keeps them all.
+    pub forget: f32 = 180.0
+    /// How often the loudspeakers had no sound left when a frame came, since the start: each time was a gap that people can hear.
+    pub gaps: u32 = 0
     /// Samples rendered so far, 48000 a second: the clock `Play.at` counts on.
     pub now: u64 = 0
     /// What surrounds the listener outside every zone.
@@ -171,6 +184,9 @@ pub struct Mixer {
     todo: Vec<u64> = []
     /// Set by `pump`: what is not there yet may come late, instead of holding everybody up.
     patient: bool = false
+    /// The sound that `tidy` looks at next, and the chance that picks versions.
+    broom: u64 = 0
+    dice: Rng = Rng { s: 41 }
     /// Nobody can hear anything. `hush`: so in this block voices, songs and rooms only keep their time, and no sample is worked out.
     hush: bool = false
     unheard: bool = false
@@ -337,14 +353,14 @@ fn Mixer.heard(m: Mixer, i: u64) -> bool {
 /// Keeps a clip for playing.
 pub fn Mixer.add(mut m: Mixer, move c: Clip) -> Sound {
     if c.l.is_empty() { return Sound {} }
-    m.sounds.push(stored(move c))
+    let (l, r) = (Samples.of(c.l, c.loop_start, c.loop_end), if c.is_stereo() { Samples.of(c.r, c.loop_start, c.loop_end) } else { Samples {} })
+    m.sounds.push(stored(move c, move l, move r))
     Sound { id: (m.sounds.len() - 1).to_u32() }
 }
-fn stored(move c: Clip) -> Stored {
+fn stored(move c: Clip, move l: Samples, move r: Samples) -> Stored {
     let n = c.l.len()
     let loops = c.loop_end > c.loop_start && c.loop_end <= n
-    let r: Vec<f32> = if c.is_stereo() { padded(c.r, c.loop_start, c.loop_end) } else { [] }
-    Stored { name: c.name.clone(), l: padded(c.l, c.loop_start, c.loop_end), r, frames: n, rate: c.rate, loop_start: if loops { c.loop_start } else { 0 }, loop_end: if loops { c.loop_end } else { 0 }, loud: std.f32.max(rms_of(c.l), 0.01), origin: move c.origin }
+    Stored { name: c.name.clone(), l, r, frames: n, rate: c.rate, loop_start: if loops { c.loop_start } else { 0 }, loop_end: if loops { c.loop_end } else { 0 }, loud: std.f32.max(rms_of(c.l), 0.01), origin: move c.origin }
 }
 /// Plays a clip that is needed only once, such as a spoken line: its memory is used again for later ones.
 pub fn Mixer.play_once(mut m: Mixer, move c: Clip, p: Play) -> Voice {
@@ -366,22 +382,55 @@ fn Mixer.sound_busy(m: Mixer, k: u64) -> bool {
 /// Keeps a recipe for playing. Its samples are made behind the pictures, a little in every `pump`, those that somebody plays first. A sound that
 /// is played before it is there comes as soon as it is; `render` and `record` wait for it.
 pub fn Mixer.add_recipe(mut m: Mixer, r: Recipe) -> Sound {
-    let w = Making.new(r.clone())
-    if w.n == 0 { return Sound {} }
-    m.sounds.push(Stored { name: r.name.clone(), work: [move w] })
+    let head = m.sounds.len()
+    if !m.add_take(r.clone()) { return Sound {} }
+    let n = r.versions()
+    if n > 1 {
+        m.sounds[head].takes = [head]
+        for k in 1..n {
+            m.sounds[head].takes.push(m.sounds.len())
+            let _ = m.add_take(r.take(k))
+        }
+    }
+    Sound { id: head.to_u32() }
+}
+fn Mixer.add_take(mut m: Mixer, move r: Recipe) -> bool {
+    let name = r.name.clone()
+    let w = Making.new(move r)
+    if w.n == 0 { return false }
+    m.sounds.push(Stored { name, work: [move w] })
     m.todo.push(m.sounds.len() - 1)
-    Sound { id: (m.sounds.len() - 1).to_u32() }
+    true
+}
+/// Gives back the memory of a long loop that nobody has played for long. One sound in a call.
+fn Mixer.tidy(mut m: Mixer) {
+    if m.sounds.is_empty() { return }
+    m.broom = (m.broom + 1) % m.sounds.len()
+    let k = m.broom
+    if m.sounds[k].again.is_empty() || m.sounds[k].l.d.is_empty() { return }
+    if m.sound_busy(k) { m.sounds[k].used = m.now } else if (m.now - m.sounds[k].used).to_f32() > m.forget * SR {
+        m.sounds[k].l = Samples {}
+        m.sounds[k].r = Samples {}
+    }
 }
 /// The same for many.
 pub fn Mixer.add_recipes(mut m: Mixer, r: [Recipe]) -> Vec<Sound> needs { std.tasks.Tasks } { [m.add_recipe(q) for q in r] }
 /// Whether a sound still lacks its samples.
 fn Mixer.unmade(m: Mixer, k: u64) -> bool { !m.sounds[k].work.is_empty() }
+/// What was let go of is to be made again.
+fn Mixer.recall(mut m: Mixer, k: u64) {
+    m.sounds[k].used = m.now
+    if m.unmade(k) || !m.sounds[k].l.d.is_empty() || m.sounds[k].again.is_empty() { return }
+    m.sounds[k].work = [Making.new(m.sounds[k].again[0].clone())]
+    m.todo.push(k)
+}
 /// Makes what is left of a sound at once, and puts it where its voices are by now.
 fn Mixer.make(mut m: Mixer, k: u64) {
     let w = m.sounds[k].work.pop() catch { NotFound => return }
-    let q = stored(w.finish())
-    let s = std.mem.replace(mut m.sounds[k], move q)
-    m.sounds[k].name = move s.name
+    let again: Vec<Recipe> = if w.r.loops && w.n > LONG { [w.r.clone()] } else { [] }
+    while !w.ready(std.u64.MAX) {}
+    let q = stored(std.mem.replace(mut w.c, Clip {}), std.mem.replace(mut w.left, Samples {}), std.mem.replace(mut w.right, Samples {}))
+    m.sounds[k] = Stored { name: m.sounds[k].name.clone(), takes: std.mem.take(mut m.sounds[k].takes), last: m.sounds[k].last, begun: std.mem.take(mut m.sounds[k].begun), again, used: m.now, ..q }
     m.todo.retain { i => i != k }
     for i in 0..m.busy { if m.slots[i].on && m.slots[i].source == .Clip && m.slots[i].index == k {
         m.slots[i].loud = m.sounds[k].loud
@@ -401,7 +450,7 @@ fn Mixer.go(mut m: Mixer, most: u64) -> bool {
         for fresh in [true, false] { for k in 0..m.players.len() { if m.players[k].left > 0 && (m.players[k].turn == 0) == fresh && m.player_busy(k) { return m.players[k].go(most) } } }
     }
     let k = if next is .Some(i) { i } else if m.todo.is_empty() { return false } else { m.todo[0] }
-    if m.sounds[k].work[0].go(most) { m.make(k) }
+    if m.sounds[k].work[0].ready(most) { m.make(k) }
     true
 }
 /// A sound without samples that a voice plays already.
@@ -424,7 +473,11 @@ pub fn Mixer.add_stream(mut m: Mixer, name: str, move bytes: Vec<u8>) -> Result<
 /// Where every sound came from, one line each.
 pub fn Mixer.credits(m: Mixer) -> str {
     let out: str = ""
+    let more: Vec<u64> = []
+    for s in m.sounds { for k in s.takes { more.push(k) } }
     for i in 1..m.sounds.len() {
+        // The versions of a sound are named once, by its first.
+        if more.contains(i) && m.sounds[i].takes.is_empty() { continue }
         let from = if m.unmade(i) { Origin { kind: "recipe", source: m.sounds[i].work[0].r.text() }.line() } else { m.sounds[i].origin.line() }
         out.push("${m.sounds[i].name}: $from\n")
     }
@@ -436,6 +489,53 @@ pub fn Mixer.credits(m: Mixer) -> str {
 pub fn Mixer.play(mut m: Mixer, s: Sound, p: Play) -> Voice {
     let i = s.id.to_u64()
     if i == 0 || i >= m.sounds.len() { return Voice {} }
+    if p.most > 0 && !m.room_for(i, p) { return Voice {} }
+    let v = m.play_take(m.next_take(i), p)
+    if p.most > 0 && v.gen > 0 { m.sounds[i].begun.push(Begun { v, at: m.slots[v.slot.to_u64()].start, level: m.level_at(p.place, p.gain) }) }
+    v
+}
+/// How loud a sound is for whoever hears it best, by its place and gain alone.
+fn Mixer.level_at(m: Mixer, place: Option<Place>, gain: f32) -> f32 {
+    let (l, r) = m.at_ears(place)
+    std.f32.max(l, r) * std.f32.max(gain, 0.0)
+}
+/// Whether one more of sound `i` may begin by `Play.most`. If the quietest has to go for it, it goes.
+fn Mixer.room_for(mut m: Mixer, i: u64, p: Play) -> bool {
+    let at = if p.at > 0 { p.at } else { m.now + (std.f32.max(p.delay, 0.0) * SR).to_u64() }
+    let span = (std.f32.max(p.within, 0.0) * SR).to_u64()
+    let old = std.mem.take(mut m.sounds[i].begun)
+    let kept: Vec<Begun> = []
+    for b in old { if if span > 0 { b.at + span > at } else { m.playing(b.v) } {
+        let q = b
+        // It may have come nearer since, or gone.
+        if m.playing(b.v) {
+            let s = m.slots[b.v.slot.to_u64()]
+            q.level = m.level_at(if s.placed { .Some(s.place) } else { .None }, s.gain_to)
+        }
+        kept.push(q)
+    } }
+    let free = kept.len() < p.most.to_u64()
+    if !free {
+        let low: u64 = 0
+        for k in 0..kept.len() { if kept[k].level < kept[low].level { low = k } }
+        if m.level_at(p.place, p.gain) > kept[low].level {
+            m.stop(kept[low].v, 0.01)
+            let _ = try kept.swap_remove(low)
+            free = true
+        }
+    }
+    m.sounds[i].begun = move kept
+    free
+}
+/// The version of sound `i` that plays now.
+fn Mixer.next_take(mut m: Mixer, i: u64) -> u64 {
+    let n = m.sounds[i].takes.len()
+    if n < 2 { return i }
+    m.sounds[i].last = (m.sounds[i].last + 1 + m.dice.below(n - 1)) % n
+    m.sounds[i].takes[m.sounds[i].last]
+}
+fn Mixer.play_take(mut m: Mixer, i: u64, p: Play) -> Voice {
+    m.recall(i)
     let q = Slot { bus: p.bus.id.to_u64(), looped: p.looped, loud: m.sounds[i].loud, index: i }
     let from = (std.f32.max(p.from, 0.0) * m.sounds[i].rate.to_f32()).to_u64()
     if !m.unmade(i) { from = std.num.min(from, m.sounds[i].frames - 1) }
@@ -668,8 +768,9 @@ fn Mixer.choose_rooms(mut m: Mixer, first: bool) {
     }
 }
 /// Fills `x[HISTORY..]` with the next block of a clip at a gliding rate. False when the clip has ended within it.
-@overflow(wrap) fn read_clip(d: [f32], end: i64, turn: i64, mut pos: i64, step0: i64, step1: i64, from: u64, mut x: [f32]) -> bool {
+@overflow(wrap) fn read_clip(s: Samples, end: i64, turn: i64, mut pos: i64, step0: i64, step1: i64, from: u64, mut x: [f32]) -> bool {
     let n = x.len()
+    let (d, unit, four) = (s.d.view_of(), s.unit, std.simd.f32x4.splat(s.unit))
     let step = step0
     let ds = (step1 - step0) / BLOCK.to_i64()
     let i = from
@@ -691,7 +792,7 @@ fn Mixer.choose_rooms(mut m: Mixer, first: bool) {
         if step == 4294967296 && ds == 0 && pos & 0xffffffff == 0 {
             let k = (pos >> 32).to_u64()
             let from_d = d[k + 1..k + 1 + m]
-            for j in 0..m { x[i + j] = from_d[j] }
+            for j in 0..m { x[i + j] = from_d[j].to_f32() * unit }
             pos += step * m.to_i64()
         } else {
             let j: u64 = 0
@@ -699,15 +800,13 @@ fn Mixer.choose_rooms(mut m: Mixer, first: bool) {
                 let p1 = pos + step
                 let p2 = p1 + step + ds
                 let p3 = p2 + step + ds * 2
-                std.simd.f32x4.store_slice(cubic4(d, [pos, p1, p2, p3]), mut x, i + j)
+                std.simd.f32x4.store_slice(cubic4(d, [pos, p1, p2, p3]) * four, mut x, i + j)
                 pos = p3 + step + ds * 3
                 step += ds * 4
                 j += 4
             }
             for j in j..m {
-                let k = (pos >> 32).to_u64()
-                let w = d[k..k + 4]
-                x[i + j] = cubic(w[0], w[1], w[2], w[3], (pos & 0xffffffff).to_f32() * FP)
+                x[i + j] = cubic_at(d, pos) * unit
                 pos += step
                 step += ds
             }
@@ -744,7 +843,7 @@ fn Mixer.mix_voice(mut m: Mixer, i: u64) {
     // A voice nobody hears only keeps its place in the sound.
     if s.source == .Clip {
         let c = s.index
-        wide = m.sounds[c].r.len() > 0
+        wide = m.sounds[c].r.d.len() > 0
         let (a, b) = (m.sounds[c].loop_start, m.sounds[c].loop_end)
         let end = if s.looped && b > 0 { b } else { m.sounds[c].frames }
         let turn = if s.looped { (if b > 0 { b - a } else { m.sounds[c].frames }).to_i64() << 32 } else { 0 }
@@ -1151,7 +1250,10 @@ fn Mixer.look(mut m: Mixer, dt: f32) -> Turn needs { plat.Plat } {
     }
     let queued = plat.Plat.audio_queued()
     let unheard = m.deaf || queued > 40000 || plat.Plat.headless() != 0
-    if m.flowing && queued == 0 { m.ahead = std.num.min(m.ahead + 1200, 7680u32) }
+    if m.flowing && queued == 0 {
+        m.gaps += 1
+        m.ahead = std.num.min(m.ahead + 1200, 7680u32)
+    }
     m.flowing = !unheard
     Turn { want: m.due(unheard, queued, dt), unheard, queued }
 }
@@ -1172,6 +1274,7 @@ fn Mixer.coming(m: Mixer, want: u64) -> (u64, u64) {
 pub fn Mixer.join(mut m: Mixer, b: Bus, move pairs: Vec<f32>) { if m.has(b) { m.guests.push((b.id.to_u64(), move pairs)) } }
 /// Makes sounds for as long as this frame may.
 fn Mixer.work(mut m: Mixer, unheard: bool) needs { plat.Plat } {
+    m.tidy()
     let from = plat.Plat.now_ms()
     let end = from + m.pace.frame(from, !unheard && m.wanted() is .Some(_))
     let t = from

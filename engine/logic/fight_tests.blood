@@ -1,0 +1,138 @@
+namespace logic
+
+test "a shield goes first, and a hit takes no more than there is" {
+    let v = Vital.of(100)
+    assert v.guard(30, 40, 10) && v.cover(49) == 30 && v.cover(50) == 0
+    assert v.hurt(20, 20) == Lost { shield: 20, health: 0 } && v.hurt(25, 20) == Lost { shield: 10, health: 15 } && v.now == 85
+    let last = v.hurt(4294967295, 21)
+    assert last.all() == 85 && v.dead() && v.hurt(5, 21).all() == 0
+    assert v.heal(50) == 0 && !v.guard(10, 10, 21)
+}
+test "a shield ends with its time, and the stronger one counts" {
+    let v = Vital.of(100)
+    assert v.guard(30, 10, 0) && !v.guard(20, 99, 5) && v.guard(20, 99, 10) && v.cover(50) == 20
+    assert v.hurt(50, 200).health == 50 && v.heal(80) == 50 && v.now == 100
+}
+const BLOW: Ability = Ability { id: 1, wait: 100, shared: 20 }
+const STAB: Ability = Ability { id: 2, shared: 20 }
+const DRINK: Ability = Ability { id: 3, wait: 600 }
+
+test "one waits alone, the shared wait stops all others but the free ones" {
+    let h = Hands {}
+    assert h.wish(BLOW, 0, 5) && h.due(5) == .Some(BLOW) && h.due(5).is_none()
+    h.used(BLOW, 5)
+    assert h.when(STAB) == 25 && h.when(BLOW) == 105 && h.when(DRINK) == 0
+    h.used(DRINK, 6)
+    assert h.when(STAB) == 25 && h.when(DRINK) == 606
+}
+test "a wish a little too early is kept, one far too early is not, and only the last counts" {
+    let h = Hands {}
+    h.used(BLOW, 0)
+    assert !h.wish(STAB, 8, 11) && h.wish(STAB, 8, 12) && h.due(19).is_none()
+    assert !h.wish(BLOW, 8, 13) && h.due(20) == .Some(STAB) && h.due(20).is_none()
+    h.used(STAB, 20)
+    let blow = Ability { id: 4, shared: 20 }
+    assert h.wish(STAB, 8, 35) && h.wish(blow, 8, 36) && h.due(40) == .Some(blow) && h.due(40).is_none()
+    assert h.wish(STAB, 0, 40)
+    h.forget()
+    assert h.due(41).is_none()
+}
+test "a wish that waits is saved with the player" {
+    let (h, g) = (Hands {}, Hands {})
+    h.used(BLOW, 0)
+    assert h.wish(STAB, 8, 15) && from_bytes(mut g, to_bytes(h)) == 0
+    assert g.when(BLOW) == 100 && g.due(20) == .Some(STAB)
+}
+test "it stays with one until another has drawn a tenth more" {
+    let t = Threat {}
+    assert t.target({ _ => true }).is_none()
+    t.add(1, 100, 100, 0)
+    t.add(2, 100, 100, 0)
+    assert t.target({ _ => true }) == .Some(1)
+    t.add(2, 10, 10, 1)
+    assert t.target({ _ => true }) == .Some(1)
+    t.add(2, 1, 1, 2)
+    assert t.target({ _ => true }) == .Some(2) && t.target({ who => who != 2 }) == .Some(1) && t.target({ _ => false }).is_none()
+}
+test "a taunt draws it at once, who leaves is forgotten, and after a while it gives up" {
+    let t = Threat {}
+    t.add(1, 500, 500, 10)
+    t.draw(7, 20)
+    assert t.on == .Some(7) && t.target({ _ => true }) == .Some(7) && t.quiet(50) == 30 && t.quiet(5) == 0
+    t.leave(7)
+    assert t.on.is_none() && t.target({ _ => true }) == .Some(1)
+    t.clear()
+    assert t.quiet(9999) == 0 && t.rivals.is_empty()
+}
+fn sum(parts: [(u64, u32)]) -> u64 {
+    let n: u64 = 0
+    for p in parts { n += p.1.to_u64() }
+    n
+}
+test "a reward is divided to the last piece" (n: u64) {
+    let t = Threat {}
+    t.add(1, 0, 1, 0)
+    t.add(2, 0, 1, 0)
+    t.add(3, 0, 1, 0)
+    t.add(4, 9, 0, 0)
+    assert t.shares(100) == [(1, 34), (2, 33), (3, 33)] && t.shares(2) == [(1, 1), (2, 1)] && t.shares(0).is_empty()
+    let none = Threat {}
+    none.add(1, 5, 0, 0)
+    assert none.shares(100).is_empty() && Threat {}.shares(5).is_empty()
+    let rng = Rng.new(n, "shares")
+    for _ in 0..200 {
+        let many = Threat {}
+        for who in 0..rng.below(12).to_u64() + 1 { many.add(who, 0, if rng.chance(0.2) { rng.bits() } else { rng.below(1000) + 1 }, 0) }
+        let reward = if rng.chance(0.2) { rng.bits() } else { rng.below(500) }
+        assert sum(many.shares(reward)) == reward.to_u64()
+    }
+    // Years of fighting do not make it run over.
+    let long = Threat { rivals: [Rival { who: 1, worth: 1 << 61 }, Rival { who: 2, worth: 1 << 61 }] }
+    assert long.shares(4294967295) == [(1, 2147483648), (2, 2147483647)]
+}
+// The parts together, at 20 ticks a second: three who fight one foe, over many seeds.
+struct Fighter { who: u64, vital: Vital, hands: Hands = Hands {} }
+struct Fought { ticks: u64, xp: u32, fallen: u64 }
+fn fought(seed: u64) -> Fought {
+    let rng = Rng.new(seed, "fight")
+    let all: Vec<Fighter> = [Fighter { who: 1, vital: Vital.of(160) }, Fighter { who: 2, vital: Vital.of(90) }, Fighter { who: 3, vital: Vital.of(90) }]
+    let (foe, anger, claws) = (Vital.of(600), Threat {}, Hands {})
+    let blow = Ability { id: 1, wait: ticks(3.0, 20.0), shared: 20 }
+    let heal = Ability { id: 2, wait: 40, shared: 20 }
+    let tick: u64 = 0
+    while !foe.dead() && tick < 6000 && all.any({ f => !f.vital.dead() }) {
+        tick += 1
+        for k in 0..3u64 {
+            if all[k].vital.dead() { continue }
+            let _ = all[k].hands.wish(if k == 2 { heal } else { blow }, 5, tick)
+            let .Some(a) = all[k].hands.due(tick) else { continue }
+            all[k].hands.used(a, tick)
+            if k == 2 {
+                let n = all[0].vital.heal(15)
+                anger.add(3, n / 2, n / 2, tick)
+            } else {
+                let lost = foe.hurt(20 + rng.below(11), tick)
+                anger.add(all[k].who, lost.all() * (if k == 0 { 3 } else { 1 }), lost.health, tick)
+            }
+        }
+        let _ = claws.wish(blow, 0, tick)
+        if claws.due(tick) is .Some(a) && anger.target({ who => !all[who - 1].vital.dead() }) is .Some(who) {
+            claws.used(a, tick)
+            let _ = all[who - 1].vital.hurt(15 + rng.below(11), tick)
+        }
+    }
+    let xp: u32 = 0
+    for s in anger.shares(90) { xp += s.1 }
+    Fought { ticks: tick, xp, fallen: all.filter({ f => f.vital.dead() }).len() }
+}
+test "three beat one, the same way with the same seed, and the reward is whole" {
+    let t = Tally {}
+    for seed in 0..30u64 {
+        let o = fought(seed)
+        assert o.xp == 90 && fought(seed).ticks == o.ticks
+        t.note("seconds", seed, o.ticks.to_f64() / 20.0)
+        t.note("fallen", seed, o.fallen.to_f64())
+    }
+    // 600 health, two blows of 25 in the middle every 3 s: 12 rounds, about 33 s.
+    assert t.middle("seconds") > 25.0 && t.middle("seconds") < 45.0 && t.highest("fallen").0 == 0.0
+}

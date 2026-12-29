@@ -113,5 +113,3 @@ export function chunks(events, frames, from = 0, cuts = []) {
   const at = new Map(); for (const e of events) if (e.t >= from && e.t < frames) { if (!at.has(e.t)) at.set(e.t, []); at.get(e.t).push(`${e.kind}:${e.code}:${n(e.x)}:${n(e.y)}`) }
   const ts = [...new Set([from, ...at.keys(), ...cuts.filter(t => t > from)])].filter(t => t < frames).sort((a, b) => a - b); return ts.flatMap((t, i) => { const out = []; for (let left = (ts[i + 1] ?? frames) - t; left > 0; left -= 36000) out.push([Math.min(left, 36000), out.length ? '' : (at.get(t) || []).join(' ')]); return out })
 }
-/// Says in words what a list of events does: "down W 0.0s, up W 2.1s".
-export const describe = events => events.filter(e => e.kind !== EV.delta).map(e => `${{ 1: 'down', 2: 'up', 5: 'click', 6: 'release', 7: 'wheel' }[e.kind] || 'event ' + e.kind} ${e.kind < 3 ? keyName(e.code) : e.code} ${(e.t / 60).toFixed(2)}s`).join(', ')

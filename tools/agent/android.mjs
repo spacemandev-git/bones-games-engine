@@ -9,7 +9,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { ROOT, Refusal, exec, rel, output, hasAgent, lock, sleep } from './core.mjs'
 import * as blood from './build.mjs'
 import { compile, split, EV, PADS, KEYS } from './script.mjs'
-import { load, save, shrink, suspicious } from './png.mjs'
+import { load, save, suspicious } from './png.mjs'
 import { Runs, using } from './link.mjs'
 import { zip, unzip } from './zip.mjs'
 
@@ -176,7 +176,7 @@ async function wake(ctx, k, name) {
     writeFileSync(join(d, 'config.ini'), Object.entries({ 'AvdId': name, 'avd.ini.displayname': name, 'abi.type': ABI, 'hw.cpu.arch': 'arm64', 'hw.cpu.ncore': 4, 'hw.ramSize': 4096, 'hw.lcd.width': 1080, 'hw.lcd.height': 2400, 'hw.lcd.density': 420, 'hw.gpu.enabled': 'yes', 'hw.gpu.mode': 'host', 'hw.keyboard': 'no', 'hw.mainKeys': 'no', 'hw.initialOrientation': 'portrait', 'hw.audioOutput': 'yes', 'hw.camera.back': 'none', 'hw.camera.front': 'none', 'disk.dataPartition.size': '6G', 'image.sysdir.1': of + '/', 'tag.id': of.split(/[\\/]/)[2], 'PlayStore.enabled': 'no', 'fastboot.forceColdBoot': 'yes' }).map(([x, y]) => `${x}=${y}`).join('\n') + '\n'); writeFileSync(ini, `avd.ini.encoding=UTF-8\npath=${d}\ntarget=android-${TARGET}\n`)
   }
   const port = 5580 + 2 * (Math.random() * 40 | 0), log = join(avds, `${name}.log`), fd = openSync(log, 'w'), p = spawn(k.emulator, ['-avd', name, '-no-window', '-no-audio', '-no-boot-anim', '-no-metrics', '-no-snapshot', '-gpu', 'host', '-port', String(port)], { env: { ...process.env, ...env }, detached: true, stdio: ['ignore', fd, fd] }); closeSync(fd); p.unref(); let over = false; p.on('exit', () => { over = true }); p.on('error', () => { over = true })
-  const s = `emulator-${port}`, d = new Device(k, s); for (let t0 = Date.now(); Date.now() - t0 < 300000;) { ctx.progress?.(`the emulator starts: ${Math.round((Date.now() - t0) / 1000)} s`); if (ctx.signal?.aborted) throw new Refusal('cancelled'); if ((await exec(k.adb, ['-s', s, 'shell', 'getprop sys.boot_completed'], { timeout: 20000 }).catch(() => ({ out: '' }))).out.trim() === '1') return s; if (over) break; await sleep(1000) }
+  const s = `emulator-${port}`; for (let t0 = Date.now(); Date.now() - t0 < 300000;) { ctx.progress?.(`the emulator starts: ${Math.round((Date.now() - t0) / 1000)} s`); if (ctx.signal?.aborted) throw new Refusal('cancelled'); if ((await exec(k.adb, ['-s', s, 'shell', 'getprop sys.boot_completed'], { timeout: 20000 }).catch(() => ({ out: '' }))).out.trim() === '1') return s; if (over) break; await sleep(1000) }
   throw new Refusal(`the emulator ${name} did not start`, `its log:\n${readFileSync(log, 'utf8').trim().split('\n').slice(-6).join('\n')}`)
 }
 async function put(ctx, a) {

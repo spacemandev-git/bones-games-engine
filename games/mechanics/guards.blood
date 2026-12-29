@@ -1,0 +1,47 @@
+namespace mechanics
+
+/// Who sneaks through the museum. `covered`: in a chest, or a wall between; ask your level.
+@derive(Copy, logic.State) pub struct Sneak { pub at: math.Vec3 = math.Vec3.ZERO, pub crouch: bool = false, pub light: f32 = 1.0, pub covered: bool = false }
+/// What a step sounds like: give it to `watch` in the ticks in which a foot comes down.
+pub fn Sneak.footfall(s: Sneak) -> logic.Noise { logic.Noise { pos: s.at, reach: if s.crouch { 1.5 } else { 7.0 } } }
+@derive(logic.State) pub struct Watcher { pub at: math.Vec3 = math.Vec3.ZERO, pub post: math.Vec3 = math.Vec3.ZERO, pub face: math.Vec3 = math.Vec3.X, pub alert: logic.Alert = logic.Alert { fall: 20.0 }, pub memory: logic.Memory = logic.Memory {} }
+/// They all look for the same one, so one name is enough.
+const THIEF: logic.Entity = logic.Entity { slot: 0, gen: 1 }
+/// Something was there: enough to go and look, never enough for an alarm. A noise lasts one tick, too short for `Alert.step` alone.
+fn Watcher.wonder(mut w: Watcher, pos: math.Vec3, tick: u64) {
+    w.memory.note(logic.Trace { who: THIEF, pos, tick, sure: 1.0 })
+    w.alert.level = w.alert.level.max(0.5)
+}
+/// One tick for all of them. True when one gives the alarm: then all know the place and come.
+pub fn watch(mut all: Vec<Watcher>, s: Sneak, noises: [logic.Noise], tick: u64) -> bool {
+    let alarm = false
+    for w in mut all {
+        for n in noises { if n.heard(w.at, 0) > 0.0 { w.wonder(n.pos, tick) } }
+        let clear = if s.covered { 0.0 } else { logic.Sight {}.sees(w.at, w.face, s.at, if s.crouch { s.light * 0.5 } else { s.light }) }
+        if clear > 0.0 { w.memory.note(logic.Trace { who: THIEF, pos: s.at, tick, sure: clear }) }
+        if w.alert.step(clear) && w.alert.mood == .Alarmed { alarm = true }
+        let goal = if w.alert.mood != .Calm && w.memory.recall(THIEF, tick) is .Some(t) { t.pos } else { w.post }
+        let way = goal.sub(w.at)
+        if way.length() > 0.2 {
+            w.face = way.scale(1.0 / way.length())
+            w.at = w.at.add(w.face.scale(if w.alert.mood == .Alarmed { 4.0 } else { 2.0 } / 60.0))
+        }
+    }
+    if alarm { for w in mut all { w.wonder(s.at, tick) } }
+    alarm
+}
+
+test "a thrown spoon draws one away and home again; the light betrays, and the alarm brings the other" {
+    let (far, alarm) = (math.Vec3.new(40.0, 0.0, 0.0), false)
+    let (all, s): (Vec<Watcher>, Sneak) = ([Watcher {}, Watcher { at: far, post: far }], Sneak { at: math.Vec3.new(6.0, 0.0, 0.0), crouch: true, light: 0.0 })
+    let spoon = logic.Noise { pos: math.Vec3.new(0.0, 0.0, 8.0), reach: 10.0 }
+    assert !watch(mut all, s, [spoon, s.footfall()], 0)
+    for t in 1..180u64 { assert !watch(mut all, s, [], t) }
+    assert all[0].at.z > 5.0 && all[0].alert.mood == .Curious && all[1].at.x == 40.0
+    for t in 180..1500u64 { assert !watch(mut all, s, [], t) }
+    assert all[0].at.length() < 0.3 && all[0].alert.mood == .Calm
+    s.light = 1.0
+    all[0].face = math.Vec3.X
+    for t in 1500..1700u64 { alarm = watch(mut all, s, [], t) || alarm }
+    assert alarm && all[1].alert.mood != .Calm && all[1].at.x < 40.0
+}
