@@ -37,6 +37,7 @@ row() { printf '%-34s %9s KB\n' "$1" "$(( ($2 + 512) / 1024 ))"; }
 
 tools/pack-assets.sh "$g" "$out" # the assets and, in $out/licences, those of the game's own fonts
 tools/bake.sh "$src/assets" "$out/assets" # what the recipes of its levels cost most, for the native game and the page
+node tools/wasm/evening.mjs "$g" "$out/assets" # a loading picture of the game's own
 list() { (cd "$out/assets" && find . -type f ! -name '.*' | sed 's|^\./||' | sort); }
 
 if [ "${3:-}" = windows ]; then
@@ -139,7 +140,7 @@ find "$out/web" \( -name '*.worn' -o -name '*.scene.baked' \) -exec sh -c 'for f
 # What the page fetches before it starts: name and size, so the bar is right even when the host compresses.
 parts="[\"game.wasm\",$(bytes "$out/web/game.wasm")]"
 [ ! -f "$out/web/game.pack" ] || parts="$parts,[\"game.pack\",$(bytes "$out/web/game.pack")]"
-sed -e "s|@TITLE@|$title|g" -e "s|@PARTS@|$parts|" tools/pack.html > "$out/web/index.html"; node tools/web-app.mjs "$g" "$out/web" "$title"; node tools/web-version.mjs "$out/web"
+sed -e "s|@TITLE@|$title|g" -e "s|@PARTS@|$parts|" tools/pack.html > "$out/web/index.html"; node tools/wasm/evening.mjs "$g" "$out/web/index.html"; node tools/web-app.mjs "$g" "$out/web" "$title"; node tools/web-version.mjs "$out/web"
 (cd "$out/web" && zip -qr9 "../$file-web.zip" .)
 
 {

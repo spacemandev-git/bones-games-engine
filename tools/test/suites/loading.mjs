@@ -1,0 +1,2 @@
+/// The picture while a game loads: the page's drawing and the window's are one.
+export default { run: ['node', 'tools/test/loading.mjs'], of: ['engine/rhi/web/loading.js', 'engine/rhi/native/waiting.h', 'tools/wasm/evening.mjs', 'tools/test/loading.mjs'], reads: ['engine/rhi/web/', 'engine/rhi/native/', 'tools/wasm/evening.mjs', 'tools/pack.html', 'tools/browser.mjs', 'tools/quiet.mjs'], guess: 25, card: true }
