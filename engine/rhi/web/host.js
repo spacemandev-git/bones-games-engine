@@ -884,7 +884,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     const ms = n > 2 ? 46 : (n < 2 ? went + cost * .75 : Math.max(ended, flown[0]) + cost * 1.1) - now; if (!(ms > .3)) return false
     soonAt = setTimeout(retake, Math.min(ms, 46)); return eager = true
   }
-  const show = (cover = loads) => { if (!due) return; due = false; soonest(() => { if (cover) coming = false; else if (!shown) { shown = true; lead?.go?.(); stood = performance.now(); setTimeout(fill, 710) } fill() }); step(steps.has('first picture') ? 'last picture' : 'first picture'); if (!stale) { const E = D.createCommandEncoder(); E.copyTextureToTexture({ texture: T[TEX][1].t }, { texture: glass().getCurrentTexture() }, [W, H]); post(E) } send(); fly() }
+  const show = (cover = loads) => { if (!due) return; due = false; if (!cover) D.showed?.() /* for tools/wasm/stage.mjs; a browser's card has none */; soonest(() => { if (cover) coming = false; else if (!shown) { shown = true; lead?.go?.(); stood = performance.now(); setTimeout(fill, 710) } fill() }); step(steps.has('first picture') ? 'last picture' : 'first picture'); if (!stale) { const E = D.createCommandEncoder(); E.copyTextureToTexture({ texture: T[TEX][1].t }, { texture: glass().getCurrentTexture() }, [W, H]); post(E) } send(); fly() }
   let fence = null, refusals = 0, again = 0; const way = new Map
   // Whether a name stays below the fence: first by its letters, then by what the browser makes of it, which drops tabs, line breaks and
   // leading spaces from an address. Words like `con` are devices on Windows, with any ending, and no game shall work on one system only.
