@@ -1,0 +1,157 @@
+namespace mixer
+
+const SMALL_TUNE: str = """
+# a tune for tests
+tune small
+key D minor
+tempo 120
+play lead, A B
+voice melody flute
+voice bass round
+voice pad strings
+voice kick kick with danger
+voice calm harp without danger
+voice top brass from 0.7
+
+part lead
+chords Dm
+pad *w
+part A
+chords Dm | Gm A7
+melody D5q. E5e F5h! | p G5e A5 Bb5 A5 f C#5h
+bass 1h 5,
+pad *w | *h *
+kick X... ..x.
+calm 1e 3 5 8 5 3 1 r
+top 5w | 5
+part B f
+chords Bb | Dm/F
+melody D5h ~ | ~q E5 F5h
+bass 1w
+"""
+fn read_song(text: str) -> Song {
+    let r = Song.parse(text)
+    if r is .Err(why) { dbg(why.clone()) }
+    assert r is .Ok(_)
+    r.ok() ?? Song { desc: SongDesc {}, tempo: 0.0 }
+}
+fn fault_of(text: str) -> str { match Song.parse(text) { .Ok(_) => "", .Err(why) => why.clone() } }
+/// The keys of a voice in a part, in their order.
+fn keys_of(s: Song, part: u64, voice: str) -> Vec<u32> { [n.key for n in s.sections[part].notes if s.voices[n.inst.to_u64()].name == voice] }
+
+test "a tune is read as it is written" {
+    let s = read_song(SMALL_TUNE)
+    assert s.name == "small" && s.tempo == 120.0 && s.desc.key == 2 && s.bar == 4.0 && s.again == 1 && !s.once
+    assert s.sections.len() == 3 && s.sections[1].bars == 2 && s.sections[1].chords.len() == 4
+    assert keys_of(s, 1, "melody") == [74, 76, 77, 79, 81, 82, 81, 73]
+    // D and the A below it, then G and D, with A7 in the second half of the bar: its fifth is E.
+    assert keys_of(s, 1, "bass") == [38, 33, 43, 40]
+    // The third of A7 is C sharp, not the C of the key; the line of one bar repeats.
+    assert keys_of(s, 1, "calm")[0..7].to_vec() == [62, 65, 69, 74, 69, 65, 62] && keys_of(s, 1, "calm").len() == 14
+    // Another bass under the chord.
+    assert keys_of(s, 2, "bass") == [34, 41]
+    // A note that goes on is one note, over the bar line too.
+    let long: f32 = 0.0
+    for n in s.sections[2].notes { if n.inst == 0 { long = long.max(n.len) } }
+    assert keys_of(s, 2, "melody") == [74, 76, 77] && close(long, 5.0 * 0.94, 0.03)
+    // Part B is louder.
+    assert s.sections[1].notes[0].vel < 0.8 && s.sections[2].notes.any({ n => n.vel > 0.76 && n.inst == 0 })
+    assert s.doubts().is_empty() && s.layers() == ["danger"]
+    assert s.text().contains("D minor, 4/4, 120 bpm") && s.text().contains("Dm | Gm A7")
+}
+test "chords move as little as they can and hold their notes" {
+    let s = read_song("tune c\nkey C major\nvoice pad strings\npart A\nchords C | F | G7 | Am9 | Bdim | Csus4 | D/F# | Ebmaj7\npad *w\n")
+    let last: u32 = 0
+    for b in 0..8u64 {
+        let l = [n.key for n in s.sections[0].notes if (n.at / 4.0 + 0.1).to_u64() == b]
+        // Of the five notes of Am9 the root is the bass's.
+        let want = [std.num.parse_u64(w) ?? 99 for w in ["0 4 7", "5 9 0", "7 11 2 5", "0 4 7 11", "11 2 5", "0 5 7", "2 6 9", "3 7 10 2"][b].split(" ")]
+        assert l.len() == want.len()
+        for k in l { assert want.contains((k % 12).to_u64()) && k >= 52 && k <= 80 }
+        let low = l[0]
+        for k in l { low = std.num.min(low, k) }
+        if b > 0 { assert (low.to_i32() - last.to_i32()).abs() <= 7 }
+        last = low
+    }
+}
+test "every instrument and drum that is named can be played" {
+    for (list, drums) in [(PITCHED, false), (DRUMS, true)] { for n in list.split(", ") {
+        let s = read_song("tune x\nvoice v $n\npart A\nv ${if drums { "x.x." } else { "C4w" }}\n")
+        assert s.instruments[0].drum == drums && s.instruments[0].recipe.layers.len() > 0 && s.sections[0].notes.len() == (if drums { 2 } else { 1 })
+    } }
+}
+test "a mistake in a tune is told with its line and what would be right" {
+    let head = "tune x\nkey C major\nvoice m flute\nvoice k kick\n"
+    let cases = [
+        ("part A\nm C4q D4\n", "line 6: bar 1 of m has 2 beats, and a bar has 4: 2 too few"), ("part A\nm C4w D4\n", "4 too many"), ("part A\nm c4q\n", "notes are capital letters, such as C4q"), ("part A\nm Cq\n", "wants its octave"),
+        ("part A\nm C4x\n", "'x' is no length"), ("part A\nm C4h r q\n", "'q' is a length alone"), ("part A\nn C4w\n", "no voice is called 'n'; there are m, k"), ("part A\nchords H\nm C4w\n", "'H' is no chord"), ("part A\nchords Cfoo\nm C4w\n", "no kind of chord"),
+        ("part A\nchords C | F | G\nm C4w | D4\n", "m has 2 bars, and part A has 3"), ("part A\nk x..\n", "cut into equal steps"), ("part A\nk x..y\n", "is no rhythm"), ("part A\nm ~w\n", "here is none"), ("part A\nm C4w | | D4\n", "bar 2 is empty"),
+        ("part A\nm C4w\npart A\n", "part A is there already"), ("part A\nm C4w\nplay A B\n", "play names a part 'B'"), ("part A\nm 20w\n", "no step of a chord"), ("voice o kazoo\npart A\nm C4w\n", "no instrument is called 'kazoo'"), ("m C4w\n", "stands before the first part"),
+        ("tempo fast\npart A\nm C4w\n", "line 5: tempo wants"), ("time 4/5\npart A\nm C4w\n", "is no time"), ("key H minor\npart A\nm C4w\n", "key wants a letter"), ("wobble 3\npart A\nm C4w\n", "is no word of a tune"), ("part A\nm C9w\n", "that no instrument here plays"), ("", "has no part"),
+    ]
+    for (text, want) in cases {
+        let why = fault_of("$head$text")
+        if !why.contains(want) { dbg(why.clone()) }
+        assert why.contains(want)
+    }
+    // All of them at once, each on its own line.
+    assert fault_of("${head}tempo x\npart A\nm C4q\nk x..\n").split("\n").len() == 3
+}
+test "a tune can have instruments of its own" {
+    let s = read_song("tune x\nsound buzz\nsaw freq 440 sustain 0.5\nsine freq 220 decay 1\nvoice v buzz\npart A\nv C4w\n")
+    assert s.instruments[0].recipe.layers.len() == 2
+    assert fault_of("tune x\n\nsound buzz\nsaw wobble 3\nvoice v buzz\npart A\nv C4w\n").contains("line 4: a saw has no 'wobble'")
+}
+test "layers and intensity turn voices on at the next bar, and the parts go round" {
+    let m = Mixer.new()
+    let v = m.play_music(Player.new(read_song(SMALL_TUNE)))
+    let k = m.slots[v.slot.to_u64()].index
+    m.intensity(v, 0.5)
+    let _ = m.record("a", 2.5)
+    assert m.players[k].place().0 == "A" && m.players[k].awake == [true, true, true, false, true, false] && !m.players[k].sounding(.Drums)
+    assert m.layer(v, "danger", true) && !m.layer(v, "nothing", true)
+    m.intensity(v, 1.0)
+    let _ = m.record("b", 0.5)
+    assert !m.players[k].awake[3]
+    let _ = m.record("c", 1.6)
+    assert m.players[k].awake == [true, true, true, true, false, true] && m.players[k].sounding(.Drums)
+    let _ = m.record("d", 2.5)
+    assert m.players[k].place().0 == "B"
+    // The lead is heard once: after B comes A again.
+    let _ = m.record("e", 3.5)
+    assert m.players[k].place().0 == "A"
+    // Another song takes over what is on.
+    let w = m.change_music(v, Player.new(read_song(SMALL_TUNE)), Change {})
+    assert one_of(m.players[m.slots[w.slot.to_u64()].index].layers, "danger")
+    // A stinger finds a voice of the tune for each of its notes.
+    for name in STINGERS { if Stinger.preset(name) is .Some(q) { assert m.sting(w, q, .Beat) >= 0.0 } }
+    let c = m.record("f", 6.0)
+    c.fade(0.01, 0.01)
+    assert analyse(c).clipped.is_empty() && m.playing(w)
+}
+test "a tune that is played once ends" {
+    let m = Mixer.new()
+    let v = m.play_music(Player.new(read_song("tune x\nhall 0.3\nplay A once\nvoice v harp\npart A\nv C4w\n")))
+    let _ = m.record("a", 2.0)
+    assert m.playing(v)
+    let _ = m.record("b", 2.5)
+    assert !m.playing(v)
+}
+fn loud(s: Song) -> f32 {
+    let m = Mixer.new()
+    let _ = m.play_music(Player.new(s.clone()))
+    m.record("x", 2.4).loudest()
+}
+test "the level moves the loudness by as much" {
+    let one = read_song("tune x\nvoice v organ\npart A\nv C4+E4w\n")
+    let two = one.clone()
+    two.level = -6.0
+    assert close(loud(one) - loud(two), 6.0, 0.2)
+}
+test "clashes, strange notes and repetition are found in the notes" {
+    let s = read_song("tune x\nkey C major\nvoice a flute\nvoice b organ\npart A\nchords C\na C5w\nb B4w\npart B\na F#5w\nb r\n")
+    let d = std.text.join(s.doubts(), "\n")
+    assert d.contains("part A, bar 1: C5 of a against B4 of b") || d.contains("part A, bar 1: B4 of b against C5 of a")
+    assert d.contains("part B: 1 of 1 notes are neither in the key nor in their chord, first F#5 of a in bar 1")
+    assert close(read_song("tune x\nvoice a flute\nplay A A A A\npart A\na C4w | D4\n").repeats(), 0.75, 0.01)
+}

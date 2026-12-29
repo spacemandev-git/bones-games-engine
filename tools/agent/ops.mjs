@@ -228,7 +228,7 @@ export const OPS = {
   },
   check: { about: 'Type checks one game with what it uses, so that nobody else\'s fault is in the way, or the whole workspace. Errors come as file:line:col, reason, source line and fix. Of a game it reads the recipes too, in source and assets: land, models, people, moves, sounds, effects, materials, scenes, .level, .pieces and .style files. A wrong word comes with its line and the words that exist; so does a name that points to nothing: a sound, effect, gesture, file, place, font or material.', args: { game: { ...GAME, required: false } }, run: async (ctx, a) => {
     // The recipes of a game are read by a program that draws: without the fetched libraries it cannot be built, and that is said before a minute is spent.
-    if (a.game) { game(a.game); blood.native() }
+    if (a.game) { game(a.game); blood.native('studio') }
     const text = await blood.check(ctx, a.game); if (!a.game) return { text }
     // A word that a sound or an effect does without is worth a line; anything else is a mistake that the game would hide behind flat land or a grey box.
     const { count, wrong, lost } = await misread(ctx, a.game), idle = wrong.filter(l => /^\S+ \w+ words: /.test(l)), bad = [...wrong.filter(l => !idle.includes(l)), ...lost]

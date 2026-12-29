@@ -53,6 +53,7 @@ export function kindOf({ text, before = '', open }) {
   if (/^model [\w-]+( [\w-]+=\S+)*$/.test(first)) return 'model'
   if (/^effect [\w-]+$/.test(first)) return 'effect'
   if (/^sound [\w-]+( |$)/.test(first)) return 'sound'
+  if (/^tune [\w-]+$/.test(first)) return 'tune'
   if (/^about \S/.test(first)) return 'material'
   if (/^figure [\w-]+/.test(first)) return 'puppet'
   if (/^look (facet|painted|real)$/.test(first) && /\n\s*(body|face|hair|wear|colours)\b/.test(text)) return 'person'
@@ -60,7 +61,7 @@ export function kindOf({ text, before = '', open }) {
   if (/^(colours|body) \w+=/.test(first) && /^\s*body \w+=/m.test(text) && !/^[ \t]*(beast|crawler|fledgling|spirit|brute|plant)\b/m.test(text)) return 'person'
   if (/^\d+(\.\d+)?\s+[a-z_]/.test(first) && /[;\n]\s*\d+(\.\d+)?\s+[a-z_]/.test(text)) return 'move'
 }
-const FILES = { '.land': 'terrain', '.sfx': 'sound', '.vfx': 'effect', '.mat': 'material', '.scene': 'scene', '.level': 'level', '.pieces': 'pieces', '.style': 'style' }
+const FILES = { '.land': 'terrain', '.sfx': 'sound', '.tune': 'tune', '.vfx': 'effect', '.mat': 'material', '.scene': 'scene', '.level': 'level', '.pieces': 'pieces', '.style': 'style' }
 const walk = d => { try { return readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]) } catch { return [] } }
 /// Everything of a game that is a recipe: { kind, text, at(line) }. Tests are left out: they write mistakes on purpose.
 export function recipesOf(g) {

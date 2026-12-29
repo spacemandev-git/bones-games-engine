@@ -256,12 +256,15 @@ test('settings go into the address of the page that --keys visits', () => {
 test('a checkout without the fetched libraries is told so before anything is compiled', () => {
   const d = mkdtempSync(join(tmpdir(), 'bones-bare-')); try {
     assert.equal(lacking(d).length, 2); assert.match(lacking(d)[0], /^engine\/rhi\/third_party\/wgpu\/\w/); assert.match(lacking(d)[1], /^engine\/plat\/third_party\/sdl3\/\w/)
-    assert.throws(() => native(d), e => e.refusal && /are not in this checkout yet: engine\/rhi\/third_party\/wgpu\/[\w-]+ and engine\/plat\/third_party\/sdl3\/[\w-]+ are missing\nDo: sh tools\/fetch-native\.sh/.test(e.message))
-    mkdirSync(join(d, lacking(d)[0]), { recursive: true }); assert.equal(lacking(d).length, 1); assert.throws(() => native(d), /sdl3\/[\w-]+ is missing/)
-    mkdirSync(join(d, lacking(d)[0]), { recursive: true }); assert.deepEqual(lacking(d), []); native(d)
+    // A program that is linked without them is not held up, one that reaches them through a package of a package is.
+    for (const [p, deps] of [['engine/rhi', []], ['engine/app', ['rhi']], ['games/plain', []], ['games/drawn', ['app']]]) { mkdirSync(join(d, p), { recursive: true }); writeFileSync(join(d, p, 'package.blood'), `Package { deps: [${deps.map(n => `Dep { name: "${n}" }`)}] }`) }
+    writeFileSync(join(d, 'workspace.blood'), 'Workspace { members: ["engine/*", "games/*"] }'); native('plain', d); assert.throws(() => native('drawn', d), /are missing/)
+    assert.throws(() => native(undefined, d), e => e.refusal && /are not in this checkout yet: engine\/rhi\/third_party\/wgpu\/[\w-]+ and engine\/plat\/third_party\/sdl3\/[\w-]+ are missing\nDo: sh tools\/fetch-native\.sh/.test(e.message))
+    mkdirSync(join(d, lacking(d)[0]), { recursive: true }); assert.equal(lacking(d).length, 1); assert.throws(() => native(undefined, d), /sdl3\/[\w-]+ is missing/)
+    mkdirSync(join(d, lacking(d)[0]), { recursive: true }); assert.deepEqual(lacking(d), []); native(undefined, d)
   } finally { rmSync(d, { recursive: true, force: true }) }
   // `check GAME` and every tool that draws ask this first: here the libraries are in place, and nothing is said.
-  assert.deepEqual(lacking(), []); const src = readFileSync(join(ROOT, 'tools/agent/ops.mjs'), 'utf8'); assert.match(src, /if \(a\.game\) \{ game\(a\.game\); blood\.native\(\) \}\n\s+const text = await blood\.check/)
+  assert.deepEqual(lacking(), []); const src = readFileSync(join(ROOT, 'tools/agent/ops.mjs'), 'utf8'); assert.match(src, /if \(a\.game\) \{ game\(a\.game\); blood\.native\('studio'\) \}\n\s+const text = await blood\.check/)
 })
 test('the page playtest refuses a game that is not there with the nearest one', () => {
   const r = spawnSync(join(ROOT, 'tools/bones'), ['playtest', 'agent_dem', '--quick', '--keys', 'Enter'], { encoding: 'utf8' })
