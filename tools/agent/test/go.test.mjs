@@ -22,7 +22,7 @@ test('a quick build is made only where no full one is true to the sources', { sk
   } finally { rmSync(at, { recursive: true, force: true }) }
 })
 test('on Windows without the headers of the C library the compiler runs the tests itself, and what it could not judge has neither passed nor failed', { skip: process.platform !== 'win32' && 'elsewhere they are linked' }, async () => {
-  const at_ = (name, more) => ({ name: 'tiny.' + name, depth: 0, refusal: '', observation: { stop: 'Complete', detail: '' }, ...more }), told = (...choices) => JSON.stringify({ choices, refusals: choices.filter(c => c.refusal || c.observation?.stop !== 'Complete').map(c => ({ name: c.name, why: c.refusal || c.observation.detail })) })
+  const at_ = (name, more) => ({ name: 'tiny.' + name, depth: 0, refusal: '', observation: { stop: 'Complete', detail: '' }, ...more }), told = (...choices) => JSON.stringify({ choices, refusals: choices.filter(c => c.refusal || !/^(Complete|Failed)$/.test(c.observation?.stop)).map(c => ({ name: c.name, why: c.refusal || c.observation.detail })) })
   const run = async (...choices) => { checkout(`cat <<'END'\n${told(...choices)}\nEND\nexit ${choices.length > 1 ? 2 : 0}`); return await exec(process.execPath, [join(at, 'tools/bones'), 'test', 'tiny'], { cwd: at, env: { BLOOD_CC: join(at, 'no-clang'), BONES_SESSION: 'one', BONES_STORE: '' } }) }
   const long = at_('a long one', { observation: { stop: 'Gap', detail: 'the VM stopped without a verdict (step_budget_exceeded)' } }), system = at_('a file', { refusal: 'host effects require native execution', observation: null }), wrong = at_('a wrong one', { observation: { stop: 'Failed', detail: 'assert failed' } })
   try {
