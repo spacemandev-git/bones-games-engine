@@ -1,7 +1,7 @@
 // `bones guide --game NAME "what to change"`: the road for a game that exists. One answer says what the game is made of, where the words of the wish stand
 // in its own files, which calls and settings of the engine they mean, and how this game reaches each setting: `g.hero.body.d.jump_height`.
 // It reads and builds nothing but text; what it cannot tell it leaves out.
-import { readFileSync, readdirSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { files as walk } from '../files.mjs'
 import { ROOT, Refusal, game as gameOf } from './core.mjs'

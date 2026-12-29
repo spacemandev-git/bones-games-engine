@@ -1,6 +1,6 @@
 // `bones ui`: screens of a game as text files, assets/bag.ui. look draws one with its sample values in any theme and size, without the game; list shows the ready ones of library/screens;
 // add puts one into a game with the few lines of Blood it needs. The names a screen may use come from the game's code: `screenNames` gives them to `bones check` as well.
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'; import { files as walk } from '../files.mjs'
 import { ROOT, Refusal, game, games, inside, ours, output, rel } from './core.mjs'
 import { book } from './names.mjs'

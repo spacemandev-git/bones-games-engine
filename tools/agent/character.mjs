@@ -1,6 +1,6 @@
 // People from recipes: make one, look at it from all sides, film a move, let the engine look for faults, list the words. The recipe is
 // read by a program that is built already, so an edit shows after a second or two.
-import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, rmSync, readdirSync, statSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { ROOT, Refusal, inside, output, rel, games, game } from './core.mjs'
 import { program, saving } from './make.mjs'

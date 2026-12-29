@@ -4,7 +4,7 @@
 // So does the face of the theme a game with the kit wears; one that names no theme gets those of all, for its theme is picked when it starts. The page fetches the one it wears.
 // A game that never calls `speak` gets no packs. BONES_FONTS=all or "arabic thai" adds packs for what players may type; without them
 // letters no text of the game has are drawn with the browser's own fonts. A font of the game's own stays, and its licence, when a pack has the same name.
-import { readdirSync, readFileSync, writeFileSync, mkdirSync, existsSync, statSync } from 'node:fs'; import { copy, files } from './files.mjs'
+import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync } from 'node:fs'; import { copy, files } from './files.mjs'
 const [game, out] = process.argv.slice(2), packs = 'engine/ui/packs'
 const RANGES = { arabic: [[0x600, 0x6ff], [0x750, 0x77f]], hebrew: [[0x591, 0x5f4]], devanagari: [[0x900, 0x963], [0x966, 0x97f]], bengali: [[0x980, 0x9ff]], gurmukhi: [[0xa00, 0xa7f]], gujarati: [[0xa80, 0xaff]], tamil: [[0xb80, 0xbff]], telugu: [[0xc00, 0xc7f]], kannada: [[0xc80, 0xcff]], malayalam: [[0xd00, 0xd7f]], sinhala: [[0xd80, 0xdff]], thai: [[0xe00, 0xe7f]], lao: [[0xe80, 0xeff]], myanmar: [[0x1000, 0x109f]], georgian: [[0x10a0, 0x10ff], [0x1c90, 0x1cbf]], ethiopic: [[0x1200, 0x139f]], khmer: [[0x1780, 0x17ff]], armenian: [[0x530, 0x58f]], latin: [[0x180, 0x24f], [0x250, 0x2ff], [0x300, 0x36f], [0x1e00, 0x1eff]], cyrillic: [[0x460, 0x48f], [0x492, 0x52f]] }
 const texts = files(`games/${game}`).filter(f => /\.(blood|txt|json|md|scene|strings|csv)$/.test(f) && statSync(f).size < 4e6).map(f => readFileSync(f, 'utf8'))

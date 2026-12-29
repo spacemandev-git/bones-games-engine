@@ -1,8 +1,8 @@
 // tools/build-web.sh GAME --quick. This tree is never an input of pack.sh, the site, or a delivery build.
 import '../windows.mjs'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join, relative } from 'node:path'
 import { spawn } from 'node:child_process'
 import { lock, ROOT } from '../agent/core.mjs'
 import { sources } from './held.mjs'

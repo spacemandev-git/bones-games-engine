@@ -1,5 +1,5 @@
 // `bones preflight GAME`: everything that should be true before somebody else plays a game, in one report.
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'; import { files as walk } from '../files.mjs'
 import { ROOT, Refusal, game, hasAgent, rel, busy } from './core.mjs'
 import * as blood from './build.mjs'
