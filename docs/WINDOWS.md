@@ -81,7 +81,7 @@ In PowerShell, in a clone made with `git clone --depth 1 -c core.autocrlf=false`
     Remove-Item Env:BLOOD_CC, Env:BONES_WASM_LD                                           # programs for Windows are built with LLVM's own Clang
     sh tools/test.sh                                                                      # the tests, see below
 
-| On the PC above, with 10 of its 16 threads and Blood 0.0.22 | |
+| On the PC with the RTX 5080, with 10 of its 16 threads and Blood 0.0.22 (0.10: TODO(TO MEASURE: these four with Blood 0.0.26)) | |
 | --- | --- |
 | `blood pkg fetch` | 25 s |
 | `blood check starter.main`, the first time | 45 s |
@@ -92,11 +92,11 @@ Frame 180 of that `starter.exe` is the same picture, bit for bit, as from the pr
 There is no `flock` here, so `tools/blood` does not limit how many compilers run at once.
 
 Windows starts programs only, no scripts. For the linker of browser builds `tools/linker.sh` makes a small program that starts the script; for the tests and for `tools/bones` `tools/windows.mjs` lets Node start
-scripts with the shell of Git. Both do nothing on other systems. PowerShell does not start `tools/bones` itself: type `node tools/bones assets check FILE`. Up to 0.6.0 whatever needs the compiler ended there with `spawn ... tools\blood ENOENT`. A browser build has everything there, `game.threads.wasm` for several threads too.
+scripts with the shell of Git. Both do nothing on other systems. PowerShell does not start `tools/bones` itself: type `node tools/bones assets check FILE`. Up to 0.6.0 whatever needs the compiler ended there with `spawn ... tools\blood ENOENT`. A browser build has everything there: one `game.wasm`, for one thread and for several.
 
 ### The tests on Windows
 
-`sh tools/test.sh` runs what Windows can do and names the rest in its last line. **What it names there was left out; it has not passed.** The results of each release up to 0.9 stand in [this page of v0.9.0](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/WINDOWS.md#the-tests-on-windows).
+`sh tools/test.sh` runs what Windows can do and names the rest in its last line. **What it names there was left out; it has not passed.** The results of each release up to 0.9 stand in [this page of v0.9.0](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/WINDOWS.md#the-tests-on-windows), those of 0.10 [below](#010-on-both-pcs).
 
 Left out, and why:
 
@@ -126,6 +126,29 @@ Three tests failed on the PC of issue 7 and passed on ours, for two reasons:
 ## What was tried
 
 Windows of every size, the whole screen, minimising, packed zips in other folders, folders with accents, play between two copies, and starts without Vulkan: [the log of 0.4 to 0.7](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/WINDOWS.md#what-was-tried). The first start of a large game takes up to 40 s, for the driver compiles its shaders once and keeps them; the next one takes 2 s.
+
+### 0.10, on both PCs
+
+Tried on 29 December 2026, before the last faults were mended.
+
+| Native programs, built on Windows itself, RTX 5080, driver 621.47 | Passed |
+| --- | --- |
+| Card tests (`games/gputest`) | 378 of 388; the other ten failed on Linux too and are mended since. TODO(TO MEASURE: again after the mends) |
+| `gfx` · `rhi` · `telemetry` | 102 of 102 · 11 of 11 · 16 of 16 |
+| `kit` · `ui` | 147 of 148 · 195 of 201; the seven failed everywhere and are mended since. TODO(TO MEASURE: again after the mends) |
+| `plat` | 7 of 7, after one was mended: an answer that a site breaks off no longer counts as a whole one |
+| Seven starters packed for players, picture 180 of each | as it should be |
+
+| Without Microsoft's headers, Radeon RX 6600M, no graphics card used | |
+| --- | --- |
+| Passed | `check` `docs:first` `no-adapter` `list` `fold` `lint` `picture` `snippets` `workgroup` `web-first` `styles` `size:parts` |
+| Failed on Windows only | `tools:place` where the engine's folder is write protected; one case of `go`: a failed test is told as one that does not compile. TODO(TO MEASURE: after their mends) |
+| Not tried there, for they need the headers | `host` `places` `bake` `font` `world-data`, most of `docs:more` |
+| The tests of packages that need no card, 4441, as WebAssembly | TODO(TO MEASURE: how many pass) |
+
+TODO(TO MEASURE: on the Radeon with 0.10: the card tests, times of the starters, F2 and dragging, the wheel, saves, telemetry.)
+
+With the tools: `bones go` of a small game took 216 s the first time and 110 s after that, in a folder with a blank in its path. `build --web` of the same game took 26 s with Clang 23.1.8; `start_tiles` from nothing, with four threads, 250 s.
 
 ### A Radeon RX 6600M, with 0.9
 

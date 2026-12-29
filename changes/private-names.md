@@ -1,5 +1,5 @@
 ### Removed
-- 543 functions and constants that only their own package used, and no paper named, are no longer public and no longer stand in `bones api`. Today they can still be called; a later version of Blood closes them. If you need one, say so in an issue.
+- 492 functions and constants that only their own package used, and no paper named, are no longer public and no longer stand in `bones api`. Today they can still be called; a later version of Blood closes them. If you need one, say so in an issue.
 - `anim`: `ARM_BASE`, `ARM_FWD`, `ARM_OUT`, `ARM_ROLL`, `ARM_SIZE`, `BODY_Y`, `BROW_ANGRY`, `BROW_IN`, `BROW_OUT`, `BROW_SAD`, `BROW_UP`, `Bird.beat_rate`, `CHANNELS`, `Controls.set_hand`, `ELBOW`, `FINGERS_R`, `FOOT_POINT`, `FOOT_ROLL`, `FOOT_X`, `FOOT_Y`, `FOOT_YAW`, `FOOT_Z`, `FORE_ROLL`, `GRIP`, `HAND_IK`, `HAND_X`, `HAND_Y`, `HAND_Z`, `HEAD_NOD`, `HEAD_TILT`, `HEAD_TURN`, `HIP_LEAN`, `HIP_TILT`, `HIP_TURN`, `HIP_X`, `HIP_Y`, `HIP_Z`, `KNEE`, `KNEE_OUT`, `LEG_BASE`, `LEG_FWD`, `LEG_IK`, `LEG_OUT`, `LEG_SIZE`, `Motion.to_xf`, `POINT`, `POSES`, `Rig.of_nodes`, `SHRUG`, `SNEER`, `SPINE_LEAN`, `SPINE_TILT`, `SPINE_TURN`, `SPREAD`, `SQUINT`, `STARE`, `THUMB`, `TONGUE`, `WRIST`, `WRIST_SIDE`, `apply_pose`, `fill_morph_normals`, `hand_named`, `keep_above`, `make_additive`, `mix_bodies`, `mix_v`, `mood_named`, `other_side`, `retarget`, `ring_at`, `shape_named`, `shape_names`, `two_bone`.
 - `app`: `CAN_ACCEL`, `LEARN_WAIT`, `family_named`, `family_of`, `tier_name`.
 - `art`: `Map.draw_layer`.
@@ -19,24 +19,23 @@
 - `gltf.fbx`: `Pen.longs`, `Pen.prop_int`, `Pen.prop_long`, `Pen.prop_nums`.
 - `graft`: `derive_api`.
 - `kit`: `Kit.join_words`, `Kit.name_standee`, `Kit.shake_of`, `Level.actors`, `PAD_R3`, `PLAYER_COLORS`, `SPACE_BLOCKS`, `VIDEO_BLOCK`, `car_named`, `stuff_of`, `theme_of`.
-- `logic`: `ALL_SLOTS`, `Actions.is_listening`, `Books.add_bag`, `Checkpoint.is_set`, `Out.end_item`, `Recorder.last_hash`, `derive_state`, `part_hashes`, `read_pad`.
+- `logic`: `Actions.is_listening`, `Checkpoint.is_set`, `Out.end_item`, `Recorder.last_hash`, `derive_state`, `part_hashes`, `read_pad`.
 - `mat`: `NODES`, `Painter.map_box`.
 - `mixer`: `BANDS`, `BLOCK`, `Biquad.gain_at`, `Clip.from_interleaved`, `Clip.is_stereo`, `Mixer.set_fx`, `Player.sounding`, `Room.outdoors`, `Room.reverb`, `loudness`, `note_name`, `pitch_of`, `qoa_decode`, `to_db`, `vorbis_decode`, `wav_decode`.
 - `model`: `Clay.add_solid`, `Solid.corner_normals`, `Solid.join_flat`, `Solid.lattice`, `Solid.open_edges`, `Solid.roominess`, `Solid.to_mesh`, `boolean`, `ellipse`, `extrude`, `regular`, `revolve`, `round_profile`, `skin_matrices_of`, `spline`, `spline2`, `squircle`, `thicken`, `turntable_fine`, `turntable_inked`.
 - `nav`: `Crowd.crowding`, `DANGER`, `DROP`, `GRAVITY`, `Mesh.nearest_where`, `Mesh.polygons`, `ROAD`, `World.reground`, `ballistic`.
-- `net`: `LAN_PORT`, `MAX_FILE`, `MAX_HELLO`, `MAX_LOOSE`, `MAX_MESSAGE`, `MAX_PLAYERS`, `MAX_SHOW`, `NO_GAME`, `NO_LAND`, `NO_NEWER`, `NO_PROTOCOL`, `NO_SLOT`, `PROTOCOL`, `Reader.align`, `Rollback.first_difference`, `SEAL`, `SESSION_PROTOCOL`, `Wire.new_code`, `Writer.align`, `entropy`, `new_code`, `open_into`, `seal_into`, `state_hash`.
+- `net`: `LAN_PORT`, `MAX_FILE`, `MAX_HELLO`, `MAX_LOOSE`, `MAX_MESSAGE`, `MAX_PLAYERS`, `MAX_SHOW`, `NO_SLOT`, `PROTOCOL`, `Reader.align`, `Rollback.first_difference`, `SEAL`, `SESSION_PROTOCOL`, `Wire.new_code`, `Writer.align`, `entropy`, `new_code`, `open_into`, `seal_into`, `state_hash`.
 - `organ`: `derive_set`.
 - `phys`: `World.joint_alive`, `World.touching`.
 - `pieces`: `CAP`, `GARDEN`, `LANDMARK`, `LANDS`, `MOST_BYTES`, `MOST_PIECES`, `MOST_TILES`, `PASSAGE`, `PROOFS`, `SQUARE`.
 - `pilot`: `BUTTON_DOWN`, `BUTTON_UP`, `MOUSE_AT`.
 - `press`: `PHONE_CUTS`.
 - `puppet`: `Maker.end_of`, `Maker.start_of`, `Mat.det`, `SOFT_EASE`, `brushed`.
-- `realm`: `CALL_TICKET`, `CALL_YOURS`, `Chart.check_links`, `KEY_MAX`, `Keeper.in_haste`, `Keeper.withdraw`, `LOG_BYTES`, `MAX_RECORD`, `NAME_MOST`, `NOTE_MOST`, `NOTE_SLACK`, `NO_AWAY`, `NO_BAD_PASSWORD`, `NO_BANNED`, `NO_COPIED`, `NO_CROWD`, `NO_ELSEWHERE`, `NO_FLOOD`, `NO_FORGED`, `NO_GUESTS`, `NO_KEY_ACCOUNT`, `NO_KEY_FITS`, `NO_LOGGED_OUT`, `NO_LONG_NOTE`, `NO_NAME`, `NO_NAME_TAKEN`, `NO_NEW_ACCOUNT`, `NO_NOTE`, `NO_OLD_NOTE`, `NO_OWN`, `NO_PASS`, `NO_PLACE`, `NO_RECORD`, `NO_ROOM_NOW`, `NO_SAVING`, `NO_SITE_ANSWER`, `NO_SITE_ROLE`, `NO_SLOW`, `NO_STOP`, `NO_TICKET`, `NO_TRIES`, `NO_TWICE`, `NO_USED`, `NO_WORLD`, `Passed.is_older`, `ROAD_SILENCE`, `Realm.reel_end`, `Store.is_clean`, `TICKET_LEN`, `VALUE_MAX`, `Zones.come_back`, `Zones.introduce`, `Zones.is_away`, `Zones.ticket_for`, `check_keys`, `check_passwords`, `site_key`, `write_reel`.
+- `realm`: `CALL_TICKET`, `CALL_YOURS`, `Chart.check_links`, `KEY_MAX`, `Keeper.in_haste`, `Keeper.withdraw`, `LOG_BYTES`, `MAX_RECORD`, `NAME_MOST`, `Passed.is_older`, `ROAD_SILENCE`, `Realm.reel_end`, `Store.is_clean`, `TICKET_LEN`, `VALUE_MAX`, `Zones.come_back`, `Zones.introduce`, `Zones.is_away`, `Zones.ticket_for`, `check_keys`, `check_passwords`, `write_reel`.
 - `residents`: `DAYBREAK`, `ENDANGERED`, `EVENTS`, `FULFILLED`, `Known.event_name`, `NIGHTFALL`, `NOTE_LETTERS`.
 - `rhi`: `Pipeline.auto_layout`.
 - `rtc`: `MAX_CARD`, `MAX_PLACES`.
 - `ruin`: `IRON`, `MOST_BONDS`, `MOST_PIECES`, `makes`.
-- `rule`: `Marks.cleanse`.
 - `scene`: `Ink.from_linear`, `MAX_ITEMS`, `parse_number`, `parse_vec3`, `text_width`.
 - `sculpt`: `Recipe.module_names`.
 - `seq`: `Damp.tick_angle`, `Sequence.within_shot`, `Switcher.want_in`, `avi_with`, `draw_text`, `fov_of_lens`, `rad`, `text_width`.
@@ -45,13 +44,12 @@
 - `sprite`: `Art.rivet`, `View.to_screen`, `soft_noise`.
 - `stage`: `warm_evening`.
 - `standee`: `Standees.add_from`.
-- `telemetry`: `wrong_address`.
 - `terrain`: `GROUNDS`, `default_ground`.
 - `tester`: `LET_GO`, `VERBS`, `key_code`.
 - `town`: `CLOTH`, `EARTH`, `GLOW`, `IRON`, `KNEE`, `LIES`, `PARTITION`, `PLASTER`, `Pen.batten`, `Pen.lay_floor`, `Pen.quad4`, `Pen.stair_tower`, `Pen.turret`, `Roof.height_in`, `SLAB`, `STEEPEST`, `STONE`, `THATCH`, `TILE`, `TIMBER`, `place_name`, `suggest`.
-- `ui`: `Bindings.rebind_pad`, `Canvas.clip_to`, `Canvas.unclip`, `PAD_DOWN`, `PAD_LEFT`, `PAD_NONE`, `PAD_RIGHT`, `PAD_RIGHT_STICK`, `PAD_UP`, `PAD_WORDS`, `READER_PRESS`, `READER_SET`, `READER_WRITE`, `Settings.learning`, `TELL_WORDS`, `Theme.on_well`, `Ui.big_title`, `Ui.ending_screen`, `Ui.teaches`, `derive_shown`, `icon_named`, `icon_word`, `leftward`, `number_in`, `plural_form`, `scale_for`, `write_sfnt`.
+- `ui`: `Bindings.rebind_pad`, `Canvas.clip_to`, `Canvas.unclip`, `PAD_DOWN`, `PAD_LEFT`, `PAD_NONE`, `PAD_RIGHT`, `PAD_RIGHT_STICK`, `PAD_UP`, `PAD_WORDS`, `Settings.learning`, `Theme.on_well`, `Ui.big_title`, `Ui.ending_screen`, `Ui.teaches`, `derive_shown`, `icon_named`, `icon_word`, `leftward`, `number_in`, `plural_form`, `scale_for`, `write_sfnt`.
 - `vehicle`: `Body.attitude`, `Body.point_vel`, `CarDesc.torque_at`, `Foil.coefficients`, `GRAVITY`, `SEA`, `Wheel.suspend`, `air_at`, `box_inertia`, `hover_model`, `hull_rise`, `hull_width`, `lift_limit`, `magic`, `mast_at`, `prop_thrust`.
-- `vfx`: `Effect.in_nature`, `Layer.in_nature`, `Layer.on_gpu`, `Studio.push_set`, `Studio.set_plate`, `guess_empty`, `show_color`, `show_curve`, `show_gradient`, `stage_nature`.
+- `vfx`: `Layer.on_gpu`, `Studio.push_set`, `Studio.set_plate`, `guess_empty`, `show_color`, `show_curve`, `show_gradient`.
 - `vgeo`: `Impostor.cast_from`, `PAGE_WORDS`, `simplify_within`.
 - `voxel`: `DRY`, `PIECE`, `UNKNOWN`, `WOUNDS`.
 - `water`: `GRAVITY`, `LOOP`, `SEAWATER`, `Style.muddy`, `Weather.dominant`.
