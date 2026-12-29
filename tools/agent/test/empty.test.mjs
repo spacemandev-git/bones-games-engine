@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ROOT } from '../core.mjs'
 import { kinds } from '../build.mjs'
-import { empty, pick } from '../empty.mjs'
+import { empty, onMoon, pick } from '../empty.mjs'
 import { scratch, sweep } from './scratch.mjs'
 
 const all = Object.keys(kinds()), files = Object.fromEntries(all.map(k => [k, Object.fromEntries(empty('my_game', k))]))
@@ -26,7 +26,7 @@ test('the main file is short enough to read whole, and its head says where every
   for (const k of all) {
     const t = files[k]['my_game.blood'], lines = t.split('\n'), head = lines.slice(0, lines.findIndex(l => l.startsWith('namespace')))
     // The flat map draws its own figures, points and walls.
-    const [most, long] = k === 'tiles' ? [258, 13600] : [202, 10600]; assert.ok(lines.length < most && t.length < long, `${k}: ${lines.length} lines, ${t.length} characters`); assert.ok(head.length >= 8 && head.length <= 14, `${k}: ${head.length} lines`)
+    const [most, long] = k === 'tiles' ? [264, 13900] : [208, 10900]; assert.ok(lines.length < most && t.length < long, `${k}: ${lines.length} lines, ${t.length} characters`); assert.ok(head.length >= 8 && head.length <= 15, `${k}: ${head.length} lines`)
     for (const w of [/The rules/, /A thing/, /last screen/, /A sound|a sound/, /`bones test my_game`/, /`bones playtest my_game`/]) assert.match(head.join('\n'), w, k)
   }
 })
@@ -50,11 +50,11 @@ test('the command says what to read, tells of itself in one line, and takes ligh
   const lit = bones('new', name, '--empty', '--idea', 'a first person game with soft shadows and forgiving jumps'); assert.equal(lit.status, 0, lit.stderr); assert.match(lit.stdout, /kind first/); assert.doesNotMatch(lit.stdout, /Applied.*[A-Z]{3}/)
   assert.match(readFileSync(join(dir, 'assets/world.scene'), 'utf8'), /^ +sun .*width=3/m); assert.ok(existsSync(join(dir, name + '_tests.blood')))
   // An idea for an empty game of a kind that has a short page: one answer with the files as they were written and the parts its words name.
-  for (const f of [name + '.blood', 'assets/world.scene', name + '_tests.blood']) assert.ok(lit.stdout.includes(readFileSync(join(dir, f), 'utf8').trimEnd()), 'the answer prints ' + f)
+  assert.match(lit.stdout, new RegExp('`' + name + '_tests\\.blood` plays the rules: ')); for (const f of [name + '.blood', 'assets/world.scene']) assert.ok(lit.stdout.includes(readFileSync(join(dir, f), 'utf8').trimEnd()), 'the answer prints ' + f)
   assert.match(lit.stdout, /^# First person · a game of your own$/m); assert.match(lit.stdout, new RegExp(`^# games/${name} is made`, 'm')); assert.match(lit.stdout, /Coyote time/); assert.doesNotMatch(lit.stdout, /see games\//)
   const again = bones('new', name, '--empty'); assert.equal(again.status, 1); assert.match(again.stderr, /taken/); rmSync(dir, { recursive: true })
   const fox = bones('new', name, '--empty', '--idea', 'a fox gathers berries behind a locked gate before night falls'); assert.equal(fox.status, 0, fox.stderr); assert.match(fox.stdout, /kind third; your words do not say from where it is seen/)
-  assert.match(fox.stdout, /\n## door: [^]*\n## animal: /); assert.match(fox.stdout, /\(also: tools\/bones guide third [a-z ]+\)/); assert.ok(fox.stdout.length < 28500, `the answer has ${fox.stdout.length} letters`)
+  assert.match(fox.stdout, /\n## door: [^]*\n## animal: /); assert.match(fox.stdout, /\(also: tools\/bones guide third [a-z ]+\)/); assert.ok(fox.stdout.length < 24000, `the answer has ${fox.stdout.length} letters`)
 })
 test('the games a test makes are its own: another run that is still going keeps its games', t => {
   const at = mkdtempSync(join(tmpdir(), 'bones-scratch-')); t.after(() => rmSync(at, { recursive: true, force: true }))
@@ -66,4 +66,13 @@ test('the games a test makes are its own: another run that is still going keeps 
   assert.deepEqual(readdirSync(at).sort(), ['my_game', theirs].sort())
   for (const k of all) assert.match(scratch(k, 4194304), /^[a-z][a-z0-9_]{1,30}$/, 'a name that `bones new` takes')
   assert.equal(spawnSync('git', ['check-ignore', '-q', `games/${mine}/package.blood`], { cwd: ROOT }).status, 0, 'git leaves it alone')
+})
+test('an empty game on a moon has no air, no meadow and no trees, and only an idea that plays there gets one', async () => {
+  const idea = await import('../idea.mjs')
+  for (const t of ['a walk on the moon', 'lunar lander with little fuel', 'you explore a small moon', 'moon base survival']) assert.ok(idea.onMoon(t), t)
+  for (const t of ['a wolf howls at the moon', 'not on the moon but in a forest', 'a farm under the full moon', 'lunar new year parade']) assert.ok(!idea.onMoon(t), t)
+  const plain = files.third['assets/world.scene'], there = onMoon(plain)
+  assert.match(there, /^  sky look=airless weight=0\.165$/m); assert.match(there, /^  stars$/m); assert.match(there, /craters many=/); assert.doesNotMatch(there, /^  (cover|plants|sky look=fair)/m); assert.match(there, /^entity ground\n[^]*?^  terrain size=130 .*\n  vary$/m)
+  assert.equal(onMoon(files.race['assets/world.scene']), files.race['assets/world.scene'])
+  assert.match(idea.answer('you explore a small moon and collect crystals').text, /look=airless weight=0\.165[^]*craters many=/)
 })

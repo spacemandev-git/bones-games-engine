@@ -35,7 +35,7 @@ export const seeks = (code, wide = true) => { const all = new Set(), mark = /\/\
 export const SCRIPTS = ['host.js', 'webgl.js', 'perf.js', 'perf-overlay.js', 'isolate.js', 'video.js']
 export const page = t => t.replace(/^[ \t]*\/\/\/? .*$/gm, '')
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '../..'), blood = dir => readdirSync(join(root, dir), { recursive: true }).map(f => join(root, dir, f)).filter(f => /\.blood$/.test(f) && !/tests?\.blood$/.test(f))
+const root = process.env.BONES_PLACE || join(dirname(fileURLToPath(import.meta.url)), '../..'), blood = dir => readdirSync(join(root, dir), { recursive: true }).map(f => join(root, dir, f)).filter(f => /\.blood$/.test(f) && !/tests?\.blood$/.test(f))
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [file, map] = process.argv.slice(2)
   if (file === '--sought') console.log(JSON.stringify([...new Set([...blood('engine').flatMap(f => seeks(readFileSync(f, 'utf8'), false)), ...sources(map).filter(f => /\.blood$/.test(f)).flatMap(f => seeks(readFileSync(f, 'utf8')))])].sort()))

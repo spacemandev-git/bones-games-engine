@@ -1,14 +1,14 @@
 // Compiler front end: check, test, lint, build, with answers cut down to file, line, reason and fix.
-import { existsSync, readFileSync, rmSync, cpSync, writeFileSync, readdirSync, statSync, linkSync, renameSync, mkdtempSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync, readdirSync, statSync, linkSync, renameSync, mkdirSync, mkdtempSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
-import { join, dirname, basename } from 'node:path'
-import { ROOT, Refusal, exec, lock, game, games, rel, sleep } from './core.mjs'
+import { join, dirname, basename, relative } from 'node:path'
+import { ENGINE, HOME, ROOT, Refusal, exec, lock, game, games, real, rel, relink, sleep } from './core.mjs'; import { copy, files } from '../files.mjs'
 import { members, needed } from './alone.mjs'; import { sources } from '../wasm/held.mjs'
 import { signature } from './docs.mjs'
 import { near, named } from './api.mjs'
 import { tuneScene, tuneStarter } from './gameplay.mjs'
-import { writeEmpty } from './empty.mjs'
+import { onMoon, writeEmpty, writeOutside } from './empty.mjs'
 import { habit, like } from './habits.mjs'
 
 const BLOOD = join(ROOT, 'tools/blood')
@@ -72,6 +72,7 @@ export async function turn(run, signal) {
 }
 /// The surroundings for a command of the compiler that works in a store of its own, KIND. In one store the compiler goes on after an edit from what it knew, but keeps that only for the kind of
 /// question that came there first: a check behind tests, or the tests of a second game, begin from nothing each time (15 s where 0.2 do, Blood 0.0.26). So checks have a store, and the tests of each game.
+/// Both begin empty (tools/seed-store.sh). Checks were kept in `check` when that was still filled by copying, which made it slow for ever: hence the new name.
 const kept = (ctx, kind) => ({ ...ctx, env: { ...ctx.env, BONES_STORE: process.env.BONES_STORE ? `${process.env.BONES_STORE}-${kind}` : kind } })
 /// The whole workspace, or one game with what it uses.
 export async function check(ctx, g) {
@@ -90,7 +91,7 @@ const unbuilt = (g, how, r) => new Refusal(`${g} does not build${how}\n${refusal
 /// Refuses with the errors when `dir`, or the workspace without one, does not type check.
 /// Gives '' as a rule, and a few words when another game had to be left out for it.
 async function typed(ctx, dir) {
-  const r = await turn(() => compiler(kept(ctx, 'check'), ['--json', 'check', '--all-errors', ...(dir ? [dir] : [])]), ctx.signal), j = json(r.out), out = leftOut(r), left = out && `alone: ${out} and was left out`; if (r.code === 0 && j?.ok !== false) return left
+  const r = await turn(() => compiler(kept(ctx, 'checks'), ['--json', 'check', '--all-errors', ...(dir ? [dir] : [])]), ctx.signal), j = json(r.out), out = leftOut(r), left = out && `alone: ${out} and was left out`; if (r.code === 0 && j?.ok !== false) return left
   // A view that is handed back is refused twice for one line.
   const told = j?.diagnostics?.length ? brief(j.diagnostics) : refusals(r.all), spot = x => /^(\S+:\d+):\d+ (\w+):/.exec(x) ?? [], live = new Set(told.map(spot).filter(m => m[2] === 'live_view').map(m => m[1]))
   const all = told.filter(x => { const m = spot(x); return m[2] !== 'view_escapes' || !live.has(m[1]) }), syntax = all.filter(x => x.includes(' syntax_error: '))
@@ -138,7 +139,7 @@ export function madeOf(g, web, root = ROOT) {
 /// another one after every checkout, merge or `touch`.
 function stamp(g, whole, web) {
   const h = createHash('sha256'), add = f => { if (whole) { const b = readFileSync(f); h.update(`${rel(f)}:${b.length}\n`).update(b) } else { const s = statSync(f); h.update(`${f}:${s.mtimeMs}:${s.size}\n`) } }
-  const walk = d => { for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) if (e.isDirectory()) { if (e.name !== 'third_party' && (web || e.name !== 'assets')) walk(join(d, e.name)) } else if (e.isFile()) add(join(d, e.name)) }
+  const walk = d => { for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) if (e.isDirectory()) { if (!/^(third_party|build|node_modules|\.git)$/.test(e.name) && (web || e.name !== 'assets')) walk(join(d, e.name)) } else if (e.isFile()) add(join(d, e.name)) }
   for (const d of madeOf(g, web)) if (existsSync(join(ROOT, d))) walk(join(ROOT, d))
   for (const f of ['package.lock', 'workspace.blood', 'tools/build-web.sh', 'tools/wasm-ld.sh', 'tools/wasm-ld-threads.sh', 'tools/wasm/held.mjs']) add(join(ROOT, f))
   if (!web && inNode(g)) for (const d of ['tools/node', 'tools/wasm']) walk(join(ROOT, d))
@@ -210,30 +211,39 @@ export function kindOf(words) {
   if (!hits.length) throw new Refusal(`there is no kind "${words}"`, `pick one of:\n${Object.entries(kinds()).map(([k, t]) => `  ${k}: ${t}`).join('\n')}`)
   return hits.sort((a, b) => b.length - a.length)[0]
 }
-/// Copies games/start_KIND, or without a kind games/starter with engine/agent wired in, under a new name. `empty`: a game of that kind with nothing in it yet; `walk`: 'click' for a shared world without keys.
-export function create(name, kind, settings = [], lighting = [], empty = false, walk) {
+/// The folder for a new game: games/NAME, or outside the engine the folder that is meant for it, which may hold a repository but no files yet.
+export function room(name) {
   if (typeof name !== 'string' || !/^[a-z][a-z0-9_]{1,30}$/.test(name)) throw new Refusal(`"${name}" cannot be a game name`, 'use small letters, digits and _, starting with a letter')
-  if (existsSync(join(ROOT, 'games', name)) || existsSync(join(ROOT, 'engine', name)) || existsSync(join(ROOT, 'organs', name)) || ['math', 'image', 'std', 'main'].includes(name)) throw new Refusal(`the name "${name}" is taken`, `pick another; games: ${games().join(', ')}`)
-  const to = join(ROOT, 'games', name)
-  if (empty) { writeEmpty(to, name, kindOf(kind), t => tuneScene(t, lighting), walk); return rel(to) }
+  const at = join(ROOT, 'games', name), to = HOME && !existsSync(at) ? join(HOME, name) : real(at), its = HOME ? existsSync(join(ENGINE, 'games', name)) : existsSync(at)
+  if (its || existsSync(join(ROOT, 'engine', name)) || existsSync(join(ROOT, 'organs', name)) || ['math', 'image', 'std', 'main'].includes(name)) throw new Refusal(`the name "${name}" is taken`, `pick another; games: ${games().join(', ')}`)
+  if (!HOME) { mkdirSync(to); return to }
+  const old = existsSync(to) ? readdirSync(to).filter(f => f !== 'build' && !f.startsWith('.')) : []; if (old.length) throw new Refusal(`${to} is not empty: ${old.slice(0, 5).join(', ')}`, 'begin in a folder of its own')
+  // A server that stands beside its games makes them there. A command line has laid the folder already (place.mjs).
+  if (!existsSync(at)) { if (existsSync(join(HOME, 'package.blood'))) throw new Refusal(`${to} would lie inside the game ${HOME}`, 'begin beside it'); mkdirSync(to, { recursive: true }); symlinkSync(to, at, 'junction'); relink() }
+  writeOutside(to, name); return to
+}
+/// Copies games/start_KIND, or without a kind games/starter with engine/agent wired in, under a new name. `empty`: a game of that kind with nothing in it yet; `walk`: 'click' for a shared world without keys; `moon`: that empty game lies on a moon.
+export function create(name, kind, settings = [], lighting = [], empty = false, walk, moon = false) {
+  if (kind !== undefined) kind = kindOf(kind)
+  const to = room(name), take = (from, but = /^$/) => { for (const f of files(from)) if (!but.test(basename(f)) && !/^assets[\\/]grafts[\\/]/.test(relative(from, f))) copy(f, join(to, relative(from, f))) } // grafts were made for that game, not for this one
+  if (empty) { writeEmpty(to, name, kind ?? kindOf(kind), t => tuneScene(moon ? onMoon(t) : t, lighting), walk); return rel(to) }
   if (kind !== undefined) {
-    const old = 'start_' + kindOf(kind), word = new RegExp(`\\b${old}(?=\\b|_tests\\b)`, 'g')
+    const old = 'start_' + kind, word = new RegExp(`\\b${old}(?=\\b|_tests\\b)`, 'g')
     const source = settings.length && tuneStarter(readFileSync(join(ROOT, 'games', old, old + '.blood'), 'utf8'), settings)
-    cpSync(join(ROOT, 'games', old), to, { recursive: true, filter: f => !/^(still\.webp|day(_\w+)?\.blood)$/.test(basename(f)) }) // the day_ files of start_world try its people for ourselves
+    take(join(ROOT, 'games', old), /^(still\.webp|day(_\w+)?\.blood)$/) // the day_ files of start_world try its people for ourselves
     if (source) writeFileSync(join(to, old + '.blood'), source)
-    rmSync(join(to, 'assets/grafts'), { recursive: true, force: true }) // made for that game, not for this one
-    for (const f of readdirSync(to, { recursive: true }).map(f => join(to, f)).filter(f => /\.(blood|scene|film|task|txt|md)$/.test(f))) {
+    for (const f of files(to).filter(f => /\.(blood|scene|film|task|txt|md)$/.test(f))) {
       const a = readFileSync(f, 'utf8'), b = (f.endsWith('.scene') ? tuneScene(a, lighting) : a).replace(word, name); if (a !== b) writeFileSync(f, b); if (basename(f).includes(old)) renameSync(f, join(dirname(f), basename(f).replace(old, name)))
     }
     return rel(to)
   }
-  const from = join(ROOT, 'games/starter'); cpSync(from, to, { recursive: true })
+  take(join(ROOT, 'games/starter'))
   const swap = (f, pairs) => { let s = readFileSync(f, 'utf8'); for (const [a, b] of pairs) { if (!s.includes(a)) throw new Refusal(`games/starter has changed: "${a}" is missing`, 'update create() in tools/agent/build.mjs'); s = s.replaceAll(a, b) } writeFileSync(f, s) }
   try {
     swap(join(to, 'package.blood'), [['/// `starter`: a small finished game to read first. Copy this folder to begin a new one.', `/// \`${name}\`: say here what the game is.`], ['"starter"', `"${name}"`], ['"starter.main"', `"${name}.main"`], ['deps: [', 'deps: [Dep { name: "agent" }, ']])
     swap(join(to, 'recipes.blood'), [['What the starter makes from text', 'What the game makes from text']])
     rmSync(join(to, 'still.webp'), { force: true }); writeFileSync(join(to, 'README.md'), `# ${name}\n\nSay here what the game is, how it is played and what it costs.\n`)
-    const src = join(to, name + '.blood'); cpSync(join(to, 'starter.blood'), src); rmSync(join(to, 'starter.blood'))
+    const src = join(to, name + '.blood'); renameSync(join(to, 'starter.blood'), src)
     for (const f of readdirSync(to).filter(f => f.endsWith('.blood') && f !== 'package.blood')) swap(join(to, f), [['namespace starter', `namespace ${name}`]])
     swap(src, [['/// The starter: an evening walk along a path, waking stone lanterns. Copy it to begin a new game.', `/// ${name}: an evening walk along a path, waking stone lanterns. Change it into your game.`], ['"Bones starter"', `"${name}"`],
       ['    app: app.App\n', '    app: app.App\n    agent: agent.Agent\n'], ['Game { app: window,', 'Game { agent: agent.Agent.open(), app: window,'],
@@ -252,6 +262,6 @@ export function create(name, kind, settings = [], lighting = [], empty = false, 
     if !g.agent.drawing() { return g.app.end() }
     g.agent.zone_start("draw")\n`],
       ['    let _ = c.submit()\n', '    g.agent.count(c)\n    let _ = c.submit()\n    g.agent.zone_end()\n']])
-  } catch (e) { rmSync(to, { recursive: true, force: true }); throw e }
+  } catch (e) { for (const f of HOME ? files(to).filter(f => !relative(to, f).startsWith('.')) : [to]) rmSync(f, { recursive: true, force: true }); throw e }
   return rel(to)
 }

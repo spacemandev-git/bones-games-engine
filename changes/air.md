@@ -6,4 +6,5 @@
 - `stage airless` for effects, and `vfx.stage_env("airless")`: a black sky (`vfx.BLACK_SKY`), hard shadows, no haze, shade that one can just see into. Effects are reviewed there with the air and the weight of the Moon.
 - `space.Backdrop.fill`: light for shade under a black sky.
 - Land: `craters many=0.6 smallest=8 largest=300 worn=0.8` strews impacts of all sizes and ages, many small and few large, with sharp young ones among worn old ones. `crater` digs a single one as before.
+  - `ground kind=mud rays=0.9` lays a kind of ground only where young ones lie, in bright rays round them. Give it a pale `tint`.
 - Models: `dirt=#c8d2d8` on `style`, a part or a `material` is the colour of what gathers in corners, at the foot and on top. Without it dirt is brown as before.

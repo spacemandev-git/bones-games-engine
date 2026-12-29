@@ -1,6 +1,6 @@
 // `bones preflight GAME`: everything that should be true before somebody else plays a game, in one report.
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'; import { files as walk } from '../files.mjs'
 import { ROOT, Refusal, game, hasAgent, rel, busy } from './core.mjs'
 import * as blood from './build.mjs'
 import { program, scenesOf } from './make.mjs'
@@ -11,7 +11,6 @@ import { load, save, sheet, suspicious, shrink } from './png.mjs'
 
 const SIZES = [['1280x720', 'window'], ['3440x1440', 'ultrawide'], ['1024x768', '4:3'], ['844x390', 'phone'], ['390x844', 'phone, upright']]
 const PARTS = ['code', 'scenes', 'assets', 'sounds', 'native', 'browser', 'interface', 'weight']
-const walk = d => existsSync(d) ? readdirSync(d, { recursive: true }).map(f => join(d, f)).filter(f => statSync(f).isFile()) : []
 /// Runs `f` over a list, at most `n` at once: the machine is shared.
 async function some(list, n, f) { const out = []; let i = 0; await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length) { const k = i++; out[k] = await f(list[k]) } })); return out }
 /// The files and sounds a game names, read from its scenes and its source.
@@ -30,7 +29,7 @@ export const faulty = text => text.split('\n').filter(l => !/^(size |- |sound: |
 
 export const preflight = ({ session, target, complaints, shotFile }) => ({
   preflight: {
-    about: 'Checks a whole game before others play it: code, scene layout, missing and broken assets, silent sounds, shaders natively and in the browser, every screen of the interface at five sizes, and download weight. One report with PASS, WARN and FAIL, and pictures.',
+    about: 'Checks a whole game before others play it: code, scenes, missing and broken assets, silent sounds, shaders natively and in the browser, every screen at five sizes, download weight. One report with PASS, WARN and FAIL, and pictures.',
     args: { game: { type: 'string', pos: 0, required: true, about: 'a game in games/' }, only: { type: 'string', about: `parts, separated by commas: ${PARTS.join(', ')}` } },
     run: async (ctx, a) => {
       const g = game(a.game), only = a.only?.split(',').map(s => s.trim()) ?? PARTS, bad = only.find(p => !PARTS.includes(p)); if (bad !== undefined) throw new Refusal(`there is no part "${bad}"`, `pick from: ${PARTS.join(', ')}`)

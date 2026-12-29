@@ -1,4 +1,4 @@
-/// Paths one can see: stones, cobbles or planks along the points of a `path of=…`, as one mesh that lies on the ground.
+/// Paths one can see: stones, cobbles or planks along the points of a `path of=…`, as meshes that lie on the ground.
 namespace kit
 
 /// Metres of a piece along the path and across it, how high it stands out, corners, how uneven, and the share that is missing at the rims.
@@ -14,9 +14,11 @@ fn paver(of: view str) -> Option<Paver> {
 /// More pieces than this and they get larger.
 const PAVERS: f32 = 6000.0
 
-/// Lays `w` along stretches that follow each other. The same path gives the same stones.
-fn paving(g: geo.Heights, trails: [Trail], w: Paver, color: math.Vec3, seed: u32) -> geo.Mesh {
-    let m = geo.Mesh {}
+/// Pieces that make a tile of a path.
+const PAVED: u32 = 200
+/// Lays `w` along stretches that follow each other, in tiles of which each has a plainer form for further away. The same path gives the same stones.
+fn paving(g: geo.Heights, trails: [Trail], w: Paver, color: math.Vec3, seed: u32) -> Tiles {
+    let (out, m, far_off, laid): (Tiles, geo.Mesh, geo.Mesh, u32) = (Tiles {}, geo.Mesh { name: "path" }, geo.Mesh { name: "path" }, 0)
     let area: f32 = 0.0
     for t in trails { area += t.a.distance(t.b) * t.width / (w.long * if w.wide > 0.0 { w.wide } else { t.width }) }
     let grow = (area / PAVERS).max(1.0).sqrt()
@@ -41,13 +43,23 @@ fn paving(g: geo.Heights, trails: [Trail], w: Paver, color: math.Vec3, seed: u32
             if rim && scene.chance(n, 1, 41) < w.gone { continue }
             // At a bend the stretch before has been here.
             if q > 0 && trails[q - 1].b.distance(t.a) < 0.01 && trails[q - 1].off(p) < t.width * 0.5 && p.sub(t.a).dot(trails[q - 1].b.sub(trails[q - 1].a)) < 0.0 { continue }
-            lay_paver(mut m, g, p, along.scale(deep * 0.5), side.scale(broad * 0.5), w, color.scale(0.78 + 0.44 * scene.chance(n, 2, 41)), n)
+            let tone = color.scale(0.78 + 0.44 * scene.chance(n, 2, 41))
+            lay_paver(mut m, g, p, along.scale(deep * 0.5), side.scale(broad * 0.5), w, tone, n, false)
+            lay_paver(mut far_off, g, p, along.scale(deep * 0.5), side.scale(broad * 0.5), w, tone, n, true)
+            laid += 1
+            if laid % PAVED == 0 { out.pave(mut m, mut far_off, w) }
         } }
     }
-    m
+    if m.idx.len() > 0 { out.pave(mut m, mut far_off, w) }
+    out
 }
-/// One piece: a flat top, and sides that go into the ground.
-fn lay_paver(mut m: geo.Mesh, g: geo.Heights, at: math.Vec3, a: math.Vec3, b: math.Vec3, w: Paver, color: math.Vec3, n: u32) {
+/// Ends a tile.
+fn Tiles.pave(mut t: Tiles, mut near: geo.Mesh, mut far_off: geo.Mesh, w: Paver) {
+    t.add([(std.mem.replace(mut near, geo.Mesh { name: "path" }), 0.0, 0.0), (std.mem.replace(mut far_off, geo.Mesh { name: "path" }), w.high * 1.3, w.high * 0.3)])
+}
+/// One piece: a flat top, and sides that go into the ground. `plain`: top and sides in one, as a flat cone. Seen from low down it
+/// is as high as the piece, or what lies between the pieces would show.
+fn lay_paver(mut m: geo.Mesh, g: geo.Heights, at: math.Vec3, a: math.Vec3, b: math.Vec3, w: Paver, color: math.Vec3, n: u32, plain: bool) {
     let first = m.vertex_count().to_u32()
     let turn = (scene.chance(n, 3, 41) - 0.5) * w.rough
     let up = w.high * (0.6 + 0.8 * scene.chance(n, 4, 41))
@@ -57,15 +69,22 @@ fn lay_paver(mut m: geo.Mesh, g: geo.Heights, at: math.Vec3, a: math.Vec3, b: ma
         let r = (0.97 - w.rough * scene.chance(n, 10 + i, 41)) * if w.corners == 4 { 1.37f32 } else { 1.12 }
         let d = a.scale(k.sin() * r).add(b.scale(k.cos() * r))
         for top in [false, true] {
+            if plain && top { continue }
             let p = at.add(d.scale(if top { 0.86f32 } else { 1.0 }))
             let y = g.height(p.x, p.z)
             let out = d.normalize_or_zero().scale(if top { 0.35f32 } else { 0.9 }).add(math.Vec3.Y.scale(0.8)).normalize_or_zero()
-            let _ = m.add(math.Vec3.new(p.x, y + if top { up } else { -0.05f32 }, p.z), out, p.x, p.z)
-            let c = color.scale(if top { 1.0f32 } else { 0.5 })
+            let _ = m.add(math.Vec3.new(p.x, y + if top { up } else if plain { 0.0f32 } else { -0.05 }, p.z), out, p.x, p.z)
+            let c = color.scale(if top { 1.0f32 } else if plain { 0.7 } else { 0.5 })
             for v in [c.x * warm, c.y, c.z / warm, 1.0f32] { m.color.push(v) }
         }
     }
     let c = w.corners
+    if plain {
+        let top = m.add(math.Vec3.new(at.x, g.height(at.x, at.z) + up * 1.4, at.z), math.Vec3.Y, at.x, at.z)
+        for v in [color.x * warm * 1.05, color.y * 1.05, color.z / warm * 1.05, 1.0f32] { m.color.push(v) }
+        for i in 0..c { m.tri(top, first + i, first + (i + 1) % c) }
+        return
+    }
     for i in 0..c {
         let (l, r) = (first + i * 2, first + (i + 1) % c * 2)
         m.tri(l, r, r + 1)
@@ -79,9 +98,15 @@ test "a path of stones lies on the ground, faces up and is the same each time" {
     let way = [Trail { a: math.Vec3.new(4.0, 0.0, 4.0), b: math.Vec3.new(16.0, 0.0, 4.0), width: 2.0 }, Trail { a: math.Vec3.new(16.0, 0.0, 4.0), b: math.Vec3.new(16.0, 0.0, 14.0), width: 2.0 }]
     for of in ["stones", "cobbles", "planks"] {
         let .Some(w) = paver(of) else { continue }
-        let m = paving(g, way, w, w.color, 1)
+        let all = paving(g, way, w, w.color, 1)
+        let near: u64 = 0
+        for f in all.forms {
+            assert f.len() == 2 && all.meshes[f[1].0.to_u64()].triangle_count() * 2 < all.meshes[f[0].0.to_u64()].triangle_count()
+            near += all.meshes[f[0].0.to_u64()].triangle_count()
+        }
+        assert near > 100
+        for m in all.meshes {
         assert m.problem() == ""
-        assert m.triangle_count() > 100
         for i in 0..m.vertex_count() {
             let p = m.at(i)
             assert (p.y - g.height(p.x, p.z)).abs() < 0.12
@@ -91,7 +116,8 @@ test "a path of stones lies on the ground, faces up and is the same each time" {
             let (a, b, c) = (m.at(m.idx[t * 3].to_u64()), m.at(m.idx[t * 3 + 1].to_u64()), m.at(m.idx[t * 3 + 2].to_u64()))
             assert b.sub(a).cross(c.sub(a)).y > -0.0005
         }
-        assert paving(g, way, w, w.color, 1).pos == m.pos
+        }
+        assert [m.pos.clone() for m in paving(g, way, w, w.color, 1).meshes] == [m.pos.clone() for m in all.meshes]
     }
     assert paver("earth").is_none()
 }

@@ -1,12 +1,12 @@
 // `bones ui`: screens of a game as text files, assets/bag.ui. look draws one with its sample values in any theme and size, without the game; list shows the ready ones of library/screens;
 // add puts one into a game with the few lines of Blood it needs. The names a screen may use come from the game's code: `screenNames` gives them to `bones check` as well.
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
-import { ROOT, Refusal, game, games, inside, output, rel } from './core.mjs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'; import { files as walk } from '../files.mjs'
+import { ROOT, Refusal, game, games, inside, ours, output, rel } from './core.mjs'
 import { book } from './names.mjs'
 import { program } from './make.mjs'
 
-const HOME = join(ROOT, 'library/screens'), walk = d => { try { return readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]) } catch { return [] } }
+const HOME = join(ROOT, 'library/screens')
 const bloods = g => walk(join(ROOT, 'games', g)).filter(f => f.endsWith('.blood') && !/(_tests|[/\\]package)\.blood$/.test(f)).sort()
 const NUMBER = /^(f32|f64|[ui](8|16|32|64))$/
 /// The structs and enums of a source that screens can show, or with `every` all of them: Map of name to { fields: [[name, type]] } or { words: [] }.
@@ -81,7 +81,7 @@ const within = (src, re, what) => { const m = re.exec(src); if (!m) throw new Re
 
 /// Puts the lines of a ready screen into the source of a game: its struct Game gets the fields, its frame the call. Returns the changed files.
 export function graft(g, name, as, entry) {
-  const dir = join(ROOT, 'games', g), all = bloods(g).map(f => ({ f, t: readFileSync(f, 'utf8') })), main = all.find(x => /\bstruct Game\s*\{/.test(x.t)); if (!main) throw new Refusal(`${g} has no struct Game`, 'write the lines yourself: bones ui show NAME prints them')
+  const dir = ours(join(ROOT, 'games', g)), all = bloods(g).map(f => ({ f, t: readFileSync(f, 'utf8') })), main = all.find(x => /\bstruct Game\s*\{/.test(x.t)); if (!main) throw new Refusal(`${g} has no struct Game`, 'write the lines yourself: bones ui show NAME prints them')
   const files = [], type = as.split(/[_-]/).map(w => w[0].toUpperCase() + w.slice(1)).join(''), Old = name.split(/[_-]/).map(w => w[0].toUpperCase() + w.slice(1)).join(''), ns = within(main.t, /^namespace\s+(\S+)/m, 'its namespace')[1]
   const code = entry.blood.replace(/^namespace \S+$/m, `namespace ${ns}`).replaceAll(new RegExp(`\\b${Old}(?=[A-Z]|\\b)`, 'g'), type).replaceAll(new RegExp(`\\b${name}_(screen|keys)\\b`, 'g'), `${as}_$1`).replaceAll(`"${name}"`, `"${as}"`).replaceAll(new RegExp(`\\bg\\.${name}\\b`, 'g'), `g.${as}`)
   for (const m of code.matchAll(/^(?:@derive\([^)]*\)\s*)?(?:pub )?(?:struct|enum) (\w+)/gm)) { const at = all.find(x => new RegExp(`\\b(struct|enum) ${m[1]}\\b`).test(x.t)); if (at) throw new Refusal(`${rel(at.f)} already has a type ${m[1]}`, `give the screen another name: bones ui add ${g} ${name} --as my_${name}`) }
@@ -106,12 +106,12 @@ export function graft(g, name, as, entry) {
 
 export const UI = {
   ui: {
-    about: 'Screens of a game as text files: display, inventory, shop … look FILE draws one with its sample values, no game needed; check FILE goes through every theme and size, large letters and right to left; list shows the ready ones; add GAME NAME puts one into a game with the lines it needs; show NAME prints one. Guide: bones guide screens',
+    about: 'Screens of a game as text files: display, inventory, shop … look draws one with its sample values, no game needed; check goes through every theme and size, large letters and right to left; list shows the ready ones; add puts one into a game with the lines it needs; show prints one. Guide: bones guide screens',
     args: {
       do: { type: 'string', pos: 0, required: true, choices: ['look', 'check', 'list', 'add', 'show'], about: 'what to do' },
       what: { type: 'string', pos: 1, rest: true, about: 'look, check: a .ui file, GAME/NAME or a ready one; add: a game and a ready one; show: a ready one' },
-      as: { type: 'string', about: 'for add: another name for the screen in your game' },
-      theme: { type: 'string', about: 'one or several, such as Timber,Neon, or a file with the lines of your own; check goes through all when it is left out' }, size: { type: 'string', about: 'wide, large, phone, across, tablet, ultrawide or 1280x720; several with commas' },
+      as: { type: 'string', about: 'add: another name for the screen in your game' },
+      theme: { type: 'string', about: 'such as Timber,Neon, or a file with the lines of your own' }, size: { type: 'string', about: 'wide, large, phone, across, tablet, ultrawide or 1280x720; several with commas' },
       all: { type: 'boolean', about: 'five themes in three sizes on one sheet' }, text: { type: 'number', about: 'size of the letters, 1 to 1.5' }, rtl: { type: 'boolean', about: 'from right to left' }, empty: { type: 'boolean', about: 'with nothing in the lists and nothing chosen' }, focus: { type: 'integer', about: 'press Tab so many times first, to see the focus and tooltips' },
       out: { type: 'string', about: 'PNG file under build/ to write' }
     },
