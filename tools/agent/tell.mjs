@@ -8,9 +8,9 @@ import { Link, Runs } from './link.mjs'
 
 /// Ends a game in order when it has something to tell: its last letter leaves when it is closed, and a game that is killed tells no more.
 export async function closed(r) {
-  if (!r.env?.BONES_TELL || r.part || !r.linked || r.web) return; let l
-  try { l = await Link.open(r, { timeout: 2000 }); await l.ask('quit', { timeout: 2000 }) } catch {} finally { l?.close() }
-  for (const t0 = Date.now(); alive(r.pid) && Date.now() - t0 < 3000;) await sleep(20)
+  if (!r.env?.BONES_TELL || r.part || !r.linked) return; let l
+  try { l = await Link.open(r, { timeout: 2000 }); await l.ask(r.web ? 'leave' : 'quit', { timeout: 3000 }) } catch {} finally { l?.close() }
+  if (!r.web) for (const t0 = Date.now(); alive(r.pid) && Date.now() - t0 < 3000;) await sleep(20)
 }
 /// The receiver as a process of its own, for a game that goes on when the command is over. It ends by itself after the game: `of(pid)` says which.
 async function besides(file) {
