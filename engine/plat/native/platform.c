@@ -100,6 +100,8 @@ static bool SDLCALL on_life(void *u, SDL_Event *e) { (void)u;
   else if (e->type == SDL_EVENT_DID_ENTER_FOREGROUND) { PUT(away, 0); if (GET(au)) SDL_ResumeAudioStreamDevice(au); }
   return true; }
 // Nothing runs while the game is away: no ticks, no pictures, hardly any current. Where the system calls each frame, as on iOS, `main` of the app asks this and makes none; elsewhere `poll` waits.
+// A phone may stop the game right after the first word of it, so that one counts.
+uint32_t bones_plat_away(void) { return bones_quit ? 2 : PHONE && (told || GET(away)); }
 int bones_plat_rests(void) { return GET(away) && told; }
 static void wait_back(void) {
 #if defined(SDL_PLATFORM_IOS)

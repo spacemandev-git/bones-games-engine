@@ -987,7 +987,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const able = d => { const L = d.limits, has = f => +d.features.has(f); return [1, d.webgl ? 0 : has('timestamp-query'), L.maxTextureDimension2D, L.maxStorageBuffersPerShaderStage, Math.min(L.maxStorageBufferBindingSize, 0xffffffff), L.minUniformBufferOffsetAlignment, L.maxComputeInvocationsPerWorkgroup, has('float32-filterable'), has('texture-compression-bc'), L.maxStorageTexturesPerShaderStage, L.maxSampledTexturesPerShaderStage, L.maxColorAttachments, 0, has('texture-compression-astc'), has('texture-compression-etc2'), +!!d.webgl, plain, covers, reads_, +!!d.software, +(params.get('BONES_SHORT') === '1'), +(newcomer && !d.webgl)] }
   const gpu = {
     caps: (p, n) => { const v = able(D); u32(p, n).set(v.slice(0, n)); return v.length },
-    error: (p, n) => { const k = out(errs, p, n); errs = ''; return k }, error_count: () => errCount, aside: (p, n) => { const w = u32(p, n), b = w[1] && get(BUF, w[1]), out = D.aside?.(w, b ? b.size : 0); if (b && out?.length) writeBuf(w[1], 0, out); return out ? out.length / 4 : 0 },
+    error: (p, n) => { const k = out(errs, p, n); errs = ''; return k }, error_count: () => errCount, card: (p, n) => { let s = ''; try { const g = D.webgl, i = D.adapterInfo ?? adapter?.info; if (g) { s = g.getParameter(g.RENDERER); if (/^WebKit/.test(s)) s = g.getParameter(g.getExtension('WEBGL_debug_renderer_info').UNMASKED_RENDERER_WEBGL) } else s = [i.vendor, i.architecture].filter(v => v).join(' ') } catch { } return out(s ?? '', p, n) }, aside: (p, n) => { const w = u32(p, n), b = w[1] && get(BUF, w[1]), out = D.aside?.(w, b ? b.size : 0); if (b && out?.length) writeBuf(w[1], 0, out); return out ? out.length / 4 : 0 },
     note: (p, n) => { const s = str(p, n); if (/^(without WebGPU |shader refused:)/.test(s) && !noted.has(s)) { noted.add(s); console.info('[bones] ' + s) } return 0 }, heed: (t, what) => { if (!t) reads_ |= what; else get(TEX, t).heeded = what },
     buffer: (size, usage) => (made = true, rush(), put(BUF, born(D.createBuffer({ size: ((size >>> 0) + 3) & ~3, usage })))),
     write_buffer: (b, o, p, n) => writeBuf(b, o, u8(p, n)), write_buffer_f32: (b, o, p, n) => writeBuf(b, o, u8(p, n * 4)), write_buffer_u32: (b, o, p, n) => writeBuf(b, o, u8(p, n * 4)),
@@ -1084,13 +1084,13 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     store_get: (k, kn, p, n) => { try { const s = page.kept(str(k, kn)); if (s === null) return -1; const b = Uint8Array.from(atob(s), c => c.charCodeAt(0)); if (n >= b.length) u8(p, n).set(b); return b.length } catch { return -1 } },
     kept_get: (k, kn, p, n) => { const b = shelf.take(str(k, kn), n); if (typeof b === 'number') return b; if (n >= b.length) u8(p, n).set(b); return b.length },
     kept_put: (k, kn, p, n) => { try { shelf.put(str(k, kn), u8(p, n).slice()) } catch { } }, // no memory for a copy: then not
-    env: (k, kn, p, n) => { const s = str(k, kn), v = s === 'BONES_PAGE' ? home.BONES_PAGE : params.get(s) ?? home[s] ?? null; return v === null ? -1 : out(v, p, n) }, is_web: () => 1, headless: () => +(params.get('BONES_HEADLESS') === '1'),
+    env: (k, kn, p, n) => { const s = str(k, kn), v = s === 'BONES_PAGE' ? home.BONES_PAGE : params.get(s) ?? home[s] ?? null; return v === null ? -1 : out(v, p, n) }, is_web: () => 1, away: () => { minds = true; return parted ? 2 : +!!page.hidden() }, headless: () => +(params.get('BONES_HEADLESS') === '1'),
     // The development link: only the page itself (tools/agent/web-host.mjs) can reach `link`; `fast` runs many undrawn ticks per display frame, `hold` runs none.
     link_recv: (_wait, p, n) => { if (!link) return -1; if (!n) return 0; const l = link.in.shift(); return l === undefined ? 0 : out(l, p, n) }, link_send: (p, n) => link?.send(str(p, n))
   }
   // Sockets: WebSocket to servers, WebRTC to other browsers and games. Handles start at 1.
   // `unseen` looks whether a hidden game needs a clock; a line may open long before the game stands, and the page may be hidden long before that.
-  const sites = new Map, SITE = /^(https:\/\/(\[[0-9a-f:.]+\]|[A-Za-z0-9.-]+)|http:\/\/(localhost|127\.0\.0\.1|\[::1\]))(:\d{1,5})?([\/?][!$-;=?-Z\[\]_a-z~]*)?$/, OURS = /^(host|content-length|transfer-encoding|connection|expect|upgrade|te|trailer|accept-encoding)$/i; let question = 0
+  const sites = new Map, SITE = /^(https:\/\/(\[[0-9a-f:.]+\]|[A-Za-z0-9.-]+)|http:\/\/(localhost|127\.0\.0\.1|\[::1\]))(:\d{1,5})?([\/?][!$-;=?-Z\[\]_a-z~]*)?$/, OURS = /^(host|content-length|transfer-encoding|connection|expect|upgrade|te|trailer|accept-encoding)$/i; let question = 0, minds = false // whether the game asks `away`
   const shut = new Map, sock = h => socks[h], lined = s => { const h = keep(socks, s); unseen(); return h }; let pen = null, unseen = () => {}, came = unseen
   page.on.drop = (name, bytes) => { over.set(name, bytes); drops.push(name) }
   Object.assign(plat, {
@@ -1108,15 +1108,16 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     typing_at: (x, y, w, h) => page.typing_at(x, y, w, h),
     languages: (p, n) => { const s = (navigator.languages ?? [navigator.language]).join(','); return out(s, p, n) },
     // Questions to a site: plat/ask.blood, with the rules and the numbers of plat/native/ask.c. A browser does not say why a site cannot be reached, so -4 never comes.
-    net_ask: (u, un, m, mn, h, hn, b, bn, most, ms) => { if (sites.size > 15) return 0
+    net_ask: (u, un, m, mn, h, hn, b, bn, most, ms, keepalive) => { if (sites.size > 15) return 0
       const a = { state: 0, off: new AbortController }, url = str(u, un), method = str(m, mn), body = bn ? u8(b, bn).slice() : undefined, headers = new Headers, end = n => { if (a.state) return; a.state = n; clearTimeout(bell); a.off.abort(); came() }; sites.set(++question, a); most = Math.min(most >>> 0, 1 << 26)
       try { if (!SITE.test(url) || !/^(GET|POST|PUT|DELETE)$/.test(method) || body && method === 'GET') throw 0; for (const l of str(h, hn).split('\n')) if (l) { const [, k, v] = /^([\w!#$%&'*+.^\x60|~-]+): *([ -~]*[!-~]) *$/.exec(l); if (OURS.test(k)) throw 0; headers.append(k, v) } } catch { a.state = -1; return question }
+      if (keepalive) { let n = 0; for (const o of sites.values()) if (!o.state) n += o.kept ?? 0; if (n + bn > 65536) { a.state = -9; return question } a.kept = bn } // a browser would refuse them all the same, and not say why
       if (body && !headers.has('content-type')) headers.set('content-type', 'application/octet-stream')
       const bell = setTimeout(() => end(-5), ms >>> 0)
-      fetch(url, { method, headers, body, redirect: 'manual', cache: 'no-store', signal: a.off.signal }).then(async r => { if (r.type === 'opaqueredirect') return end(-7); const parts = []; let n = 0
+      fetch(url, { method, headers, body, redirect: 'manual', cache: 'no-store', keepalive: !!keepalive, signal: a.off.signal }).then(async r => { if (r.type === 'opaqueredirect') return end(-7); const w = r.headers.get('retry-after'), s = /^\d+$/.test(w) ? +w : (Date.parse(w) - Date.now()) / 1000; if (s > 0) a.retry = Math.min(Math.ceil(s), 999999999); const parts = []; let n = 0
         if (r.body) for (const from = r.body.getReader(); ;) { const { done, value } = await from.read(); if (done) break; n += value.length; if (n > most) return end(-6); parts.push(value) }
         a.b = new Uint8Array(n); n = 0; for (const p of parts) { a.b.set(p, n); n += p.length } end(r.status) }).catch(() => end(-3)); return question },
-    net_ask_state: t => sites.get(t >>> 0)?.state ?? -8, net_ask_size: t => sites.get(t >>> 0)?.b?.length ?? 0,
+    net_ask_state: t => sites.get(t >>> 0)?.state ?? -8, net_ask_retry: t => sites.get(t >>> 0)?.retry ?? 0, net_ask_size: t => sites.get(t >>> 0)?.b?.length ?? 0,
     net_ask_end: (t, p, n) => { const a = sites.get(t >>> 0); if (!a) return 0; sites.delete(t >>> 0); a.off.abort(); const b = a.b?.subarray(0, n >>> 0) ?? []; if (b.length) u8(p, n).set(b); return b.length },
     net_udp: () => -1, net_port: () => 0, net_wait: () => {}, net_nearby: () => 0, net_addresses: () => 0, net_lookup: () => 0, net_random: (p, n) => { u8(p, n).set(crypto.getRandomValues(new Uint8Array(n >>> 0))) },
     // Firefox holds back every new WebSocket to an address that failed, for up to a minute. So after a failure a plain request asks first whether anybody is there. Where
@@ -1143,7 +1144,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // Those of `try_shader` are not even that: the card has to say what is wrong with them, so nothing is worked out for their pipelines.
   // In their places on the tape stands `made`, for frames that made something new count otherwise.
   const HASTE = new Set(['shader', 'try_shader', 'part', 'part_gently', 'part_likely', 'dress', 'more', 'layout', 'pipeline_layout', 'render_pipeline', 'compute_pipeline']), WORDS = new Set(['shader', 'part', 'part_gently', 'part_likely', 'dress', 'more']), done = {}, ponder = (ids, names) => { if (ids.some(id => !T[SHAD][id & SLOT])) return; const l = ids.map(id => whole({ module: get(SHAD, id) }).module); for (const m of new Set(l)) text(m, names.filter((_, i) => l[i] === m)) }, hasten = (k, id, a) => { fated = id; done[k](...a); fated = 0 }
-  const promised = () => { const n = needs(offered); return able({ features: new Set(n.requiredFeatures), limits: { minUniformBufferOffsetAlignment: 256, maxColorAttachments: 8, ...n.requiredLimits } }) }, ANSWERS = { caps: (p, n) => { const v = promised(); u32(p, n).set(v.slice(0, n)); return v.length }, error: () => 0, error_count: () => 0, shader_state: () => -1, timings: (p, n) => { f32(p, n).fill(0); return +offered.features.has('timestamp-query') }, read_poll: () => 0, part_there: () => 1, ready: id => { early_wish.add(id); return 0 } }
+  const promised = () => { const n = needs(offered); return able({ features: new Set(n.requiredFeatures), limits: { minUniformBufferOffsetAlignment: 256, maxColorAttachments: 8, ...n.requiredLimits } }) }, ANSWERS = { caps: (p, n) => { const v = promised(); u32(p, n).set(v.slice(0, n)); return v.length }, error: () => 0, error_count: () => 0, card: () => 0, shader_state: () => -1, timings: (p, n) => { f32(p, n).fill(0); return +offered.features.has('timestamp-query') }, read_poll: () => 0, part_there: () => 1, ready: id => { early_wish.add(id); return 0 } }
   const write = (k, a) => { if (ANSWERS[k]) return ANSWERS[k](...a); const c = [k, 0, ...a], h = HOLDS[k] ?? []; for (let i = 0; i < h.length; i += 2) { const at = h[i], p = a[at], n = a[at + 1]; c[at + 2] = h[i + 1] === 4 ? u32(p, n).slice() : u8(p, h[i + 1] ? n : n * 4).slice() }
     // What `caps` tells of the pipelines and textures a game has, it tells of these too. A group is fives of numbers, and only the third can be a texture: a buffer or a slot may have the scene's number.
     if (k === 'render_pipeline') { const d = c[2], t = 13 + d[2]; for (let i = 0; i < d[t]; i++) masked(d[t + 3 + i * 3]) } else if (k === 'heed') { if (!a[0]) reads_ |= a[1]; else heeds.set(a[0], a[1]) } else if (k === 'view') reads_ |= heeds.get(c[2][0]); else if (k === 'group') c[3].forEach((v, i) => { if (i % 5 === 2 && c[3][i - 1] > 1 && v & 0x80000000) reads_ |= heeds.get(v & 0x7fffffff) })
@@ -1202,11 +1203,11 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   let beat = false; came = () => { if (beat && page.hidden() && !quit && performance.now() - seen > 40) { for (const g of [...next]) g(); round(performance.now()) } }
   unseen = () => { const on = page.hidden() && !quit && !link && (talks() || quiet < 3); if (on !== beat) page.beat(beat = on) }
   page.on.beat = () => { if (!beat) return; if (quit || quiet > 2 && !socks.length) page.beat(beat = false); else if (page.hidden()) { for (const g of [...next]) g(); if (performance.now() - seen > 40) round(performance.now()) } }
-  page.on.hidden = () => { away(); if (page.hidden()) still(); unseen() }
+  page.on.hidden = () => { away(); if (page.hidden()) { still(); if (minds && ran && !quit && !parted && !link?.hold) { began = performance.now(); once(behind && !above) } } unseen() } // a game that asks `away` hears of it at once: there may be no other frame
   // Who closes the page says goodbye first, in one last frame, or the others would wait for them (Online.begin).
-  page.on.talks = talks
+  page.on.talks = () => talks() || minds
   farewell = () => { if (parted) return; parted = true; home.BONES_LEAVING = '1'; try { frame() } catch { } }
-  page.on.leave = () => { if (quit && !parted || !ran || !talks()) return false; farewell(); return socks.filter(s => s?.state === 1 && !s.places).map(s => s.w) }
+  page.on.leave = () => { if (quit && !parted || !ran || !talks() && !minds) return false; farewell(); return socks.filter(s => s?.state === 1 && !s.places).map(s => s.w) }
   // What the game did before its card was there, frame by frame as if it did it now.
   if (reels.length) replay(reels.shift()); if (late.length) settle(); while (reels.length && !quit) { reel = reels.shift(); once(behind && !above) } reel = null
   // The first frame asks for the first shaders, so it does not wait for the screen.
