@@ -120,7 +120,12 @@ static int32_t heard(Ask *a, HINTERNET q) {
   if (!WinHttpSendRequest(q, WINHTTP_NO_ADDITIONAL_HEADERS, 0, a->body_n ? a->body : WINHTTP_NO_REQUEST_DATA, (DWORD)a->body_n, (DWORD)a->body_n, 0) || !WinHttpReceiveResponse(q, NULL)) return unheard(a);
   DWORD state = 0, size = sizeof state; if (!WinHttpQueryHeaders(q, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &state, &size, WINHTTP_NO_HEADER_INDEX)) return unheard(a);
   wchar_t w[48]; char t[48]; size = sizeof w; if (WinHttpQueryHeaders(q, WINHTTP_QUERY_RETRY_AFTER, WINHTTP_HEADER_NAME_BY_INDEX, w, &size, WINHTTP_NO_HEADER_INDEX)) { size_t n = 0; for (; n < size / sizeof *w; n++) t[n] = w[n] < 128 ? (char)w[n] : '?'; ask_later(a, t, n); }
-  for (;;) { uint8_t b[16384]; DWORD n = 0; if (!WinHttpReadData(q, b, sizeof b, &n)) return unheard(a); if (!n) return (int32_t)state; if (!ask_take(a, b, n)) return NO_SITE; } }
+  // A site that hangs up in the middle looks like one that is done, so what came is counted against what it promised. These answers name a length and never have a body.
+  DWORD whole = 0; size = sizeof whole; if (state == 204 || state == 304 || !strcmp(a->method, "HEAD") || !WinHttpQueryHeaders(q, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &whole, &size, WINHTTP_NO_HEADER_INDEX)) whole = 0;
+  for (;;) { uint8_t b[16384]; DWORD n = 0; if (!WinHttpReadData(q, b, sizeof b, &n)) return unheard(a);
+    if (!n && a->got_n < whole) { ask_say(a, "it hung up before the end"); return NO_SITE; }
+    if (!n) return (int32_t)state;
+    if (!ask_take(a, b, n)) return NO_SITE; } }
 int32_t ask_go(Ask *a) {
   HINTERNET all = WinHttpOpen(NULL, a->secure ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0), site = NULL, q = NULL; if (!all) return unheard(a);
   // Windows 10 before 1903 knows no TLS 1.3 and refuses the whole wish.
