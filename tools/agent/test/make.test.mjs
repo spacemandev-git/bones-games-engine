@@ -46,6 +46,8 @@ test('a sculpt text is shown and written, and a slip is told with its line and t
   assert.equal((await tool('sculpt', { do: 'guide' })).text, page('sculpt')); assert.ok(page('sculpt').length < 4600); assert.match((await tool('sculpt', { do: 'guide', what: 'groove' })).text, /deep= a number/)
   const l = await tool('sculpt', { do: 'look', what: f, at: 'cup' }); assert.ok(!l.bad, l.text); assert.equal(l.pictures, 1); assert.match(l.text, /Not looked at: /)
   const e = await tool('sculpt', { do: 'export', what: f, map: 256, most: 1500, save: 'build/make-test/cup.glb' }); assert.ok(!e.bad, e.text); assert.equal(readFileSync(join(ROOT, 'build/make-test/cup.glb')).toString('latin1', 0, 4), 'glTF')
+  const dumb = await tool('sculpt', { do: 'look', what: f, face: 'happy' }); assert.ok(dumb.bad); assert.match(dumb.text, /no face that moves/)
+  for (const [more, why] of [[{ face: 'happy', view: '0:0' }, /do not go together/], [{ near: 2 }, /goes with --face/], [{ shapes: true }, /takes no --shapes/]]) { const r = await tool('sculpt', { do: 'look', what: f, ...more }); assert.ok(r.bad); assert.match(r.text, why) }
   writeFileSync(join(ROOT, f), t.replace('groove', 'grove')); const b = await tool('sculpt', { do: 'look', what: f }); assert.ok(b.bad); assert.match(b.text, /line 6: there is no word `grove`; did you mean `groove`\?/)
 })
 test('a piece of armour is a file of its own, which says where it is worn and what it hides', async () => {
