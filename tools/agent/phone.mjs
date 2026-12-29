@@ -2,7 +2,7 @@
 // (ios.mjs, android.mjs) that exports `does`: one function (ctx, about, args) for each word of DO, answering { text, images?, ok? } like any operation.
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { ROOT, Refusal, game, rel } from './core.mjs'
+import { ROOT, Refusal, game, output, rel } from './core.mjs'
 import { HELP } from './script.mjs'
 
 export const DO = ['check', 'build', 'install', 'start', 'stop', 'picture', 'play', 'log', 'store'], SYSTEMS = ['ios', 'android'], TURNS = ['landscape', 'portrait', 'any']
@@ -40,6 +40,11 @@ export function about(g) {
   return { game: g, dir, file, given: new Set(Object.keys(t)), name: t.name ?? g.split('_').filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ').slice(0, 30).trim(), id: t.id ?? `bones.${g.replaceAll('_', '')}`, version: t.version ?? '1.0', build: +(t.build ?? 1),
     orientation: t.orientation ?? 'landscape', icon: picture('icon') ?? (existsSync(join(dir, 'icon.png')) ? join(dir, 'icon.png') : null), start: (t.start ?? '#0b0b10').toLowerCase(), start_picture: picture('start_picture'), encryption: t.encryption, online: builtOn(g).has('net') }
 }
+/// One step of the way to the phone, timed. What the whole way took stands under every answer, for a slow step is only mended when it is seen.
+export async function step(ctx, name, f) { const t = performance.now(); ctx.progress?.(name); try { return await f() } finally { const s = (performance.now() - t) / 1000, l = ctx.steps, old = l?.find(x => x[0] === name); if (old) old[1] += s; else l?.push([name, s]) } }
+export const spent = ctx => { const all = (performance.now() - ctx.began) / 1000, t = s => s.toFixed(1); return `${t(all)} s: ${[...ctx.steps, ['all else', all - ctx.steps.reduce((n, x) => n + x[1], 0)]].filter(([, s]) => s >= 0.05).map(([n, s]) => `${n} ${t(s)}`).join(', ')}` }
+/// Where a picture goes that somebody asked for.
+export const shotFile = (ctx, a, out, kind) => out ? output(out, '.png') : ctx.session.path('shots', `${a.game}-${kind}-${Date.now().toString(36)}-${process.pid.toString(36)}.png`)
 /// The systems whose file is there.
 const known = () => SYSTEMS.filter(s => readdirSync(join(ROOT, 'tools/agent')).includes(`${s}.mjs`))
 export const PHONE = {
@@ -48,13 +53,15 @@ export const PHONE = {
     args: {
       do: { type: 'string', pos: 0, required: true, choices: DO, about: 'check: what is missing, here and for a store. build, install, start, stop: each does what comes before it. picture: what the screen shows. play: input to the running game, then a picture. log: what it printed. store: the file for the store; nothing is uploaded' },
       game: { type: 'string', pos: 1, required: true, about: 'a game in games/' }, system: { type: 'string', choices: SYSTEMS, about: 'ios or android; may be left out where only one can be built' },
-      device: { type: 'string', about: 'name or number of the simulator, emulator or phone; default the one that runs, else on ios a simulator, on android what is connected. On ios \"phone\" is the iPhone on the cable' }, register: { type: 'boolean', about: 'for a real iPhone, once: Xcode may enter it in your developer account and make what signs an app to try' }, play: { type: 'string', about: `for play. ${HELP}` }, out: { type: 'string', about: 'PNG under build/ to write' }, lines: { type: 'number', about: 'for log: how many from the end, default 40' }, env: { type: 'object', about: 'for start and play: settings the game reads with app.env' }
+      device: { type: 'string', about: 'name or number of the simulator, emulator or phone; default the one that runs, else on ios a simulator, on android what is connected. On ios \"phone\" is the iPhone on the cable' }, web: { type: 'boolean', about: 'on a real phone, for start, picture, play, log and stop: the game in its browser instead of an app. The same start after an edit builds what changed and loads the page again' }, follow: { type: 'boolean', about: 'with start --web, in a terminal: does that by itself after every save, and prints what the page says' }, safari: { type: 'boolean', about: 'with --web on ios: in Safari itself, not in an app that shows the page over the whole screen' }, full: { type: 'boolean', about: 'for install, start and play: the build that players get, not the quick one' }, register: { type: 'boolean', about: 'for a real iPhone, once: Xcode may enter it in your developer account and make what signs an app to try' }, play: { type: 'string', about: `for play. ${HELP}` }, out: { type: 'string', about: 'PNG under build/ to write' }, lines: { type: 'number', about: 'for log: how many from the end, default 40' }, env: { type: 'object', about: 'for start and play: settings the game reads with app.env' }
     },
     run: async (ctx, a) => {
       const can = known(), s = a.system ?? (can.length === 1 ? can[0] : process.platform !== 'darwin' && can.includes('android') ? 'android' : null)
       if (!s) throw new Refusal('for which system?', `add --system ${SYSTEMS.join(' or --system ')}`); if (!can.includes(s)) throw new Refusal(`this copy cannot make apps for ${s}`, `there is no tools/agent/${s}.mjs`)
+      if ((a.follow || a.safari) && !a.web) throw new Refusal('--follow and --safari are for a page', 'add --web'); if (a.safari && s !== 'ios') throw new Refusal('Safari is on the iPhone only', 'add --system ios')
       if (a.do === 'play' && a.play === undefined) throw new Refusal('play what?', 'add --play "tap 320 180, wait 1s"')
-      const { does } = await import(`./${s}.mjs`), f = does[a.do]; if (!f) throw new Refusal(`"${a.do}" does not work for ${s} yet`, `it has ${Object.keys(does).join(', ')}`); return f(ctx, about(a.game), a)
+      const { does, page } = await import(`./${s}.mjs`), all = a.web ? (await import('./phone-web.mjs')).web : does, f = all[a.do]; if (!f) throw new Refusal(`"${a.do}" does not work for ${a.web ? 'a page' : s}`, `it has ${Object.keys(all).join(', ')}`)
+      const c = { ...ctx, steps: [], began: performance.now() }, r = await f(c, about(a.game), a, s, page); return { ...r, text: c.steps.length ? `${r.text}\n${spent(c)}`.trim() : r.text }
     }
   }
 }

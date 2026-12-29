@@ -3,11 +3,13 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, renameSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, dirname, basename } from 'node:path'
-import { ROOT, Refusal, exec, rel, output, hasAgent, lock, sleep } from './core.mjs'
+import { ROOT, Refusal, exec, rel, hasAgent, lock, sleep } from './core.mjs'
 import * as blood from './build.mjs'
 import { load, save, suspicious } from './png.mjs'
 import { start, reason, Runs, Link, readLog, teller } from './link.mjs'
 import * as iphone from './iphone.mjs'
+import { shotFile, step } from './phone.mjs'
+import { PORT } from './phone-web.mjs'
 
 /// Blood's threads wait with a call that iOS has since 17.4: every iPhone from the XS on runs it. Uploads need the SDK of iOS 26 or newer since 28 April 2026.
 export const MIN = '17.4', SDK = 26
@@ -212,15 +214,24 @@ async function begin(ctx, a, d, o) {
   const p = start(ctx.session, a.game, { child: { cmd: process.execPath, args: [join(ROOT, 'tools/agent/cable.mjs'), d.udid, a.id], env: b.x.env }, headless: false, idle: 0, env: o.env }); p.r.phone = { udid: d.udid, name: d.name, id: a.id, at: 'bones-shot.png', env: b.x.env }; Runs.keep(ctx.session, p.r); return { p, d }
 }
 async function finish(ctx, x, a, d) { for (const r of Runs.list(ctx.session).filter(r => r.game === a.game && r.phone)) Runs.stop(ctx.session, r); return iphone.end(ctx, x, d, a.game) }
+/// What Xcode says of our own programs for the phone, in short and with what to do.
+const told = f => f().catch(e => { throw e.said ? new Refusal(`${e.message}\n${faults(e.said)}`, iphone.onPhone(e.said) ?? nextStep(e.said)) : e })
+/// A page on a real phone (phone-web.mjs): in an app of ours over the whole screen, or in Safari.
+const phoneOf = async (ctx, args) => { const x = await xcode(), d = iphone.pick(await iphone.phones(x, ctx), args.device ?? 'phone'); if (!d) throw new Refusal(`no phone called ${args.device} is on the cable`, 'leave --device out where only one is plugged in'); return [x, { ...iphone.fit(d), real: true }] }
+export const page = {
+  cable: async (ctx, args) => (await phoneOf(ctx, args))[1].udid,
+  async open(ctx, a, args, note, { path, secret }) { const [x, d] = await phoneOf(ctx, args), safari = !!args.safari; await told(() => iphone.show(ctx, x, d, { url: `http://localhost:${PORT}${path}`, port: PORT, secret, turn: a.orientation, safari }, signing({}))); return { safari } },
+  async film(ctx, a, args, note, file, todo) { const [x, d] = await phoneOf(ctx, args); await told(() => iphone.touch(ctx, x, d, note.safari ? iphone.SAFARI : iphone.PAGES, todo ? iphone.touches(todo) : [], file, signing({}))) },
+  async close(ctx, args) { const [x, d] = await phoneOf(ctx, args); await iphone.end(ctx, x, d, 'Page') }
+}
 /// The screen of a real phone after `todo`. The game has to run: nothing else is filmed.
 async function filmed(ctx, x, a, d, out, todo = []) {
   if (d.real && !await iphone.pid(ctx, x, d, a.game)) throw new Refusal(`${a.game} does not run on ${d.name}`, `tools/bones phone start ${a.game} --system ios --device phone`)
-  const f = out ? output(out, '.png') : ctx.session.path('shots', `${a.game}-ios-${Date.now().toString(36)}-${process.pid.toString(36)}.png`)
-  try { await iphone.touch(ctx, x, d, a.id, todo, f, d.real ? signing({}) : []) } catch (e) { if (e.said) throw new Refusal(`${e.message}\n${faults(e.said)}`, iphone.onPhone(e.said) ?? nextStep(e.said)); throw e }
+  const f = shotFile(ctx, a, out, 'ios'); await told(() => iphone.touch(ctx, x, d, a.id, todo, f, d.real ? signing({}) : []))
   const im = load(f), bad = suspicious(im); return { ok: !bad, text: `${rel(f)}: ${im.w}x${im.h}, ${d.name} with iOS ${d.os}${bad ? `\nPROBLEM ${bad}` : ''}`, images: [f] }
 }
 async function install(ctx, a, o) { const b = await build(ctx, a), d = await device(ctx, b.x, o.device); await halt(ctx, b.x, a, d); await simctl(ctx, b.x, ['install', d.udid, b.app]); return { ...b, d } }
-async function shot(ctx, x, a, d, out) { const f = out ? output(out, '.png') : ctx.session.path('shots', `${a.game}-ios-${Date.now().toString(36)}-${process.pid.toString(36)}.png`); await simctl(ctx, x, ['io', d.udid, 'screenshot', '--type=png', f]); const im = load(f); if (a.orientation === 'landscape' && im.w < im.h && /^iPhone/.test(d.name)) save(f, upright(im)); const bad = suspicious(load(f)); return { ok: !bad, text: `${rel(f)}, ${d.name} with iOS ${d.os}${bad ? `\nPROBLEM ${bad}` : ''}`, images: [f] } }
+async function shot(ctx, x, a, d, out) { const f = shotFile(ctx, a, out, 'ios'); await simctl(ctx, x, ['io', d.udid, 'screenshot', '--type=png', f]); const im = load(f); if (a.orientation === 'landscape' && im.w < im.h && /^iPhone/.test(d.name)) save(f, upright(im)); const bad = suspicious(load(f)); return { ok: !bad, text: `${rel(f)}, ${d.name} with iOS ${d.os}${bad ? `\nPROBLEM ${bad}` : ''}`, images: [f] } }
 
 // ---- the store
 /// What a store would send back, as far as a game says it itself: [what, what to do].

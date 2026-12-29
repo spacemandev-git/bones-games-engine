@@ -68,35 +68,48 @@ export function touches(text) {
   }
   flush('the end'); wait(ms); return out
 }
-/// The project of touch.m: a test that is no part of any game, so it can play each of them.
-const PROJECT = `// !$*UTF8*$!
+/// Our two programs for the phone beside a game: a test, so that it can play each game, and what shows a page. Each is one file and made once for a phone or a simulator. `sign`: what xcodebuild needs to sign it.
+const OWN = {
+  touch: { name: 'Touch', file: 'touch.m', wrapper: 'wrapper.cfbundle', product: 'Touch.xctest', type: 'com.apple.product-type.bundle.ui-testing', settings: 'GENERATE_INFOPLIST_FILE = YES;', does: 'build-for-testing', made: '*.xctestrun', say: 'building what touches and films the screen' },
+  page: { name: 'Page', file: 'page.m', wrapper: 'wrapper.application', product: 'Page.app', type: 'com.apple.product-type.application', settings: `INFOPLIST_FILE = "${join(ROOT, 'tools/ios/page.plist')}"; GENERATE_INFOPLIST_FILE = NO;`, does: 'build', made: 'Page.app', say: 'building what shows a page on the phone' }
+}
+const project = o => `// !$*UTF8*$!
 { archiveVersion = 1; classes = {}; objectVersion = 56; objects = {
-  A1 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "${join(ROOT, 'tools/ios/touch.m')}"; sourceTree = "<absolute>"; }; A2 = { isa = PBXBuildFile; fileRef = A1; };
-  A3 = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = Touch.xctest; sourceTree = BUILT_PRODUCTS_DIR; }; A4 = { isa = PBXGroup; children = (A1, A3); sourceTree = "<group>"; };
+  A1 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "${join(ROOT, 'tools/ios', o.file)}"; sourceTree = "<absolute>"; }; A2 = { isa = PBXBuildFile; fileRef = A1; };
+  A3 = { isa = PBXFileReference; explicitFileType = ${o.wrapper}; path = ${o.product}; sourceTree = BUILT_PRODUCTS_DIR; }; A4 = { isa = PBXGroup; children = (A1, A3); sourceTree = "<group>"; };
   A5 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A2); runOnlyForDeploymentPostprocessing = 0; };
-  B1 = { isa = XCBuildConfiguration; name = Release; buildSettings = { SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; IPHONEOS_DEPLOYMENT_TARGET = 17.4; TARGETED_DEVICE_FAMILY = "1,2"; PRODUCT_NAME = Touch; PRODUCT_BUNDLE_IDENTIFIER = bones.touch; GENERATE_INFOPLIST_FILE = YES; CODE_SIGN_STYLE = Automatic; CLANG_ENABLE_OBJC_ARC = YES; CLANG_ENABLE_MODULES = YES; }; };
+  B1 = { isa = XCBuildConfiguration; name = Release; buildSettings = { SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; IPHONEOS_DEPLOYMENT_TARGET = 17.4; TARGETED_DEVICE_FAMILY = "1,2"; PRODUCT_NAME = ${o.name}; PRODUCT_BUNDLE_IDENTIFIER = bones.${o.name.toLowerCase()}; ${o.settings} CODE_SIGN_STYLE = Automatic; CLANG_ENABLE_OBJC_ARC = YES; CLANG_ENABLE_MODULES = YES; }; };
   B2 = { isa = XCConfigurationList; buildConfigurations = (B1); defaultConfigurationName = Release; }; B3 = { isa = XCBuildConfiguration; name = Release; buildSettings = {}; }; B4 = { isa = XCConfigurationList; buildConfigurations = (B3); defaultConfigurationName = Release; };
-  C1 = { isa = PBXNativeTarget; name = Touch; productName = Touch; productReference = A3; productType = "com.apple.product-type.bundle.ui-testing"; buildConfigurationList = B2; buildPhases = (A5); buildRules = (); dependencies = (); };
+  C1 = { isa = PBXNativeTarget; name = ${o.name}; productName = ${o.name}; productReference = A3; productType = "${o.type}"; buildConfigurationList = B2; buildPhases = (A5); buildRules = (); dependencies = (); };
   C2 = { isa = PBXProject; attributes = { LastUpgradeCheck = 2600; }; buildConfigurationList = B4; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; knownRegions = (en, Base); mainGroup = A4; projectDirPath = ""; projectRoot = ""; targets = (C1); };
 }; rootObject = C2; }
 `
-const REF = '<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="C1" BuildableName="Touch.xctest" BlueprintName="Touch" ReferencedContainer="container:touch.xcodeproj"/>'
 // XCTest would film the whole screen from before the game is in front, home screen and all: it is told to keep nothing of its own.
-const SCHEME = `<?xml version="1.0" encoding="UTF-8"?>\n<Scheme LastUpgradeVersion="2600" version="1.7"><BuildAction><BuildActionEntries><BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="NO" buildForArchiving="NO" buildForAnalyzing="NO">${REF}</BuildActionEntry></BuildActionEntries></BuildAction><TestAction buildConfiguration="Release" preferredScreenCaptureFormat="screenshots" systemAttachmentLifetime="keepNever"><Testables><TestableReference skipped="NO">${REF}</TestableReference></Testables></TestAction></Scheme>\n`
-/// The built test for a phone or a simulator, made once for each. `sign`: what xcodebuild needs to sign it.
-async function runner(ctx, x, d, sign) {
-  const kind = d.real ? 'iphoneos' : 'iphonesimulator', dir = join(ROOT, 'build/phone/ios/touch', kind), made = join(dir, 'made'), stamp = join(dir, 'stamp'), key = createHash('sha256').update(readFileSync(join(ROOT, 'tools/ios/touch.m'))).update(PROJECT + SCHEME + x.version + (d.real ? d.udid : '') + sign.join()).digest('hex')
-  const of = async () => (await exec('/usr/bin/find', [join(made, 'Build/Products'), '-name', '*.xctestrun'])).out.trim().split('\n')[0]
-  return lock(`phone-ios-touch-${kind}`, async () => {
-    if (existsSync(stamp) && readFileSync(stamp, 'utf8') === key) { const f = await of(); if (f) return f }
-    ctx.progress?.('building what touches and films the screen'); rmSync(dir, { recursive: true, force: true }); const proj = join(dir, 'touch.xcodeproj'), schemes = join(proj, 'xcshareddata/xcschemes'); mkdirSync(schemes, { recursive: true }); writeFileSync(join(proj, 'project.pbxproj'), PROJECT); writeFileSync(join(schemes, 'Touch.xcscheme'), SCHEME)
-    const r = await exec('/usr/bin/xcodebuild', ['-project', proj, '-scheme', 'Touch', '-destination', d.real ? `id=${d.udid}` : 'generic/platform=iOS Simulator', '-derivedDataPath', made, '-quiet', 'build-for-testing', ...sign], { env: x.env, signal: ctx.signal, limit: 4 << 20 }); if (r.code) throw Object.assign(new Refusal('the test that touches the screen does not build'), { said: r.all })
-    writeFileSync(stamp, key); const f = await of(); if (!f) throw new Refusal('Xcode made no test', `look into ${rel(dir)}`); return f
+const scheme = o => { const ref = `<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="C1" BuildableName="${o.product}" BlueprintName="${o.name}" ReferencedContainer="container:own.xcodeproj"/>`
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<Scheme LastUpgradeVersion="2600" version="1.7"><BuildAction><BuildActionEntries><BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="NO" buildForArchiving="NO" buildForAnalyzing="NO">${ref}</BuildActionEntry></BuildActionEntries></BuildAction>${o === OWN.touch ? `<TestAction buildConfiguration="Release" preferredScreenCaptureFormat="screenshots" systemAttachmentLifetime="keepNever"><Testables><TestableReference skipped="NO">${ref}</TestableReference></Testables></TestAction>` : `<LaunchAction buildConfiguration="Release"/>`}</Scheme>\n` }
+async function own(ctx, x, d, what, sign) {
+  const o = OWN[what], kind = d.real ? 'iphoneos' : 'iphonesimulator', dir = join(ROOT, 'build/phone/ios', what, kind), made = join(dir, 'made'), stamp = join(dir, 'stamp'), key = createHash('sha256').update(readFileSync(join(ROOT, 'tools/ios', o.file))).update(what === 'page' ? readFileSync(join(ROOT, 'tools/ios/page.plist')) : '').update(project(o) + scheme(o) + x.version + (d.real ? d.udid : '') + sign.join()).digest('hex')
+  const of = async () => (await exec('/usr/bin/find', [join(made, 'Build/Products'), '-name', o.made])).out.trim().split('\n')[0]
+  return lock(`phone-ios-${what}-${kind}`, async () => {
+    if (existsSync(stamp) && readFileSync(stamp, 'utf8') === key) { const f = await of(); if (f) return { file: f, key } }
+    ctx.progress?.(o.say); rmSync(dir, { recursive: true, force: true }); const proj = join(dir, 'own.xcodeproj'), schemes = join(proj, 'xcshareddata/xcschemes'); mkdirSync(schemes, { recursive: true }); writeFileSync(join(proj, 'project.pbxproj'), project(o)); writeFileSync(join(schemes, `${o.name}.xcscheme`), scheme(o))
+    const r = await exec('/usr/bin/xcodebuild', ['-project', proj, '-scheme', o.name, '-destination', d.real ? `id=${d.udid}` : 'generic/platform=iOS Simulator', '-derivedDataPath', made, '-quiet', o.does, ...sign], { env: x.env, signal: ctx.signal, limit: 4 << 20 }); if (r.code) throw Object.assign(new Refusal(`tools/ios/${o.file} does not build`), { said: r.all })
+    writeFileSync(stamp, key); const f = await of(); if (!f) throw new Refusal('Xcode made nothing', `look into ${rel(dir)}`); return { file: f, key }
   }, { signal: ctx.signal })
 }
+/// Shows a page on the phone, in an app of ours or in Safari, and carries its connections: tools/ios/page.m. The app goes on the phone once for each state of it.
+export async function show(ctx, x, d, { url, port, secret, turn, safari }, sign) {
+  await open(ctx, x, d); const { file, key } = await own(ctx, x, d, 'page', sign), there = await at(ctx, x, d, PAGES), mark = join(file, '../on-the-phone'), now = `${key} ${there}`
+  if (!there || !existsSync(mark) || readFileSync(mark, 'utf8') !== now) { await install(ctx, x, d, file); writeFileSync(mark, `${key} ${await at(ctx, x, d, PAGES)}`) }
+  const set = { BONES_PAGE: safari ? '' : url, BONES_PAGE_PORT: port, BONES_PAGE_SECRET: secret, BONES_PAGE_TURN: turn }, env = { ...x.env, ...Object.fromEntries(Object.entries(set).map(([k, v]) => ['DEVICECTL_CHILD_' + k, String(v)])) }
+  await devicectl({ env }, ['device', 'process', 'launch', '--terminate-existing', '--device', d.udid, PAGES], { signal: ctx.signal }); if (safari) await devicectl(x, ['device', 'process', 'launch', '--device', d.udid, '--payload-url', url, SAFARI], { signal: ctx.signal })
+}
+export const PAGES = 'bones.page', SAFARI = 'com.apple.mobilesafari'
+/// Where an app lies on the phone, another place after every install; undefined when it is not there.
+export const at = async (ctx, x, d, id) => (await devicectl(x, ['device', 'info', 'apps', '--device', d.udid, '--bundle-id', id], { signal: ctx.signal, may: true }))?.apps?.find(p => p.bundleIdentifier === id)?.url
 /// Plays `todo` (see `touches`) on the glass of `d` with `id` in front, then takes one picture into `file`. Every call starts the test anew, which takes some seconds.
 export async function touch(ctx, x, d, id, todo, file, sign = []) {
-  if (d.real) await open(ctx, x, d); const test = await runner(ctx, x, d, sign), dir = mkdtempSync(join(tmpdir(), 'bones-')), box = join(dir, 'r.xcresult'), out = join(dir, 'out'), ms = todo.reduce((n, s) => n + (s.wait ?? s.away ?? (s.fingers ? Math.max(...s.fingers.map(p => p.at(-1)[0])) : 2000)), 0)
+  if (d.real) await open(ctx, x, d); const { file: test } = await own(ctx, x, d, 'touch', sign), dir = mkdtempSync(join(tmpdir(), 'bones-')), box = join(dir, 'r.xcresult'), out = join(dir, 'out'), ms = todo.reduce((n, s) => n + (s.wait ?? s.away ?? (s.fingers ? Math.max(...s.fingers.map(p => p.at(-1)[0])) : 2000)), 0)
   try {
     const r = await ran('/usr/bin/xcodebuild', ['test-without-building', '-xctestrun', test, '-destination', `id=${d.udid}`, '-resultBundlePath', box, '-derivedDataPath', join(dir, 'xcode'), '-collect-test-diagnostics', 'never'], { env: { ...x.env, TEST_RUNNER_BONES_APP: id, TEST_RUNNER_BONES_STEPS: JSON.stringify([...todo, { shot: 'end' }]) }, signal: ctx.signal, timeout: ms + 90000, limit: 4 << 20 })
     if (r.code) throw new Refusal(`the screen of ${d.name} could not be touched or filmed\n${r.all.split('\n').filter(l => /error:|Error Domain|Reason|failed:/.test(l)).slice(0, 5).join('\n') || r.all.trim().split('\n').slice(-6).join('\n')}`, onPhone(r.all) ?? 'unlock the phone and run it again')

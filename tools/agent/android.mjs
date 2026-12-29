@@ -6,12 +6,14 @@ import { homedir, tmpdir } from 'node:os'
 import { join, delimiter } from 'node:path'
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { ROOT, Refusal, exec, rel, output, hasAgent, lock, sleep } from './core.mjs'
+import { ROOT, Refusal, exec, rel, hasAgent, lock, sleep } from './core.mjs'
 import * as blood from './build.mjs'
 import { compile, split, EV, PADS, KEYS } from './script.mjs'
 import { load, save, suspicious } from './png.mjs'
 import { Runs, using } from './link.mjs'
 import { zip, unzip } from './zip.mjs'
+import { shotFile, step } from './phone.mjs'
+import { PORT } from './phone-web.mjs'
 
 /// Android 9 has Vulkan 1.1 on every 64-bit phone that came with it, and Blood needs its C library. 36 is what Google Play asks of new apps and updates since 31 August 2026.
 export const MIN = 28, TARGET = 36, PAGE = 16384
@@ -210,10 +212,9 @@ async function begin(ctx, a, args) {
 async function said(d, a, lines) {
   const f = home(a.game, 'since'), t = await d.sh(`logcat -d -v tag ${existsSync(f) ? `-T '${readFileSync(f, 'utf8').trim()}' ` : ''}-s bones:V SDL:W AndroidRuntime:E DEBUG:F libc:F`, { timeout: 60000 }), all = t.split('\n').filter(l => !/^-+ beginning|s_glBindAttribLocation|ANDROID: Parsing APK/.test(l)); return all.slice(-lines).map(l => l.replace(/^I\/bones\s*: ?/, '')).join('\n')
 }
-const shotFile = (ctx, a, out) => out ? output(out, '.png') : ctx.session.path('shots', `${a.game}-android-${Date.now().toString(36)}-${process.pid.toString(36)}.png`)
 /// What the screen shows, with everything of the system that lies over the game.
 async function film(ctx, d, a, out) {
-  const f = shotFile(ctx, a, out), p = await new Promise((ok, no) => { const c = spawn(d.k.adb, ['-s', d.serial, 'exec-out', 'screencap', '-p'], { stdio: ['ignore', 'pipe', 'ignore'] }), l = []; c.stdout.on('data', x => l.push(x)); c.on('error', no); c.on('close', () => ok(Buffer.concat(l))) })
+  const f = shotFile(ctx, a, out, 'android'), p = await new Promise((ok, no) => { const c = spawn(d.k.adb, ['-s', d.serial, 'exec-out', 'screencap', '-p'], { stdio: ['ignore', 'pipe', 'ignore'] }), l = []; c.stdout.on('data', x => l.push(x)); c.on('error', no); c.on('close', () => ok(Buffer.concat(l))) })
   const at = p.indexOf(Buffer.from([137, 80, 78, 71])); if (at < 0) throw new Refusal(`${d.serial} gave no picture`); writeFileSync(f, p.subarray(at)); return f
 }
 const seen = async (ctx, d, a, out, text = '') => { const f = await film(ctx, d, a, out), im = load(f), s = suspicious(im), up = await d.pid(a.id); return { ok: !s && !!up, images: [f], text: `${text ? text + '\n' : ''}${rel(f)}: ${im.w}x${im.h}${s ? `\n${s}` : ''}${up ? '' : `\n${a.name} does not run any more: bones phone log ${a.game} --system android`}` } }
@@ -270,12 +271,46 @@ export function gadgets(list, { w, h, turned = 0 }) {
   }
   for (const id of [touch && 1, pad && 2].filter(Boolean)) say({ id, command: 'delay', duration: 300 }); return [out.join('\n') + '\n', true]
 }
-async function act(ctx, d, a, text) {
+async function act(ctx, d, a, text, front = `${a.id}/${ACTIVITY}`) {
   const { list, ms } = steps(text), size = /(?:Override|Physical) size: (\d+)x(\d+)(?!.*size)/s.exec(await d.sh('wm size')), turned = +(/mCurrentRotation=ROTATION_(\d+)/.exec(await d.sh('dumpsys window displays | grep -m1 mCurrentRotation'))?.[1] ?? 0) / 90, [lines, wanted] = gadgets(list, { w: +size[1], h: +size[2], turned }), lead = wanted ? 1500 : 0
   // One line for the shell of the phone: every step waits for its own time.
-  const sh = [...(wanted ? [`uinput /data/local/tmp/bones.json &`] : []), ...list.filter(e => e.sh).map(e => `(sleep ${((e.at + lead) / 1000).toFixed(3)}; ${e.sh === 'BRING' ? `am start -n ${a.id}/${ACTIVITY} >/dev/null` : e.sh}) &`), `sleep ${((ms + lead) / 1000).toFixed(3)}; wait`].join('\n')
+  const sh = [...(wanted ? [`uinput /data/local/tmp/bones.json &`] : []), ...list.filter(e => e.sh).map(e => `(sleep ${((e.at + lead) / 1000).toFixed(3)}; ${e.sh === 'BRING' ? `am start -n ${front} >/dev/null` : e.sh}) &`), `sleep ${((ms + lead) / 1000).toFixed(3)}; wait`].join('\n')
   if (wanted) { const f = home(a.game, 'input.json'); writeFileSync(f, lines); await run(ctx, d.k.adb, ['-s', d.serial, 'push', f, '/data/local/tmp/bones.json']) }
   const r = await d.sh(sh, { timeout: ms + 60000, signal: ctx.signal }); if (/Exception|Error/.test(r)) throw new Refusal(`the phone did not take the input\n${r.split('\n').slice(0, 4).join('\n')}`)
+}
+
+// ---- a page in Chrome (phone-web.mjs)
+const CHROME = 'com.android.chrome/com.google.android.apps.chrome.Main'
+/// Speaks to Chrome on the phone as its own tools for makers do. Only the one page that we opened is ever named: which others are open is not asked.
+async function chrome(ctx, d, f) {
+  const port = +(await run(ctx, d.k.adb, ['-s', d.serial, 'forward', 'tcp:0', 'localabstract:chrome_devtools_remote'])).out.trim(), there = () => fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(5000) }).then(r => r.json()).catch(() => null); let ws
+  try {
+    let v = await there(); if (!v) { await d.sh(`am start -n ${CHROME}`); for (let i = 0; i < 50 && !(v = await there()); i++) await sleep(200) } if (!v) throw new Refusal('Chrome on the phone does not answer', 'open Chrome there once and go past its first questions')
+    const waits = new Map(); let id = 0; ws = new WebSocket(v.webSocketDebuggerUrl); await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Refusal('Chrome on the phone took no connection', 'the same command again')) })
+    ws.onmessage = e => { const m = JSON.parse(e.data), w = waits.get(m.id); if (!w) return; waits.delete(m.id); m.error ? w[1](new Refusal(`Chrome on the phone: ${m.error.message}`)) : w[0](m.result) }; ws.onclose = () => { for (const w of waits.values()) w[1](new Refusal('Chrome on the phone hung up', 'the same command again')) }
+    const ask = (method, params = {}, sessionId) => new Promise((ok, no) => { waits.set(++id, [ok, no]); ws.send(JSON.stringify({ id, method, params, sessionId })) })
+    return await f(ask, async tab => { const { sessionId: s } = await ask('Target.attachToTarget', { targetId: tab, flatten: true }); return (m, p) => ask(m, p, s) })
+  } finally { ws?.close(); await d.adb(['forward', '--remove', `tcp:${port}`]) }
+}
+/// A page may take the whole screen and lie on its side only after a finger has touched it, so it is told as if one had. Each new page forgets it.
+const wide = (tab, a) => a.orientation === 'any' ? null : tab('Runtime.evaluate', { userGesture: true, awaitPromise: true, expression: `(async()=>{if(!document.fullscreenElement)await document.documentElement.requestFullscreen({navigationUI:'hide'});await screen.orientation.lock('${a.orientation}')})().catch(e=>console.warn('the screen stays as it is: '+e.message))` })
+const awake = d => d.sh('input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard')
+export const page = {
+  async open(ctx, a, args, note, { path, port }) {
+    const d = await device(ctx, args); await run(ctx, d.k.adb, ['-s', d.serial, 'reverse', `tcp:${PORT}`, `tcp:${port}`]); await awake(d); await d.sh(`am start -n ${CHROME}`)
+    return chrome(ctx, d, async (ask, to) => {
+      if (note.tab) await ask('Target.closeTarget', { targetId: note.tab }).catch(() => {}); const { targetId: tab } = await ask('Target.createTarget', { url: 'about:blank' }), t = await to(tab)
+      await t('Page.enable'); await t('Page.bringToFront'); await t('Page.navigate', { url: `http://localhost:${PORT}${path}` }); await wide(t, a); return { tab }
+    })
+  },
+  async again(ctx, a, args, note, there) { for (let i = 0; i < 200 && !await there(); i++) await sleep(50); const d = await device(ctx, args); await awake(d); await chrome(ctx, d, async (ask, to) => wide(await to(note.tab), a)) },
+  async film(ctx, a, args, note, file, todo) {
+    const d = await device(ctx, args); await awake(d); await chrome(ctx, d, async (ask, to) => {
+      const t = await to(note.tab), front = async () => (await t('Runtime.evaluate', { expression: 'document.visibilityState==="visible"&&document.hasFocus()' })).result.value; await t('Page.bringToFront'); if (!await front()) await d.sh(`am start -n ${CHROME}`); for (let i = 0; i < 40 && !await front(); i++) await sleep(50); if (!await front()) throw new Refusal('our page is not in front on the phone, so nothing is touched or filmed', 'look at the phone, or give the start again')
+      if (todo) { await act(ctx, d, a, todo, CHROME); await sleep(200) } writeFileSync(file, Buffer.from((await t('Page.captureScreenshot', { format: 'png' })).data, 'base64')) // the page alone, and nothing of the phone that lies over it
+    })
+  },
+  async close(ctx, args, note) { const d = await device(ctx, args); if (note.tab) await chrome(ctx, d, ask => ask('Target.closeTarget', { targetId: note.tab }).catch(() => {})); await d.adb(['reverse', '--remove', `tcp:${PORT}`]) }
 }
 
 // ---- what a store asks
