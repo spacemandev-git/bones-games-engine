@@ -6,3 +6,4 @@
 - Lamps of a scene throw no shadow while sun and sky outshine them. Their shadows come by themselves as evening falls, and go in the morning. A lamp in a room keeps its shadow by day for whoever is within its reach.
   The village of `start_third` draws no lamp shadow map by day, where it drew eight in every picture.
 - The shadow map of a lamp draws only what its light reaches, and not all that stands behind that. No picture changes.
+- `mat.Painter` gives a shadow map only the things that it sees, and a map in which nothing has changed is not drawn again, as for `gfx.Batch`: one painter kept every map busy before. A shader of your own with `displace` still has all its things drawn, and one that uses `time` or `wind` in `displace` or `cutout` keeps the maps that show it busy.

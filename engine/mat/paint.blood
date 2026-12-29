@@ -79,7 +79,8 @@ fn assign(params: [Param], mut block: [f32], name: str, value: [f32]) -> str {
 /// New code for shader `id`, waiting for the compiler.
 struct Edit { id: u64, shader: Shader }
 struct Skin { shader: u64, traits: Traits, layers: Layers, box: bool, tiles: f32, holes: bool, user: Vec<f32>, group: rhi.Group, dirty: bool, baked: Baked, sides: geo.Sides = geo.Sides.Any }
-@derive(Copy) struct Shape { vb: rhi.Buffer, ib: rhi.Buffer, count: u32 }
+/// `ball`: around the mesh, its radius in `w`.
+@derive(Copy) struct Shape { vb: rhi.Buffer, ib: rhi.Buffer, count: u32, ball: math.Vec4 }
 /// Numbers of an item, as `MatItem` in the shader has them.
 const ITEM_WORDS: u64 = 20
 /// All things of one mesh and one material: one draw. What is pushed is compared with what was pushed at the same place the last time, and only what differs is sent.
@@ -148,6 +149,8 @@ pub struct Painter {
     rows: Vec<Row> = []
     sent: u64 = 0
     runs: Vec<Run> = []
+    /// What shadow maps ask of the things, see cast.blood.
+    casts: Casts = Casts {}
     item_buf: rhi.Buffer = rhi.Buffer {}
     item_cap: u64 = 0
     item_group: rhi.Group = rhi.Group {}
@@ -353,7 +356,7 @@ fn Painter.shape(mut p: Painter, m: geo.Mesh, all: math.Vec3) -> u32 needs { rhi
         v.push(halves(c.x * all.x, c.y * all.y))
         v.push(halves(c.z * all.z, c.w))
     }
-    p.shapes.push(Shape { vb: rhi.buffer_f32(v, rhi.BUF_VERTEX), ib: rhi.buffer_u32(m.idx, rhi.BUF_INDEX), count: m.idx.len().to_u32() })
+    p.shapes.push(Shape { vb: rhi.buffer_f32(v, rhi.BUF_VERTEX), ib: rhi.buffer_u32(m.idx, rhi.BUF_INDEX), count: m.idx.len().to_u32(), ball: ball_of(m) })
     (p.shapes.len() - 1).to_u32()
 }
 pub fn Painter.clear(mut p: Painter) {
@@ -516,10 +519,13 @@ fn Painter.settle_items(mut p: Painter) {
 /// Sends what changed since the last time, in few pieces.
 fn Painter.send_items(mut p: Painter) needs { rhi.Host } {
     p.sent = 0
+    p.casts.fast.clear()
     // A heap may be there without a thing: pushed, and then thought better of.
     if p.over.len() > 0 || p.order.len() != p.heaps.len() {
         p.settle_items()
         let n = p.data.len() / ITEM_WORDS
+        p.casts.begin(n)
+        for h in p.heaps { p.casts.learn(p.data, h.place, h.place + h.count(), p.shapes[h.mesh.to_u64()].ball) }
         if n > p.item_cap {
             p.item_cap = std.num.max(n, 64)
             if p.item_buf.id != 0 {
@@ -536,9 +542,10 @@ fn Painter.send_items(mut p: Painter) needs { rhi.Host } {
     let all: Vec<(u64, u64)> = []
     for o in p.order {
         if p.heaps[o].to == p.heaps[o].from { continue }
-        let at = p.heaps[o].place
+        let (at, begun, ball) = (p.heaps[o].place, all.len(), p.shapes[p.heaps[o].mesh.to_u64()].ball)
         for m in p.heaps[o].marks { all.push((at + m.0, at + m.1)) }
         all.push((at + p.heaps[o].from, at + p.heaps[o].to))
+        for m in all[begun..all.len()] { p.casts.learn(p.data, m.0, m.1, ball) }
         p.heaps[o].marks.clear()
         p.heaps[o].from = 0
         p.heaps[o].to = 0
@@ -596,6 +603,7 @@ pub fn Painter.upload(mut p: Painter) needs { rhi.Host } {
     for i in 0..p.skins.len() {
         if !p.skins[i].dirty { continue }
         p.skins[i].dirty = false
+        if p.skins[i].holes || p.shaders[p.skins[i].shader].checked.moves || p.shaders[p.skins[i].shader].checked.cuts { p.casts.worn += 1 }
         let (t, l) = (p.skins[i].traits, p.skins[i].layers)
         let u: Vec<f32> = [1.0 / t.size, t.depth, t.clearcoat, t.sheen, t.translucency, t.transmission, t.ior, t.emission, t.aniso, if p.skins[i].box { 1.0 } else { 0.0 }, t.size, 0.0, l.wet, l.dirt, l.snow, l.moss, l.wear, l.wear_metal, l.wear_rough, 0.0]
         for c in [l.dirt_color, l.wear_color, l.moss_color] { for f in [c.x, c.y, c.z, 0.0] { u.push(f) } }
@@ -672,8 +680,6 @@ fn Painter.run(p: Painter, mut c: rhi.Cmd, pass: Pass) {
         c.draw_indexed(m.count, r.count, 0, 0, r.first)
     }
 }
-/// Inside `begin_shadow`.
-pub fn Painter.cast(p: Painter, mut c: rhi.Cmd) { p.run(mut c, .Shadow) }
 /// Inside `begin_opaque`.
 pub fn Painter.draw(p: Painter, mut c: rhi.Cmd) { p.run(mut c, .Solid) }
 /// Inside `begin_late`: materials with `transmission` and shaders marked `// @blend`.
