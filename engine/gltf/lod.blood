@@ -64,45 +64,83 @@ pub fn write_lods(levels: [geo.Model], small: bool = false, lean: bool = false, 
     let tops: Vec<u64> = []
     for l in 0..levels.len() {
         let m = levels[l]
-        let tex = [shelve(mut o.textures, t) for t in m.textures]
-        let mat = [shared_material(mut o, m.materials[i], m.material_name(i), tex) for i in 0..m.materials.len()]
-        let (n0, g0, s0) = (o.nodes.len() + 1, o.meshes.len(), o.skeletons.len())
-        tops.push(n0 - 1)
+        tops.push(o.nodes.len())
         o.nodes.push(geo.Node { name: "${if m.name.is_empty() { "model" } else { m.name.clone() }}_LOD$l", local: math.Transform.IDENTITY })
-        for n in m.nodes {
-            let k = n.clone()
-            k.parent += n0.to_i32()
-            if k.parent < n0.to_i32() { k.parent = (n0 - 1).to_i32() }
-            if k.mesh >= 0 { k.mesh += g0.to_i32() }
-            if k.skin >= 0 { k.skin += s0.to_i32() } else if s0 > 0 { k.skin = s0.to_i32() }
-            o.nodes.push(k)
-        }
-        if m.nodes.len() == 0 { for i in 0..m.meshes.len() { o.nodes.push(geo.Node { name: m.meshes[i].name.clone(), parent: (n0 - 1).to_i32(), local: math.Transform.IDENTITY, mesh: (g0 + i).to_i32() }) } }
-        for g in m.meshes {
-            if g.material.to_u64() >= mat.len() { fail Error { message: "mesh \"${g.name}\" uses material ${g.material}, which does not exist" } }
-            let k = g.clone()
-            k.material = mat[g.material.to_u64()]
-            o.meshes.push(k)
-        }
-        for s in m.skeletons { o.skeletons.push(geo.Skeleton { joints: [j + n0.to_u32() for j in s.joints], inverse_bind: s.inverse_bind.clone() }) }
-        // A clip moves every level alike.
-        for c in m.clips {
-            let at = o.clips.len()
-            for i in 0..o.clips.len() { if o.clips[i].name == c.name { at = i } }
-            if at == o.clips.len() { o.clips.push(geo.Clip { name: c.name.clone(), duration: c.duration, tracks: [] }) }
-            for t in c.tracks {
-                let k = t.clone()
-                k.node += n0.to_u32()
-                o.clips[at].tracks.push(k)
-            }
-            for t in c.morphs {
-                let k = t.clone()
-                k.mesh += g0.to_u32()
-                o.clips[at].morphs.push(k)
-            }
-        }
+        put_in(mut o, m, (o.nodes.len() - 1).to_i32())?
     }
     emit(o, tops[1..tops.len()].to_vec(), small, lean, [], jpeg)?
+}
+
+/// All that `m` holds, put into `o` under its node `under`, or at the top for -1. Pictures and materials that are there already are not put there twice, and clips of
+/// one name become one, which moves both.
+fn put_in(mut o: geo.Model, m: geo.Model, under: i32) fails { Error } {
+    let tex = [shelve(mut o.textures, t) for t in m.textures]
+    let mat = [shared_material(mut o, m.materials[i], m.material_name(i), tex) for i in 0..m.materials.len()]
+    let (n0, g0, s0) = (o.nodes.len(), o.meshes.len(), o.skeletons.len())
+    for n in m.nodes {
+        let k = n.clone()
+        k.parent = if n.parent < 0 { under } else { n.parent + n0.to_i32() }
+        if k.mesh >= 0 { k.mesh += g0.to_i32() }
+        if k.skin >= 0 { k.skin += s0.to_i32() } else if s0 > 0 { k.skin = s0.to_i32() }
+        o.nodes.push(k)
+    }
+    if m.nodes.len() == 0 { for i in 0..m.meshes.len() { o.nodes.push(geo.Node { name: m.meshes[i].name.clone(), parent: under, local: math.Transform.IDENTITY, mesh: (g0 + i).to_i32() }) } }
+    for g in m.meshes {
+        if g.material.to_u64() >= mat.len() { fail Error { message: "mesh \"${g.name}\" uses material ${g.material}, which does not exist" } }
+        let k = g.clone()
+        k.material = mat[g.material.to_u64()]
+        o.meshes.push(k)
+    }
+    for s in m.skeletons { o.skeletons.push(geo.Skeleton { joints: [j + n0.to_u32() for j in s.joints], inverse_bind: s.inverse_bind.clone() }) }
+    for c in m.clips {
+        let at = o.clips.len()
+        for i in 0..o.clips.len() { if o.clips[i].name == c.name { at = i } }
+        if at == o.clips.len() { o.clips.push(geo.Clip { name: c.name.clone(), duration: c.duration, tracks: [] }) }
+        o.clips[at].duration = std.f32.max(o.clips[at].duration, c.duration)
+        for t in c.tracks {
+            let k = t.clone()
+            k.node += n0.to_u32()
+            o.clips[at].tracks.push(k)
+        }
+        for t in c.morphs {
+            let k = t.clone()
+            k.mesh += g0.to_u32()
+            o.clips[at].morphs.push(k)
+        }
+    }
+}
+/// Several models as one, a kit: each is a part with its own name under which `part` gives it back, all in a row along x with a hand between them, so that whoever opens the
+/// file sees every one. What they have in common, pictures and materials, is there once.
+pub fn together(models: [geo.Model], name: str) -> geo.Model fails { Error } {
+    let o = geo.Model { name: name.clone() }
+    let x: f32 = 0.0
+    for m in models {
+        let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+        for g in baked(m) { let b = g.bounds(); lo = lo.min(b.min); hi = hi.max(b.max) }
+        if lo.x > hi.x { fail Error { message: "\"${m.name}\" has no triangles" } }
+        let (own, n) = (if m.name.is_empty() { "model" } else { m.name.clone() }, 1u32)
+        while o.nodes.any({ q => q.parent < 0 && q.name == own }) { n += 1; own = "${m.name}_$n" }
+        // One node over each: `part` lays it at the origin, so what the model stands off by stays below it.
+        o.nodes.push(geo.Node { name: own, local: math.Transform.from_translation(math.Vec3.new(x - lo.x, 0.0, 0.0)) })
+        put_in(mut o, m, (o.nodes.len() - 1).to_i32())?
+        x += hi.x - lo.x + 0.1
+    }
+    o
+}
+/// Takes meshes without triangles out, as a coarser level may have them where a small part has gone; their nodes stay.
+pub fn drop_empty(mut m: geo.Model) {
+    if m.meshes.all({ g => g.idx.len() > 0 }) { return }
+    let (to, kept): (Vec<i32>, Vec<geo.Mesh>) = ([], [])
+    for g in m.meshes {
+        to.push(if g.idx.is_empty() { -1 } else { kept.len().to_i32() })
+        if g.idx.len() > 0 { kept.push(g.clone()) }
+    }
+    for n in mut m.nodes { if n.mesh >= 0 { n.mesh = to[n.mesh.to_u64()] } }
+    for c in mut m.clips {
+        c.morphs.retain({ t => to[t.mesh.to_u64()] >= 0 })
+        for t in mut c.morphs { t.mesh = to[t.mesh.to_u64()].to_u32() }
+    }
+    m.meshes = move kept
 }
 
 /// The place of a picture among others, put there unless it is there already.

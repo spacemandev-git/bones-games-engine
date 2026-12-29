@@ -11,7 +11,9 @@
 //   db      the store of the compiler, where suites share one: they go one after another then, and what one worked out the next need not
 //   extra   only by name or with `all`; `alone` after everything else, with nothing beside it
 //   never   why its passes are not kept
+//   system  the only system that can run it, as Node calls it, and why: ['linux', 'a server for …']. Anywhere else it does not run, by its name neither, and the last line says so
 //   judge   (job, text) => what is wrong, or '', where the exit code does not say it
+// A line `NOTE …` in what a suite prints stands in the last line of the run, too, when it passed.
 import { readdirSync } from 'node:fs'
 /** All suites, each part as one of its own: name to what stands above, and `file`, the name of its file. */
 export async function suites() {

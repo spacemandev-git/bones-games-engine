@@ -13,6 +13,8 @@ namespace anim
     pub grip: f32 = 6.0
     pub twist: f32 = 14.0
     pub feet: Feet = Feet {}
+    /// What things weigh in the world it walks in, as a share of what they do on the Earth: `geo.Nature.weight`. 0.165 lopes as on the Moon.
+    pub weight: f32 = 1.0
     /// Who walks: every number above 0 is a person with small habits of their own, see `Style.person`, whose steps are never quite the same.
     pub who: u32 = 0
     /// The way this body walks whatever its mood: `go.style` and the style given to `follow` are worn over it, see `Style.worn`.
@@ -104,6 +106,12 @@ pub fn Walker.tick(mut w: Walker, r: Rig, want: Move, dt: f32, mut pose: [Xf], m
         same.tick(r, want, NO_TIME, mut pose, mut world, ground)
         return
     }
+    w.steer(want, dt, ground)
+    w.stride(r, dt, mut pose, mut world, ground)
+}
+/// The first half of `tick`: only where it is, which way it looks and how fast it goes. `stride` makes the pose, and may take several of these steps at once.
+pub fn Walker.steer(mut w: Walker, want: Move, dt: f32, ground: |f32, f32| -> f32 from {}) {
+    if !passes(dt) { return }
     // A shove works its way through the body in about a tenth of a second.
     let gulp = w.push.scale(std.f32.min(dt * 18.0 / std.f32.max(w.push.length(), 1.0e-4), 1.0))
     w.push = w.push.sub(gulp)
@@ -121,7 +129,6 @@ pub fn Walker.tick(mut w: Walker, r: Rig, want: Move, dt: f32, mut pose: [Xf], m
     w.at = w.at.add(rot(q, v3(step.x, 0.0, -step.y)))
     w.yaw += w.go.turn * dt
     w.at.y = ground(w.at.x, w.at.z)
-    w.stride(r, dt, mut pose, mut world, ground)
 }
 /// The same body, moved by someone else: physics, navigation, a replay. `to` and `yaw` are where it stands now; the
 /// stride follows from how far that is from the last tick. Steps and stairs lift the body smoothly. A jump of more than
@@ -136,7 +143,7 @@ pub fn Walker.follow(mut w: Walker, r: Rig, to: math.Vec3, yaw: f32, style: Styl
     w.reel = std.f32.max(w.reel - dt / 1.1, 0.0)
     let went = to.sub(w.at)
     if went.length() > 1.5 {
-        w = Walker { at: to, yaw, go: Move { forward: 0.0, style }, grip: w.grip, twist: w.twist, phase: w.phase, time: w.time, who: w.who, own: w.own, free: w.free, girth: w.girth, hips: w.hips, carry: w.carry, clear: w.clear, wide: w.wide, floor: to.y }
+        w = Walker { at: to, yaw, go: Move { forward: 0.0, style }, grip: w.grip, twist: w.twist, weight: w.weight, phase: w.phase, time: w.time, who: w.who, own: w.own, free: w.free, girth: w.girth, hips: w.hips, carry: w.carry, clear: w.clear, wide: w.wide, floor: to.y }
         went = math.Vec3.ZERO
     }
     let turned = yaw - w.yaw
@@ -157,8 +164,8 @@ pub fn Walker.follow(mut w: Walker, r: Rig, to: math.Vec3, yaw: f32, style: Styl
     w.yaw = yaw
     w.stride(r, dt, mut pose, mut world, ground)
 }
-/// The pose that belongs to `w.go` on the ground around `w.at`.
-fn Walker.stride(mut w: Walker, r: Rig, dt: f32, mut pose: [Xf], mut world: [Xf], ground: |f32, f32| -> f32 from {}) {
+/// The pose that belongs to `w.go` on the ground around `w.at`, `dt` seconds after the last one.
+pub fn Walker.stride(mut w: Walker, r: Rig, dt: f32, mut pose: [Xf], mut world: [Xf], ground: |f32, f32| -> f32 from {}) {
     // The idle repeats, so the clock may: left to grow, it would stand still after three days.
     w.time = std.f32.rem_euclid(w.time + dt, LONG)
     let fwd = rot(math.Quat.from_rotation_y(w.yaw), math.Vec3.NEG_Z)
@@ -166,6 +173,7 @@ fn Walker.stride(mut w: Walker, r: Rig, dt: f32, mut pose: [Xf], mut world: [Xf]
     let slope = (ground(w.at.x + fwd.x * 0.4, w.at.z + fwd.z * 0.4) - ground(w.at.x - fwd.x * 0.4, w.at.z - fwd.z * 0.4)) / 0.8
     glide(mut w.climb, mut w.climbing, slope.clamp(-0.8, 0.8), 9.0, dt)
     let go = w.go
+    let weight = walkable(w.weight)
     go.style = go.style.worn(w.own).person(w.who)
     let moving = smooth(0.05, 0.6, std.f32.hypot(go.forward, go.right) + go.turn.abs() * 0.3)
     let uphill = w.climb * moving * std.f32.signum(go.forward)
@@ -185,13 +193,13 @@ fn Walker.stride(mut w: Walker, r: Rig, dt: f32, mut pose: [Xf], mut world: [Xf]
     // Off balance: low, wide and quick on its feet, arms out.
     let t = go.style
     go.style = Style.mix(t, Style { bounce: t.bounce, swing: t.swing * 0.6, stride: t.stride * 0.72, slump: t.slump, nod: t.nod, open: t.open + 20.0, elbow: t.elbow + 30.0, width: t.width * 1.5, sway: t.sway * 1.4, crouch: std.f32.max(t.crouch, 0.26), grip: 0.1, lift: t.lift + 0.03, shrug: t.shrug + 6.0, weight: t.weight }, w.sink)
-    glide(mut w.bank, mut w.banking, go.bank(), 9.0, dt)
+    glide(mut w.bank, mut w.banking, go.bank(weight), 9.0, dt)
     // Changing gait takes a step; at once, a standing foot would find itself in the air.
     if w.feet.fresh {
-        w.run = running(r, go)
+        w.run = running(r, go, weight)
         w.running = 0.0
-    } else { glide(mut w.run, mut w.running, running(r, go), 7.5, dt) }
-    let s = plan_as(r, go, w.run, uphill * std.f32.signum(go.forward), w.bank, -0.24 * w.surge * std.f32.signum(go.forward))
+    } else { glide(mut w.run, mut w.running, running(r, go, weight), 7.5, dt) }
+    let s = plan_as(r, go, weight, w.run, uphill * std.f32.signum(go.forward), w.bank, -0.24 * w.surge * std.f32.signum(go.forward))
     // Hips and arms take up a new speed over a step, however suddenly it came.
     if w.feet.fresh {
         w.base = s.base

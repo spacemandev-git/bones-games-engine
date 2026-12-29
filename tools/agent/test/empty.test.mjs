@@ -25,7 +25,8 @@ test('every kind has an empty game, which names kit, and none of the marks of it
 test('the main file is short enough to read whole, and its head says where everything goes', () => {
   for (const k of all) {
     const t = files[k]['my_game.blood'], lines = t.split('\n'), head = lines.slice(0, lines.findIndex(l => l.startsWith('namespace')))
-    assert.ok(lines.length < 180 && t.length < 9000, `${k}: ${lines.length} lines, ${t.length} characters`); assert.ok(head.length >= 8 && head.length <= 13, `${k}: ${head.length} lines`)
+    // The flat map draws its own figures, points and walls.
+    const [most, long] = k === 'tiles' ? [258, 13600] : [202, 10600]; assert.ok(lines.length < most && t.length < long, `${k}: ${lines.length} lines, ${t.length} characters`); assert.ok(head.length >= 8 && head.length <= 14, `${k}: ${head.length} lines`)
     for (const w of [/The rules/, /A thing/, /last screen/, /A sound|a sound/, /`bones test my_game`/, /`bones playtest my_game`/]) assert.match(head.join('\n'), w, k)
   }
 })
@@ -36,6 +37,13 @@ test('who walks off the ground falls and comes back before the world ends', () =
   assert.match(files.flight['my_game.blood'], /> 1450\.0 \{ g\.k\.start\(\) \}/); assert.match(files.flight['assets/world.scene'], /max=1500,/)
 })
 test('parts of a text are for the kinds they name', () => { assert.equal(pick('a\n//? x y\nb\n//? z\nc\n//?\nd', 'y'), 'a\nb\nd'); assert.equal(pick('a\n//? x y\nb\n//? z\nc\n//?\nd', 'z'), 'a\nc\nd') })
+test('a shared world can be walked with clicks: the same files, and nothing of the keys', () => {
+  const f = Object.fromEntries(empty('my_game', 'world', 'click')), k = files.world
+  assert.deepEqual(Object.keys(f), Object.keys(k)); assert.match(f['package.blood'], /name: "nav"/); assert.doesNotMatch(k['package.blood'], /name: "nav"/)
+  for (const [n, t] of Object.entries(f)) { none(t, /^\/\/\?|\b(NAME|TITLE|KIND)\b/m, n); none(t, /\n\n\n|[ \t]\n/, n) }
+  assert.match(f['rules.blood'], /net\.Path/); none(f['rules.blood'], /net\.Mover|seventh/, 'rules'); none(k['rules.blood'], /net\.Path|nav\./, 'rules of the keys'); assert.match(f['link.blood'], /\.Key \{ seed/)
+  for (const w of ['cottage', 'smithy']) assert.match(f['assets/world.scene'], new RegExp(`kind=${w}`)); none(k['assets/world.scene'], /building/, 'the scene of the keys')
+})
 test('the command says what to read, tells of itself in one line, and takes light from an idea', () => {
   const plain = bones('new', name, '--kind', 'race'); assert.equal(plain.status, 0, plain.stderr); assert.equal(plain.stdout.match(/^.*--empty.*$/gm).length, 1); assert.match(plain.stdout, /bones new NAME --kind race --empty/); rmSync(dir, { recursive: true })
   const r = bones('new', name, '--empty'); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /an empty game of kind third\nnext: these are the files that bones guide third prints/); assert.doesNotMatch(r.stdout, /--empty/); rmSync(dir, { recursive: true })
@@ -46,7 +54,7 @@ test('the command says what to read, tells of itself in one line, and takes ligh
   assert.match(lit.stdout, /^# First person · a game of your own$/m); assert.match(lit.stdout, new RegExp(`^# games/${name} is made`, 'm')); assert.match(lit.stdout, /Coyote time/); assert.doesNotMatch(lit.stdout, /see games\//)
   const again = bones('new', name, '--empty'); assert.equal(again.status, 1); assert.match(again.stderr, /taken/); rmSync(dir, { recursive: true })
   const fox = bones('new', name, '--empty', '--idea', 'a fox gathers berries behind a locked gate before night falls'); assert.equal(fox.status, 0, fox.stderr); assert.match(fox.stdout, /kind third; your words do not say from where it is seen/)
-  assert.match(fox.stdout, /\n## door: [^]*\n## animal: /); assert.match(fox.stdout, /\(also: tools\/bones guide third [a-z ]+\)/); assert.ok(fox.stdout.length < 22000, `the answer has ${fox.stdout.length} letters`)
+  assert.match(fox.stdout, /\n## door: [^]*\n## animal: /); assert.match(fox.stdout, /\(also: tools\/bones guide third [a-z ]+\)/); assert.ok(fox.stdout.length < 28500, `the answer has ${fox.stdout.length} letters`)
 })
 test('the games a test makes are its own: another run that is still going keeps its games', t => {
   const at = mkdtempSync(join(tmpdir(), 'bones-scratch-')); t.after(() => rmSync(at, { recursive: true, force: true }))

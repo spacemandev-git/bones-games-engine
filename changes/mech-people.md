@@ -1,0 +1,2 @@
+### Added
+- `tools/bones guide "the witch wants five feathers and gives me a potion for it"`: fourteen more rules in everyday words, about people, tasks and doors: `talk`, `bond`, `traits`, `promise`, `route`, `goals`, `orders`, `unlock`, `companion`, `locks`, `quiz`, `letters`, `typed` and `meta`. All of them are built from what `logic`, `kit` and `ui` had already; `bones guide mechanic NAME` prints one with its example.

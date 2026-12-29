@@ -57,8 +57,6 @@ pub struct Npc {
     pub pos: math.Vec3
     look: Actor
     walker: anim.Walker
-    /// Where it stood before the last tick.
-    was: Option<math.Mat4> = Option.None
     agent: u32 = NONE
     body: u32
     /// Where the scene puts it, which way it looks there, and the seed it began with: what `Level.reset` goes back to.
@@ -91,6 +89,8 @@ fn coarse_from(size: f32, share: f32) -> f32 { size * 3.6 / share.clamp(0.02, 1.
 /// It follows its file while the game runs and rebuilds only what an edit changed.
 pub struct Level {
     pub world: phys.World
+    /// Air and weight, as the block `sky` says.
+    nature: geo.Nature = geo.Nature {}
     pub schemas: scene.Schemas
     /// Heights of the ground, or none when the scene has no `terrain`.
     pub ground: Option<geo.Heights> = Option.None
@@ -1315,6 +1315,7 @@ fn Level.person(mut l: Level, mut k: Kit, i: scene.Item, g: scene.Block) -> Npc 
     let look = k.actor(who, cast.Options { colours: main, seed })
     if g.has("wears") { if held.gear() { look.wear(mut k, g.raw("wears").to_owned()) } else { k.tell(unworn()) } }
     let (pos, yaw, tall) = (i.pos(), seq.yaw_of(i.forward()), look.height())
+    look.tread(pos, yaw)
     let body = l.world.add(phys.BodyDesc { shape: l.world.capsule(0.3, tall), kind: .Kinematic, pos: pos.add(math.Vec3.new(0.0, tall * 0.5, 0.0)) })
     Npc { name: i.name.clone(), say: g.raw("say").to_owned(), pos, look, walker: anim.Walker { at: pos, yaw }, body, home: pos, faces: yaw, born: seed, wander: s.value(g, "does") == "wander", reach: s.num(g, "reach"), rest: first_rest(seed), seed }
 }
@@ -1389,6 +1390,10 @@ fn Level.waters(l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host } {
     }
     k.pools.set(all)
 }
+/// Air and weight of the world under this block `sky`.
+fn nature_of(s: scene.Schemas, b: scene.Block) -> geo.Nature {
+    geo.Nature { air: if b.has("air") { s.num(b, "air") } else if b.raw("look") == "airless" { 0.0 } else { 1.0 }, weight: s.num(b, "weight") }
+}
 /// The scene's `sun` and `sky` blocks set the kit's; without them the kit keeps its own.
 fn Level.weather(mut l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host, plat.Plat } {
     let path = ""
@@ -1400,11 +1405,12 @@ fn Level.weather(mut l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host, plat
     let s = l.schemas
     if held.drawn() { k.dress.scene = style_of(f) }
     let look = ""
-    for i in f.items { if i.block("sky") is .Some(b) { look = if b.raw("look") == "none" || (held.space() && b.raw("look") == "space") { "" } else { b.raw("look").to_owned() } } }
+    for i in f.items { if i.block("sky") is .Some(b) { look = if b.raw("look") == "none" || (held.space() && (b.raw("look") == "space" || b.raw("look") == "airless")) { "" } else { b.raw("look").to_owned() } } }
     if !look.is_empty() { k.wear_named(look) } else if !l.look_was.is_empty() { k.wear_named(if k.desc.look.is_empty() { "fair" } else { k.desc.look.clone() }) }
     l.look_was = look.clone()
     k.scene_width = .None
     k.scene_black = .None
+    let nature = geo.Nature {}
     for i in f.items {
         if i.block("sun") is .Some(b) {
             let (a, h) = (s.num(b, "azimuth"), s.num(b, "height"))
@@ -1419,6 +1425,7 @@ fn Level.weather(mut l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host, plat
             if b.has("width") { k.scene_width = .Some(k.env.sun_width) }
         }
         if i.block("sky") is .Some(b) {
+            nature = nature_of(s, b)
             k.env.zenith = s.color(b, "zenith")
             k.env.horizon = s.color(b, "horizon")
             k.env.ground = s.color(b, "ground")
@@ -1441,34 +1448,46 @@ fn Level.weather(mut l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host, plat
             strength = s.num(b, "bounce")
         }
     }
+    // A game that never says it may set the pull of its world itself.
+    if nature.weight != l.nature.weight { l.world.gravity = nature.gravity() }
+    l.nature = nature
+    k.fx.live_in(nature)
     if !l.baking { l.lighting(mut k, path, strength) }
 }
 /// The first bake of a level, or what an earlier visit made of the very same places.
 fn Level.recall_walks(mut l: Level) needs { plat.Plat, std.tasks.Tasks } {
     if l.ground is .Some(g) { l.places.ground(g) }
-    let (key, t) = (kept.key("walks").bytes(kept.write(l.places)).bytes(kept.write(WALKS)), plat.Plat.now_ms())
+    let how = walks_for(l.places)
+    if how.cell == 0.0 { app.log("level: ${l.path} is more than 12 km wide and has no ways: keep a nav.Mesh.open round whoever walks") } else if how.bare > 0.0 {
+        app.log("level: ${l.path} is ${l.places.across().round()} m wide: where nothing stands its ways are worked out on a grid of ${how.bare} m, near everything else on one of ${how.cell} m")
+    }
+    let (key, t) = (kept.key("walks").bytes(kept.write(l.places)).bytes(kept.write(how)), plat.Plat.now_ms())
     let old = app.recall<nav.Mesh>(key)
     if old is .None {
-        let m = nav.Mesh.bake(l.places, WALKS)
+        let m = nav.Mesh.bake(l.places, how)
         app.keep(key, m, plat.Plat.now_ms() - t)
         old = .Some(m)
     }
     l.mesh = old
     l.join_walks()
 }
-const WALKS: nav.Bake = nav.Bake { cell: 0.25 }
+/// How finely the ways of a level are worked out. A tile of 12 m weighs 14 kB, so lands wider than 1,200 m have large voxels where nobody finds a wall, and beyond 4,800 m the tiles grow
+/// as well. More than 12 km have no ways: a game that needs some there keeps a `nav.Mesh.open` round whoever walks.
+fn walks_for(w: nav.World) -> nav.Bake {
+    let across = w.across()
+    if across <= 1200.0 { return nav.Bake { cell: 0.25 } }
+    if across > 12000.0 { return nav.Bake { cell: 0.0 } }
+    let by = (across / 4800.0).max(1.0)
+    nav.Bake { cell: 0.25, tile: (48.0 * by).to_u32(), bare: by }
+}
 /// Bakes or refreshes the walkable mesh.
 fn Level.map_walks(mut l: Level) needs { std.tasks.Tasks } {
     l.broke = 0
-    let old = l.mesh.take()
-    if old is .Some(m0) {
-        let m = m0.clone()
-        let _ = m.update(l.places)
-        l.mesh = .Some(m)
-    } else {
-        if l.ground is .Some(g) { l.places.ground(g) }
-        l.mesh = .Some(nav.Mesh.bake(l.places, WALKS))
-    }
+    let first = l.mesh.is_none()
+    if first { if l.ground is .Some(g) { l.places.ground(g) } }
+    let m = l.mesh.take() ?? nav.Mesh.bake(l.places, walks_for(l.places))
+    if !first { let _ = m.update(l.places) }
+    l.mesh = .Some(m)
     l.join_walks()
 }
 /// Those who wander walk on it.
@@ -1510,6 +1529,8 @@ pub fn Level.step(mut l: Level, mut k: Kit, who: math.Vec3) needs { std.tasks.Ta
             l.world.move_to(d.body, pos.add(rot.mul_vec3(s.pos)), rot.mul(s.rot))
         }
     }
+    // Whoever of them says a recording, see `Kit.say`, moves the lips.
+    if held.people() && held.streams() { for x in mut l.things { for n in mut x.folk { n.look.face = k.speaker(n.name, n.pos.add(math.Vec3.new(0.0, n.look.height() + 0.12, 0.0))) } } }
     l.people(who)
     for x in mut l.things { if x.loose != NONE { x.loose_was = .Some(l.world.transform(x.loose)) } }
     if !held.wrecks() || l.wrecks.is_empty() { l.world.step() } else {
@@ -1531,7 +1552,9 @@ fn Level.people(mut l: Level, who: math.Vec3) needs { std.tasks.Tasks } {
     if !held.people() { return }
     let .Some(mesh) = l.mesh else { return }
     let walking = false
+    let weight = geo.weight_of(l.world.gravity)
     for x in mut l.things { for n in mut x.folk {
+        n.walker.weight = weight
         let want = anim.Move { forward: 0.0 }
         let close = n.pos.distance(who) < 2.4
         if n.agent != NONE {
@@ -1557,13 +1580,26 @@ fn Level.people(mut l: Level, who: math.Vec3) needs { std.tasks.Tasks } {
 }
 
 fn Npc.pace(mut n: Npc, want: anim.Move) {
-    n.was = .Some(n.walker.place().to_mat4())
     let y = n.pos.y
-    n.walker.at = n.pos
-    n.walker.tick(n.look.rig, want, TICK, mut n.look.pose, mut n.look.world, { _x, _z => y })
+    n.walker.steer(want, TICK) { _x, _z => y }
     n.walker.at = n.pos
     for c in mut n.look.dressed { c.at_ease(want.forward > 0.2) }
-    n.look.settle(n.pos, n.walker.yaw)
+    n.look.tread(n.pos, n.walker.yaw)
+}
+/// Nobody asks where its hands are in a tick, so that the whole pose is made here, once a picture.
+fn Npc.show(mut n: Npc, mut k: Kit) {
+    let dt = n.look.due(mut k, n.pos)
+    let s = n.look.spot()
+    if anim.passes(dt) {
+        let w = n.walker
+        w.at = s.pos
+        w.yaw = s.yaw
+        w.stride(n.look.rig, dt.min(STRIDE), mut n.look.pose, mut n.look.world, { _x, _z => s.pos.y })
+        w.at = n.walker.at
+        w.yaw = n.walker.yaw
+        n.walker = w
+    }
+    n.look.put(mut k, math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(s.yaw), s.pos), dt)
 }
 
 /// Draws everything, and puts lamps, sounds and effects where they are now.
@@ -1626,9 +1662,8 @@ pub fn Level.draw(mut l: Level, mut k: Kit) needs { rhi.Host } {
         if held.pictures() { for q in l.things[n].stood { k.show_stood(q, at, t) } }
         if held.videos() { for s in l.things[n].screens { k.show_screen(s, at) } }
         if held.people() { for i in 0..l.things[n].folk.len() {
-            let q = ease_matrix(l.things[n].folk[i].was ?? l.things[n].folk[i].walker.place().to_mat4(), l.things[n].folk[i].walker.place().to_mat4(), ease)
             k.batch.thing(first + l.things[n].draws.len().to_u32() + 1 + i.to_u32())
-            l.things[n].folk[i].look.show(mut k, q)
+            l.things[n].folk[i].show(mut k)
         } }
     }
     k.batch.thing(0)

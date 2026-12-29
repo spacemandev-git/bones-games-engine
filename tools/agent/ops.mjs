@@ -3,7 +3,7 @@
 import { writeFileSync, readFileSync, rmSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, Refusal, nearest, game, games, pkg, packages, summary, hasAgent, mute, settings, inside, output, rel, lock, busy, gpuBusy, exec, alive, sleep } from './core.mjs'
-import { start, forget, Runs, Link, using, readLog, wholeLog, logged, shaderFile, reason, progress, starting, teller } from './link.mjs'
+import { start, ahead, forget, Runs, Link, using, readLog, wholeLog, logged, shaderFile, reason, progress, starting, teller, tier } from './link.mjs'
 import { compile, EV, fromFile, isFile, toFile, keyName, HELP, PAD_NUMBERS, LOOK } from './script.mjs'
 import * as blood from './build.mjs'
 import { search } from './docs.mjs'
@@ -28,6 +28,7 @@ import { PHONE } from './phone.mjs'
 import { PACK } from './pack.mjs'
 import { preflight } from './preflight.mjs'
 import { isWorld, serverOf, crowd } from './world.mjs'
+import { parts, clickThing, inTime } from './thing.mjs'
 import { guide, hasGuide, wholes } from './guide.mjs'
 import { advice, ideaArg, plan, sceneSettings, settingsFor } from './gameplay.mjs'
 import { digest, report, trace, regressions, saveBaseline } from './profile.mjs'
@@ -41,6 +42,7 @@ const GAME = { type: 'string', pos: 0, required: true, about: 'a game in games/'
 const DRAW = { type: 'boolean', about: 'no: draw nothing, for a machine without a graphics chip; default yes' }
 const WEB = { type: 'boolean', about: 'the browser build in headless Chromium, not the native one' }
 const SIZE = { type: 'string', about: 'WIDTHxHEIGHT, such as 1280x720' }
+const FULL = { type: 'boolean', about: 'of the build that players get; the quick one shows the same' }
 const ENV = { type: 'object', about: 'settings the game reads with app.env (in a browser: the page\'s address). For a late moment give it one of its own, app.env("START") in the first tick, then --env START=boss' }
 const PLAY = { type: 'string', about: `input to play first. ${HELP}` }
 const SCRIPT = { type: 'string', about: 'file with input to play first: text or "frame kind code x y" lines' }
@@ -57,6 +59,8 @@ const readText = f => { try { return readFileSync(inside(f, ROOT, 'script'), 'ut
 /// The browser build of a game that is about to be opened in a browser.
 const page = (ctx, g) => { if (!driver()) throw new Refusal(...NO_DRIVER); return blood.build(ctx, g, true) }
 const target = async (ctx, g, web) => web ? { web: await page(ctx, g) } : { exe: await blood.build(ctx, g, false) }
+/// Looking at a game takes the quick build, as `go` does: the picture is the same. `full` asks for what players get.
+const trying = (ctx, a) => ({ ...ctx, quick: ctx.quick ?? !a.full })
 const complaints = r => troubles(wholeLog(r), r.game)
 /// The same for a run that was started with `shaders`, and what a browser would refuse of them. Ask before the run is forgotten.
 async function verdicts(ctx, r) {
@@ -65,8 +69,9 @@ async function verdicts(ctx, r) {
 }
 
 /// Starts a game paused, plays `events` for `frames`, hands the link to `f`, and cleans up. Needs engine/agent.
+const paused = o => ({ lazy: true, ...o, paused: true, idle: 120 })
 async function session(ctx, g, o, f) {
-  const p = start(ctx.session, g, { lazy: true, ...o, paused: true, idle: 120 }), stop = () => forget(p.r); ctx.signal?.addEventListener('abort', stop)
+  const p = start(ctx.session, g, paused(o)), stop = () => forget(p.r); ctx.signal?.addEventListener('abort', stop)
   try { const l = await Link.open(p.r, { dead: () => p.code !== undefined, say: teller(ctx) }); try { return await f(l, p.r) } finally { l.close() } } finally { ctx.signal?.removeEventListener('abort', stop); stop() }
 }
 /// The input of a command. Turning by degrees needs the mouse speed of the game, which it tells after its first tick.
@@ -178,7 +183,7 @@ const liveShot = async (ctx, l, g, out) => { const f = shotFile(ctx, g, out); aw
 
 /// `profile` with `web`: the game runs as fast as the screen asks, with a player's keys, not tick by tick over the link.
 async function profileWeb(ctx, a) {
-  game(a.game); const size = sized(a.size, '1280x720'), dpr = range(a.dpr ?? 1, 0.5, 4, 'dpr'), seconds = range(a.seconds ?? 10, 1, 100, 'seconds'), query = new URLSearchParams(settings(a.game, a.env)).toString(); if (a.play !== undefined && a.script !== undefined) throw new Refusal('give play or script, not both')
+  game(a.game); const size = sized(a.size, '1280x720'), dpr = range(a.dpr ?? 1, 0.5, 4, 'dpr'), seconds = range(a.seconds ?? 10, 1, 100, 'seconds'), query = new URLSearchParams(settings(a.game, { ...tier(), ...a.env })).toString(); if (a.play !== undefined && a.script !== undefined) throw new Refusal('give play or script, not both')
   const dir = await page(ctx, a.game), crowded = gpuBusy(), m = await browser.measure(dir, { seconds, size, dpr, query, cold: a.cold, traced: true, play: a.script !== undefined ? readText(a.script) : a.play, signal: ctx.signal }), d = browser.digest(m), load = busy()
   const key = `${a.game}-${size}${dpr === 1 ? '' : '@' + dpr}-chrome${a.cold ? '-cold' : ''}`, base = join(ROOT, 'build/agent/baselines', key + '.json'), r = existsSync(base) ? browser.compare(JSON.parse(readFileSync(base, 'utf8')), d, !crowded, !load) : { bad: 0, text: 'no baseline yet; keep this one with --save' }, file = ctx.session.path('profile', key + '.json'); writeFileSync(file, browser.trace(m, a.game))
   if (a.save) { mkdirSync(join(base, '..'), { recursive: true }); writeFileSync(base, JSON.stringify(browser.keep(d))) }
@@ -201,15 +206,16 @@ export const OPS = {
   docs: { about: 'Offline documentation. A symbol (gfx.Batch.push, Camera, agent) answers with exact signatures, fields and methods; other words search guides and doc comments.', args: { query: { type: 'string', pos: 0, rest: true, required: true, about: 'symbol, package or words' } }, run: (ctx, a) => { const t = a.query.trim() && search(a.query.slice(0, 200)); if (!t) throw new Refusal(`nothing found for "${a.query}"`, 'try one word, a type name, or a package name from: bones list; for the standard library: blood guide std'); return { text: t } } },
   new: {
     about: 'Creates games/NAME: with a kind a small complete game on engine/kit (world in a scene file, menus, sound, goals), without one the starter: a landscape, a walking hero, something to do. Both are wired for tools.',
-    args: { name: { type: 'string', pos: 0, required: true, about: 'small letters, digits and _' }, idea: ideaArg, kind: { type: 'string', about: `game to begin from: ${Object.keys(blood.kinds()).join(', ')}` }, empty: { type: 'boolean', about: 'for a game of your own: the same kind, wired and running, but with nothing of another game in it; third without a kind' } },
+    args: { name: { type: 'string', pos: 0, required: true, about: 'small letters, digits and _' }, idea: ideaArg, kind: { type: 'string', about: `game to begin from: ${Object.keys(blood.kinds()).join(', ')}` }, empty: { type: 'boolean', about: 'for a game of your own: the same kind, wired and running, but with nothing of another game in it; third without a kind' }, walk: { type: 'string', choices: ['keys', 'click'], about: 'with --kind world: click for a shared world walked with clicks and taps, which knows a player who comes back; always an empty one' } },
     run: (ctx, a) => lock('new', () => {
+      if (a.walk === 'click') { if (a.kind !== undefined && blood.kindOf(a.kind) !== 'world') throw new Refusal(`--walk click is for shared worlds, not for ${a.kind}`, 'alone one walks with clicks in: bones new NAME --kind click'); a = { ...a, kind: 'world', empty: true } }
       const design = a.idea === undefined ? null : plan(a.idea)
       // An empty game for an idea: the kind is the one its words name, and the answer is all there is to read before the first line.
       const told = design && a.empty ? answer(a.idea, { ops: OPS, feel: design.hits, skip: design.omit, kind: design.kind }) : null
       const kind = a.kind === undefined ? design?.kind ?? (a.empty ? told?.kind ?? 'third' : undefined) : blood.kindOf(a.kind)
       const settings = design && !a.empty ? settingsFor(kind, design) : []
       const lighting = design ? sceneSettings(kind, design) : []
-      const to = blood.create(a.name, kind, settings, lighting, a.empty)
+      const to = blood.create(a.name, kind, settings, lighting, a.empty, a.walk)
       const applied = [...settings.map(([key, , value]) => key + ' = ' + value), ...lighting.map(([block, field, value]) => block + ' ' + field + '=' + value)].join(', ')
       const screens = design ? screensFor(a.idea, a.name) : ''
       const tips = design ? (applied ? '\nApplied  ' + applied : '') + '\n' + (design.hits.length || design.omit.length || design.rules.length ? advice({ ...design, kind: undefined }) : unmatched(a.idea, kind, screens)) + (screens ? `\nReady screens for it, text files with their Blood: ${screens}` : '') : ''
@@ -241,9 +247,9 @@ export const OPS = {
   build: { about: 'Builds a game natively or, with web, for the browser, into this session\'s folder. To publish it: guide browser.', args: { game: GAME, web: WEB }, run: async (ctx, a) => { const p = await blood.build(ctx, a.game, a.web); return { text: `built ${rel(p)}${a.web ? `/ (index.html, host.js, game.wasm; serve the folder over http)\nplayers have WebGPU; a plainly started headless browser has not, and draws a smaller, plainer picture on the processor: no reason to change the game. What players see: bones screenshot ${a.game} --web, or launch() of tools/browser.mjs in a script of yours` : ''}` } } },
   screenshot: {
     about: 'Builds a game, optionally plays input, and returns a picture. Reports refused shaders (also those that only a browser refuses) at their line, GPU errors, what the engine could not take of scenes, recipes and names, and black or flat pictures. Always starts fresh; to film the running game use look. `shot NAME` among the steps is a picture of that moment; what the game logged (`app.log`) ends the answer.',
-    args: { game: GAME, frame: { type: 'number', about: 'frame to film, 60 per second; default 60, or just after the input' }, play: PLAY, script: SCRIPT, size: SIZE, web: WEB, env: ENV, camera: { type: 'string', about: 'free camera "eyeX,eyeY,eyeZ,targetX,targetY,targetZ"' }, menus: { type: 'boolean', about: 'as a player has it: from the title (press Enter) to the closing screen with its buttons; without it a tool starts in the round' }, until: { type: 'string', about: 'film the moment this happens: lost, won, over (a round ends) · "lives < 3" · "score changes" · "goal door" · "time >= 90" · "log dressed" (a line of its log). Input first, then no key' }, out: OUT },
+    args: { game: GAME, frame: { type: 'number', about: 'frame to film, 60 per second; default 60, or just after the input' }, play: PLAY, script: SCRIPT, size: SIZE, web: WEB, full: FULL, env: ENV, camera: { type: 'string', about: 'free camera "eyeX,eyeY,eyeZ,targetX,targetY,targetZ"' }, menus: { type: 'boolean', about: 'as a player has it: from the title (press Enter) to the closing screen with its buttons; without it a tool starts in the round' }, until: { type: 'string', about: 'film the moment this happens: lost, won, over (a round ends) · "lives < 3" · "score changes" · "goal door" · "time >= 90" · "log dressed" (a line of its log). Input first, then no key' }, out: OUT },
     run: async (ctx, a) => {
-      game(a.game); if (a.out) output(a.out, '.png')
+      game(a.game); if (a.out) output(a.out, '.png'); ctx = trying(ctx, a)
       // `--menus` beside `--until` is taken, not refused: a round that ends is filmed as a player has it anyway, so the word asks for nothing more. Before any other
       // moment the round is played as a tool plays it, from its first tick, and the answer says so.
       const both = a.until !== undefined && a.menus; if (both) a = { ...a, menus: undefined }
@@ -260,9 +266,9 @@ export const OPS = {
   },
   sheet: {
     about: 'One picture with many moments (times) or many cameras (cameras, or orbit around the player), to judge motion and shape at a glance.',
-    args: { game: GAME, times: { type: 'string', about: 'seconds, such as "0.5,1,2,4"' }, cameras: { type: 'string', about: '"eyeX,eyeY,eyeZ,targetX,targetY,targetZ" for each, separated by ;' }, orbit: { type: 'number', about: 'number of cameras around the player' }, distance: { type: 'number', about: 'metres from the player for orbit, default 8' }, play: PLAY, script: SCRIPT, size: SIZE, web: WEB, env: ENV, out: OUT },
+    args: { game: GAME, times: { type: 'string', about: 'seconds, such as "0.5,1,2,4"' }, cameras: { type: 'string', about: '"eyeX,eyeY,eyeZ,targetX,targetY,targetZ" for each, separated by ;' }, orbit: { type: 'number', about: 'number of cameras around the player' }, distance: { type: 'number', about: 'metres from the player for orbit, default 8' }, play: PLAY, script: SCRIPT, size: SIZE, web: WEB, full: FULL, env: ENV, out: OUT },
     run: async (ctx, a) => {
-      game(a.game); if ([a.times, a.cameras, a.orbit].filter(x => x !== undefined).length > 1) throw new Refusal('choose one of times, cameras and orbit'); const out = shotFile(ctx, a.game + '-sheet', a.out); let files, labels, notes
+      game(a.game); if ([a.times, a.cameras, a.orbit].filter(x => x !== undefined).length > 1) throw new Refusal('choose one of times, cameras and orbit'); ctx = trying(ctx, a); const out = shotFile(ctx, a.game + '-sheet', a.out); let files, labels, notes
       if (a.cameras !== undefined || a.orbit !== undefined) {
         { const m = mute(a.game); if (m) throw new Refusal(`${a.game} has no free camera: ${m[0]}`, `use times; or ${m[1]}`) } if (a.orbit !== undefined) range(a.orbit, 2, 24, 'orbit')
         const t = await target(ctx, a.game, a.web), env = settings(a.game, a.env), i = await prepare(ctx, a.game, a, { ...t, env }); await session(ctx, a.game, { ...t, size: sized(a.size, '960x540'), env, shaders: true }, async (l, r) => {
@@ -284,7 +290,8 @@ export const OPS = {
     args: { game: GAME, window: { type: 'boolean', about: 'open a real window that runs in real time, for a person to watch' }, crowd: { type: 'number', about: 'for a shared world (bones new NAME --kind world): so many simulated players instead of one of your own' }, web: WEB, size: SIZE, env: ENV, draw: DRAW },
     run: async (ctx, a) => {
       game(a.game); if (a.draw === false && (a.window || a.web)) throw new Refusal('a window and a browser always draw', 'leave out --draw=false, or --window and --web'); if (a.window && a.web) throw new Refusal('window and web cannot be combined'); if (!hasAgent(a.game) && !a.window) throw new Refusal(`${a.game} has no link, so it cannot be driven while it runs`, `use screenshot, sheet or profile, open it with --window, or add engine/agent to it: docs/AGENTS_GUIDE.md`)
-      const env = settings(a.game, a.env), t = await target(ctx, a.game, a.web), shared = isWorld(a.game), world = shared && !env.REALM_URL
+      // Nobody sees how fast a paused game is; a window is for a person.
+      const env = settings(a.game, a.env), t = await target(a.window ? ctx : trying(ctx, a), a.game, a.web), shared = isWorld(a.game), world = shared && !env.REALM_URL
       if (a.crowd !== undefined && !world) throw new Refusal(`${a.game} has no server of its own to send a crowd to`, 'make a shared world with: bones new NAME --kind world'); if (a.crowd !== undefined) range(a.crowd, 1, 500, 'crowd')
       const old = shared ? [] : Runs.list(ctx.session).filter(r => r.game === a.game); for (const r of old) Runs.stop(ctx.session, r); let served = '', fresh
       if (world) {
@@ -307,9 +314,21 @@ export const OPS = {
     about: 'Plays input. On the running game when there is one, else on a fresh one that is closed afterwards. Returns the state after it, what the game logged (`app.log`) and a picture.',
     args: { game: { ...LIVE, about: 'game name; the running one when left out' }, input: { type: 'string', pos: 1, about: HELP }, script: { ...SCRIPT, about: `${SCRIPT.about}; a gamepad in such lines: docs/CONTROLLERS.md` }, frame: { type: 'number', about: 'stop at this frame instead of the end of the input' }, fresh: { type: 'boolean', about: 'start a new game even if one runs' }, env: ENV, web: WEB, size: SIZE, out: OUT },
     run: async (ctx, a) => {
-      const r = a.fresh || a.env || a.web ? null : Runs.find(ctx.session, a.game); if (!r && !a.game) throw new Refusal('no game is running', 'name one: bones play GAME "hold W 2s"'); if (a.input === undefined && a.script === undefined) throw new Refusal('there is no input to play', HELP)
-      if (!r) return OPS.screenshot.run(ctx, { game: a.game, play: a.script === undefined ? a.input : undefined, script: a.script, frame: a.frame, env: a.env, web: a.web, size: a.size, out: a.out })
-      return using(r, async l => { const s = await l.ask('state'), i = input({ play: a.script === undefined ? a.input : undefined, script: a.script }, s.look); await l.play(i.events, Math.max(1, a.frame ?? i.frames), { draw: drawn(i) }); const after = await l.ask('state'), said = logged(l.heard.take(after.tick ?? 0), r, null); if (r.blind) return { ok: true, text: describe(after) + said }; const f = await liveShot(ctx, l, r.game, a.out); if (!s.paused) await l.ask('resume'); const v = verdict([f], complaints(r)), between = i.shots?.filter(x => x.t < i.frames - 1) ?? []; return { ok: v.ok, text: `${describe(after)}${said}\n${rel(f)}${v.text}${between.length ? `\nshot ${between.map(x => x.name).join(', ')}: a running game gives one picture, after the last step. Pictures between: bones screenshot ${r.game} --play "…"` : ''}`, images: [f] } })
+      const found = a.fresh || a.env ? null : Runs.find(ctx.session, a.game), r = a.web && !found?.web ? null : found; if (!r && !a.game) throw new Refusal('no game is running', 'name one: bones play GAME "hold W 2s"'); if (a.input === undefined && a.script === undefined) throw new Refusal('there is no input to play', HELP)
+      // A thing to click is found while the game runs, so then a fresh one is played as a running one is.
+      const things = a.script === undefined && parts(a.input).some(p => p.id) ? parts(a.input) : null; if (things && a.frame !== undefined) throw new Refusal('frame and "click thing" cannot be combined: how long it takes is not known before', 'leave out --frame'); for (const p of things ?? []) if (!p.id) compile(p)
+      if (!r && !things) return OPS.screenshot.run(ctx, { game: a.game, play: a.script === undefined ? a.input : undefined, script: a.script, frame: a.frame, env: a.env, web: a.web, size: a.size, out: a.out })
+      const on = async (l, r) => {
+        const s = await l.ask('state'), real = !!r.env?.REALM_URL, play = (events, frames, o) => real ? inTime(l, events, frames, o) : l.play(events, frames, o), did = []; let i
+        try {
+          for (const p of things ?? [a.input]) if (p?.id) did.push(await clickThing(() => l.ask('state'), (n, events) => play(events, n, { draw: 'all' }), p)); else { i = input({ play: a.script === undefined ? p : undefined, script: a.script }, s.look); await play(i.events, Math.max(1, a.frame ?? i.frames), { draw: drawn(i) }) }
+        } catch (e) { if (!s.paused && !l.closed) await l.ask('resume'); if (did.length) e.message += `\nbefore that: ${did.join('; ')}`; throw e }
+        const after = await l.ask('state'), said = (did.length ? '\n' + did.join('\n') : '') + logged(l.heard.take(after.tick ?? 0), r, null); if (r.blind) return { ok: true, text: describe(after) + said }
+        const f = await liveShot(ctx, l, r.game, a.out); if (!s.paused) await l.ask('resume'); const v = verdict([f], complaints(r)), between = i?.shots?.filter(x => x.t < i.frames - 1) ?? []
+        return { ok: v.ok, text: `${describe(after)}${said}\n${rel(f)}${v.text}${between.length ? `\nshot ${between.map(x => x.name).join(', ')}: a running game gives one picture, after the last step. Pictures between: bones screenshot ${r.game} --play "…"` : ''}`, images: [f] }
+      }
+      if (r) return using(r, l => on(l, r))
+      game(a.game); return session(ctx, a.game, { ...await target(trying(ctx, a), a.game, a.web), size: sized(a.size), env: settings(a.game, a.env) }, async (l, r) => { await l.ask('step 1 none'); return on(l, r) })
     }
   },
   look: {
@@ -341,13 +360,15 @@ export const OPS = {
     run: async (ctx, a) => {
       game(a.game); const lines = [], head = t => t.split('\n')[0], left = step => { const all = ['check', 'tests', 'playtest', 'picture'], rest = all.slice(all.indexOf(step) + 1); return rest.length ? `\nnot run: ${rest.join(', ')}` : '' }
       // What does not need each other runs side by side: while the game is checked its tests are built, and the programs to play it with. Whoever finds a fault first ends the rest; the check has the first word.
-      const over = new AbortController(), signal = AbortSignal.any([over.signal, ctx.signal].filter(Boolean)), quick = { ...ctx, signal, quick: !a.full }, begin = f => { const p = f(); p.catch(() => {}); return p }
+      let tried = false; const over = new AbortController(), signal = AbortSignal.any([over.signal, ctx.signal].filter(Boolean)), quick = { ...ctx, signal, quick: !a.full, tried: () => { tried = true } }, begin = f => { const p = f(); p.catch(() => {}); return p }
       const stop = (step, e) => { over.abort(); if (!e.refusal) throw e; return { ok: false, text: [`FAIL ${a.game}: ${step}`, ...lines, `${step}: ${e.message}`].join('\n') + left(step) } }
       const checked = begin(() => OPS.check.run({ ...ctx, signal }, { game: a.game })), tested = begin(() => blood.test({ ...ctx, signal }, pkg(a.game)))
       if (!a.web || hasAgent(a.game)) begin(() => target(quick, a.game, false)); if (a.web) begin(() => target(quick, a.game, true))
       // The picture is of the end of the best run, a third of a second before its last frame: in that frame a round that was won is over, and for tools the next has begun. It is taken as soon as that run is known.
-      let s, at; const film = best => { at = best?.frames > 40 ? best.frames - 20 : best?.frames; s = begin(() => OPS.screenshot.run(quick, { game: a.game, web: a.web, ...(at ? { script: best.replay, frame: at } : {}) })) }
-      const played = begin(() => OPS.playtest.run({ ...quick, best: film }, { game: a.game, play: a.play, web: a.web }))
+      let s, at; const film = best => { at = best?.frames > 40 ? best.frames - 20 : best?.frames; s = begin(() => OPS.screenshot.run(quick, { game: a.game, web: a.web, ...(at ? { script: best.replay, frame: at, env: best.env } : {}) })) }
+      // Its page loads while the way is looked for.
+      const soon = env => { if (a.web) target(quick, a.game, true).then(t => ahead(ctx.session, a.game, paused({ ...t, size: sized(), env: settings(a.game, env), shaders: true }))).catch(() => {}) }
+      const played = begin(() => OPS.playtest.run({ ...quick, best: film, soon }, { game: a.game, play: a.play, web: a.web }))
       try { lines.push('check: ' + (await checked).text.replace(/^ok: /, '')) } catch (e) { return stop('check', e) }
       try { const t = await tested; lines.push('tests: ' + (/has no tests yet/.test(t) ? `none yet; a first one goes into games/${a.game}/${a.game}_tests.blood` : head(t).replace(/^ok: /, ''))) } catch (e) { return stop('tests', e) }
       // Played to its goals, where the game names any.
@@ -358,7 +379,7 @@ export const OPS = {
       // The best run shows winning only; and a finished game is for a person.
       if (!wrong.length) { const st = s.state, value = Object.keys(st?.values ?? {}).find(k => !/ distance$|^autopilot$/.test(k)), ends = st?.notes?.['last round'] || st?.commands?.['menu over'], more = [ends && 'won', ends && value && `"${value} changes"`, '"NAME < 3"', '"goal NAME"', !ends && value && '"time >= 30"'].filter(Boolean).join(', ')
         lines.push(`a moment that this run does not pass: bones screenshot ${a.game} --until ${ends ? 'lost' : value ? `"${value} changes"` : '"time >= 30"'} (or ${more}; --play "hold W 2s" leads there first)`, `to play it yourself: tools/bones run ${a.game} --window; in a browser: tools/build-web.sh ${a.game}, then python3 -m http.server -d build/web/${a.game} 8000 and open http://localhost:8000`) }
-      return { ok: !wrong.length, text: [wrong.length ? `FAIL ${a.game}: ${wrong.join(', ')}` : `PASS ${a.game}: check, tests, ${p ? 'playtest, ' : ''}picture`, ...lines, a.full ? 'played: the full builds, as players get them' : `played: QUICK builds, for trying only. Before you hand it in: bones go ${a.game}${a.web ? ' --web' : ''} --full`].join('\n'), images: [...s.images.slice(-1), ...(p?.images ?? [])].slice(0, 6) }
+      return { ok: !wrong.length, text: [wrong.length ? `FAIL ${a.game}: ${wrong.join(', ')}` : `PASS ${a.game}: check, tests, ${p ? 'playtest, ' : ''}picture`, ...lines, !tried ? 'played: the full builds, as players get them' : `played: QUICK builds, for trying only. Before you hand it in: bones go ${a.game}${a.web ? ' --web' : ''} --full`].join('\n'), images: [...s.images.slice(-1), ...(p?.images ?? [])].slice(0, 6) }
     }
   },
   playtest: {

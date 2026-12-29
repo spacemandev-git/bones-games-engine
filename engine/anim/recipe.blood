@@ -25,10 +25,15 @@ pub struct Recipe {
     pub looped: bool = false
     /// The last pose lasts until the next move.
     pub stays: bool = false
+    /// The middle that goes round until the move is told to stop, seconds; the same number twice: none.
+    pub round_from: f32 = 0.0
+    pub round_to: f32 = 0.0
+    /// Head and eyes stay where the keys have them.
+    pub gaze_off: bool = false
     pub keys: Vec<Pose> = []
     pub events: Vec<Event> = []
     pub duration: f32 = 0.0
-    /// Breaths over the whole clip, 0 for none.
+    /// Breaths over the whole clip, or over its middle that goes round; 0 for none.
     pub breaths: u32 = 0
     /// Morph shapes the keys name, and their weights at each key; a short row ends in zeros.
     pub shapes: Vec<str> = []
@@ -218,7 +223,7 @@ fn has_verb(part: str, x: str) -> bool {
 
 const LONGEST: f32 = 300.0
 const MOST_KEYS: u64 = 500
-/// Reads a recipe. Header entries: `name WORD`, `loop`, `stay` (the last pose lasts until the next move), `length SECONDS`, `breathe COUNT`. Key entries: `TIME words`,
+/// Reads a recipe. Header entries: `name WORD`, `loop`, `loop FROM TO` (only this middle goes round, until the move is told to stop), `gaze off` (head and eyes look at nothing else), `stay` (the last pose lasts until the next move), `length SECONDS`, `breathe COUNT`. Key entries: `TIME words`,
 /// with `event WORD` anywhere in them. The first key should be at 0; without one the motion starts from idle.
 pub fn Recipe.parse(text: str) -> Recipe fails { Bad } {
     let r = Recipe {}
@@ -260,13 +265,31 @@ pub fn Recipe.parse(text: str) -> Recipe fails { Bad } {
                 apply_words(mut k, rest, at)?
                 r.keys.push(k)
                 r.faces.push(face.clone())
-            } else if w[0] == "loop" { r.looped = true } else if w[0] == "stay" { r.stays = true } else if w[0] == "once" { r.looped = false } else if w[0] == "name" && w.len() > 1 { r.name = w[1].clone() } else if w[0] == "length" && w.len() > 1 { length = amount(w, 1, at, LONGEST)? } else if w[0] == "breathe" { r.breaths = (if w.len() > 1 { amount(w, 1, at, 1000.0)? } else { 1.0 }).to_u32() } else { fail bad(at, "a key starts with its time in seconds, as in \"0.4 arm_r up 80\"; other entries are name, loop, stay, once, length, breathe") }
+            } else if w[0] == "loop" && w.len() > 1 {
+                if w.len() != 3 { fail bad(at, "\"loop\" alone goes round as a whole; a middle needs both its times, as in \"loop 0.6 2.2\"") }
+                r.round_from = amount(w, 1, at, LONGEST)?
+                r.round_to = amount(w, 2, at, LONGEST)?
+                if r.round_to < r.round_from + 0.1 { fail bad(at, "the second time of \"loop\" must be later than the first, by 0.1 seconds or more") }
+            } else if w[0] == "gaze" {
+                if w.len() != 2 || w[1] != "off" { fail bad(at, "\"gaze\" is only turned off: \"gaze off\"") }
+                r.gaze_off = true
+            } else if w[0] == "loop" { r.looped = true } else if w[0] == "stay" { r.stays = true } else if w[0] == "once" { r.looped = false } else if w[0] == "name" && w.len() > 1 { r.name = w[1].clone() } else if w[0] == "length" && w.len() > 1 { length = amount(w, 1, at, LONGEST)? } else if w[0] == "breathe" { r.breaths = (if w.len() > 1 { amount(w, 1, at, 1000.0)? } else { 1.0 }).to_u32() } else { fail bad(at, "a key starts with its time in seconds, as in \"0.4 arm_r up 80\"; other entries are name, loop, stay, once, gaze off, length, breathe") }
         }
     }
     if r.keys.len() == 0 { fail Bad { why: "the recipe has no keys; write at least \"0 idle; 1 arm_r up 80\"" } }
     let last = r.keys[r.keys.len() - 1].t
     r.duration = std.f32.max(length, last)
     if r.duration < 0.05 { fail Bad { why: "the motion lasts no time; add a later key or \"length 1\"" } }
+    if r.round_to > 0.0 {
+        // So does its middle, or it would jump each time round. Only what is said there decides, not how it was reached.
+        if r.looped { fail Bad { why: "\"loop\" alone and \"loop FROM TO\" cannot stand together: either all of it goes round or a middle" } }
+        let (i, j) = (r.key_at(r.round_from), r.key_at(r.round_to))
+        if i < 0 || j < 0 { fail Bad { why: "\"loop ${exact(r.round_from)} ${exact(r.round_to)}\": both must be times of keys" } }
+        r.round_from = r.keys[i.to_u64()].t
+        r.round_to = r.keys[j.to_u64()].t
+        r.keys[j.to_u64()].body = r.keys[i.to_u64()].body
+        r.faces[j.to_u64()] = r.faces[i.to_u64()].clone()
+    }
     if r.looped {
         // A loop ends where it began.
         let end = Pose { t: r.duration, body: r.keys[0].body, at: r.keys[r.keys.len() - 1].at }
@@ -282,6 +305,11 @@ pub fn Recipe.parse(text: str) -> Recipe fails { Bad } {
     r
 }
 
+/// The key at `t` seconds, or -1.
+fn Recipe.key_at(r: Recipe, t: f32) -> i32 {
+    for i in 0..r.keys.len() { if (r.keys[i].t - t).abs() < 0.0005 { return i.to_i32() } }
+    -1
+}
 /// Reads "face happy", "face jaw 0.6 wide 0.4" or "shape NAME 0.5" starting at word `i`; returns the first word after it.
 fn Recipe.read_face(mut r: Recipe, w: [str], start: u64, mut face: Vec<f32>, at: str) -> u64 fails { Bad } {
     let i = start + 1
@@ -358,9 +386,26 @@ fn Recipe.along(r: Recipe, t: f32, ch: u64) -> f32 {
     let slope = (b - a) / h
     let before = if i > 0 { (a - r.value(i - 1, ch)) / (r.keys[i].t - r.keys[i - 1].t) } else if r.looped { (r.value(n - 1, ch) - r.value(n - 2, ch)) / (r.keys[n - 1].t - r.keys[n - 2].t) } else { 0.0 }
     let after = if i + 2 < n { (r.value(i + 2, ch) - b) / (r.keys[i + 2].t - r.keys[i + 1].t) } else if r.looped { (r.value(1, ch) - r.value(0, ch)) / (r.keys[1].t - r.keys[0].t) } else { 0.0 }
-    let (m0, m1) = (tangent(before, slope) * h, tangent(slope, after) * h)
+    let (m0, m1) = (r.tangent_at(i, ch, tangent(before, slope)) * h, r.tangent_at(i + 1, ch, tangent(slope, after)) * h)
     let (u2, u3) = (u * u, u * u * u)
     a * (2.0 * u3 - 3.0 * u2 + 1.0) + m0 * (u3 - 2.0 * u2 + u) + b * (3.0 * u2 - 2.0 * u3) + m1 * (u3 - u2)
+}
+/// How fast a channel passes key `i`, `own` if nothing goes round there: both ends of a middle that does are passed alike, or each round would begin with a jerk.
+fn Recipe.tangent_at(r: Recipe, i: u64, ch: u64, own: f32) -> f32 {
+    if r.round_to <= 0.0 || r.keys[i].t != r.round_from && r.keys[i].t != r.round_to { return own }
+    let least: f32 = 9.0e9
+    let up: f32 = 0.0
+    for at in [r.key_at(r.round_from), r.key_at(r.round_to)] {
+        let j = at.to_u64()
+        for k in [j, j + 1] {
+            if k == 0 || k >= r.keys.len() { continue }
+            let s = (r.value(k, ch) - r.value(k - 1, ch)) / (r.keys[k].t - r.keys[k - 1].t)
+            if s * up < 0.0 || s == 0.0 { return 0.0 }
+            up = s
+            if s.abs() < least.abs() { least = s }
+        }
+    }
+    least
 }
 fn tangent(a: f32, b: f32) -> f32 { if a * b <= 0.0 { 0.0 } else { 2.0 * a * b / (a + b) } }
 fn Recipe.value(r: Recipe, i: u64, ch: u64) -> f32 {
@@ -376,12 +421,14 @@ pub fn Recipe.pose(r: Recipe, t: f32) -> (Controls, Motion) {
             let k = (i - ARM_BASE) % ARM_SIZE
             if k == ELBOW { 0.02 } else if k == WRIST || k == WRIST_SIDE || k == FORE_ROLL { 0.045 } else { 0.0 }
         } else if i == HEAD_NOD || i == HEAD_TILT { 0.03 } else { 0.0 }
+        // At both ends of a middle that goes round nothing is late: there every round meets the next.
+        if r.round_to > 0.0 { late *= smooth(0.0, 0.15, (t - r.round_from).abs()) * smooth(0.0, 0.15, (t - r.round_to).abs()) }
         let x = t - late
         if x < 0.0 { x = if r.looped { x + r.duration } else { 0.0 } }
         c.c[i] = r.along(x, i)
     }
     if r.breaths > 0 {
-        let b = (t / r.duration * r.breaths.to_f32() * std.f32.TAU).sin()
+        let b = ((if r.round_to > 0.0 { (t - r.round_from) / (r.round_to - r.round_from) } else { t / r.duration }) * r.breaths.to_f32() * std.f32.TAU).sin()
         c.c[SPINE_LEAN] = c.c[SPINE_LEAN] - 1.4 * b
         c.c[HEAD_NOD] = c.c[HEAD_NOD] + 0.9 * b
         for s in 0..2u64 { c.c[arm(s, SHRUG)] = c.c[arm(s, SHRUG)] + 1.5 * b }
@@ -444,6 +491,9 @@ pub fn Recipe.clip(r: Recipe, rig: Rig) -> Anim fails { Bad } {
     for e in r.events { raw.events.push(Event { t: e.t, name: e.name.clone() }) }
     let a = raw.pack(rig, 0.006)
     a.stays = r.stays
+    a.round_from = r.round_from
+    a.round_to = r.round_to
+    a.gaze_off = r.gaze_off
     a
 }
 /// Text straight to a clip.

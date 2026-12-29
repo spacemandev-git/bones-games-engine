@@ -64,8 +64,9 @@ namespace gfx
     /// leaves and highlights hold still in motion. Takes the place of `fxaa`, and fills up a `scale` below 1. Not while `Frame.blur_from` is set.
     /// Call `Frame.cut` where the picture jumps to another place. See the README for what it costs.
     pub taa: bool = false
-    /// `taa` from one sample a pixel instead of four. It saves a sixth to a fifth of the card's time, and thin bright lines flicker 3.5 times as much while the camera
-    /// turns, as much as without `taa`, and a little while it stands: for dense scenes on weak cards, not for wires, blades of grass or thin bright bars. Never switched on by itself, and without `taa` it does nothing.
+    /// The scene is drawn with one sample a pixel instead of four. Edges are then as smooth as `fxaa` makes them, or `taa`, and thin lines a little rougher: a bright one flickers 3.5 times
+    /// as much with `taa` while the camera turns. Nothing has to be averaged or, before the late pass, written down and read back four times over: on phones that can be half of a picture's time.
+    /// Not for wires, blades of grass or thin bright bars.
     pub one_sample: bool = false
     /// 0..1. 0 also leaves out what makes a smaller `scale` crisp: the picture is only stretched, which costs next to nothing.
     pub sharpen: f32 = 0.35
@@ -372,12 +373,12 @@ var<workgroup> own: array<atomic<u32>, 128>;
 /// Mean brightness without the darkest 40 % and the brightest 3 %, then the eye's slow adaptation.
 @compute @workgroup_size(1) fn expose() {
   var total = 0.0; for (var i = 0u; i < 128u; i++) { total += f32(atomicLoad(&bins[i])); } var skip = total * 0.4; var keep = total * 0.57; var sum = 0.0; var t = 0.0;
-  for (var i = 0u; i < 128u; i++) { var b = f32(atomicLoad(&bins[i])); let s = min(b, skip); skip -= s; b = min(b - s, keep); keep -= b; sum += b * (f32(i) / 127.0 * 22.0 - 14.0); t += b; atomicStore(&bins[i], 0u); }
+  for (var i = 0u; i < 128u; i++) { var b = f32(atomicLoad(&bins[i])); let s = min(b, skip); skip -= s; b = min(b - s, keep); keep -= b; sum += b * (f32(i) / 127.0 * 22.0 - 14.0); t += b; if (look.meter.w >= 0.0) { atomicStore(&bins[i], 0u); } }
   var want = clamp((-1.55 - sum / max(t, 1.0)) * look.meter.x, look.meter.y, look.meter.z); let old = meter.y;
 //#written
   if (t < 1.0) { want = old; }
 //#end
-  let speed = select(look.local.w, look.local.z, want < old); let ev = select(mix(want, old, exp(-look.meter.w * speed)), want, look.ao.z > 0.5);
+  let speed = select(look.local.w, look.local.z, want < old); let ev = select(mix(want, old, exp(-abs(look.meter.w) * speed)), want, look.ao.z > 0.5);
   meter = vec4f(exp2(ev) * look.ao.y, ev, 0, 0);
 }
 // Local exposure: a bilateral grid of log luminance (Chen, Paris and Durand 2007).
@@ -443,6 +444,9 @@ struct Chain {
     lit: bool = false
     /// Pictures so far. The map for local exposure is coarse and slow: where the processor draws it rests three pictures of four.
     shown: u32 = 0
+    /// With the step below Low the brightness of the picture is counted in one of `METER_REST` pictures, that with `beat` 0, and exposure goes on towards it in all of them.
+    thrifty: bool = false
+    beat: u32 = 0
     soft: bool = false
     io: rhi.Layout
     meter_io: rhi.Layout
@@ -459,6 +463,8 @@ struct Chain {
     depth: rhi.Pipeline = rhi.Pipeline {}
     /// The scene has one sample a pixel, see `Post.one_sample`: then `mean` is the scene itself, and `depth_one` copies its depth.
     one: bool = false
+    /// `hdr` begins with the scene itself, for one sample a pixel needs no mean: nothing is copied. Not with `taa`, which has a picture of its own, nor with mirrors, which read the last scene while the next is drawn.
+    direct: bool = false
     depth_one: rhi.Pipeline = rhi.Pipeline {}
     depth_one_io: rhi.Layout = rhi.Layout {}
     shrink: rhi.Pipeline = rhi.Pipeline {}
@@ -650,7 +656,7 @@ fn Chain.spill(p: Chain, mut c: rhi.Cmd, pipe: rhi.Pipeline, g: rhi.Group, i: u6
 fn Chain.resize(mut p: Chain, s: Post, whole: bool, mirrors: bool, ao_step: u32, w: u32, h: u32, sw: u32, sh: u32, ms: rhi.Texture, ms_depth: rhi.Texture, scene: rhi.Texture, depth: rhi.Texture) needs { rhi.Host } {
     for g in p.groups { rhi.destroy_group(g) }
     for v in p.views { rhi.destroy_view(v) }
-    let seen = if !mirrors || p.hdr.len() == 0 { rhi.Texture {} } else if p.taa.now.id != 0 { p.taa.lend() } else { p.hdr[0] }
+    let seen = if !mirrors || p.hdr.len() == 0 || p.direct { rhi.Texture {} } else if p.taa.now.id != 0 { p.taa.lend() } else { p.hdr[0] }
     p.spare = [s for s in p.sized if s.t.id != seen.id]
     p.groups.clear()
     p.views.clear()
@@ -661,7 +667,8 @@ fn Chain.resize(mut p: Chain, s: Post, whole: bool, mirrors: bool, ao_step: u32,
     // The second of each pair is made for the first pass that wants one, and few games blur or paint over their light. So is the first that is shown. See `Chain.pair`.
     let stays = p.hdr.len() > 1 && w == p.w && h == p.h
     let paired = (stays && p.hdr[1].id != p.blank.id, stays && p.ldr[1].id != p.blank.id, one || stays && p.ldr[0].id != p.blank.id)
-    p.hdr = [p.target(w, h, 1, HDR), if paired.0 { p.target(w, h, 1, HDR) } else { p.blank }]
+    p.direct = p.one && !p.taa.on && !mirrors
+    p.hdr = [if p.direct { ms } else { p.target(w, h, 1, HDR) }, if paired.0 { p.target(w, h, 1, HDR) } else { p.blank }]
     p.ldr = [if paired.2 { p.target(w, h, 1, rhi.Format.RGBA8) } else { p.blank }, if paired.1 { p.target(w, h, 1, rhi.Format.RGBA8) } else { p.blank }]
     p.drop_old_ao()
     p.seen_was = seen
@@ -791,8 +798,15 @@ fn Post.ao_apart(p: Post, h: u32) -> u32 { if p.ao_step != 0 { std.num.min(std.n
 /// Mips of the scene colour that late surfaces may read.
 fn scene_mips(w: u32, h: u32) -> u32 { if std.num.min(w, h) >= 32 { 5 } else { 1 } }
 
-@inline(never) fn draw_to(mut c: rhi.Cmd, to: rhi.View, keep: bool, p: rhi.Pipeline, g: rhi.Group, timer: u32) {
-    c.render([rhi.Color { view: to, clear: if keep { .None } else { .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) } }], .None, timer)
+fn draw_to(mut c: rhi.Cmd, to: rhi.View, keep: bool, p: rhi.Pipeline, g: rhi.Group, timer: u32) { draw_over(mut c, to, if keep { .None } else { .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }, p, g, timer) }
+/// Colours that the last passes begin from in place of black, where they paint over every pixel, so nobody ever sees one. On a phone (Mali-G615, driver r44p1, Chrome 159) every second row or
+/// column of the picture now and then stayed black for seconds: in 3 of 8 visits from black, in none of 28 from these. WHY IS NOT KNOWN, so this may hide the fault and not mend it. The
+/// passes before them begin from black as ever: no fault was seen that came from there, and light that is left out of a pass is better black.
+const OVER_TONE: Option<(f32, f32, f32, f32)> = .Some((0.0, 0.0, 1.0, 1.0))
+const OVER_EDGES: Option<(f32, f32, f32, f32)> = .Some((0.0, 1.0, 0.0, 1.0))
+const OVER_FINISH: Option<(f32, f32, f32, f32)> = .Some((1.0, 0.0, 0.0, 1.0))
+@inline(never) fn draw_over(mut c: rhi.Cmd, to: rhi.View, clear: Option<(f32, f32, f32, f32)>, p: rhi.Pipeline, g: rhi.Group, timer: u32) {
+    c.render([rhi.Color { view: to, clear }], .None, timer)
     c.pipeline(p)
     c.group(0, g)
     c.draw(3, 1)
@@ -880,7 +894,7 @@ fn Chain.finish(p: Chain, mut c: rhi.Cmd, s: Post, depth: bool, whole: bool, res
         p.taa.record(mut c, p.one)
         at = 1
         from = set + 6
-    } else if !resolved { draw_to(mut c, p.hdr[0].view(), false, p.made[RESOLVE], p.resolve_group, TIMER_RESOLVE) }
+    } else if !resolved { if p.one { draw_to(mut c, p.hdr[0].view(), false, p.copy, p.mean_read, TIMER_RESOLVE) } else { draw_to(mut c, p.hdr[0].view(), false, p.made[RESOLVE], p.resolve_group, TIMER_RESOLVE) } }
     if p.bare { return }
     for i in 0..p.effects.len() { if p.effects[i].hdr && p.effects[i].on && i != p.joined {
         p.effect(mut c, p.effects[i], p.effects[i].pipe, p.hdr[1 - at].view(), p.read[from], p.effects[i].timer)
@@ -906,7 +920,7 @@ fn Chain.finish(p: Chain, mut c: rhi.Cmd, s: Post, depth: bool, whole: bool, res
         from = set + at
     }
     // The meter reads the second level, a quarter of the picture, before the levels are blended together. Nothing else wants them where nothing glows.
-    let m = Metering { count: s.auto_exposure > 0.0, expose: !p.told, local: s.local() && (!p.soft || p.shown % 4 == 1) }
+    let m = Metering { count: s.auto_exposure > 0.0 && (!p.thrifty || p.beat == 0), expose: !p.told, local: s.local() && (if p.thrifty { p.beat == 4 || p.shown < 2 } else { !p.soft || p.shown % 4 == 1 }) }
     let glows = p.lit && s.bloom > 0.0
     let n = if glows { p.bloom.len() } else if p.lit && (m.count || m.local) { std.num.min(p.bloom.len(), 2) } else { 0 }
     let computes = p.computes
@@ -929,20 +943,22 @@ fn Chain.finish(p: Chain, mut c: rhi.Cmd, s: Post, depth: bool, whole: bool, res
     let past = from == set + 6
     let developed = p.read[if past { set + 7 } else { from + 4 }]
     if p.joined != NO_EFFECT { return p.effect(mut c, p.effects[p.joined], p.effects[p.joined].last, p.out, developed, TIMER_TONE) }
-    if way.tone { return draw_to(mut c, p.out, false, p.made[TONED], developed, TIMER_TONE) }
-    draw_to(mut c, p.ldr[0].view(), false, if past && s.sharpen > 0.0 { p.made[PAST] } else { p.made[TONE] }, developed, TIMER_TONE)
-    if way.edges { return draw_to(mut c, p.out, false, p.made[EDGED], p.read[2], TIMER_FINAL) }
+    if way.tone { return draw_over(mut c, p.out, OVER_TONE, p.made[TONED], developed, TIMER_TONE) }
+    draw_over(mut c, p.ldr[0].view(), OVER_TONE, if past && s.sharpen > 0.0 { p.made[PAST] } else { p.made[TONE] }, developed, TIMER_TONE)
+    if way.edges { return draw_over(mut c, p.out, OVER_EDGES, p.made[EDGED], p.read[2], TIMER_FINAL) }
     at = 0
     for e in p.effects { if !e.hdr && e.on {
         p.effect(mut c, e, e.pipe, p.ldr[1 - at].view(), p.read[set + 2 + at], e.timer)
         at = 1 - at
     } }
     if s.fxaa && !p.taa.on {
-        draw_to(mut c, p.ldr[1 - at].view(), false, p.made[EDGES], p.read[2 + at], 0)
+        draw_over(mut c, p.ldr[1 - at].view(), OVER_EDGES, p.made[EDGES], p.read[2 + at], 0)
         at = 1 - at
     }
-    draw_to(mut c, p.out, false, if p.soft && s.sharpen <= 0.0 { p.made[STRETCH] } else { p.made[FINISH] }, p.read[set + 2 + at], TIMER_FINAL)
+    draw_over(mut c, p.out, OVER_FINISH, if p.soft && s.sharpen <= 0.0 { p.made[STRETCH] } else { p.made[FINISH] }, p.read[set + 2 + at], TIMER_FINAL)
 }
+/// Pictures from one count of the brightness to the next with the step below Low.
+const METER_REST: u32 = 8
 /// What of the meter a frame needs: the brightness counted, exposure brought up to date, and the map for local exposure.
 @derive(Copy) struct Metering { count: bool, expose: bool, local: bool }
 /// After so many times the pace of adaptation what is left of the way is less than a float can tell.
