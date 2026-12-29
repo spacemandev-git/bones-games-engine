@@ -228,12 +228,7 @@ fn Recipe.bared(r: Recipe, k: u64, s: model.Solid, cell: f32, far: Grid) -> (mod
         let q = p.sub(r.parts[k].lo).scale(200.0)
         let key = (((q.x + 64.0).max(0.0).to_u64() & 0xfffff) << 43) | (((q.y + 64.0).max(0.0).to_u64() & 0xfffff) << 23) | (((q.z + 64.0).max(0.0).to_u64() & 0xfffff) << 3) | side
         if told.lookup(key) is .Some(h) { hid.push(h); continue }
-        let h = false
-        // Most can be seen: that is the quicker question. `whole`: a stance may lift off what lies over it.
-        if !r.parts[k].whole && !far.seen(p, m, i.to_f32()) {
-            for d in [0.007f32, 0.015, 0.024, 0.036, 0.055, 0.080] { if !h && r.distance_all(p.add(m.scale(d)), k, 1.0e9) < 0.0 { h = true } }
-            h = h && !r.sees(far, p, m, i.to_f32())
-        }
+        let h = r.hidden(k, p, m, i.to_f32(), far)
         told.insert(key, h)
         hid.push(h)
     }
@@ -395,16 +390,7 @@ fn Recipe.light(r: Recipe, whole: [u64], most: u64, far: Grid) -> (Vec<model.Sol
     let nets = [if r.large(k) { r.net(k, r.cell(k), 0.007) } else { model.Solid {} } for k in whole]
     par.chunks(mut nets, 1) { i, mut out => { if !r.large(whole[i]) { provide { par.Web } { out[0] = r.net(whole[i], r.cell(whole[i]), 0.007) } } } }
     let thin: Vec<Thin> = [Thin {} for _k in whole]
-    par.chunks(mut thin, 1) { i, mut out => {
-        let (k, cell) = (whole[i], r.cell(whole[i]))
-        let s = nets[i].clone()
-        r.ridged(k, mut s, cell, 0.007)
-        let (o, lax) = r.bared(k, s, cell, far)
-        let rings = r.rings(k)
-        for q in rings { sliced(mut o, mut lax, q, cell * 0.2) }
-        trimmed(mut o, mut lax, r.ends_of(k), cell * 0.2)
-        out[0] = Thin.of(o.p, o.idx, [], [band(rings, o.p[o.idx[f * 3].to_u64()].add(o.p[o.idx[f * 3 + 1].to_u64()]).add(o.p[o.idx[f * 3 + 2].to_u64()]).scale(1.0 / 3.0)) for f in 0..o.idx.len() / 3], lax)
-    } }
+    par.chunks(mut thin, 1) { i, mut out => { out[0] = r.thinnable(whole[i], nets[i], far) } }
     let (limit, last) = (START * r.coarse * r.coarse, r.loosest(whole))
     // Large nets are thinned in zones first, those of all parts side by side.
     let cuts: Vec<Vec<Vec<u32>>> = [[] for _k in whole]
@@ -419,19 +405,43 @@ fn Recipe.light(r: Recipe, whole: [u64], most: u64, far: Grid) -> (Vec<model.Sol
         out[0].t.run(limit, 4)
     } }
     par.chunks(mut thin, 1) { i, mut out => { if cuts[i].len() > 1 { out[0].joined(i, zones) } } }
+    let limits: Vec<f32> = []
     for _k in 0..60u32 {
         par.chunks(mut thin, 1) { _i, mut out => { out[0].run(limit, 4); out[0].turned(limit) } }
+        limits.push(limit)
         let n: u64 = 0
         for t in thin { n += t.left }
         if n <= most || limit >= last { break }
         limit = (limit * further(n, most)).min(last)
     }
-    ([t.solid() for t in thin], limit)
+    // A part that came out folded is thinned once more from its net, with rims that keep their place.
+    let done = [t.solid() for t in thin]
+    par.chunks(mut done, 1) { i, mut out => {
+        let was = r.folded(whole[i], out[0])
+        if was.0 > was.1 * FOLDED * r.coarse * r.coarse {
+            let t = r.thinnable(whole[i], nets[i], far)
+            t.strict = true
+            for l in limits { t.run(l, 4); t.turned(l) }
+            let s = t.solid()
+            if r.folded(whole[i], s).0 < was.0 * 0.5 && s.faces() < out[0].faces() * 5 / 4 + 40 { out[0] = move s }
+        }
+    } }
+    (move done, limit)
+}
+/// The net `s` of part `k` without what nobody sees, ready to be made of fewer triangles.
+fn Recipe.thinnable(r: Recipe, k: u64, s0: model.Solid, far: Grid) -> Thin {
+    let (s, cell) = (s0.clone(), r.cell(k))
+    r.ridged(k, mut s, cell, 0.007)
+    let (o, lax) = r.bared(k, s, cell, far)
+    let rings = r.rings(k)
+    for q in rings { sliced(mut o, mut lax, q, cell * 0.2) }
+    trimmed(mut o, mut lax, r.ends_of(k), cell * 0.2)
+    Thin.of(o.p, o.idx, [], [band(rings, o.p[o.idx[f * 3].to_u64()].add(o.p[o.idx[f * 3 + 1].to_u64()]).add(o.p[o.idx[f * 3 + 2].to_u64()]).scale(1.0 / 3.0)) for f in 0..o.idx.len() / 3], lax)
 }
 /// How much of a net of part `k` lies folded flat onto itself, and how much there is in all, square metres: triangles that look into the shape instead of out of it,
-/// beside one that looks the other way. Of a blade both sides look out of it, and count as right.
-fn Recipe.folded(r: Recipe, k: u64, s: model.Solid) -> (f32, f32) {
-    let (bad, all) = (0.0f32, 0.0f32)
+/// beside one that looks the other way. Of a blade both sides look out of it, and count as right. Last the middle of the largest of them.
+fn Recipe.folded(r: Recipe, k: u64, s: model.Solid) -> (f32, f32, math.Vec3) {
+    let (bad, all, most, at) = (0.0f32, 0.0f32, 0.0f32, math.Vec3.ZERO)
     let n = s.idx.len()
     let (first, link): (Vec<u32>, Vec<u32>) = (Vec.filled(s.p.len(), NONE), Vec.filled(n, NONE))
     for c in 0..n { let v = s.idx[c].to_u64(); link[c] = first[v]; first[v] = c.to_u32() }
@@ -447,9 +457,16 @@ fn Recipe.folded(r: Recipe, k: u64, s: model.Solid) -> (f32, f32) {
         if !beside { continue }
         let p = s.centre(f)
         p = p.sub(r.lean(k, p, 0.007, 0.001).scale(r.distance(k, p, 0.007).clamp(-0.01, 0.01)))
-        if r.lean(k, p, 0.007, 0.0008).dot(way[f]) < -0.4 { bad += area }
+        if r.lean(k, p, 0.007, 0.0008).dot(way[f]) < -0.4 { bad += area; if area > most { most = area; at = s.centre(f) } }
     }
-    (bad, all)
+    (bad, all, at)
+}
+/// The line that made the surface of part `k` at a place: that of the nearest lump, or of the part.
+fn Recipe.line_at(r: Recipe, k: u64, p: math.Vec3) -> u64 {
+    let s = r.parts[k]
+    let (best, line, q) = (0.02f32, s.line, s.fold(p))
+    for l in s.lumps { if l.no > 0 && l.form != .Body && l.form != .Hand && box_away(q, l.lo, l.hi) < best { let d = l.away(q, false).abs(); if d < best { best = d; line = l.no } } }
+    line
 }
 /// A mesh that is farther off than this, metres, is no longer the thing. Then it keeps more triangles than were asked for.
 fn Recipe.loosest(r: Recipe, whole: [u64]) -> f32 {
