@@ -1,0 +1,2 @@
+### Added
+- `telemetry`: what a game tells its maker, as OpenTelemetry writes it down. `KitDesc { tells: TELLS }` names the address of your own Collector and everything that may be sent, and the player reads the same text. Bones sends nothing unless you give an address and the player says yes. There are events, sums, spreads and spans, limits for all of them, and a game that broke off is told at its next start. No number ties two starts together. A game without `tells` pays nothing.

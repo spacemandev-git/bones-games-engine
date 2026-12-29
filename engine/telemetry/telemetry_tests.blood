@@ -1,0 +1,211 @@
+namespace telemetry
+
+const TEXT: str = "to https://tell.example.org\nversion 1.2\ndied level by  where you lost\ncoins  how many coins\nfight  how long a fight takes\nload level  how long a level loads\n"
+/// Some morning of 2026.
+const START: f64 = 1.79e12
+
+fn game(answer: str = "") -> Telemetry { Telemetry.begun(TEXT, "my_game", false, "", START, 7, answer) }
+/// One whose player has just said yes.
+fn told() -> Telemetry { let t = game(); t.decide(true); t }
+/// All letters of the next so many seconds, a frame every 100 ms, each answered with `status` in the next frame.
+fn letters(mut t: Telemetry, seconds: u32, status: i32 = 200) -> Vec<Letter> {
+    let l: Vec<Letter> = []
+    for _ in 0..seconds * 10 {
+        t.at(t.now + 100.0)
+        if t.due() is .Some(x) { t.landed(x.number, status); l.push(x) }
+    }
+    l
+}
+fn times(text: str, word: str) -> u64 {
+    let (n, from) = (0u64, 0u64)
+    while (try text[from..text.len()].find(word)) is .Ok(at) { n += 1; from += at + word.len() }
+    n
+}
+fn asked(text: str, answer: str) -> bool { Telemetry.begun(text, "g", false, "", START, 7, answer).asks() }
+
+test "a letter is what OTLP/JSON asks for, word for word" {
+    let t = told()
+    t.event("died", "level=3 by=big \"bad\" wolf")
+    let l = letters(mut t, 20)
+    assert l.len() == 1 && l[0].path == "/v1/logs"
+    assert l[0].body.starts_with("{\"resourceLogs\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"my_game\"}},{\"key\":\"service.version\",\"value\":{\"stringValue\":\"1.2\"}},{\"key\":\"service.instance.id\",\"value\":{\"stringValue\":\"")
+    assert l[0].body.ends_with("{\"timeUnixNano\":\"1790000000000000000\",\"observedTimeUnixNano\":\"1790000000000000000\",\"severityNumber\":9,\"eventName\":\"died\",\"attributes\":[{\"key\":\"level\",\"value\":{\"intValue\":\"3\"}},{\"key\":\"by\",\"value\":{\"stringValue\":\"big \\\"bad\\\" wolf\"}}]}]}]}]}")
+    assert l[0].body.contains("\"eventName\":\"session.start\",\"attributes\":[{\"key\":\"since\",\"value\":{\"stringValue\":\"day\"}}]")
+}
+test "without a yes, an address or a player nothing is written down and nothing goes out" {
+    let children = Telemetry.begun("$TEXT\nfor children", "g", false, "", START, 7, "")
+    children.decide(true)
+    let silent = Telemetry.begun(TEXT, "g", true, "", START, 7, game().record())
+    silent.decide(true)
+    let nowhere = Telemetry.begun("coins  how many coins", "g", false, "", START, 7, "")
+    nowhere.decide(true)
+    let no = told()
+    no.event("died", "level=1")
+    no.decide(false)
+    let all = [game(), children, silent, nowhere, no, Telemetry.none()]
+    for t in mut all {
+        t.event("died", "level=3")
+        t.count("coins")
+        t.measure("fight", 3.0)
+        t.frame(16.0, 3.0, 4.0)
+        t.round_over(true, 20.0)
+        t.trouble("gpu")
+        let s = t.begin_at(START, "load")
+        t.end_at(START + 5.0, s)
+        assert s.id == 0 && letters(mut t, 200).is_empty() && t.due(true) is .None && t.last() == ""
+        let w = t.waits()
+        assert w.events + w.spans + w.numbers + w.letters + w.sent == 0
+    }
+}
+test "what TELLS does not name stays out, and the maker hears of it once, also before the yes" {
+    let both = [game(), told()]
+    for t in mut both {
+        for _ in 0..3u32 { t.event("lost", "a=1"); t.event("died", "level=3 name=somebody else"); t.count("gold"); t.measure("coins", 1.0); t.count("coins") }
+        let m = std.text.join(t.mistakes(), "\n")
+        assert m.contains("`lost`") && m.contains("`name` behind `died`") && m.contains("`gold`") && times(m, "`lost`") == 1 && t.mistakes().is_empty()
+        for l in letters(mut t, 20) { assert !l.body.contains("somebody") && !l.body.contains("lost") && !l.body.contains("gold") }
+    }
+}
+test "one letter at a time, none much longer than 20 KB, and what does not fit goes with the next" {
+    let long = std.text.repeat("x", 200)
+    let most = std.text.repeat("x", VALUE + 1)
+    let t = told()
+    for i in 0..1000u32 { t.event("died", "level=$i by=$long") }
+    assert t.waits().events == NOTES && t.waits().lost == 801
+    let l = letters(mut t, 30)
+    assert l.len() > 2
+    let n: u64 = 0
+    for x in l { assert x.body.len() <= LETTER + 100 && !x.body.contains(most); n += times(x.body, "\"eventName\"") }
+    assert n == NOTES + 1 && l[l.len() - 1].body.contains("{\"key\":\"count\",\"value\":{\"intValue\":\"801\"}}") && t.waits().events == 0
+}
+test "a letter that nobody takes comes again after 10, 20 and 40 seconds, and after three lost ones it is quiet" {
+    let t = told()
+    let went: Vec<u64> = []
+    for i in 0..6000u32 {
+        t.at(t.now + 100.0)
+        if i % 100 == 0 { t.event("died", "level=1") }
+        if t.due() is .Some(x) { went.push(((t.now - START) / 1000.0).round().to_u64()); t.landed(x.number, 503) }
+    }
+    assert went.len() == 12 && went[0..4] == [15, 25, 45, 85]
+    assert t.quiet && t.waits().events == 0 && t.waits().lost == 3
+    // What gets no better is not tried again, and one that arrives makes up for those before.
+    let u = told()
+    assert letters(mut u, 20, 400).len() == 1 && u.waits().lost == 1 && !u.quiet
+    // The site may ask for more time, but not for hours.
+    let v = told()
+    v.at(START + 15001.0)
+    let _ = v.due()
+    let x = v.due() ?? Letter { number: 0, path: "", body: "" }
+    v.landed(x.number, 429, 90)
+    assert v.posts.len() == 1 && v.posts[0].at == v.now + 90000.0
+}
+test "hours of play in fast motion leave nothing behind and lose no picture" {
+    let t = told()
+    let (told_of, letters, now) = (0u64, 0u64, START)
+    for i in 0..2 * 3600 * 30u32 {
+        now += 33.0
+        t.at(now)
+        t.frame(if i % 100 == 0 { 120.0 } else { 33.0 }, 5.0, 0.0)
+        if i % 900 == 0 { t.round_over(i % 1800 == 0, 30.0) }
+        if t.due() is .Some(l) {
+            letters += 1
+            t.landed(l.number, 200)
+            let at = l.body.find("\"bones.frame\"") ?? continue
+            let from = at + (l.body[at..l.body.len()].find("\"count\":\"") ?? 0) + 9
+            told_of += (whole(l.body[from..from + (l.body[from..l.body.len()].find("\"") ?? 0)].clone()) ?? 0).to_u64()
+            assert l.body.contains("\"aggregationTemporality\":1") && l.body.contains("\"unit\":\"ms\"") && !l.body.contains("bones.gpu")
+        }
+    }
+    assert letters > 230 && letters < 245 && t.waits().lost == 0 && told_of + 1900 > 216000 && t.numbers.len() <= 2 && t.notes.len() < 10
+}
+test "a yes holds for what was named, a no for good" {
+    let yes = told().record()
+    assert yes.starts_with("yes 2071") && yes.contains("\nhttps://tell.example.org\n") && yes.contains("\ndied level by\n")
+    let again = game(yes)
+    assert again.on && !again.asks() && again.said() == .Some(true)
+    assert !asked(TEXT.replace("coins  how many coins\n", ""), yes) && !asked(TEXT.replace("where you lost", "where it went wrong"), yes)
+    assert asked("${TEXT}lives  how many are left", yes) && asked(TEXT.replace("level by", "level by weapon"), yes) && asked(TEXT.replace("tell.example.org", "other.example.org"), yes)
+    assert !asked("${TEXT}lives  how many are left", "no") && asked(TEXT, "") && asked(TEXT, "yes") && asked(TEXT, "yes \n\n") && asked(TEXT, "no way")
+}
+test "how long somebody plays is told in four words, never by a day" {
+    for (days, word) in [(0u64, "day"), (1, "week"), (6, "week"), (7, "month"), (30, "month"), (31, "later"), (900, "later")] {
+        let t = Telemetry.begun(TEXT, "g", false, "", START + days.to_f64() * 86400000.0, 7, told().record())
+        t.wake("")
+        assert t.on && t.last().contains("\"$word\"")
+    }
+}
+test "a game that broke off is told at the next start, under the number of that one" {
+    let first = told()
+    let _ = letters(mut first, 200)
+    let mark = first.mark()
+    let next = Telemetry.begun(TEXT, "my_game", false, "", START + 9.0e7, 99, first.record())
+    next.wake(mark)
+    let old = mark[(mark.find("{") ?? 0)..mark.len()].clone()
+    let l = letters(mut next, 20)
+    assert l.len() == 2 && l[0].body.contains("app.crash") && l[0].body.contains(old) && l[0].body.contains("{\"key\":\"after\",\"value\":{\"intValue\":\"3\"}}")
+    assert l[1].body.contains("session.start") && !l[1].body.contains("app.crash") && !l[1].body.contains(old) && next.session != first.session
+    for odd in ["", "x", "1\n2", "5\n1\n{\"key\":", "a\nb\nc", "1\n2\nrubbish"] {
+        let t = game(first.record())
+        t.wake(odd)
+        assert t.posts.is_empty()
+    }
+}
+test "only this machine may take the place of the maker's address" {
+    for (a, on) in [("http://127.0.0.1:4318", true), ("http://localhost:4318/", true), ("http://127.0.0.1.example.org", false), ("http://127.0.0.1:4318@example.org", false), ("https://tell.example.org", false), ("", false)] {
+        let t = Telemetry.begun("", "g", true, a, START, 7, "")
+        assert t.on == on && !t.asks()
+    }
+}
+test "spans know what they are a part of, and one in a hundred is one in a hundred" {
+    let t = told()
+    let a = t.begin_at(START, "load", "level=2")
+    let b = t.begin_at(START + 10.0, "load", "", a)
+    t.end_at(START + 30.0, b)
+    t.end_at(START + 40.0, a)
+    t.end_at(START + 50.0, a)
+    assert t.done.len() == 2 && t.done[0].above == a.id && t.done[0].span.high == a.high && a.id != b.id && a.high != 0 && t.done[1].to == START + 40.0
+    let n: u64 = 0
+    for _ in 0..10000u32 {
+        let s = t.begin_at(START, "load", "", Span {}, 100)
+        if s.id == 0 { assert t.begin_at(START, "load", "", s).id == 0 } else { n += 1; t.end_at(START, s) }
+    }
+    assert n > 50 && n < 150 && t.under_way.is_empty()
+}
+test "a server adds up from its start, goes on when nobody listens, and ends" {
+    let t = Telemetry.serve(ServerDesc { to: "http://collector:4318", game: "town", version: "3", tells: "trades  how many trades", chance: [1, 2, 3] }, START)
+    let last = ""
+    for minute in 0..60u32 {
+        t.measure("realm.tick", 4.0)
+        t.count("trades", 2)
+        t.gauge("realm.players", 40.0)
+        let went = letters(mut t, 60, if minute > 5 && minute < 50 { -3 } else { 200 })
+        for l in went { if l.path == "/v1/metrics" { last = l.body.clone() } }
+    }
+    assert !t.quiet && t.waits().lost > 3 && last.contains("\"aggregationTemporality\":2") && last.contains("\"asInt\":\"120\"") && last.contains("\"count\":\"60\"") && last.contains("\"startTimeUnixNano\":\"1790000000000000000\"") && !last.contains("bones.touch")
+    t.event("realm.trouble", "kind=disk")
+    t.count("trades")
+    let n: u32 = 0
+    while t.due(true) is .Some(l) { n += 1; t.landed(l.number, -3); assert n < 10 }
+    assert n >= 2 && t.last().contains("trades")
+}
+test "replays and films tell nothing, and a clock that is set back holds nothing up" {
+    let t = told()
+    t.hush(true)
+    t.event("died", "level=1")
+    t.frame(200.0, 5.0, 5.0)
+    assert letters(mut t, 100).is_empty() && t.waits().events == 1 && t.waits().numbers == 0
+    t.hush(false)
+    assert letters(mut t, 1).len() == 1
+    t.at(t.now - 3.0e9)
+    t.event("died", "level=2")
+    assert letters(mut t, 61).len() == 1
+}
+test "a machine is told by its kind, never by its model" {
+    for (card, kind) in [
+        ("NVIDIA GeForce RTX 5080", "nvidia rtx 50"), ("NVIDIA GeForce GTX 1060 6GB", "nvidia gtx 10"), ("AMD Radeon RX 6600M", "amd rx 6000"), ("AMD Radeon RX 7900 XT", "amd rx 7000"), ("AMD Radeon Vega 8 Graphics", "amd vega"), ("AMD Radeon 780M", "amd")
+        ("Intel(R) UHD Graphics 620", "intel uhd"), ("Intel(R) Arc(TM) A770", "intel arc"), ("Apple M3 Max", "apple m3"), ("Apple A17 Pro GPU", "apple a17"), ("Adreno (TM) 740", "adreno 7"), ("Mali-G715", "mali"), ("PowerVR B-Series BXM-8-256", "powervr")
+        ("llvmpipe (LLVM 18.1.3, 256 bits)", "software"), ("Google SwiftShader", "software"), ("nvidia lovelace", "nvidia lovelace"), ("amd rdna-3", "amd rdna-3"), ("Somebody's Own Card 9000", "other"), ("", "")
+    ] { assert family(card) == kind }
+    assert thousandths(0.0) == "0.000" && thousandths(-1.5) == "-1.500" && thousandths(16.6667) == "16.667" && thousandths(-0.0001) == "0.000"
+    assert window(844, 390) == "small" && window(1920, 1080) == "middle" && window(3840, 2160) == "large" && roomy(8000) == "up to 8 GB" && roomy(64000) == "more"
+}
