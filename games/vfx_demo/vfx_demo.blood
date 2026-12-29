@@ -13,14 +13,17 @@ pub struct Game {
     /// Best times seen, in milliseconds: other programs share the GPU, so the fastest frame is the honest one.
     best: Vec<f32> = []
     seen: f32 = 0.0
+    sparks: Option<vfx.Known> = .None
 }
 const SLOTS: [(str, u32); 7] = [("sim", vfx.TIMER), ("light", vfx.TIMER + 1), ("sort", vfx.TIMER + 2), ("shadow 1", gfx.TIMER_SHADOW), ("shadow 2", gfx.TIMER_SHADOW + 1), ("opaque", 1), ("late", 2)]
 fn open_game(opened: app.App) -> Game needs { rhi.Host, plat.Plat } {
     let names: Vec<str> = ["showcase"]
-    if app.env("VFX") is .Some(v) { names = v.split(",") } else { for n in vfx.preset_names() { names.push(n.clone()) } }
+    if app.env("VFX") is .Some(v) { names = v.split(",") } else { for n in vfx.preset_names() { names.push(n.clone()) }
+        names.append_move(pages()) }
     let many = (std.num.parse_f64(app.env("VFX_STRESS") ?? "0") catch { std.Malformed { .. } => 0.0 }).to_u32()
     if many > 0 { names = ["stress"] }
     let g = Game { studio: vfx.Studio.new(opened.w, opened.h, vfx.VfxDesc { particles: std.num.max(many + many / 8, 262144) }), names, env: vfx.stage_env("dusk"), app: opened.clone(), best: [1000.0 for _i in 0..8u32] }
+    furnish(mut g.studio)
     g.start(many)
     g
 }
@@ -54,10 +57,13 @@ fn Game.start(mut g: Game, many: u32) needs { plat.Plat } {
     g.env = vfx.stage_env(e.stage)
     let k = g.studio.fx.define(e)
     let copies = (std.num.parse_f64(app.env("VFX_COPIES") ?? "1") catch { std.Malformed { .. } => 1.0 }).to_u32()
-    for i in 0..copies {
+    if e.shot > 0.0 {
+        g.sparks = .Some(g.studio.fx.define(vfx.preset("sparks") ?? vfx.Effect {}))
+        let _ = g.studio.fx.stage(k)
+    } else { for i in 0..copies {
         let p = vfx.stage_place(e)
         let _ = g.studio.fx.play(k, vfx.Place { pos: p.pos.add(math.Vec3.new((i % 4).to_f32() * 2.5 - if copies > 1 { 3.75 } else { 0.0 }, 0.0, (i / 4).to_f32() * -2.5)), seed: p.seed + i, ..p })
-    }
+    } }
     g.left = if e.show > 0.0 { e.show } else { 4.0 }
     g.camera = if e.view > 0.0 { vfx.aimed(e.view, e.view_height) } else { vfx.aimed(6.0, 1.3) }
 }
@@ -76,7 +82,14 @@ fn step(mut g: Game) needs { rhi.Host, plat.Plat } {
     g.seen += g.app.dt
     if g.names[g.at] == "stress" && g.seen < 4.2 { g.best = [1000.0 for _i in 0..8u32] }
     let start = std.perf.now_ns()
-    for _ in 0..g.ticks.due(g.app) { let _ = g.studio.fx.tick() }
+    for _ in 0..g.ticks.due(g.app) {
+        let _ = g.studio.fx.tick()
+        // Where a shot arrives sparks fly back, and the next one leaves.
+        for a in g.studio.fx.arrivals() {
+            if g.sparks is .Some(k) { let _ = g.studio.fx.play(k, vfx.Place { pos: a.at, dir: a.way.scale(-1.0) }) }
+            let _ = g.studio.fx.stage(a.known)
+        }
+    }
     g.studio.fx.look_back(g.ticks.back())
     g.studio.render(g.env, g.camera, g.app.w, g.app.h, true)
     g.best[7] = std.f32.min(g.best[7], ((std.perf.now_ns() - start).to_f64() / 1000000.0).to_f32())

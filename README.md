@@ -129,7 +129,7 @@ curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
 export PATH="$HOME/.blood/bin:$PATH"
 
 # 2. The engine
-git clone https://github.com/spacemandev-git/bones-games-engine bones && cd bones
+git clone --depth 1 https://github.com/spacemandev-git/bones-games-engine bones && cd bones   # the newest state; `git fetch --unshallow` brings its history
 sh tools/fetch-native.sh              # downloads wgpu-native and SDL3, checks their checksums, builds SDL3
 npm ci                                # playwright-core, for browser pictures
 npx playwright-core install chromium   # in this folder: elsewhere npx fetches another version
@@ -176,7 +176,7 @@ tools/blood check
 - **From 0.8.0** `tools/bones check` names the lines that `package.blood` lacks, mostly `Dep { name: "input" }`: the new Blood wants every package named whose types you touch. A server's world is brought over once: [how](engine/realm/README.md#the-tool-toolsrealm-data). Record replays again: some functions of the compiler's library give other last bits.
 - **From 0.7.0** also:
   - Record again what you play back, and raise `RoomDesc.version` and `RealmDesc.version`: contacts, joints and some functions of the compiler's library give other bits, so replays, snapshots and rooms of 0.7 do not go on.
-  - Look at your game once, for it looks better without being asked. What shall stay as it was, one word each: `theme: "old"` in `KitDesc` (title and menus), `cover none` (bare ground), `sky black=1` (nights as dark as before), `drawn as=0.7` in a character's text, `materials=1` in a model recipe.
+  - Look at your game once, for it looks better without being asked. What shall stay as it was, one word each: `cover none` (bare ground), `sky black=1` (nights as dark as before), `materials=1` in a model recipe.
   - Drive a page over `BONES_LINK` with your own tool? Build it with `BONES_AGENT=1`: a plain build leaves that part out.
 - **From 0.6.0** also look at lakes wider than 300 m, which are a sea now, and raise `version` in `net.RoomDesc` as said above. A shader of your own that calls `bones_shaped` or `bones_decals` between `//#more` and `//#end` needs `//#shaped` or `//#decals` there now ([why](engine/rhi/README.md#parts-of-a-shader-for-later)).
 - **From 0.5 or older, record again** what you play back: recorded runs, and partners in `rollback`, do not agree with builds of 0.6.0 and later, for the compiler's library works out the lengths of vectors more exactly since then.
@@ -407,7 +407,7 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). The first pa
 | Browser: Chrome, Edge | Works, through WebGPU. Up to four threads where the page may share memory, else one. |
 | Linux, x86-64 and arm64 | Native: every demo runs on an NVIDIA GB10 (arm64) through Vulkan, most were also run on an RTX 5090 (x86-64), and the twelve starters on an old Radeon Vega, where automatic quality makes 3D games fit. Almost all without a screen so far. Most run in Chromium there too: [docs/LINUX.md](docs/LINUX.md). |
 | Windows, x86-64 | New: tried on two PCs through Vulkan, Windows 10 with an RTX 5080 and Windows 11 with a Radeon RX 6600M. Games are built for it on Linux; there is no Bones to install there yet: [docs/WINDOWS.md](docs/WINDOWS.md). |
-| Browser: Safari | In Safari 27.3 on macOS 27.3 (M4 Max) `start_world`, `start_coop` and `start_split` showed their title screens through WebGPU, with four threads and without a GPU error, at 49 to 53 frames a second; nobody has played a game there. The five demos of the web site ran on their first and second visit at 55 to 60 ([docs/perf/safari-mac.md](docs/perf/safari-mac.md)). In its engine, WebKit, eight demos that the web site showed before 0.5 ran on macOS 27 (M4 Max) without a GPU error. **The first visit is slow**: Safari compiles shaders one at a time. In its engine on a Mac mini M4 the first picture of `start_third` came after 12 to 17 s, with 0.7.0 as with 0.8, and after 1.0 s at later visits ([more](docs/PERFORMANCE.md#the-first-visit-in-safaris-engine)); on a busy Mac it can take a minute. |
+| Browser: Safari | In Safari 27.3 on macOS 27.3 (M4 Max) `start_world`, `start_coop` and `start_split` showed their title screens through WebGPU, with four threads and without a GPU error, at 49 to 53 frames a second; nobody has played a game there. The five demos of the web site ran on their first and second visit at 55 to 60 ([docs/perf/safari-mac.md](docs/perf/safari-mac.md)). In its engine, WebKit, eight demos that the web site showed before 0.5 ran on macOS 27 (M4 Max) without a GPU error. **The first visit is slow**: Safari compiles shaders one at a time. In its engine on a Mac mini M4 the first picture of `start_third` came after 12 to 17 s, with 0.7.0 as with 0.8, and after 1.0 s at later visits ([more](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#the-first-visit-in-safaris-engine)); on a busy Mac it can take a minute. |
 | Browsers without WebGPU | Experimental, through WebGL2. 2D games and menus (`sprite`, `ui`) look the same. Every starter and show game runs. The grass that `cover` gives a scene grows there too; that of `foliage`, fluids and bounced light are left out. On a computer without a graphics card they run small and slow: 3D starters show 2 to 14 pictures a second (Chromium, the processor of an M4, 1280x720). Tried in Chromium, in part in Safari 27 on a Mac and on a simulated iPhone; no real phone yet. [The list](engine/rhi/README.md#browsers-without-webgpu) |
 | Browser: Firefox | On Windows, with Firefox 162 and an RTX 5080, the five demos of the web site ran without a GPU error, and they came up on Linux too (Firefox 162, RTX 5090). It compiles shaders one after another at every visit, so with 0.5.0 the first picture of a 3D game could take 10 to 40 seconds there ([docs/perf/windows-browsers.md](docs/perf/windows-browsers.md)). Since 0.6.0 it makes first what is drawn: on Linux with an RTX 5090 the starter shows its first picture after 6.1 instead of 6.7 s, `start_blocks` after 5.0 instead of 6.8. On Windows with an RTX 5080 (Firefox 150) it is 12.6 instead of 17.6 s, and 8.3 instead of 19.2; what is left is compiled while the game runs, which then halts for up to 3 s at a time. Games that talk to others while nobody sees their page have a mend for Firefox that nobody has tried there yet. |
 | iPhone, iPad, Android | New: `tools/bones phone` makes an app of a game, starts it and writes the file for the shop; you upload it. Tried in Apple's simulator and Google's emulator, and on one real Android phone, where a flat game is fast and a 3D starter reaches 5 pictures a second; one iPhone has run two games: [docs/PHONES.md](docs/PHONES.md), [Android](docs/PHONES_ANDROID.md). |
@@ -443,8 +443,8 @@ With next to nothing on the screen the browser's own work decides, and nobody ca
 | 6,000 falling bodies in a browser | 48 frames a second on four threads | 10 on one; Chromium, 960 × 540. Light scenes gain nothing |
 | City with 4,125 buildings and 50,500 trees | 260 to 400 ms, once | to generate |
 | Rollback for two players | 4.9 KB/s each | simulated 120 ms round trip, 20 ms jitter, 5 % loss |
-| `show_players` in a browser, 3D | 60 frames a second, first picture after 3.3 s, at the second visit 0.6 | Bones 0.6.0, Edge 159, Windows 10, RTX 5080; 0.5.0 took 3.7 and 1.3. [Ten games there](docs/PERFORMANCE.md#on-other-machines) |
-| Second visit to `start_flight` in a browser | first picture after 0.95 s, on several threads 0.78 | Bones 0.6.0, one thread, Chromium 148, Linux, RTX 5090; without what the first visit kept 2.6 and 1.6. [The others](docs/PERFORMANCE.md#the-second-visit) gain less |
+| `show_players` in a browser, 3D | 60 frames a second, first picture after 3.3 s, at the second visit 0.6 | Bones 0.6.0, Edge 159, Windows 10, RTX 5080; 0.5.0 took 3.7 and 1.3. [Ten games there](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#on-other-machines) |
+| Second visit to `start_flight` in a browser | first picture after 0.95 s, on several threads 0.78 | Bones 0.6.0, one thread, Chromium 148, Linux, RTX 5090; without what the first visit kept 2.6 and 1.6. [The others](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#the-second-visit) gain less |
 | Starter game for the browser | 5.4 MB of wasm | Bones 0.9, one thread; 2.1 MB with gzip. [All of them](docs/PERFORMANCE.md#bytes-of-09) |
 
 ## Limits
@@ -481,7 +481,7 @@ The package READMEs name further limits.
 | Senses | `mixer` `video` `ui` `sprite` `art` `draw` `style` `puppet` `standee` `letters` `lines` `seq` `theatre` |
 | Making | `model` `live` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` `pilot` `tester` `sculpt` |
 
-How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 48 other suites), `tools/blood lint`.
+How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 50 other suites), `tools/blood lint`.
 Use `tools/blood` instead of `blood`: it limits how many compilers run at once.
 
 ## Contributing

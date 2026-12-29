@@ -1,0 +1,111 @@
+namespace phys_bench
+
+// What `logic.Ids` and `logic.Column` cost in flat worlds of any size: `phys_bench world CASE COUNT [TICKS]`, with `all` or no CASE all of them.
+// Uses only public names, so that the same file times an older `logic`. In wasm: `node games/phys_bench/world.mjs`.
+
+@derive(Copy, logic.State) struct Pair { x: f32 = 0.0, y: f32 = 0.0 }
+/// `move`: everybody moves. `few`: only one in 100 has a speed. `holes`: one in 10, scattered, has none. `list`: the same as `move`, over a list of a query.
+/// `swap`: one in 10 is killed and born again. `mixed`: one in 100 is, and everybody moves. `marks`: everybody moves and the game asks who did.
+/// `kin`: one in 100 changes its parent.
+const CASES: [str; 8] = ["move", "few", "holes", "list", "swap", "mixed", "marks", "kin"]
+struct Herd { ids: logic.Ids, pos: logic.Column<Pair>, vel: logic.Column<Pair>, what: str, n: u64, turn: u64 = 0, seen: u64 = 0 }
+
+fn Herd.new(what: str, n: u64) -> Herd {
+    let h = Herd { ids: logic.Ids.new(), pos: logic.Column.new(), vel: logic.Column.new(), what: what.clone(), n }
+    let r = logic.Rng.new(7, "herd")
+    for k in 0..n {
+        let e = h.ids.spawn()
+        h.pos.set(e, Pair { x: k.to_f32(), y: 1.0 })
+        let speed = if what == "few" { k % 100 == 0 } else { what != "holes" || r.range(0.0, 1.0) > 0.1 }
+        if speed { h.vel.set(e, Pair { x: 0.5, y: 0.25 }) }
+    }
+    h
+}
+fn Herd.go(mut h: Herd) { h.ids.each2(mut h.pos, h.vel) { _, mut p, v =>
+    p.x += v.x
+    p.y += v.y
+} }
+/// Replaces every `step`th, another one each tick.
+fn Herd.swap(mut h: Herd, step: u64) {
+    let k = h.turn % step
+    while k < h.n {
+        h.ids.kill(h.ids.entity_in(k))
+        k += step
+    }
+    for _dead in h.ids.flush() {
+        let e = h.ids.spawn()
+        h.pos.set(e, Pair { x: 1.0, y: 2.0 })
+        h.vel.set(e, Pair { x: 0.5, y: 0.25 })
+    }
+}
+fn Herd.tick(mut h: Herd) {
+    match h.what {
+        "swap" => h.swap(10)
+        "mixed" => {
+            h.swap(100)
+            h.go()
+        }
+        "list" => for e in h.ids.with2(h.pos, h.vel) {
+            let v = h.vel.at(e)
+            h.pos.edit(e) { mut p =>
+                p.x += v.x
+                p.y += v.y
+            }
+        }
+        "marks" => {
+            let m = h.pos.mark()
+            h.go()
+            h.seen += h.pos.changed(h.ids, m).len()
+        }
+        "kin" => {
+            let k = h.turn % 100
+            while k + 1 < h.n {
+                let _ = h.ids.attach(h.ids.entity_in(k), h.ids.entity_in((k + 1 + h.turn) % h.n))
+                k += 100
+            }
+        }
+        _ => h.go()
+    }
+    h.turn += 1
+}
+/// Everything that may be seen from outside, in the order of the queries, and what a save would hold: equal for two builds that do the same.
+@overflow(wrap) fn Herd.sum(h: Herd) -> u64 {
+    let s: u64 = h.seen + logic.hash(h.ids) + logic.hash(h.pos)
+    for e in h.ids.with(h.pos) {
+        let p = h.pos.at(e)
+        s = (s ^ (p.x.to_bits().to_u64() << 32 | p.y.to_bits().to_u64())) * 0x9E3779B97F4A7C15 + e.slot.to_u64() + (e.gen.to_u64() << 32)
+        s ^= s >> 29
+    }
+    s
+}
+/// For wasm, where nobody but the page knows the time: `ticks` ticks of case number `what`, and the sum. With 0 ticks only the making of the world.
+@export("world_run") pub fn world_run(what: u64, n: u64, ticks: u64) -> u64 {
+    let h = Herd.new(CASES[what], n)
+    for _ in 0..ticks { h.tick() }
+    h.sum()
+}
+/// Milliseconds as text.
+fn ms(ns: u64) -> str { "${(ns.to_f64() / 1.0e6).to_f32()}" }
+fn world_case(what: str, n: u64, ticks: u64) needs { std.sys.Stdio } {
+    let t0 = std.perf.now_ns()
+    let h = Herd.new(what, n)
+    let made = std.perf.now_ns() - t0
+    // A small world is over too soon for the clock: count several ticks as one.
+    let times = std.num.max(200000 / n, 1)
+    let took: Vec<u64> = []
+    for t in 0..ticks + 3 {
+        let from = std.perf.now_ns()
+        for _ in 0..times { h.tick() }
+        if t >= 3 || what == "kin" || what == "marks" { took.push((std.perf.now_ns() - from) / times) }
+    }
+    let first = took[0]
+    took.sort()
+    let k = took.len()
+    std.sys.Stdio.eprintln("${what} ${n}: median ${ms(took[k / 2])} ms, best ${ms(took[0])}, 95 of 100 ${ms(took[k * 95 / 100])}, first ${ms(first)}; made in ${ms(made)}; sum ${h.sum()}")
+}
+fn world_main(a: [str]) needs { std.sys.Stdio } {
+    let n = if a.len() > 2 { std.num.parse_u64(a[2]) ?? 0 } else { 0 }
+    let ticks = if a.len() > 3 { std.num.parse_u64(a[3]) ?? 40 } else { 40 }
+    let sizes: Vec<u64> = if n > 0 { [n] } else { [1000, 10000, 4000000] }
+    for what in CASES { for size in sizes { if a.len() < 2 || a[1] == what || a[1] == "all" { world_case(what, size, ticks) } } }
+}

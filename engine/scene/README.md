@@ -38,11 +38,10 @@ let b = e.doc.build(schemas, models, ground)             // flat items with worl
 let notes = scene.criticise(e.doc, schemas, b, ground, has_file, reachable, scene.Taste {})
 e.apply_text("critic", e.rev, scene.fixes_text(notes))
 state = scene.delta(old.flat, b.flat).carry(state, { i => fresh(i) })  // running state survives edits, by stable id
-let m = scene.merge(base, ours, theirs, schemas)         // m.doc, m.conflicts in words
 ```
 
 - **Critic**: overlap, floating, buried, dark, outside, spawn-blocked, unreachable, scale, missing files, broken links, duplicates, counts. Quiet it per entity with `tags=floats`, `sunk`, `soft`, `outside`.
-- **Eyes**: `b.map(...)` (PNG plan with names), `b.ascii(...)`, `b.outline(d)`, `b.near("table", 3)`, `b.id_view(lens, w, h, ground)` with `b.pick(...)` and `b.label(...)` (names and boxes on a screenshot).
+- **Eyes**: `b.map(...)` (PNG plan with names), `b.ascii(...)`, `b.outline(d)`, `b.near("table", 3)`. `agent.label` puts names on a screenshot.
 - **Live**: `Watch.poll` returns the file's text when it changed, natively and on the web.
 
 ## Numbers
@@ -58,7 +57,6 @@ A live edit in a scene of 230 entities, with its layout, takes 1.4 to 3 ms.
 
 ## Limits
 - A live edit works the whole scene out again, so it costs `flatten` + `build`: fine to about 10 000 entities, a hitch at 100 000.
-- Picking and labels use a small id picture drawn on the CPU from the solids, not a GPU pass. `model` files count as their box.
 - `place` is for scene entities, not inside prefabs, and names whole entities, not `lamp1.bulb`.
 - The walkable floor is a grid for one walker size (1.8 m tall, 0.45 m steps); jumps, doors and lifts are unknown to it. Pass your own reach function.
 - When the file is edited outside, comments changed there do not reach the running document. History lasts as long as the `Editor`.

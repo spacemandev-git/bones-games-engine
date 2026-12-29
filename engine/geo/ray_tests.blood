@@ -1,0 +1,86 @@
+namespace geo
+
+/// Rough ground with single stones and steps in it, some metres high.
+fn rough(n: u32, cell: f32) -> Heights {
+    Heights.from_fn(n, cell) { x, z => (x * 1.9).sin() * (z * 1.3).cos() * 0.6 + (x * 0.31 + 1.0).sin() * 1.5 + if (x * 3.7 + z * 5.1).sin() > 0.93 { 0.7 } else { 0.0 } }
+}
+/// Where a ray first meets a triangle, tried one by one.
+fn first_triangle(m: Mesh, from: math.Vec3, dir: math.Vec3, max: f32) -> f32 {
+    let best = std.f32.INFINITY
+    for t in 0..m.triangle_count() {
+        let (a, b, c) = (m.at(m.idx[t * 3].to_u64()), m.at(m.idx[t * 3 + 1].to_u64()), m.at(m.idx[t * 3 + 2].to_u64()))
+        let (e, f) = (b.sub(a), c.sub(a))
+        let p = dir.cross(f)
+        let det = e.dot(p)
+        if det.abs() < 1.0e-9 { continue }
+        let o = from.sub(a)
+        let u = o.dot(p) / det
+        let q = o.cross(e)
+        let v = dir.dot(q) / det
+        let s = f.dot(q) / det
+        if u >= -0.00001 && v >= -0.00001 && u + v <= 1.00001 && s >= 0.0 && s <= max { best = best.min(s) }
+    }
+    best
+}
+test "ten thousand flat looks meet the triangle that is drawn there" {
+    let g = rough(17, 1.0)
+    let m = g.mesh()
+    let (hits, wrong): (u32, Vec<str>) = (0, [])
+    for i in 0..10000u32 {
+        let k = i.to_f32()
+        // The place looked at, the side one looks from, and 5 to 20 degrees down.
+        let (x, z) = (((k * 0.6180339).fract() - 0.5) * 14.0, ((k * 0.7548776).fract() - 0.5) * 14.0)
+        let (yaw, down) = ((k * 0.5698402).fract() * std.f32.TAU, (5.0 + 15.0 * (k * 0.2360679).fract()) * std.f32.PI / 180.0)
+        let dir = math.Vec3.new(yaw.sin() * down.cos(), -down.sin(), yaw.cos() * down.cos())
+        let from = math.Vec3.new(x, g.facet(x, z).0, z).sub(dir.scale(30.0))
+        let want = first_triangle(m, from, dir, 60.0)
+        if !want.is_finite() { continue }
+        let .Some(h) = g.ray(from, dir, 60.0) else {
+            wrong.push("$i: nothing")
+            continue
+        }
+        // Before the map begins its edge goes on level: such a look may end there.
+        if h.pos.x.abs() > 8.0 || h.pos.z.abs() > 8.0 { continue }
+        hits += 1
+        // Two sums may differ about a look that only brushes a crest, or runs along a slope: then it is a hair deep there, and no more.
+        if (h.t - want).abs() > 0.001 {
+            let deep: f32 = 0.0
+            for q in 0..100u32 {
+                let p = from.add(dir.scale(want + q.to_f32() * 0.001))
+                if (p.y - h.pos.y) * dir.y > 0.0 { break }
+                deep = deep.max(g.facet(p.x, p.z).0 - p.y)
+            }
+            if h.t < want - 0.01 || deep > 0.00001 { wrong.push("$i: ${h.t}, not $want, $deep deep") }
+        }
+        if (g.facet(h.pos.x, h.pos.z).0 - h.pos.y).abs() > 0.00001 { wrong.push("$i: beside the ground") }
+    }
+    assert std.text.join(wrong, "; ") == ""
+    assert hits > 9000
+}
+test "a ray ends on time wherever it comes from" {
+    let g = rough(17, 1.0)
+    let (down, side) = (math.Vec3.NEG_Y, math.Vec3.X)
+    // Straight down on every corner, within the reach and not beyond it; from under the ground it ends where it starts.
+    for i in 0..17u32 { for j in 0..17u32 {
+        let (x, z) = (i.to_f32() - 8.0, j.to_f32() - 8.0)
+        let y = g.facet(x, z).0
+        assert g.ray(math.Vec3.new(x, y + 2.0, z), down, 5.0) is .Some(h) && (h.t - 2.0).abs() < 0.00001
+        assert g.ray(math.Vec3.new(x, y + 2.0, z), down, 1.9) is .None
+        assert g.ray(math.Vec3.new(x, y - 1.0, z), down, 5.0) is .Some(q) && q.t == 0.0
+    } }
+    // Outside the edge goes on level, on all sides and at the corners.
+    for p in [(-20.0f32, 0.3f32), (20.0, 0.3), (0.3, -20.0), (0.3, 20.0), (-20.0, 20.0)] {
+        let y = g.facet(p.0, p.1).0
+        assert g.ray(math.Vec3.new(p.0, y + 1.0, p.1), down, 5.0) is .Some(h) && (h.t - 1.0).abs() < 0.00001
+    }
+    // Over all of it, without an end, and with what is no number: nothing, and it comes back.
+    assert g.ray(math.Vec3.new(-20.0, 9.0, 0.1), side, std.f32.INFINITY) is .None
+    assert g.ray(math.Vec3.new(-20.0, 9.0, 0.1), math.Vec3.new(0.6, -0.8, 0.0), std.f32.INFINITY).is_some()
+    for bad in [math.Vec3.splat(std.f32.NAN), math.Vec3.splat(std.f32.INFINITY), math.Vec3.ZERO] {
+        assert g.ray(math.Vec3.new(0.0, 9.0, 0.0), bad, 50.0) is .None
+        assert g.ray(bad.add(math.Vec3.new(0.0, 9.0, 0.0)), side, 50.0) is .None
+    }
+    assert g.ray(math.Vec3.new(0.0, -9.0, 0.0), down, -1.0) is .None
+    // A map of one sample is level.
+    assert Heights { n: 1, cell: 1.0, h: [2.0] }.ray(math.Vec3.new(3.0, 5.0, 3.0), down, 9.0) is .Some(h) && h.t == 3.0
+}

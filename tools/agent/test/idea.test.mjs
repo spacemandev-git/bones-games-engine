@@ -162,3 +162,8 @@ test('a question about what the engine can do gets the sentences that state it, 
   assert.match(await ask({ topic: 'how do I make the player jump higher?' }), /^jumping: /); assert.match(await ask({ topic: 'lighting' }), /^lighting\n/)
 })
 
+test('cannot and can\'t leave a thing out, but not one that comes later in the game', () => {
+  const needs = s => understand(s).needs.map(n => n.id)
+  for (const no of ['cannot', 'can not', 'can\'t']) assert.ok(!needs(`you ${no} jump and coins buy a boat`).includes('jump'), no)
+  assert.ok(needs('you cannot shoot until you find the key').includes('shoot')); assert.deepEqual(understand('you cannot shoot until you find the key').left, [])
+})

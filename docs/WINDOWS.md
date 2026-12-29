@@ -51,7 +51,7 @@ Tried on a PC without Visual Studio and without administrator rights. Everything
 - Microsoft's headers and libraries, the `SDK` folder of xwin from above. We copied the one made on Linux. xwin has a program for Windows too, and the same user reports that `xwin --accept-license splat --output SDK` makes the folder there in 25 s (xwin 0.10.0).
 - [Portable Git](https://git-scm.com/download/win), which brings `sh`, and [Node](https://nodejs.org).
 
-In PowerShell, in a clone made with `git clone -c core.autocrlf=false`:
+In PowerShell, in a clone made with `git clone --depth 1 -c core.autocrlf=false`:
 
     $env:Path = "BLOOD\bin;LLVM\bin;NODE;GIT\cmd;GIT\usr\bin;$env:Path"                  # full paths in place of the big words
     $env:INCLUDE = "SDK\crt\include;SDK\sdk\include\ucrt;SDK\sdk\include\um;SDK\sdk\include\shared"
@@ -79,26 +79,7 @@ scripts with the shell of Git. Both do nothing on other systems. PowerShell does
 
 ### The tests on Windows
 
-`sh tools/test.sh` runs what Windows can do and names the rest in its last line. **What it names there was left out; it has not passed.** On the PC above, on 24 December 2026, before 0.5.0 and with Blood 0.0.22, natively on the graphics card with Vulkan:
-
-| What | Result | With 0.6.0 and Blood 0.0.23 | Before 0.7.0, 26 December 2026 |
-| --- | --- | --- | --- |
-| Tests of packages that draw: 48 of `recipes` `gi_test` `press_test` `fluid_tests`, 161 of `gputest` `vfx_test` `vgeo_test` | all passed | all passed: 247, of them 174 of `gputest` | all passed: 317, of them 241 of `gputest` |
-| The C host, and the web host in Chrome with WebGPU, with WebGL2 and in a worker | all passed | all passed | all passed |
-| `check` `lint` `docs` `tools` `graft` `rtc` `relay` `site` `snippets` `workgroup` `list` | all passed | all passed, and `letters` `font` `size` `bake` `styles` `world-data` too; one check of `relay` came half a second too late while other suites ran, and passed alone | all passed, and `share` `viewers` `graft-room` `pads` `threads` `same` `dogfight` too |
-| Tests of packages that draw nothing: 2573 | 2542 passed; the other 31 are named below | 2796 of 2797 passed, see below | all passed: 2928 |
-| `web-profile`, which measures time | too slow while the PC had much else to do, passed when it had less | passed | passed |
-| `native`: a picture of every demo, on the graphics card | not noted | not noted | all 32 passed |
-| `webgl` and `webgl2`: games in Chrome without WebGPU | not noted | not noted | all 20 games passed, and `webgl2` |
-| `web`: a picture of every demo in Chrome | not noted | not noted | not run |
-
-**The last column is of commit `9026ea49`. What changed after it was tested again with `a17a22cc`:** all that `tools/test.sh --changed` names passed there (1476 tests of packages, and suites such as `size`, `host` and `web-host`), and so did `native` and `webgl`. The other 209 tests, and `graft` `styles` `letters` `font` `share` `viewers` `graft-room` `threads`, were not repeated.
-One change to the engine came later still, to `Batch.repaint`. Its own tests, those of the sides of a surface, ran on Windows with the release (`1698b38b`): 6 of 6 passed. The other suites were not run again for it.
-
-The column of 0.6.0 is of 25 December 2026, on the same PC, with the state just before that release. The one test that failed there is of `ws`, `both sides can say goodbye, and ids are not used again`: twice in the full run, and in none of 61 runs alone; why is not known. Six others of `ws` passed only at the second try, for a server that lets the system pick its port did not always find one: that is mended since, and all 59 tests of `ws` passed there after it.
-
-Of the 31, 25 were left out then; two of them, about the times of files, run again since 0.6.0, and 23 are left out now, see below. Four, of `sky_whales` and `frost_night`, did not link; one of `organs` compared a path as Unix writes it, and one of `residents` did not know two names that the shell of Git
-always gives: these six are mended, and pass. Mended too: `size` (browser builds made on Windows lost files that a game names), `font` and `world-data`.
+`sh tools/test.sh` runs what Windows can do and names the rest in its last line. **What it names there was left out; it has not passed.** The results of each release up to 0.9 stand in [this page of v0.9.0](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/WINDOWS.md#the-tests-on-windows).
 
 Left out, and why:
 
@@ -127,42 +108,7 @@ Three tests failed on the PC of issue 7 and passed on ours, for two reasons:
 
 ## What was tried
 
-With programs built on Linux. Games named here that are not in `games/` are in [v0.4.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games). In a window, on one screen of 3840x2160 with its scale at 125 %:
-
-- `starter` took sizes from 300x190 to the whole screen, 40 sizes in one second, being minimised and brought back, maximised, and losing
-  the focus, and showed a right picture each time. A key held for a second (sent by a test, not by a hand) moved the ranger. It closed in under a second, and in one and a half while it still loaded.
-- `starter` and `rally` kept the 60 frames a second of the screen, in a window of 1280x720.
-- Bones after 0.4.0, on 24 December 2026: `starter` and `show_sprites` went through seven sizes and 40 more in a second, lay minimised for eight seconds and came back. They kept
-  about 60 frames a second all the time, also minimised, with 3 to 13 % of one processor thread, and their memory stayed the same. They closed in 0.15 s, also when minimised
-  from the start, and in 0.6 to 1.1 s while they still loaded.
-
-Without a window:
-
-- `starter`, `mixer_demo`, `logic_demo`, `start_tiles`, `rally`, `terrain_demo` and `vfx_demo` ran 120 frames without a graphics error, and their
-  pictures look right. Scenes of the trailer were filmed in 4K with `lantern_demo`, `foliage_demo` and `globe_demo`.
-- `rally` at its default size took 1.6 ms of the graphics card a frame (median), while other programs were at work beside it.
-- The first start of `starter` took 16 s, because its shaders are compiled then; the next ones took 2 s.
-- Assets are found when a game is started from another folder. Pictures and saves work in folders with accents and Japanese letters in their
-  names, and a save was there after a restart.
-- `mixer_demo` wrote its sound to a file.
-- Two players of `net_demo` on the same PC stayed equal over 900 ticks with bad lines played, by UDP and through the relay. Windows did not
-  ask about its firewall, since both listened on 127.0.0.1 only.
-- Two copies of `dogfight` on the same PC found each other and ended four matches with the same score. When the first one closed, the other went on as the host.
-- With Vulkan switched off, a game says that it needs a driver with Vulkan, and ends.
-- Packed zips of `show_sprites`, `start_third` and `show_isle`: unpacked elsewhere and started from another folder, they find their assets. In 0.4.0 they did not: `show_sprites`
-  was black and `start_third` had no village, because a game asks for `games/NAME/assets/FILE` and the zip holds `FILE` beside the program.
-
-Whole frames at 1920x1080 without a window, so without waiting for the screen; 600 frames, the median of three runs, the versions in turn:
-
-| Milliseconds a frame | 0.4.0 | after it, 24 December 2026 |
-| --- | --- | --- |
-| `starter` | 2.28 | 2.22 |
-| `rally`, its title | 3.70 | 3.63 |
-| `show_isle` | 1.10 | 1.08 |
-| `show_sprites` | 0.61 | 0.50 |
-| `dogfight` | not there yet | 2.35 |
-
-The first start of `dogfight` took 40 s, the next one 2 s: the driver compiles its shaders once and keeps them.
+Windows of every size, the whole screen, minimising, packed zips in other folders, folders with accents, play between two copies, and starts without Vulkan: [the log of 0.4 to 0.7](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/WINDOWS.md#what-was-tried). The first start of a large game takes up to 40 s, for the driver compiles its shaders once and keeps them; the next one takes 2 s.
 
 ### A Radeon RX 6600M, with 0.9
 

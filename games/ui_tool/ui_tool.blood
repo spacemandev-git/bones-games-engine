@@ -1,6 +1,7 @@
 /// `ui_tool look OUT.png FILE… [theme=A,B] [size=1280x720,phone] [text=1.5] [rtl] [empty] [focus=N] [names=FILE]`
 /// draws screens with their sample values. More than one picture come as a sheet. `names` holds what the game's code gives its screens, one line each (`ui.Names`).
-/// `ui_tool check FILE… [names=FILE]` draws nothing: it goes through every theme in six sizes, with letters of 150 %, from right to left and with empty lists, and tells each fault once with where it is seen.
+/// `ui_tool check FILE… [theme=A,B] [names=FILE]` draws nothing: it goes through every theme, or those that are named, in six sizes, with letters of 150 %, from right to left and with empty lists, and tells each fault once with where it is seen.
+/// A theme is one of the engine's or a file with the lines of another. A sheet of pictures lies beside the screen as `things.json` and `things.png`.
 /// It ends with 1 when a line of a screen cannot be read or `Ui.check` finds something.
 namespace ui_tool
 
@@ -48,12 +49,26 @@ pub fn shoot(mut u: ui.Ui, w: Wish, page: Page, s: Shot, frames: u64) needs { rh
         // An action has a key in the game; here any letter stands for it.
         for w in q.prompts() { if w.len() > 1 && w == ui.lower(w) && !(w is "tab" | "enter" | "space" | "escape" | "shift" | "esc" | "ctrl" | "alt") { q.named(w, "Q") } }
         u.finish()
+        let sheets: Vec<str> = []
         for n in q.wanted() {
-            let m = image.png_decode(std.sys.Fs.read("${page.folder}$n.png") ?? [], image.Caps {}, .Libpng) catch { _ => {
-                std.sys.Stdio.eprintln("$name: there is no icon and no picture $n.png beside it")
+            // `things:sword` is a part of things.png, and things.json says where.
+            let file = n[0..n.find(":") ?? n.len()].clone()
+            if sheets.contains(file) { continue }
+            let m = image.png_decode(std.sys.Fs.read("${page.folder}$file.png") ?? [], image.Caps {}, .Libpng) catch { _ => {
+                std.sys.Stdio.eprintln("$name: there is no icon and no picture $file.png beside it")
                 continue
             } }
-            if u.canvas.add_image(m.w, m.h, m.pixels) is .Some(i) { q.picture(n, ui.Image { sharp: m.w <= 48 && m.h <= 48, ..i }) }
+            let .Some(i) = u.canvas.add_image(m.w, m.h, m.pixels) else { continue }
+            if file == n {
+                q.picture(n, ui.Image { sharp: m.w <= 48 && m.h <= 48, ..i })
+                continue
+            }
+            sheets.push(file.clone())
+            let a = art.regions("$file.json", std.sys.Fs.read("${page.folder}$file.json") ?? []) catch { e => {
+                std.sys.Stdio.eprintln("$name: ${e.message}")
+                continue
+            } }
+            q.sheet(file, i, [(r.name.clone(), ui.rect(r.x.to_f32(), r.y.to_f32(), r.w.to_f32(), r.h.to_f32())) for r in a.regions])
         }
     }
     u.canvas.plain()
@@ -83,10 +98,10 @@ fn play(mut u: ui.Ui, mut q: ui.Screens) {
     for w in q.wheels() { let _ = u.wheel(w.name, true, w.parts) }
 }
 /// Every theme, six sizes, large letters, right to left, empty lists: each fault once, with how often and where it was first seen.
-fn everywhere(w: Wish, pages: Vec<Page>, mut wrong: Vec<str>) needs { rhi.Host, std.sys.Fs, std.sys.Stdio } {
+fn everywhere(w: Wish, pages: Vec<Page>, themes: Vec<ui.Theme>, mut wrong: Vec<str>) needs { rhi.Host, std.sys.Fs, std.sys.Stdio } {
     let seen: Vec<(str, str, u32)> = []
     for page in pages {
-        for theme in ui.themes() { for z in ["wide", "large", "phone", "across", "tablet", "360x640"] { for way in 0..4u32 {
+        for theme in themes { for z in ["wide", "large", "phone", "across", "tablet", "360x640"] { for way in 0..4u32 {
             if way == 3 && z != "wide" && z != "phone" { continue }
             let .Some(size) = size_of(z) else { continue }
             let how = Wish { text: if way == 1 { 1.5 } else { 1.0 }, rtl: way == 2, empty: way == 3, focus: w.focus }
@@ -106,6 +121,16 @@ fn everywhere(w: Wish, pages: Vec<Page>, mut wrong: Vec<str>) needs { rhi.Host, 
         } } }
     }
     for s in seen { wrong.push("${s.0}${if s.2 > 1 { ", ${s.2} times" } else { "" }}; first in ${s.1}") }
+}
+/// The theme of that name, or the one whose lines stand in that file. What is wrong is told.
+fn theme_of(t: str) -> Option<ui.Theme> needs { std.sys.Fs, std.sys.Stdio } {
+    if ui.Theme.named(t) is .Some(k) { return .Some(k) }
+    let text = std.sys.Fs.read_text(t) catch { _ => {
+        std.sys.Stdio.eprintln("there is no theme $t, and no file of that name: ${std.text.join([q.name.clone() for q in ui.themes()], ", ")}")
+        return .None
+    } }
+    for l in ui.theme_faults(text) { std.sys.Stdio.eprintln("$t $l") }
+    match ui.Theme.parse(text) { .Ok(k) => .Some(k), .Err(_) => .None }
 }
 /// A map to show where the game has none yet: an island with a path.
 fn isle() -> image.Image {
@@ -153,22 +178,20 @@ pub fn main() -> u8 {
                 _ => {}
             }
         }
+        let themes: Vec<ui.Theme> = []
+        for t in w.themes { if theme_of(t) is .Some(k) { themes.push(k) } else { return 2 } }
         let shots: Vec<Shot> = []
-        for n in 0..pages.len() { for t in w.themes { for z in w.sizes {
-            let .Some(theme) = ui.Theme.named(t) else {
-                std.sys.Stdio.eprintln("there is no theme $t: ${std.text.join([q.name.clone() for q in ui.themes()], ", ")}")
-                return 2
-            }
+        for n in 0..pages.len() { for theme in themes { for z in w.sizes {
             let .Some(size) = size_of(z) else {
                 std.sys.Stdio.eprintln("there is no size $z: wide, large, phone, across, tablet, ultrawide, or 1280x720")
                 return 2
             }
-            shots.push(Shot { page: n, theme, w: size.0, h: size.1 })
+            shots.push(Shot { page: n, theme: theme.clone(), w: size.0, h: size.1 })
         } } }
         if a[0] == "check" {
             let wrong: Vec<str> = []
             for q in pages { for l in ui.form_faults(q.name, q.text, ui.Names.parse(w.names)) { wrong.push("${q.name}.ui $l") } }
-            everywhere(w, pages, mut wrong)
+            everywhere(w, pages, if a.any({ x => x.starts_with("theme=") }) { themes } else { ui.themes() }, mut wrong)
             for l in wrong { std.sys.Stdio.eprintln(l) }
             return if wrong.is_empty() { 0 } else { 1 }
         }

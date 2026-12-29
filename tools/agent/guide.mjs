@@ -3,8 +3,8 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, Refusal, packages, nearest } from './core.mjs'
 import { advice, ideaArg, plan, techniques } from './gameplay.mjs'
-import { answer, brief, clearly, speaks, understand } from './idea.mjs'
-import { answerRules, find, lookup as rule } from './mechanics.mjs'
+import { answer, beside, brief, clearly, speaks, understand } from './idea.mjs'
+import { answerRules, find, lookup as rule, rests, suits } from './mechanics.mjs'
 import { PARTS, core, named, parts, rest } from './parts.mjs'
 import { asks, fact } from './facts.mjs'
 
@@ -27,9 +27,9 @@ export function recipe(title) {
 }
 // The table of commands imports this file, so it is asked for only when a plan is made.
 async function planned(idea, p) {
-  // Rules without a kind of game are answered as rules: how each is built and what to settle, and no plan of a game that nobody described.
-  // Who names four things more than the rules explain has told a game, even if not how it is seen: a shop, potions, people, haggling.
-  if (!p.kind && !clearly(idea)) { const r = find(idea), told = new Set(r.hits.flatMap(h => h.words.map(w => w.s))); if (r.hits.length && understand(idea).needs.filter(n => !n.found?.every(f => f.words.some(w => told.has(w.s)))).length < 4) return { text: answerRules(r) } }
+  // Rules without a kind of game are answered as rules: how each is built, what to settle, and the calls for what else was asked; no plan of a game that nobody described.
+  // Four needs beside the rules are a game all the same, though nobody said how it is seen: a shop, potions, people, haggling.
+  if (!p.kind && !clearly(idea)) { const r = find(idea), said = rests(r.hits); if (r.hits.length && understand(idea).needs.filter(n => !n.found?.every(f => f.words.some(w => said.has(w.s)))).length < 4) return { text: answerRules(r, beside(idea, r.hits, suits(r.hits)[0])) } }
   const { OPS } = await import('./ops.mjs'); return { text: brief(idea) ?? answer(idea, { ops: OPS, feel: p.hits, skip: p.omit, kind: p.kind }).text }
 }
 export const games = ['third', 'first', 'side', 'top', 'race', 'tiles', 'blocks', 'board']

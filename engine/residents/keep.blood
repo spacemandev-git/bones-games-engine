@@ -5,9 +5,11 @@ namespace residents
 /// Bytes for the world's store, under a key such as `resident/mara`; `keep_hours` belongs in the same save.
 pub fn Village.keep(mut v: Village, i: u64) -> Vec<u8> {
     v.folk[i].changed = false
-    logic.pack(v.folk[i], 1)
+    logic.pack(v.folk[i], SAVE)
 }
 pub fn Village.keep_hours(v: Village) -> Vec<u8> { logic.pack(v.hours, 1) }
+/// 2: a note knows whose words are in it, a thought how many it stands for (0.10).
+const SAVE: u32 = 2
 /// Takes back what `keep_hours` gave. Before the residents.
 pub fn Village.restore_hours(mut v: Village, b: [u8]) -> str {
     let h = Hours {}
@@ -23,6 +25,19 @@ pub fn Village.restore(mut v: Village, i: u64, b: [u8]) -> str {
     let r = logic.unpack(mut l, b)
     if !r.problem.is_empty() { return r.problem }
     if l.id != v.sheets[i].id { return "this is the save of somebody else" }
+    if r.version > SAVE { return "this save is from a newer Bones: version ${r.version}, and this one reads up to $SAVE" }
+    if r.version < 2 {
+        // Whose words these are was not written down. What cannot be told from the key is told to nobody in a talk.
+        for n in mut l.journal.notes {
+            let k = n.key.split(":")
+            let who = if k[0] == "talk" && k.len() == 2 { std.num.parse_u64(k[1]) ?? 0 } else { 0 }
+            let open = n.from == .Seen && (k.len() < 3 || k[2].is_empty() || k[1] == "fulfilled" || k[1] == "endangered")
+            if !open { n.by = if who == 0 { SEVERAL } else { who } }
+        }
+        for n in mut l.then { n.by = SEVERAL }
+        for t in mut l.spent { t.n = 1 }
+        l.asked_by = SEVERAL
+    }
     let now = v.now()
     fill(mut l.facts, FACTS.len() + v.known.facts.len(), 0.0)
     fill(mut l.held, v.sheets[i].wants.len(), false)
@@ -30,7 +45,14 @@ pub fn Village.restore(mut v: Village, i: u64, b: [u8]) -> str {
     fill(mut l.lines, v.sheets[i].lines, 0)
     for f in mut l.facts { if !f.is_finite() { f = 0.0 } }
     if l.place.to_u64() >= v.known.places.len() { l.place = v.sheets[i].home }
-    l.spent.retain { t => t.at <= now && t.at + DAY > now }
+    l.spent.retain { t => t.at <= now + SPAN && t.at + DAY > now }
+    let hour = v.hours.tick + 3600 * v.rate
+    for p in mut l.purses { p.full = std.num.min(p.full, hour) }
+    l.talks.drop_front(less(l.talks.len(), TALKS))
+    for t in mut l.talks {
+        t.turns.drop_front(less(t.turns.len(), TURNS + 1))
+        for x in mut t.turns { x.text = one_line(cut(x.text, v.known.letters)) }
+    }
     while l.journal.notes.len() > v.sheets[i].memory { l.journal.drop(now, false) }
     l.next = std.num.min(l.next, now + v.sheets[i].every)
     l.spoken = std.num.min(l.spoken, now)
@@ -38,7 +60,7 @@ pub fn Village.restore(mut v: Village, i: u64, b: [u8]) -> str {
     while l.greeted.len() > 16 { let _ = l.greeted.pop() ?? Greeted {} }
     // An answer that was on its way when the world stopped never comes; what it was about is remembered.
     l.asked = 0
-    l.owes_at = 0
+    l.waits = []
     l.wake = Wake {}
     l.act = NONE
     l.mind = logic.Mind {}
@@ -123,18 +145,21 @@ pub fn Tape.hear(mut t: Tape, mut v: Village, said: [str]) -> Vec<str> {
     }
     bad
 }
-/// As text: `TICK LINE` for each.
+/// Raised when residents decide otherwise than before: an older recording would answer questions that are never asked.
+const RULES: str = "rules 2"
+/// As text: the number of the rules, then `TICK LINE` for each.
 pub fn Tape.text(t: Tape) -> str {
-    let o = ""
+    let o = "$RULES\n"
     for l in t.lines { o.push("${l.0} ${l.1}\n") }
     o
 }
 /// A recording to play. "" or the line that cannot be read, and then nothing is played.
 pub fn Tape.play(mut t: Tape, text: str) -> str {
+    if !text.trim().is_empty() && text.lines()[0] != RULES { return "line 1: this recording is from residents with other rules (it would begin with `$RULES`) and would play out differently; record it anew" }
     let (n, last, lines): (u64, u64, Vec<(u64, str)>) = (0, 0, [])
     for l in text.lines() {
         n += 1
-        if l.trim().is_empty() { continue }
+        if l.trim().is_empty() || n == 1 { continue }
         let c = l.find(" ") catch { std.NotFound => return "line $n: a decision is `TICK LINE`" }
         let number = l[0..c].clone()
         let tick = whole(number, last, 1u64 << 50) ?? return "line $n: '${brief(number)}' is no tick, or an earlier one than before"

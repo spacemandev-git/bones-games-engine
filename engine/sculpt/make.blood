@@ -6,9 +6,13 @@ namespace sculpt
 /// A finished thing: one mesh a part, one set of maps, its skeleton and stances if it has any. It faces -Z, as everything in Bones; `gltf.turn` before you write a file.
 pub struct Made {
     pub model: geo.Model
+    /// What the text asks for and the thing does not have, a sentence each, with the line: marks and plates that meet nothing, stances of joints that are not there.
+    pub lost: Vec<str> = []
     /// What is wrong or odd, a sentence each, with the name of the part.
     pub said: Vec<str>
     pub triangles: u64
+    /// The part, or the plates of one line, that has the most triangles, and how many; empty for a thing in one part.
+    pub most: str = ""
     /// Metres a texel is wide, before `scale=`.
     pub texel: f32
     /// Share of the maps that is painted, 0 to 1.
@@ -17,6 +21,8 @@ pub struct Made {
     pub off: f32
     /// The same thing for farther away, with about 40 and 12 percent of the triangles and no textures: they use those of `model`. `Made.levels` puts them together.
     pub far: Vec<geo.Model> = []
+    /// Why there are fewer far levels than two; empty when both are there, and for a first look, which has none.
+    pub fewer: str = ""
     /// How much of the light mesh lies folded flat onto itself, as a share of its surface: dark shards show there.
     pub folded: f32 = 0.0
 }
@@ -28,6 +34,15 @@ pub fn Made.levels(m: Made) -> Vec<geo.Model> {
     for q in m.far { let n = q.clone(); n.textures = m.model.textures.clone(); n.materials = m.model.materials.clone(); n.material_names = m.model.material_names.clone(); o.push(move n) }
     o
 }
+/// Big things are told in small: a ship 1.6 long with scale=10 is 16 metres. All of it grows, or its joints would stay where the small one had them: the mesh,
+/// where each node and joint stands, and how far moves carry them.
+fn enlarged(mut m: geo.Model, by: f32) {
+    for g in mut m.meshes { for q in mut g.pos { q *= by } }
+    for n in mut m.nodes { n.local.translation = n.local.translation.scale(by) }
+    for s in mut m.skeletons { for b in mut s.inverse_bind { b.w_axis.x *= by; b.w_axis.y *= by; b.w_axis.z *= by } }
+    for c in mut m.clips { for t in mut c.tracks { if t.path == .Translation { for q in mut t.values { q *= by } } } }
+}
+fn thousandth(x: f32) -> f32 { (x * 1000.0).round() / 1000.0 }
 /// Makes the thing that a recipe describes. The same recipe gives the same bits on every machine and any number of threads.
 pub fn Recipe.make(mut r: Recipe, how: How) -> Made needs { std.tasks.Tasks } {
     let whole = r.whole()
@@ -37,43 +52,57 @@ pub fn Recipe.make(mut r: Recipe, how: How) -> Made needs { std.tasks.Tasks } {
     let (few, off) = r.light(whole, how.most, open)
     // A piece of armour lies on somebody who is not in its file.
     let said: Vec<str> = if r.parts.any({ p => p.away }) || r.modules.len() > 0 { [] } else { r.floating(whole, few) }
-    let folds: Vec<(f32, f32)> = [(0.0f32, 0.0f32) for _k in whole]
+    let lost = r.lost(whole, few, open)
+    let folds: Vec<(f32, f32, math.Vec3)> = [(0.0f32, 0.0f32, math.Vec3.ZERO) for _k in whole]
     par.chunks(mut folds, 1) { i, mut out => { out[0] = r.folded(whole[i], few[i]) } }
     let (bad, all, worst) = (0.0f32, 0.0f32, 0u64)
     for i in 0..folds.len() { bad += folds[i].0; all += folds[i].1; if folds[i].0 > folds[worst].0 { worst = i } }
     if bad > all * FOLDED * r.coarse * r.coarse {
-        said.push("part `${r.parts[whole[worst]].name}`: ${(folds[worst].0 * 100000.0).round() / 10.0} cm² of its mesh lie folded onto themselves and show as dark shards. ${if off > 0.003 { "So few triangles cannot hold what is thin: allow more, or leave small parts out" } else { "Two surfaces nearly touch there: move them 4 mm apart, or let one sink into the other" }}${if how.quick { ". The net of this first look is coarse: see with `--fine` whether the finished model has it too" } else { "" }}")
+        let at = folds[worst].2
+        said.push("part `${r.parts[whole[worst]].name}`: ${(folds[worst].0 * 100000.0).round() / 10.0} cm² of its mesh lie folded onto themselves and show as dark shards, most at (${thousandth(at.x)},${thousandth(at.y)},${thousandth(at.z)}), where line ${r.line_at(whole[worst], at)} makes it. ${if off > 0.003 { "So few triangles cannot hold what is thin: allow more, or leave small parts out" } else { "Two surfaces nearly touch there: make what is thin 4 mm thick, move what lies close 4 mm apart, or let one sink into the other" }}${if how.quick { ". The net of this first look is coarse: see with `--fine` whether the finished model has it too" } else { "" }}")
     }
     let n: u64 = 0
     for s in few { n += s.faces() }
-    if n > how.most { said.push("$n triangles, not ${how.most}: with fewer it would no longer look like it. Fewer parts need fewer") }
+    if n > how.most + how.most / 50 { said.push("$n triangles, not ${how.most}: with fewer it would no longer look like it. Fewer parts need fewer") }
     let (plain, own) = r.plain(whole, few)
+    for t in r.torn(plain, own) { lost.push(t.clone()) }
     let ends = r.fitted(mut plain, own, off)
     r.skirted(mut plain, own)
     if r.modules.len() > 0 { for t in r.modules_told(whole, few, ends) { said.push(t.clone()) } }
     let o = r.unwrap(plain, own, how.map, open)
     let maps = r.bake(o, own, how.map, how.shade, open)
     let bright = maps.bright
-    let m = geo.Model { name: r.name.clone(), meshes: o.meshes.clone(), nodes: o.nodes.clone(), textures: maps.images.clone(), material_names: ["skin"] }
+    let m = geo.Model { name: r.name.clone(), meshes: o.meshes.clone(), nodes: o.nodes.clone(), textures: maps.images.clone(), material_names: [r.name.clone()] }
     for g in mut m.meshes { g.material = 0; g.color = [] }
     let look = geo.Material { albedo: math.Vec3.ONE, rough: 1.0, metal: 1.0, albedo_tex: 0, normal_tex: 1, orm_tex: 2, baked: true }
     if bright > 0.0 { look.emissive = math.Vec3.splat(bright); look.emissive_tex = 3 }
     m.materials = [look]
-    let far: Vec<geo.Model> = []
-    if !how.quick { for l in r.levels(o, own, open) { let q = l.0.clone(); let _ = r.fitted(mut q, own, l.1); far.push(move q) } }
+    let (far, fewer): (Vec<geo.Model>, str) = ([], "")
+    if !how.quick {
+        let (all, why) = r.levels(o, own, open)
+        fewer = move why
+        for l in all { let q = l.0.clone(); let _ = r.fitted(mut q, own, l.1); far.push(move q) }
+    }
     let live = r.bones.len() > 0 || r.body.is_some()
     if live { r.dress(mut m, own) }
     if r.modules.len() > 0 { r.arranged(mut m, own, false) }
-    // Big things are told in small: a ship 1.6 long with scale=10 is 16 metres.
-    if r.scale != 1.0 { for g in mut m.meshes { for q in mut g.pos { q *= r.scale } } }
+    if r.scale != 1.0 { enlarged(mut m, r.scale) }
     for l in mut far {
         // The materials of what is held are counted from here.
         l.materials = [look]
         if live { r.dress(mut l, own) }
         if r.modules.len() > 0 { r.arranged(mut l, own, true) } else { joined(mut l, own.len()) }
-        if r.scale != 1.0 { for g in mut l.meshes { for q in mut g.pos { q *= r.scale } } }
+        if r.scale != 1.0 { enlarged(mut l, r.scale) }
     }
     let triangles: u64 = 0
     for g in m.meshes { triangles += g.idx.len() / 3 }
-    Made { model: move m, said: move said, triangles, texel: maps.texel, used: maps.used, off, far: move far, folded: bad / all.max(1.0e-9) }
+    // Plates in a row and those of a glove are several parts of one line.
+    let (much, dear): (u64, u64) = (0, 0)
+    for i in 0..own.len() {
+        let n: u64 = 0
+        for j in 0..own.len() { if r.parts[own[j]].line == r.parts[own[i]].line { n += m.meshes[j].idx.len() / 3 } }
+        if n > much { much = n; dear = i }
+    }
+    let most = if own.len() < 2 { "" } else { "$much of them in `${r.parts[own[dear]].name}` (line ${r.parts[own[dear]].line})" }
+    Made { model: move m, lost: move lost, said: move said, fewer, triangles, most, texel: maps.texel, used: maps.used, off, far: move far, folded: bad / all.max(1.0e-9) }
 }

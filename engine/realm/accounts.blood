@@ -1,5 +1,5 @@
-/// Who comes in. `Accounts` reads the `Pass` of each newcomer and says who they are: guests, names with passwords, keys, and tickets for
-/// coming back. Everything lasting is in the `Store`, under `account/`, `accounts/`, `name/`, `key/` and `ban/`.
+/// Who comes in. `Accounts` reads the `Pass` of each newcomer and says who they are: guests, names with passwords, keys, tickets for
+/// coming back, and notes from a site (`note.blood`). Everything lasting is in the `Store`, under `account/`, `accounts/`, `name/`, `key/` and `ban/`.
 ///
 /// A password costs about 15 ms on purpose, so it is worked out by threads of their own (`check_passwords`), and signatures by another
 /// (`check_keys`). `ask` and `answers` run in the world's thread and never wait: what a flood of logins fills is a queue of `SUMS_WAITING`,
@@ -16,11 +16,17 @@ pub struct AccountsDesc {
     pub new_an_hour: u64 = 1000
     /// The first account's number; the next ones follow. For worlds that keep the numbers below for others, such as shopkeepers.
     pub first: u32 = 1
-    /// Threads that work out passwords, 1 or 2. Each needs `memory_kib` and works out some 65 a second.
+    /// Threads that work out passwords, 1 or 2; fewer count as 1, more as 2. Another one is for signatures. Each needs `memory_kib` and works out some 65 a second.
     pub workers: u64 = 2
     /// Argon2id: 19 MiB and 2 rounds is what OWASP asks for at least. A password hashed with other numbers is hashed anew when its owner comes.
     pub memory_kib: u32 = 19456
     pub rounds: u32 = 2
+    /// The public keys (`site_key`) of the site whose notes are believed, see `Pass.Signed`. Up to four, all of the one site: to change its key, add the new one,
+    /// start again, let the site sign with it, and take the old one out later. Who has the private half of any of them can come in as anybody. None: no notes.
+    pub site_keys: Vec<[u8; 32]> = []
+    /// The highest role that a note of the site may give. One that gives more is refused (`NO_SITE_ROLE`), so a site that is broken into makes nobody an admin here.
+    /// A higher role that somebody was given in this world stays theirs.
+    pub site_role: Role = .Player
 }
 /// Above a player: what they may do is up to the world.
 @derive(Copy, Eq) pub enum Role { Player, Moderator, Admin }
@@ -33,9 +39,9 @@ pub const FIRST_GUEST: u32 = 0x80000000
 enum Verdict {
     /// `ticket` is for coming back; empty when there is no new one.
     In { who: Login, ticket: Vec<u8> }
-    No(str)
+    No(u16, str)
     /// Try again by yourself.
-    Later(str)
+    Later(u16, str)
 }
 
 /// Passwords that may wait to be worked out. With two threads the last one waits about half a second.
@@ -75,6 +81,8 @@ const LOGGED_OUT: str = "You are logged out everywhere."
     tickets: Vec<Stub> = []
     /// Fingerprints of addresses this account has come in from.
     homes: Vec<u32> = []
+    /// Who they are for the site that they came from, or empty.
+    site: str = ""
     /// Until this second.
     banned: u64 = 0
     banned_why: str = ""
@@ -85,7 +93,7 @@ const LOGGED_OUT: str = "You are logged out everywhere."
 
 /// Somebody whose password or signature is being worked out.
 /// `secret`: the hash it is compared with. `make`: nobody had the name when it was asked for.
-struct Asked { kind: u8, address: u64, name: str = "", name_key: str = "", key: str = "", extra: Vec<u8>, secret: str = "", make: bool = false }
+struct Asked { kind: u8, address: u64, name: str = "", name_key: str = "", key: str = "", extra: Vec<u8>, secret: str = "", make: bool = false, note: Vec<u8> = [], mark: [u8; 32] = [0u8; 32] }
 
 pub struct Accounts {
     desc: AccountsDesc
@@ -96,7 +104,9 @@ pub struct Accounts {
     sums: u64 = 0
     /// How many of `sums` came from which address.
     places: std.SecureMap<u64, u64>
-    keys: u64 = 0
+    /// Notes from the site that opened a session, until they are too old anyway; and when those went last.
+    used: std.SecureMap<u64, u64>
+    used_swept: u64 = 0
     ready: Vec<(u64, Verdict)> = []
     /// For names and addresses: which is which cannot be found out from outside.
     sip: std.crypto.SipKey
@@ -116,7 +126,7 @@ pub struct Accounts {
     pub news: Vec<str> = []
     pub counts: LoginCounts = LoginCounts {}
 }
-@derive(Copy) pub struct LoginCounts { pub guests: u64 = 0, pub passwords: u64 = 0, pub keys: u64 = 0, pub tickets: u64 = 0, pub made: u64 = 0, pub wrong: u64 = 0, pub slowed: u64 = 0, pub busy: u64 = 0, pub banned: u64 = 0, pub nonsense: u64 = 0 }
+@derive(Copy) pub struct LoginCounts { pub guests: u64 = 0, pub passwords: u64 = 0, pub keys: u64 = 0, pub tickets: u64 = 0, pub notes: u64 = 0, pub made: u64 = 0, pub wrong: u64 = 0, pub slowed: u64 = 0, pub busy: u64 = 0, pub banned: u64 = 0, pub nonsense: u64 = 0 }
 
 /// `secret` is the server's own key. `per_address` is how many visitors may come from one address: whoever raises it expects many people
 /// behind one, and may try passwords from there as much more often.
@@ -127,7 +137,7 @@ pub fn Accounts.new(d: AccountsDesc, secret: [u8; 32], per_address: u64) -> Acco
     let sip = std.crypto.SipKey.from_bytes(half)
     let n = std.num.clamp(per_address, 1, 60000)
     Accounts {
-        waiting: std.SecureMap.with_key<u64, Asked>(sip), places: std.SecureMap.with_key<u64, u64>(sip), sip, server: net.ServerKey.of(secret)
+        waiting: std.SecureMap.with_key<u64, Asked>(sip), places: std.SecureMap.with_key<u64, u64>(sip), used: std.SecureMap.with_key<u64, u64>(sip), sip, server: net.ServerKey.of(secret)
         knocks: Limiter.new(sip, n + 8, 30000 / n), tries: Limiter.new(sip, n / 2 + 10, 120000 / n), births: Limiter.new(sip, n / 8 + 3, 3600000)
         guesses: Limiter.new(sip, GUESSES, GUESS_MS), at_home: Limiter.new(sip, GUESSES, GUESS_HOME_MS), born: Limiter.new(sip, d.new_an_hour, 3600000 / std.num.max(d.new_an_hour, 1))
         nobody: write_hash(d.memory_kib, d.rounds, seed[0..16], seed), desc: d.clone()
@@ -184,7 +194,8 @@ fn shut_logins(slow: std.sync.Channel<Sum>, quick: std.sync.Channel<Check>, back
 }
 /// A password to compare with `secret`, or to hash when that is empty. `wish`: hash this one instead, when the password was right.
 struct Sum { conn: u64, secret: str, password: Vec<u8>, wish: Vec<u8> }
-struct Check { conn: u64, key: Vec<u8>, message: Vec<u8>, signature: Vec<u8> }
+/// Good when the signature is of one of `keys`.
+struct Check { conn: u64, keys: Vec<[u8; 32]>, message: Vec<u8>, signature: Vec<u8> }
 /// `secret`: a new hash to keep, or empty. `dice`: for a ticket.
 struct Done { conn: u64, good: bool, secret: str = "", dice: Vec<u8> = [] }
 
@@ -214,10 +225,7 @@ fn checking(work: std.sync.Channel<Check>, back: std.sync.Channel<Done>) {
     while (try work.recv()).ok() is .Some(c) { let _ = back.send(c.work_out()) }
 }
 fn Check.work_out(c: Check) -> Done {
-    if c.key.len() != 32 { return Done { conn: c.conn, good: false } }
-    let key: [u8; 32] = [0u8; 32]
-    let _ = std.slice.copy_bytes(mut key, c.key)
-    Done { conn: c.conn, good: std.crypto.ed25519_verify_bytes(key, c.message, c.signature) is .Valid }
+    Done { conn: c.conn, good: c.keys.any({ k => std.crypto.ed25519_verify_bytes(k, c.message, c.signature) is .Valid }) }
 }
 
 /// `$argon2id$v=19$m=19456,t=2,p=1$salt$hash`, the form other programs use too.
@@ -256,7 +264,7 @@ pub fn Accounts.ask(mut a: Accounts, mut store: Store, desk: LoginDesk, conn: u6
     let v = a.judge(mut store, desk, conn, address, mark, hello)
     if v is .Some(x) { a.ready.push((conn, x)) }
 }
-fn slow_down(ms: u64) -> Verdict { .No("Too many tries. Wait ${in_words(ms)}.") }
+fn slow_down(ms: u64) -> Verdict { .No(NO_TRIES, "Too many tries. Wait ${in_words(ms)}.") }
 fn in_words(ms: u64) -> str {
     let s = std.num.max((ms + 999) / 1000, 1)
     if s < 120 { "$s s" } else if s < 7200 { "${(s + 59) / 60} minutes" } else if s < 172800 { "${(s + 3599) / 3600} hours" } else { "${(s + 86399) / 86400} days" }
@@ -267,12 +275,12 @@ fn Accounts.judge(mut a: Accounts, mut store: Store, desk: LoginDesk, conn: u64,
         .Some(x) => x
         .None => {
             a.counts.nonsense += 1
-            return .Some(.No("This server asks who you are, and your game did not say. Update the game."))
+            return .Some(.No(NO_PASS, "This server asks who you are, and your game did not say. Update the game."))
         }
     }
     if ban_at(store, address) is .Some(b) && b.until > a.wall {
         a.counts.banned += 1
-        return .Some(.No(banned_words(b.until, a.wall, b.why)))
+        return .Some(.No(NO_BANNED, banned_words(b.until, a.wall, b.why)))
     }
     let wait = a.knocks.take(address, a.now)
     if wait > 0 {
@@ -282,13 +290,23 @@ fn Accounts.judge(mut a: Accounts, mut store: Store, desk: LoginDesk, conn: u64,
     if h.kind == KIND_GUEST { return .Some(a.guest(mut store, h)) }
     if h.kind == KIND_TICKET { return .Some(a.come_back(mut store, address, h)) }
     if h.kind == KIND_KEY {
-        if h.who.len() != 32 || h.proof.len() != 64 { return .Some(.No("That is no key.")) }
+        if h.who.len() != 32 || h.proof.len() != 64 { return .Some(.No(NO_KEY_FITS, "That is no key.")) }
         let asked = Asked { kind: h.kind, address, name: std.text.from_utf8_slice(h.wish) ?? "", key: bare64(h.who), extra: h.extra.clone() }
-        if !send_check(desk.quick, Check { conn, key: h.who.clone(), message: to_sign(a.server, mark), signature: h.proof.clone() }) {
+        if !send_check(desk.quick, Check { conn, keys: [key_of(h.who)], message: to_sign(a.server, mark), signature: h.proof.clone() }) {
             a.counts.busy += 1
-            return .Some(.Later(BUSY))
+            return .Some(.Later(NO_ROOM_NOW, BUSY))
         }
         a.waiting.insert(conn, asked)
+        return .None
+    }
+    if h.kind == KIND_SIGNED {
+        if a.desc.site_keys.is_empty() { return .Some(.No(NO_SITE, "This server knows nobody from a site.")) }
+        if h.who.is_empty() || h.who.len() > NOTE_BYTES { return .Some(.No(NO_NOTE, BAD_NOTE)) }
+        if !send_check(desk.quick, Check { conn, keys: a.desc.site_keys.clone(), message: note_text(h.who), signature: h.proof.clone() }) {
+            a.counts.busy += 1
+            return .Some(.Later(NO_ROOM_NOW, BUSY))
+        }
+        a.waiting.insert(conn, Asked { kind: h.kind, address, extra: h.extra.clone(), note: h.who.clone(), mark })
         return .None
     }
     a.password(store, desk, conn, address, h)
@@ -297,7 +315,7 @@ fn send_check(ch: std.sync.Channel<Check>, move c: Check) -> bool { ch.try_send(
 fn send_sum(ch: std.sync.Channel<Sum>, move s: Sum) -> bool { ch.try_send(move s) is .Ok(_) }
 
 fn Accounts.guest(mut a: Accounts, mut store: Store, h: Hello) -> Verdict {
-    if !a.desc.guests { return .No("This server lets nobody in without an account.") }
+    if !a.desc.guests { return .No(NO_GUESTS, "This server lets nobody in without an account.") }
     let n = (number_at(store, "accounts/guests") ?? 0) + 1
     if n >= FIRST_GUEST { n = 1 }
     let name = "Guest $n"
@@ -305,7 +323,7 @@ fn Accounts.guest(mut a: Accounts, mut store: Store, h: Hello) -> Verdict {
         match name_of(std.text.from_utf8_slice(h.who) ?? "?") {
             // Nobody with an account can be called so: names have no brackets.
             .Ok(x) => name = "${x.shown} (guest $n)"
-            .Err(why) => return .No(why)
+            .Err(why) => return .No(NO_NAME, why)
         }
     }
     put_number(mut store, "accounts/guests", n)
@@ -313,9 +331,9 @@ fn Accounts.guest(mut a: Accounts, mut store: Store, h: Hello) -> Verdict {
     .In { who: Login { uid: FIRST_GUEST + n, name, guest: true, extra: h.extra.clone() }, ticket: [] }
 }
 fn Accounts.come_back(mut a: Accounts, mut store: Store, address: u64, h: Hello) -> Verdict {
-    if h.who.len() != TICKET { return .No(AGAIN) }
+    if h.who.len() != TICKET { return .No(NO_TICKET, AGAIN) }
     let uid = std.bytes.load_u32_le(h.who, 0)
-    let x = account_at(store, uid) ?? return .No(AGAIN)
+    let x = account_at(store, uid) ?? return .No(NO_TICKET, AGAIN)
     let hash = bare64(std.hash.blake3(h.who))
     let day = a.day()
     for i in 0..x.tickets.len() {
@@ -325,7 +343,7 @@ fn Accounts.come_back(mut a: Accounts, mut store: Store, address: u64, h: Hello)
         x.tickets[i].until = std.num.max(x.tickets[i].until, std.num.min(day + TICKET_DAYS, x.tickets[i].last))
         return a.come_in(mut store, uid, x, [], h.extra, false, address)
     }
-    .No(AGAIN)
+    .No(NO_TICKET, AGAIN)
 }
 
 fn password_words(name: str, password: [u8]) -> str {
@@ -349,23 +367,23 @@ const COMMON: [str; 48] = ["12345678", "123456789", "1234567890", "password", "p
 fn Accounts.password(mut a: Accounts, store: Store, desk: LoginDesk, conn: u64, address: u64, h: Hello) -> Option<Verdict> {
     let name = match name_of(std.text.from_utf8_slice(h.who) ?? "?") {
         .Ok(x) => x
-        .Err(why) => return .Some(.No(why))
+        .Err(why) => return .Some(.No(NO_NAME, why))
     }
     let uid = number_at(store, "name/${name.key}")
     let known = if uid is .Some(u) { account_at(store, u) } else { Option<Account>.None }
     let make = h.kind == KIND_FRESH && uid is .None
     if h.kind != KIND_PASSWORD {
         let bad = password_words(name.shown, if h.kind == KIND_CHANGE { h.wish } else { h.proof })
-        if !bad.is_empty() { return .Some(.No(bad)) }
+        if !bad.is_empty() { return .Some(.No(NO_BAD_PASSWORD, bad)) }
     }
-    if h.proof.len() > PASSWORD_MOST { return .Some(.No(WRONG)) }
+    if h.proof.len() > PASSWORD_MOST { return .Some(.No(NO_WRONG, WRONG)) }
     let here = a.home(address)
     let home = if known is .Some(x) { x.homes.contains(here) } else { false }
     // The second half of the queue is for people who come from where they came from before, and no address has more than a few places.
     let places = a.places.get_cloned(address) ?? 0
     if places >= SUMS_EACH || a.sums >= if home { SUMS_WAITING } else { SUMS_WAITING / 2 } {
         a.counts.busy += 1
-        return .Some(.Later(BUSY))
+        return .Some(.Later(NO_ROOM_NOW, BUSY))
     }
     let wait = a.tries.take(address, a.now)
     if wait == 0 && !make {
@@ -378,48 +396,49 @@ fn Accounts.password(mut a: Accounts, store: Store, desk: LoginDesk, conn: u64, 
     }
     if make {
         let no = a.may_make(store, address)
-        if !no.is_empty() { return .Some(.No(no)) }
+        if !no.1.is_empty() { return .Some(.No(no.0, no.1)) }
     }
     // An account without a password, or none at all, takes as long and is as wrong as any other.
     let secret = if make { "" } else if known is .Some(x) && !x.secret.is_empty() { x.secret.clone() } else { a.nobody.clone() }
     if !send_sum(desk.slow, Sum { conn, secret: secret.clone(), password: h.proof.clone(), wish: if h.kind == KIND_CHANGE { h.wish.clone() } else { [] } }) {
         a.counts.busy += 1
-        return .Some(.Later(BUSY))
+        return .Some(.Later(NO_ROOM_NOW, BUSY))
     }
     a.sums += 1
     a.places.insert(address, places + 1)
     a.waiting.insert(conn, Asked { kind: h.kind, address, name: name.shown, name_key: name.key, extra: h.extra.clone(), secret, make })
     .None
 }
-/// Checked both before the password work and when it finishes.
-fn Accounts.no_room(a: Accounts, store: Store) -> str {
+/// Checked both before the password work and when it finishes. `vouched`: a site says who they are, so they do not make one by themselves.
+fn Accounts.no_room(a: Accounts, store: Store, vouched: bool = false) -> str {
     // Nobody is promised an account that may be gone tomorrow.
     if store.state is .Failing { .. } { return "This server cannot make accounts just now. Try again later." }
-    if !a.desc.open { return "Nobody can make an account here by themselves." }
+    if !a.desc.open && !vouched { return "Nobody can make an account here by themselves." }
     if (number_at(store, "accounts/number") ?? 0).to_u64() >= a.desc.most { return "This server has no room for more accounts." }
     ""
 }
 /// Count the attempt just once, when the work starts.
-fn Accounts.may_make(mut a: Accounts, store: Store, address: u64) -> str {
+fn Accounts.may_make(mut a: Accounts, store: Store, address: u64) -> (u16, str) {
     let no = a.no_room(store)
-    if !no.is_empty() { return no }
+    if !no.is_empty() { return (NO_NEW_ACCOUNT, no) }
     let wait = a.births.take(address, a.now)
-    if wait > 0 { return "Many accounts were made from where you are. Wait ${in_words(wait)}." }
+    if wait > 0 { return (NO_TRIES, "Many accounts were made from where you are. Wait ${in_words(wait)}.") }
     wait = a.born.take(0, a.now)
     if wait > 0 {
         a.births.give_back(address)
-        return "Many people are making accounts just now. Wait ${in_words(wait)}."
+        return (NO_TRIES, "Many people are making accounts just now. Wait ${in_words(wait)}.")
     }
-    ""
+    (0, "")
 }
+/// `name` without a key: it gets its name later.
 fn Accounts.make(mut a: Accounts, mut store: Store, name: Name, secret: str, key: str) -> (u32, Account) {
     let uid = std.num.max((number_at(store, "accounts/next") ?? 0) + 1, a.desc.first)
     put_number(mut store, "accounts/next", uid)
     put_number(mut store, "accounts/number", (number_at(store, "accounts/number") ?? 0) + 1)
-    put_number(mut store, "name/${name.key}", uid)
+    if !name.key.is_empty() { put_number(mut store, "name/${name.key}", uid) }
     if !key.is_empty() { put_number(mut store, "key/$key", uid) }
     a.counts.made += 1
-    a.news.push("account $uid made: ${name.shown}")
+    if !name.shown.is_empty() { a.news.push("account $uid made: ${name.shown}") }
     (uid, Account { name: name.shown.clone(), made: a.day(), secret: secret.clone(), key: key.clone() })
 }
 
@@ -427,7 +446,7 @@ fn Accounts.make(mut a: Accounts, mut store: Store, name: Name, secret: str, key
 fn Accounts.answers(mut a: Accounts, mut store: Store, desk: LoginDesk) -> Vec<(u64, Verdict)> {
     for d in done_by_now(desk.back) {
         let q = a.waiting.remove(d.conn) ?? continue
-        let v = if q.kind == KIND_KEY { a.key_done(mut store, q, d) } else {
+        let v = if q.kind == KIND_KEY { a.key_done(mut store, q, d) } else if q.kind == KIND_SIGNED { a.note_done(mut store, q, d.good) } else {
             a.sums -= std.num.min(a.sums, 1)
             let n = a.places.get_cloned(q.address) ?? 1
             if n > 1 { a.places.insert(q.address, n - 1) } else { let _ = a.places.remove(q.address) }
@@ -445,21 +464,21 @@ fn done_by_now(back: std.sync.Channel<Done>) -> Vec<Done> {
 fn Accounts.key_done(mut a: Accounts, mut store: Store, q: Asked, d: Done) -> Verdict {
     if !d.good {
         a.counts.wrong += 1
-        return .No("That key does not fit.")
+        return .No(NO_KEY_FITS, "That key does not fit.")
     }
     a.counts.keys += 1
     if number_at(store, "key/${q.key}") is .Some(uid) {
         let x = account_at(store, uid) ?? return a.broken(uid)
         return a.come_in(mut store, uid, x, [], q.extra, false, q.address)
     }
-    if q.name.is_empty() { return .No("There is no account for this key yet: choose a name.") }
+    if q.name.is_empty() { return .No(NO_KEY_ACCOUNT, "There is no account for this key yet: choose a name.") }
     let name = match name_of(q.name) {
         .Ok(n) => n
-        .Err(why) => return .No(why)
+        .Err(why) => return .No(NO_NAME, why)
     }
-    if store.has("name/${name.key}") { return .No("That name is taken.") }
+    if store.has("name/${name.key}") { return .No(NO_NAME_TAKEN, "That name is taken.") }
     let no = a.may_make(store, q.address)
-    if !no.is_empty() { return .No(no) }
+    if !no.1.is_empty() { return .No(no.0, no.1) }
     let (uid, x) = a.make(mut store, name, "", q.key)
     a.come_in(mut store, uid, x, [], q.extra, true, q.address)
 }
@@ -467,23 +486,23 @@ fn Accounts.password_done(mut a: Accounts, mut store: Store, q: Asked, d: Done) 
     let known = number_at(store, "name/${q.name_key}")
     if !d.good {
         a.counts.wrong += 1
-        return .No(if q.kind == KIND_FRESH && known is .Some(_) { "That name is taken." } else { WRONG })
+        return if q.kind == KIND_FRESH && known is .Some(_) { .No(NO_NAME_TAKEN, "That name is taken.") } else { .No(NO_WRONG, WRONG) }
     }
     let ticket_for: u32 = 0
     let x = Account { name: "" }
     if q.make {
         // Somebody may have taken the name while this one was worked out.
-        if known is .Some(_) { return .No("That name is taken.") }
+        if known is .Some(_) { return .No(NO_NAME_TAKEN, "That name is taken.") }
         let no = a.no_room(store)
-        if !no.is_empty() { return .No(no) }
+        if !no.is_empty() { return .No(NO_NEW_ACCOUNT, no) }
         let made = a.make(mut store, Name { shown: q.name.clone(), key: q.name_key.clone() }, d.secret, "")
         ticket_for = made.0
         x = made.1
     } else {
-        ticket_for = known ?? return .No(WRONG)
+        ticket_for = known ?? return .No(NO_WRONG, WRONG)
         x = account_at(store, ticket_for) ?? return a.broken(ticket_for)
         // Right, but for a password that was changed meanwhile.
-        if x.secret != q.secret { return .No(WRONG) }
+        if x.secret != q.secret { return .No(NO_WRONG, WRONG) }
         if !d.secret.is_empty() { x.secret = d.secret.clone() }
         if q.kind == KIND_CHANGE {
             x.tickets = []
@@ -497,13 +516,13 @@ fn Accounts.password_done(mut a: Accounts, mut store: Store, q: Asked, d: Done) 
 }
 fn Accounts.broken(mut a: Accounts, uid: u32) -> Verdict {
     a.news.push("the record of account $uid cannot be read; it is left as it is")
-    .No("Something is wrong with your account. Tell the people who run this server.")
+    .No(NO_RECORD, "Something is wrong with your account. Tell the people who run this server.")
 }
-/// The last step for everybody with an account. `dice`: 32 random bytes for a new ticket, or none.
-fn Accounts.come_in(mut a: Accounts, mut store: Store, uid: u32, move x: Account, dice: [u8], extra: [u8], fresh: bool, address: u64) -> Verdict {
+/// The last step for everybody with an account. `dice`: 32 random bytes for a new ticket, or none. `role`: what a site says; the higher one counts.
+fn Accounts.come_in(mut a: Accounts, mut store: Store, uid: u32, move x: Account, dice: [u8], extra: [u8], fresh: bool, address: u64, role: Role = .Player) -> Verdict {
     if x.banned > a.wall {
         a.counts.banned += 1
-        return .No(banned_words(x.banned, a.wall, x.banned_why))
+        return .No(NO_BANNED, banned_words(x.banned, a.wall, x.banned_why))
     }
     let ticket: Vec<u8> = []
     if dice.len() == 32 {
@@ -519,7 +538,8 @@ fn Accounts.come_in(mut a: Accounts, mut store: Store, uid: u32, move x: Account
     }
     x.seen = a.day()
     keep(mut store, uid, x)
-    .In { who: Login { uid, name: x.name.clone(), fresh, role: Role.parse(x.role) ?? .Player, extra: extra.to_vec() }, ticket }
+    let here_role: Role = Role.parse(x.role) ?? .Player
+    .In { who: Login { uid, name: x.name.clone(), fresh, role: if role_of(role) > role_of(here_role) { role } else { here_role }, extra: extra.to_vec() }, ticket }
 }
 
 /// An address as `ws.address` counts it: 203.0.113.5, or 2001:db8:0:7 for a network of IPv6.
@@ -571,10 +591,13 @@ pub fn give_role(mut store: Store, uid: u32, role: Role) -> bool {
 pub fn account_called(store: Store, name: str) -> Option<u32> {
     match name_of(name) { .Ok(n) => number_at(store, "name/${n.key}"), .Err(_) => .None }
 }
+/// What the account `uid` is called now. None: there is no such account.
+pub fn account_name(store: Store, uid: u32) -> Option<str> { match account_at(store, uid) { .Some(x) => .Some(x.name.clone()), .None => .None } }
 /// Gives an account another password and ends its tickets: for people who forgot theirs, since nobody can be sent a letter here. `salt`: 16
-/// random bytes. False when there is no such account, or the password is a bad one.
+/// random bytes. False when there is no such account, it belongs to the site (`Pass.Signed`), or the password is a bad one.
 pub fn new_password(mut store: Store, d: AccountsDesc, uid: u32, password: str, salt: [u8]) -> bool {
     let x = account_at(store, uid) ?? return false
+    if !x.site.is_empty() { return false }
     if !password_words(x.name, std.bytes.of_str(password)).is_empty() { return false }
     x.secret = hash_of(d, std.bytes.of_str(password), salt) ?? return false
     x.tickets = []

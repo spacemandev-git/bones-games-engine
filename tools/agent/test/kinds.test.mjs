@@ -1,12 +1,14 @@
 // node --test --test-force-exit tools/agent/test/kinds.test.mjs (one alone: --test-name-pattern=race): every game that `bones new` makes passes the playtest as it is, and so does every empty one (--test-name-pattern=empty). No graphics card.
 import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { Session, alive, sleep } from '../core.mjs'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { ROOT, Session, alive, sleep } from '../core.mjs'
 import { build, create, kinds, test as play } from '../build.mjs'
 import { OPS } from '../ops.mjs'
-import { Runs } from '../link.mjs'
+import { Link, Runs, forget, start } from '../link.mjs'
 import { playtest } from '../playtest.mjs'
+import { EV } from '../script.mjs'
 import { scratch, sweep } from './scratch.mjs'
 import { load, compare } from '../png.mjs'
 
@@ -25,6 +27,25 @@ test('a game on the kit shows its title with menus, and its closing screen when 
   const title = await shot({ menus: true, frame: 60 }), entered = await shot({ menus: true, play: 'Enter, wait 1s' }); assert.ok(differ(entered, title) > 0.05, 'with menus the title comes first, and Enter begins the round')
   const lost = await shot({ until: 'lost' }); assert.ok(lost.ok, lost.text); assert.match(lost.text, /^\S+\.png: start_tiles at frame \d+ \(\d+\.\d s\), the round ended: "Lost in the dark, 0 stars"; this is its closing screen, as a player has it$/m)
   assert.ok(differ(lost, entered) > 0.05, 'the closing screen lies over the game')
+})
+test('a picture waits for a line of the log, and says so when none comes', { timeout: 1800000 }, async () => {
+  const ctx = { session: new Session('test-kinds-start_third') }, shot = until => OPS.screenshot.run(ctx, { game: 'start_third', size: '320x180', until, frame: 600 })
+  const r = await shot('log things,'); assert.ok(r.ok, r.text); assert.match(r.text, /^\S+\.png: start_third at frame (\d+) \(\d+\.\d s\), the log says: level: \d+ things, .*\ntick \1 /m)
+  await assert.rejects(() => shot('log no such words'), e => e.refusal && /^a line with "no such words" in the log: that did not happen in 10 s of play/.test(e.message) && /app\.log\(TEXT\)/.test(e.message))
+})
+
+/// What a game asks behind `drawing` it asks in no picture that a tool leaves out: the one in which a key goes down is drawn all the same.
+test('a key that is pressed while no picture is drawn is heard behind `drawing` too', async () => {
+  const g = scratch('heard'), file = join(ROOT, 'games', g, `${g}.blood`), asks = 'if !g.k.drawing() { return }\n', ctx = { session: new Session(`test-${g}`) }
+  try {
+    create(g, 'third', [], [], true); const code = readFileSync(file, 'utf8'); assert.equal(code.split(asks).length, 2)
+    writeFileSync(file, code.replace(asks, `${asks}    if g.k.app.input.hit(13) { g.heard += 1 }\n    g.k.agent.note("heard", "\${g.heard}")\n`).replace(/^(pub struct Game \{\n)/m, '$1    heard: u32 = 0\n'))
+    const p = start(ctx.session, g, { exe: await build(ctx, g, false), size: '64x64', paused: true })
+    try {
+      const l = await Link.open(p.r), key = (t, kind) => ({ t, kind, code: 13, x: 0, y: 0 }), s = await l.play([key(41, EV.down), key(44, EV.up), key(61, EV.down), key(64, EV.up)], 90, { draw: 'none' })
+      assert.equal(s.notes.heard, '2')
+    } finally { forget(p.r) }
+  } finally { sweep() }
 })
 
 /// `--empty`: made here, for no folder of games/ has them. All goals are reached, their own tests pass, and the shared world lets a crowd in.
