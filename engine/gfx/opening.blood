@@ -1,0 +1,149 @@
+namespace gfx
+
+// Holes in what stands between the camera and somebody it looks at: the roof over them, the wall before them. Round them a cone opens towards the eye, with a soft edge, and the pixels in it are
+// left out; whatever stands under it, up to the knee, stays, so one sees where the walls are. Only the camera's picture has holes. The shadows stay as they are, and so does the light in the room.
+//
+// Leaving out pixels costs phones the depth test that comes before the shader. So it is done by pipelines of their own, only for models that may open and only where they come near the cone.
+// All of them are made with the first hole. A game that opens nothing has none of this, not in its shaders either.
+
+/// How many holes a picture has at most: as many as fit into one row of the materials, where they travel. Nothing new is bound for them, so they work beside rays too.
+const HOLES: u64 = 4
+const OPENING: str = """
+const OPENS = true;
+/// How far a point is open, 0 to 1. Up to the head the cone begins at the chest, so the wall beside or behind somebody stays; what lies higher, a roof, opens as wide as it may.
+fn hole(h: vec4f, w: vec3f) -> f32 {
+  let chest = h.xyz + vec3f(0, 1, 0); let e = bones_to_eye(chest); let d = w - chest; let s = dot(d, e); let r = min(h.w, max(s, 0.0) * 0.9 + h.w * smoothstep(1.8, 2.4, w.y - h.y));
+  if (r <= 0.0) { return 0.0; }
+  return (1.0 - smoothstep(0.86, 1.0, length(d - e * s) / r)) * smoothstep(0.4, 0.6, w.y - h.y);
+}
+fn opened(w: vec3f, px: vec2f) -> bool {
+  let m = materials[OPENING]; return max(max(hole(m.a, w), hole(m.b, w)), max(hole(m.e, w), hole(m.f, w))) > bones_noise(px);
+}
+"""
+
+/// `row` is that of the materials. `parts` says from which radius on copies of a part open, 0 never, and how high over the feet they must reach, as of the change `seen` of the batch. `pipes` go by `open_key`.
+struct Opening { holes: Vec<math.Vec4> = [], row: u32 = NONE, models: Vec<(u32, f32, f32)> = [], parts: Vec<(f32, f32)> = [], seen: Option<u32> = Option.None, pipes: Vec<(u64, rhi.Pipeline)> = [], shaders: Vec<(u64, rhi.Shader)> = [] }
+
+/// Opens what hides somebody whose feet are at `at` from the camera, up to `radius` metres round them, in this picture: say it in every one, before `upload`, for up to four of them. Only models
+/// open that `may_open` has named.
+pub fn Batch.open(mut b: Batch, at: math.Vec3, radius: f32) {
+    if radius <= 0.0 || b.opening.holes.len() >= HOLES { return }
+    if b.opening.row == NONE { b.opening.row = b.rows_for(1) }
+    b.opening.holes.push(at.extend(radius))
+}
+/// Whether this picture has a hole.
+pub fn Batch.opens(b: Batch) -> bool { !b.opening.holes.is_empty() }
+/// Names the models that open, roofs, walls, trees and not the ground, each with the radius of its smallest copy that does, above 0, and with how high it must reach over
+/// somebody's feet for that: a sword that somebody carries should not open, nor a floor or a bench. They replace those named before.
+pub fn Batch.may_open(mut b: Batch, move models: Vec<(u32, f32, f32)>) {
+    b.opening.models = models
+    b.opening.seen = .None
+}
+/// How far a hole for somebody at `at` opens the point `w`, 0 to 1, seen from a camera that lies `way` from them, one metre long. The same as `hole` in the shader.
+pub fn open_at(at: math.Vec3, radius: f32, way: math.Vec3, w: math.Vec3) -> f32 {
+    let d = w.sub(at.add(math.Vec3.Y))
+    let s = d.dot(way)
+    let r = radius.min(s.max(0.0) * 0.9 + radius * std.f32.smoothstep(1.8, 2.4, w.y - at.y))
+    if r <= 0.0 { return 0.0 }
+    std.f32.smoothstep(0.0, 1.0, (1.0 - d.sub(way.scale(s)).length() / r) / 0.14) * std.f32.smoothstep(0.4, 0.6, w.y - at.y)
+}
+/// The way from somebody's chest to the eye, and how far it is.
+fn View.back_from(v: View, at: math.Vec3) -> (math.Vec3, f32) {
+    let chest = at.add(math.Vec3.Y)
+    if v.even > 0.0 { return (v.planes[4].truncate().normalize_or_zero().scale(-1.0), v.ahead(chest)) }
+    let way = v.eye.sub(chest)
+    (way.normalize_or_zero(), way.length())
+}
+fn Batch.may_be_open(b: Batch, part: u32) -> bool { part.to_u64() < b.opening.parts.len() && b.opening.parts[part.to_u64()].0 > 0.0 }
+/// Whether a hole may reach copies of a part in this ball, the largest of which has the radius `most`.
+fn Batch.near_hole(b: Batch, v: View, part: u32, q: Ball, most: f32) -> bool {
+    if v.lamp || v.ortho || !b.may_be_open(part) || most < b.opening.parts[part.to_u64()].0 { return false }
+    let half = b.parts[part.to_u64()].half
+    let up = if half.length() > 0.0 { (half.y / half.length() * q.radius).min(q.radius) } else { q.radius }
+    for h in b.opening.holes {
+        let at = h.truncate()
+        if q.at.y + up < at.y + b.opening.parts[part.to_u64()].1 { continue }
+        let (way, long) = v.back_from(at)
+        let chest = at.add(math.Vec3.Y)
+        let on = chest.add(way.scale(q.at.sub(chest).dot(way).clamp(-h.w, long.max(0.0))))
+        if on.distance(q.at) < q.radius + h.w { return true }
+    }
+    false
+}
+/// Whether the middle of a pane lies in a hole. Glass goes as a whole.
+fn Batch.in_hole(b: Batch, v: Option<View>, g: Pane) -> bool {
+    let .Some(v) = v else { return false }
+    if !b.near_hole(v, g.part, g.ball, g.ball.radius) { return false }
+    b.opening.holes.any { h => open_at(h.truncate(), h.w, v.back_from(h.truncate()).0, g.ball.at) > 0.5 }
+}
+fn open_key(p: Part, pipe: u64) -> u64 { p.tone() + TONES * (if p.paint { 1 } else { 0 } + if pipe == SHAPE || pipe == INK { 2 } else { 0 } + if p.front { 4 } else { 0 }) }
+/// What draws a part near a hole where another has `pipe`. Without a pipeline of its own for that it is `plain`.
+fn Batch.open_pipe(b: Batch, p: Part, pipe: u64, plain: rhi.Pipeline) -> rhi.Pipeline {
+    // The second pass of what is cut out finds its pixels by their depth.
+    if pipe != 0 && pipe != SHAPE && pipe != INK { return plain }
+    let key = open_key(p, pipe)
+    for q in b.opening.pipes { if q.0 == key { return q.1 } }
+    plain
+}
+/// Sends the holes to the card, and makes the pipelines that they need. After `supply`.
+fn Batch.send_holes(mut b: Batch) needs { rhi.Host } {
+    if b.opening.seen != .Some(b.changed) {
+        b.opening.seen = .Some(b.changed)
+        b.opening.parts = Vec.filled(b.parts.len(), (0.0f32, 0.0f32))
+        for m in b.opening.models.clone() { if m.0.to_u64() < b.models.len() { for i in b.models[m.0.to_u64()].clone() {
+            let p = b.parts[i.to_u64()].clone()
+            if p.stamp == 0 || p.kind != RIGID { continue }
+            b.opening.parts[i.to_u64()] = (m.1, m.2)
+            if p.look < 2 { b.prepare_open(p) }
+        } } }
+    }
+    let row: Vec<f32> = []
+    for i in 0..HOLES {
+        let h = if i < b.opening.holes.len() { b.opening.holes[i] } else { math.Vec4.ZERO }
+        for x in [h.x, h.y, h.z, h.w] { row.push(x) }
+    }
+    rhi.write_f32(b.mat_buf, b.opening.row.to_u64() * 80, row)
+}
+@cold fn Batch.prepare_open(mut b: Batch, p: Part) needs { rhi.Host } {
+    let written = p.paint && p.living
+    let need: Vec<u64> = if p.paint { [0, INK] } else if p.look == 1 { [SHAPE] } else { [0] }
+    for pipe in need {
+        let key = open_key(p, pipe)
+        if b.opening.pipes.any({ q => q.0 == key }) { continue }
+        let kind = key % (TONES * 2)
+        let s = rhi.Shader {}
+        for q in b.opening.shaders { if q.0 == kind { s = q.1 } }
+        if s.id == 0 {
+            // Everything else goes before: until they are made the roof is drawn closed.
+            let whole = if b.extra.is_some() { b.prelude } else { PRELUDE }
+            let tone = p.tone()
+            let own = if p.paint { RICH } else if tone == BARE { "" } else { [MAPS, ALIVE, RICH][tone % LEANT] }
+            let draw = if p.paint { "${BATCH_DRAW}${BATCH_PAINT}${if written { BATCH_WRITTEN } else { "" }}" } else if tone >= LEANT { leant_text() } else { BATCH_DRAW.clone() }
+            s = rhi.shader("//#later\n${whole}${BATCH_IO}${own}const OPENING = ${b.opening.row}u;${OPENING}$draw")
+            b.opening.shaders.push((kind, s))
+        }
+        let (row, ink, shape) = (pipe_row(RIGID, p.tone()), pipe == INK, pipe == SHAPE)
+        let entry = if written { if ink { "fs_written_ink" } else { "fs_written" } } else if ink { "fs_ink" } else if p.paint { "fs_paint" } else if shape { "fs_shape" } else { "fs" }
+        // Far sides are seen through the hole, but for what shows none.
+        let cull: rhi.Cull = if ink { .Front } else if p.front { .Back } else { .None }
+        b.opening.pipes.push((key, rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: if ink { "vs_ink" } else { "vs" }, fs_entry: entry.clone(), layouts: b.scene.clone(), cull, until: b.pipes[row + if ink { INK } else if shape { SHAPE } else if p.paint { PAINT } else { 0 }], depth_format: DEPTH, samples: SAMPLES, alpha_to_coverage: shape, targets: [rhi.Target { format: HDR, mask: if shape { 0 } else { 15 } }], buffers: batch_vertices(false) })))
+    }
+}
+/// Gives back the pipelines: they are made again with the next hole.
+fn Batch.close_holes(mut b: Batch) needs { rhi.Host } {
+    for q in b.opening.pipes { rhi.destroy_pipeline(q.1) }
+    for q in b.opening.shaders { rhi.destroy_shader(q.1) }
+    b.opening.pipes = []
+    b.opening.shaders = []
+    b.opening.seen = .None
+}
+
+test "a hole opens the roof over somebody and the wall before them, not the one behind, nor the floor" {
+    let at = math.Vec3.new(4.0, 0.0, 2.0)
+    // From above and from the south.
+    let way = math.Vec3.new(0.0, 0.8, 0.6)
+    for x in [(0.0f32, 3.0f32, 0.5f32), (0.0, 2.4, 1.5), (0.0, 3.4, -1.0)] { assert open_at(at, 3.0, way, at.add(math.Vec3.new(x.0, x.1, x.2))) > 0.9 }
+    for x in [(0.0f32, 1.7f32, -0.6f32), (0.0, 0.0, 1.0), (0.0, 0.3, 1.0), (6.0, 3.0, 1.0)] { assert open_at(at, 3.0, way, at.add(math.Vec3.new(x.0, x.1, x.2))) == 0.0 }
+    let edge = open_at(at, 3.0, way, at.add(math.Vec3.new(2.8, 3.0, 1.5)))
+    assert edge > 0.0 && edge < 1.0
+}
