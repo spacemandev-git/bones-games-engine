@@ -2,7 +2,7 @@
 import { test } from 'node:test'; import assert from 'node:assert/strict'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'; import { tmpdir } from 'node:os'; import { join, dirname } from 'node:path'
-import { ROOT, sleep } from '../core.mjs'; import { ALONE, about, linked, members, needed, others } from '../alone.mjs'
+import { ROOT, here, sleep } from '../core.mjs'; import { ALONE, about, linked, members, needed, others } from '../alone.mjs'
 
 const temp = f => async () => { const d = mkdtempSync(join(tmpdir(), 'bones-builds-')); try { await f(d) } finally { rmSync(d, { recursive: true, force: true }) } }
 const put = (d, files) => { for (const [n, t] of Object.entries(files)) { mkdirSync(dirname(join(d, n)), { recursive: true }); writeFileSync(join(d, n), t); if (t.startsWith('#!')) chmodSync(join(d, n), 0o755) } }
@@ -107,4 +107,14 @@ test('a build stopped by a package it does not need is done without that one, an
   // What the compiler said is told also when the helper itself cannot run.
   put(d, { 'games/mine/mine.blood': 'one' }); renameSync(join(d, 'package.json'), join(d, 'away')); r = run('check', 'games/mine'); assert.equal(r.status, 3); assert.match(r.stderr, /rejected syntax_error: x at games\/zz_bad/); renameSync(join(d, 'away'), join(d, 'package.json'))
   rmSync(join(d, 'games/zz_bad'), { recursive: true }); r = run('build', 'mine.main'); assert.equal(r.status, 0); assert.equal(r.ran, 1); assert.equal(r.stderr, ''); assert.deepEqual(readdirSync(`${d}/tmp`).flatMap(n => readdirSync(`${d}/tmp/${n}`)).filter(n => n.startsWith('told')), [])
+}))
+
+test('a session is still there when the shell forgot its name, and two assistants in one are told', temp(d => {
+  const said = [], T = 1e12, as = (id, name, t = T) => { said.length = 0; return here({ CLAUDE_CODE_SESSION_ID: id, BONES_SESSION: name }, d, x => said.push(x), t) }
+  assert.equal(as('a'), 'main'); assert.equal(as('a', 'lamps'), 'lamps'); assert.equal(as('a'), 'lamps'); assert.deepEqual(said, [])
+  // Another one is not led into it, and both hear of it when they meet, by name or in main.
+  assert.equal(as('b'), 'main'); assert.match(said[0], /^note: another assistant works in session main of this checkout too \(1 min ago\)/); assert.equal(as('b', 'lamps', T + 6e5), 'lamps'); assert.match(said[0], /session lamps .*\(10 min ago\).*BONES_SESSION=NAME/)
+  // Who has several is not guessed for, and what was hours ago does not count.
+  assert.equal(as('a', 'props'), 'props'); assert.deepEqual(said, []); assert.equal(as('a'), 'main'); assert.match(said[0], /^note: BONES_SESSION is not set, and you have used lamps, props here: this is session main/)
+  assert.equal(as('a', '', T + 9e6), 'main'); assert.deepEqual(said, []); assert.equal(as('c', '../x'), '../x'); assert.ok(!existsSync(join(d, '../x'))); assert.ok(!readFileSync(join(d, 'main/by.json'), 'utf8').includes('"a"'))
 }))
