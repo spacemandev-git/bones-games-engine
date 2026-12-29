@@ -29,7 +29,7 @@ await Promise.all([1, 2, 3].map(next))
 // A scene that names its first house changes no code, only the list of parts. The game must be linked again for it. The same shows whether a part is asked for in a way that
 // the linker can answer: Blood keeps a function that only one of its objects calls inside that object, where held/PART.o never comes in its place.
 /** The games of the second half, each with the parts it is built without and the word for them. Two lanes, each with a store and a folder of its own; a game stays in one, and is built whole only once there. */
-const PARTS = { start_tiles: [['scenes', 'scenes']], starter: [['facets', 'facets']], start_third: [['beings', 'beings']], start_side: [['houses castles', 'houses'], ['takes', 'takes'], ['woods', 'plants'], ['space', 'space']],
+const PARTS = { start_tiles: [['scenes', 'scenes']], starter: [['facets', 'facets']], start_third: [['tuning link', 'tuning'], ['beings', 'beings']], start_side: [['houses castles', 'houses'], ['takes', 'takes'], ['woods', 'plants'], ['space', 'space']],
   start_boat: [['making dressing', 'making'], ['dressing', 'dressing']], gltf_demo: [['packs', 'packs'], ['obj ply', 'obj']] }
 const gone = async (lane, todo) => { const env = { ...process.env, BONES_THREADS: '0', BONES_STORE: `parts-${lane}` }, out = `build/test/size/parts-${lane}`; let last = null
   /** The program as it is built with these settings, or null. No two builds after one another in this folder may be the same: then an old file came back. */

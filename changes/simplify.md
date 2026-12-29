@@ -1,6 +1,7 @@
 ### Changed
 - A fresh copy of Bones is 50 MB smaller, and the install lines say `git clone --depth 1`: 70 MB to fetch in place of 420. `git fetch --unshallow` brings the history. Pictures and measurements of the notes and the finished trials of `tools/research` lie under the tag v0.9.0.
 - [docs/PERFORMANCE.md](docs/PERFORMANCE.md) and [docs/WINDOWS.md](docs/WINDOWS.md) hold today's numbers and the advice, half as long. The record of older versions stays at v0.9.0, and both pages link to it.
+- Browser builds for players leave out what edits a running scene, unless the game itself calls `Level.edit` or `Level.open_with`: 83 kB less, 36 with gzip, in every `kit` game with a scene. `BONES_WITH=tuning tools/build-web.sh GAME` keeps it. Variants of `agent.variant` are in builds with the tool link only (`BONES_AGENT=1`); a game that edits its scene for a variant calls the new `Level.open_varied`.
 
 ### Removed
 - `rhi.Plat` and `rhi.Net`, the names from before 0.5: write `plat.Plat` and `plat.Net`, and name `plat` among the `deps`.
