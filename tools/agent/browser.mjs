@@ -1,6 +1,6 @@
 // The browser half of a playtest. The simulation is the same to the bit in a native and in a browser build, so the browser
 // is not explored again: it repeats what was played natively and must end up in the same states at every step.
-import { start, Link, Runs, forget, wholeLog, remedy, loggedOnPage } from './link.mjs'
+import { start, ahead, Link, Runs, forget, wholeLog, remedy, loggedOnPage } from './link.mjs'
 import { troubles } from './shaders.mjs'
 import { mistakes, problems } from './told.mjs'
 import { EV, compile, KEYS, keyName, shown } from './script.mjs'
@@ -20,9 +20,12 @@ export function difference(web, native) {
   for (const [k, v] of parts(native)) if (JSON.stringify(a.get(k)) !== JSON.stringify(v)) return `${k} is ${say(a.get(k))} in the browser and ${say(v)} natively`
   return null
 }
+const host = (w, web) => [w.session, w.game, { exe: w.exe, web: web && w.web, size: SIZE, env: w.env, paused: true, idle: 600, lazy: true, blind: !web }]
+/// Has the two pages that `browse` wants load already.
+export const pages = w => { for (let i = 0; i < 2; i++) ahead(...host(w, true)) }
 /// One game from its first tick: `events` in the order they happen, a state every `piece` ticks. `real` sends keys through the page itself.
 async function record(w, web, events, ticks, piece, { real = false, draw = 'none' } = {}) {
-  const p = start(w.session, w.game, { exe: w.exe, web: web && w.web, size: SIZE, env: w.env, paused: true, idle: 600, lazy: true, blind: !web }), states = [], times = [], lit = real ? [] : shown(events); w.runs.add(p.r)
+  const p = start(...host(w, web)), states = [], times = [], lit = real ? [] : shown(events); w.runs.add(p.r)
   try {
     const l = await Link.open(p.r, { dead: () => p.code !== undefined })
     for (const at of [...new Set([0, ...events.map(e => e.t), ...lit.flat(), ...Array.from({ length: Math.ceil(ticks / piece) }, (_, i) => i * piece)])].filter(t => t < ticks).sort((a, b) => a - b).map((t, i, all) => [t, all[i + 1] ?? ticks])) {

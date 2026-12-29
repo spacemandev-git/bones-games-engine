@@ -57,6 +57,14 @@ const mine = new Set(); process.on('exit', () => { for (const r of mine) forget(
 /// Where a native run leaves its shaders when it is started with `shaders`.
 export const shaderFile = r => join(r.dir, 'shaders')
 export function start(session, game, o) {
+  const early = shelf.get(wordsOf(session, game, o))?.shift(); return early && early.code === undefined ? early : begin(session, game, o)
+}
+// Runs that were begun before anybody wanted them.
+const shelf = new Map(), wordsOf = (session, game, o) => JSON.stringify([session.dir, game, o])
+/// Begins a run that will be wanted soon and takes its time to load: `start` with the same words hands it out. End with `unwanted`, which ends what nobody took.
+export function ahead(session, game, o) { const k = wordsOf(session, game, o); if (!shelf.has(k)) shelf.set(k, []); shelf.get(k).push(begin(session, game, o)) }
+export function unwanted(session) { for (const [k, l] of shelf) if (JSON.parse(k)[0] === session.dir) { shelf.delete(k); for (const p of l) forget(p.r) } }
+function begin(session, game, o) {
   const id = `${game}-${randomBytes(3).toString('hex')}`, dir = mkdtempSync(join(tmpdir(), 'bones-')), token = randomBytes(24).toString('hex'), sock = sockOf(dir), log = session.path('logs', id + '.log'), save = session.path('save', id, 'x').slice(0, -2)
   mkdirSync(save, { recursive: true }); const assets = o.assets ?? join(ROOT, 'games', game, 'assets')
   const set = { ...o.env, ...(o.size ? { BONES_SIZE: o.size } : {}), ...(o.headless !== false ? { BONES_HEADLESS: '1' } : {}), ...(o.paused ? { BONES_PAUSED: '1' } : {}), ...(o.lazy ? { BONES_LAZY: '1' } : {}), ...(o.blind ? { BONES_DRAW: '0' } : {}), ...(o.frames ? { BONES_FRAMES: String(o.frames) } : {}) }
