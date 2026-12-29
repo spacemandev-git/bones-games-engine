@@ -8,7 +8,7 @@ import { members, needed } from './alone.mjs'; import { sources } from '../wasm/
 import { signature } from './docs.mjs'
 import { near, named } from './api.mjs'
 import { tuneScene, tuneStarter } from './gameplay.mjs'
-import { writeEmpty } from './empty.mjs'
+import { onMoon, writeEmpty } from './empty.mjs'
 import { habit, like } from './habits.mjs'
 
 const BLOOD = join(ROOT, 'tools/blood')
@@ -210,12 +210,12 @@ export function kindOf(words) {
   if (!hits.length) throw new Refusal(`there is no kind "${words}"`, `pick one of:\n${Object.entries(kinds()).map(([k, t]) => `  ${k}: ${t}`).join('\n')}`)
   return hits.sort((a, b) => b.length - a.length)[0]
 }
-/// Copies games/start_KIND, or without a kind games/starter with engine/agent wired in, under a new name. `empty`: a game of that kind with nothing in it yet; `walk`: 'click' for a shared world without keys.
-export function create(name, kind, settings = [], lighting = [], empty = false, walk) {
+/// Copies games/start_KIND, or without a kind games/starter with engine/agent wired in, under a new name. `empty`: a game of that kind with nothing in it yet; `walk`: 'click' for a shared world without keys; `moon`: that empty game lies on a moon.
+export function create(name, kind, settings = [], lighting = [], empty = false, walk, moon = false) {
   if (typeof name !== 'string' || !/^[a-z][a-z0-9_]{1,30}$/.test(name)) throw new Refusal(`"${name}" cannot be a game name`, 'use small letters, digits and _, starting with a letter')
   if (existsSync(join(ROOT, 'games', name)) || existsSync(join(ROOT, 'engine', name)) || existsSync(join(ROOT, 'organs', name)) || ['math', 'image', 'std', 'main'].includes(name)) throw new Refusal(`the name "${name}" is taken`, `pick another; games: ${games().join(', ')}`)
   const to = join(ROOT, 'games', name)
-  if (empty) { writeEmpty(to, name, kindOf(kind), t => tuneScene(t, lighting), walk); return rel(to) }
+  if (empty) { writeEmpty(to, name, kindOf(kind), t => tuneScene(moon ? onMoon(t) : t, lighting), walk); return rel(to) }
   if (kind !== undefined) {
     const old = 'start_' + kindOf(kind), word = new RegExp(`\\b${old}(?=\\b|_tests\\b)`, 'g')
     const source = settings.length && tuneStarter(readFileSync(join(ROOT, 'games', old, old + '.blood'), 'utf8'), settings)
