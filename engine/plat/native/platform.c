@@ -201,7 +201,18 @@ static void uncover(void) { static int k; if (!covered) return; const int wait =
 // the desktop, or it calls the game "not responding"; and who closes the window means it. So whatever `init` asks for on its way, pipelines and files, looks at the events, 20 times a second at most.
 // They stay in their row for `poll`, but for the wish to leave: then the game ends at once. It has not begun, so there is nothing to save.
 static int begun; // the game has shown a picture of its own
-static void stir(void) { static uint64_t last; if (begun || !win || headless || PHONE || !SDL_IsMainThread()) return; uint64_t now = SDL_GetTicks(); if (now - last < 50) return; last = now;
+// Meanwhile a drop walks along a bone (engine/rhi/native/waiting.h), 12 pictures a second at most and never for more than a twenty-fifth of the time, so that no start gets longer for it. How much there is to make nobody
+// knows here: the share comes from how much was made. A start of a third of a second shows none of it.
+static size_t asset_path(char *o, size_t cap, const uint8_t *p, size_t n, int local);
+static int (*card_wait)(float share, float density, const uint8_t *own, int w, int h); static char waits_for[256] = "bones"; static int makings;
+void bones_plat_card_wait(int (*wait)(float, float, const uint8_t *, int, int)) { card_wait = wait; }
+void bones_plat_waiting(const uint8_t *p, size_t n) { if (n < sizeof waits_for) { memcpy(waits_for, p, n); waits_for[n] = 0; } }
+static void wait_on(uint64_t now) { static uint64_t since, due; if (!since) since = now; if (!card_wait || now - since < 350 || now < due) return; const uint64_t t = SDL_GetTicksNS(); int on = 0;
+  if (!strcmp(waits_for, "bones")) on = card_wait(.95f * (1 - SDL_expf(-(float)makings / 70)), SDL_GetWindowPixelDensity(win), NULL, 0, 0);
+  else if (*waits_for && strcmp(waits_for, "none")) { char f[2048]; asset_path(f, sizeof f, (const uint8_t *)waits_for, strlen(waits_for), 0); SDL_Surface *a = SDL_LoadPNG(f), *b = a ? SDL_ConvertSurface(a, SDL_PIXELFORMAT_RGBA32) : NULL; SDL_DestroySurface(a);
+    if (b && b->pitch == b->w * 4) card_wait(0, SDL_GetWindowPixelDensity(win), b->pixels, b->w, b->h); else fprintf(stderr, "[bones] App.loading: %s is no PNG that can be read\n", f); SDL_DestroySurface(b); }
+  const uint64_t took = (SDL_GetTicksNS() - t) / 1000000; if (!on) card_wait = NULL; due = now + (took > 3 ? took * 25 : 80); }
+static void stir(void) { static uint64_t last; if (begun || !win || headless || PHONE || !SDL_IsMainThread()) return; makings++; uint64_t now = SDL_GetTicks(); if (now - last < 50) return; last = now; wait_on(now);
   SDL_PumpEvents(); if (SDL_HasEvent(SDL_EVENT_QUIT)) { fflush(NULL); _Exit(0); } }
 void bones_plat_making(void) { built = fresh = 1; stir(); }
 uint32_t bones_plat_loading(uint32_t first) { unseen = first == 2; stir(); return 0; } // pipelines are made at once here

@@ -50,7 +50,8 @@ void *__wrap_dlsym(void *lib, const char *name) { void *p = __real_dlsym(lib, na
 static void *write_down(void *u) {
   (void)u; pthread_mutex_lock(&writing); pthread_mutex_lock(&one); Device d = owner; Cache c = cache; pthread_mutex_unlock(&one);
   int32_t (*get)(Device, Cache, size_t *, void *) = c ? (int32_t (*)(Device, Cache, size_t *, void *))of_device(d, "vkGetPipelineCacheData") : NULL; size_t n = 0; uint8_t *b = NULL; char f[1024], part[1024];
-  if (get && !get(d, c, &n, NULL) && n && n <= MOST && (b = malloc(n)) && !get(d, c, &n, b) && path(f, sizeof f, "") && path(part, sizeof part, ".part")) {
+  for (int i = 0, r = 5; get && r == 5 && i < 9; i++) { free(b); b = NULL; if (get(d, c, &n, NULL) || !n || (n += n / 4) > MOST || !(b = malloc(n))) break; if ((r = get(d, c, &n, b))) { free(b); b = NULL; } } // others may add to it meanwhile
+  if (b && path(f, sizeof f, "") && path(part, sizeof part, ".part")) {
     uint64_t head[2] = { n, sum(b, n) }; FILE *h = fopen(part, "wb"); int well = h && fwrite(head, sizeof head, 1, h) == 1 && fwrite(b, 1, n, h) == n; if (h && fclose(h)) well = 0; if (!well || rename(part, f)) unlink(part); }
   if (path(f, sizeof f, ".tried")) unlink(f);
   free(b); pthread_mutex_unlock(&writing); return NULL; }

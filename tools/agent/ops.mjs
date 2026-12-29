@@ -3,7 +3,7 @@
 import { writeFileSync, readFileSync, rmSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'; import { pathToFileURL } from 'node:url'
 import { ENGINE, HOME, ROOT, Refusal, real, nearest, game, games, pkg, packages, summary, hasAgent, mute, settings, inside, output, rel, lock, busy, gpuBusy, exec, alive, sleep } from './core.mjs'
-import { start, ahead, loaded, forget, Runs, Link, using, readLog, wholeLog, logged, shaderFile, reason, progress, starting, teller, tier } from './link.mjs'
+import { start, ahead, unwanted, loaded, forget, Runs, Link, using, readLog, wholeLog, logged, shaderFile, reason, progress, starting, teller, tier } from './link.mjs'
 import { compile, EV, fromFile, isFile, toFile, keyName, HELP, PAD_NUMBERS, LOOK } from './script.mjs'
 import * as blood from './build.mjs'
 import { search } from './docs.mjs'
@@ -368,21 +368,21 @@ export const OPS = {
       game(a.game); const lines = [], head = t => t.split('\n')[0], left = step => { const all = ['check', 'tests', 'playtest', 'picture'], rest = all.slice(all.indexOf(step) + 1); return rest.length ? `\nnot run: ${rest.join(', ')}` : '' }
       // What does not need each other runs side by side: while the game is checked its tests are built, and the programs to play it with. Whoever finds a fault first ends the rest; the check has the first word.
       let tried = false; const over = new AbortController(), signal = AbortSignal.any([over.signal, ctx.signal].filter(Boolean)), quick = { ...ctx, signal, quick: !a.full, tried: () => { tried = true } }, begin = f => { const p = f(); p.catch(() => {}); return p }
-      const stop = (step, e) => { over.abort(); if (!e.refusal) throw e; return { ok: false, text: [`FAIL ${a.game}: ${step}`, ...lines, `${step}: ${e.message}`].join('\n') + left(step) } }
+      const stop = (step, e) => { over.abort(); unwanted(ctx.session); if (!e.refusal) throw e; return { ok: false, text: [`FAIL ${a.game}: ${step}`, ...lines, `${step}: ${e.message}`].join('\n') + left(step) } }
       if (PAGES) lines.push('on Windows playtest and picture are of the browser build: tools cannot play a native game there')
       const checked = begin(() => OPS.check.run({ ...ctx, signal }, { game: a.game })), tested = begin(() => blood.test({ ...ctx, signal }, pkg(a.game)))
       if (!PAGES && (!a.web || hasAgent(a.game))) begin(() => target(quick, a.game, false)); if (a.web) begin(() => target(quick, a.game, true))
       // The picture is of the end of the best run, a third of a second before its last frame: in that frame a round that was won is over, and for tools the next has begun. It is taken as soon as that run is known.
       let s, at; const film = best => { at = best?.frames > 40 ? best.frames - 20 : best?.frames; s = begin(() => OPS.screenshot.run(quick, { game: a.game, web: a.web, ...(at ? { script: best.replay, frame: at, env: best.env } : {}) })) }
-      // Its game loads while the way is looked for. A page would draw on while it waits, and what moves with each drawn frame, as clouds do, would stand elsewhere in the picture: so it does not play its first tick yet.
-      const soon = env => { target(quick, a.game, a.web).then(t => ahead(ctx.session, a.game, paused({ ...t, size: sized(), env: settings(a.game, env), shaders: true }), !a.web)).catch(() => {}) }
+      // Its game loads while the way is looked for.
+      const soon = env => { target(quick, a.game, a.web).then(t => signal.aborted || ahead(ctx.session, a.game, paused({ ...t, size: sized(), env: settings(a.game, env), shaders: true }), true)).catch(() => {}) }
       const played = begin(() => OPS.playtest.run({ ...quick, best: film, soon }, { game: a.game, play: a.play, web: a.web, full: a.full }))
       try { lines.push('check: ' + (await checked).text.replace(/^ok: /, '')) } catch (e) { return stop('check', e) }
       let some = false; try { const t = await tested; some = /^not judged/m.test(t); lines.push('tests: ' + (/has no tests yet/.test(t) ? `none yet; a first one goes into games/${a.game}/${a.game}_tests.blood` : t.replace(/^ok: /, ''))) } catch (e) { return stop('tests', e) }
       // Played to its goals, where the game names any.
       let p = null, wrong = []; try { p = await played } catch (e) { if (!e.refusal || !/cannot be playtested/.test(e.message)) return stop('playtest', e); lines.push('playtest: left out, ' + head(e.message).replace(/^.*cannot be playtested: /, '')) }
       if (p) { const t = p.text.split('\n'), tail = t.findIndex(l => l.startsWith('best run: ')); if (p.ok) lines.push(`playtest: ${t[1]}`, ...t.slice(tail + 1)); else { wrong.push('playtest'); lines.push(...t.map((l, i) => i ? l : `playtest: ${l}`)) } }
-      if (!s) film(p); try { s = await s } catch (e) { return stop('picture', e) }
+      if (!s) film(p); try { s = await s } catch (e) { return stop('picture', e) } unwanted(ctx.session)
       if (s.ok) lines.push(`picture: ${head(s.text)}${at ? ', a moment before the end of the best run' : ''}`, ...(s.state?.notes?.interface ?? '').split('; ').filter(p => / overlap by /.test(p)).map(p => `on the screen: ${p}`)); else { wrong.push('picture'); lines.push(...s.text.split('\n').map((l, i) => i ? l : `picture: ${l}`)) }
       // The best run shows winning only; and a finished game is for a person.
       if (!wrong.length) { const st = s.state, value = Object.keys(st?.values ?? {}).find(k => !/ distance$|^autopilot$/.test(k)), ends = st?.notes?.['last round'] || st?.commands?.['menu over'], more = [ends && 'won', ends && value && `"${value} changes"`, '"NAME < 3"', '"goal NAME"', !ends && value && '"time >= 30"'].filter(Boolean).join(', ')
@@ -395,7 +395,7 @@ export const OPS = {
     args: { game: GAME, strategy: { type: 'string', choices: ['all', 'seek', 'climb', 'monkey', 'scripted'], about: 'all (default); seek walks to markers, climb searches at random for shorter distances, monkey presses anything, scripted only plays the input' }, play: PLAY, script: SCRIPT, seconds: { type: 'number', about: 'game time to try each goal for, default 60' }, spike: { type: 'number', about: 'a frame slower than this many ms is a spike, default 25' }, web: { type: 'boolean', about: 'also in the browser build: every control with real keys and pad, the best run, page and GPU errors' }, draw: DRAW, pad: { type: 'boolean', about: 'plays on a gamepad instead of the keys' }, paths: { type: 'boolean', about: 'also write where the player went in every run, as text' }, full: { type: 'boolean', about: 'looks for a way anew, though the one that won last time still wins' }, env: ENV },
     run: async (ctx, a) => {
       game(a.game); { const m = mute(a.game); if (m) throw new Refusal(`${a.game} cannot be playtested: ${m[0]}`, `${m[1]}. The playtester wants player, control, goal and marker, too. Without them: bones screenshot ${a.game} --play "hold W 1s"`) } if (a.strategy === 'scripted' && a.play === undefined && a.script === undefined) throw new Refusal('the scripted strategy needs play or script'); const env = settings(a.game, a.env); if (a.play !== undefined && a.script !== undefined) throw new Refusal('give play or script, not both')
-      const { web } = a.web ? await target(ctx, a.game, true) : {}, { exe } = PAGES ? {} : await target(ctx, a.game, false), r = await playtest(ctx, a.game, { exe, web, again: !a.full, draw: a.draw, pad: a.pad, paths: a.paths, env, strategy: a.strategy, seconds: range(a.seconds ?? 60, 5, 600, 'seconds'), spike: a.spike, script: a.script !== undefined ? readText(a.script) : a.play }); return { ok: r.ok, text: r.text, images: r.images.slice(0, 6), replay: r.replay, frames: r.frames }
+      const paged = a.web && target(ctx, a.game, true).then(t => t.web), web = PAGES ? await paged : paged || undefined; web?.catch?.(() => {}); const { exe } = PAGES ? {} : await target(ctx, a.game, false), r = await playtest(ctx, a.game, { exe, web, again: !a.full, draw: a.draw, pad: a.pad, paths: a.paths, env, strategy: a.strategy, seconds: range(a.seconds ?? 60, 5, 600, 'seconds'), spike: a.spike, script: a.script !== undefined ? readText(a.script) : a.play }); return { ok: r.ok, text: r.text, images: r.images.slice(0, 6), replay: r.replay, frames: r.frames }
     }
   },
   record: {
