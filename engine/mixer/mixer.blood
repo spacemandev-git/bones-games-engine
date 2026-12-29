@@ -46,7 +46,7 @@ const RECENT: u64 = 4096
 }
 
 @derive(Copy, Eq) enum Source { Clip, Stream, Motor, Music }
-struct Stored { name: str, l: Samples = Samples {}, r: Samples = Samples {}, frames: u64 = 0, rate: u32 = 48000, loop_start: u64 = 0, loop_end: u64 = 0, loud: f32 = 0.2, stream: bool = false, bytes: Vec<u8> = [], track: Track = Track {}, origin: Origin = Origin {}, work: Vec<Making> = [], takes: Vec<u64> = [], last: u64 = 0, begun: Vec<Begun> = [], again: Vec<Recipe> = [], used: u64 = 0 }
+struct Stored { name: str, l: Samples = Samples {}, r: Samples = Samples {}, frames: u64 = 0, rate: u32 = 48000, loop_start: u64 = 0, loop_end: u64 = 0, loud: f32 = 0.2, stream: bool = false, bytes: Vec<u8> = [], track: Track = Track {}, origin: Origin = Origin {}, work: Vec<Making> = [], takes: Vec<u64> = [], last: u64 = 0, begun: Vec<Begun> = [], again: Vec<Recipe> = [], used: u64 = 0, told: Vec<Told> = [] }
 /// One of the sounds that `Play.most` counts: its voice, the moment it begins, and how loud it was at the ears then.
 @derive(Copy) struct Begun { v: Voice, at: u64, level: f32 }
 /// Loops this long are let go of when nobody has played them for `Mixer.forget`: 4 s are 400 kB a side.
@@ -182,6 +182,10 @@ pub struct Mixer {
     deaf: bool = false
     /// Sounds whose samples are not there yet, in the order in which they came.
     todo: Vec<u64> = []
+    /// Recordings whose lips are still to be worked out.
+    listens: Vec<u64> = []
+    /// Samples that lie ready for the loudspeakers and have not been heard yet.
+    lead: u32 = 0
     /// Set by `pump`: what is not there yet may come late, instead of holding everybody up.
     patient: bool = false
     /// The sound that `tidy` looks at next, and the chance that picks versions.
@@ -366,17 +370,24 @@ fn stored(move c: Clip, move l: Samples, move r: Samples) -> Stored {
 pub fn Mixer.play_once(mut m: Mixer, move c: Clip, p: Play) -> Voice {
     let s = m.add(move c)
     if s.id == 0 { return Voice {} }
+    let only = m.only_once(s)
+    m.play(only, p)
+}
+/// The sound that was added last, in the place of one that was needed only once and is over.
+fn Mixer.only_once(mut m: Mixer, s: Sound) -> Sound {
     let k = s.id.to_u64()
     for i in m.once { if !m.sound_busy(i) {
         // Swap it into the free place, so handles from `add` stay what they are.
-        m.sounds[i] = m.sounds.pop() catch { NotFound => return Voice {} }
-        return m.play(Sound { id: i.to_u32() }, p)
+        m.sounds[i] = m.sounds.pop() catch { NotFound => return s }
+        // What was there is heard no further.
+        m.listens = [if j == k { i } else { j } for j in m.listens if j != i]
+        return Sound { id: i.to_u32() }
     } }
     m.once.push(k)
-    m.play(s, p)
+    s
 }
 fn Mixer.sound_busy(m: Mixer, k: u64) -> bool {
-    for s in m.slots { if s.on && s.source == .Clip && s.index == k { return true } }
+    for s in m.slots { if s.on && (s.source == .Clip && s.index == k || s.source == .Stream && m.streams[s.index].sound == k) { return true } }
     false
 }
 /// Keeps a recipe for playing. Its samples are made behind the pictures, a little in every `pump`, those that somebody plays first. A sound that
@@ -449,6 +460,7 @@ fn Mixer.go(mut m: Mixer, most: u64) -> bool {
     if next is .None {
         for fresh in [true, false] { for k in 0..m.players.len() { if m.players[k].left > 0 && (m.players[k].turn == 0) == fresh && m.player_busy(k) { return m.players[k].go(most) } } }
     }
+    if next is .None && m.hear_on(most) { return true }
     let k = if next is .Some(i) { i } else if m.todo.is_empty() { return false } else { m.todo[0] }
     if m.sounds[k].work[0].ready(most) { m.make(k) }
     true
@@ -1237,6 +1249,7 @@ pub fn Mixer.pump(mut m: Mixer, dt: f32) needs { plat.Plat } {
         m.mix(mut v)
     }
     if !unheard || tool { plat.Plat.audio_push(v) }
+    m.lead = if unheard { 0 } else { t.queued + want.to_u32() }
     m.part_with_guests()
 }
 fn Mixer.part_with_guests(mut m: Mixer) {
