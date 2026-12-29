@@ -38,7 +38,7 @@ Without `kit`: `Telemetry.open(TELLS, "my_game")` once, `asks()` and `answer(yes
 | Nobody takes it | again after 10, 20 and 40 seconds, or later if the site asks (`Retry-After`). After three lost letters a game is quiet until its next start; a server goes on |
 | A value | 64 bytes, a name 48, a line 8 facts. Never put in what a player typed |
 | Silent | without a window, for tools, and while `hush(true)`: replays, films, ticks that are played again |
-| In a browser build | 109 KB, 40 with gzip, in a small 3D page; less where the game has more. Nothing in a game without `tells` ([`held`](../held/README.md)) |
+| In a browser build | 109 KB, 40 with gzip, in a small 3D page; less where the game has more. Less than 2 KB in a game with `kit` and without `tells` ([`held`](../held/README.md)) |
 
 - What waits leaves when the page is hidden, the app goes to the background or the game ends, and once a minute before that. The last letter is a good try and no promise: a system may end an app without a word, and Firefox was seen to drop it when a tab is closed.
 - In a browser the Collector has to allow the page (CORS: `Content-Type`, and `Access-Control-Expose-Headers: Retry-After`). Let that hold for a while (`Access-Control-Max-Age: 7200`), or a page that closes has no time to ask first.
