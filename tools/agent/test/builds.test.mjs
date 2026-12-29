@@ -139,3 +139,12 @@ test('a session is still there when the shell forgot its name, and two assistant
   assert.equal(as('a', 'props'), 'props'); assert.deepEqual(said, []); assert.equal(as('a'), 'main'); assert.match(said[0], /^note: BONES_SESSION is not set, and you have used lamps, props here: this is session main/)
   assert.equal(as('a', '', T + 9e6), 'main'); assert.deepEqual(said, []); assert.equal(as('c', '../x'), '../x'); assert.ok(!existsSync(join(d, '../x'))); assert.ok(!readFileSync(join(d, 'main/by.json'), 'utf8').includes('"a"'))
 }))
+test('a build for players refuses a Clang or a linker that makes wrong code, says which it found, and takes every other', temp(d => {
+  const said = (clang, ld) => { put(d, { clang: `#!/bin/sh\necho '${clang}'\n`, 'wasm-ld': `#!/bin/sh\necho '${ld}'\n` }); const at = f => join(d, f).replaceAll('\\', '/')
+    // No such game: what is not refused ends one step later.
+    const r = spawnSync('sh', ['tools/build-web.sh', 'no_such_game', at('out')], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, BLOOD_CC: at('clang'), BONES_WASM_LD: at('wasm-ld') } }); assert.notEqual(r.status, 0); return r.stderr }
+  const good = ['clang version 23.1.8 (https://github.com/llvm/llvm-project 0a)', 'LLD 23.1.8 (https://github.com/llvm/llvm-project 0a)']
+  for (const [bad, n] of [['clang version 23.1.7 (https://github.com/llvm/llvm-project 0a)', '23.1.7'], ['Ubuntu clang version 23.1.0', '23.1.0']]) assert.match(said(bad, good[1]), new RegExp(`clang is version ${n}, .* 23\\.1\\.8 or newer: `))
+  assert.match(said(good[0], 'Homebrew LLD 23.1.2 (compatible with GNU linkers)'), /wasm-ld is version 23\.1\.2, /)
+  for (const [c, l] of [good, ['clang version 22.1.7', 'LLD 24.1.0'], ['clang version 23.1.10', 'LLD 23.1.10'], ['Apple clang version 23.1.5 (clang-2315)', good[1]]]) { const t = said(c, l); assert.doesNotMatch(t, /wrong code/); assert.match(t, /no_such_game/) }
+}))

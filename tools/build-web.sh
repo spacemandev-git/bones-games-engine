@@ -11,6 +11,13 @@ if [ "${2:-}" = --quick ]; then
   case "$#:${3:-}" in 2:|3:--threads) exec node tools/wasm/quick.mjs "$@" ;; *) echo "usage: tools/build-web.sh GAME --quick [--threads]" >&2; exit 2 ;; esac
 fi
 [ "$#" -le 2 ] || { echo "usage: tools/build-web.sh GAME [DIR] or GAME --quick [--threads]" >&2; exit 2; }
+# Clang 23.1.0 to 23.1.7 can make wrong code of a loop at -O2 and -O3. Blood makes a game's code with clang, and the linker works it over once more. A quick build stays below, at -O1.
+# Apple counts otherwise, and Blood does not take its clang for browsers.
+for c in "${BLOOD_CC:-clang}" "${BONES_WASM_LD:-wasm-ld}"; do
+  v=$("$c" --version 2>/dev/null | grep -v '^Apple' | grep -oE '(clang version|LLD) 23\.1\.[0-7]([^0-9]|$)' | grep -oE '23\.1\.[0-7]') || continue
+  case "$(uname -s)" in MINGW* | MSYS*) from="MSYS2 has them, see docs/WINDOWS.md" ;; Darwin) from="brew upgrade llvm lld" ;; *) from="https://github.com/llvm/llvm-project/releases has them" ;; esac
+  echo "$c is version $v, which can make wrong code of a game's loops. Take Clang and LLD 23.1.8 or newer: $from." >&2; exit 1
+done
 node tools/web-settings.mjs "$g"
 o=${2:-build/web/$g}; mkdir -p "$o" build/web; threads=; rm -f "$o/game.wasm" "$o/game.threads.wasm" # the second was a file of its own up to 0.9
 BONES_SOUGHT="$PWD/build/web/sought.$$"; export BONES_SOUGHT

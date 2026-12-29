@@ -1,0 +1,2 @@
+### Changed
+- Browser builds for players refuse Clang and LLD 23.1.0 to 23.1.7, which can make wrong code of a loop. Take 23.1.8 or newer: `brew upgrade llvm lld` on a Mac, the [release of LLVM](https://github.com/llvm/llvm-project/releases) on Linux, MSYS2 on Windows (`docs/WINDOWS.md`). Then build and publish your game once more, if it was built with one of those. Builds with `--quick` take any version.
