@@ -76,7 +76,7 @@ function begin(session, game, o) {
   env.BONES_MEASURING = '1'  // whoever starts it has waited
   if (o.web || !o.plain) Object.assign(env, { BONES_LINK: sock, BONES_LINK_TOKEN: token })
   let cmd = o.exe, args = o.args ?? []
-  if (o.web) { cmd = process.execPath; args = [join(ROOT, 'tools/agent/web-host.mjs')]; env.BONES_WEB = JSON.stringify({ dir: o.web, set: { ...set, ...(hasAgent(game) && !o.plain ? { BONES_LINK: '1', BONES_LINK_IDLE: '0' } : {}) }, size: o.size || '1280x720', script: o.script }) }
+  if (o.web) { cmd = process.execPath; args = [join(ROOT, 'tools/agent/web-host.mjs')]; env.BONES_WEB = JSON.stringify({ dir: o.web, set: { ...set, ...(hasAgent(game) && !o.plain ? { BONES_LINK: '1', BONES_LINK_IDLE: '0' } : {}) }, size: o.size || '1280x720', script: o.script, assets, library: realpathSync(join(ROOT, 'library')) }) }
   else { Object.assign(env, set, { BONES_SAVE: save, BONES_LINK_IDLE: String(o.idle ?? 900) }); if (existsSync(assets)) env.BONES_ASSETS = assets; if (o.shaders) env.BONES_SHADERS = shaderFile({ dir }); if (o.script) env.BONES_SCRIPT = o.script; if (o.shot) env.BONES_SHOT = o.shot }
   // In a simulator the game is no child of ours: its own files, saves and size stay, and settings reach it under the name that simctl hands on.
   if (o.child) { cmd = o.child.cmd; args = o.child.args; for (const k of ['BONES_ASSETS', 'BONES_SAVE']) delete env[k]; for (const k of Object.keys(env)) if (/^BONES_/.test(k)) env['SIMCTL_CHILD_' + k] = env[k]; Object.assign(env, o.child.env) }
