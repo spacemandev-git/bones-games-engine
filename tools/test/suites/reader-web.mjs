@@ -1,0 +1,1 @@
+export default { run: ['node', 'tools/test/reader-web.mjs'], of: ['engine/rhi/web/host.js', 'tools/test/reader-web.mjs'], reads: ['tools/browser.mjs', 'tools/test/suites/reader-web.mjs'], guess: 5, card: true }

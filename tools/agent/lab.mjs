@@ -47,7 +47,8 @@ class Host {
   best(base) { let b = -1; this.saves.forEach((s, i) => { if (s.t <= base.t && (b < 0 || s.t > this.saves[b].t) && s.past === past(base.events, s.t)) b = i }); return b }
   async save(h) {
     const text = past(h.events, h.t); if (this.saves.some(s => s.t === h.t && s.past === text)) return
-    let i = this.saves.length; if (i >= KEEP) { i = 1; for (let k = 2; k < KEEP; k++) if (this.saves[k].used < this.saves[i].used) i = k }
+    // A copy is a whole game, of a large land a hundred megabytes: where memory runs short the oldest makes room.
+    const n = this.saves.length; let i = n; if (n >= KEEP || n > 1 && process.platform === 'linux' && freemem() < 3e9) { i = 1; for (let k = 2; k < n; k++) if (this.saves[k].used < this.saves[i].used) i = k }
     await this.link.ask('save ' + i); this.saves[i] = { t: h.t, past: text, used: ++this.used }
   }
   end() { this.link?.close(); this.w.runs.delete(this.p.r); this.w.lab.all.delete(this); this.w.leave ? this.w.leave(this.p.r) : forget(this.p.r) }
