@@ -11,6 +11,7 @@ import { compile, fromFile, isFile, toFile, keyName, padName, EV, chunks, shown 
 import { Lab, Run, EVERY, PAD, AXIS, SIZE, released, onPad } from './lab.mjs'
 import { suspicious, load, save, sheet } from './png.mjs'
 import { browse } from './browser.mjs'
+import { dull, dullText } from './dull.mjs'
 
 /// The random search for one goal ends after this many ms.
 const SEARCH = 60000
@@ -582,6 +583,8 @@ export async function playtest(ctx, g, o = {}) {
     const broken = w.findings.some(f => f.kind === 'crash'), final = w.findings.find(f => f.kind === 'crash')?.history ?? pilot.run?.history ?? base, ended = !broken && pilot.run && proof(pilot.run.state); if (!broken && pilot.run) { try { await pilot.run.keep(); await pilot.run.step(60) } catch {} } pilot.run?.close()
     const best = { events: final.events.filter(e => e.t <= final.t), t: final.t }, won = names.length > 0 && missed.length === 0
     if (strategies.has('monkey')) { say('random input'); const rounds = [[base, 1], [base, 2], ...(won || broken ? [] : [[best, 3]])]; await pool(rounds, 3, ([h, seed]) => monkey(w, h, model, seed, (o.monkey ?? 20) * 60, won && h === best)) }
+    // What makes a game dull is told beside the answer, once it can be won.
+    let plays = []; if (won && sure && !w.findings.length && !o.script && !zero.shared) { say('how it plays'); try { plays = await dull(w, { base, model, best, won: best.t - base.t }) } catch (e) { if (!e.crash) throw e } }
     // A control that did nothing at the start gets more chances along the way: beside things, in the air, while moving.
     const quiet = model.controls.filter(c => !c.alive), dead = []
     if (quiet.length && broken) facts.push(`not judged because of the crash: ${quiet.map(c => c.name).join(', ')}`)
@@ -648,7 +651,7 @@ export async function playtest(ctx, g, o = {}) {
     if (!names.length) facts.push(declaring(g))
     const found = w.findings, traced = w.paths && ctx.session.path('playtest', `${g}-paths.txt`); if (traced) writeFileSync(traced, pathsText(g, w, zero, done, missed, found))
     for (const r of w.runs) mistakes(wholeLog(r), w.wrong); const n = w.wrong.size, many = [found.length && `${found.length} finding${found.length > 1 ? 's' : ''}`, n && `${n} mistake${n > 1 ? 's' : ''}`].filter(Boolean).join(' and ')
-    const text = `${many ? `FAIL ${g}: ${many}` : `PASS ${g}`}\n${facts.join('; ')}\n` + found.map((f, i) => `${i + 1}. ${f.kind.toUpperCase()} at ${secs(f.history.t)}: ${f.text}${f.more ? ` (${f.more} more)` : ''}\n   hint: ${f.hint}\n   replay: bones play ${g} --script ${rel(f.script)} --frame ${f.history.t}${f.web ? ' --web' : ''}${env}${f.picture ? `\n   picture: ${rel(f.picture)}` : ''}`).join('\n') + (found.length ? '\n' : '') + `best run: ${rel(replay)}${best?.t ? ` (to its end: bones play ${g} --script ${rel(replay)} --frame ${best.t})` : ''}${traced ? `\npaths: ${rel(traced)}` : ''}${w.said ?? ''}${problems(w.wrong)}`
+    const text = `${many ? `FAIL ${g}: ${many}` : `PASS ${g}`}\n${facts.join('; ')}\n` + found.map((f, i) => `${i + 1}. ${f.kind.toUpperCase()} at ${secs(f.history.t)}: ${f.text}${f.more ? ` (${f.more} more)` : ''}\n   hint: ${f.hint}\n   replay: bones play ${g} --script ${rel(f.script)} --frame ${f.history.t}${f.web ? ' --web' : ''}${env}${f.picture ? `\n   picture: ${rel(f.picture)}` : ''}`).join('\n') + (found.length ? '\n' : '') + `best run: ${rel(replay)}${best?.t ? ` (to its end: bones play ${g} --script ${rel(replay)} --frame ${best.t})` : ''}${traced ? `\npaths: ${rel(traced)}` : ''}${many ? '' : dullText(plays)}${w.said ?? ''}${problems(w.wrong)}`
     return { ok: !found.length && !n, text, images: images.filter(Boolean), findings: found, done, missed, laps, replay: rel(replay), frames: best?.t ?? 0 }
   } catch (e) {
     // Stopped by a time limit or by hand: what is known by now is worth having.

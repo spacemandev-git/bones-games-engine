@@ -8,12 +8,12 @@ const HERE = join(ROOT, 'tools/agent/empty')
 const LEVELS = ['gen', 'scene', 'seed', 'sprite']
 /// Which texts a kind is made of, and packages beyond those every game gets.
 const KINDS = {
-  first: { main: 'hero', scene: 'hero' }, third: { main: 'hero', scene: 'hero' }, side: { main: 'hero', scene: 'hero' }, top: { main: 'hero', scene: 'hero' }, click: { main: 'hero', scene: 'hero' },
-  race: { main: 'drive', scene: 'drive', what: 'A car' }, boat: { main: 'drive', scene: 'drive', what: 'A boat' }, flight: { main: 'drive', scene: 'drive', what: 'An aeroplane' },
+  first: { main: 'hero', scene: 'hero', tests: 'hero_tests' }, third: { main: 'hero', scene: 'hero', tests: 'hero_tests' }, side: { main: 'hero', scene: 'hero', tests: 'hero_tests' }, top: { main: 'hero', scene: 'hero', tests: 'hero_tests' }, click: { main: 'hero', scene: 'hero', tests: 'hero_tests' },
+  race: { main: 'drive', scene: 'drive', tests: 'drive_tests', what: 'A car' }, boat: { main: 'drive', scene: 'drive', tests: 'drive_tests', what: 'A boat' }, flight: { main: 'drive', scene: 'drive', tests: 'drive_tests', what: 'An aeroplane' },
   split: { main: 'split', scene: 'hero' },
   coop: { main: 'together', scene: 'hero', files: ['together_rules', 'body'], tests: 'together_tests', net: true, what: 'two' }, party: { main: 'together', scene: 'hero', files: ['together_rules', 'body'], tests: 'together_tests', net: true, what: 'up to eight' },
   world: { main: 'world', scene: 'hero', files: ['world_rules', 'world_link', 'world_server', 'body'], tests: 'world_tests', net: true, serves: true },
-  blocks: { main: 'blocks', works: ['voxel'] }, tiles: { main: 'tiles', plain: ['sprite'] },
+  blocks: { main: 'blocks', works: ['voxel'] }, tiles: { main: 'tiles', tests: 'hero_tests', plain: ['sprite'] },
   rogue: { main: 'levels', level: 'rogue', tests: 'levels_tests', plain: LEVELS, reads: true }, platform: { main: 'levels', level: 'platform', tests: 'levels_tests', plain: LEVELS, reads: true },
 }
 const WORKS = ['kit', 'phys', 'anim', 'cast', 'figure', 'logic', 'par'], PLAIN = ['agent', 'app', 'geo', 'gfx', 'input', 'mixer', 'seq', 'sky', 'ui', 'vehicle', 'vfx'], OUTSIDE = ['plat', 'rhi']

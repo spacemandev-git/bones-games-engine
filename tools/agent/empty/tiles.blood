@@ -1,6 +1,7 @@
-/// NAME: an empty game, wired and running. A hero on a map of squares gathers points before the time is up. Make it yours, from the top down.
+/// NAME: an empty game, wired and running. A hero on a map of squares carries points home, and a shade comes after it. Make it yours, from the top down.
 /// - Its name, its music: `init`. Title, pause and settings are there already.
-/// - The rules: `Round.tick`. They draw nothing, so a test can play them. What they call won or lost ends the game.
+/// - The rules: `Round.tick`. They draw nothing, so a test can play them. What they call won or lost ends the game. Yours may be quite others; what a player
+///   needs stays: a goal, a choice, somebody against you, a rise, an answer to every press, a reason to play again. `bones guide play` tells how.
 /// - A thing on the map: a letter in `MAP`, its picture in `init`, and what it does in `Game.step`, 60 times a second.
 /// - A button: `k.bind` in `init`, then `k.actions.pressed("name")`; the mouse: `k.clicked()`. A sound: `k.sound` from words, then `k.hear`.
 /// - Chance: `logic.Rng.new(k.seed, "loot")` in a field of `Game`, never the clock. The seed is new at every start, and 1 for tools, so that they see the same game twice.
@@ -9,7 +10,7 @@
 /// - Seen from the side with jumps: `sprite.Walker`. Isometric: `.Diamond` in place of `.Square`. Pictures from files: put hero.png into assets/.
 namespace NAME
 
-/// `#` wall, `.` ground, `*` a point, `@` where the hero begins.
+/// `#` wall, `.` ground, `*` a point, `@` home, where the hero begins.
 const MAP: str = """
 ########################
 #......*...............#
@@ -31,14 +32,24 @@ const WALK: f32 = 5.0
 const CELL: f32 = 16.0
 
 @derive(Copy, Eq) pub enum End { Open, Won, Lost }
-/// The rules: `need` points within `left` seconds.
-@derive(Copy) pub struct Round { pub need: u32, pub left: f32 = 90.0, pub points: u32 = 0 }
-/// One tick of 1/60 second in which the player found this many points.
-pub fn Round.tick(mut r: Round, found: u32) -> End {
-    r.points += found
+/// The rules: bring `need` points home within `left` seconds. The choice: a load counts by its square, five at once 25 and one by one 5, but whoever carries much is hunted faster.
+@derive(Copy) pub struct Round { pub need: u32, pub left: f32 = 90.0, pub load: u32 = 0, pub home: u32 = 0, pub score: u32 = 0, pub hearts: u32 = 3 }
+/// One tick of 1/60 second: how many points were found, whether the hero is at home, whether the shade has caught it.
+pub fn Round.tick(mut r: Round, found: u32, at_home: bool, caught: bool) -> End {
     r.left = (r.left - kit.TICK).max(0.0)
-    if r.points >= r.need { .Won } else if r.left == 0.0 { .Lost } else { .Open }
+    r.load += found
+    if at_home {
+        r.score += r.load * r.load
+        r.home += r.load
+        r.load = 0
+    }
+    if caught && r.hearts > 0 { r.hearts -= 1 }
+    if r.home >= r.need { .Won } else if r.left == 0.0 || r.hearts == 0 { .Lost } else { .Open }
 }
+/// Cells a second of the shade; the hero runs 5. It rises with the load, and as the time goes.
+pub fn Round.hunt(r: Round) -> f32 { 1.2 + r.load.to_f32() * 0.5 + (90.0 - r.left) / 60.0 }
+/// What is kept between visits: the number to beat.
+@derive(logic.State) pub struct Best { pub score: u32 = 0 }
 
 pub struct Game {
     pub k: kit.Kit
@@ -53,17 +64,27 @@ pub struct Game {
     paint: sprite.Painter
     hero: u32
     point: u32
+    best: Best = Best {}
+    base: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+    /// The shade: where it is and was a tick ago. It floats over walls; who walks round them asks `map.path`.
+    shade: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+    old: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+    dark: u32
+    luck: logic.Rng
+    /// The tester walks straight on and cannot flee: with CALM=1 nothing catches it.
+    calm: bool
 }
 
 pub fn init() -> Game needs { rhi.Host, plat.Plat } {
-    let k = kit.Kit.open(kit.KitDesc { title: "TITLE", tagline: "Gather all points before the time is up", assets: "games/NAME/assets", sky: false, mouse_look: false })
+    let k = kit.Kit.open(kit.KitDesc { title: "TITLE", tagline: "Bring all points home before the shade gets you", assets: "games/NAME/assets", sky: false, mouse_look: false, song: .Some(mixer.SongDesc { mood: .Mystery }) })
     k.quality.flat()
     k.ready()
-    k.sound("point", "coin")
+    for s in [("point", "coin"), ("home", "powerup"), ("caught", "punch"), ("near", "growl")] { k.sound(s.0, s.1) }
     let b = sprite.Batch.new()
     // Pictures from text: a letter is a colour, a dot is nothing.
     let hero = b.sheet.add(sprite.Art.from_text(["....hhhh....", "...hhhhhh...", "...hsssss...", "...sksskss..", "...ssssss...", "....ssss....", "..rrrrrrrr..", ".srrrrrrrrs.", ".s.rrrrrr.s.", "...bbbbbb...", "...bb..bb...", "...kk..kk..."], [("h", 0x4a2f22), ("s", 0xe9b48c), ("k", 0x2a2430), ("r", 0xd9542f), ("b", 0x34507a)]))
     let point = b.sheet.add(sprite.Art.from_text(["..yyyy..", ".ywyyyy.", "ywyyyyyo", "yyyyyyyo", "yyyyyyyo", "yyyyyyoo", ".yyyyoo.", "..oooo.."], [("y", 0xffd257), ("w", 0xfff6cf), ("o", 0xd99a2b)]))
+    let dark = b.sheet.add(sprite.Art.from_text(["..dddddd..", ".dddddddd.", "dddddddddd", "ddeddddedd", "ddeeddeedd", "dddddddddd", "dddddddddd", "dddddddddd", "dd.dddd.dd", "d...dd...d"], [("d", 0x241a33), ("e", 0xff5a7a)]))
     let rows = MAP.trim().split("\n")
     let map = sprite.Tiles.new(rows[0].len().to_i32(), rows.len().to_i32(), .Square, CELL, CELL)
     let grass: Vec<u32> = [b.sheet.add(ground(n)) for n in 0..4i32]
@@ -71,7 +92,9 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat } {
     let wall = map.add(sprite.Kind { cells: [b.sheet.add(stone())], solid: .Full, cost: 0.0 })
     map.fill_text(rows, [(".", ground), ("*", ground), ("@", ground), ("#", wall)])
     let bounds = ui.rect(0.0, 0.0, map.w.to_f32() * CELL, map.h.to_f32() * CELL)
-    let g = Game { k, map, batch: b, paint: sprite.Painter.new(), hero, point }
+    let best = Best {}
+    let _ = logic.load("best", mut best)
+    let g = Game { luck: logic.Rng.new(k.seed, "shade"), calm: app.env("CALM") is .Some(_), best, k, map, batch: b, paint: sprite.Painter.new(), hero, point, dark }
     // The picture shows nothing beyond the map.
     g.camera.bounds = bounds
     g.restart()
@@ -91,24 +114,36 @@ fn stone() -> sprite.Art {
 }
 /// A new round: everything back to where the map has it.
 fn Game.restart(mut g: Game) {
+    g.grow()
+    g.at = g.base
+    g.was = g.at
+    g.camera.x = g.at.x * CELL
+    g.camera.y = g.at.y * CELL
+    // Three times all of them: they grow again when the last is home, and by then the shade is faster.
+    g.round = Round { need: g.points.len().to_u32() * 3 }
+    g.lurk()
+}
+/// Points and home, as the map has them.
+fn Game.grow(mut g: Game) {
     g.points = []
     let rows = MAP.trim().split("\n")
     for j in 0..rows.len() { for i in 0..rows[j].len() {
         let at = math.Vec2.new(i.to_f32() + 0.5, j.to_f32() + 0.5)
         if rows[j].byte(i) == '*' { g.points.push(at) }
-        if rows[j].byte(i) == '@' { g.at = at }
+        if rows[j].byte(i) == '@' { g.base = at }
     } }
-    g.was = g.at
-    g.camera.x = g.at.x * CELL
-    g.camera.y = g.at.y * CELL
-    g.round = Round { need: g.points.len().to_u32() }
+}
+/// The shade begins at the far edge, each time elsewhere.
+fn Game.lurk(mut g: Game) {
+    g.shade = math.Vec2.new(g.map.w.to_f32() - 2.0, g.luck.range(1.0, g.map.h.to_f32() - 2.0))
+    g.old = g.shade
 }
 /// Is there room for the hero?
 fn Game.free(g: Game, x: f32, y: f32) -> bool {
     for q in [(-0.3f32, -0.1f32), (0.3, -0.1), (-0.3, 0.4), (0.3, 0.4)] { if !g.map.walkable((x + q.0).floor().to_i32(), (y + q.1).floor().to_i32()) { return false } }
     true
 }
-fn Game.step(mut g: Game) {
+fn Game.step(mut g: Game) needs { plat.Plat } {
     if g.k.ticks == 1 { g.restart() }
     g.was = g.at
     // Up on the stick is up on the map, where y grows downwards.
@@ -121,28 +156,60 @@ fn Game.step(mut g: Game) {
     g.points.retain { p => p.distance(at) > 0.8 }
     let found = (before - g.points.len()).to_u32()
     if found > 0 { g.k.hear("point") }
-    g.camera.follow(at.x * CELL, at.y * CELL, 5.0, kit.TICK)
-    g.tell()
-    let rows = [ui.Score { label: "Points", value: "${g.round.points + found} / ${g.round.need}" }, ui.Score { label: "Time left", value: "${g.round.left.to_u32()} s" }]
-    match g.round.tick(found) {
-        .Won => g.k.over("You found them all", if g.round.left > 45.0 { 3 } else { 2 }, rows)
-        .Lost => g.k.over("The time is up", 0, rows)
-        .Open => {}
+    let at_home = at.distance(g.base) < 1.0
+    if at_home && g.round.load > 0 { g.k.hear("home") }
+    let to = at.sub(g.shade)
+    g.old = g.shade
+    g.shade = g.shade.add(to.normalize_or_zero().scale(g.round.hunt() * kit.TICK))
+    // The nearer it is, the more the music drives.
+    g.k.intensity(1.0 - to.length() / 9.0)
+    if to.length() > 4.0 && at.distance(g.shade) <= 4.0 { g.k.hear("near") }
+    let caught = to.length() < 0.8 && !g.calm
+    if caught {
+        g.k.hear("caught")
+        g.camera.kick(0.7)
+        g.lurk()
     }
+    g.camera.follow(at.x * CELL, at.y * CELL, 5.0, kit.TICK)
+    let end = g.round.tick(found, at_home, caught)
+    g.tell(end == .Won)
+    if end == .Open {
+        if at_home && g.points.is_empty() { g.grow() }
+        return
+    }
+    let top = g.round.score > g.best.score
+    if top && end == .Won {
+        g.best.score = g.round.score
+        let _ = logic.save("best", g.best, 1)
+    }
+    let rows = [ui.Score { label: "Score", value: "${g.round.score}", best: top && end == .Won }, ui.Score { label: "Best", value: "${g.best.score}" }]
+    // One sentence says why it ended, and what to try next.
+    let why = if end == .Won { ("All home", "Five in one load count 25, one by one 5.") } else if g.round.hearts == 0 { ("Caught", "The more you carry, the faster it comes.") } else { ("The time is up", "Carry more at once.") }
+    g.k.ended(why.0, why.1, end == .Won, rows)
 }
 /// What tools and the playtester see: where the hero is, where it must go, and whether that is done.
-fn Game.tell(mut g: Game) {
+fn Game.tell(mut g: Game, won: bool) {
     g.k.agent.player(math.Vec3.new(g.at.x, 0.0, g.at.y), 0.0)
-    for p in g.points { g.k.agent.marker("all points", math.Vec3.new(p.x, 0.0, p.y)) }
-    g.k.agent.probe("all points distance", g.points.len().to_f32())
-    g.k.agent.goal("all points", g.points.is_empty())
+    // The nearest point, then home.
+    let next = g.base
+    for p in g.points { if next == g.base || p.distance(g.at) < next.distance(g.at) { next = p } }
+    g.k.agent.marker("won", math.Vec3.new(next.x, 0.0, next.y))
+    g.k.agent.goal("won", won)
 }
 /// What stands on the picture while one plays.
 fn Game.hud(mut g: Game) {
-    g.k.ui.open("count", ui.Area { anchor: .TopLeft, dx: 22.0, dy: g.k.corner(), gap: 4.0 })
-    g.k.ui.scene_text("${g.round.points} / ${g.round.need}", 30.0)
-    g.k.ui.scene_text("${g.round.left.ceil().to_u32()} s", 20.0)
+    g.k.hearts(g.round.hearts, 3)
+    g.k.caption("${g.round.left.ceil().to_u32()} s")
+    g.k.ui.open("count", ui.Area { anchor: .TopLeft, dx: 22.0, dy: g.k.corner() + 48.0, gap: 4.0 })
+    g.k.ui.scene_text("${g.round.home} / ${g.round.need} home", 24.0)
+    if g.round.load > 0 { g.k.ui.scene_text("${g.round.load} in hand, worth ${g.round.load * g.round.load}", 20.0) }
     g.k.ui.close()
+    // What to do is told in the game, until it was done once.
+    if g.round.home == 0 {
+        g.k.ui.open("hint", ui.Area { anchor: .Bottom, dy: 60.0 })
+        g.k.ui.scene_text(if g.round.load == 0 { "Gather points and bring them home" } else { "Bring them home, or dare one more: a full load counts most" }, 20.0)
+        g.k.ui.close()
+    }
 }
 
 pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat } {
@@ -155,6 +222,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat } {
     g.batch.rect(ui.rect(view.left, view.top, view.w, view.h), ui.rgb(0x3d4a45), -1, 1.0)
     g.batch.tiles(g.map, 0, false)
     let t = g.k.app.time.to_f32()
+    // Home shines.
+    g.batch.blob(g.base.x * CELL, g.base.y * CELL, 20.0 + (t * 2.0).sin(), ui.rgba(0x7fd6ff, 0.45), 1, 1.0)
     for p in g.points {
         g.batch.blob(p.x * CELL, p.y * CELL + 6.0, 6.0, ui.rgba(0x10201a, 0.5), 1, 1.0)
         g.batch.put(sprite.Sprite { cell: g.point, x: p.x * CELL, y: p.y * CELL + 3.0 + (t * 3.0 + p.x).sin() * 1.5, layer: 2 })
@@ -163,6 +232,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat } {
     let me = g.was.lerp(g.at, g.k.ease()).scale(CELL)
     g.batch.blob(me.x, me.y + 7.0, 8.0, ui.rgba(0x10201a, 0.5), 1, 1.0)
     g.batch.put(sprite.Sprite { cell: g.hero, x: me.x, y: me.y + 8.0, layer: 3 })
+    let foe = g.old.lerp(g.shade, g.k.ease()).scale(CELL)
+    g.batch.put(sprite.Sprite { cell: g.dark, x: foe.x, y: foe.y + 6.0 + (t * 5.0).sin(), layer: 4 })
     if g.k.playing() { g.hud() }
     let cmd = rhi.Cmd.new()
     g.paint.draw(mut g.batch, sprite.Sky {}, mut cmd)
