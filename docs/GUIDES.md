@@ -664,7 +664,7 @@ entity giant at=4000,300,-9000
 2. Try seeds first: each is another world, and one of five is usually the one. Then the kind (`earthlike ocean desert rock ice lava gas toxic`, or `mars`, `saturn` …), then single numbers.
 3. The sun makes the picture: `azimuth` to the side of the planet gives a line between day and night, behind it a glowing rim.
 4. Something small in front gives the size: a ship, a moon, a belt.
-`games/show_space` is a whole game of it with a ship to copy; the recipes `homeworld`, `ringed`, `rocks` and `nebula` do the same from code and tell what a ship hits.
+[`show_space`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.9.0/games/show_space) of 0.9.0 is a whole game of it with a ship to copy; the recipes `homeworld`, `ringed`, `rocks` and `nebula` do the same from code and tell what a ship hits.
 
 ## dungeon
 packages: dungeon
