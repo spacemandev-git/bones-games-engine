@@ -25,13 +25,17 @@ d.solve()                                              // order in which the key
 | Field | | |
 | --- | --- | --- |
 | `rooms` `storeys` | 14, 1 | 3 to 80 over all storeys, 1 to 6 storeys |
-| `plan` | by the seed | the whole level: `ring` `wings` `hub` `court` (a walk round the goal's hall) `hall` (a long one with rooms along it) |
+| `plan` | by the seed | the whole level: `ring` `wings` `hub` `court` (a walk round the goal's hall) `hall` (a long one with rooms along it); with `grand` also `citadel` (a ring round one great hall) `cloister` (round a court) `nave` (a long hall with rooms on both sides) `rotunda` (a round hall with a walk about it) |
+| `grand` | false | round halls and towers, courts open to the sky, galleries over high halls with a stair up, chapels, colonnades, and a great hall as the goal |
 | `locks` | 2 | 0 to 6 keys; one opens all doors of a hall. What cannot be had is told in `d.notes` |
 | `loops` | 0.35 | 0: one way to every room. Above: a way round through entrance and goal, and more the nearer to 1 |
 | `doors` | 0.6 | share of the ways with a door; the others stand open |
 | `danger` `loot` `light` | 0.5, 0.5, 1 | 0..1 |
 
 The seed is one of `engine/seed`: the same recipe gives the same level on every machine and in every browser, and changing one wish leaves the draws of the others alone.
+
+**Grand levels**: "a grand crypt with 14 rooms", or `grand yes` in the text; `tools/bones world many "grand crypt with 14 rooms" --seeds 6` shows six. Rules and maps of your own then ask `Area.round`, `Area.open` (no ceiling; its role is `court`), `Dungeon.decks` (the galleries) and
+`Dungeon.blocks` (what stands lower than a ceiling). With a gate, and in the style `station`, courts are roofed. Walls take a third more triangles, 10 to 33 thousand. Without the word a recipe gives the level that it always gave.
 
 `Look { cut: 1.5, storey: 0 }` draws one storey cut open at 1.5 m, for cameras that look from above. `d.tiles` is the plan on a grid of a metre, for maps, fog of war or your own meshes.
 `games/together/dungeon_tests.blood` wires it to `phys` and `nav`; [`dungeon_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/dungeon_demo) of v0.4.0 is a game in one.

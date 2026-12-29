@@ -406,6 +406,7 @@ const ALIKE = circles(['jump leap hop', 'hurt damage hit harm', 'save store keep
 const purpose = {
   'logic.save': 'save progress slot checkpoint',
   'kit.KitDesc': 'change time of day sun height daylight first person camera orbit view bird eye overhead',
+  'kit.Level.open': 'load a level from its scene file',
   'kit.Chaser.step': 'enemy follows player pursue',
   'kit.Kit.pointer': 'aim with mouse click screen ray',
   'seq.Shake.add': 'shake the camera',
@@ -559,8 +560,8 @@ export function finds(text, limit) {
 }
 /// The operation of `tools/bones` and of the MCP server.
 export const apiOp = {
-  about: 'A map (api kit), a type with its fields, defaults and calls (api kit.Hero), a signature and call (api kit.Hero.step), a field with all its choices (api kit.KitDesc.theme), several names at once (api kit.Hero kit.Level.take ui.Area), or a search by purpose (api --find "shake the camera"). One call is one reading: what games use most is told first. --more is a package with signatures, --all with what only the engine uses.',
-  args: { names: { type: 'string', pos: 0, rest: true, about: 'packages or names, with spaces between; nothing lists the packages' }, find: { type: 'string', many: true, about: 'what it should do, in plain words, such as: draw a line' }, more: { type: 'boolean', about: 'show related fields, defaults, methods and comments' }, all: { type: 'boolean', about: 'the whole list with every comment, and what so far only the engine itself uses' } },
+  about: 'A map (api kit), a type with its fields, defaults and calls (api kit.Hero), a signature and call (api kit.Hero.step), a field with all its choices (api kit.KitDesc.theme), several names at once, or a search by purpose (api --find "shake the camera"). What games use most is told first.',
+  args: { names: { type: 'string', pos: 0, rest: true, about: 'packages or names, with spaces between; nothing lists the packages' }, find: { type: 'string', many: true, about: 'what it should do, in plain words, such as: draw a line' }, more: { type: 'boolean', about: 'a package with signatures, a name with related fields, defaults, methods and comments' }, all: { type: 'boolean', about: 'the whole list with every comment, and what so far only the engine itself uses' } },
   run: (ctx, a) => { if (a.find !== undefined) return { text: finds([a.find, a.names ?? ''].join(' ').slice(0, 300), a.more || a.all ? 12 : 6) }; return { text: api((a.names ?? '').split(/[\s,]+/).filter(Boolean).slice(0, 20), a.all, !!a.more) } }
 }
 // A call in the scope of the signature. These same expressions go in the

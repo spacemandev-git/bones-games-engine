@@ -26,7 +26,7 @@ struct BonesFrame {
   lamp_vp: array<mat4x4f, 24>,
   roof: vec4f, roof_look: vec4f,              // middle x and z, 1 / width, top; 1 / depth, how much roofs keep out, what is more than once the light of the sky, unused
   prev_inv: mat4x4f,                          // undoes prev_vp; only while something looks at the last picture
-  decals: vec4u,                              // decals in view, the row of `bones_clusters` where their lists begin, and the bits of the exposure that `bones_weigh` weighs with
+  decals: vec4u,                              // decals in view, the row of `bones_clusters` where their lists begin, the bits of the exposure that `bones_weigh` weighs with, and 1 while `Environment.cracks` is on
 //#hues
   fog_near: vec4f, fog_far: vec4f,            // colours of thin and of thick fog, near.w = 1 while `Environment.fog_hues` is on
 //#end
@@ -175,6 +175,13 @@ var<private> bones_veiled: bool;
 var<private> bones_far: bool;
 //#end if
 var<private> bones_pixel: vec2f;
+//#cracks
+/// Optional: how open the small relief of a surface lies here, as the maps of a brick or a rock tell it, without any shade on a larger scale. With `Environment.cracks` the
+/// sun then throws small shadows in it. Set before `bones_light`.
+var<private> bones_relief: f32 = 1.0;
+/// How much of the sun gets into it; `bones_light` works it out.
+var<private> bones_crack: f32 = 1.0;
+//#end
 
 fn bones_noise(pixel: vec2f) -> f32 { return fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715))) + bones.look.w); }
 /// Point `i` of `n` spread evenly over a disc, turned by `turn` radians.
@@ -194,7 +201,7 @@ fn bones_sky_irradiance(n: vec3f, world: vec3f) -> vec3f {
 }
 fn bones_sky_reflection(r: vec3f, rough: f32, world: vec3f) -> vec3f { return textureSampleLevel(bones_env, bones_linear, r, rough * 5.0).rgb; }
 ${GI_LIGHT}
-/// Sunlight left by the clouds above a point, 1 without a sky system.
+/// Sunlight left by the clouds above a point, 1 without a sky system. What small relief takes from it is counted here as well, for every light of the sun asks this.
 fn bones_cloud_shadow(world: vec3f) -> f32 {
   var left = 1.0;
 //#clouds
@@ -203,6 +210,9 @@ fn bones_cloud_shadow(world: vec3f) -> f32 {
     let t = pow(max(m.r, 1e-4), saturate((m.g - world.y) / max(m.g - m.b, 1.0))); left = mix(t, bones_sky_k.cloud.w, smoothstep(0.4, 0.5, max(abs(q.x), abs(q.y))));
   }
 //#end
+//#cracks
+  left *= bones_crack;
+//#end
   return left;
 }
 
@@ -210,7 +220,6 @@ fn bones_cloud_shadow(world: vec3f) -> f32 {
 // Each tap is compared with the depth of the surface's own plane at that tap, so wide filters need no large bias.
 fn bones_cascade_tap(c: u32, world: vec3f, normal: vec3f) -> f32 {
   let size = bones.cascade_size[c]; let deep = bones.cascade_depth[c]; let dim = f32(textureDimensions(bones_shadow_map).x); let texel = size / dim; let m = bones.cascade_vp[c];
-  if (SOFTWARE) { let p = m * vec4f(world + normal * texel * 2.5, 1.0); return textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, p.xy * vec2f(0.5, -0.5) + 0.5, c, p.z - texel / deep); }
   let p = m * vec4f(world + normal * texel * 1.5, 1.0); let uv = p.xy * vec2f(0.5, -0.5) + 0.5; let angle = bones_noise(bones_pixel) * 6.2831853; let turn = vec2f(cos(angle), sin(angle));
   let tilt = vec2f(dot(vec3f(m[0].x, m[1].x, m[2].x), normal), -dot(vec3f(m[0].y, m[1].y, m[2].y), normal)) * size * 0.5 / max(-dot(vec3f(m[0].z, m[1].z, m[2].z), normal) * deep, 0.12); let bias = texel * (0.5 + 0.6 * length(tilt));
   var r = 1.6 * texel;  // penumbra radius in metres
@@ -251,8 +260,26 @@ fn bones_shadow_veiled(world: vec3f, n: vec3f) -> f32 {
     + textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, uv + q, c, far + k.y) + textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, uv - q, c, far - k.y));
 }
 //#end if
+//#short
+/// The same with two looks side by side, which the card filters, in the finest map that holds the point. The four look the same way, so where it lies in the first tells for all.
+/// `e` is below 0 where a map holds it, in metres from the rim; behind the far side a map knows nothing of what stands there.
+fn bones_shadow_short(world: vec3f, n: vec3f) -> f32 {
+  let m = bones.cascade_vp[0]; let s = bones.cascade_size; let deep = bones.cascade_depth;
+  let x = dot(vec3f(m[0].x, m[1].x, m[2].x), world) * s.x + vec4f(m[3].x, bones.cascade_vp[1][3].x, bones.cascade_vp[2][3].x, bones.cascade_vp[3][3].x) * s;
+  let y = dot(vec3f(m[0].y, m[1].y, m[2].y), world) * s.x + vec4f(m[3].y, bones.cascade_vp[1][3].y, bones.cascade_vp[2][3].y, bones.cascade_vp[3][3].y) * s;
+  let z = dot(vec3f(m[0].z, m[1].z, m[2].z), world) * deep.x + (vec4f(m[3].z, bones.cascade_vp[1][3].z, bones.cascade_vp[2][3].z, bones.cascade_vp[3][3].z) - 1.0) * deep;
+  let e = max(max(abs(x), abs(y)) - s * 0.97, z + s * 0.015); if (e.w >= 0.0) { return 1.0; } let c = select(select(select(3u, 2u, e.z < 0.0), 1u, e.y < 0.0), 0u, e.x < 0.0);
+  let texel = s[c] / f32(textureDimensions(bones_shadow_map).x); let p = bones.cascade_vp[c] * vec4f(world + n * texel * 1.5, 1.0);
+  let uv = p.xy * vec2f(0.5, -0.5) + 0.5; let z1 = p.z - texel * 0.8 / deep[c]; let aside = vec2f(0.7, 0.4) * texel / s[c];
+  let lit = (textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, uv + aside, c, z1) + textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, uv - aside, c, z1)) * 0.5;
+  return select(lit, mix(lit, 1.0, saturate(max(abs(p.x), abs(p.y)) * 10.0 - 8.7)), c == 3u);
+}
+//#end
 /// How much of the sun reaches a point, 0..1. Soft in proportion to the distance to whatever casts the shadow.
 fn bones_shadow(world: vec3f, n: vec3f) -> f32 {
+//#short
+  if (true) { return bones_shadow_short(world, n); }
+//#end
 //#if bones_veiled
   if (bones_veiled && !SOFTWARE) { return bones_shadow_veiled(world, n); }
 //#end if
@@ -362,6 +389,22 @@ fn bones_in_room(g: BonesLight, world: vec3f) -> bool {
   if (g.kind > 0.5 || g.cone < 4.0) { return true; } let half = floor(g.dir / 1024.0); let d = world - g.pos - (g.dir - half * 1024.0 - 512.0) / 32.0; let c = cos(g.cone - 8.0); let s = sin(g.cone - 8.0);
   return all(abs(vec3f(d.x * c - d.z * s, d.y, d.x * s + d.z * c)) <= half / 32.0);
 }
+/// `bones_lamp` for the short light: what arrives, its angle counted in, and in w how much of it a mirror of no colour would send to the eye.
+fn bones_lamp_short(i: u32, n: vec3f, m: BonesLit, through: f32, world: vec3f) -> vec4f {
+  let d = bones_lights[i].pos - world; let reach = bones_lights[i].range; let r2 = max(dot(d, d), 1e-6); let q = r2 / (reach * reach); if (q >= 1.0) { return vec4f(0); }
+  let l = d * inverseSqrt(r2); let nl = dot(n, l); let front = max(nl, 0.0);
+  // Through a leaf, most of all where the lamp stands behind it. No early end for those that are turned away: it costs a phone more than it saves.
+  let g = max(-dot(m.v, l), 0.0); let g3 = g * g * g; let lit = select((g3 * g3 - nl * 0.75) * through, nl, nl > 0.0);
+  let w = 1.0 - q * q; var k = w * w / max(r2, 0.01) * lit; if (bones_lights[i].kind > 0.5) { k *= bones_rim(bones_lights[i].kind, bones_lights[i].cone, -dot(l, bones_lights[i].dir)); } else if (bones_lights[i].cone > 4.0 && !bones_in_room(bones_lights[i], world)) { return vec4f(0); }
+  // `edge`: how much stronger a lamp shines at a flat angle, as on the ground between it and the eye. Green stands for all three colours.
+  let hh = max(2.0 + 2.0 * dot(m.v, l), 1e-4); let b = max(1.0 - 0.5 * sqrt(hh), 0.0); let b2 = b * b; let edge = 1.0 + (1.0 / max(m.f0.y, 0.01) - 1.0) * b2 * b2 * b;
+  let up = front + m.nv; let a2 = m.a * m.a; let e = 1.0 - min(up * up / hh, 1.0) * (1.0 - a2);
+//#lampshade
+  // Where the processor draws. On a phone no lamp has a map, and to look for one takes three times as long as all the rest.
+  if (SOFTWARE && i < bones.counts.z) { k *= mix(1.0, bones_lamp_shadow(i, world, n, d), bones.lamp_shadow[i].w); }
+//#end
+  return vec4f(bones_lights[i].color * k, select(0.0, a2 * edge / (6.2831853 * e * e * mix(2.0 * front * m.nv, up, m.a) + 1e-5), nl > 0.0));
+}
 fn bones_lamp(i: u32, s: BonesSurface, m: BonesLit, world: vec3f) -> vec3f {
   // Most lights in a cell do not reach this point, so read no more than it takes to find that out.
   let d = bones_lights[i].pos - world; let reach = bones_lights[i].range; let r2 = max(dot(d, d), 1e-6); let q = r2 / (reach * reach); if (q >= 1.0) { return vec3f(0); }
@@ -396,18 +439,45 @@ fn bones_lamps(s: BonesSurface, v: vec3f, world: vec3f) -> vec3f {
 //#end
   return c;
 }
+//#lamplist
+/// The cell that holds a point: where its row in `bones_clusters` begins, how many lamps it has, and the bits of what each of them counts. x is below 0 where all `n` lamps are to be tried.
+fn bones_cell(world: vec3f, n: u32) -> vec4i {
+  let p = bones.vp * vec4f(world, 1.0); if (SOFTWARE || n <= ${FEW}u || p.w <= 0.0 || max(abs(p.x), abs(p.y)) > p.w * 1.01) { return vec4i(-1, 0, i32(n), 0x3f800000); }
+  let t = vec2i(clamp((p.xy / p.w * 0.5 + 0.5) * vec2f(32, 18), vec2f(0), vec2f(31, 17))); let at = vec2i(t.x * 17, bones_slice(p) * 18 + t.y); let head = textureLoad(bones_clusters, at, 0); return vec4i(at, i32(head.x), bitcast<i32>(head.y));
+}
+//#end
+/// The lamps of the short light. Matt and shine are summed up apart and the colours of the surface wait outside, and each lamp's number is looked up for itself: the fewer
+/// numbers the loop holds, the fewer a phone has to put aside. So the weight of a cell with too many lights goes to all of them, not only to those that stand for others.
+fn bones_lamps_short(s: BonesSurface, v: vec3f, world: vec3f) -> vec3f {
+  var n = bones.counts.x; let m = bones_lit(s, v); var even = vec3f(0); var shine = vec3f(0); var gain = 1.0; var through = 0.0;
+//#if .translucency BonesSurface( <BonesSurface
+  through = s.translucency * sqrt(dot(s.albedo, vec3f(0.3333)));
+//#end if
+//#lamplist
+  let cell = bones_cell(world, n); n = u32(cell.z); gain = bitcast<f32>(cell.w);
+//#end
+  for (var j = 0u; j < n; j++) {
+    var i = j;
+//#lamplist
+    if (cell.x >= 0) { let e = textureLoad(bones_clusters, vec2i(cell.x + 1 + i32(j >> 3u), cell.y), 0)[(j >> 1u) & 3u]; i = select(e >> 16u, e & 0xffffu, (j & 1u) == 0u); }
+//#end
+    let g = bones_lamp_short(i, s.normal, m, through, world); even += g.rgb; shine += g.rgb * g.w;
+  } return (m.diffuse * even + m.f0 * shine) * gain;
+}
 fn bones_lamps_near(s: BonesSurface, v: vec3f, world: vec3f) -> vec3f {
+//#short
+  if (true) { return bones_lamps_short(s, v, world); }
+//#end
   var c = vec3f(0); if (bones.counts.x == 0u) { return c; } let m = bones_lit(s, v); var n = bones.counts.x;
 //#lamplist
-  let p = bones.vp * vec4f(world, 1.0); let all = SOFTWARE || n <= ${FEW}u || p.w <= 0.0 || max(abs(p.x), abs(p.y)) > p.w * 1.01; var gain = 1.0; var at = vec2i(0);
-  if (!all) { let t = vec2i(clamp((p.xy / p.w * 0.5 + 0.5) * vec2f(32, 18), vec2f(0), vec2f(31, 17))); at = vec2i(t.x * 17, bones_slice(p) * 18 + t.y); let head = textureLoad(bones_clusters, at, 0); n = head.x; gain = bitcast<f32>(head.y); }
+  let cell = bones_cell(world, n); let all = cell.x < 0; let gain = bitcast<f32>(cell.w); n = u32(cell.z);
   // Eight 16-bit indices to a texel. Each comes to the front of `b` in turn, which is quicker than picking it out.
   var b = vec4u(0);
 //#end
   for (var j = 0u; j < n; j++) {
     var i = j; var share = 1.0;
 //#lamplist
-    if (!all) { if ((j & 7u) == 0u) { b = textureLoad(bones_clusters, vec2i(at.x + 1 + i32(j >> 3u), at.y), 0); } i = b.x & 0xffffu; b = select(b.yzwx, vec4u(b.x >> 16u, b.yzw), (j & 1u) == 0u); }
+    if (!all) { if ((j & 7u) == 0u) { b = textureLoad(bones_clusters, vec2i(cell.x + 1 + i32(j >> 3u), cell.y), 0); } i = b.x & 0xffffu; b = select(b.yzwx, vec4u(b.x >> 16u, b.yzw), (j & 1u) == 0u); }
     // A cell with too many lights counts those it keeps for more.
     if (gain != 1.0 && i >= bones.counts.z) { share = gain * saturate(4.0 - 3.5 * gain * bones_lamp_turn(i)); if (share <= 0.0) { continue; } }
 //#end
@@ -437,7 +507,9 @@ fn bones_ao_seen(world: vec3f) -> f32 {
 /// every place, seen from above; a place shuts out sky when it rises steeply enough over the point.
 fn bones_open_sky(world: vec3f) -> f32 {
   let k = bones.roof_look; if (k.y <= 0.0) { return 1.0; } let p = (world.xz - bones.roof.xy) * bones.roof.z; let rim = saturate((0.5 - max(abs(p.x), abs(p.y))) * 10.0); if (rim <= 0.0) { return 1.0; }
-  if (SOFTWARE) { return 1.0 - k.y * rim * (1.0 - textureSampleCompareLevel(bones_lamp_map, bones_shadow_cmp, p + 0.5, 24, (bones.roof.w - world.y - 0.3) * k.x)); }
+//#short
+  if (true) { return 1.0 - k.y * rim * (1.0 - textureSampleCompareLevel(bones_lamp_map, bones_shadow_cmp, p + 0.5, 24, (bones.roof.w - world.y - 0.3) * k.x)); }
+//#end
   let angle = bones_noise(bones_pixel) * 6.2831853; let turn = vec2f(cos(angle), sin(angle)) * 3.5; var s = 0.0;
   for (var i = 0u; i < 16u; i++) {
     let q = bones_turned(BONES_DISC16[i], turn); s += textureSampleCompareLevel(bones_lamp_map, bones_shadow_cmp, p + q * bones.roof.z + 0.5, 24, (bones.roof.w - world.y - 0.3 - 0.5 * length(q)) * k.x);
@@ -459,36 +531,68 @@ ${DECAL_GROUPS}
 //#decals
 ${DECAL_LIGHT}
 //#end
-/// `bones_light` with what matters most: sun with its shadow, lamps, sky light and one look at the sky's reflection.
-fn bones_light_plain(s: BonesSurface, world: vec3f) -> vec3f {
-  let v = bones_to_eye(world); let sun = bones.sun_dir.xyz; var c = s.emissive; let nl = dot(s.normal, sun);
-  var lit = nl > 0.0; var warm = 1.0;
-//#if .translucency BonesSurface( <BonesSurface
-  lit = lit || s.translucency > 0.0; warm = 1.0 + s.translucency * 0.4;
+/// What surrounds a surface, `amb`, seen through its nap and its coat of lacquer: `around` is the light of the sky on it, `ao` how open it lies, `occ` how much of a mirrored sky reaches it.
+fn bones_coated(s: BonesSurface, v: vec3f, world: vec3f, amb0: vec3f, around: vec3f, ao: f32, occ: f32) -> vec3f {
+  var amb = amb0;
+//#if .sheen BonesSurface( <BonesSurface
+  if (s.sheen > 0.0) { amb += s.sheen * mix(vec3f(1), s.albedo, 0.5) * pow(1.0 - saturate(dot(s.normal, v)), 3.0) * 0.5 * around * ao; }
 //#end if
-  if (bones.sun_dir.w > 0.0 && lit) {
-    var d = vec3f(0); if (nl > 0.0) { d = bones_brdf_front(s, v, sun); }
-//#if .translucency BonesSurface( <BonesSurface
-    if (nl <= 0.0) { d = bones_brdf_through(s, v, sun); }
+//#if .clearcoat BonesSurface( <BonesSurface
+  if (s.clearcoat > 0.0) { let n = bones_coat_n(s); let F = s.clearcoat * (0.04 + 0.96 * pow(1.0 - saturate(dot(n, v)), 5.0)); amb = amb * (1.0 - F) + F * bones_reflection(reflect(-v, n), 0.03, world) * occ; }
 //#end if
-    c += d * bones_shadow(world, select(s.normal, -s.normal, nl < 0.0)) * bones.sun_color.rgb * bones_cloud_shadow(world);
+  return amb;
+}
+/// The short light, for the cards of phones and for the processor: sun with two looks at its shadow, lamps, sky light and one look at the sky's reflection. Nothing looks
+/// at the picture before, so occlusion, contact shadows and mirrors are left out. Lamps come last: what all the rest needs is used up by then, and the loop runs without
+/// putting a number aside. The other way round a phone does that 60 times for each pixel, by Mesa's compiler for Mali.
+fn bones_light_short(s: BonesSurface, world: vec3f) -> vec3f {
+  let v = bones_to_eye(world); var c = s.emissive;
+//#if bones_far_light(
+  if (bones_far) { return c + bones_far_light(s, v, world) + bones_lamps(s, v, world); }
+//#end if
+//#sunlit
+  let sun = bones.sun_dir.xyz; let nl = dot(s.normal, sun);
+  if (bones.sun_dir.w > 0.0) {
+    var d = bones_brdf_front(s, v, sun);
+//#if .translucency BonesSurface( <BonesSurface
+    d += bones_brdf_through(s, v, sun);
+//#end if
+    c += d * bones_shadow(world, select(s.normal, -s.normal, nl < 0.0)) * bones.sun_color.rgb * bones.sun_dir.w * bones_cloud_shadow(world);
   }
-  c += bones_lamps(s, v, world);
-  let nv = saturate(dot(s.normal, v)); let f = (s.ior - 1.0) / (s.ior + 1.0); let f0 = mix(vec3f(f * f), s.albedo, s.metal); let g = 1.0 - s.rough; let b = 1.0 - nv; let edge = b * b * b * b * g * g * 0.6;
-  let around = bones_irradiance(s.normal, world); let seen = bones_reflection(reflect(-v, s.normal), s.rough, world); let open = select(1.0, bones_open_sky(world + s.normal * 0.1), bones_gi_info.size.w == 0u);
-  return c + (s.albedo * (1.0 - s.metal) * warm * around + (f0 * (1.0 - 0.5 * s.rough) + edge) * seen) * s.ao * open;
+//#end
+//#shaped
+  if (bones.counts.w > 0u) { c += bones_shaped(s, v, s.normal, world); }
+//#end
+  var open = s.ao;
+//#roofs
+  if (bones_gi_info.size.w == 0u) { open *= bones_open_sky(world + s.normal * 0.1); }
+//#end
+//#ambient
+  let nv = saturate(dot(s.normal, v)); let f = (s.ior - 1.0) / (s.ior + 1.0); let f0 = mix(vec3f(f * f), s.albedo, s.metal); let g = 1.0 - s.rough; let b = 1.0 - nv; let edge = b * b * b * b * g * g * 0.6; var warm = 1.0;
+//#if .translucency BonesSurface( <BonesSurface
+  warm += s.translucency * 0.4;
+//#end if
+  let near = bones_irradiance(s.normal, world); let amb = s.albedo * (1.0 - s.metal) * warm * near + (f0 * (1.0 - 0.5 * s.rough) + edge) * bones_reflection(reflect(-v, s.normal), s.rough, world);
+  c += bones_coated(s, v, world, amb, near, 1.0, 1.0) * open;
+//#end
+  return c + bones_lamps(s, v, world);
 }
 /// All direct and ambient light reaching the eye from a surface, HDR, without fog.
 fn bones_light(surface: BonesSurface, world: vec3f, pixel: vec2f) -> vec3f {
   bones_pixel = pixel; var s = surface;
-//#software
-  if (SOFTWARE) { return bones_light_plain(s, world); }
-//#end
 //#decals
   if (bones.decals.x > 0u) { s = bones_decals(s, world, select(s.normal, bones_flat_normal, dot(bones_flat_normal, bones_flat_normal) > 0.5)); }
 //#end
 //#wet
   if (bones.look.x > 0.0 && !bones_own_rain) { s = bones_wet(s, world, bones.look.x); }
+//#end
+//#short
+  if (true) { return bones_light_short(s, world); }
+//#end
+//#cracks
+  // An opening like a cone round the normal shows `ao` of an even sky where the cosine of its half angle is sqrt(1 - ao): a sun lower than that is behind the rim. Real rims are
+  // uneven, so it goes gradually. What is nearly open counts as open, or a low sun would darken whole lawns. The idea is Chan's, "Material Advances in Call of Duty: WWII", 2018.
+  bones_crack = 1.0; if (bones_relief < 0.85 && bones.decals.w != 0u) { let k = saturate(dot(s.normal, bones.sun_dir.xyz) / sqrt(0.85 - bones_relief)); bones_crack = k * k; }
 //#end
   let v = bones_to_eye(world); let flat_n = select(s.normal, bones_flat_normal, dot(bones_flat_normal, bones_flat_normal) > 0.5); let sun = bones.sun_dir.xyz; var c = s.emissive + bones_lamps(s, v, world);
 //#if bones_far_light(
@@ -534,12 +638,7 @@ fn bones_light(surface: BonesSurface, world: vec3f, pixel: vec2f) -> vec3f {
 //#if .translucency BonesSurface( <BonesSurface
   if (s.translucency > 0.0) { amb += diff * sqrt(s.albedo) * s.translucency * 0.5 * bones_irradiance(-s.normal, world) * ao; }
 //#end if
-//#if .sheen BonesSurface( <BonesSurface
-  if (s.sheen > 0.0) { amb += s.sheen * mix(vec3f(1), s.albedo, 0.5) * pow(1.0 - nv, 3.0) * 0.5 * around * ao; }
-//#end if
-//#if .clearcoat BonesSurface( <BonesSurface
-  if (s.clearcoat > 0.0) { let n = bones_coat_n(s); let F = s.clearcoat * (0.04 + 0.96 * pow(1.0 - saturate(dot(n, v)), 5.0)); amb = amb * (1.0 - F) + F * bones_reflection(reflect(-v, n), 0.03, world) * occ; }
-//#end if
+  amb = bones_coated(s, v, world, amb, around, ao, occ);
   c += amb * open;
 //#end
   return c;

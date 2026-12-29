@@ -3,9 +3,9 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, Refusal, packages, nearest } from './core.mjs'
 import { advice, ideaArg, plan, techniques } from './gameplay.mjs'
-import { answer, beside, brief, clearly, speaks, understand } from './idea.mjs'
+import { answer, beside, brief, clearly, played, speaks, understand } from './idea.mjs'
 import { answerRules, find, lookup as rule, rests, suits } from './mechanics.mjs'
-import { PARTS, core, named, parts, rest, rules } from './parts.mjs'
+import { PARTS, core, named, parts, rest, done, firstOf } from './parts.mjs'
 import { asks, fact } from './facts.mjs'
 
 const SAME = { screen: 'screens', hud: 'screens', inventory: 'screens', shop: 'screens', wheel: 'abilities', marks: 'abilities', cooldown: 'abilities', 'skill tree': 'abilities', theme: 'interface', themes: 'interface', menus: 'interface', 'title screen': 'interface', cloak: 'characters', cloaks: 'characters', hat: 'characters', hats: 'characters', golem: 'characters', cel: 'styles', 'cel shading': 'styles', toon: 'styles', plants: 'ground', grass: 'ground', night: 'ground', endless: 'worlds', stack: 'physics', light: 'lighting', lights: 'lighting', shadows: 'lighting', 'baked lighting': 'lighting', mod: 'grafts', mods: 'grafts', graft: 'grafts', organ: 'organs', module: 'organs', modules: 'organs', scene: 'scenes', level: 'levels', 'level text': 'levels', 'random level': 'levels', 'random levels': 'levels', 'level generator': 'levels', roguelike: 'levels', roguelite: 'levels', rogue: 'levels', procedural: 'levels', 'procedural levels': 'levels', procgen: 'levels', 'dungeon crawler': 'levels', platform: 'levels', gen: 'levels', model: 'models', mesh: 'models', material: 'materials', mat: 'materials', texture: 'materials', vfx: 'effects', hit: 'hits', blow: 'hits', impact: 'hits', 'hit stop': 'hits', character: 'characters', cast: 'characters', people: 'characters', npc: 'characters', creature: 'characters', effect: 'effects', particles: 'effects', sound: 'sounds', audio: 'sounds', music: 'sounds', land: 'terrain', town: 'towns', film: 'films', seq: 'films', camera: 'films', ui: 'interface', menu: 'interface', play: 'playing', input: 'playing', playtest: 'playing', profile: 'speed', performance: 'speed', web: 'browser', publish: 'browser', release: 'browser', itch: 'browser', hosting: 'browser', build: 'browser', pack: 'browser', html: 'browser', new: 'start', kit: 'start', 'games in 3d': '3d', 'games in 2d': '2d', sprites: '2d', pixel: '2d', platformer: 'levels', puzzle: 'board', 'board game': 'board', 'first person': 'first', 'third person': 'third', 'top down': 'top', 'side view': 'side', 'tile map': 'tiles', style: 'styles', 'art style': 'styles', 'art styles': 'styles', restyle: 'styles', comic: 'styles', drawing: 'drawings', cards: 'drawings', card: 'drawings', icons: 'drawings', icon: 'drawings', badge: 'drawings', mmo: 'many', multiplayer: 'many', online: 'many', coop: 'many', server: 'many', 'worlds for many': 'many', video: 'videos', movie: 'videos', movies: 'videos', television: 'videos', mp4: 'videos', webm: 'videos' }
@@ -28,8 +28,8 @@ export function recipe(title) {
 // The table of commands imports this file, so it is asked for only when a plan is made.
 async function planned(idea, p) {
   // Rules without a kind of game are answered as rules: how each is built, what to settle, and the calls for what else was asked; no plan of a game that nobody described.
-  // Four needs beside the rules are a game all the same, though nobody said how it is seen: a shop, potions, people, haggling.
-  if (!p.kind && !clearly(idea)) { const r = find(idea), said = rests(r.hits); if (r.hits.length && understand(idea).needs.filter(n => !n.found?.every(f => f.words.some(w => said.has(w.s)))).length < 4) return { text: answerRules(r, beside(idea, r.hits, suits(r.hits)[0])) } }
+  // Who says who the player is asks for a game, and four needs beside the rules are one all the same, though nobody said how it is seen: a shop, potions, people, haggling.
+  if (!p.kind && !clearly(idea) && !played(idea)) { const r = find(idea), said = rests(r.hits); if (r.hits.length && understand(idea).needs.filter(n => !n.found?.every(f => f.words.some(w => said.has(w.s)))).length < 4) return { text: answerRules(r, beside(idea, r.hits, suits(r.hits)[0])) } }
   const { OPS } = await import('./ops.mjs'); return { text: brief(idea) ?? answer(idea, { ops: OPS, feel: p.hits, skip: p.omit, kind: p.kind }).text }
 }
 export const games = ['third', 'first', 'side', 'top', 'race', 'tiles', 'blocks', 'board']
@@ -87,17 +87,20 @@ function again(ctx, kind, names) {
   } catch { return '' }
 }
 export const guide = {
-  about: 'How to make things: third, first or side gives a running game to begin from and its parts by name (guide third animal door); another kind its whole game and the ten changes that made it. A topic gives commands and the next page, a game idea a plan (the starter, the calls for each need, what is missing), a question ("can it run on phones?") the sentences that state it. Without a topic: the list. Packages and titles of recipes work too. To change a game that exists: --game NAME "the jump: higher".',
-  args: { topic: { type: 'string', pos: 0, rest: true, about: 'such as play, gameplay, lighting, scenes, models, effects, sounds, films, playing, speed, or a package; or `mechanic NAME`, a rule with its example; or a game idea, such as "two pirates look for gold on an island"' }, idea: ideaArg, page: { type: 'number', about: 'which page of a long guide, from 1' }, short: { type: 'boolean', about: 'only the loop or matching names' }, whole: { type: 'boolean', about: 'third, first, side: the whole game' }, game: { type: 'string', about: 'a game that exists, with what to change in it as the topic: where those words stand in its files, and the calls and settings of the engine for them' } },
+  about: 'How to make things: third, first or side gives a running game to begin from and its parts by name (guide third animal door); another kind its whole game and the ten changes that made it. A topic gives commands and the next page, a game idea a plan (the starter, the calls for each need, what is missing), a question ("can it run on phones?") the sentences that state it. Without a topic: the list.',
+  args: { topic: { type: 'string', pos: 0, rest: true, about: 'such as play, gameplay, lighting, scenes, models, effects, sounds, films, playing, speed, a package or the title of a recipe; or `mechanic NAME`, a rule with its example; or a game idea, such as "two pirates look for gold on an island"' }, idea: ideaArg, page: { type: 'number', about: 'which page of a long guide, from 1' }, short: { type: 'boolean', about: 'only the loop or matching names' }, whole: { type: 'boolean', about: 'third, first, side: the whole game' }, game: { type: 'string', about: 'a game that exists; the topic then says what to change, "the jump: higher": where those words stand in its files, and the calls and settings of the engine for them' } },
   run: async (ctx, a) => { if (a.game !== undefined) { const { change } = await import('./change.mjs'); return { text: change(a.game, a.topic ?? a.idea ?? '') } } const r = await lookup(a); return r.whole ? { text: r.text + (r.asked ? again(ctx, ...r.asked) : '') } : page(r.text, a) }
 }
 /// The page of a kind that is a game and ten changes, with that game printed after its commands: one reading, and no files to open.
 /// `package.blood`, `start.blood` and the tests are as every new game has them.
+const PAGE = 12500
 async function withGame(kind, text) {
   const name = /node skills\/bones\/game\.mjs \w+ (\w+)/.exec(text)?.[1], at = text.indexOf('\n```\n', text.indexOf('```sh')); if (!name || at < 0) return text
   const { files } = await import('../../skills/bones/game.mjs'), all = files(kind, name), shown = [name + '.blood', 'assets/world.scene'].filter(f => all[f])
-  const game = shown.map(f => `\`${f}\`\n\`\`\`${f.endsWith('.blood') ? 'blood' : 'text'}\n${all[f].trimEnd()}\n\`\`\``).join('\n\n')
-  return `${text.slice(0, at + 5)}\nThe game that the first command writes, whole. What stands below it are ten changes that made it from the plain starter: each shows where such a change goes.\n\n${game}\n${text.slice(at + 5)}`
+  // A long game is shown where the ten changes go: its rules, `init` and `Game.step`; the rest is named by its line.
+  const long = shown.reduce((n, f) => n + all[f].length, text.length) > PAGE && /^fn Game\.step\(/m.test(all[shown[0]])
+  const game = shown.map((f, i) => `\`${f}\`\n\`\`\`${f.endsWith('.blood') ? 'blood' : 'text'}\n${long && !i ? firstOf(all[f], /^pub fn init\(/) : all[f].trimEnd()}\n\`\`\``).join('\n\n')
+  return `${text.slice(0, at + 5)}\nThe game that the first command writes${long ? ', what one changes first; the rest by its line' : ', whole'}. Below it stand the ten changes that made it from the plain starter.\n\n${game}\n${text.slice(at + 5)}`
 }
 async function lookup(a) {
   // "Can it …?" asks for a fact and not for a plan: the sentences that state it, and the calls where something ready answers it.
@@ -119,7 +122,7 @@ async function lookup(a) {
   // What makes a game worth playing: the page that the pages of all kinds end with a part of.
   if (/^(play|fun|good play|rules of play|dull|boring)$/.test(q)) return { text: readFileSync(join(ROOT, 'skills/bones/references/play.md'), 'utf8').trim(), whole: true }
   if (wholes.includes(game) && SHORT && !a.whole) return { text: core(game), whole: true }
-  if (games.includes(game)) { const text = readFileSync(join(ROOT, 'skills/bones/references', game + '.md'), 'utf8').trim(); return { text: wholes.includes(game) ? text : `${await withGame(game, text)}\n\n## Before it counts as done\n${rules()}\nWith the calls for each: \`tools/bones guide play\`.`, whole: true } }
+  if (games.includes(game)) { const text = readFileSync(join(ROOT, 'skills/bones/references', game + '.md'), 'utf8').trim(); return { text: wholes.includes(game) ? text : `${await withGame(game, text)}\n\n${done()}`, whole: true } }
   // The language: the screen that the first page asks every reader for, alone; the other parts by their names.
   if (q === 'blood' || q.startsWith('blood ')) {
     const parts = partsOf(readFileSync(join(ROOT, 'skills/bones/references/blood.md'), 'utf8')), named = parts.filter(p => p.title), w = q.split(/\s+/).slice(1)

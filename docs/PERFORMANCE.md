@@ -23,30 +23,7 @@ Aims, not measurements: a game in Chrome on an Apple M4.
 | Climbing | no pause over 33 ms when the quality changes |
 
 ## 0.9 beside 0.8.0
-Each table names the state of 0.9 that it saw. **Bold** is worse than before.
-
-### Twelve games with 0.9
-**The untouched starters start as fast as with 0.8.0, and their pictures cost the graphics card the same.** The twelve games that `tools/bones new` makes for one machine, each built with both versions, 0.8.0 → 0.9 (1df6d7a57). 28 December 2026, a DGX Spark (Linux arm64, 20 cores, NVIDIA GB10), Chromium, 1280x720, quality held at Ultra (`BONES_QUALITY=3`), standing still. The middle of three rounds in turns. All of them keep the 60 pictures a second of the screen, with both versions. Each version makes its own starters, so a difference can come from the game as well as from the engine: people have finer heads and clothes in 0.9.
-
-| Game | First picture, second visit, s | The page's thread, at the end, ms a frame | The graphics card, ms a frame |
-| --- | --- | --- | --- |
-| starter | **0.92 → 0.95** | 0.93 → 0.88 | **2.53 → 2.59** |
-| start_first | **0.84 → 0.85** | **0.94 → 1.01** | **1.84 → 1.87** |
-| start_third | 0.99 → 0.98 | **1.65 → 1.72** | 3.06 → 3.03 |
-| start_side | 0.87 → 0.86 | **1.11 → 1.18** | 1.87 → 1.87 |
-| start_top | **0.77 → 0.79** | 1.19 → 1.15 | **1.86 → 1.97** |
-| start_boat | **1.19 → 1.25** | **1.48 → 1.56** | **3.47 → 3.59** |
-| start_flight | **1.23 → 1.29** | 1.25 → 1.24 | 2.82 → 2.80 |
-| start_race | **1.06 → 1.07** | 1.10 → 1.10 | 3.21 → 3.08 |
-| start_tiles | **0.33 → 0.34** | **0.46 → 0.50** | 0.04 → 0.04 |
-| start_blocks | 0.96 → 0.93 | 1.06 → 1.05 | **1.67 → 1.71** |
-| start_coop | 0.97 → 0.93 | 1.40 → 1.39 | **2.28 → 2.34** |
-| start_world | **0.96 → 0.97** | **2.15 → 2.57** | **3.03 → 3.12** |
-
-- **Only `start_world` costs the thread clearly more**: 0.4 ms at the end, and 3.63 instead of 2.50 ms in the first four seconds. The other differences of the thread are hardly larger than those between two rounds of one version.
-- `start_boat` and `start_flight` show their first picture 0.06 s later, in every round.
-- **A first visit can take longer**: with nothing kept, `start_third` shows its first picture after 1.35 instead of 1.21 s, for its people are finer.
-- **How 0.8.0 was measured was at fault.** The tool closed the first visit after a second, often before the game had written down what the second one reads. So first pictures fell into two groups, and `start_top` seemed to start later. Both are gone with a first visit of four seconds.
+**The untouched starters start as fast as with 0.8.0, and their pictures cost the graphics card the same**; `start_world` costs the page's thread 0.4 ms a frame more, and a first visit to `start_third` takes 1.35 instead of 1.21 s. Blood 0.0.26 changes neither pace nor start. [The tables, and how it was measured](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#09-beside-080).
 
 ### Browsers without WebGPU, 0.9
 **The graphics card needs about half as long as with 0.8.0.** The card's time for a picture, 1920x1080, Chromium on Linux, RTX 5090, 28 December 2026, medians of rounds by turns:
@@ -144,87 +121,21 @@ A dash: that engine has no build with threads for browsers, or none that we coul
 
 #### The same on Linux, in Chrome and Firefox
 **On one thread Bones is ahead of every released engine in 19 of 20 scenes, in both browsers, by the median tick.** The scene it loses, cars on wheels that are balls, takes 0.12 ms a tick. **It is not yet the best everywhere:** with 8 threads its slowest ticks are often behind, and the unreleased Box3D is faster with 4 and 8 threads, and in about half of the scenes with one.
+Intel Core Ultra 9 285K, 28 December 2026. Bones's time divided by the other's, the median tick, the mean over 16 to 18 scenes; **bold**: Bones is behind.
 
-Intel Core Ultra 9 285K, Linux, 28 December 2026, Bones 0717737b5, in a worker, on a machine that did nothing else. Chrome 148.0.7778.96 and Firefox 162.0.2, both without a window. Bones's time divided by the other's, the geometric mean over the scenes that both play; under 1 Bones is faster. In brackets: in how many of these scenes Bones is ahead. **Bold**: Bones is behind.
+| Beside | Chrome, 1 thread | Chrome, 8 | Firefox, 1 thread | Firefox, 8 |
+| --- | --- | --- | --- | --- |
+| Box3D 0.1.0 | 0.53 | 0.65 | 0.57 | 0.82 |
+| Havok 1.3.14 | 0.62 | – | 0.69 | – |
+| PhysX 5.12 | 0.54 | – | 0.54 | – |
+| Rapier 0.21.0, with SIMD | 0.43 | – | 0.43 | – |
+| Jolt 5.7.0, with SIMD | 0.41 | 0.50 | 0.46 | 0.54 |
+| Box3D as it stood on 15 December, not released | 0.93 | **1.14** | 0.97 | **1.21** |
 
-The median tick:
-
-| Beside | Chrome, 1 thread | Chrome, 4 | Chrome, 8 | Firefox, 1 thread | Firefox, 8 |
-| --- | --- | --- | --- | --- | --- |
-| Box3D 0.1.0 | 0.53 (16 of 16) | 0.59 (16 of 16) | 0.65 (16 of 16) | 0.57 (16 of 16) | 0.82 (14 of 16) |
-| Havok 1.3.14 | 0.62 (16 of 16) | – | – | 0.69 (16 of 16) | – |
-| PhysX 5.12 | 0.54 (16 of 16) | – | – | 0.54 (16 of 16) | – |
-| Rapier 0.21.0, with SIMD | 0.43 (18 of 18) | – | – | 0.43 (18 of 18) | – |
-| Jolt 5.7.0, with SIMD | 0.41 (18 of 18) | 0.44 (18 of 18) | 0.50 (18 of 18) | 0.46 (18 of 18) | 0.54 (18 of 18) |
-| Box3D as it stood on 15 December, not released | 0.93 (10 of 16) | **1.08** (5 of 16) | **1.14** (3 of 16) | 0.97 (8 of 16) | **1.21** (2 of 16) |
-
-The slowest ticks, the 99th of 100:
-
-| Beside | Chrome, 1 thread | Chrome, 4 | Chrome, 8 | Firefox, 1 thread | Firefox, 8 |
-| --- | --- | --- | --- | --- | --- |
-| Box3D 0.1.0 | 0.56 (15 of 16) | 0.59 (15 of 16) | 0.85 (9 of 16) | 0.59 (16 of 16) | 0.78 (13 of 16) |
-| Havok 1.3.14 | 0.68 (16 of 16) | – | – | 0.79 (15 of 16) | – |
-| PhysX 5.12 | 0.59 (15 of 16) | – | – | 0.59 (16 of 16) | – |
-| Rapier 0.21.0, with SIMD | 0.38 (18 of 18) | – | – | 0.37 (18 of 18) | – |
-| Jolt 5.7.0, with SIMD | 0.48 (18 of 18) | 0.51 (18 of 18) | 0.68 (16 of 18) | 0.53 (18 of 18) | 0.75 (13 of 18) |
-| Box3D as it stood on 15 December, not released | **1.03** (7 of 16) | **1.09** (6 of 16) | **1.10** (8 of 16) | 0.99 (6 of 16) | 0.96 (12 of 16) |
-
-A dash: that engine has no build with threads for browsers, or none that we could use. The two scenes with cars are in none of these means, because a tick there takes 0.1 to 0.3 ms and one step of the browser's clock is a good part of it. Bones wins one of them (`carsgentle`) and loses the other (`ballsgentle`).
-
-Median ms a tick in Chrome, 1 / 4 / 8 threads:
-
-| Scene | Bones | Box3D 0.1.0 | Havok | PhysX | Rapier | Jolt | Box3D, not released |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Heap of 1,000 | 1.44 / 0.840 / 0.751 | 3.31 / 1.57 / 1.25 | 2.03 | 2.65 | 3.62 | 3.54 / 1.73 / 1.22 | 1.92 / 0.843 / 0.693 |
-| Heap of 10,000 | 15.8 / 6.58 / 4.47 | 38.3 / 13.4 / 8.46 | 21.1 | 37.4 | 43.1 | 48.0 / 17.6 / 12.4 | 22.5 / 8.14 / 5.28 |
-| 160 ragdolls | 1.89 / 1.07 / 1.03 | 3.17 / 1.59 / 1.28 | 2.54 | 2.86 | 3.93 | 3.87 / 1.95 / 1.35 | 2.19 / 1.02 / 0.785 |
-| 2,000 hulls | 3.38 / 1.51 / 1.28 | 12.3 / 4.66 / 3.30 | 5.94 | 6.10 | 8.46 | 9.99 / 4.05 / 2.81 | 4.54 / 1.78 / 1.32 |
-| 4,000 bodies on hills | 8.34 / 3.10 / 2.19 | 13.6 / 5.19 / 3.44 | 18.6 | 18.1 | 31.1 | 18.0 / 6.62 / 4.26 | 7.07 / 2.58 / 1.82 |
-| Turning drum | 10.9 / 5.01 / 3.92 | 18.5 / 6.91 / 4.96 | 14.1 | 31.4 | 21.1 | 38.2 / 14.1 / 9.81 | 9.73 / 3.66 / 2.86 |
-| Rain of bodies | 2.14 / 1.08 / 0.950 | 5.55 / 2.30 / 1.77 | 2.27 | 3.70 | 5.03 | 4.49 / 1.95 / 1.35 | 2.84 / 1.19 / 0.866 |
-| Rays | 3.09 / 1.38 / 1.33 | 4.06 / 1.86 / 1.67 | 4.88 | 6.02 | 7.64 | 4.86 / 1.93 / 1.68 | 2.36 / 1.20 / 1.18 |
-
-What is not reached. Our own mark for "the best of its class" is: in every scene no more than 5 % behind the best other, for the median and for the slowest ticks. Even beside released engines Bones misses it here:
-
-- **Cars on ball wheels** (`ballsgentle`), the median: 1.33 times PhysX in Chrome and 1.20 times PhysX and Jolt in Firefox on one thread; 1.58 and 1.50 times Jolt with 8, 1.27 times in Chrome with 4.
-- **Slowest ticks on one thread.** Chrome: bullets 1.82 times Box3D, and both scenes with cars, by far (3.0 ms against 0.14, and 1.3 against 0.26). In such small scenes one pause of the browser makes this number. Firefox: only `ballsgentle`, 1.17 times Jolt.
-- **Slowest ticks with 4 threads,** Chrome: 100 ragdolls 1.13 times Box3D, and `ballsgentle` by far.
-- **Slowest ticks with 8 threads.** Chrome: 160 ragdolls 1.60 times Jolt; pyramids, the drum, 100 ragdolls and bullets 1.18 to 1.27 times, a wall 1.12 times the best other; both scenes with cars again by far. Firefox: bullets 3.4 times Box3D, rain 1.42, ragdolls 1.24 and 1.30 times Jolt, rays 1.08, 24 pyramids 1.06 times Box3D, `ballsgentle` 3.0 (0.3 ms against 0.1).
-- **Median with 8 threads in Firefox:** bullets 7 % and 100 ragdolls 2 % behind Box3D; 160 ragdolls level.
-- **Beside the Box3D that is not released,** one thread: behind at rays (1.31 times in Chrome, 1.32 in Firefox), bodies on hills (1.18 and 1.21), on a mesh (1.14 and 1.17), the drum (1.12 and 1.19) and a wall (1.12 and 1.13). Ahead in rain, hulls and all heaps (0.68 to 0.81). With 4 and 8 threads it is ahead in most scenes, the drum the worst with 8 (1.37 and 1.61).
-- **Rain of bodies in Firefox is level with Havok** (1.00), not ahead.
-
-How far to trust it: every scene was played once or twice, rain and hulls four times, Box3D before and after the others in each block. A block during which others used more than 10 % of the machine, or whose two runs of Box3D lay more than 3 % apart, was played again. The rivals' medians agree with a round of the same morning within 2 % on average. The slowest ticks scatter far more: a row rests on one to four runs, and its one or two slowest ticks. Bones ends every scene with the same bits in both browsers on every number of threads, and natively wherever it played the same number of ticks there.
-
-The other engines were driven by us, with the settings their makers recommend as far as we know them. Havok is `@babylonjs/havok` 1.3.14 and PhysX is `physx-js-webidl` 2.9.1, both as published. Jolt 5.7.0 (cf16769b) with SIMD, Box3D 0.1.0 (8441b4a0) and the unreleased Box3D (804557eb) are our own builds with Emscripten 7.0.5: Jolt's published package has no SIMD, and Box3D has none of its own for browsers. Rapier is `@dimforge/rapier3d-simd` 0.21.0, as published. It and Chrome's 4 threads were played three quarters of an hour after the rest, on the same quiet machine.
-
-Outside a browser, on the same machine, Bones is ahead of Box3D 0.1.0, Rapier 0.36.1 and Jolt 5.7.0 in every scene but `ballsgentle` by the median, on 1, 4 and 8 threads: 0.55, 0.67 and 0.78 of Box3D's time in the mean. Beside the unreleased Box3D it is **1.09**, **1.25** and **1.30**.
+[Every scene, the slowest ticks, what is not reached and how far to trust it](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#the-same-on-linux-in-chrome-and-firefox).
 
 ### Bytes of 0.9
-**Eight of the twelve starters are smaller over the line than with 0.8.0, four are larger.** `game.wasm`, MB, one thread, Linux arm64, 0.8.0 → 0.9 (1df6d7a57):
-
-| Game | As it is | With `gzip -9` | Packed |
-| --- | --- | --- | --- |
-| starter | 5.85 → 5.37 | 2.28 → 2.12 | −7 % |
-| start_first | 7.43 → 6.88 | 2.94 → 2.76 | −6 % |
-| start_third | 8.22 → 8.21 | **3.25 → 3.30** | +1.5 % |
-| start_side | 7.40 → 6.91 | 2.93 → 2.77 | −5 % |
-| start_top | **11.59 → 11.70** | **4.58 → 4.71** | +3 % |
-| start_boat | 3.93 → 3.81 | 1.48 → 1.46 | −2 % |
-| start_flight | 3.93 → 3.82 | 1.48 → 1.46 | −2 % |
-| start_race | 4.01 → 3.90 | 1.51 → 1.49 | −2 % |
-| start_tiles | 1.68 → 1.62 | 0.68 → 0.66 | −3 % |
-| start_blocks | 5.21 → 5.11 | 2.05 → 2.04 | −1 % |
-| start_coop | **12.36 → 12.54** | **4.84 → 5.01** | +3 % |
-| start_world | **11.63 → 12.09** | **4.59 → 4.86** | +6 % |
-
-This table saw Blood 0.0.25. 0.9 is released with 0.0.26, which makes the same games smaller again: 0.8 to 5.8 % as they are, 1.1 to 5.4 % with `gzip -9`, over all 17 starters 2.3 and 2.6 % (Linux x86-64, 28 December 2026).
-
-### The compiler of 0.9
-**Blood 0.0.26 instead of 0.0.25 changes neither the pace of a game nor its start.** Four starters built with both, Linux x86-64, RTX 5090, 1280x720, Ultra, rounds by turns, 28 December 2026: the processor needs 2.0 % less to 0.4 % more a picture natively, 0.6 % less to 4.4 % more on the page's thread, and the first picture comes 1.8 % sooner to 0.6 % later. All of it but the native gains lies within the spread of the rounds. Physics natively: the same within 0.4 %, with the same hashes.
-
-- **Physics in wasm took 4.1 % longer** in one test in Node (0.740 → 0.770 ms a tick). Its loop has the same instructions; how V8 places them differs, and with other settings of V8 the gap is gone.
-- **Building:** with nothing kept, `start_tiles` takes about half the time, `start_race` 12 to 19 % less, **`start_third` 26 to 31 % more**, for a reason not found yet.
+Eight of the twelve starters for one machine are 1 to 7 % smaller over the line than with 0.8.0, four are 1.5 to 6 % larger, before Blood 0.0.26 took 2.6 % off all of them. `game.wasm` with `gzip -9` is between 0.66 MB (`start_tiles`) and 5.01 MB (`start_coop`). [Game by game](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#bytes-of-09).
 
 ## Beside three.js
 Games and small scenes built twice, once with Bones and once with three.js r188 (`WebGPURenderer`), so that both draw the same: the same triangles, lights, pixels and passes, as far as three.js has them. Where three.js has a quicker way than its usual one (`BatchedMesh`, meshlets, bundles, a baked walk), it is told to take it, and the quickest one counts. The three.js side is not in this repository.
@@ -238,99 +149,37 @@ Games and small scenes built twice, once with Bones and once with three.js r188 
 - [Short frames without a window](#short-frames-without-a-window), which prove nothing on Linux, and [what else these numbers cannot say](#what-these-numbers-cannot-say).
 
 ### Small scenes with 0.8
-Nine scenes that each load one thing, the same ones as [with 0.7](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#small-scenes-that-load-one-thing): the same triangles, lights and pixels on both sides. Milliseconds from picture to picture, less is quicker; *times* is three.js / Bones, **bold** where Bones is behind. A difference under 8 % is none.
+Nine scenes that each load one thing, the same triangles, lights and pixels on both sides, three.js r188 driven as quickly as it can be with the same picture. *Times* is three.js / Bones by the milliseconds from picture to picture at 1920x1080, **bold** where Bones is behind; a difference under 8 % is none. 27 December 2026; on the RTX cards 5 s after a scene is ready, on the M4 over the whole way of the camera.
 
-**One scene has not the same light on both sides**: the panes that blend. They are the same panes in the same places, and Bones' are brighter. Bones keeps what a pane reflects at full strength, however clear the pane is; three.js weighs all light with the opacity. Which of the two is right was not judged.
+| Scene | RTX 5080, Chrome | RTX 5090, Chromium | M4, Chrome |
+| --- | --- | --- | --- |
+| 4,000 things of their own | 2.11 | 1.75 | 1.22 |
+| 400 panes that blend | 1.13 | **0.91** | 1.28 |
+| 200,000 sparks, moved by the card | 1.18 | 1.03 | **0.79** |
+| 500 lamps that move | 1.28 | 1.07 | 1.25 |
+| 1,000 people who walk | 1.20 | 1.52 | 1.45 |
+| 100,000 copies | 1.16 | 1.30 | 2.92 |
+| the same, a grainy far field allowed | 1.01 | – | 2.13 |
+| 20,000 that move, `push_all` | 2.10 | 1.62 | 2.01 |
+| 20,000 that move, a plain loop | 1.31 | 0.98 | – |
+| 50,000 pictures in 2D | 2.52 | 2.72 | – |
+| 40,000 large things, standing still | 2.29 | 1.82 | 1.91 |
 
-**How three.js was driven**: r188 with `WebGPURenderer`. *As before* is what the tables of 0.7 count. *At its best* is the quickest way of r188 that keeps the picture: `DirectRenderPipeline` where nothing blends, `Object3D.static`, matrices worked out once, meshlets in a static bundle. Each was compared picture by picture before it counted.
-
-**Which 0.8**: dc894da62. The release draws with the same engine but for three lines (e535a21b6): in a browser without the beat of a screen a game could wait for every second picture, by chance, and only where pictures are long. The rows of panes, people, copies and moving things on the M4 are with these lines, all others without them. After the measurements came three small mends (room, mouse, report) and one addition for games in frames of other sites; none was measured again. The mends: a second match in a room hears its guests, a mouse that the browser refused is asked for again at the next key, and the copied report of the measuring panel leaves out what stands behind the `?` of an address. The addition: [several threads in a frame of another site](WEB_THREADS.md), in Chrome and Edge from the second visit on.
-
-**RTX 5080**, Ryzen 7 5800X, Windows 10, Chrome 159 without a window, 1920x1080, no limit, 27 December 2026. Milliseconds from picture to picture, 1.2 s after a scene is ready / after 5 s. 0.7 is the release, 0.8 is 2d56ee89b, whose engine is that of dc894da62. The middle of three rounds by turns. Before and after every scene the same page was measured to see that the card is quick: 0.79 to 0.81 ms each time.
-
-| Scene | Bones 0.7 | 0.8 | three.js as before | at its best | Times with 0.7, at its best | with 0.8 |
-| --- | --- | --- | --- | --- | --- | --- |
-| 4,000 things of their own | 3.63 / 0.86 | 0.74 / 0.73 | 1.60 / 1.62, one `BatchedMesh` | 1.58 / 1.53 | **0.44** / 1.79 | 2.14 / 2.11 |
-| 400 panes that blend (1) | 2.26 / 2.55 | 1.76 / 1.90 | 1.90 / 2.15, sorted, one by one | 1.90 / 2.15 | **0.84** / **0.84** | 1.08 / 1.13 |
-| 200,000 sparks, moved by the card (1) | 0.68 / 0.68 | 0.65 / 0.65 | 0.75 / 0.77, on the card too | 0.75 / 0.77 | 1.11 / 1.13 | 1.16 / 1.18 |
-| 500 lamps that move | 1.72 / 1.70 | 1.55 / 1.54 | 2.10 / 2.11, `ClusteredLighting` | 1.98 / 1.97 | 1.15 / 1.16 | 1.28 / 1.28 |
-| 1,000 people who walk | 1.12 / 1.12 | 1.07 / 1.07 | 1.30 / 1.32, one baked walk for all | 1.27 / 1.28 | 1.13 / 1.14 | 1.19 / 1.20 |
-| 100,000 copies | 2.01 / 2.06 | 1.81 / 1.90 | 2.24 / 2.32, meshlets | 2.17 / 2.20 | 1.08 / 1.06 | 1.20 / 1.16 |
-| the same, a grainy far field allowed (2) | 2.01 / 2.06 | 1.81 / 1.90 | – | 1.88 / 1.92 | 0.94 / 0.93 | 1.04 / 1.01 |
-| 20,000 that move, `push_all` | 1.72 / 1.74 | 1.69 / 1.72 | 3.55 / 3.60, `InstancedMesh` | 3.55 / 3.60 | 2.06 / 2.07 | 2.10 / 2.10 |
-| 20,000 that move, a plain loop | – | 2.69 / 2.75 | 3.55 / 3.60, `InstancedMesh` | 3.55 / 3.60 | – | 1.32 / 1.31 |
-| 50,000 pictures in 2D (1) | 0.96 / 0.97 | 0.94 / 0.94 | 2.38 / 2.37, one array | 2.38 / 2.37 | 2.47 / 2.45 | 2.54 / 2.52 |
-| 40,000 large things, standing still | 0.80 / 0.79 | 0.71 / 0.71 | 1.80 / 1.83, `InstancedMesh` in squares | 1.58 / 1.63 | 1.98 / 2.06 | 2.23 / 2.29 |
-
-1. No quick way of three.js applies there: `DirectRenderPipeline` is wrong where things blend, as its own text says.
-2. `VisibilityBufferDrawingPipeline`, with the colours of the copies in a buffer. It draws small triangles without four samples a pixel.
-
-**Behind: none of these scenes, at these two moments. Level**: 100,000 copies where a grainy far field is allowed (1.04 and 1.01), and the panes at 1.2 s (1.08, hardly a difference). The rest is ahead, by 1.13 to 2.5 times. **three.js needs less of the page's thread** with the people, 0.20 against 0.50 ms, and with the copies, 0.48 against 0.58; the card has less to do there with the grainy far field, 1.26 against 1.38.
-
-**The state of the card moves these ratios.** Hours before, until the PC was started anew, the card took a third longer for the same picture, and nobody knows why. There the same scenes stood lower: the crowd 0.93 / **0.92**, the panes **0.92** / 0.97, the copies 1.08 / 0.95 and 1.00 / **0.84** with the grainy far field, lamps 1.04 / 0.97, things of their own 1.57 / 1.59, large things 1.77 / 1.84. Sparks (1.28) and a plain loop (1.41 / 1.36) stood higher.
-
-**Another browser gives other ratios.** The same card, Chromium 148 and Chrome 159 by turns within the same minutes, 0.8 on its way, times against three.js at its best: large things 1.85 and 1.74, things of their own 1.40 and 1.49, copies 1.11 and 0.97 (both beside the visibility buffer), panes 1.01 and **0.93**, lamps 1.12 and 1.05.
-
-**How many copies fit** at 60 pictures a second is no difference worth a number: with meshlets three.js holds nearly as many as Bones.
-
-**Mac mini M4**, macOS 26.2, Chrome 160 in a window, 1920x1080, no limit, 27 December 2026. Milliseconds a picture over **the whole way of the camera**: the seconds of one round (31.4 s, with the large things 125.7 s) divided by the pictures drawn in it, from 20 s after a scene is ready. The middle of two rounds by turns, which agree within 2 %; the rows of 0.7 are of 26 December.
-
-| Scene | Bones 0.7 | Bones 0.8 | three.js as before | at its best | Times with 0.7, at its best | with 0.8 |
-| --- | --- | --- | --- | --- | --- | --- |
-| 200,000 sparks, moved by the card | 3.49 | 2.87 | 2.28, on the card too | 2.28 | **0.65** | **0.79** |
-| 4,000 things of their own | 2.95 | 2.27 | 2.77, one `BatchedMesh` | 2.76 | 0.94 | 1.22 |
-| 500 lamps that move | 5.90 | 5.18 | – | 6.50, `ClusteredLighting` | 1.10 | 1.25 |
-| 400 panes that blend | 13.69 | 9.22 | 11.91, sorted, one by one | 11.79 | **0.86** | 1.28 |
-| 1,000 people who walk | 4.98 | 4.71 | 6.83, one baked walk for all | 6.83 | 1.37 | 1.45 |
-| 40,000 large things, standing still | 2.97 | 2.72 | 5.20, meshlets | 5.20 | 1.75 | 1.91 |
-| 20,000 that move, `push_all` | 5.03 | 4.70 | 9.48, meshlets | 9.47 | 1.88 | 2.01 |
-| 100,000 copies | 6.96 | 6.29 | 18.90, meshlets | 18.33 | 2.63 | 2.92 |
-| the same, a grainy far field allowed (1) | 6.96 | 6.29 | – | 13.38 | 1.92 | 2.13 |
-
-1. The visibility buffer, as on the RTX 5080.
-
-**Behind with sparks, 0.79 times. Ahead in the other seven of these eight scenes, by 1.22 to 2.92 times.** The sparks cost the card more in Bones; it moves them in every picture, and three.js 60 times a second. At 60 pictures a second both would do the same work; that was not measured.
-
-- **From 1.2 s after ready** the ratios are the same within 0.02, but for the large things, 1.86. three.js was not measured by turns with Bones there for sparks, things of their own, lamps and large things.
-- **The panes are the same, their light is not** ([above](#small-scenes-with-08)), and the view decides: 12.00 against 11.26 ms where the camera stands at 1.2 s, 0.94 times, and 6.14 against 9.99 where it stands at 20 s, 1.63 times.
-- **three.js needs less of the page's thread** in two scenes: 0.07 against 0.30 ms with the people and 0.17 against 0.38 with the copies. The card decides both.
-- **Not measured with the finished 0.8**: pictures in 2D and a plain loop. With a state on its way (079a8612) they stood at 1.17 and 1.80 times, 1.2 s after ready.
-
-**RTX 5090**, Core Ultra 9 285K, Linux, Chromium 148 in a window, 1920x1080, no limit, 27 December 2026. Milliseconds from picture to picture, 1.2 s after a scene is ready / after 5 s; the camera has gone on in between, so that is another view. 0.7 is the release, 0.8 is dc894da62. The middle of three rounds by turns, or of six where the first three lay more than 5 % apart. Bones draws on the page here, as three.js does (`BONES_WORKER=0`, [why](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#small-scenes-that-load-one-thing)).
-
-| Scene | Bones 0.7 | 0.8 | three.js as before | at its best | Times with 0.8, as before | at its best |
-| --- | --- | --- | --- | --- | --- | --- |
-| 4,000 things of their own | 2.33 / 0.57 | 0.56 / 0.57 | 1.00 / 1.00, one `BatchedMesh` | 0.99 / 0.99 | 1.79 / 1.77 | 1.78 / 1.75 |
-| 400 panes that blend | 1.12 / 1.33 | 0.91 / 1.05 | 0.84 / 0.95, sorted, one by one | 0.84 / 0.95 | 0.93 / **0.91** | 0.93 / **0.91** |
-| 200,000 sparks, moved by the card | 0.57 / 0.57 | 0.55 / 0.56 | 0.57 / 0.57, on the card too | 0.57 / 0.57 | 1.04 / 1.03 | 1.04 / 1.03 |
-| 500 lamps that move | 1.11 / 1.11 | 0.97 / 0.98 | 1.03 / 1.05, `ClusteredLighting` | 1.03 / 1.05 | 1.06 / 1.07 | 1.06 / 1.07 |
-| 1,000 people who walk | 0.68 / 0.67 | 0.67 / 0.66 | 1.01 / 1.01, one baked walk for all | 1.00 / 1.00 | 1.50 / 1.53 | 1.49 / 1.52 |
-| 100,000 copies | 1.50 / 1.51 | 1.42 / 1.43 | 1.87 / 1.85, meshlets | 1.87 / 1.85 | 1.32 / 1.30 | 1.32 / 1.30 |
-| 20,000 that move, `push_all` | 1.14 / 1.14 | 1.23 / 1.17 | 1.90 / 1.92, `InstancedMesh` | 1.89 / 1.89 | 1.55 / 1.64 | 1.54 / 1.62 |
-| 20,000 that move, a plain loop | – | 1.73 / 1.92 | 1.90 / 1.92, `InstancedMesh` | 1.89 / 1.89 | 1.10 / 1.00 | 1.09 / 0.98 |
-| 50,000 pictures in 2D | 0.56 / 0.55 | 0.55 / 0.55 | 1.55 / 1.50, one array | 1.55 / 1.50 | 2.83 / 2.72 | 2.83 / 2.72 |
-| 40,000 large things, standing still | 0.58 / 0.57 | 0.56 / 0.57 | 1.21 / 1.24, `InstancedMesh` in squares | 1.02 / 1.03 | 2.14 / 2.18 | 1.82 / 1.82 |
-
-**Behind: the panes that blend**, 0.91 times after 5 s. At 1.2 s that is 0.93, which we count as level; 0.7 stood at 0.75 and 0.72. **Level**: sparks, lamps, and after 5 s things moved in a plain loop (1.09 at 1.2 s; its rounds lie up to 17 % apart). The rest is ahead, by 1.30 to 2.8 times.
-
-- **Beside 0.7** the panes take a fifth less time and the lamps an eighth. Things of their own are at full speed after 1.2 s, where 0.7 still looked at each mesh and took four times as long; after 5 s both take the same. `push_all` takes [longer](#where-bones-is-behind), by 8 % at 1.2 s and 3 % after 5 s. The rest differs by less than 8 %.
-- **The visibility buffer of three.js is slower here than its meshlets**, 2.07 against 1.87 ms with 100,000 copies. On the RTX 5080 and the M4 it is the quicker way.
-- **Times near 0.55 ms say little about an engine.** Five scenes of Bones end there, though their threads and cards have quite different work, and a page that only clears the screen takes 0.38. What a lighter picture would gain is hidden below that.
+**The state of a card, the browser and the view move these ratios**, some by a third; three.js needs less of the page's thread with people and copies. The panes are the same, their light is not: Bones keeps what a pane reflects at full strength. [Milliseconds, conditions and all that was tried](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#small-scenes-with-08).
 
 ### A start on a slow line with a slow processor
-**Bones shows its first picture later than three.js at a first visit, by 0.9 to 2.0 s, and sends more than twice as much.** RTX 5080, Windows 10, Chrome 159 in a window, a line of 10 Mbit/s with 40 ms before each answer, every process of the browser slowed four times; the middle of three visits by turns, 27 December 2026. Seconds to the first picture, and until the page says that all is there. 0.7 is the release, 0.8 has the engine of dc894da62. **Bold** is later than three.js. The copies and the people were measured while the card was in its slow state ([above](#small-scenes-with-08)), the 4,000 things after it: with 0.8 their first picture came 0.3 s sooner then at the first visit, three.js's 0.2 s.
+**Bones shows its first picture later than three.js at a first visit, by 0.9 to 2.0 s, and sends more than twice as much.** RTX 5080, Windows 10, Chrome 159 in a window, a line of 10 Mbit/s with 40 ms before each answer, every process of the browser slowed four times; the middle of three visits by turns, 27 December 2026. Seconds to the first picture, and until the page says that all is there. The engine is that of dc894da62. **Bold** is later than three.js. The copies and the people were measured while the card was in its slow state ([above](#small-scenes-with-08)), the 4,000 things after it: with 0.8 their first picture came 0.3 s sooner then at the first visit, three.js's 0.2 s.
 
 | Scene | Side | Sent | First visit: first picture | all there | Second visit: first picture | all there |
 | --- | --- | --- | --- | --- | --- | --- |
-| 4,000 things of their own | Bones 0.7 | 800 KB | **5.6** | **6.0** | **2.6** | **3.8** |
-| | Bones 0.8 | 785 KB | **4.8** | **5.1** | **2.5** | **2.7** |
+| 4,000 things of their own | Bones 0.8 | 785 KB | **4.8** | **5.1** | **2.5** | **2.7** |
 | | three.js, one `BatchedMesh` | 343 KB | 2.8 | 4.1 | 1.4 | 1.9 |
 | 100,000 copies | Bones 0.8 | 785 KB | **3.4** | 5.4 | 0.7 | 0.9 |
 | | three.js, visibility buffer | 343 KB | 2.4 | 10.1 | 1.0 | 3.8 |
 | 1,000 people who walk | Bones 0.8 | 820 KB | **3.1** | **7.0** | 0.5 | 0.7 |
 | | three.js, one baked walk | 378 KB | 2.2 | 4.8 | 0.8 | 1.3 |
 
-- **4,000 different things stay a loss at both visits.** 0.8 is sooner there than 0.7, by 0.8 s at the first visit. At the second the first picture comes at the same time, and all is there 1.2 s sooner.
+- **4,000 different things stay a loss at both visits.**
 - **At the second visit** Bones is sooner with the copies and the people. At the first one the copies are all there after half the time of three.js, and the people 2.3 s later.
 
 **More things than that**: with 90,000 different things a start took more than a minute on that machine (Windows, Direct3D), and 128,000 were not there after two and a half. With 64,000 more than nine tenths of that time went into the program itself, not into the browser or the card, and it grew faster than the number of things. **A cause is found and gone**: the game asked the browser for memory 64 KB at a time, and each such step costs more the more memory there is, in browsers on Windows always, elsewhere where a page has no threads. Now the page sets memory aside by the lot (`engine/rhi/web/host.js`). In Edge 159 on Windows the way to 224 MB took 0.7 to 0.8 s and takes 4 ms; to 900 MB it took 11 to 14 s and takes 0.05 s. With that a start of 64,000 things takes 6.4 s in Edge on that machine, where two visits before the change took 26.5 and 42.4 s. 90,000 were not measured again. Ordinary games start 0 to 4 % sooner there, which is within the spread. On Linux with an RTX 5090 90,000 show their first picture after 8 to 12 s. The card holds a third of what it held before the change, 1.9 instead of 5.9 GB with 64,000. A `BatchedMesh` of three.js with 64,000 was refused by the card on the same machine.
@@ -340,18 +189,18 @@ A page of Bones sends about twice as much as a small page of three.js, and on su
 ### three.js's own examples with 0.8
 The same twelve pages as [with 0.7](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#threejss-own-examples). **Of twelve, Bones is ahead in two on an M4, level in five and behind in one. Four have no verdict**, for Bones did less there than the page, and the way that does as much was not run.
 
-**Mac mini M4**, macOS 26.2, Chrome 160 in a window, 1920x1080, no limit, 27 December 2026: milliseconds from picture to picture, 1.2 s after a page is ready, the middle of three rounds by turns. The engine is that of the release. *Times* is three.js / Bones; less than 8 % is no difference, a loss is **bold**. The ratios of 0.7 are from another day.
+**Mac mini M4**, macOS 26.2, Chrome 160 in a window, 1920x1080, no limit, 27 December 2026: milliseconds from picture to picture, 1.2 s after a page is ready, the middle of three rounds by turns. The engine is that of the release. *Times* is three.js / Bones; less than 8 % is no difference, a loss is **bold**.
 
-| Example | Bones | Bones 0.8 / three.js | Times | With 0.7 |
-| --- | --- | --- | --- | --- |
-| `meshlets_city` | `gfx` | 14.28 / 12.16, meshlets (1) | **0.85** | **0.86** |
-| `skinning_instancing` | `gfx.Batch` | 1.83 / 1.75 | 0.95 | **0.67** |
-| `loader_gltf`: one helmet | `gfx` | 0.85 / 0.85 | 1.00 | **0.77** |
-| `mesh_batch`: 512 things of three shapes | `mat.Painter` | 0.94 / 0.96, one `BatchedMesh` (2) | 1.02 | 1.02 |
-| `compute_particles` | `rhi` | 1.34 / 1.38 | 1.03 | 1.03 |
-| `instance_mesh`: 1,000 heads that turn | `mat.Painter` | 1.06 / 1.13 | 1.07 | **0.89** |
-| `ocean` | `gfx` | 1.40 / 1.53 | 1.10 | 1.08 |
-| `generator_city` | `gfx` | 7.29 / 8.08 | 1.11 | 1.11 |
+| Example | Bones | Bones 0.8 / three.js | Times |
+| --- | --- | --- | --- |
+| `meshlets_city` | `gfx` | 14.28 / 12.16, meshlets (1) | **0.85** |
+| `skinning_instancing` | `gfx.Batch` | 1.83 / 1.75 | 0.95 |
+| `loader_gltf`: one helmet | `gfx` | 0.85 / 0.85 | 1.00 |
+| `mesh_batch`: 512 things of three shapes | `mat.Painter` | 0.94 / 0.96, one `BatchedMesh` (2) | 1.02 |
+| `compute_particles` | `rhi` | 1.34 / 1.38 | 1.03 |
+| `instance_mesh`: 1,000 heads that turn | `mat.Painter` | 1.06 / 1.13 | 1.07 |
+| `ocean` | `gfx` | 1.40 / 1.53 | 1.10 |
+| `generator_city` | `gfx` | 7.29 / 8.08 | 1.11 |
 
 1. Not three.js's quickest way there. Its visibility buffer was not run this time; beside 0.7 it took 9.75 ms where the meshlets took 12.15 to 12.4. Beside that, 14.28 would be **0.68** times: reckoned, not measured.
 2. Nor is this. With its copies drawn together three.js was 5 % quicker beside 0.7. That would still be level.
@@ -382,17 +231,17 @@ On such a machine four of five start as early as three.js on a first visit, the 
 ### Five games on an M4 with 0.8
 The [five shows](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#five-games), Bones held at High. The same Mac, browser and day as the examples above, no limit, three rounds a side by turns, 1.5 s after a game is ready, in motion. Milliseconds from picture to picture, **Bones in its worker / three.js on the page**.
 
-| Game | 1920x1080 | Times | With 0.7 | 3024x1704 | Times |
-| --- | --- | --- | --- | --- | --- |
-| show_players | 4.96 / 4.59 | 0.93 | **0.91** | 8.61 / 8.45 | 0.98 |
-| show_sprites | 1.01 / 1.22 | 1.21 | 1.20 | no verdict (1) | |
-| dogfight | 11.63 / 14.44 | 1.24 | 1.23 | 20.60 / 26.41 | 1.28 |
-| show_worlds | 9.78 / 12.51 | 1.28 | 1.26 | 20.37 / 26.19 | 1.29 |
-| show_isle | 3.32 / 4.78 | 1.44 | 1.47 | 5.17 / 7.90 | 1.53 |
+| Game | 1920x1080 | Times | 3024x1704 | Times |
+| --- | --- | --- | --- | --- |
+| show_players | 4.96 / 4.59 | 0.93 | 8.61 / 8.45 | 0.98 |
+| show_sprites | 1.01 / 1.22 | 1.21 | no verdict (1) | |
+| dogfight | 11.63 / 14.44 | 1.24 | 20.60 / 26.41 | 1.28 |
+| show_worlds | 9.78 / 12.51 | 1.28 | 20.37 / 26.19 | 1.29 |
+| show_isle | 3.32 / 4.78 | 1.44 | 5.17 / 7.90 | 1.53 |
 
 1. 1.60 / 1.17 ms, but Bones draws all 3024x1704 pixels there and three.js 1512x852, a quarter of them.
 
-**Ahead in four of five at 1920x1080. Not in `show_players`**: 0.93 counts as level by our rule, but three.js was the quicker one in every round. Beside 0.7 nothing moved by more than a few hundredths: what 0.8 makes quicker in small scenes does not show in these games.
+**Ahead in four of five at 1920x1080. Not in `show_players`**: 0.93 counts as level by our rule, but three.js was the quicker one in every round.
 
 - **The second visit starts later with Bones**: the last large change of the picture comes after 0.57 against 0.23 s in `show_players`, 0.34 against 0.07 in `show_sprites` and 0.28 against 0.05 in `show_isle`. For `show_worlds` and `dogfight`, whose views drift on after the start, this rule gives no time worth printing.
 - **`show_worlds` took 8.4 to 9.0 ms in states of 25 and 26 December** and 9.78 here. Nobody has looked into it yet.
@@ -408,10 +257,6 @@ With 0.8, three.js at its best:
 - **three.js's own examples on an M4**: a city of meshlets, 0.85 times beside meshlets and about 0.68 beside the visibility buffer. With states on the way to 0.8 occlusion smoothed over time stood at 0.85 and sun shadows in four maps at 0.89; [neither was measured again](#threejss-own-examples-with-08). `show_players` in motion is level at 0.93, on three.js's side.
 - **The second visit of games on an M4**: 0.2 to 0.35 s later in [three of five](#five-games-on-an-m4-with-08).
 
-**Behind its own 0.7**: 20,000 things moved with `push_all` take 1.23 instead of 1.14 ms a picture at 1.2 s, and 1.17 instead of 1.14 after 5 s (RTX 5090, the middle of six rounds). The page's thread needs 0.04 ms more, which is beyond the spread of the rounds, and the card a little less; what else the picture at 1.2 s waits for is not known.
-
-**With 0.7** there were more places, by machine, in [the record](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#where-bones-is-behind): things with a mesh and a material each in their first seconds, moving things sent in a plain loop, the first picture and the size of very small pages, memory of the card. Those that the scenes above hold were measured again with 0.8, the others were not.
-
 **One thing on the screen** is a case of its own. There the browser's work for a picture takes longer than that of either engine, so nobody can be 1.2 times as fast, whatever the engine does.
 **A crowd in which nobody does anything of their own** is another: three.js can bake one walk for all and showed 36,000 people at 60 pictures a second, Bones 7,700, each with a pace and a life of their own. With a mixer for each, as people of three.js need who shall do the same, 1,000 of them keep the page's thread busy for 76 ms, those of Bones for 2.6.
 
@@ -421,7 +266,6 @@ On Linux, Chrome without a window puts the page together on the processor (`chro
 ### What these numbers cannot say
 - **Which side draws a clear pane right.** In the scene with 400 panes that blend Bones' are brighter than three.js's, for the two weigh reflections in another way ([above](#small-scenes-with-08)). Their times are those of the same panes, not of the same light.
 - Times below about 1 ms are mostly the browser's on Windows and on a Mac too. That such a game shows 1,000 pictures a second and not 900 is nothing that a player sees.
-- The numbers of 0.7 on the RTX 5090, the M4, the M5 Max and the starters are of a17a22cc. The release differs from it by one repair of `Batch.repaint`, which none of these scenes calls; `show_isle` was measured with both on the M4, and they are 1 % apart.
 - Where a table says "one round", nothing says how far its numbers scatter.
 - Every number is of Chrome or Chromium. Safari and Firefox were not measured beside three.js.
 - The machines had other work beside them in some rounds; what the rounds of both sides overlap in is said to be no difference.
@@ -443,7 +287,7 @@ with a walk or with `--play "hold W 2s, look left 45"`. This is `node tools/prof
 
 ```
 start_side: 5 s, 291 frames at 1280x720, nvidia blackwell NVIDIA GeForce RTX 5090, 4 threads, screen 60 Hz
-loading, second visit: first picture after 3.06 s; fetch 52 other files 8.92, device 0.06, game file 0.04, fetch game.threads.wasm 0.02, game started 0.15, pipelines 2.67, first picture 0.06, graphics card done 0.08, last picture 0.07
+loading, second visit: first picture after 3.06 s; fetch 52 other files 8.92, device 0.06, game file 0.04, game started 0.15, pipelines 2.67, first picture 0.06, graphics card done 0.08, last picture 0.07
 fps 57.6, 1.7% of the frames late
   ms                             p50     p95     p99   worst
   gap between pictures          16.7    16.7    33.3   116.7
@@ -613,103 +457,32 @@ Not measured: the load on the card alone with the rest of the machine quiet, and
 ## Loading
 From the click until the game runs smoothly. `tools/bench-loading.mjs GAME…` measures it as a visitor meets it, `tools/bench-start.mjs FILE.wasm` the game's own code alone.
 `tools/film-start.mjs GAME…` makes a sheet of pictures of the first second after the page's sky has gone: nobody should be shown a world that is half there.
-Before is fabf71d5, after the same with the changes [below](#what-was-done) (9c44f5bd); neither has the smaller files, the quality governor or the worker of 0.5. Chromium 148, 1280x720, Linux, RTX 5090,
-24 cores, up to four threads where a game has them, files as GitHub's pages send them. The middle of three visits, both in turns; a first visit has a new profile and an empty shader cache.
-Other programs used the machine at the same time, so that a browser waited 0.3 to 5 s only for its graphics device. The times are therefore **from the device to the first picture, in seconds**; about 0.35 s come before.
-
-| Demo | First visit | Second visit | First, 50 Mbit/s and a processor 4 times slower | Second, the same |
-| --- | --- | --- | --- | --- |
-| show_isle | 0.14 → 0.04 | 0.06 → 0.05 | 0.60 → 0.15 | 0.29 → 0.16 |
-| show_sprites | 0.68 → 0.07 | 0.30 → 0.05 | 2.14 → 1.31 | 0.93 → 0.70 |
-| show_worlds, its loading sign | 1.22 → 0.12 | 0.75 → 0.07 | 1.85 → 0.53 | 0.97 → 0.31 |
-| show_players | 5.48 → 2.77 | 3.48 → 2.81 | 7.00 → 4.90 | 4.55 → 3.34 |
-| dogfight | 10.45 → 4.66 | 4.22 → 2.65 | 11.52 → 8.29 | 8.53 → 7.16 |
-| starter | 3.46 → 2.00 | 1.61 → 0.95 | | |
-| start_side | 4.83 → 2.28 | 2.95 → 2.10 | | |
-| village | 16.31 → 7.69 | 5.82 → 4.85 | | |
-
-The first picture of show_sprites was a menu before a black stage then, on both sides; now the page keeps its cover until the stage is there (`Kit.loading`), and that takes no longer than the old black one.
-With the first picture of dogfight, starter and village trees, grass or rocks may still be missing. `bones.busy()` is true until they are there.
-
-**In the worker or on the page** (`BONES_WORKER=0`), with the smaller files, the quality governor and the worker of 0.5, before render bundles. Seconds from the click, read from films of the page, the middle of three visits, both in turns:
-
-| Demo | First visit, page | worker | Second visit, page | worker |
-| --- | --- | --- | --- | --- |
-| show_isle, game ready | 0.78 | 0.77 | 0.67 | 0.59 |
-| show_sprites, whole picture | 0.66 | 0.74 | 0.62 | 0.66 |
-| show_worlds, the street stands | 1.69 | 1.74 | 1.00 | 1.04 |
-
-<a id="firefox-first-what-is-drawn"></a>
-
-**Firefox, first what is drawn.** Firefox makes pipelines one after the other. Since 0.6.0 a game there makes first what something is drawn with. Two rounds of trials on Linux with an RTX 5090 and Firefox 162, without a window, a new profile for every visit.
-
-The untouched starters and `dogfight` with the way that is in 0.6.0, first visit, seconds to the first picture:
-
-| | start_tiles | start_side | start_blocks | starter | dogfight |
-| --- | --- | --- | --- | --- | --- |
-| before → after | 3.3 → 1.6 | 6.7 → 4.8 | 6.8 → 5.0 | 6.7 → 6.1 | 8.7 → 6.2 |
-
-The demos with an earlier form of it (before 1df7f034, after the branch up to e614549a), seconds from the opening of the page, the middle of three; the driver's own store of shaders empty, as on a first visit, and full:
-
-| Demo | First picture, store empty | Whole picture | First picture, store full | Whole picture |
-| --- | --- | --- | --- | --- |
-| show_sprites | 2.84 → 0.93 | 2.89 → 1.09 | 0.58 → 0.44 | 0.72 → 0.71 |
-| show_worlds, its loading sign | 2.15 → 0.93 | 4.27 → 3.44 | 0.68 → 0.45 | 1.30 → 1.15 |
-| show_players | 4.66 → 3.28 | 4.75 → 3.43 | 1.33 → 1.27 | **1.38 → 1.52** |
-| dogfight | 7.97 → 5.72 | 8.44 → 5.92 | 1.50 → 1.12 | 1.65 → 1.27 |
-
-**The price**: what appears after the first picture stops the game's pictures for as long as it is compiled; before, all of that time came before the first picture. In that earlier form `dogfight` stood three times within three seconds, 0.7 to 0.8 s the longest.
-Now pictures run for 0.15 s between two such stops, and what only computes is made one at a time once the game runs: the longest stop of `dogfight`, when its trees come in, is 0.35 s.
+A first visit has a new profile and an empty shader cache. The first picture may still lack trees, grass or rocks; `bones.busy()` is true until they are there.
+[What the starts took before and after each change, up to 0.7](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#loading).
 
 ### What a start consists of
 - **Bytes.** GitHub's pages send `game.wasm` as `application/wasm` and gzip it on the way, also text: 1.4 MB for a small demo, 2 MB for dogfight, 4.2 MB for a game with whole characters. Brotli
   would save about a quarter more, but these pages do not send it, and a page that unpacks brotli itself would need the unpacker first. `wasm-opt` saves 3.6 % of what is sent. Neither is done.
 - **Compiling the wasm** goes on while it arrives. Chrome keeps the compiled code for the next visit, but only of an answer that comes straight from the network: not of one made by hand, and not beside a `<link rel=preload>` for the file.
-  Until 0.5.0 the site's player and packed games handed over one made by hand, to show progress, so every visit compiled anew. We thought that keeping it would hardly help, since the time goes into code that runs once. It is the other way round:
-  just because that code runs once, it runs in Chrome's first, plain translation unless a better one was kept. A second visit with the code kept instead of not: `show_players` shows its first picture after 0.87 instead of 1.01 s and `dogfight` after 0.78 instead of 0.94
-  (0.5.0, Chrome 148, Linux, RTX 5090, three pairs in turns). Now the page hands on the answer itself and counts the bytes on a copy ([a page of your own](../engine/rhi/README.md#a-page-of-your-own)).
+  The page hands on the answer itself and counts the bytes on a copy ([a page of your own](../engine/rhi/README.md#a-page-of-your-own)).
 - **The graphics card.** Adapter and device take 0.3 s here, and the game file comes in beside them.
 - **Shaders** are the largest part of a first visit. dogfight has 130 pipelines in 68 shaders of 2.5 MB, of which the browser gets 1.25 since 0.6.0. Their compile times add up to 12.6 s, shared out among the browser's threads.
 - **The world**, built in one go on the page thread: 1.8 s for dogfight with four threads, 0.4 s and a frame of 0.4 s for the players, nothing worth naming in the other three. Since 0.6.0 no sound is made before the first picture, and a level brings along what its model recipes had to work out for longest (`tools/build-web.sh` writes it beside the scene).
 
-### What was done
-1. Pipelines are asked for as soon as the game names them, and made beside the building of the world instead of after it. Chrome holds such requests back until a frame ends, unless something is submitted.
-2. The first picture waits only for the pipelines it cannot do without. The others come when it stands. What is marked `//#later` is left out until its pipelines are made
-   ([engine/rhi/README.md](../engine/rhi/README.md)): leaves, grass, rocks, glass, effects. Ground, figures and words never are. The same goes for what appears for the first time in play; that was a pause.
-3. `vfx` asks for nothing before there is an effect. Its three bakes and its simulation were two thirds of what show_sprites waited for, and nine tenths of show_worlds.
-4. A shader is handed to the browser with its first pipeline. Chrome reads them one after the other on the main thread of its graphics process, 8 ms for each 80 KB, and pictures wait for that thread too.
-5. `terrain`: fine ground is a shader of its own, for the plain one had to carry it.
-6. Building worlds: shade of all parts of a model shared out at once, four corners of noise at a time, `thermal` and rivers with fewer checks, sounds on all threads, no fonts read twice, no characters copied.
-   All of it gives the same bits as before.
-7. The game's file is asked for and compiled by the page from the first moment on, while the worker starts and gets its graphics card, and then handed over. Since 0.6.0 it is asked for beside `host.js`, no longer after it: 0.08 to 0.09 s sooner on a first visit with 50 Mbit/s and 20 ms to the server.
-8. Firefox makes pipelines strictly one after the other, and its pictures stand still meanwhile. So there only those are made that something is drawn with ([above](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#firefox-first-what-is-drawn)). Once the game runs, what is marked
-   `//#later` is left out there too, and made one at a time with pauses, and so is what computes.
-9. A game that opens no scene in any of its files does not compile what draws scenes, effects and ponds: `start_tiles` makes 10 pipelines instead of 66. A game with a sky of its own compiles four fewer.
-10. No more than 20 frames with a picture run ahead of the first ones. On a slow graphics card it had been up to 200, which the card then had to draw unseen. So a player sees the first moments of a game that used to run unseen: on a MacBook (M4 Max, Chrome 160) `start_race` is 0.95 s earlier in its race than with 0.5.0 at the same time after the start.
-11. What a game made at its start is kept in the browser for [the next visit](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#the-second-visit): what took longer than 10 ns for each of its bytes. A land of 26 MB comes back in 45 ms. The page reads it while it waits for its graphics card, and writes it when the start is over.
-12. Chrome's second visit makes first the pipelines that the first picture needed the last time, and the others when it stands. Whether that brings anything alone is open: `start_blocks` took 1.47 s with it (1.40 to 2.10), 1.58 without (1.45 to 2.12) and 1.56 in 0.5.0 (1.44 to 2.31), on a DGX Spark, six visits each.
+### What the engine does by itself
+1. Pipelines are asked for as soon as the game names them, and made beside the building of the world. The first picture waits only for those it cannot do without; what is marked `//#later` is left out until its pipelines are made
+   ([engine/rhi/README.md](../engine/rhi/README.md)): leaves, grass, rocks, glass, effects. Ground, figures and words never are. The same goes for what appears for the first time in play.
+2. **Safari and Firefox make shaders one after the other**, so there only those are made that something is drawn with, and the others after the first picture, one at a time. That took the first visit to `start_third` on an iPhone 15 Pro Max from 28.1 to 13.3 s (two runs each).
+3. `vfx` asks for nothing before there is an effect. A game that opens no scene does not compile what draws scenes, effects and ponds: `start_tiles` makes 10 pipelines instead of 66.
+4. The page asks for the game's file beside `host.js` and compiles it while the worker gets its graphics card.
+5. No more than 20 frames with a picture run ahead of the first ones, so a player sees the first moments of a game.
+6. What took long to make at the start is kept in the browser for [the next visit](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#the-second-visit): a land of 26 MB comes back in 45 ms.
 
 ### On a Mac, Chrome gets ten shaders at a time
-Chrome on a Mac holds up the page while it takes in new pipelines, the longer the more come at once: `show_worlds` asked for 47 and its page stood still for up to 2.5 s, `show_players` sent 57.
-So while a game starts, `host.js` lets at most ten be made at a time there. The whole picture came just as soon.
-
-| First visit, Mac mini, M4, Chrome, 1920x1080 | The page stood still, before | Now (aa25c22a) |
-| --- | --- | --- |
-| show_players | 3.2 to 3.6 s | 0.4 to 1.1 s, the middle of nine runs 0.65 |
-| show_worlds | 0.7 to 2.5 s | 0.5 to 0.8 s |
-
-Other systems have no such limit, and whether it would help them was not measured. Once a game runs, what nothing has used yet is made four at a time in every Chrome: fifty at once held up `show_sprites` for half a second on this Mac.
+Chrome on a Mac holds up the page while it takes in new pipelines, the longer the more come at once, up to 3.6 s. So while a game starts, `host.js` lets at most ten be made at a time there, and the page stands still for half a second to one. Once a game runs, what nothing has used yet is made four at a time in every Chrome.
 
 ### What a shader costs to compile
-Linux, RTX 5090, driver 620.85, Chromium 148 without a window, every store of shaders empty. 0.6.0 (5919a5b8) beside the branch v07/shaders (4dec3ea5), 26 December 2026.
-200 copies of one pipeline at once, each with a text of its own, milliseconds for each; three rounds in turns, the middle with the least and the most. Other programs were at work in the first two, so the quiet third stands beside them.
-
-| | 0.6.0 | Now | Quiet round |
-| --- | --- | --- | --- |
-| `gfx.Batch`, a lit material | 80 (73 to 127) | 39 (28 to 49) | 73 → 28 |
-| `terrain`, a rock: the heaviest | 145 (128 to 219) | 84 (57 to 88) | 128 → 57 |
-| three.js r188, `MeshStandardNodeMaterial` | 18 (12 to 20) | | 12 |
-| three.js r188, the material with everything switched on | 31 (22 to 43) | | 22 |
+Milliseconds for each of 200 copies made at once, Linux, RTX 5090, 26 December 2026: `gfx.Batch`, a lit material, 28 to 39; `terrain`, a rock, the heaviest, 57 to 84; three.js r188, `MeshStandardNodeMaterial`, 12 to 18, with everything switched on 22 to 31.
 
 It is the driver that takes the time, not the browser, and it takes it for code: calls are put in place, so a function that is called twice is compiled twice, and a branch that is never taken costs as much as one that is. So:
 - **What a material does not name is not in its shader.** The light of coats, cloth, leaves, skin, hair, rain and roofs is left out by `//#if` unless the shader says its words ([rhi](../engine/rhi/README.md)).
@@ -718,39 +491,17 @@ It is the driver that takes the time, not the browser, and it takes it for code:
 
 What is left is spread evenly: sun shadow, lamps and the light of the sky take 15 to 20 % each. Some 30 pictures of demos and starters differ by 0 to 6 of 255 at the most and by 0.000 on the mean; `start_world` by 24 on a few pixels at far edges.
 
-The graphics card draws as fast as before: `render_demo` at 1920x1080 natively, the least of 400 frames, five runs in turns, opaque pass 0.774 and 0.774 ms, by night with 600 lamps 0.983 and 0.993, `starter` 0.320 and 0.317, effects 0.106 and 0.102.
-
-**What a player notices** depends on how many processors compile beside the building of the world. First picture of a first visit, the middle of three in turns, 1280x800, the browser on 8 threads and on all 24:
-
-| | 8 threads | 24 threads |
-| --- | --- | --- |
-| `starter` as `bones new` makes it | 1.99 → 1.67 s | 1.61 → 1.52 |
-| `show_players` | 1.77 → 1.54 | 1.69 → 1.51 |
-| `third` as `bones new` makes it | 1.75 → 1.74 | 1.53 → 1.39 |
-
-With everything that joined 0.7 until then (9c2f7103), 24 threads, the middle of four in turns on a busier machine: `starter` 1.49 (1.37 to 2.28) → 1.26 s (1.19 to 1.37), `show_players` 1.36 (1.25 to 1.94) → 1.15 (1.13 to 1.28).
-
 A second visit is no faster for it, for the browser keeps what it compiled.
 
 ### The first second after the first picture
 Pictures are missed there, the same in the worker and on the page. A trace of `show_players` and `starter` on a second visit says why:
 - **The climb of the quality.** A browser begins on Low, and 0.75 s later `Quality` has seen enough and goes to High. The four sun shadow maps are then made anew (64 MB) with two pictures of half the size, and one submit holds the browser's graphics process for 31 ms: a gap of 50 to 100 ms, once 216. With `BONES_QUALITY=2` there is none.
-- **The host left out one frame too many** after everything new, such as a first effect: the next frame was let go only after the picture in which it could have been drawn. Now it is made up for in that picture.
-  Worst gap of the first 3 s with `BONES_QUALITY=2`, three rounds in turns, the same game file with both hosts: `show_players` 50 → 33 ms on a first and on a second visit (49 to 50, 26 to 33). `starter` stays at 133 and 66, for its gap comes with the first picture itself.
 - It is not the page's cover: the gaps stay when it goes without fading, and when it never goes. Nor render bundles, nor late pipelines: one start every two pictures instead of four at once changed nothing.
 
 A browser that has just been started takes 0.2 s and more for the first line that anything draws, also in the page's cover, because its graphics process is still waking. In one that is already open the cover takes 2 ms. So open an empty page first when you measure a second visit.
 
 ### What did not help
-- Dropping unused functions from shaders in `host.js` helped little: 2.5 MB of WGSL became 1.25 MB, and the first picture came no sooner (dogfight, Chrome on Linux with an empty driver store: 2.20 and 2.16 s; the last pipeline 3.8 and 3.6 s). The compilers do that well themselves.
-  A later trial on 0.5.0 saw 1.99 and 1.82 s. `host.js` does it all the same since 0.6.0, as it costs next to nothing (4 to 20 ms for all shaders of a game) and shows equal pipelines: a second `vfx.Vfx` makes none.
-- More than four threads: 4.25 s for voyage's world with four, 3.9 to 4.0 with eight.
-- One loop for the sun and the lamps: no difference. Telling the driver not to unroll loops: 6 %, and a risk on Apple's cards. Lamps as a part that joins with the first lamp: everything would be compiled twice in most games.
-- A small pipeline made while the file still comes, to wake the compiler: nothing.
-- Four, eight or sixteen spare pipelines at a time beside a loading screen: no difference in show_sprites and show_worlds.
-- Limiting rays of shade by the ground, flat nodes for `model.Bvh`: 1 % at the most.
-- Keeping plants for the next visit: their pictures are 4 MB each and made in 50 ms, so it would fill 20 MB of a player's disk for 0.2 s. The pictures of people are drawn again sooner than they come back.
-- IndexedDB in place of the Cache API for what is kept: the same in Chrome, two to three times as slow in Firefox (32 MB in 8 entries, on a busy machine).
+Dropping unused functions from shaders, more than four threads for building a world, one loop for sun and lamps, a small pipeline to wake the compiler, more spare pipelines beside a loading screen, keeping plants for the next visit, IndexedDB in place of the Cache API: [measured, with numbers](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/PERFORMANCE.md#what-did-not-help).
 
 ### How to find what a start waits for
 `tools/bench-loading.mjs --detail GAME` lists every pipeline with its time and every long frame, also of a game in its worker. Chromium slows no worker, so with `--cpu=4` the game runs on the page; until 0.5.0 that switch left the game at full speed. In a profile of a build with names, small copies look dearer than they are: measure the change itself with `bench-start`.

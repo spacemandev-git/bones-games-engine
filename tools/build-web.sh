@@ -38,6 +38,7 @@ fi
 # For browsers without WebGPU, fetched by them alone: WebGL2 behind the same commands, and what turns the shaders into its language.
 cp "$(tools/wgsl-wasm.sh)" engine/rhi/web/webgl.js "$o/"
 cp engine/rhi/web/host.js engine/rhi/web/perf.js engine/rhi/web/perf-overlay.js engine/rhi/web/isolate.js engine/rhi/web/index.html "$o/"
+chmod u+w "$o"/* # an engine that several games share may be there to be read only
 [ -n "$threads" ] || { sed 's/^const THREADS = true/const THREADS = false/' engine/rhi/web/host.js > "$o/host.js"; rm "$o/isolate.js"; }
 node tools/web-video.mjs "$o"
 node tools/web-settings.mjs "$g" "$o/host.js" # what a link may say to this game
@@ -50,6 +51,7 @@ for part in $BONES_WITHOUT; do
   fi
 done
 [ -d "games/$g/assets" ] && cp -R "games/$g/assets/." "$o/" || true
+chmod -R u+w "$o"
 node tools/library-files.mjs "games/$g/assets" "$o"
 tools/bake.sh "games/$g/assets" "$o"
 # Things to wear travel zipped, and the page opens them (`file_open` in engine/rhi/web/host.js).

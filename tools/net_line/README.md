@@ -19,4 +19,4 @@ tools/net_line/grid.sh FOLDER 60 6 < LIST         # many of them; a line of LIST
 - **`WHO=`** says who plays: `chromium` and `firefox` as they are, with a direct line beside the WebSocket; `wschromium`, `wsfirefox` without it; `udp`, `ws` native. `CUT=14` lets UDP die for good after 14 s, `CUT=0` from the start.
 - Browsers come from what is installed: `tools/browser.mjs` finds Chromium, Playwright its own Firefox. Nothing is downloaded.
 
-What came out: [notes/next/net/line.md](../../notes/next/net/line.md).
+What came out: [notes/next/net/line.md](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/notes/next/net/line.md).

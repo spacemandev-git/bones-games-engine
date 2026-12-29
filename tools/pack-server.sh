@@ -36,6 +36,12 @@ make() { # ENTRY FILE
   ! readelf -lW "$out/$2" | grep -q INTERP || { echo "$2 still looks for a C library" >&2; exit 1; }
 }
 make "$g.server.main" "$name"; make realm_data.main realm-data
+# A server that opens a scene for its walls and ways (kit.Ground.open) reads it, and the shapes it names, at the path they have here. What one only sees or hears stays out.
+beside=
+if grep -qs 'Ground\.open(' "games/$g"/*.blood && [ -d "games/$g/assets" ]; then
+  mkdir -p "$out/games/$g"; beside="COPY games /games"
+  tar -C "games/$g" -ch --exclude='*.png' --exclude='*.jpg' --exclude='*.webp' --exclude='*.ktx2' --exclude='*.wav' --exclude='*.ogg' --exclude='*.mp3' --exclude='*.opus' --exclude='*.mp4' --exclude='*.webm' assets | tar -C "$out/games/$g" -x
+fi
 cp LICENSE "$out/licences/bones.txt"; cp THIRD_PARTY.md "$out/licences/third-party.txt"
 
 cat > "$out/Dockerfile" <<TEXT
@@ -45,6 +51,8 @@ ARG BASE=debian:stable-slim
 FROM \$BASE
 COPY $name realm-data /usr/local/bin/
 COPY --chown=900:900 data /data
+$beside
+WORKDIR /
 USER 900:900
 VOLUME /data
 STOPSIGNAL SIGTERM
@@ -66,7 +74,7 @@ What it cannot do:
 - wss://, which pages on https:// need: put a proxy that speaks TLS before it, and start it with --proxy X-Forwarded-For.
 - Draw, play or send simulated players (\`crowd\`): that is the game itself.
 - Run on another kind of processor, on Windows or on macOS: build it there, or on a machine of that kind.
-- Find files of the game. If your world reads some, put them beside it, and into the Dockerfile.
+- Find files of the game other than those of its scene, which lie in games/ when it has one: start it in this folder. If your world reads more, put them beside it, and into the Dockerfile.
 TEXT
 tar -czf "$out.tar.gz" --owner=0 --group=0 -C build/release "$name"
 for f in "$out/$name" "$out/realm-data" "$out.tar.gz"; do echo "$(( ($(wc -c < "$f") + 512) / 1024 )) KB  $f"; done

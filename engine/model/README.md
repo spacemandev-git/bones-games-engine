@@ -15,10 +15,11 @@ let k = model.build_text("""
 let said = model.check(k)                   // in words: floating, open, inside-out, z-fighting or tiny parts; model.report(k) in pieces
 let m = k.finish(model.Bake {})             // geo.Model, for any renderer
 let png = model.png(model.turntable(m, 420))
-let cut = model.Scene.new(m, "", 0.0).render(model.View { yaw: 35.0, pitch: 18.0, back: .Clear }, 512, 512)
+let cut = model.Scene.new(m, "", 0.0).render(model.View { yaw: 35.0, pitch: 18.0, back: .Clear }, 512, 512)      // fov: 50 looks as a photo does, close by
 let drawn = model.View { yaw: 35.0, ink: .Some(model.Ink { steps: 3, line: 3.0, inner: 1.5 }) }   // ink on flat colour; model.PAPER for paper
 let icon = model.png_clear(cut)             // RGBA, only the model: no ground, backdrop or shadow; also turntable_clear(m, 420)
 let apart = model.compare(m, reference, "auto")   // difference from a picture, in words
+let kept = model.Levels.of(m, [0.4, 0.15])   // the same, small enough to keep: kept.models(m) gives each level with the `error` and `shape` for gfx.Batch.add_levels, as bright as the model
 let far = model.lods(m, [0.4, 0.15])        // also k.hulls(24), k.single_hull(32) for collision
 let cost = model.cost([m, far[0], far[1]], [0.4, 0.15])   // a table: triangles of every part in every level, bytes of its textures
 let one = model.atlas(m, 1024)              // unique unwrap: one material, its colour, bumps, roughness and glow painted
@@ -174,8 +175,7 @@ Measured on an M-series laptop (10 cores) that was busy with other builds, so th
 | Light bake (12 rays, 128²) | 20–390 ms; the 31 models that the library had then 14 s in a browser on one thread, room included (1) |
 | Made-up parts, 300 with cuts, in 0.7 | cut: no open edge, none used twice, none passes through itself; rounded after the cuts: the same; hollowed: 299 the same, 1 refused with its reason |
 | LODs of a 48k model, 3 levels | 0.26 s |
-| `model` in `games/same`, before and after the work on 0.5 (as wasm on one thread, NVIDIA GB10 (20 arm64 cores, Linux, shared with other work), Node 24, median of five) | 659 → 535 ms |
-| Shade and levels of `site/scene/meadow` in Chromium, start of the game, 1 / 4 threads, least of six | 2.54 → 1.96 s / 1.53 → 0.89 s |
+| Shade and levels of `site/scene/meadow` in Chromium, start of the game, 1 / 4 threads | 1.96 / 0.89 s |
 | Gallery, 628k triangles, 1920×1080 | 3.5 ms GPU for the whole frame on an M4 Max at full clock, 0.8 of it for the shadows of two lamps; CPU 1.1–2.1 ms |
 
 **Pictures** follow eight rays through the tree at once (`pack.blood`), all cells of a sheet share the cores. Where two surfaces lie in one place, the ray is asked again alone,
@@ -192,17 +192,7 @@ faces between them (blocks of different `tint` stay apart). Both keep what `chec
 
 **Blobs** keep their grid only where the surface is, in bricks of 8 x 8 x 8 places, and in each of these ask only the lumps that can have a share in the seam there: so a blob of a hundred lumps costs
 little more than its surface. `chips=0.3` on a blob breaks flat faces out of it, for rock: up to 0.3 of half its width deep, `chips=(0.3,20)` for 20 of them all round instead of 12. None faces down, bumps stay
-between them, colours stay on them. In code `Clay.chip`. Milliseconds from lumps to a closed mesh, before it is thinned out, one core of an Intel Core Ultra 9 285K, least of three, before and now:
-
-| Library recipe | Lumps | Native | WebAssembly in Node 24 |
-|---|---|---|---|
-| `boulders`, three blobs, without `chips` | 7, 3, 3 | 35 → 8 | 66 → 16 |
-| `tree_stump` | 66 | 235 → 17 | 315 → 25 |
-| `treehouse`, two blobs | 88, 35 | 916 → 77 | 1722 → 161 |
-| `dragon` | 102 | 1012 → 49 | 1534 → 79 |
-
-What is around it stays: `bones model check dragon` took 60 instead of 103 ms when this was measured, before `check` looked at clips too, which makes it about a fifth longer; a level that `tools/bake.sh` worked out beforehand
-has its blobs already and starts no faster. `start_coop` without that file: 1.7 instead of 2.5 s of code until its first frames, in Node on one thread.
+between them, colours stay on them. In code `Clay.chip`. From lumps to a closed mesh takes 8 to 80 ms natively for a hundred lumps, twice that in WebAssembly.
 
 **Cuts, rounding, walls.** Rounding a block after cuts takes about 3.4 ms, hollowing one with cuts about 21; without cuts they cost what they always did. What `cut`, `join` and `common` leave is closed, its flat faces whole again and without spare corners: a plate with 8 by 8 round
 holes has 8,460 triangles. `bevel=` and `round=` may follow a cut. Where there is no room for the width, as between a hole and an edge near it, it shrinks there

@@ -8,7 +8,7 @@ process.disconnect()\n`
 for (const dead of [false, true]) test(`16 processes take a lock 20 times ${dead ? 'after one that died with it' : 'that is free'}`, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'bones-lock-')), locks = join(dir, 'build/agent/locks')
   try {
-    mkdirSync(join(dir, 'tools/agent'), { recursive: true }); mkdirSync(locks, { recursive: true }); copyFileSync(new URL('../core.mjs', import.meta.url), join(dir, 'tools/agent/core.mjs')); copyFileSync(new URL('../../../package.json', import.meta.url), join(dir, 'package.json')); writeFileSync(join(dir, 'one.mjs'), WORKER)
+    mkdirSync(join(dir, 'tools/agent'), { recursive: true }); mkdirSync(locks, { recursive: true }); copyFileSync(new URL('../core.mjs', import.meta.url), join(dir, 'tools/agent/core.mjs')); copyFileSync(new URL('../../quiet.mjs', import.meta.url), join(dir, 'tools/quiet.mjs')); copyFileSync(new URL('../../../package.json', import.meta.url), join(dir, 'package.json')); writeFileSync(join(dir, 'one.mjs'), WORKER)
     for (let i = 0; i < 20; i++) { writeFileSync(join(dir, 'n' + i), '0'); if (dead) writeFileSync(join(locks, 't' + i), '999999999') }
     let here = 0; const all = Array.from({ length: 16 }, () => { const p = spawn(process.execPath, ['one.mjs'], { cwd: dir, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] }); let said = ''; p.stderr.on('data', d => said += d); p.on('message', () => { if (++here === 16) for (const [q] of all) q.send(Date.now() + 100) }); return [p, new Promise(r => p.on('close', code => r({ code, said })))] })
     for (const [, end] of all) { const { code, said } = await end; assert.equal(code, 0, said) }
