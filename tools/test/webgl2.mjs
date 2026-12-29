@@ -2,6 +2,7 @@
 // node answers for the card, first as a browser with WebGL2 alone does and then as one with WebGPU, and wgsl.wasm, the one browsers fetch, translates what the first has made.
 // Wrong are: a shader that is refused, for a game that draws with it ends with "This game needs WebGPU"; and one that stands in the engine and was made neither way, so that nobody knows.
 // A new shader takes a line in games/webgl2_lab/lab.blood that makes it, or one in `APART` with the reason why it is not made there.
+import '../windows.mjs'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'; import { execFileSync } from 'node:child_process'; import { join } from 'node:path'; import { pathToFileURL } from 'node:url'
 process.chdir(join(import.meta.dirname, '../..')); const loud = process.argv.includes('-v'), DIR = 'build/test/webgl2'
 /// Refused, and right so. Of a file: only its compute shaders, for a package that leaves that work out where there is none. `file:entry`: a single one, whatever it is.
@@ -20,7 +21,7 @@ const APART = {
   'engine/mat/screen.blood': WORDS, 'engine/mat/surface.blood': WORDS, 'engine/terrain/wgsl.blood:bake': WORDS, 'engine/water/clip_wgsl.blood:main': WORDS,
   'engine/vfx/plate.blood': 'the studio for effects, a tool', 'engine/vgeo/shaders.blood:fs_dressed': 'ends in a text of the game; the rest is that of `fs`', 'engine/water/surface_wgsl.blood:probe': 'for tests',
 }
-if (!process.argv.includes('--built')) try { execFileSync('tools/build-web.sh', ['webgl2_lab', DIR], { env: { ...process.env, BONES_THREADS: '0', BONES_WITHOUT: '', BONES_COMMENTS: '1' }, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26 }) } catch (e) { console.error(`games/webgl2_lab does not build: ${`${e.stdout}${e.stderr}`.slice(-1500)}`); process.exit(1) }
+if (!process.argv.includes('--built')) try { execFileSync('tools/build-web.sh', ['webgl2_lab', DIR], { env: { ...process.env, BONES_THREADS: '0', BONES_WITHOUT: '', BONES_COMMENTS: '1' }, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26 }) } catch (e) { console.error(`games/webgl2_lab does not build: ${(`${e.stdout ?? ''}${e.stderr ?? ''}` || e.message).slice(-1500)}`); process.exit(1) }
 
 /// Without comments and with one blank for any: browser builds leave comments out.
 const bare = s => s.replace(/\/\/.*/g, '').replace(/\s+/g, ' ')

@@ -9,7 +9,7 @@ const NO_FFMPEG = ['ffmpeg makes the two files, and it is not on this machine', 
 const mb = f => { const n = statSync(f).size; return n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(1)} MB` }
 export const VIDEO = {
   video: {
-    about: 'Films for a game: add FILE GAME makes NAME.mp4 and NAME.webm in its assets from any film, which together play in every browser and on every system; the game only names NAME.mp4 (`k.roll("intro.mp4")`, `video file=news.mp4`). check GAME says which of its films do not play somewhere. engine/video/README.md tells the rest.',
+    about: 'Films for a game: add makes NAME.mp4 and NAME.webm in its assets from any film, for every browser and system; the game only names NAME.mp4 (`k.roll("intro.mp4")`, `video file=news.mp4`). check says which films of a game do not play somewhere. More: engine/video/README.md',
     args: {
       do: { type: 'string', pos: 0, required: true, choices: ['add', 'check'], about: 'what to do' },
       what: { type: 'string', pos: 1, required: true, about: 'add: a film of any kind, .mov, .mp4, .mkv; check: a game' },

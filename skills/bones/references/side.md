@@ -151,9 +151,8 @@ fn Game.step(mut g: Game) needs { plat.Plat, std.tasks.Tasks } {
     if was.door == 0.0 && g.round.door > 0.0 { for b in mut g.pet { try { b.play("roar")? } catch { cast.Bad { .. } => {} } } }
     if was.pour == 0.0 && g.round.pour > 0.0 { g.k.hear("pour") }
     g.level.step(mut g.k, feet)
-    // For `bones playtest`: places to walk to and what must be reached, in the order of play. A goal is walked to by the marker of its
-    // name; each `pickup` of the scene is a goal by itself, and a goal that only sums others up ("all keys") needs no marker.
-    // `g.k.app.log("door open")` writes a line: `screenshot`, `play` and `playtest` end their answer with the last ones.
+    // For `bones playtest`: where to walk, by the name of the goal, and what must be reached. Each `pickup` is a goal by itself.
+    // `g.k.app.log("door open")` writes a line: the answers of `screenshot`, `play` and `playtest` end with the last ones.
     g.k.agent.marker("door", g.level.find("door") ?? feet)
     g.k.agent.marker("lamp", g.level.find("lamp") ?? feet)
     g.k.agent.goal("door", g.round.door == 1.0)
@@ -303,11 +302,11 @@ fn Game.also(mut g: Game, feet: math.Vec3) {
     // People of the scene: `npc who=smith-7 does=wander reach=6 say="Good evening"`. The nearest one in reach, as (name, words, place).
     if g.level.talker(feet, 2.5) is .Some(who) { g.k.caption(who.1) }
     // Traps and platforms of the scene: `tags=foe` on an entity, `script lift to=6,0,0 period=5` moves it there and back.
-    for p in g.level.tagged("foe") { if feet.distance(p) < 0.95 {
-        g.round.left = (g.round.left - 8.0 * kit.TICK).max(0.0)
-        if g.k.ticks % 20 == 0 { let _ = g.k.hit("light", kit.Hit { pos: feet }) }
+    for p in g.level.tagged("foe") { if g.k.ticks % 20 == 0 && feet.distance(p) < 0.95 {
+        g.round.left = (g.round.left - 3.0).max(0.0)
+        let _ = g.k.hit("light", kit.Hit { pos: feet })
     } }
-    // Lives as hearts in the corner, a few words in the other, a time as 1:32.
+    // Lives as hearts, a few words, a time as 1:32.
     g.k.hearts(2, 3)
     g.k.caption("Night ${ui.clock(g.round.left)}")
     // A sound with its own loudness and pitch; `looped: true` repeats it until the round ends.

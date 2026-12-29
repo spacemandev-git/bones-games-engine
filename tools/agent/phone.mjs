@@ -44,11 +44,11 @@ export function about(g) {
 const known = () => SYSTEMS.filter(s => readdirSync(join(ROOT, 'tools/agent')).includes(`${s}.mjs`))
 export const PHONE = {
   phone: {
-    about: 'A game as an app for iPhone and iPad or for Android: checks what is missing, builds it, starts it in a simulator or emulator, films it, plays input and makes the file for the store. Name, icon, version and the like stand in games/NAME/phone.txt. docs/PHONES.md.',
+    about: 'A game as an app for iPhone and iPad or for Android, in a simulator, an emulator or on a phone, and as the file for the store. Name, icon, version and the like stand in games/NAME/phone.txt. docs/PHONES.md.',
     args: {
       do: { type: 'string', pos: 0, required: true, choices: DO, about: 'check: what is missing, here and for a store. build, install, start, stop: each does what comes before it. picture: what the screen shows. play: input to the running game, then a picture. log: what it printed. store: the file for the store; nothing is uploaded' },
       game: { type: 'string', pos: 1, required: true, about: 'a game in games/' }, system: { type: 'string', choices: SYSTEMS, about: 'ios or android; may be left out where only one can be built' },
-      device: { type: 'string', about: 'name or number of the simulator, emulator or phone; default the one that runs, else on ios a simulator, on android what is connected. On ios \"phone\" is the iPhone on the cable' }, register: { type: 'boolean', about: 'for a real iPhone, once: Xcode may enter it in your developer account and make what signs an app to try' }, play: { type: 'string', about: `for play. ${HELP}` }, out: { type: 'string', about: 'PNG under build/ to write' }, lines: { type: 'number', about: 'for log: how many from the end, default 40' }, env: { type: 'object', about: 'for start and play: settings the game reads with app.env' }
+      device: { type: 'string', about: 'name or number of the simulator, emulator or phone, "phone" for the iPhone on the cable; default the one that runs, else a simulator (ios) or what is connected (android)' }, register: { type: 'boolean', about: 'for a real iPhone, once: Xcode may enter it in your developer account and make what signs an app to try' }, play: { type: 'string', about: `for play. ${HELP}` }, out: { type: 'string', about: 'a PNG under build/' }, lines: { type: 'number', about: 'log: how many from the end, default 40' }, env: { type: 'object', about: 'start, play: settings the game reads with app.env' }
     },
     run: async (ctx, a) => {
       const can = known(), s = a.system ?? (can.length === 1 ? can[0] : process.platform !== 'darwin' && can.includes('android') ? 'android' : null)
