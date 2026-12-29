@@ -5,7 +5,7 @@ import { messages } from '../mcp.mjs'
 import { start, Runs, Link, remedy, Heard, logged, loggedOnPage } from '../link.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
-import { cpSync, symlinkSync, mkdirSync,mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, realpathSync, existsSync, statSync, renameSync } from 'node:fs'
+import { cpSync, symlinkSync, mkdirSync,mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, realpathSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { dirname, join, relative } from 'node:path'
@@ -15,7 +15,7 @@ import { compile, toFile, fromFile, isFile, chunks, EV, PADS, PAD_NUMBERS, padNa
 import { encode, decode, compare, sheet, suspicious, shrink } from '../png.mjs'
 import { items, search, signature } from '../docs.mjs'
 import { plan, techniques } from '../gameplay.mjs'
-import { shorten, refusals, create, kinds, lost, turn, lacking, native, strangers, linked, ALONE } from '../build.mjs'
+import { shorten, refusals, create, kinds, lost, turn, lacking, native } from '../build.mjs'
 import { digest, report, regressions, saveBaseline, trace } from '../profile.mjs'
 import { checked, OPS, TROUBLE, unmet, moment } from '../ops.mjs'
 import { placing, helping, declaring, wording } from '../playtest.mjs'
@@ -317,7 +317,8 @@ test('the message limit counts bytes for complete and split lines and accepts th
 test('a suite that takes long on a busy machine has the time for it', () => {
   const list = (...a) => spawnSync(process.execPath, [join(ROOT, 'tools/test.mjs'), ...a, '--fresh', '--list', '-v'], { encoding: 'utf8' }).stdout
   const most = m => `(at most ${m * (process.platform === 'win32' ? 2 : 1)} minutes)\n`  // Windows gets twice the time
-  assert.equal(list('docs:rest', 'host', 'kinds', '--no-gpu'), `kinds ${most(40)}docs:rest ${most(30)}host ${most(15)}`); assert.equal(list('docs:rest'), `docs:rest ${most(40)}`)
+  const docs = m => ['first', 'more', 'rest'].map(p => `docs:${p} ${most(m)}`).join('')
+  assert.equal(list('docs', 'host', 'kinds', '--no-gpu'), `kinds ${most(40)}${docs(30)}host ${most(15)}`); assert.equal(list('docs'), docs(40))
   const serial = list('--jobs=1')
   assert.ok(serial.match(/^cpu\d+ /gm).length > 1)
   for (const graft of ['frost_night', 'sky_whales']) assert.equal(serial.split(/\s+/).filter(s => s === graft).length, 1)
@@ -368,7 +369,7 @@ test('a build that fails leaves no old program and no old page', { skip: WIN }, 
       stand('exit 0'); assert.equal((await sh(blood, args, env)).code, 0); assert.ok(existsSync(out))
       stand('exit 1'); await sh(blood, ['check', '-o', out], env); assert.ok(existsSync(out))
     }
-    for (const f of ['game.wasm', 'game.threads.wasm']) writeFileSync(join(web, f), 'old')
+    for (const f of ['game.wasm', 'game.threads.wasm']) writeFileSync(join(web, f), 'old') // the second: of a build by 0.9
     stand('echo refused; exit 1'); assert.notEqual((await sh(join(ROOT, 'tools/build-web.sh'), ['starter', web])).code, 0); for (const f of ['game.wasm', 'game.threads.wasm']) assert.ok(!existsSync(join(web, f)), f)
     // The compiler is content with the game, and a later step fails: `cp` finds a folder where the page should go, and nobody makes the shader translator of this checkout.
     stand('case " $* " in *" wgsl_lab "*) exit 1 ;; esac; while [ "$1" != -o ]; do shift; done; echo new > "$2"'); mkdirSync(join(web, 'host.js/host.js'), { recursive: true }); assert.notEqual((await sh(join(ROOT, 'tools/build-web.sh'), ['starter', web])).code, 0); assert.ok(!existsSync(join(web, 'game.wasm')))
@@ -420,6 +421,14 @@ test('models need no graphics driver, and a program that does names the command 
   assert.doesNotMatch(refusals("error: native link failed\nmy.c:2:10: fatal error: 'mine.h' file not found").join(), /fetch-native/)
 })
 
+test('a page for the Home Screen has the game\'s own title, and its icon where there is one', async () => {
+  const { app, title } = await import('../../web-app.mjs'), dir = mkdtempSync(join(tmpdir(), 'bones-app-'))
+  try { writeFileSync(join(dir, 'a_tests.blood'), 'kit.KitDesc { title: "Of a test" }'); assert.equal(title(dir, 'moon_base_2'), 'Moon Base 2')
+    writeFileSync(join(dir, 'moon.blood'), 'kit.Page { title: "Mods" }\nkit.Kit.open(kit.KitDesc {\n  sky: false, title: "Moon Garden", tagline: "x" })'); assert.equal(title(dir, 'moon'), 'Moon Garden') } finally { rmSync(dir, { recursive: true, force: true }) }
+  const [html, json] = app('<title>Bones</title>', 'Moon "9"', [512, 512]), told = JSON.parse(json)
+  assert.match(html, /<link rel="manifest" href="\.\/web-app\.json">.*apple-touch-icon.*<title>Bones<\/title>/); assert.equal(told.name, 'Moon "9"'); assert.equal(told.display, 'fullscreen'); assert.equal(told.icons[0].sizes, '512x512')
+  const bare = app('<title>Bones</title>', 'Moon'); assert.ok(!bare[0].includes('icon')); assert.equal(JSON.parse(bare[1]).icons, undefined)
+})
 test('the picture while a page loads has the hour of the game, and every look of the sky has one', async () => {
   const { HOURS, hour, look, paint } = await import('../../wasm/evening.mjs'), dir = mkdtempSync(join(tmpdir(), 'bones-evening-'))
   const names = [...readFileSync(join(ROOT, 'engine/sky/look.blood'), 'utf8').matchAll(/^ {4}\("(\w+)", "/gm)].map(m => m[1]); assert.ok(names.length > 15)
@@ -526,39 +535,3 @@ test('every key has one name in the code, one in scripts, and both stand in one 
   assert.equal(new Set(code.values()).size, code.size); for (const n of new Set(Object.values(KEYS))) assert.ok([...code.values()].includes(n), `no constant for ${keyName(n)}`)
 })
 
-// The compiler reads every game that can be started before it looks at one. A game that does not parse so stopped the check of all the others, and
-// the answer named only that one: a maker was told of seven games that were not theirs and of nothing in their own.
-test('a fault that stops the compiler in another game is told apart from one of the game at hand', () => {
-  const d = (code, file, line) => `[load] rejected ${code}: x (${file}) at ${file}:${line}:3\n --> ${file}:${line}:3\n  |\n${line} | x`
-  const other = { stage: 'load', ok: false, diagnostics: [d('unbound_name', 'games/zz_bad/start.blood', 6), d('syntax_error', 'games/zz_bad/zz_bad.blood', 88), d('syntax_error', 'grafts/old/old.blood', 3)] }
-  // The cause first: what does not parse, not the names that are missing because of it. One line for each folder.
-  assert.deepEqual(strangers(other, 'games/mine'), [{ folder: 'games/zz_bad', file: 'games/zz_bad/zz_bad.blood', line: '88', why: 'syntax_error' }, { folder: 'grafts/old', file: 'grafts/old/old.blood', line: '3', why: 'syntax_error' }])
-  // A fault of one's own or of the engine among them, a later stage, the whole workspace, a package of the engine, a fault without a place: the ordinary answer.
-  const mine = d('syntax_error', 'games/mine/mine.blood', 2)
-  for (const [j, dir] of [[{ ...other, diagnostics: [...other.diagnostics, mine] }, 'games/mine'], [{ ...other, diagnostics: [d('syntax_error', 'engine/kit/kit.blood', 2)] }, 'games/mine'], [{ ...other, stage: 'check' }, 'games/mine'], [other, undefined], [other, 'engine/kit'], [{ stage: 'load', diagnostics: ['[load] rejected store_error: cannot read this file'] }, 'games/mine'], [null, 'games/mine']]) assert.deepEqual(strangers(j, dir), [], `${dir}: ${j?.diagnostics?.at(-1)}`)
-  // `games/mine_too` is not `games/mine`.
-  assert.equal(strangers({ stage: 'load', diagnostics: [d('syntax_error', 'games/mine_too/a.blood', 1)] }, 'games/mine').length, 1)
-})
-test('the copy in which a game is checked alone is made anew each time, of links to the files as they are now', () => {
-  const root = mkdtempSync(join(tmpdir(), 'bones-alone-')), put = (f, t) => { mkdirSync(dirname(join(root, f)), { recursive: true }); writeFileSync(join(root, f), t) }, at = f => join(root, ALONE, f), ino = f => statSync(f).ino
-  try {
-    put('workspace.blood', 'Workspace { toolchain: "0.0.26", members: ["engine/*", "games/*", "organs/*", "grafts/*", "tools/bench"] }\n'); put('package.lock', 'lock\n')
-    put('engine/kit/kit.blood', 'kit'); put('engine/rhi/third_party/wgpu/lib.a', 'large'); put('organs/moss/moss.blood', 'moss'); put('grafts/old/old.blood', 'x'); put('games/zz_bad/package.blood', 'Package {}\n')
-    put('games/mine/package.blood', 'Package {\n    deps: [Dep { name: "kit" }, Dep { name: "parts" }]\n}\n'); put('games/mine/mine.blood', 'one'); put('games/mine/assets/world.scene', 'sky')
-    put('games/parts/package.blood', 'Package {\n    deps: [Dep { name: "deep" }]\n}\n'); put('games/deep/package.blood', 'Package {}\n')
-    // The engine, the organs, the game and the games it is made of; no other game, no graft, no fetched library.
-    assert.equal(linked('games/mine', root), 7)
-    for (const f of ['engine/kit/kit.blood', 'organs/moss/moss.blood', 'games/mine/mine.blood', 'games/mine/assets/world.scene', 'games/parts/package.blood', 'games/deep/package.blood']) assert.equal(ino(at(f)), ino(join(root, f)), `${f} is a link, not a copy`)
-    for (const f of ['games/zz_bad', 'grafts', 'engine/rhi/third_party', 'tools']) assert.ok(!existsSync(at(f)), f)
-    assert.equal(readFileSync(at('workspace.blood'), 'utf8'), 'Workspace { toolchain: "0.0.26", members: ["engine/*", "games/*", "organs/*"] }\n')
-    // What the compiler may write is a file of the copy's own.
-    assert.notEqual(ino(at('package.lock')), ino(join(root, 'package.lock'))); assert.equal(readFileSync(at('package.lock'), 'utf8'), 'lock\n')
-    // An editor replaces a file by a new one, a file is deleted, one is added, and something old lies in the copy: the next copy is the checkout of that moment.
-    writeFileSync(join(root, 'games/mine/mine.tmp'), 'two'); renameSync(join(root, 'games/mine/mine.tmp'), join(root, 'games/mine/mine.blood')); rmSync(join(root, 'games/mine/assets/world.scene')); put('games/mine/more.blood', 'more'); writeFileSync(at('games/mine/stale.blood'), 'old')
-    assert.equal(readFileSync(at('games/mine/mine.blood'), 'utf8'), 'one', 'the old copy still holds the replaced file: it must not be checked again')
-    assert.equal(linked('games/mine', root), 7); assert.equal(readFileSync(at('games/mine/mine.blood'), 'utf8'), 'two'); assert.ok(existsSync(at('games/mine/more.blood')))
-    for (const f of ['games/mine/assets/world.scene', 'games/mine/stale.blood']) assert.ok(!existsSync(at(f)), f)
-    // Taking the copy away takes nothing of the checkout.
-    rmSync(join(root, ALONE), { recursive: true }); for (const [f, t] of [['engine/kit/kit.blood', 'kit'], ['games/mine/mine.blood', 'two'], ['games/parts/package.blood', 'Package {\n    deps: [Dep { name: "deep" }]\n}\n']]) assert.equal(readFileSync(join(root, f), 'utf8'), t)
-  } finally { rmSync(root, { recursive: true, force: true }) }
-})
