@@ -10,8 +10,9 @@ pub struct Placed {
     /// Only to be seen from inside, or through an open door or a window.
     pub inside: bool = false
 }
-/// Simpler forms of a model for `View`: plain walls and roofs, and a shell. Empty when the model has none.
-pub struct Look { plain: Vec<geo.Mesh> = [], shell: Vec<geo.Mesh> = [] }
+/// Simpler forms of a model: plain walls and roofs, and a shell, both with pictures that only `View` can draw. `lean` is what the plain one has in their
+/// place for `Town.levels`. Empty when the model has none.
+pub struct Look { plain: Vec<geo.Mesh> = [], shell: Vec<geo.Mesh> = [], lean: Vec<geo.Mesh> = [] }
 /// A solid box: centre, half size, turn. `ground` is a surface kind such as `geo.WOOD`.
 @derive(Copy) pub struct Solid { pub pos: math.Vec3, pub half: math.Vec3, pub rot: math.Quat = math.Quat.IDENTITY, pub ground: u32 = 0 }
 /// A hinged leaf. Draw `model` at `d.at(open)` and collide with `d.solid(open)`, `open` from 0 to 1.
@@ -97,10 +98,41 @@ pub fn Town.find(t: Town, name: str) -> Option<u32> {
 pub fn Town.add_model(mut t: Town, move m: geo.Model) -> u32 { t.adopt(move m, Look {}) }
 /// Adds what a pen drew, with its simpler forms.
 pub fn Town.add(mut t: Town, move p: Pen, name: str) -> u32 {
-    let (plain, shell): (Vec<geo.Mesh>, Vec<geo.Mesh>) = ([], [])
+    let (plain, shell, lean): (Vec<geo.Mesh>, Vec<geo.Mesh>, Vec<geo.Mesh>) = ([], [], [])
     std.mem.swap(mut plain, mut p.plain)
     std.mem.swap(mut shell, mut p.shell)
-    t.adopt(Pen.model(move p, name), Look { plain: filled(move plain), shell: filled(move shell) })
+    std.mem.swap(mut lean, mut p.lean)
+    t.adopt(Pen.model(move p, name), Look { plain: filled(move plain), shell: filled(move shell), lean: filled(move lean) })
+}
+/// A model for `gfx.Batch.add_levels`, which chooses for every copy and in every pass: as it is; with every stone, board and tile as one face, where
+/// their edges are thinner than a pixel; and with whole walls and roofs in one colour each, where a stone is. `rooms`: it is `Placed.inside`. Those are
+/// only seen through panes and doors, so they get simpler sooner.
+pub fn Town.levels(t: Town, model: u32, rooms: bool) -> Vec<gfx.Level> {
+    let i = model.to_u64()
+    let l: view Look = t.looks[i]
+    let out: Vec<gfx.Level> = [gfx.Level { model: t.models[i].clone() }]
+    if l.plain.len() == 0 { return out }
+    for far in [false, true] {
+        let p = blanks(KINDS)
+        for g in if far { l.shell.view_of() } else { l.plain.view_of() } {
+            if g.material < KINDS { stamp_one(mut p, g, g.material, Axes {}, math.Vec3.ONE) } else if far { stamp_one(mut p, g, picture_of(g.material).of, Axes {}, math.Vec3.splat(mean_of(g.material))) }
+        }
+        if !far { stamp_into(mut p, l.lean, Axes {}, math.Vec3.ONE) }
+        let (error, shape) = (if rooms { ROOMS } else { WALLS })[if far { 1 } else { 0 }]
+        let m = geo.Model { name: t.models[i].name.clone(), meshes: filled(move p), materials: materials() }
+        // One that saves little is not worth its memory, and what is gone altogether would leave a hole.
+        if m.meshes.len() > 0 && faces(m) * 10 <= faces(out[out.len() - 1].model) * 7 { out.push(gfx.Level { model: m, error, shape }) }
+    }
+    out
+}
+/// Metres that a pixel covers from which one sees no difference: the edge of a stone, and the stone.
+/// And how far their surfaces lie before those of the finest at most, for shadows: a wall in one piece lies among its stones.
+const WALLS: [(f32, f32); 2] = [(0.02, 0.004), (0.12, 0.02)]
+const ROOMS: [(f32, f32); 2] = [(0.006, 0.003), (0.02, 0.01)]
+priv fn faces(m: geo.Model) -> u64 {
+    let n: u64 = 0
+    for g in m.meshes { n += g.triangle_count() }
+    n
 }
 fn Town.adopt(mut t: Town, move m: geo.Model, move l: Look) -> u32 {
     t.models.push(m)
@@ -125,7 +157,7 @@ pub fn Town.put(mut t: Town, name: str, at: Axes, tint: math.Vec3) -> bool {
 /// Adds and places what a pen drew over a wide area, as one model for every `cell` metres.
 fn Town.scatter(mut t: Town, move p: Pen, cell: f32, name: str) {
     let (lo, hi) = (v3(1.0e9, 0.0, 1.0e9), v3(-1.0e9, 0.0, -1.0e9))
-    for set in [p.meshes.view_of(), p.plain.view_of(), p.shell.view_of()] {
+    for set in [p.meshes.view_of(), p.plain.view_of(), p.shell.view_of(), p.lean.view_of()] {
         for g in set {
             if g.pos.len() == 0 { continue }
             let b = g.bounds()
@@ -139,6 +171,7 @@ fn Town.scatter(mut t: Town, move p: Pen, cell: f32, name: str) {
     deal(p.meshes, mut pens, FULL, lo, cell, nx)
     deal(p.plain, mut pens, PLAIN, lo, cell, nx)
     deal(p.shell, mut pens, SHELL, lo, cell, nx)
+    deal(p.lean, mut pens, LEAN, lo, cell, nx)
     let n: u64 = 0
     for q in move pens {
         n += 1
@@ -173,10 +206,10 @@ priv fn deal(from: [geo.Mesh], mut pens: Vec<Pen>, level: u32, lo: math.Vec3, ce
 fn Pen.take(mut p: Pen, level: u32, g: geo.Mesh, i: u64) -> u32 {
     let k = g.material.to_u64()
     let (at, n, uv, c) = (g.at(i), g.normal_at(i), (g.uv[i * 2], g.uv[i * 2 + 1]), v3(g.color[i * 4], g.color[i * 4 + 1], g.color[i * 4 + 2]))
-    if level == FULL { vert(mut p.meshes[k], at, n, uv, c) } else if level == PLAIN { vert(mut p.plain[k], at, n, uv, c) } else { vert(mut p.shell[k], at, n, uv, c) }
-    (if level == FULL { p.meshes[k].vertex_count() } else if level == PLAIN { p.plain[k].vertex_count() } else { p.shell[k].vertex_count() }).to_u32() - 1
+    if level == FULL { vert(mut p.meshes[k], at, n, uv, c) } else if level == PLAIN { vert(mut p.plain[k], at, n, uv, c) } else if level == LEAN { vert(mut p.lean[k], at, n, uv, c) } else { vert(mut p.shell[k], at, n, uv, c) }
+    (if level == FULL { p.meshes[k].vertex_count() } else if level == PLAIN { p.plain[k].vertex_count() } else if level == LEAN { p.lean[k].vertex_count() } else { p.shell[k].vertex_count() }).to_u32() - 1
 }
-fn Pen.join_up(mut p: Pen, level: u32, k: u32, i: u32) { if level == FULL { p.meshes[k.to_u64()].idx.push(i) } else if level == PLAIN { p.plain[k.to_u64()].idx.push(i) } else { p.shell[k.to_u64()].idx.push(i) } }
+fn Pen.join_up(mut p: Pen, level: u32, k: u32, i: u32) { if level == FULL { p.meshes[k.to_u64()].idx.push(i) } else if level == PLAIN { p.plain[k.to_u64()].idx.push(i) } else if level == LEAN { p.lean[k.to_u64()].idx.push(i) } else { p.shell[k.to_u64()].idx.push(i) } }
 /// Adds another town or building at a place, turned about +Y. Models of the same name are shared.
 pub fn Town.join(mut t: Town, move o: Town, pos: math.Vec3, yaw: f32) {
     let a = Axes.yaw(pos, yaw)
@@ -239,7 +272,7 @@ pub fn Town.triangles(t: Town) -> u64 {
 }
 /// Merges every model that is placed once into one model per `cell` metres, so whole towns draw in few calls.
 /// Insides stay apart from outsides. Slots whose piece got merged keep their index but no longer own an instance.
-/// For `gfx.Batch`; a `View` wants the town unpacked.
+/// For `gfx.Batch`, with `Town.levels` or without; a `View` wants the town unpacked.
 pub fn Town.pack(mut t: Town, cell: f32) {
     let uses: Vec<u32> = Vec.filled(t.models.len(), 0u32)
     for p in t.placed { uses[p.model.to_u64()] += 1 }
@@ -265,18 +298,16 @@ pub fn Town.pack(mut t: Town, cell: f32) {
         for i in 0..keys.len() { if keys[i].0 == key.0 && keys[i].1 == key.1 && keys[i].2 == key.2 { at = i } }
         if at == keys.len() {
             keys.push(key)
-            let one = Pen.new()
-            one.on = FULL
-            pens.push(move one)
+            pens.push(Pen.new())
         }
         let m = p.at
-        pens[at].stamp(t.models[id], Axes { o: m.w_axis.truncate(), x: m.x_axis.truncate(), y: m.y_axis.truncate(), z: m.z_axis.truncate() }, p.tint)
+        pens[at].gather(t.models[id], t.looks[id], Axes { o: m.w_axis.truncate(), x: m.x_axis.truncate(), y: m.y_axis.truncate(), z: m.z_axis.truncate() }, p.tint)
         t.models[id].meshes = []
         t.looks[id] = Look {}
     }
     let n: u64 = 0
     for p in move pens {
-        let id = t.add_model(Pen.model(move p, "cell ${t.models.len()}"))
+        let id = t.add(move p, "cell ${t.models.len()}")
         keep.push(Placed { model: id, at: math.Mat4.IDENTITY, inside: keys[n].2 })
         n += 1
     }

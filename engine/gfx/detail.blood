@@ -6,6 +6,8 @@ pub struct Level {
     /// How far its surface may lie from the finest one, in metres: `vgeo.lods` says so for every level. The level is drawn
     /// where that is under a pixel. 0 works it out from the number of triangles.
     pub error: f32 = 0.0
+    /// How far of that its surface alone lies, where the rest is what is painted on it: shadows show no more. 0: all of it.
+    pub shape: f32 = 0.0
 }
 /// Pictures of a model from all around, drawn on one card instead of the model once it is as small as a picture.
 @derive(Copy) pub struct Far {
@@ -21,16 +23,24 @@ const FAR_VIEWS: u32 = 8
 
 /// A model's levels, finest first. The last may be the pictures. `centre` and `radius` hold the finest.
 struct Ladder { steps: Vec<Step> = [], centre: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, radius: f32 = 0.0 }
-struct Step { parts: Vec<u32>, error: f32, flat: bool = false }
+struct Step { parts: Vec<u32>, error: f32, shape: f32 = 0.0, flat: bool = false, triangles: u64 = 0 }
 /// Instances of one ladder. `first[k]` is the slot of instance 0 for the k-th part, counted over all steps.
 struct Herd { ladder: u32, count: u32, ball: u64, chunk: u64, first: Vec<u32>, upright: bool = false }
 const UNSEEN: u8 = 255
 
-/// The coarsest step whose error stays under `detail` pixels. Only the sun and the camera get the pictures.
+/// The coarsest step whose error stays under `detail` pixels. Only the sun and the camera get the pictures. A form that shades must not lie before the one that is shown, or that
+/// one gets stripes: so in a shadow map it may be off by `CASTING` texels, and before the camera by one of the sun's, as with `Part.step`.
 fn Ladder.pick(l: Ladder, v: View, ball: Ball, detail: f32) -> u8 {
-    let most = v.pixel(ball.at, ball.radius) * detail * l.radius / std.f32.max(ball.radius, 0.000001)
+    let grow = detail * l.radius / std.f32.max(ball.radius, 0.000001)
+    let pixel = v.pixel(ball.at, ball.radius) * grow
+    let cast = v.ortho || v.lamp
+    let texel = v.shade(ball.at, ball.radius) * grow * if cast { CASTING } else { 1.0 }
     let k: u64 = 0
-    while k + 1 < l.steps.len() && l.steps[k + 1].error <= most && (!l.steps[k + 1].flat || !v.lamp) { k += 1 }
+    while k + 1 < l.steps.len() {
+        let s = l.steps[k + 1]
+        if !(if s.flat { !v.lamp && s.error <= pixel } else { (cast || s.error <= pixel) && s.shape <= texel }) { break }
+        k += 1
+    }
     k.to_u8()
 }
 fn Ladder.ball(l: Ladder, m: math.Mat4) -> Ball { Ball { at: m.transform_point3(l.centre), radius: l.radius * largest_scale(m) } }
@@ -48,9 +58,34 @@ fn Lot.levels(l: Lot, h: Herd, g: Ladder, view: Option<View>, detail: f32) -> Ve
             out[i] = if near && v.sees(b.at, b.radius) { g.pick(v, b, detail) } else { UNSEEN }
         }
     }
-    // One coarser instance between two finer ones joins them: a draw call costs more than its triangles.
-    if n > 2 { for i in 1..n - 1 { if out[i] != UNSEEN && out[i] > out[i - 1] && out[i + 1] == out[i - 1] { out[i] = out[i - 1] } } }
+    g.join(mut out)
     out
+}
+/// Triangles that are drawn too many rather than begin another draw call for some copies.
+const JOIN_WORTH: u64 = 1000
+/// Copies that lie side by side and show the same step are one draw call. Where few triangles are saved by a coarser step, or by leaving out what is out of sight, between others or
+/// beside them, they come along with the finer ones.
+fn Ladder.join(l: Ladder, mut steps: Vec<u8>) {
+    // The call so far: where it begins, its step, and what its copies would need by themselves.
+    let (from, step, need): (u64, u8, u64) = (0, UNSEEN, 0)
+    let i: u64 = 0
+    while i < steps.len() {
+        let (first, s) = (i, steps[i])
+        while i < steps.len() && steps[i] == s { i += 1 }
+        if s == UNSEEN { continue }
+        let mine = (i - first) * l.steps[s.to_u64()].triangles
+        let both = std.num.min(step, s)
+        let all = (i - from) * l.steps[both.to_u64()].triangles
+        if step != UNSEEN && all <= need + mine + JOIN_WORTH * std.num.max(l.steps[both.to_u64()].parts.len(), 1) {
+            for k in from..i { steps[k] = both }
+            step = both
+            need = all
+        } else {
+            from = first
+            step = s
+            need = mine
+        }
+    }
 }
 
 /// Adds a model that is drawn with less detail the smaller it is on screen, or on a shadow map: `levels` run from fine to
@@ -59,11 +94,11 @@ fn Lot.levels(l: Lot, h: Herd, g: Ladder, view: Option<View>, detail: f32) -> Ve
 pub fn Batch.add_levels(mut b: Batch, levels: [Level], far: Far) -> u32 needs { rhi.Host } {
     let ids: Vec<u32> = []
     for l in levels { ids.push(b.add(l.model)) }
-    let (g, all, own) = b.climb(ids, [l.error for l in levels])
+    let (g, all, own) = b.climb(ids, levels)
     if far.tile > 0 && g.steps.len() > 0 {
         let p = b.photograph(g.steps[0].parts, g.centre, g.radius * 1.04, far, mut own)
         all.push(p)
-        g.steps.push(Step { parts: [p], error: g.radius * 2.0 / far.tile.to_f32(), flat: true })
+        g.steps.push(Step { parts: [p], error: g.radius * 2.0 / far.tile.to_f32(), flat: true, triangles: 2 })
     }
     b.hang(g, all, own)
 }
@@ -71,11 +106,31 @@ pub fn Batch.add_levels(mut b: Batch, levels: [Level], far: Far) -> u32 needs { 
 pub fn Batch.add_mapped_levels(mut b: Batch, levels: [Level], maps: [Maps]) -> u32 needs { rhi.Host } {
     let ids: Vec<u32> = []
     for l in levels { ids.push(b.add_mapped(l.model, maps)) }
-    let (g, all, own) = b.climb(ids, [l.error for l in levels])
+    let (g, all, own) = b.climb(ids, levels)
     b.hang(g, all, own)
 }
+/// Takes a model apart into many, each of which shows more or less detail for itself: the ground of a place in tiles, for instance. `tiles` names for each the meshes of `m` that are its
+/// levels, finest first, with their `error` and `shape` as in `Level`. Gives a handle for each. The materials and pictures are there once for all. The meshes stand as they are, without the nodes of `m`.
+pub fn Batch.add_tiles(mut b: Batch, m: geo.Model, tiles: [Vec<(u32, f32, f32)>]) -> Vec<u32> needs { rhi.Host } {
+    let whole = b.add(geo.Model { nodes: [], ..m.clone() })
+    let parts = b.models[whole.to_u64()].clone()
+    let out: Vec<u32> = []
+    for t in tiles {
+        let (g, all): (Ladder, Vec<u32>) = (Ladder {}, [])
+        for (mesh, error, shape) in t {
+            let p = parts[mesh.to_u64()]
+            all.push(p)
+            g.steps.push(Step { parts: [p], error, shape, triangles: b.parts[p.to_u64()].count.to_u64() / 3 })
+        }
+        let ball = b.ball_of(all.slice(0, 1))
+        g.centre = ball.at
+        g.radius = std.f32.max(ball.radius, 0.000001)
+        out.push(b.hang(g, all, Own { live: true }))
+    }
+    out
+}
 /// Makes one ladder of models that are in the batch, with all their parts.
-fn Batch.climb(mut b: Batch, ids: [u32], errors: [f32]) -> (Ladder, Vec<u32>, Own) {
+fn Batch.climb(mut b: Batch, ids: [u32], levels: [Level]) -> (Ladder, Vec<u32>, Own) {
     let g = Ladder {}
     let all: Vec<u32> = []
     let own = Own { live: true }
@@ -94,9 +149,9 @@ fn Batch.climb(mut b: Batch, ids: [u32], errors: [f32]) -> (Ladder, Vec<u32>, Ow
         let triangles: u32 = 1
         for p in parts { triangles += b.parts[p.to_u64()].count / 3 }
         // Where nothing better is known: fine while triangles are about four pixels across.
-        let error = if i == 0 { 0.0 } else if errors[i] > 0.0 { errors[i] } else { g.radius * 0.5 / triangles.to_f32().sqrt() }
+        let error = if i == 0 { 0.0 } else if levels[i].error > 0.0 { levels[i].error } else { g.radius * 0.5 / triangles.to_f32().sqrt() }
         for p in parts { all.push(p) }
-        g.steps.push(Step { parts, error })
+        g.steps.push(Step { parts, error, shape: if levels[i].shape > 0.0 { std.f32.min(levels[i].shape, error) } else { error }, triangles: (triangles - 1).to_u64() })
     }
     (g, all, own)
 }
@@ -309,13 +364,42 @@ fn Batch.prepare_far_draw(mut b: Batch) needs { rhi.Host } {
 }
 
 test "coarser levels are taken as things get smaller" {
-    let l = Ladder { steps: [Step { parts: [], error: 0.0 }, Step { parts: [], error: 0.01 }, Step { parts: [], error: 0.1 }, Step { parts: [], error: 0.2, flat: true }], radius: 1.0 }
+    let l = Ladder { steps: [Step { parts: [], error: 0.0 }, Step { parts: [], error: 0.01, shape: 0.01 }, Step { parts: [], error: 0.1, shape: 0.1 }, Step { parts: [], error: 0.2, flat: true }], radius: 1.0 }
     let m = math.Mat4.perspective_infinite_reverse_rh(1.0, 1.5, 0.1)
     let v = View.from(m, math.Vec3.ZERO, 0.0005, OF_CAMERA)
     assert l.pick(v, Ball { at: math.Vec3.new(0.0, 0.0, -5.0), radius: 1.0 }, 1.0) == 0
     assert l.pick(v, Ball { at: math.Vec3.new(0.0, 0.0, -20.0), radius: 1.0 }, 1.0) == 1
     assert l.pick(v, Ball { at: math.Vec3.new(0.0, 0.0, -150.0), radius: 1.0 }, 1.0) == 2
     assert l.pick(v, Ball { at: math.Vec3.new(0.0, 0.0, -150.0), radius: 1.0 }, 4.0) == 3
+    // A form that is painted plainer, but shaped as well, may cast the shadow long before it is shown.
+    let sun = View.from(math.Mat4.IDENTITY, math.Vec3.ZERO, 0.018, OF_SUN)
+    let q = Ladder { steps: [Step { parts: [], error: 0.0 }, Step { parts: [], error: 0.1, shape: 0.01 }], radius: 1.0 }
+    assert q.pick(v, Ball { at: math.Vec3.new(0.0, 0.0, -20.0), radius: 1.0 }, 1.0) == 0 && q.pick(sun, Ball { at: math.Vec3.ZERO, radius: 1.0 }, 1.0) == 1
     // A copy twice the size makes twice the error.
     assert l.pick(v, Ball { at: math.Vec3.new(0.0, 0.0, -20.0), radius: 2.0 }, 1.0) == 0
+}
+test "a call is begun for as many triangles as it is worth" {
+    let l = Ladder { steps: [Step { parts: [], error: 0.0, triangles: 300 }, Step { parts: [], error: 0.01, triangles: 100 }, Step { parts: [], error: 0.1, triangles: 10 }] }
+    let u = UNSEEN
+    // Two coarser ones between others are 400 triangles, and two unseen ones 600. What is unseen at the ends stays so, and many are worth a call. The finest that is wanted is shown
+    // everywhere, never less.
+    let cases: Vec<(Vec<u8>, Vec<u8>)> = [([0, 1, 1, 0], [0, 0, 0, 0]), ([0, u, u, 0], [0, 0, 0, 0]), ([u, u, 1, u], [u, u, 1, u]), ([0, 2, 2, 2, 2, 2, 2, 0], [0, 2, 2, 2, 2, 2, 2, 0]), ([2, 2, 1, 2], [1, 1, 1, 1]), ([], [])]
+    for (given, want) in cases {
+        let got = given.clone()
+        l.join(mut got)
+        assert got == want
+    }
+}
+test "a coarser level never lies so far before a finer one that it shades it" {
+    let l = Ladder { steps: [Step { parts: [], error: 0.0 }, Step { parts: [], error: 0.01, shape: 0.01 }, Step { parts: [], error: 0.1, shape: 0.1 }], radius: 1.0 }
+    let here = Ball { at: math.Vec3.new(0.0, 0.0, -20.0), radius: 1.0 }
+    // A texel of 1.6 cm lets half a texel pass, so 1 cm is too much; one of 2.4 cm takes it.
+    assert l.pick(View.from(math.Mat4.IDENTITY, math.Vec3.ZERO, 0.012, OF_SUN), here, 1.0) == 0
+    assert l.pick(View.from(math.Mat4.IDENTITY, math.Vec3.ZERO, 0.018, OF_SUN), here, 1.0) == 1
+    // The camera could do with less, but not where the sun has texels of 4 mm.
+    let v = View.from(math.Mat4.perspective_infinite_reverse_rh(1.0, 1.5, 0.1), math.Vec3.ZERO, 0.0005, OF_CAMERA)
+    assert l.pick(v, here, 1.0) == 1
+    v.suns[0] = math.Vec4.new(0.0, 0.0, -20.0, 2.0)
+    v.grain = 0.002
+    assert l.pick(v, here, 1.0) == 0
 }
