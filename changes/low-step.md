@@ -1,0 +1,2 @@
+### Changed
+- `gfx.Post.one_sample` and `KitDesc.one_sample` work without `taa`, too: the scene is drawn with one sample a pixel instead of four, `fxaa` smooths its edges, and the light of the scene is no longer copied before the last passes. A flying game went from 31 to 59 pictures a second on an iPhone by this alone. A game that had set it without `taa`, where it did nothing until now, gets slightly rougher thin lines: take it out for the old picture. `BONES_ONE_SAMPLE=1` or `0`, also in the address of a page, switches it to compare.

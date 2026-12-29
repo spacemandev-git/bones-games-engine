@@ -64,8 +64,9 @@ namespace gfx
     /// leaves and highlights hold still in motion. Takes the place of `fxaa`, and fills up a `scale` below 1. Not while `Frame.blur_from` is set.
     /// Call `Frame.cut` where the picture jumps to another place. See the README for what it costs.
     pub taa: bool = false
-    /// `taa` from one sample a pixel instead of four. It saves a sixth to a fifth of the card's time, and thin bright lines flicker 3.5 times as much while the camera
-    /// turns, as much as without `taa`, and a little while it stands: for dense scenes on weak cards, not for wires, blades of grass or thin bright bars. Never switched on by itself, and without `taa` it does nothing.
+    /// The scene is drawn with one sample a pixel instead of four. Edges are then as smooth as `fxaa` makes them, or `taa`, and thin lines a little rougher: a bright one flickers 3.5 times
+    /// as much with `taa` while the camera turns. Nothing has to be averaged or, before the late pass, written down and read back four times over: on phones that can be half of a picture's time.
+    /// Not for wires, blades of grass or thin bright bars.
     pub one_sample: bool = false
     /// 0..1. 0 also leaves out what makes a smaller `scale` crisp: the picture is only stretched, which costs next to nothing.
     pub sharpen: f32 = 0.35
@@ -459,6 +460,8 @@ struct Chain {
     depth: rhi.Pipeline = rhi.Pipeline {}
     /// The scene has one sample a pixel, see `Post.one_sample`: then `mean` is the scene itself, and `depth_one` copies its depth.
     one: bool = false
+    /// `hdr` begins with the scene itself, for one sample a pixel needs no mean: nothing is copied. Not with `taa`, which has a picture of its own, nor with mirrors, which read the last scene while the next is drawn.
+    direct: bool = false
     depth_one: rhi.Pipeline = rhi.Pipeline {}
     depth_one_io: rhi.Layout = rhi.Layout {}
     shrink: rhi.Pipeline = rhi.Pipeline {}
@@ -650,7 +653,7 @@ fn Chain.spill(p: Chain, mut c: rhi.Cmd, pipe: rhi.Pipeline, g: rhi.Group, i: u6
 fn Chain.resize(mut p: Chain, s: Post, whole: bool, mirrors: bool, ao_step: u32, w: u32, h: u32, sw: u32, sh: u32, ms: rhi.Texture, ms_depth: rhi.Texture, scene: rhi.Texture, depth: rhi.Texture) needs { rhi.Host } {
     for g in p.groups { rhi.destroy_group(g) }
     for v in p.views { rhi.destroy_view(v) }
-    let seen = if !mirrors || p.hdr.len() == 0 { rhi.Texture {} } else if p.taa.now.id != 0 { p.taa.lend() } else { p.hdr[0] }
+    let seen = if !mirrors || p.hdr.len() == 0 || p.direct { rhi.Texture {} } else if p.taa.now.id != 0 { p.taa.lend() } else { p.hdr[0] }
     p.spare = [s for s in p.sized if s.t.id != seen.id]
     p.groups.clear()
     p.views.clear()
@@ -661,7 +664,8 @@ fn Chain.resize(mut p: Chain, s: Post, whole: bool, mirrors: bool, ao_step: u32,
     // The second of each pair is made for the first pass that wants one, and few games blur or paint over their light. So is the first that is shown. See `Chain.pair`.
     let stays = p.hdr.len() > 1 && w == p.w && h == p.h
     let paired = (stays && p.hdr[1].id != p.blank.id, stays && p.ldr[1].id != p.blank.id, one || stays && p.ldr[0].id != p.blank.id)
-    p.hdr = [p.target(w, h, 1, HDR), if paired.0 { p.target(w, h, 1, HDR) } else { p.blank }]
+    p.direct = p.one && !p.taa.on && !mirrors
+    p.hdr = [if p.direct { ms } else { p.target(w, h, 1, HDR) }, if paired.0 { p.target(w, h, 1, HDR) } else { p.blank }]
     p.ldr = [if paired.2 { p.target(w, h, 1, rhi.Format.RGBA8) } else { p.blank }, if paired.1 { p.target(w, h, 1, rhi.Format.RGBA8) } else { p.blank }]
     p.drop_old_ao()
     p.seen_was = seen
@@ -880,7 +884,7 @@ fn Chain.finish(p: Chain, mut c: rhi.Cmd, s: Post, depth: bool, whole: bool, res
         p.taa.record(mut c, p.one)
         at = 1
         from = set + 6
-    } else if !resolved { draw_to(mut c, p.hdr[0].view(), false, p.made[RESOLVE], p.resolve_group, TIMER_RESOLVE) }
+    } else if !resolved { if p.one { draw_to(mut c, p.hdr[0].view(), false, p.copy, p.mean_read, TIMER_RESOLVE) } else { draw_to(mut c, p.hdr[0].view(), false, p.made[RESOLVE], p.resolve_group, TIMER_RESOLVE) } }
     if p.bare { return }
     for i in 0..p.effects.len() { if p.effects[i].hdr && p.effects[i].on && i != p.joined {
         p.effect(mut c, p.effects[i], p.effects[i].pipe, p.hdr[1 - at].view(), p.read[from], p.effects[i].timer)

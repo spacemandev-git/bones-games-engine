@@ -45,7 +45,7 @@ const NO_LINK = ''
 // package, which tools/build-web.sh writes down here. Never a script, a server or a key: with those a link would play the game for whoever clicks it. On this machine's own address, where games are made
 // and tested, all of it counts; what players could not say is named there. The page has the first word: `<meta name="bones-set" content="REALM_URL=wss://…">`, a line for each setting, which no address changes.
 const NAMED = ''
-const FREE = 'gpu LANG_CODE BONES_GPU BONES_SIZE BONES_QUALITY BONES_LIGHT BONES_STYLE BONES_WORKER BONES_THREADS BONES_PROFILE BONES_OVERLAY BONES_KEPT BONES_BUNDLES BONES_WHOLE BONES_EARLY BONES_GRAFTS BONES_INVITE BONES_ANSWER BONES_NET BONES_ROOM'
+const FREE = 'gpu LANG_CODE BONES_GPU BONES_SIZE BONES_QUALITY BONES_LIGHT BONES_STYLE BONES_WORKER BONES_THREADS BONES_PROFILE BONES_OVERLAY BONES_KEPT BONES_BUNDLES BONES_WHOLE BONES_EARLY BONES_ONE_SAMPLE BONES_GRAFTS BONES_INVITE BONES_ANSWER BONES_NET BONES_ROOM'
 export const addressed = (at = location, meta = document.querySelectorAll('meta[name=bones-set]')) => { const q = new URLSearchParams(at.search)
   if (NO_LINK) { if (q.has('BONES_LINK')) { console.warn(NO_LINK); q.delete('BONES_LINK') }
     const own = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(at.hostname), free = `${FREE} ${NAMED}`.split(' '), not = [...new Set(q.keys())].filter(k => !free.includes(k)); if (!own) for (const k of not) q.delete(k)
