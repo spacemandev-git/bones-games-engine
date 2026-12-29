@@ -69,7 +69,11 @@ fn rise_of(q: vec2f, e: f32) -> vec2f {
 //#end
   let q = i.w.xz; let off = max(abs(q.x - turf.origin.x - turf.size * 0.5), abs(q.y - turf.origin.y - turf.size * 0.5)) - turf.size * 0.5;
   var m = turf_mask(q); if (off > 0.0) { m = mix(turf_mask(turf_mirror(q)), vec4f(turf.n.zw, 0, 0), smoothstep(0.2, 1.5, off / turf.size)); } var c = turf_albedo(q, m, px);
-  let fine = saturate(0.06 / px - 1.0); var bump = vec2f(0); if (!SOFTWARE && fine > 0.0) { bump = 2.0 * fine * rise_of(q, 0.03 + px); }
+  var fine = saturate(0.06 / px - 1.0);
+//#short
+  fine = 0.0;
+//#end
+  var bump = vec2f(0); if (!SOFTWARE && fine > 0.0) { bump = 2.0 * fine * rise_of(q, 0.03 + px); }
   let trod = turf.dirt.a * smoothstep(0.45, 0.75, m.b);
   if (trod > 0.0) {
     // A trodden path: packed smooth in the middle, stones pushed to its sides, weeds where fewer feet go.
@@ -119,8 +123,12 @@ pub struct Turf {
     pipe: rhi.Pipeline
     /// For the land beyond when the ground itself has a painted floor.
     far: Option<rhi.Pipeline>
-    visible: u32 = 0
+    /// How many tiles are drawn in each form, and where a form lies in `ib`: first index and count. The whole tile, its coarser forms, its quarters.
+    visible: Vec<u32> = []
+    forms: Vec<(u32, u32)> = []
     bounds: Vec<(f32, f32)>
+    /// How far, in metres, each coarser form of a tile may lie from the ground.
+    rough: Vec<[f32; 3]> = []
     /// Only with `Turf.rolling`.
     roll: Option<Roll> = .None
 }
@@ -178,12 +186,20 @@ pub fn Turf.from_mask(f: gfx.Frame, land: geo.Heights, d: TurfDesc, px: [u8]) ->
         let a = j * 65 + i * 8 + k
         for v in [a, a + 65, a + 1, a + 1, a + 65, a + 66] { ix.push(v) }
     } } }
+    let forms: Vec<(u32, u32)> = [(0u32, ix.len().to_u32())]
+    // The coarser forms of a whole tile, then each quarter in its finest form and the first two coarser ones.
+    for k in 0..FORMS.to_u32() - 1 {
+        let first = ix.len().to_u32()
+        if k < 3 { coarse(COARSE[k.to_u64()], 0, 0, 64, mut ix) } else { coarse(1 << (k % 3), (k / 3 - 1 & 1) * 32, (k / 3 - 1 >> 1) * 32, 32, mut ix) }
+        forms.push((first, ix.len().to_u32() - first))
+    }
     let deep = if d.floor > 0 { "${FLOOR_SCALE}${FLOOR}" } else { "" }
     let s = rhi.shader("${gfx.PRELUDE}${WIND}${far_light(d.floor > 0)}${TURF}${GROUND}${deep}")
     let binds: Vec<rhi.Bind> = [rhi.Bind.buffer(0, rhi.buffer_f32(u, rhi.BUF_UNIFORM)), rhi.Bind.texture(1, heights), rhi.Bind.texture(2, masks), rhi.Bind.sampler(3, rhi.sampler(rhi.SamplerDesc {}))]
     if d.floor > 0 { for q in [rhi.Bind.view(4, rhi.view(paint_floor(d.floor), rhi.ViewDesc { dim: .D2Array })), rhi.Bind.sampler(5, rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 8 }))] { binds.push(q) } }
     let side = (land.n + 62) / 64
     let bounds: Vec<(f32, f32)> = []
+    let rough: Vec<[f32; 3]> = []
     for tj in 0..side { for ti in 0..side {
         let lo: f32 = 1000000.0
         let hi: f32 = -1000000.0
@@ -193,12 +209,13 @@ pub fn Turf.from_mask(f: gfx.Frame, land: geo.Heights, d: TurfDesc, px: [u8]) ->
             hi = std.f32.max(hi, h)
         } }
         bounds.push((lo, hi))
+        rough.push(roughness(land, ti * 64, tj * 64))
     } }
     Turf {
-        layout, desc: d.clone(), n: land.n, cell: land.cell, x0: land.origin_x, z0: land.origin_z, bounds, masks
+        layout, desc: d.clone(), n: land.n, cell: land.cell, x0: land.origin_x, z0: land.origin_z, bounds, rough, forms, masks
         group: rhi.group(layout, binds)
         ib: rhi.buffer_u32(ix, rhi.BUF_INDEX)
-        tiles: rhi.buffer(std.num.max(side * side, 4).to_u64() * 4, rhi.BUF_VERTEX | rhi.BUF_COPY_DST)
+        tiles: rhi.buffer(std.num.max(side * side, 4).to_u64() * 16, rhi.BUF_VERTEX | rhi.BUF_COPY_DST)
         pipe: ground(f, s, layout, if d.floor > 0 { "floor_fs" } else { "fs" }), far: if d.floor > 0 { .Some(ground(f, s, layout, "fs")) } else { .None }
     }
 }
@@ -232,6 +249,58 @@ pub fn Turf.repaint(t: Turf, x: f32, z: f32, radius: f32, mask: |f32, f32| -> (f
     for j in j0..j1 { row_of(t.x0, t.z0, size, i0, j, mut px[(j - j0).to_u64() * w..(j - j0 + 1).to_u64() * w], mask) }
     rhi.write_texture(t.masks, rhi.Region { x: i0, y: j0, w: i1 - i0, h: j1 - j0 }, (i1 - i0) * 4, px)
 }
+/// Steps between the points of a tile's coarser forms, which `gfx.Frame.lean` draws where they are less than `SLIP` pixels off the ground.
+const COARSE: [u32; 3] = [2, 4, 8]
+const SLIP: f32 = 0.7
+const FORMS: u64 = 16
+/// A square of a tile, `size` cells wide from cell (x0, z0) on, with a point every `step` cells, but with all points along its four edges: it meets a neighbour of any form without a gap.
+fn coarse(step: u32, x0: u32, z0: u32, size: u32, mut out: Vec<u32>) {
+    let n = size / step
+    for j in 0..n { for i in 0..n {
+        let (x, z) = (x0 + i * step, z0 + j * step)
+        let (x1, z1) = (x + step, z + step)
+        // Once around the cell, the way a triangle that is seen from above goes, from the corner that lies on no edge of the square.
+        let ring: Vec<(u32, u32)> = []
+        for k in 0..if i == 0 { step } else { 1 } { ring.push((x, z + k)) }
+        for k in 0..if j == n - 1 { step } else { 1 } { ring.push((x + k, z1)) }
+        for k in 0..if i == n - 1 { step } else { 1 } { ring.push((x1, z1 - k)) }
+        for k in 0..if j == 0 { step } else { 1 } { ring.push((x1 - k, z)) }
+        let free = (if i == 0 { x1 } else { x }, if j == 0 { z1 } else { z })
+        let at: u64 = 0
+        while ring[at] != free { at += 1 }
+        for k in 1..ring.len() - 1 { for q in [0u64, k, k + 1] {
+            let v = ring[(at + q) % ring.len()]
+            out.push(v.1 * 65 + v.0)
+        } }
+    } }
+}
+/// The coarsest form, 0 to 3, that stays on the ground within `SLIP` pixels, `away` metres from the eye.
+fn coarsest(rough: [f32; 3], px: f32, away: f32) -> u64 {
+    let k: u64 = 0
+    while k < 3 && rough[k] * px < SLIP * away { k += 1 }
+    k
+}
+/// Metres, seen from above, from the eye to the nearest place of a square around `c`.
+fn beside(eye: math.Vec3, c: math.Vec3, half: f32) -> f32 { ((eye.x - c.x).abs() - half).max(0.0).hypot(((eye.z - c.z).abs() - half).max(0.0)) }
+/// The most that the ground of the tile at sample (i, j) departs from each coarser form: at every halving, how far the new points lie from the line between the old ones, summed up.
+fn roughness(land: geo.Heights, i: u32, j: u32) -> [f32; 3] {
+    let out: [f32; 3] = [0.0, 0.0, 0.0]
+    let sum: f32 = 0.0
+    for k in 0..3u64 {
+        let s = COARSE[k]
+        let (whole, half) = (s.to_i32(), (s / 2).to_i32())
+        let most: f32 = 0.0
+        for z in 0..64 / s { for x in 0..64 / s {
+            let (x0, z0) = ((i + x * s).to_i32(), (j + z * s).to_i32())
+            let (a, b, c, d) = (land.sample(x0, z0), land.sample(x0 + whole, z0), land.sample(x0, z0 + whole), land.sample(x0 + whole, z0 + whole))
+            let (n, w, m) = (land.sample(x0 + half, z0), land.sample(x0, z0 + half), land.sample(x0 + half, z0 + half))
+            for e in [n - (a + b) * 0.5, w - (a + c) * 0.5, m - (b + c) * 0.5, m - (a + d) * 0.5] { most = most.max(e.abs()) }
+        } }
+        sum += most
+        out[k] = sum
+    }
+    out
+}
 fn behind(p: [f32], c: math.Vec3, r: f32) -> bool {
     for i in 0..5u64 { if p[i * 4] * c.x + p[i * 4 + 1] * c.y + p[i * 4 + 2] * c.z + p[i * 4 + 3] < -r { return true } }
     false
@@ -242,13 +311,35 @@ pub fn Turf.upload(mut t: Turf, f: gfx.Frame) needs { rhi.Host } {
     let planes = view_planes(f.view_proj)
     let side = (t.n + 62) / 64
     let w = t.cell * 64.0
-    let out: Vec<u32> = []
+    let eye = f.camera.eye
+    // Pixels that a metre takes a metre away, or with a camera without perspective anywhere.
+    let px = if f.camera.wide > 0.0 { f.h.to_f32() / f.camera.wide } else { f.h.to_f32() * 0.5 / (f.camera.fov * 0.5).tan() }
+    let forms: Vec<Vec<u32>> = [[] for _k in 0..FORMS]
     for j in 0..side { for i in 0..side {
         let b = t.bounds[(j * side + i).to_u64()]
         let c = math.Vec3.new(t.x0 + (i.to_f32() + 0.5) * w, (b.0 + b.1) * 0.5, t.z0 + (j.to_f32() + 0.5) * w)
-        if !behind(planes, c, (w * w * 0.5 + (b.1 - b.0) * (b.1 - b.0) * 0.25).sqrt()) { out.push(i | j << 16) }
+        if !behind(planes, c, (w * w * 0.5 + (b.1 - b.0) * (b.1 - b.0) * 0.25).sqrt()) {
+            let form: u64 = 0
+            if f.thrifty && t.desc.floor == 0 {
+                let rough = t.rough[(j * side + i).to_u64()]
+                form = coarsest(rough, px, if f.camera.wide > 0.0 { 1.0 } else { beside(eye, c, w * 0.5) })
+                // One that is needed whole at its nearest place may not be so everywhere, nor in the picture.
+                if form == 0 {
+                    for q in 0..4u32 {
+                        let m = c.add(math.Vec3.new(w * if q & 1 == 0 { -0.25 } else { 0.25 }, 0.0, w * if q & 2 == 0 { -0.25 } else { 0.25 }))
+                        if behind(planes, m, (w * w * 0.125 + (b.1 - b.0) * (b.1 - b.0) * 0.25).sqrt()) { continue }
+                        let k = std.num.min(coarsest(rough, px, if f.camera.wide > 0.0 { 1.0 } else { beside(eye, m, w * 0.25) }), 2)
+                        forms[4 + q.to_u64() * 3 + k].push(i | j << 16)
+                    }
+                    continue
+                }
+            }
+            forms[form].push(i | j << 16)
+        }
     } }
-    t.visible = out.len().to_u32()
+    let out: Vec<u32> = []
+    t.visible = [k.len().to_u32() for k in forms]
+    for k in forms { out.append_cloned(k) }
     if out.len() > 0 { rhi.write_u32(t.tiles, 0, out) }
 }
 const GROUND_LABEL: str = """
@@ -263,7 +354,12 @@ pub fn Turf.draw(t: Turf, mut c: rhi.Cmd) {
     c.group(1, t.group)
     c.vertices(0, t.tiles, 0)
     c.indices(t.ib)
-    c.draw_indexed(64 * 64 * 6, t.visible, 0, 0, 0)
+    let first: u64 = 0
+    for k in 0..t.visible.len() { if t.visible[k] > 0 {
+        c.vertices(0, t.tiles, first * 4)
+        c.draw_indexed(t.forms[k].1, t.visible[k], t.forms[k].0, 0, 0)
+        first += t.visible[k].to_u64()
+    } }
     if t.desc.horizon {
         if t.far is .Some(p) {
             c.pipeline(p)
