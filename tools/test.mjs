@@ -77,7 +77,7 @@ if (flags.changed) {
   // Where nothing but games has changed, a suite can say what is left of it: only these games, or nothing. What it passes then is kept under a name of its own.
   if (!all && moved.every(f => f.startsWith('games/'))) others = others.flatMap(n => {
     const s = suites[n], run = s.games?.([...near].filter(g => pkgs.get(g).dir.startsWith('games/')).sort()); if (!s.games || run === true) return [n]; if (!run) return []
-    const own = `${n} of ${run.slice(s.run.length).join(' ')}`; suites[own] = { ...s, run }; return [own]
+    const more = run.filter(a => !s.run.includes(a)).join(' '), own = `${n} of ${more && more.length < 200 ? more : `less, ${rules.sha(...run).slice(0, 6)}`}`; suites[own] = { ...s, run }; return [own]
   })
 }
 if (flags['no-gpu']) { others = others.filter(s => !suites[s].card || suites[s].bare); for (const s of others) if (suites[s].bare) Object.assign(suites[s], { run: suites[s].bare, card: false }) }

@@ -18,7 +18,8 @@ export async function suites() {
     return parts ? Object.entries(parts).map(([p, own]) => [`${file}:${p}`, { ...s, ...own, file }]) : [[file, { ...s, file }]] }))
   return Object.fromEntries(all.flat())
 }
-export const node = (f, ...a) => ['node', '--test', '--test-force-exit', `tools/agent/test/${f}.test.mjs`, ...a]
+/// Tests of Node: `f` in tools/agent/test and more files. tools/test/node.mjs ends with 75 where only time was at fault.
+export const node = (f, ...a) => ['node', 'tools/test/node.mjs', `tools/agent/test/${f}.test.mjs`, ...a]
 /// Not every package under agent_demo: those two test the tools, which only these can break.
 export const played = ['tools/agent', 'engine/agent', 'engine/app', 'engine/input', 'engine/plat', 'engine/rhi', 'games/agent_demo']
 /// What makes a browser build, and what plays a game from outside.
