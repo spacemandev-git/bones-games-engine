@@ -7,7 +7,7 @@ Making a game or asset? Start here. Changing the engine, tools, library, docs or
 ## You want, you use
 | You want | Use |
 | --- | --- |
-| a game | `tools/bones new my_game --empty --idea "a fox gathers berries before night"` makes it and answers with all you read before you write. Its kind comes from your words or `--kind`: `third` behind the hero · `first` through its eyes · `side` along a line · `top` from above · `race` · `tiles` flat 2D map · `blocks` dig and build · `board` moves · more: `tools/bones help new`. |
+| a game | `tools/bones new my_game --empty --idea "a fox gathers berries before night"` makes it and answers with all you read before you write. Its kind comes from your words or `--kind`: `third` behind the hero · `first` through its eyes · `side` along a line · `top` from above · `race` · `tiles` flat 2D map · `blocks` dig and build · more: `tools/bones help new`; a puzzle on a board: `tools/bones guide board`. |
 | to change a game | `tools/bones guide --game my_game "the jump: higher"`: where that stands in it and in the engine |
 | a model, also for other programs | `tools/bones assets search "garden chair"` first. Your own: `tools/bones model guide` is the one page; then `tools/bones model look build/chair.txt` and `model export build/chair.txt --save build/chair.glb`. Fine detail, painted maps: `tools/bones sculpt guide` |
 | a flat picture, icon, tile | `tools/bones sprite guide` is the one page; then `tools/bones sprite draw build/icon.draw --save build/icon.png` |
