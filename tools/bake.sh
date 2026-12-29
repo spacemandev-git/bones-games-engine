@@ -1,6 +1,6 @@
 #!/bin/sh
 # tools/bake.sh ASSETS OUT: works out beforehand what the recipes of a game's levels cost most, and which meshes need no far sides, and writes it to
-# OUT/NAME.scene.baked for every ASSETS/NAME.scene that names models or houses: the same bytes from the same files, however busy the machine. `kit.Level` looks there when it loads; without the
+# OUT/NAME.scene.baked for every ASSETS/NAME.scene that names models, houses or materials: the same bytes from the same files, however busy the machine. `kit.Level` looks there when it loads; without the
 # file, or when a recipe is another now, it works everything out by itself, and the level looks the same. tools/build-web.sh and tools/pack.sh
 # call this. BONES_BAKE=0 leaves it out.
 # It also makes the things ready that ASSETS/gear.txt takes from files: OUT/NAME.worn for each (engine/kit/ready.blood). A browser build has nothing else that could read them, so a
@@ -12,7 +12,7 @@ set -eu
 [ -d "$2" ] && find "$2" -name '*.scene.baked' -exec rm -f {} +
 [ -d "$1" ] || exit 0
 gear=; [ -f "$1/gear.txt" ] && grep -qE ' = file ' "$1/gear.txt" && gear=1
-levels=; [ "${BONES_BAKE:-1}" != 0 ] && [ -n "$(find "$1" -name '*.scene' -exec grep -lE '^[[:space:]]*(model|building)([[:space:]]|$)' {} +)" ] && levels=1
+levels=; [ "${BONES_BAKE:-1}" != 0 ] && [ -n "$(find "$1" -name '*.scene' -exec grep -lE '^[[:space:]]*(model|building|material)([[:space:]]|$)' {} +)" ] && levels=1
 voices=; [ "${BONES_BAKE:-1}" != 0 ] && [ -d "$1/voices" ] && [ -n "$(find "$1/voices" -type f \( -name '*.ogg' -o -name '*.qoa' -o -name '*.wav' \) | head -n 1)" ] && voices=1
 [ -n "$gear$levels$voices" ] || exit 0
 in=$(cd "$1" && pwd); to=$(cd "$2" && pwd); cd "$(dirname "$0")/.."; mkdir -p build/cache/bake
