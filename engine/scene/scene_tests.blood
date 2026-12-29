@@ -41,6 +41,54 @@ test "a scene prints back exactly as written" {
     let odd = "entity a\r\n  mesh box\n\n\nbogus line\nentity b // x\n  mehs box size=1"
     assert parse(odd, Schemas.standard()).text() == odd
 }
+/// The lines that differ, new over old; equal counts only.
+fn changed(old: str, new: str) -> str {
+    let (a, b) = (old.split("\n"), new.split("\n"))
+    if a.len() != b.len() { return "${a.len()} lines became ${b.len()}" }
+    std.text.join([b[i].clone() for i in 0..a.len() if a[i] != b[i]], "|")
+}
+test "an edit writes its own line and leaves the rest as it was typed" {
+    let s = Schemas.standard()
+    // What the line was, the edit, what it becomes.
+    let cases: [(str, str, str); 12] = [
+        ("entity  a   at=1,0,2   yaw=30   // by the door", "set a at=3,0,2.5", "entity  a   at=3,0,2.5   yaw=30   // by the door"),
+        ("entity a at=1, 0, 2 yaw=30", "set a at=3,0,2", "entity a at=3,0,2 yaw=30"),
+        ("\tentity a   yaw=30", "set a at=3,0,2", "\tentity a   yaw=30 at=3,0,2"),
+        ("entity a   // at=9,9,9", "set a at=3,0,2", "entity a at=3,0,2   // at=9,9,9"),
+        ("entity a tags=\"at=1 \\\" b\"  at=1,0,2", "set a at=3,0,2", "entity a tags=\"at=1 \\\" b\"  at=3,0,2"),
+        ("entity a at=\"1, 0, 2\"  yaw=30deg", "set a at=3,0,2", "entity a at=3,0,2  yaw=30deg"),
+        ("entity a   scale=2  yaw=30", "set a scale=", "entity a  yaw=30"),
+        ("entity a  yaw=30 // x", "set a yaw=", "entity a // x"),
+        ("entity a of kit   at=1,0,2", "set a at=3,0,2", "entity a of kit   at=3,0,2"),
+        ("entity a  at=1,0,2\n    mesh   box   size=1,1,1   color=#fff // m", "set a mesh.size=2,1,1", "    mesh   box   size=2,1,1   color=#fff // m"),
+        ("entity a  at=1,0,2\n    light   spot  power=3  range=9 // l", "set a light.range=12", "    light   spot  power=3  range=12 // l"),
+        ("entity a\n    mesh box\n    spot  at=1,0,2   yaw=3 // one\n    spot  at=4,0,2", "set a spot#1.at=5,0,2", "    spot  at=5,0,2"),
+    ]
+    for (was, op, becomes) in cases { for end in ["\n", "\r\n"] {
+        let text = "// Top.\n\nprefab kit\n  entity  p\n    mesh   box\nend   // kit\n\n// Above.\n$was\n\n  // Below.\nentity b   at=0,0,0\n\n// Last.".replace("\n", end)
+        let e = Editor.new(parse(text, s), s.clone())
+        let r = e.apply_text("a", e.rev, op)
+        assert r.text.starts_with("ok")
+        assert changed(text, e.doc.text()).trim_end() == becomes
+        assert e.doc.text().contains("\r") == (end == "\r\n")
+        does(mut e, "set b at=1,1,1")
+        let _ = e.undo()
+        let _ = e.undo()
+        assert e.doc.text() == text
+    } }
+}
+test "added lines end as the file does, and a comment about more than the deleted thing stays" {
+    let s = Schemas.standard()
+    let text = "// The yard.\r\n\r\n// A crate.\r\nentity crate at=1,0,2\r\n  mesh box\r\n\r\nentity b\r\n"
+    let e = Editor.new(parse(text, s), s.clone())
+    does(mut e, "remove crate")
+    assert e.doc.text() == "// The yard.\r\n\r\n\r\nentity b\r\n"
+    let _ = e.undo()
+    assert e.doc.text() == text
+    does(mut e, "add entity c at=0,1,0\n  light point power=2")
+    assert e.doc.text().replace("\r\n", "").contains("\n") == false
+    assert e.doc.text().ends_with("entity c at=0,1,0\r\n  light point power=2\r\n")
+}
 test "mistakes are answered with a line and a way out" {
     let s = Schemas.standard()
     let d = parse("""
@@ -305,4 +353,14 @@ test "a part of a file is measured by itself" {
     let f = parse("entity a\n  model file=set.glb part=wall\nentity b\n  model file=set.glb\n", s).flatten(s)
     let q = f.solids(s, { n => .Some(math.Aabb { min: math.Vec3.ZERO, max: math.Vec3.splat(if n == "set.glb part=wall" { 2.0 } else { 9.0 }) }) })
     assert q.all[0].hi.y == 2.0 && q.all[1].hi.y == 9.0
+}
+test "another file joins with its things, and is not written into this one" {
+    let s = Schemas.standard()
+    let d = parse("scene p min=-5,0,-5 max=5,4,5\nprefab lamp\n  entity post\n    mesh box\nend\nentity a of=lamp\n", s)
+    let was = d.text()
+    d.join(parse("scene shop\nprefab stall\n  entity roof\n    mesh box\nend\nentity stand of=stall at=1,0,0\nentity light of=lamp\nentity a at=2,0,0\n", s))
+    let f = d.flatten(s)
+    for n in ["a.post", "stand.roof", "light.post", "a_2"] { assert f.find(n).is_some() }
+    assert d.problems.len() == 1 && d.problems[0].what.contains("already the name")
+    assert d.text() == was
 }
