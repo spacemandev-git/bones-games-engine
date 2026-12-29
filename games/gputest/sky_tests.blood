@@ -441,3 +441,51 @@ test "the copy of the depth that clouds ask does not begin from that of the sky"
         assert c.submit() && rhi.take_error() == ""
     }
 }
+/// Fills a texture of `w` by `h` by `d` texels with one of the sky's noises, both ways, and counts the columns that differ and those that hold anything.
+fn noises_apart(entry: str, w: u32, h: u32, d: u32) -> (i32, i32) needs { rhi.Host } {
+    let cs = rhi.COMPUTE
+    let solid = d > 1
+    let dim: rhi.Dim = if solid { .D3 } else { .D2 }
+    let into = rhi.layout([rhi.Slot.image_write(if solid { 0 } else { 1 }, cs, dim, rhi.Format.RGBA8)])
+    let made: Vec<rhi.Texture> = []
+    let c = rhi.Cmd.new()
+    c.compute(0)
+    for in_rows in [false, true] {
+        let t = rhi.texture(rhi.TextureDesc { w, h, layers: d, d3: solid, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
+        c.pipeline(rhi.compute(rhi.shader(sky.noise_text(in_rows)), entry, [into]))
+        c.group(0, rhi.group(into, [rhi.Bind.texture(if solid { 0 } else { 1 }, t)]))
+        let side: u32 = if solid { 4 } else { 8 }
+        c.dispatch(w / side, h / side, if solid { d / 4 } else { 1 })
+        made.push(t)
+    }
+    let out = rhi.texture(rhi.TextureDesc { w, h, format: rhi.Format.RGBA8, usage: rhi.TEX_STORAGE | rhi.TEX_COPY_SRC })
+    let both = rhi.layout([rhi.Slot.texture(0, cs, dim), rhi.Slot.texture(1, cs, dim), rhi.Slot.image_write(2, cs, .D2, rhi.Format.RGBA8)])
+    let (kind, at) = if solid { ("texture_3d", "vec3i(vec2i(id.xy), z)") } else { ("texture_2d", "vec2i(id.xy)") }
+    let text = "@group(0) @binding(0) var a: $kind<f32>; @group(0) @binding(1) var b: $kind<f32>; @group(0) @binding(2) var into: texture_storage_2d<rgba8unorm, write>;
+@compute @workgroup_size(8, 8) fn apart(@builtin(global_invocation_id) id: vec3u) { var far = 0.0; var has = 0.0;
+  for (var z = 0; z < $d; z++) { let p = textureLoad(a, $at, 0); far = max(far, dot(abs(p - textureLoad(b, $at, 0)), vec4f(1))); has = max(has, dot(p.rgb, vec3f(1))); }
+  textureStore(into, vec2i(id.xy), vec4f(select(0.0, 1.0, far > 0.0), select(0.0, 1.0, has > 0.0), 0.0, 1.0)); }"
+    c.pipeline(rhi.compute(rhi.shader(text), "apart", [both]))
+    c.group(0, rhi.group(both, [rhi.Bind.texture(0, made[0]), rhi.Bind.texture(1, made[1]), rhi.Bind.texture(2, out)]))
+    c.dispatch(w / 8, h / 8, 1)
+    c.end()
+    assert c.submit()
+    let px = rhi.read_pixels(out, w, h, false)
+    let apart: i32 = 0
+    let full: i32 = 0
+    for i in 0..(w * h).to_u64() {
+        if px[i * 4] > 0 { apart += 1 }
+        if px[i * 4 + 1] > 0 { full += 1 }
+    }
+    (apart, full)
+}
+/// The points of a workgroup share what they work out about the cells around them, and must come to what each finds alone.
+test "the noises of clouds are the same whether their points share the work or not" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        assert noises_apart("shape_noise", 128, 128, 128) == (0, 128 * 128)
+        assert noises_apart("fine_noise", 64, 64, 64) == (0, 64 * 64)
+        assert noises_apart("weather_map", 1024, 1024, 1) == (0, 1024 * 1024)
+        assert rhi.take_error() == ""
+    }
+}
