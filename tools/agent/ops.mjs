@@ -35,7 +35,8 @@ import { digest, report, trace, regressions, saveBaseline } from './profile.mjs'
 import * as browser from './profile-web.mjs'
 import { driver, NO_DRIVER } from '../browser.mjs'
 import { misread } from './recipes.mjs'
-import { answer, understand } from './idea.mjs'
+import { answer, onMoon, understand } from './idea.mjs'
+import { MOON } from './empty.mjs'
 import { core, part, wanted } from './parts.mjs'
 
 const GAME = { type: 'string', pos: 0, required: true, about: 'a game in games/' }, LIVE = { type: 'string', pos: 0, about: 'running game; may be left out when only one runs' }
@@ -215,8 +216,8 @@ export const OPS = {
       const kind = a.kind === undefined ? design?.kind ?? (a.empty ? told?.kind ?? 'third' : undefined) : blood.kindOf(a.kind)
       const settings = design && !a.empty ? settingsFor(kind, design) : []
       const lighting = design ? sceneSettings(kind, design) : []
-      const to = blood.create(a.name, kind, settings, lighting, a.empty, a.walk)
-      const applied = [...settings.map(([key, , value]) => key + ' = ' + value), ...lighting.map(([block, field, value]) => block + ' ' + field + '=' + value)].join(', ')
+      const to = blood.create(a.name, kind, settings, lighting, a.empty, a.walk, design && onMoon(a.idea)), world = join(ROOT, to, 'assets/world.scene'), moon = a.empty && existsSync(world) && readFileSync(world, 'utf8').includes(MOON)
+      const applied = [...moon ? [MOON] : [], ...settings.map(([key, , value]) => key + ' = ' + value), ...lighting.map(([block, field, value]) => block + ' ' + field + '=' + value)].join(', ')
       const screens = design ? screensFor(a.idea, a.name) : ''
       const tips = design ? (applied ? '\nApplied  ' + applied : '') + '\n' + (design.hits.length || design.omit.length || design.rules.length ? advice({ ...design, kind: undefined }) : unmatched(a.idea, kind, screens)) + (screens ? `\nReady screens for it, text files with their Blood: ${screens}` : '') : ''
       const main = `${to}/${a.name}.blood`
