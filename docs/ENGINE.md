@@ -19,7 +19,7 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Type check everything (1 s; 10 s to two minutes the first time) | `tools/blood check` |
 | Lint | `tools/blood lint` (ignore lines from `blood/v1/pkgs`) |
 | After an edit: types, the tests of the packages you edited, what is written wrong | `tools/test.sh --quick` (2 to 15 s) |
-| Before a commit: tests of what you changed and of what uses it, check, lint, side by side | `tools/test.sh --changed` (one game: 40 s); without `--changed` everything that has not passed yet with the same content (nothing: 2 s; all of it: with `--fresh` the suites that need a graphics card or a browser took 56 min in three lanes on 8 cores, 29 December 2026; the 84 others: TODO(TO MEASURE: on one machine)) |
+| Before a commit: tests of what you changed and of what uses it, check, lint, side by side | `tools/test.sh --changed` (one game: 40 s); without `--changed` everything that has not passed yet with the same content (nothing: 2 s; all of it: with `--fresh` the suites that need a graphics card or a browser took 56 min in three lanes on 8 cores, 29 December 2026; of the others, what GitHub checks took 8, 7, 7 and 3 min in its four parts, 4 cores each) |
 | Everything again, whatever passed before: for a release, or when you doubt a pass | `tools/test.sh --fresh` |
 | Hand over what you tested on another machine, with your branch | there `tools/test.sh --export FILE`, here `tools/test.sh --import FILE` (new, not yet tried between two real machines) |
 | Tests of some packages, or suites | `tools/test.sh geo net host`; `tools/blood test engine/NAME -k TEXT` for one test |
