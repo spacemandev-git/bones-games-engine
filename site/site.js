@@ -210,12 +210,12 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
       box.classList.remove('film'); $('video', screen)?.remove(); for (const x of [pause, send, again]) x.hidden = true
       sound.hidden = false; full.hidden = !wide || over && !!whole()
       const light = way === 'light', own = touch && !button, q = new URLSearchParams({ thumbs: own ? 'own' : coarse ? '1' : '0' })
-      if (button) q.set('button', button); if (light) { q.set('BONES_LIGHT', '1'); q.set('pixels', phone ? '700000' : '1100000') }
+      if (coarse) q.set('fingers', '1'); if (button) q.set('button', button); if (light) { q.set('BONES_LIGHT', '1'); q.set('pixels', phone ? '700000' : '1100000') }
       // A MacBook has up to 6 million pixels and the graphics card of a small computer: up to three times what the demos are made for. Flat ones have time to spare, and pixel art wants its pixels.
       else if (devicePixelRatio > 1 && !('flat' in b.dataset)) q.set('pixels', '2073600')
       f = document.createElement('iframe'); f.title = name; f.allow = 'autoplay; fullscreen; gamepad'; f.src = `demo/${id}/index.html?${q}`; screen.append(f); hush(); tell(`Loading ${name}`)
       const inset = () => { const s = getComputedStyle(box), n = k => s.getPropertyValue(k).trim() || '0px'; player()?.safe?.(n('--sl'), n('--sr'), n('--sb')) }
-      let t0 = performance.now(), got = 0, gotAt = t0, loaded, last = t0, first, seen = 0, seenAt, slow = 0, checked = false, moving = 0, before = 0, busy, hint
+      let t0 = performance.now(), got = 0, gotAt = t0, loaded, last = t0, first, seen = 0, seenAt, slow = 0, checked = false, moving = 0, before = 0, was = 0, busy, hint
       const here = f
       t = setInterval(() => {
         const p = player(), now = performance.now(); if (f !== here) return
@@ -234,11 +234,12 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
         }
         // Frames come. A first look: no complaint of the GPU, and not one flat colour. Until then only the picture and the bone are seen.
         if (p.errors() && (now - first < 6000 || !checked)) return roll(NO, false)
-        // Safari makes shaders when they are first needed, a minute long on a first visit. That says nothing about the speed.
-        if (p.busy() && !document.hidden) { seen = n; seenAt = now; busy ??= now; if (now - busy > 8000 && offer.hidden) { offer.hidden = false; tell(LONG) } return }
+        // Safari makes shaders when they are first needed, a minute long on a first visit. That says nothing about the speed. A game that moves meanwhile is shown: Firefox makes the last ones beside it.
+        const still = n - was < 2; was = n
+        if (still && p.busy() && !document.hidden) { moving = 0; before = n; seen = n; seenAt = now; busy ??= now; if (now - busy > 8000 && offer.hidden) { offer.hidden = false; tell(LONG) } return }
         if (busy) { busy = undefined; if (checked && hint && !slow) { offer.hidden = true; tell(hint, true) } }
         // Some games stand still once more after their first frames. It stays unseen until three looks in a row found the game moving.
-        if (!checked) { moving = n - before > 1 ? moving + 1 : 0; before = n; if (n < 8 || moving < 3 && now - first < 6000) return; checked = true; p.flat().catch(() => false).then(flat => { if (f !== here) return; if (flat) return roll(NO, false); p.show(); box.classList.add('ready'); offer.hidden = true; inset()
+        if (!checked) { moving = n - before > 1 ? moving + 1 : 0; before = n; if (n < 8 || moving < 3 && (p.busy() || now - first < 6000)) return; checked = true; p.flat().catch(() => false).then(flat => { if (f !== here) return; if (flat) return roll(NO, false); p.show(); box.classList.add('ready'); offer.hidden = true; inset()
           hint = coarse ? own ? touch : `Left thumb: move.${/look/i.test(keys) ? ' Right thumb: look.' : ''}${innerHeight > innerWidth ? ' Turn the phone for a wider view.' : ''}` : `${keys} Tab: these buttons.`; tell(hint, true); play() }); return }
         if (document.hidden || now - seenAt > 9000) { seen = n; seenAt = now; return }
         if (now - seenAt < 3000) return
