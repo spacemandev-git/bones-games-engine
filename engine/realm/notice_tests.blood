@@ -1,0 +1,47 @@
+namespace realm
+
+// What the people who run a server tell everybody.
+
+test "a notice reaches everybody in the world once, nobody at the door, and no recording" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(9, 9), Diary {})
+        let bots = crowd(g, 3)
+        for t in 0..10u64 { turn(mut g, mut w, mut bots, 1000 + t * 50) }
+        assert g.inside == 3
+        // This one knocks, and is not in yet.
+        g.guests.push(Guest { from: HOME + 9, share: HOME, session: Bot.new(g, HOME + 9, 9, 1).s })
+        assert g.notice("Update in 5 minutes") == 3 && g.server.outbox.is_empty()
+        for t in 10..20u64 { turn(mut g, mut w, mut bots, 1000 + t * 50) }
+        for b in bots { assert [std.text.from_utf8(m.data)? for m in b.told if m.call == CALL_NOTICE] == ["Update in 5 minutes"] }
+    }
+}
+test "a player's game has the notice in its words for half a minute" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, plat.Net } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let (r, w) = (Realm.open(desk(dir.path(), 0, true))?, Diary {})
+        let visits: Vec<Visit> = [guest(r, "udp", 1), guest(r, "ws", 2)]
+        assert both(mut r, mut w, mut visits, 900, .In)?
+        assert visits[0].words().is_empty() && r.gate.notice("Update in 5 minutes") == 2
+        let _ = both(mut r, mut w, mut visits, 30, .Over)?
+        for i in 0..visits.len() {
+            assert visits[i].words() == "Update in 5 minutes" && !visits[i].mail.any({ m => m.call == CALL_NOTICE })
+            visits[i].clock = visits[i].noticed + NOTICE_MS
+            assert visits[i].words().is_empty() && visits[i].state() == .In
+        }
+        r.close(mut w, mut blank())
+        while r.turn(mut w, mut blank())? {}
+    }
+}
+test "a note in the folder is read once; what is too long, empty or no text is taken away and not said" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("w")?
+        assert notice_in("w") is .None
+        std.sys.write_text("w/$NOTICE", "Update\nin 5\tminutes\n")?
+        assert notice_in("w") == .Some("Update in 5 minutes") && notice_in("w") is .None
+        for bad in [Vec.filled(NOTICE_MAX + 1, 65u8), [32u8, 10], [255u8, 254]] {
+            std.sys.Fs.write("w/$NOTICE", bad)?
+            assert notice_in("w") is .None && !std.sys.Fs.exists("w/$NOTICE")?
+        }
+    }
+}
