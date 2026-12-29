@@ -1,7 +1,7 @@
 // node --test --test-force-exit tools/agent/test/kinds.test.mjs (one alone: --test-name-pattern=race): every game that `bones new` makes passes the playtest as it is, and so does every empty one (--test-name-pattern=empty). No graphics card.
 import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, Session, alive, sleep } from '../core.mjs'
 import { BARE, build, create, kinds, test as play } from '../build.mjs'
@@ -46,6 +46,13 @@ test('a key that is pressed while no picture is drawn is heard behind `drawing` 
       assert.equal(s.notes.heard, '2')
     } finally { forget(p.r) }
   } finally { sweep() }
+})
+
+/// The default of the engine stays off, so that a game that exists looks as it did: new ones say it themselves.
+test('every new game with a scene leaves out the lamps that the day outshines', () => {
+  const empty = 'tools/agent/empty', files = [...games.concat('start_world', 'starter').map(g => `games/${g}/${g}.blood`), ...readdirSync(join(ROOT, empty)).filter(f => f.endsWith('.blood')).map(f => `${empty}/${f}`)]
+  const scenes = files.filter(f => existsSync(join(ROOT, f)) && readFileSync(join(ROOT, f), 'utf8').includes('kit.Level.open('))
+  assert.ok(scenes.length > 12); for (const f of scenes) assert.match(readFileSync(join(ROOT, f), 'utf8'), /^ +k\.frame\.lamps_yield = true\b/m, f)
 })
 
 /// `--empty`: made here, for no folder of games/ has them. All goals are reached, their own tests pass, and the shared world lets a crowd in.

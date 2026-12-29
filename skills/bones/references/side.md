@@ -70,6 +70,7 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat } {
     k.bind("use", "Use", app.KEY_E, kit.PAD_X)
     k.bind("read", "Read the note", app.KEY_R, kit.PAD_Y)
     k.ready()
+    k.frame.lamps_yield = true    // by day weak lamps rest
     k.sound("take", "coin")
     k.sound("door", "heavy wooden door creaks")
     k.sound("bark", "growl")
@@ -254,7 +255,7 @@ entity oil at=2,0,0
   pickup what=oil
 entity well at=2,0,-2.4
   mesh tube size=1.6,0.8,1.6 color=#8c8c84
-  // A lamp that always burns. power is candela: candle 1, hand lantern 8, torch 20, lamp on a post 120, street lamp 300.
+  // power is candela: candle 1, hand lantern 8, torch 20, lamp on a post 120, street lamp 300. By day the sun outshines a weak one.
   light power=20 range=8 kelvin=1900 offset=0,1.4,0
 entity yard_back at=10,0,-1.6
   mesh box size=8,2.6,0.2 color=#8a6a4a
