@@ -2,9 +2,11 @@
 // download longer unseen. Larger on purpose? Say so in the change log and write the new number here; smaller by a tenth asks for that too.
 // `kits` is that, `parts` whether what a game does without (tools/wasm/held.mjs) is really gone from it; without a word both; `--of` leaves out every other game. What needs no build is in tools/test/held.mjs.
 import '../windows.mjs'
-import { readFileSync, statSync } from 'node:fs'; import { spawn } from 'node:child_process'; import { shader } from '../wasm/lean.mjs'
+import { existsSync, readFileSync, statSync } from 'node:fs'; import { gunzipSync } from 'node:zlib'; import { spawn } from 'node:child_process'; import { shader } from '../wasm/lean.mjs'
 /** Thousands of bytes of game.wasm in 0.6.0, as it was released; the three flat games after the 0.8 cut to shaders. */
 const WAS = { start_race: 3691, start_third: 7622, start_first: 6802, start_side: 6777, start_top: 10765, start_party: 8417, starter: 5331, show_players: 7106, start_tiles: 1537, start_boat: 3614, start_rogue: 2112, start_platform: 2015 }
+/** How many shaders a phone's first picture waits for (`game.first`, tools/web-first.mjs): an iPhone makes them one after the other. */
+const FIRST = { starter: 33 }
 const bad = [], fail = s => { bad.push(s); console.error(`size: ${s}`) }
 
 const args = process.argv.slice(2), of = args.find(a => a.startsWith('--of='))?.slice(5).split(','), only = g => !of || of.includes(g), what = args.filter(a => !a.startsWith('--')), asked = what.filter(w => w !== 'kits' && w !== 'parts'), does = w => !asked.length && (!what.length || what.includes(w)), odd = asked.filter(g => !WAS[g]); if (odd.length) { console.error(`size: no number for ${odd.join(', ')}; there are ${Object.keys(WAS).join(', ')}`); process.exit(2) }
@@ -20,6 +22,8 @@ const next = async lane => { const env = { ...process.env, BONES_THREADS: '0', B
   if (['start_tiles', 'start_platform', 'start_rogue'].includes(g)) { const long = shaders.join('').length
     if (shaders.some(t => t.includes('fn bones_lit('))) fail(`${g} carries shaders for a 3D scene`)
     else if (long > 40000) fail(`${g} has ${long} letters of shaders, and a flat game needs at most 40000 (the interface alone is 13000)`) }
+  if (FIRST[g] && process.env.BONES_BAKE !== '0') { const n = existsSync(`${out}/game.first`) ? JSON.parse(gunzipSync(readFileSync(`${out}/game.first`))).pipes.length : 0
+    if (!n) fail(`${g} has no list of the shaders of its first picture`); else if (n > FIRST[g] + 1) fail(`the first picture of ${g} waits for ${n} shaders on a phone, and ${FIRST[g]} were enough: what comes late asks rhi.ready or is marked //#later`) }
   const talk = shaders.filter(t => /\/\/(?!#)[^\n]*\n/.test(t)); if (talk.length) fail(`${g} has ${talk.length} shaders with comments, one with ${/\/\/(?!#).*/.exec(talk[0])[0].slice(0, 80)}`)
   const now = Math.round(statSync(`${out}/game.wasm`).size / 1000), by = now / WAS[g] - 1, sum = `${g} has ${now} kB of wasm, ${Math.abs(by * 100).toFixed(1)} % ${by < 0 ? 'less' : 'more'} than the ${WAS[g]} kB in tools/test/size.mjs`
   if (by > 0.1) fail(`${sum}. If Blood is a new one, "node tools/wasm/held.mjs --make" comes first; else see docs/PERFORMANCE.md, Size`)
