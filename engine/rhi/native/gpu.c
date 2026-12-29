@@ -204,11 +204,17 @@ static WGPUSurface surface_of(uint32_t kind, void *display, void *window) {
   WGPUSurfaceSourceAndroidNativeWindow an = { .chain = { .sType = WGPUSType_SurfaceSourceAndroidNativeWindow }, .window = window };
   const WGPUChainedStruct *of[] = { &me.chain, &hw.chain, &wl.chain, &xl.chain, &an.chain }; if (!kind || kind > sizeof of / sizeof *of) return NULL;
   WGPUSurfaceDescriptor d = { .nextInChain = (void *)of[kind - 1] }; WGPUSurface s = wgpuInstanceCreateSurface(instance(), &d); if (!s) fprintf(stderr, "[bones] window: the GPU cannot draw into it\n"); return s; }
+// Not on phones: there the system shows a start picture until the first whole one (bones_cover).
+#if defined(__ANDROID__) || defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
+static void greet(void) {}
+#else
+static void greet(void);
+#endif
 // Opens the card for a window, or without one (kind 0).
 static int32_t open_card(uint32_t kind, void *display, void *window, uint32_t w, uint32_t h) {
   WGPUInstance i = instance(); if (!kind) return start(NULL, w, h);
   if (!wgpuInstanceEnumerateAdapters(i, NULL, NULL)) return -1; // asked for a surface now, wgpu would end the program
-  WGPUSurface s = surface_of(kind, display, window); return s ? start(s, w, h) : -12; }
+  WGPUSurface s = surface_of(kind, display, window); int32_t r = s ? start(s, w, h) : -12; if (!r) greet(); return r; }
 // The old window goes, or a new one comes: device, pipelines and pictures stay as they are.
 int32_t bones_gpu_move(uint32_t kind, void *display, void *window) { if (S) { if (D) wgpuSurfaceUnconfigure(S); wgpuSurfaceRelease(S); S = NULL; } if (!window) return 0;
   if (!D || lost || !(S = surface_of(kind, display, window))) return -12; if (gone()) { wgpuSurfaceRelease(S); S = NULL; return -12; } config_surface(); return 0; }
@@ -254,6 +260,13 @@ static int show(void) { WGPUSurfaceTexture st = { 0 }; wgpuSurfaceGetCurrentText
     if (st.texture) wgpuTextureRelease(st.texture);
     if (st.status != WGPUSurfaceGetCurrentTextureStatus_Timeout) config_surface();
     return 0; }
+// One plain dark picture as soon as the card is open. Under Wayland a window is there only once something is shown in it, and `init` of a game takes seconds before its first picture. It is no
+// picture of the game: nothing counts it. Until the game shows one, `stir` in engine/plat/native/platform.c answers the desktop.
+#if !defined(__ANDROID__) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
+static void greet(void) { if (!S || !D || lost) return; WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(D, NULL);
+  WGPURenderPassColorAttachment c = { .view = ((TexRec *)T[TEX].p[1])->v, .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED, .loadOp = WGPULoadOp_Clear, .storeOp = WGPUStoreOp_Store, .clearValue = { 0.043, 0.043, 0.063, 1 } }; WGPURenderPassDescriptor d = { .colorAttachmentCount = 1, .colorAttachments = &c };
+  WGPURenderPassEncoder r = wgpuCommandEncoderBeginRenderPass(e, &d); wgpuRenderPassEncoderEnd(r); wgpuRenderPassEncoderRelease(r); WGPUCommandBuffer b = wgpuCommandEncoderFinish(e, NULL); wgpuQueueSubmit(Q, 1, &b); wgpuCommandBufferRelease(b); wgpuCommandEncoderRelease(e); show(); }
+#endif
 // `beats`: so many beats of the screen it stands (see bones_plat_pace).
 static void make_rest(void);
 void bones_gpu_present(uint32_t beats) { if (!D || lost) return; make_rest(); if (!drawn) bones_link_start(compiled, drawn = 1); presents++; if (losing()) return; count_objects(); read_timers(); if (S) while (show() && beats-- > 1) { }
