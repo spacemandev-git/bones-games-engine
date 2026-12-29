@@ -81,9 +81,9 @@ test('a shader that only a browser refuses is named after a native run, and a go
 test('a picture of a page waits for the shaders that are being made, and an error with 404 in it is no missing file', { skip: process.platform === 'win32' && 'the program that holds the page is reached by a Unix socket in a folder, which Node on Windows refuses (EACCES)' }, async () => {
   mkdirSync(at('page'), { recursive: true })
   writeFileSync(at('page/index.html'), `<!doctype html><body style="margin:0;height:100vh;background:#f0f"><script>
-    const t0 = performance.now(), late = () => performance.now() - t0 > 2500
+    let asked = 0; const late = () => asked > 30   // made once it has been asked for some time whether they are: a picture that does not ask is taken too early
     const draw = () => { if (late()) document.body.style.background = 'linear-gradient(90deg, #024, #fc8)'; requestAnimationFrame(draw) }; draw()
-    window.bones = { frames: 9, busy: () => !late(), errors: () => 0, text: () => '', device: {} }; console.error('[bones gpu] Error while parsing WGSL: :404:12 error: unresolved value'); fetch('nothing.png')
+    window.bones = { frames: 9, busy: () => { asked++; return !late() }, errors: () => 0, text: () => '', device: {} }; console.error('[bones gpu] Error while parsing WGSL: :404:12 error: unresolved value'); fetch('nothing.png')
   </script>`)
   const dir = mkdtempSync(join(tmpdir(), 'bones-shaders-')), session = { dir, path: (...p) => { const f = join(dir, ...p); mkdirSync(join(f, '..'), { recursive: true }); return f } }, p = start(session, 'wgsl_lab', { web: at('page'), size: '320x180' })
   try {

@@ -79,8 +79,14 @@ fn f_half(d: vec3f, size: vec4f) -> vec2f { return vec2f(size.x, size.y * sqrt(m
 fn f_oct(n: vec3f) -> vec2f { let p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z)); return select(p, (1.0 - abs(p.yx)) * select(vec2f(-1), vec2f(1), p >= vec2f(0)), n.z < 0.0); }
 fn f_unoct(e: vec2f) -> vec3f { let z = 1.0 - abs(e.x) - abs(e.y); return normalize(vec3f(select(e, (1.0 - abs(e.yx)) * select(vec2f(-1), vec2f(1), e >= vec2f(0)), z < 0.0), z)); }
 """
+/// A corner of a plant's mesh as `pack_meshes` lays it down. Shaders fetch it by its number: Safari before 27.3 can hang the graphics card where indirect draws take corners by a vertex layout.
+const CORNER: str = """
+struct FCorner { p: vec3f, n: u32, uv: vec2f, w: u32, m: u32 };
+struct FV { p: vec3f, n: vec3f, uv: vec2f, w: vec3f, open: f32, m: u32 };  // w: branch sway, branch phase, flutter; m: 0 bark, 1 leaves, 2 plain
+fn f_corner(c: FCorner) -> FV { return FV(c.p, unpack4x8snorm(c.n).xyz, c.uv, unpack4x8unorm(c.w).xyz, f32(c.m & 255u) / 255.0, (c.m >> 16u) & 255u); }
+"""
 const PLANT_IN: str = """
-@group(1) @binding(0) var<storage, read> f_plants: array<FPlant>;
+${CORNER}@group(1) @binding(0) var<storage, read> f_plants: array<FPlant>;
 @group(1) @binding(1) var<storage, read> f_kinds: array<FKind>;
 @group(1) @binding(2) var f_pictures: texture_2d_array<f32>;
 @group(1) @binding(3) var f_repeat: sampler;
@@ -88,11 +94,13 @@ const PLANT_IN: str = """
 @group(1) @binding(5) var f_far_normal: texture_2d_array<f32>;
 @group(1) @binding(6) var f_clamp: sampler;
 @group(1) @binding(7) var<uniform> f_movers: array<vec4f, 10>;  // eight pushers, then a line of sight to keep free: from and radius, to; the last number: 1 when plants come and go
+@group(1) @binding(8) var<storage, read> f_corners: array<FCorner>;
+@group(1) @binding(9) var<storage, read> f_slots: array<u32>;
+@group(2) @binding(0) var<uniform> f_part: vec4u;  // where this draw begins in `f_slots` and in `f_corners`
 // Leaves and stems give way to whatever walks through; what stands higher above the root gives more.
 fn f_push(w0: vec3f, root: vec3f) -> vec3f { var w = w0; for (var i = 0u; i < 8u; i++) { let m = f_movers[i]; if (m.w <= 0.0) { break; } let d = w - m.xyz; let r = length(d.xz); if (r >= m.w || abs(d.y) > m.w * 2.0) { continue; }
   let k = (1.0 - r / m.w) * (1.0 - smoothstep(1.0, 2.0, abs(d.y) / m.w)) * smoothstep(0.02, 0.45, w0.y - root.y); let s = d.xz / max(r, 0.02) * k * m.w * 0.8; w += vec3f(s.x, -k * min(w0.y - root.y, m.w) * 0.35, s.y); } return w; }
 fn f_open_view(w: vec3f) -> f32 { let a = f_movers[8]; if (a.w <= 0.0) { return 1.0; } let d = f_movers[9].xyz - a.xyz; let t = saturate(dot(w - a.xyz, d) / max(dot(d, d), 1e-4)); return smoothstep(0.80, 1.0, distance(w, a.xyz + d * t) / a.w); }
-struct FV { @location(0) p: vec3f, @location(1) n: vec4f, @location(2) uv: vec2f, @location(3) w: vec4f, @location(4) m: vec4f, @location(5) slot: u32 };
 // `f_turned` comes with each shader: the subframes of a film turn the pattern, and their mean has none.
 fn f_dither(p: vec2f) -> f32 { return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))) + f_turned()); }
 // Entry top byte: 0 whole, 1..127 fading out, 128..255 fading in. The two halves take complementary samples.
@@ -136,10 +144,10 @@ fn f_turned() -> f32 { return bones.look.w; }
 // Leaves overlap many deep, so each draw comes twice: `pre` finds what is in front and which samples it fills, then the
 // light is worked out only there (depth test `Equal`, hence `invariant`).
 struct O { @builtin(position) @invariant p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) open: f32, @location(4) h: f32, @location(5) @interpolate(flat) k: u32, @location(6) @interpolate(flat) e: u32, @location(7) @interpolate(flat) m: u32 };
-@vertex fn vs(v: FV) -> O {
-  let s = f_plants[v.slot & 0xffffffu]; let k = f_kinds[s.k & 31u]; let y = f_yaw(s.k); let c = f_scale(s.k); let q = f_turn(v.p, y) * c; let a = fw_wind(s.p.xz, bones.eye.w, bones.wind.xz, bones.wind.y);
-  let w = f_push(s.p + q + fw_sway(q, s.p.xz, k.more.x * c, k.more.y * c, k.size.w, v.w.xyz, bones.eye.w, a), s.p);
-  return O(bones.vp * vec4f(w, 1), w, f_turn(v.n.xyz, y), v.uv, v.m.x, saturate(v.p.y / k.more.x), s.k, v.slot, u32(v.m.z * 255.0 + 0.5));
+@vertex fn vs(@builtin(vertex_index) n: u32, @builtin(instance_index) i: u32) -> O {
+  let v = f_corner(f_corners[f_part.y + n]); let slot = f_slots[f_part.x + i]; let s = f_plants[slot & 0xffffffu]; let k = f_kinds[s.k & 31u]; let y = f_yaw(s.k); let c = f_scale(s.k); let q = f_turn(v.p, y) * c; let a = fw_wind(s.p.xz, bones.eye.w, bones.wind.xz, bones.wind.y);
+  let w = f_push(s.p + q + fw_sway(q, s.p.xz, k.more.x * c, k.more.y * c, k.size.w, v.w, bones.eye.w, a), s.p);
+  return O(bones.vp * vec4f(w, 1), w, f_turn(v.n, y), v.uv, v.open, saturate(v.p.y / k.more.x), s.k, slot, v.m);
 }
 // Colour of one plant: varied a little, and beyond the shadow maps darkened inside a wood as its neighbours would.
 fn f_tint(k: u32) -> vec3f { let t = f32(k >> 26u) / 63.0; let u = fract(t * 7.0); return mix(vec3f(0.80, 0.84, 0.78), vec3f(1.22, 1.12, 0.92), t) * (0.92 + 0.16 * u); }
@@ -184,7 +192,8 @@ struct Kept { @builtin(sample_mask) m: u32 };
   }
   if (i.m > 0u) { albedo *= f_tint(i.k); } albedo = f_snow(albedo, i.k, select(n.y, 0.45 + 0.3 * n.y, i.m > 0u), i.w); return bones_weigh(f_shade(albedo, n, i.w, i.w, i.p.xy, i.open, select(0.0, 1.0, i.m > 0u), i.k, i.h));
 }
-@vertex fn far_vs(@builtin(vertex_index) v: u32, @location(0) slot: u32) -> FFar {
+@vertex fn far_vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FFar {
+  let slot = f_slots[f_part.x + i];
   var flat_ = false; var way = vec4f(0);
 //#parallel
   if (bones.proj[3][3] > 0.0) { flat_ = true; way = vec4f(bones_to_eye(vec3f(0)), 0); }
@@ -217,10 +226,10 @@ fn f_around(uv: vec2f, f: u32, k: u32, wide: f32) -> vec2f { let at = f_far_at(u
 const PLANT_LABEL: str = """
 fn f_turned() -> f32 { return 0.0; }
 struct T { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) was: vec3f, @location(5) @interpolate(flat) k: u32, @location(6) @interpolate(flat) e: u32, @location(7) @interpolate(flat) m: u32 };
-@vertex fn known_vs(v: FV) -> T {
-  let s = f_plants[v.slot & 0xffffffu]; let k = f_kinds[s.k & 31u]; let y = f_yaw(s.k); let c = f_scale(s.k); let q = f_turn(v.p, y) * c; let a = fw_wind(s.p.xz, bones.eye.w, bones.wind.xz, bones.wind.y); let b = fw_wind(s.p.xz, bones_before.eye.w, bones_before.wind.xz, bones_before.wind.y);
-  let w = f_push(s.p + q + fw_sway(q, s.p.xz, k.more.x * c, k.more.y * c, k.size.w, v.w.xyz, bones.eye.w, a), s.p); let was = f_push(s.p + q + fw_sway(q, s.p.xz, k.more.x * c, k.more.y * c, k.size.w, v.w.xyz, bones_before.eye.w, b), s.p);
-  return T(bones.vp * vec4f(w, 1), w, f_turn(v.n.xyz, y), v.uv, was, s.k, v.slot, u32(v.m.z * 255.0 + 0.5));
+@vertex fn known_vs(@builtin(vertex_index) n: u32, @builtin(instance_index) i: u32) -> T {
+  let v = f_corner(f_corners[f_part.y + n]); let slot = f_slots[f_part.x + i]; let s = f_plants[slot & 0xffffffu]; let k = f_kinds[s.k & 31u]; let y = f_yaw(s.k); let c = f_scale(s.k); let q = f_turn(v.p, y) * c; let a = fw_wind(s.p.xz, bones.eye.w, bones.wind.xz, bones.wind.y); let b = fw_wind(s.p.xz, bones_before.eye.w, bones_before.wind.xz, bones_before.wind.y);
+  let w = f_push(s.p + q + fw_sway(q, s.p.xz, k.more.x * c, k.more.y * c, k.size.w, v.w, bones.eye.w, a), s.p); let was = f_push(s.p + q + fw_sway(q, s.p.xz, k.more.x * c, k.more.y * c, k.size.w, v.w, bones_before.eye.w, b), s.p);
+  return T(bones.vp * vec4f(w, 1), w, f_turn(v.n, y), v.uv, was, s.k, slot, v.m);
 }
 fn f_whole(e: u32) -> bool { let k = e >> 24u; if (k == 0u) { return true; } let c = f32(k & 127u) / 127.0; return select((c < 0.5), (c >= 0.5), (k < 128u)); }
 @fragment fn known_fs(i: T) -> BonesLabel {
@@ -229,7 +238,8 @@ fn f_whole(e: u32) -> bool { let k = e >> 24u; if (k == 0u) { return true; } let
   if (!f_whole(i.e) || select(a, 1.0, i.m == 2u) * f_open_view(i.w) < 0.5) { discard; } return bones_label(i.p, i.n + vec3f(0, 1e-6, 0), BONES_PLANT, BONES_PLANT, vec4f(i.was, 1));
 }
 struct TFar { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) a: vec4f, @location(2) b: vec4f, @location(3) @interpolate(flat) f: vec3u, @location(4) @interpolate(flat) e: u32, @location(5) @interpolate(flat) k: u32, @location(6) was: vec3f };
-@vertex fn known_far_vs(@builtin(vertex_index) v: u32, @location(0) slot: u32) -> TFar {
+@vertex fn known_far_vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> TFar {
+  let slot = f_slots[f_part.x + i];
   var flat_ = false; var way = vec4f(0);
 //#parallel
   if (bones.proj[3][3] > 0.0) { flat_ = true; way = vec4f(bones_to_eye(vec3f(0)), 0); }
@@ -255,14 +265,15 @@ struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) @in
 fn f_flat(p: vec4f) -> vec4f { return vec4f(p.xy, max(p.z, 0.0), p.w); }
 // The part of a fading caster that is there; filtering the shadow turns it into a mean.
 fn f_stay(e: u32, p: vec2f) -> bool { let k = e >> 24u; return k == 0u || (f_dither(floor(p)) < f32(k & 127u) / 127.0) == (k < 128u); }
-@vertex fn vs(v: FV) -> O {
-  let s = f_plants[v.slot & 0xffffffu]; let k = f_kinds[s.k & 31u]; let c = f_scale(s.k); let q = f_turn(v.p, f_yaw(s.k)) * c; let t = bones_cast.eye_time.w; let a = fw_wind(s.p.xz, t, bones_cast.wind.xz, bones_cast.wind.w);
-  let w = f_push(s.p + q + fw_sway(q, s.p.xz, k.more.x * c, k.more.y * c, k.size.w, v.w.xyz, t, a), s.p); let m = u32(v.m.z * 255.0 + 0.5); return O(f_flat(bones_cast.vp * vec4f(w, 1)), v.uv, select(select(-1, i32((s.k & 31u) * 4u), m == 0u), i32((s.k & 31u) * 4u + 2u), m == 1u), v.slot);
+@vertex fn vs(@builtin(vertex_index) n: u32, @builtin(instance_index) i: u32) -> O {
+  let v = f_corner(f_corners[f_part.y + n]); let slot = f_slots[f_part.x + i]; let s = f_plants[slot & 0xffffffu]; let k = f_kinds[s.k & 31u]; let c = f_scale(s.k); let q = f_turn(v.p, f_yaw(s.k)) * c; let t = bones_cast.eye_time.w; let a = fw_wind(s.p.xz, t, bones_cast.wind.xz, bones_cast.wind.w);
+  let w = f_push(s.p + q + fw_sway(q, s.p.xz, k.more.x * c, k.more.y * c, k.size.w, v.w, t, a), s.p); return O(f_flat(bones_cast.vp * vec4f(w, 1)), v.uv, select(select(-1, i32((s.k & 31u) * 4u), v.m == 0u), i32((s.k & 31u) * 4u + 2u), v.m == 1u), slot);
 }
 @fragment fn fs(i: O) { let a = textureSample(f_pictures, f_repeat, i.uv, max(i.layer, 0)).a * f_mip_alpha(i.uv, F_PICTURE); if ((a < 0.42 && i.layer >= 0) || !f_stay(i.e, i.p.xy)) { discard; } }
 struct Dark { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) k: u32, @location(2) @interpolate(flat) f: u32, @location(3) @interpolate(flat) e: u32 };
 // The view nearest the sun is enough for a shadow.
-@vertex fn far_vs(@builtin(vertex_index) v: u32, @location(0) slot: u32) -> Dark {
+@vertex fn far_vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Dark {
+  let slot = f_slots[f_part.x + i];
   // The sun looks along the third row of its matrix.
   let m = bones_cast.vp; let d = -normalize(vec3f(m[0].z, m[1].z, m[2].z)); let t = bones_cast.eye_time.w; let o = f_far(v, slot, bones_cast.eye_time.xyz, true, t, vec4f(d, 0), 1e6); let s = f_plants[slot & 0xffffffu]; let k = f_kinds[s.k & 31u]; let c = f_scale(s.k); var w = o.w;
   if (distance(s.p, bones_cast.eye_time.xyz) < 250.0) { w += fw_sway(max(w - s.p, vec3f(0)), s.p.xz, k.more.x * c, k.more.y * c, k.size.w, vec3f(0.3 * o.h, 0.5, 0), t, fw_wind(s.p.xz, t, bones_cast.wind.xz, bones_cast.wind.w)); }
@@ -277,15 +288,15 @@ struct Dark { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) 
 """
 const PLANT_BAKE: str = """
 fn f_turned() -> f32 { return 0.0; }
-@group(0) @binding(0) var<uniform> f_kind: FKind;
-@group(0) @binding(1) var<uniform> f_which: vec4u;
+${CORNER}@group(0) @binding(0) var<uniform> f_kind: FKind;
+@group(0) @binding(1) var<uniform> f_which: vec4u;  // the first of its pictures over four, its first corner
 @group(0) @binding(2) var f_pictures: texture_2d_array<f32>;
 @group(0) @binding(3) var f_repeat: sampler;
-struct BV { @location(0) p: vec3f, @location(1) n: vec4f, @location(2) uv: vec2f, @location(3) w: vec4f, @location(4) m: vec4f, @builtin(instance_index) i: u32 };
+@group(0) @binding(4) var<storage, read> f_corners: array<FCorner>;
 struct O { @builtin(position) p: vec4f, @location(0) n: vec3f, @location(1) uv: vec2f, @location(2) open: f32, @location(3) @interpolate(flat) m: u32, @location(4) w: vec3f };
-@vertex fn bake_vs(v: BV) -> O {
-  let f = vec2f(f32(v.i % 8u), f32(v.i / 8u)); let d = f_frame_dir(f); let r = f_right(d); let u = cross(d, r); let q = v.p - vec3f(0, f_kind.size.z, 0); let h = f_half(d, f_kind.size); let deep = length(f_kind.size.xy);
-  let c = vec2f(dot(q, r) / h.x, dot(q, u) / h.y) * 0.998; let at = (f + vec2f(0.5) + c * vec2f(0.5, -0.5)) / F_GRID; return O(vec4f(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.5 + 0.49 * dot(q, d) / deep, 1), v.n.xyz, v.uv, v.m.x, u32(v.m.z * 255.0 + 0.5), v.p);
+@vertex fn bake_vs(@builtin(vertex_index) n: u32, @builtin(instance_index) i: u32) -> O {
+  let v = f_corner(f_corners[f_which.y + n]); let f = vec2f(f32(i % 8u), f32(i / 8u)); let d = f_frame_dir(f); let r = f_right(d); let u = cross(d, r); let q = v.p - vec3f(0, f_kind.size.z, 0); let h = f_half(d, f_kind.size); let deep = length(f_kind.size.xy);
+  let c = vec2f(dot(q, r) / h.x, dot(q, u) / h.y) * 0.998; let at = (f + vec2f(0.5) + c * vec2f(0.5, -0.5)) / F_GRID; return O(vec4f(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.5 + 0.49 * dot(q, d) / deep, 1), v.n, v.uv, v.open, v.m, v.p);
 }
 struct Out { @location(0) c: vec4f, @location(1) n: vec4f };
 @fragment fn bake_fs(i: O) -> Out {
@@ -347,7 +358,8 @@ fn falls(c: vec3f, r: f32, i: u32) -> bool {
   if (g.x >= P.chunks) { return; } let c = chunks[g.x].c; var m = select(0u, 1u, seen(c.xyz, c.w)); for (var i = 0u; i < 4u; i++) { if (shades(c.xyz, c.w, i) && falls(c.xyz, c.w, i)) { m |= 2u << i; } }
   if (m != 0u) { list[atomicAdd(&groups[0], 1u)] = g.x | (m << 24u); }
 }
-fn emit(view: u32, kind: u32, lod: u32, e: u32) { let b = (view * P.kinds + kind) * 8u + lod; let n = atomicAdd(&args[b * 5u + 1u], 1u); if (n < buckets[b].cap) { slots[buckets[b].base + n] = e; } else { atomicSub(&args[b * 5u + 1u], 1u); } }
+// As `bucket` in forest.blood: the three meshes of each kind, then the rings of cards, in which all kinds stand together.
+fn emit(view: u32, kind: u32, lod: u32, e: u32) { let b = view * (P.kinds * 3u + 5u) + select(P.kinds * 3u + lod - 3u, kind * 3u + lod, lod < 3u); let n = atomicAdd(&args[b * 5u + 1u], 1u); if (n < buckets[b].cap) { slots[buckets[b].base + n] = e; } else { atomicSub(&args[b * 5u + 1u], 1u); } }
 @compute @workgroup_size(64) fn plants_cs(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
   let entry = list[g.x]; let ch = chunks[entry & 0xffffffu]; if (l >= ch.count) { return; } let i = ch.first + l; let s = plants[i]; let scale = f_scale(s.k); if (scale == 0.0) { return; }
   let kind = s.k & 31u; let k = kinds[kind]; let c = s.p + vec3f(0, k.size.z * scale, 0); let r = length(k.size.xy) * scale; let dist = distance(c, bones.eye.xyz); if (dist > k.lod.w) { return; } let d = dist / (scale * P.lod);

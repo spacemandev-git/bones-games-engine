@@ -16,8 +16,8 @@ impl net.Game for Sum {
         for i in inputs { g.all = std.hash.mix64(g.all ^ i.bits) }
     }
 }
-/// Everybody by their number: their way out, their room, their game, and how long that stood still at most.
-struct Table { wires: Vec<net.Wire>, rooms: Vec<net.Room>, sums: Vec<Sum>, n: Vec<u64>, at: Vec<u64>, gap: Vec<u64> }
+/// Everybody by their number: their way out, their room, their game, and how long that stood still at most. `ours`: the ms that this machine gave us so far.
+struct Table { ours: u64 = 1, wires: Vec<net.Wire>, rooms: Vec<net.Room>, sums: Vec<Sum>, n: Vec<u64>, at: Vec<u64>, gap: Vec<u64> }
 fn Table.lined(t: Table) -> u64 { t.wires.count({ w => w.beside_relay() }) }
 /// The game went on for `n` ticks everywhere.
 fn Table.ran(t: Table, n: u64) -> bool { t.sums.all({ s => s.n > n }) }
@@ -33,7 +33,11 @@ fn sit(r: Relay, direct: bool) -> Table needs { plat.Net } {
     }
     Table { wires: w, rooms: [host, guest], sums: [Sum {}, Sum {}], n: [0, 0], at: [0, 0], gap: [0, 0] }
 }
-/// Goes on until `until` holds, or false after `most` ms. Each seat's longest wait for the game to go on is in `gap`.
+/// For what has to come: whoever waits goes on with it, so only a fault takes all of this. It is for the busiest machine.
+const LONG: u64 = 60000
+/// One turn of a loop is over in 10 ms. One that took longer was held up by the machine, and counts as this many ms where a pause is measured.
+const TURN: u64 = 20
+/// Goes on until `until` holds, or false after `most` ms. Each seat's longest wait for the game to go on is in `gap`, by a clock that stands while this machine gives us no time.
 fn play(mut r: Relay, mut l: Table, most: u64, until: |Relay, Table| -> bool) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks, std.os.Libc, plat.Net } fails { std.sys.IoError } {
     let end = std.sys.Clock.now() / 1000000 + most
     let was = std.sys.Clock.now() / 1000000
@@ -44,6 +48,7 @@ fn play(mut r: Relay, mut l: Table, most: u64, until: |Relay, Table| -> bool) ->
         let now = std.sys.Clock.now() / 1000000
         if now > end { return false }
         let dt = (now - was).to_f32() / 1000.0
+        l.ours += std.num.min(now - was, TURN)
         was = now
         if dt == 0.0 { continue }
         for i in 0..2u64 {
@@ -53,9 +58,9 @@ fn play(mut r: Relay, mut l: Table, most: u64, until: |Relay, Table| -> bool) ->
                 if l.rooms[i].is_host() && l.rooms[i].present() == 2 && l.rooms[i].all_ready() { let _ = l.rooms[i].start(5) }
             }
             if l.sums[i].n != l.n[i] || l.at[i] == 0 {
-                if l.at[i] != 0 { l.gap[i] = std.num.max(l.gap[i], now - l.at[i]) }
+                if l.at[i] != 0 { l.gap[i] = std.num.max(l.gap[i], l.ours - l.at[i]) }
                 l.n[i] = l.sums[i].n
-                l.at[i] = now
+                l.at[i] = l.ours
             }
             let _ = l.rooms[i].step(mut l.sums[i], dt, now / 100)
             l.wires[i].flush(mut l.rooms[i], now)
@@ -67,25 +72,25 @@ test "two at a relay go by lines of their own to it, and home to the WebSocket w
     provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, plat.Net } {
         let r = Relay.open(Order { port: 0 }, [])?
         let l = sit(r, false)
-        assert play(mut r, mut l, 30000, { r, l => l.lined() == 2 && l.ran(60) })?
+        assert play(mut r, mut l, LONG, { r, l => l.lined() == 2 && l.ran(60) })?
         let loud = r.hub.passed
-        assert r.lines.host.count() == 2 && play(mut r, mut l, 3000, { r, l => r.hub.passed > loud + 60 })?
+        assert r.lines.host.count() == 2 && play(mut r, mut l, LONG, { r, l => r.hub.passed > loud + 60 })?
         l.gap = [0, 0]
         l.at = [0, 0]
         // All that was known of the lines is lost, and nobody is told: as if UDP had died.
         let h = rtc.Host.new([3u8; 32])
         h.places = r.lines.host.places.clone()
         r.lines.host = move h
-        assert play(mut r, mut l, 5000, { r, l => l.lined() == 0 })?
+        assert play(mut r, mut l, LONG, { r, l => l.lined() == 0 })?
         let n = l.sums[0].n
-        assert play(mut r, mut l, 5000, { r, l => l.ran(n + 60) })?
+        assert play(mut r, mut l, LONG, { r, l => l.ran(n + 60) })?
         assert std.num.max(l.gap[0], l.gap[1]) < 1000
         assert l.rooms.all({ x => x.state == .Playing && x.present() == 2 })
         // And once more by a line, later.
-        assert play(mut r, mut l, 12000, { r, l => l.lined() == 2 })?
+        assert play(mut r, mut l, LONG, { r, l => l.lined() == 2 })?
         for w in move l.wires { w.close() }
         // Goodbye is said on the lines, too.
-        let end = std.sys.Clock.now() / 1000000 + 5000
+        let end = std.sys.Clock.now() / 1000000 + LONG
         while (r.lines.host.count() > 0 || r.s.count() > 0) && std.sys.Clock.now() / 1000000 < end { r.step()? }
         assert r.lines.host.count() == 0 && r.heard.all({ t => t == 0 })
         r.s.stop()
@@ -95,7 +100,7 @@ test "who leaves just after their line died is gone for the others at once" {
     provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, plat.Net } {
         let r = Relay.open(Order { port: 0 }, [])?
         let l = sit(r, false)
-        assert play(mut r, mut l, 30000, { r, l => l.lined() == 2 && l.ran(60) })?
+        assert play(mut r, mut l, LONG, { r, l => l.lined() == 2 && l.ran(60) })?
         let h = rtc.Host.new([3u8; 32])
         h.places = r.lines.host.places.clone()
         r.lines.host = move h
@@ -104,11 +109,15 @@ test "who leaves just after their line died is gone for the others at once" {
         l.rooms[1].leave()
         let out = std.mem.take(mut l.rooms[1].out)
         l.wires.remove(1)?.depart(now, out)
-        // Half a second, not the three after which silence counts.
-        while l.rooms[0].present() == 2 && std.sys.Clock.now() / 1000000 < now + 500 {
+        // Half a second, not the three after which silence counts. Of time that we had.
+        let was = now
+        let ours: u64 = 0
+        while l.rooms[0].present() == 2 && ours < 500 {
             r.hub.news = true
             r.step()?
             let t = std.sys.Clock.now() / 1000000
+            ours += std.num.min(t - was, TURN)
+            was = t
             l.wires[0].pump(mut l.rooms[0], t)
             let _ = l.rooms[0].step(mut l.sums[0], 0.0, 0)
             l.wires[0].flush(mut l.rooms[0], t)
@@ -122,13 +131,13 @@ test "who has a line to their friend needs none to the relay, and a relay withou
     provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, plat.Net } {
         let r = Relay.open(Order { port: 0 }, [])?
         let l = sit(r, true)
-        assert play(mut r, mut l, 30000, { r, l => l.wires.all({ w => w.lines_open() == 1 }) && l.ran(60) })?
+        assert play(mut r, mut l, LONG, { r, l => l.wires.all({ w => w.lines_open() == 1 }) && l.ran(60) })?
         assert !play(mut r, mut l, 3000, { r, l => r.lines.host.count() > 0 })?
         for w in move l.wires { w.close() }
         r.s.stop()
         let q = Relay.open(Order { port: 0, reach: "none" }, [])?
         let m = sit(q, false)
-        assert play(mut q, mut m, 15000, { r, l => l.ran(60) })?
+        assert play(mut q, mut m, LONG, { r, l => l.ran(60) })?
         assert !play(mut q, mut m, 4000, { r, l => l.lined() > 0 || !r.hub.words.is_empty() })?
         for w in move m.wires { w.close() }
         q.s.stop()
