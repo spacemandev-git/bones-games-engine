@@ -44,7 +44,9 @@ export function here(env = process.env, base = join(build, 'agent'), say = conso
   }
   const users = by(name), other = Math.max(0, ...Object.entries(users).filter(([w]) => w !== who).map(x => x[1].at)); if (now - other < 1800000) notes.push(`note: another assistant works in session ${name} of this checkout too (${Math.max(1, Math.round((now - other) / 60000))} min ago): you share builds, runs and pictures. BONES_SESSION=NAME gives you your own`)
   let told = users[who]?.told ?? 0; if (notes.length && now - told >= 1800000) { told = now; notes.forEach(n => say(n)) }
-  const next = Object.fromEntries(Object.entries({ ...users, [who]: { at: now, told } }).filter(x => lately(x[1].at))), f = file(name); mkdirSync(dirname(f), { recursive: true }); writeFileSync(`${f}.${process.pid}`, JSON.stringify(next)); renameSync(`${f}.${process.pid}`, f); return name
+  const next = Object.fromEntries(Object.entries({ ...users, [who]: { at: now, told } }).filter(x => lately(x[1].at))), f = file(name); mkdirSync(dirname(f), { recursive: true }); writeFileSync(`${f}.${process.pid}`, JSON.stringify(next))
+  // Windows refuses this while another command does the same. Then its news stands there: no command ends for a note.
+  try { renameSync(`${f}.${process.pid}`, f) } catch { rmSync(`${f}.${process.pid}`, { force: true }) } return name
 }
 
 const SESSION = /^[A-Za-z0-9_-]{1,40}$/

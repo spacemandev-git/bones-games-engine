@@ -2,7 +2,7 @@
 import { test } from 'node:test'; import assert from 'node:assert/strict'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'; import { tmpdir } from 'node:os'; import { join, dirname } from 'node:path'
-import { ROOT, here, sleep } from '../core.mjs'; import { madeOf } from '../build.mjs'; import { ALONE, about, linked, members, needed, others } from '../alone.mjs'
+import { pathToFileURL } from 'node:url'; import { ROOT, exec, here, sleep } from '../core.mjs'; import { madeOf } from '../build.mjs'; import { ALONE, about, linked, members, needed, others } from '../alone.mjs'
 
 const temp = f => async () => { const d = mkdtempSync(join(tmpdir(), 'bones-builds-')); try { await f(d) } finally { rmSync(d, { recursive: true, force: true }) } }
 const put = (d, files) => { for (const [n, t] of Object.entries(files)) { mkdirSync(dirname(join(d, n)), { recursive: true }); writeFileSync(join(d, n), t); if (t.startsWith('#!')) chmodSync(join(d, n), 0o755) } }
@@ -138,6 +138,11 @@ test('a session is still there when the shell forgot its name, and two assistant
   // Who has several is not guessed for, and what was hours ago does not count.
   assert.equal(as('a', 'props'), 'props'); assert.deepEqual(said, []); assert.equal(as('a'), 'main'); assert.match(said[0], /^note: BONES_SESSION is not set, and you have used lamps, props here: this is session main/)
   assert.equal(as('a', '', T + 9e6), 'main'); assert.deepEqual(said, []); assert.equal(as('c', '../x'), '../x'); assert.ok(!existsSync(join(d, '../x'))); assert.ok(!readFileSync(join(d, 'main/by.json'), 'utf8').includes('"a"'))
+}))
+test('commands that begin at once in one session do not stop each other', temp(async d => {
+  const src = `import { here } from ${JSON.stringify(pathToFileURL(join(ROOT, 'tools/agent/core.mjs')).href)}; while (Date.now() < +process.argv[1]); for (let i = 0; i < 40; i++) here({ BONES_SESSION: 's' }, process.argv[2], () => {})`, at = Date.now() + 1500
+  const all = await Promise.all(Array.from({ length: 6 }, () => exec(process.execPath, ['--input-type=module', '-e', src, String(at), d]))); for (const r of all) assert.equal(r.code, 0, r.all)
+  assert.deepEqual(readdirSync(join(d, 's')), ['by.json']); assert.equal(Object.keys(JSON.parse(readFileSync(join(d, 's/by.json'), 'utf8'))).length, 1)
 }))
 test('a build of wasm at -O3 refuses a Clang or a linker that makes wrong code, says which it found, and takes every other', temp(d => {
   const at = f => join(d, f).replaceAll('\\', '/'), run = (cwd, args, clang, ld) => { put(d, { clang: `#!/bin/sh\necho '${clang}'\n`, 'wasm-ld': `#!/bin/sh\necho '${ld}'\n` }); return spawnSync('sh', args, { cwd, encoding: 'utf8', env: { ...process.env, BLOOD_CC: at('clang'), BONES_WASM_LD: at('wasm-ld') } }) }
