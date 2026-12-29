@@ -142,12 +142,12 @@ export async function lock(name, f, { wait = 600000, signal } = {}) {
   const file = join(ROOT, 'build/agent/locks', name.replace(/[^A-Za-z0-9_.-]/g, '_')); mkdirSync(dirname(file), { recursive: true })
   for (const t0 = Date.now(); ;) {
     if (signal?.aborted) throw new Refusal('cancelled')
-    try { const fd = openSync(file, 'wx'); writeFileSync(fd, String(process.pid)); closeSync(fd); break } catch (e) { if (e.code !== 'EEXIST') throw e }
+    try { const fd = openSync(file, 'wx'); writeFileSync(fd, String(process.pid)); closeSync(fd); break } catch (e) { if (!/^(EEXIST|EPERM|EBUSY)$/.test(e.code)) throw e }
     let pid = 0, age = 0; try { pid = +readFileSync(file, 'utf8'); age = Date.now() - statSync(file).mtimeMs } catch {}
     // An empty file is a holder that has not written its number yet, unless it is old.
     if (pid ? !alive(pid) : age > 2000) {
-      // Move it aside, and put it back if another waiter was faster and this is already its lock.
-      const old = `${file}.${process.pid}`; try { renameSync(file, old); const now = +readFileSync(old, 'utf8'); if (now && now !== pid && alive(now)) linkSync(old, file); rmSync(old, { force: true }) } catch {} continue
+      // One waiter at a time clears a dead holder's lock, and looks again first: it may be another's by now. Its own mark is old when that one died too.
+      const mark = file + '.dead'; try { closeSync(openSync(mark, 'wx')); try { if ((+readFileSync(file, 'utf8') || 0) === pid) rmSync(file, { force: true }) } finally { rmSync(mark, { force: true }) } } catch { try { if (Date.now() - statSync(mark).mtimeMs > 5000) rmSync(mark, { force: true }) } catch {} await sleep(20) } continue
     }
     if (Date.now() - t0 > wait) throw new Refusal(`process ${pid} has held the lock "${name}" for ${Math.round(wait / 1000)} s`, 'wait for it, or stop it')
     await sleep(60)

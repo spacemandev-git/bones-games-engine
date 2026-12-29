@@ -24,6 +24,16 @@ test('on Windows eight builds at once all get their linker, and leave nothing ha
     }
   } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }) }
 })
+test('on Windows the linker is made without Microsoft\'s SDK, and its script gets every argument, the output and the exit code as they are', { skip: process.platform !== 'win32' && 'the others start the script itself' }, async () => {
+  const { spawnSync } = await import('node:child_process'), dir = mkdtempSync(join(tmpdir(), 'bones-args-')), tools = new URL('../../', import.meta.url), env = { ...process.env, NODE_OPTIONS: '', INCLUDE: '', LIB: '' }
+  try {
+    mkdirSync(join(dir, 'tools/wasm'), { recursive: true }); for (const f of ['linker.sh', 'wasm/script.c']) copyFileSync(new URL(f, tools), join(dir, 'tools', f))
+    writeFileSync(join(dir, 'say.mjs'), 'console.log(JSON.stringify(process.argv.slice(2))); process.exit(+process.argv.at(-1))\n'); writeFileSync(join(dir, 'say.sh'), `#!/bin/sh\nexec node "${join(dir, 'say.mjs').replaceAll('\\', '/')}" "$@"\n`)
+    const made = spawnSync('sh', ['tools/linker.sh', join(dir, 'say.sh').replaceAll('\\', '/')], { cwd: dir, env, encoding: 'utf8' }); assert.equal(made.status, 0, made.stderr)
+    const args = ['-o', 'a b', '', '@list', '*.mjs', '?', '[a]', 'C:\\x\\', 'C:\\a b\\', 'x\\*\\', 'say "so"', 'a"b*', '\\"', 'grün', '$HOME', 'a\'b', '7'], r = spawnSync(made.stdout.trim(), args, { cwd: dir, env, encoding: 'utf8' })
+    assert.deepEqual(JSON.parse(r.stdout), args); assert.equal(r.status, 7)
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }) }
+})
 test('on Windows tools/bones reaches the compiler, which stands behind a script', { skip: process.platform !== 'win32' && 'the others start the script itself' }, async () => {
   const { execFileSync, spawnSync } = await import('node:child_process'), dir = mkdtempSync(join(tmpdir(), 'bones-reach-')), root = fileURLToPath(new URL('../../../', import.meta.url))
   try {
