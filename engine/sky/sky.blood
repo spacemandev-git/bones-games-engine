@@ -185,8 +185,8 @@ pub struct Sky {
 }
 /// So many pictures without cloud are still made before the passes for clouds rest: what the last ones left behind has faded by then.
 const FADE: u32 = 16
-/// In so many pictures clouds that came late grow to what they are.
-const GROW: f32 = 90.0
+/// In so many seconds clouds that came late fade in. Not by their density: a thick cloud covers nearly all with a tenth of it.
+const GROW: f32 = 2.5
 /// After so many quiet pictures the light and the reflections of the sky have caught up, and are made at a quarter of the pace. Until then what clouds move is
 /// less than a texel of the cube in a round: `DRIFT_MOST` in radians a second.
 const QUIET: u32 = 90
@@ -580,7 +580,6 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
     s.last_sun = sun
     let d = s.desc
     let bare = s.lacks_clouds(v)
-    s.grown = std.f32.min(s.grown + 1.0 / GROW, 1.0)
     let e = v.weather
     s.flash = e.flash(v.time, s.storm_centre)
     let l = s.air.light(d, v, s.flash)
@@ -590,6 +589,10 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
         e.high.cover = 0.0
     }
     let dt = v.time - s.last_time
+    // By time, but a picture that stood still for long moves them no further than another; and by pictures where the game's time stands.
+    let growing = s.grown < 1.0
+    s.grown = std.f32.min(s.grown + std.f32.max(std.f64.clamp(dt, 0.0, 0.05).to_f32() / GROW, 1.0 / 240.0), 1.0)
+    let there = std.f32.smoothstep(0.0, 1.0, s.grown)
     // A jump in time or place: nothing of the last picture can be used.
     s.kept = s.index > 0 && dt >= 0.0 && dt < 0.5 && v.eye.add(math.Vec3.new((v.east - s.last_east).to_f32(), 0.0, (v.south - s.last_south).to_f32())).distance(s.last_eye) < 400.0
     let kept = s.kept
@@ -622,7 +625,7 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
     s.cloudy = hi > lo || e.high.cover > 0.001
     s.floor = if e.high.cover > 0.0 { std.f32.min(lo, e.high.height) } else { lo }
     let u: Vec<f32> = Vec.with_capacity(UNIFORMS / 4)
-    put(mut u, e.haze, GROUND_ALBEDO, if luma(l.moon_e) > 0.00001 { 2.0 } else { 1.0 }, 0.0)
+    put(mut u, e.haze, GROUND_ALBEDO, if luma(l.moon_e) > 0.00001 { 2.0 } else { 1.0 }, 1.0 - there)
     put3(mut u, l.under, l.shut)
     let night = std.f32.smoothstep(-0.05, -0.20, v.heavens.sun.y)
     put3(mut u, v.heavens.sun.normalize_or_zero(), (0.00465 * d.sun_size).cos())
@@ -647,9 +650,9 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
         put(mut u, x.cover, x.form, x.base, x.height)
         put(mut u, slide(x.wind.x, v.east, v.time, x.seed, 0, MAP_TILE) / MAP_TILE.to_f32(), slide(x.wind.z, v.south, v.time, x.seed, 1, MAP_TILE) / MAP_TILE.to_f32(), slide(x.wind.x, v.east, v.time, x.seed, 2, DRIFT), slide(x.wind.z, v.south, v.time, x.seed, 3, DRIFT))
         // The noise sinks slowly through the field, so tops seem to boil upwards.
-        put(mut u, x.density * s.grown, slide(1.1, 0.0, v.time, x.seed, 4, DRIFT), 0.0, 0.0)
+        put(mut u, x.density, slide(1.1, 0.0, v.time, x.seed, 4, DRIFT), 0.0, 0.0)
     }
-    put(mut u, e.high.cover, e.high.height, e.high.density * s.grown, e.high.angle)
+    put(mut u, e.high.cover, e.high.height, e.high.density, e.high.angle)
     let (ca, sa) = (e.high.angle.cos(), e.high.angle.sin())
     put(mut u, slide(e.high.wind.x * ca + e.high.wind.z * sa, v.east * ca.to_f64() + v.south * sa.to_f64(), v.time, e.high.seed, 5, 60000.0) / 60000.0, slide(e.high.wind.z * ca - e.high.wind.x * sa, v.south * ca.to_f64() - v.east * sa.to_f64(), v.time, e.high.seed, 6, 60000.0) / 60000.0, 0.0, 0.0)
     for i in 0..8u64 {
@@ -659,7 +662,7 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
         }
         let x = s.placed[i]
         put3(mut u, x.pos, x.shape.channel())
-        put3(mut u, x.size, x.density * s.grown)
+        put3(mut u, x.size, x.density)
         put(mut u, x.turn.cos(), x.turn.sin(), std.f32.rem_euclid((x.pos.x + x.pos.z) * 7.0, 5000.0), 0.0)
     }
     put(mut u, e.fog, e.fog_falloff, e.fog_base, 0.72)
@@ -675,7 +678,7 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
         put3(mut u, x.color, 0.0)
     }
     // Towards a very low sun the map would stretch without end; shadows stop leaning at about 4 degrees.
-    s.redo_map = !s.again && (!kept || s.moments % if s.soft { SOFT_REST } else if s.thrifty { THRIFTY_REST } else { 4 } == 0)
+    s.redo_map = !s.again && (!kept || s.moments % if s.soft { SOFT_REST } else if s.thrifty && !growing { THRIFTY_REST } else { 4 } == 0)
     if s.redo_map {
         let steep = std.f32.max(l.key.y, 0.07)
         let (sx, sz) = (l.key.x / steep, l.key.z / steep)
@@ -685,7 +688,7 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
         s.map = if bare { MapPlace { cx: 1.0e9, width } } else { MapPlace { cx: ((v.eye.x - sx * v.eye.y) / texel).floor() * texel, cz: ((v.eye.z - sz * v.eye.y) / texel).floor() * texel, width, sx, sz } }
     }
     let MapPlace { cx, cz, width, sx, sz } = s.map
-    let beyond = 1.0 - l.closed * 0.9 * if bare { 0.0 } else { s.grown }
+    let beyond = 1.0 - l.closed * 0.9 * if bare { 0.0 } else { there }
     put(mut u, cx, cz, 1.0 / width, beyond)
     put(mut u, sx, sz, boxes.to_f32(), 0.0)
     put(mut u, s.mw.to_f32(), s.mh.to_f32(), (s.mw * 2).to_f32(), (s.mh * 2).to_f32())
@@ -698,7 +701,7 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
     s.last_flash = s.flash.strength
     put(mut u, d.air_far, 10.0, if struck { 1.0 } else { 0.0 }, if kept { 1.0 } else { 0.0 })
     put3(mut u, v.heavens.star_x, night)
-    put3(mut u, v.heavens.star_y, night * 0.055)
+    put3(mut u, v.heavens.star_y, night * 0.055 * there)
     put3(mut u, v.heavens.star_z, std.f64.rem_euclid(v.time, 3600.0).to_f32())
     s.starry = night > 0.0
     put(mut u, e.rain, e.snow, e.wind.x, e.wind.z)
