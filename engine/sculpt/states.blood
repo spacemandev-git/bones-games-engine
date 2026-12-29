@@ -1,0 +1,318 @@
+namespace sculpt
+
+// Numbers and states of a text, and texts that begin with another one. It is worked out on the lines before anything else reads them, so no other word needs to know:
+//
+//     use raider               all of that text first, but for its line `sculpt`; what follows adds to it, and a `mat` of the same name replaces its own
+//     param tilt=5 heavy=0     numbers, for values and conditions: box (0,1,0) size=0.2+heavy*0.1 rot=(tilt,0,-tilt/2)
+//     make wreck tilt=13 heavy=1     a state by its name; `make wreck` without numbers, or --with wreck, chooses it
+//     if heavy > 0             with the lines below it that stand farther in; `else` likewise
+//
+// Lines that fall out leave an empty one, so every message still names the right line.
+
+/// Lines of a used text are counted from here, those of a second one from twice as much.
+const FILE_LINES: u64 = 100000
+/// Marks in a text that is laid out: from which number on lines count, and the name of a used file.
+const FROM: str = "\u{1}"
+const NAME: str = "\u{2}"
+
+struct Raw { t: str, no: u64, deep: u64, w: str }
+struct Num { name: str, is_: str, no: u64 }
+
+/// How `use` finds a file: beside the text that names it, or by a bare name in the library. For `model.read_recipe`, which reads them.
+pub fn grammar() -> model.Words { model.Words { ending: ".txt", home: "library/sculpts/", prints: false } }
+/// The text `name` with all that it uses, its numbers put in and its conditions decided: what `asked` and `read` take. `files` come from `model.read_recipe`.
+/// `with`: a state, numbers or both, such as `wreck tilt=4`; they go before what the text says itself.
+pub fn laid_out(name: str, files: [model.File], with: str) -> str fails { Bad } {
+    let (names, all): (Vec<str>, Vec<Raw>) = ([], [])
+    brought(name, files, mut names, mut all)?
+    let known = numbers_of(all, with) catch { e => fail Bad { why: placed(names, e.why) } }
+    let o = decided(all, known) catch { e => fail Bad { why: placed(names, e.why) } }
+    if names.len() > 1 { o = as_one(o) }
+    let (out, next): (Vec<str>, u64) = ([], 1)
+    for i in 1..names.len() { out.push("$NAME${names[i]}") }
+    for q in o { if q.no != next { out.push("$FROM${q.no}") }; out.push(q.t.clone()); next = q.no + 1 }
+    std.text.join(out, "\n")
+}
+/// Reads the text `name` line by line; what it uses comes before it.
+fn brought(name: str, files: [model.File], mut names: Vec<str>, mut out: Vec<Raw>) fails { Bad } {
+    let me = names.len()
+    names.push(name.clone())
+    let text = ""
+    for f in files { if f.name == name { text = std.text.from_utf8_lossy(f.bytes) } }
+    if text.is_empty() { fail Bad { why: "cannot read $name" } }
+    let (own, no): (Vec<Raw>, u64) = ([], me * FILE_LINES)
+    for raw in text.split("\n") {
+        no += 1
+        let line = raw.trim_end().clone()
+        let deep: u64 = 0
+        while deep < line.len() && (line.byte(deep) == ' ' || line.byte(deep) == '\t') { deep += 1 }
+        let w = line.trim().split(" ")[0].clone()
+        if w == "use" {
+            if deep > 0 { fail Bad { why: placed(names, "line $no: `use` stands at the beginning of a line, not under another one") } }
+            let to = model.used_file(name, line[3..line.len()], no.to_u32(), files, grammar()) catch { model.Bad { text: why } => fail Bad { why: placed(names, why) } }
+            if !names.contains(to) { brought(to, files, mut names, mut out)? }
+            line = ""
+            w = ""
+        }
+        own.push(Raw { t: line, no, deep, w })
+    }
+    if own.len() >= FILE_LINES { fail Bad { why: "$name is too long" } }
+    for q in own { out.push(q.clone()) }
+}
+/// The names of used files in a text that is laid out, after the text itself.
+fn names_in(text: str) -> Vec<str> { let o: Vec<str> = [""]; if text.starts_with(NAME) { for l in text.split("\n") { if !l.starts_with(NAME) { break }; o.push(l[1..l.len()].clone()) } }; o }
+/// A message with the file and its own number in place of a number that is counted from `FILE_LINES`.
+fn placed(names: [str], t: str) -> str {
+    if names.len() < 2 { return t.clone() }
+    let parts = t.split("line ")
+    let o = parts[0].clone()
+    for q in parts[1..parts.len()] {
+        let i: u64 = 0
+        while i < q.len() && q.byte(i) >= '0' && q.byte(i) <= '9' { i += 1 }
+        let n = if i == 0 { 0u64 } else { std.num.parse_u64(q[0..i]) ?? 0 }
+        let f = n / FILE_LINES
+        o = if f == 0 || f >= names.len() { "${o}line $q" } else { "${o}line ${n % FILE_LINES} of ${names[f]}${q[i..q.len()]}" }
+    }
+    o
+}
+/// What stands before a remark.
+fn plain_line(t: str) -> str { let s = t.trim(); s[0..s.find("# ") ?? s.len()].trim().clone() }
+
+/// The numbers of a text with their values, after its states and `with` have set some.
+fn numbers_of(all: [Raw], with: str) -> Vec<(str, f64)> fails { Bad } {
+    let (nums, states, chosen): (Vec<Num>, Vec<(str, Vec<Num>)>, Vec<(str, u64)>) = ([], [], [])
+    for q in all {
+        if q.w != "param" && q.w != "make" { continue }
+        if q.deep > 0 { fail Bad { why: "line ${q.no}: `${q.w}` stands at the beginning of a line, not under another one" } }
+        let w = words(plain_line(q.t))
+        let set: Vec<Num> = []
+        for t in w[std.num.min(if q.w == "make" { 2u64 } else { 1 }, w.len())..w.len()] {
+            let i = t.find("=") ?? 0
+            let name = t[0..i].clone()
+            if !named(name) { fail Bad { why: "line ${q.no}: write numbers as `${if q.w == "make" { "make wreck tilt=13" } else { "param tilt=5" }}`: a name of letters, `=` and the number without gaps" } }
+            set.push(Num { name, is_: t[i + 1..t.len()].clone(), no: q.no })
+        }
+        if q.w == "param" {
+            if set.is_empty() { fail Bad { why: "line ${q.no}: `param` needs a number with a name: `param tilt=5`" } }
+            for s in set {
+                let i: u64 = 0
+                while i < nums.len() && nums[i].name != s.name { i += 1 }
+                if i < nums.len() { nums[i] = s.clone() } else { nums.push(s.clone()) }
+            }
+        } else if w.len() < 2 || w[1].contains("=") { fail Bad { why: "line ${q.no}: `make` needs the name of a state: `make wreck tilt=13`" } } else if set.is_empty() { chosen.push((w[1].clone(), q.no)) } else { states.push((w[1].clone(), move set)) }
+    }
+    let (extra, no): (Vec<Num>, u64) = ([], 0)
+    for t in words(with.trim()) {
+        let i = t.find("=") ?? t.len()
+        if i == t.len() { chosen.push((t.clone(), no)) } else { extra.push(Num { name: t[0..i].clone(), is_: t[i + 1..t.len()].clone(), no }) }
+    }
+    let known = [n.name.clone() for n in nums]
+    let set: Vec<Num> = []
+    for c in chosen {
+        let found = false
+        for s in states { if s.0 == c.0 { found = true; for n in s.1 { set.push(n.clone()) } } }
+        if !found { fail Bad { why: "${if c.1 > 0 { "line ${c.1}: " } else { "" }}there is no state `${c.0}`${meant(c.0, [s.0.clone() for s in states])}" } }
+    }
+    for n in extra { set.push(n.clone()) }
+    for s in states { for n in s.1 { if !has(known, n.name) { fail Bad { why: "line ${n.no}: there is no number `${n.name}`${meant(n.name, known)}: `param ${n.name}=0` first" } } } }
+    for s in set {
+        if !has(known, s.name) { fail Bad { why: "there is no number `${s.name}`${meant(s.name, known)}" } }
+        for n in mut nums { if n.name == s.name { n.is_ = s.is_.clone(); if s.no > 0 { n.no = s.no } } }
+    }
+    let o: Vec<(str, f64)> = []
+    for n in nums { o.push((n.name.clone(), worth(n, nums, 0) catch { e => fail Bad { why: "line ${n.no}: `${n.name}=${n.is_}`: ${e.why}" } })) }
+    o
+}
+/// A number may be told by others: `param half=tall/2`.
+fn worth(n: Num, all: [Num], deep: u32) -> f64 fails { Bad } {
+    if deep > 20 { fail Bad { why: "these numbers wait for each other" } }
+    if n.is_ == "yes" { return 1.0 }
+    if n.is_ == "no" { return 0.0 }
+    let known: Vec<(str, f64)> = []
+    for q in all { if mentions(n.is_, q.name) { known.push((q.name.clone(), worth(q, all, deep + 1)?)) } }
+    reckoned(n.is_, known)?
+}
+fn letter_(c: u8) -> bool { (c | 32) >= 'a' && (c | 32) <= 'z' || c == '_' }
+fn digit_(c: u8) -> bool { c >= '0' && c <= '9' }
+/// A name that means nothing else where a number may stand.
+fn named(t: str) -> bool {
+    if t.is_empty() || !letter_(t.byte(0)) || ["yes", "no", "not", "front", "back", "side", "top", "bottom"].any({ w => w == t }) { return false }
+    for i in 0..t.len() { if !letter_(t.byte(i)) && !digit_(t.byte(i)) { return false } }
+    true
+}
+/// Where the name at `i` ends; `i` itself when none begins there.
+fn name_end(t: str, i: u64) -> u64 { let e = i; if e < t.len() && letter_(t.byte(e)) { while e < t.len() && (letter_(t.byte(e)) || digit_(t.byte(e))) { e += 1 } }; e }
+/// Whether a name stands in a value, and not in a colour or a joint.
+fn mentions(t: str, name: str) -> bool {
+    let i: u64 = 0
+    while i < t.len() {
+        let e = name_end(t, i)
+        if e == i {
+            // 1e5, #c0ffee and @head are no names.
+            if digit_(t.byte(i)) || t.byte(i) == '#' || t.byte(i) == '@' { i += 1; while i < t.len() && (letter_(t.byte(i)) || digit_(t.byte(i)) || t.byte(i) == '.') { i += 1 } } else { i += 1 }
+            continue
+        }
+        if t[i..e] == name { return true }
+        i = e
+    }
+    false
+}
+/// Works out a sum: + - * / and brackets.
+fn reckoned(t: str, known: [(str, f64)]) -> f64 fails { Bad } {
+    let at: u64 = 0
+    let x = added(t, mut at, known)?
+    if at < t.len() { fail Bad { why: "`${t[at..t.len()]}` is left over; write sums such as 0.2+tilt*2 without gaps" } }
+    x
+}
+fn gap(t: str, mut at: u64) { while at < t.len() && t.byte(at) == ' ' { at += 1 } }
+fn added(t: str, mut at: u64, known: [(str, f64)]) -> f64 fails { Bad } {
+    let x = times(t, mut at, known)?
+    while at < t.len() && (t.byte(at) == '+' || t.byte(at) == '-') { let less = t.byte(at) == '-'; at += 1; let y = times(t, mut at, known)?; x = if less { x - y } else { x + y } }
+    x
+}
+fn times(t: str, mut at: u64, known: [(str, f64)]) -> f64 fails { Bad } {
+    let x = single(t, mut at, known)?
+    while at < t.len() && (t.byte(at) == '*' || t.byte(at) == '/') { let by = t.byte(at) == '/'; at += 1; let y = single(t, mut at, known)?; x = if by { x / y } else { x * y } }
+    x
+}
+fn single(t: str, mut at: u64, known: [(str, f64)]) -> f64 fails { Bad } {
+    gap(t, mut at)
+    if at >= t.len() { fail Bad { why: "a number is missing at the end of `$t`" } }
+    let c = t.byte(at)
+    if c == '-' { at += 1; return -single(t, mut at, known)? }
+    if c == '(' {
+        at += 1
+        let x = added(t, mut at, known)?
+        if at >= t.len() || t.byte(at) != ')' { fail Bad { why: "a bracket is not closed in `$t`" } }
+        at += 1
+        gap(t, mut at)
+        return x
+    }
+    let from = at
+    let e = name_end(t, at)
+    if e > at {
+        at = e
+        gap(t, mut at)
+        for k in known { if k.0 == t[from..e] { return k.1 } }
+        fail Bad { why: "there is no number `${t[from..e]}`${meant(t[from..e], [k.0.clone() for k in known])}" }
+    }
+    while at < t.len() && (digit_(t.byte(at)) || t.byte(at) == '.') { at += 1 }
+    if at == from { fail Bad { why: "`${t[at..t.len()]}` is no number" } }
+    let x = std.num.parse_f64(t[from..at]) catch { _ => fail Bad { why: "`${t[from..at]}` is no number" } }
+    gap(t, mut at)
+    x
+}
+/// `heavy`, `not heavy`, `tilt > 3`.
+fn holds_true(t0: str, known: [(str, f64)]) -> bool fails { Bad } {
+    let t = t0.trim().clone()
+    if t.starts_with("not ") { return !holds_true(t[4..t.len()], known)? }
+    for op in [">=", "<=", "==", "!=", ">", "<"] {
+        let i = t.find(op) ?? t.len()
+        if i == t.len() { continue }
+        let (a, b) = (reckoned(t[0..i].trim(), known)?, reckoned(t[i + op.len()..t.len()].trim(), known)?)
+        return match op { ">=" => a >= b, "<=" => a <= b, "==" => a == b, "!=" => a != b, ">" => a > b, _ => a < b }
+    }
+    if t.is_empty() { fail Bad { why: "`if` needs a condition: `if heavy`, `if not heavy`, `if tilt > 3`" } }
+    reckoned(t, known)? != 0.0
+}
+/// The lines that hold, with numbers in place of names.
+fn decided(all: [Raw], known: [(str, f64)]) -> Vec<Raw> fails { Bad } {
+    let table = word_table()
+    // Branches one inside the other: how far in, whether it holds, whether one of its row has held already.
+    let (open, o): (Vec<(u64, bool, bool)>, Vec<Raw>) = ([], [])
+    for q in all {
+        let l = q.clone()
+        if q.w.is_empty() || q.w.starts_with("#") { o.push(l); continue }
+        let shut: Option<(u64, bool, bool)> = .None
+        while open.len() > 0 && open[open.len() - 1].0 >= q.deep { shut = .Some(open[open.len() - 1]); let _ = open.try_pop() }
+        let live = !open.any({ b => !b.1 })
+        let say = plain_line(q.t)
+        if q.w == "if" || q.w == "else" {
+            let (was, cond) = (false, say[q.w.len()..say.len()].trim().clone())
+            if q.w == "else" {
+                was = if shut is .Some(b) && b.0 == q.deep { b.2 } else { fail Bad { why: "line ${q.no}: `else` stands under an `if`, as far in as that" } }
+                cond = if cond.starts_with("if ") { cond[3..cond.len()].clone() } else if cond.is_empty() { "1" } else { fail Bad { why: "line ${q.no}: nothing stands behind `else` but another `if`" } }
+            }
+            let yes = holds_true(cond, known) catch { e => fail Bad { why: "line ${q.no}: ${e.why}" } }
+            open.push((q.deep, live && yes && !was, was || yes))
+            l.t = ""
+        } else if !live || q.w == "param" || q.w == "make" { l.t = "" } else if known.len() > 0 { l.t = filled(say, known, table) catch { e => fail Bad { why: "line ${q.no}: ${e.why}" } } }
+        if l.t.is_empty() { l.w = "" }
+        o.push(l)
+    }
+    o
+}
+/// A line with the values of its names. What has none stays as it is written.
+fn filled(t: str, known: [(str, f64)], table: [Word]) -> str fails { Bad } {
+    if !known.any({ k => mentions(t, k.0) }) { return t.clone() }
+    let w = words(t)
+    let keys: Vec<(str, str)> = []
+    for q in table { if q.name == w[0] { keys = q.keys.clone(); break } }
+    for i in 1..w.len() {
+        let at = w[i].find("=") ?? w[i].len()
+        if at < w[i].len() && !w[i].starts_with("(") && !w[i].starts_with("@") {
+            // Names of materials, bones and colours are no numbers.
+            let key = w[i][0..at].clone()
+            if keys.any({ k => k.0 == key && (k.1 == "t" || k.1 == "M" || k.1 == "o") }) { continue }
+            let told = w[i][at + 1..w[i].len()].clone()
+            w[i] = "$key=${values(told, known)?}"
+        } else if w[i].starts_with("(") || w[i].starts_with("@") || w[0] == "row" || (w[0] == "grip" && i == 2) { w[i] = values(w[i], known)? }
+    }
+    std.text.join(w, " ")
+}
+/// Values with commas between them, some in brackets.
+fn values(t: str, known: [(str, f64)]) -> str fails { Bad } {
+    if !known.any({ k => mentions(t, k.0) }) { return t.clone() }
+    let (o, from, deep): (Vec<str>, u64, i32) = ([], 0, 0)
+    let parts: Vec<str> = []
+    for i in 0..=t.len() {
+        let c = if i < t.len() { t.byte(i) } else { ',' }
+        if c == '(' { deep += 1 }
+        if c == ')' { deep -= 1 }
+        if c == ',' && (deep == 0 || i == t.len()) { parts.push(t[from..i].clone()); from = i + 1 }
+    }
+    for q in parts {
+        let i = if q.starts_with("@") { q.find("+(") ?? q.len() } else { q.len() }
+        if i < q.len() {
+            let rest = q[i + 1..q.len()].clone()
+            o.push("${q[0..i + 1]}${values(rest, known)?}")
+        } else if q.starts_with("(") && q.ends_with(")") && listed(q) {
+            let inner = q[1..q.len() - 1].clone()
+            o.push("(${values(inner, known)?})")
+        } else if known.any({ k => mentions(q, k.0) }) { o.push(plain_number(reckoned(q, known)?)) } else { o.push(q.clone()) }
+    }
+    std.text.join(o, ",")
+}
+/// Whether the first bracket goes round all of it and holds more than one value.
+fn listed(t: str) -> bool {
+    let (deep, some) = (0i32, false)
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c == '(' { deep += 1 }
+        if c == ')' { deep -= 1; if deep == 0 && i + 1 < t.len() { return false } }
+        if c == ',' && deep == 1 { some = true }
+    }
+    some
+}
+fn plain_number(x: f64) -> str { "${(x * 10000000.0).round() / 10000000.0}" }
+/// Several texts as one: one line `sculpt`, in which the own one counts first, and one `mat` of each name, the last.
+fn as_one(all: [Raw]) -> Vec<Raw> {
+    let o = [q.clone() for q in all]
+    let head: Option<Raw> = .None
+    for i in 0..o.len() { if o[i].w == "sculpt" {
+        let own = o[i].clone()
+        if head is .Some(h) { for t in words(plain_line(h.t)) { let k = t.find("=") ?? 0; if k > 0 && !own.t.contains(" ${t[0..k + 1]}") { own.t = "${plain_line(own.t)} $t" } } }
+        head = .Some(own)
+        o[i].t = ""
+        o[i].w = ""
+    } }
+    for i in 0..o.len() { if o[i].w == "mat" {
+        let name = words(o[i].t)
+        if name.len() < 2 { continue }
+        for j in i + 1..o.len() { if o[j].w == "mat" && o[j].no / FILE_LINES != o[i].no / FILE_LINES { let q = words(o[j].t); if q.len() > 1 && q[1] == name[1] { o[i] = o[j].clone(); o[j].t = ""; o[j].w = "" } } }
+    } }
+    let out: Vec<Raw> = []
+    if head is .Some(h) { out.push(h.clone()) }
+    for q in o { out.push(q.clone()) }
+    out
+}

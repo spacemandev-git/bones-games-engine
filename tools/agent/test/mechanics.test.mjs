@@ -20,8 +20,8 @@ test('every rule is heard in the sentences it gives, and not in those that mean 
   assert.deepEqual(wrong, [])
 })
 test('no rule is heard in ordinary sentences', () => {
-  // Words of the rules that mean something else there, one sentence a line; add yours at the end.
-  const lines = readFileSync(join(ROOT, 'tools/agent/test/mechanics-ordinary.txt'), 'utf8').split(/\r?\n/).filter(Boolean); assert.ok(lines.length >= 100)
+  // Words of the rules that mean something else there, one sentence a line; add yours at the end. A sentence that does state a rule has no place here.
+  const lines = readFileSync(join(ROOT, 'tools/agent/test/mechanics-ordinary.txt'), 'utf8').split(/\r?\n/).filter(Boolean); assert.ok(lines.length >= 790)
   assert.deepEqual(lines.flatMap(s => find(s).hits.map(h => `${h.name} (${h.words.map(w => w.w).join(' ')}): ${s}`)), [])
 })
 test('an entry is complete, short, and names what exists', () => {

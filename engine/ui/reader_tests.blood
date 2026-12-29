@@ -1,0 +1,165 @@
+namespace ui
+
+fn told(h: Player, name: str) -> Heard { for q in h.u.heard() { if q.name == name { return q.clone() } }; Heard { id: 0, role: .Text, r: Rect {} } }
+fn does(h: Player, name: str, what: f32, v: f32 = 0.0) -> app.Event { app.Event { kind: app.EV_READER, code: told(h, name).id, x: what, y: v } }
+struct Desk { volume: f32 = 0.5, quality: u64 = 1, music: bool = true, name: str = "Ada", word: str = "secret", saved: u32 = 0 }
+fn Desk.page(mut d: Desk, mut u: Ui) {
+    u.panel("desk", Area { w: .Px(400.0), gap: 8.0 })
+    u.heading("Desk")
+    u.text("All that a table has")
+    if u.button_as("Save##2", Button { off: d.saved > 1 }) { d.saved += 1 }
+    if u.icon_button("close", .Close) { d.saved = 9 }
+    let _ = u.slider("Volume", mut d.volume, 0.0, 1.0, 0.1)
+    let _ = u.choice("Quality", ["Low", "Middle", "High"], mut d.quality)
+    let _ = u.toggle("Music", mut d.music)
+    let _ = u.field("name", mut d.name, "Your name")
+    u.bar("health", 0.25, .Heart, .Danger, "", 200.0)
+    u.close()
+}
+
+test "a screen reader hears what each part is, its name, its value and its state, in the order of the page" {
+    let h = Player.new()
+    let d = Desk {}
+    for _ in 0..3u32 { h.show([]) { u => d.page(mut u) } }
+    let all = h.u.heard()
+    assert std.text.join([q.name.clone() for q in all], "|") == "Desk|All that a table has|Save|close|Volume|Quality|Music|Your name|health"
+    assert all[0].role == .Heading && all[1].role == .Text && all[2].role == .Button && all[3].role == .Button
+    assert all[4].role == .Slider && (all[4].at - 0.5).abs() < 0.001 && (all[4].of - 0.1).abs() < 0.001
+    assert all[5].role == .Choice && all[5].at == 1.0 && all[5].of == 3.0 && all[5].value == "Middle"
+    assert all[6].role == .Switch && all[6].on
+    assert all[7].role == .Field && all[7].value == "Ada"
+    assert all[8].role == .Meter && all[8].value == "25%"
+    assert !(all.any { q => q.focus || q.off })
+}
+test "what a screen reader presses and sets reaches the game like a key" {
+    let h = Player.new()
+    let d = Desk {}
+    for _ in 0..3u32 { h.show([]) { u => d.page(mut u) } }
+    assert !h.u.has_reader()
+    h.show([does(h, "Save", READER_PRESS)]) { u => d.page(mut u) }
+    assert d.saved == 1 && h.u.has_reader() && told(h, "Save").focus
+    h.show([]) { u => d.page(mut u) }
+    assert d.saved == 1
+    h.show([does(h, "Volume", READER_SET, 0.8)]) { u => d.page(mut u) }
+    assert (d.volume - 0.8).abs() < 0.001
+    h.show([does(h, "Quality", READER_SET, 2.0)]) { u => d.page(mut u) }
+    assert d.quality == 2
+    h.show([does(h, "Music", READER_PRESS)]) { u => d.page(mut u) }
+    assert !d.music
+    h.show([does(h, "Your name", READER_WRITE), app.Event { kind: app.EV_TEXT, code: 66 }, app.Event { kind: app.EV_TEXT, code: 111 }]) { u => d.page(mut u) }
+    h.show([]) { u => d.page(mut u) }
+    assert d.name == "Bo"
+}
+test "a part that cannot be used, or that is not there, does nothing for a screen reader" {
+    let h = Player.new()
+    let d = Desk { saved: 2 }
+    for _ in 0..3u32 { h.show([]) { u => d.page(mut u) } }
+    assert told(h, "Save").off
+    h.show([does(h, "Save", READER_PRESS)]) { u => d.page(mut u) }
+    h.show([app.Event { kind: app.EV_READER, code: 12345, x: READER_PRESS }]) { u => d.page(mut u) }
+    assert d.saved == 2 && !(h.u.heard().any { q => q.focus })
+}
+test "an open dialog is all that a screen reader hears, and it has the name that it begins with" {
+    let h = Player.new()
+    let d = Desk {}
+    let left = false
+    let was = 0u32
+    for k in 0..6u32 {
+        if k == 3 { was = told(h, "Save").id }
+        h.show([]) { u =>
+            d.page(mut u)
+            if k > 2 {
+                u.dialog("leave", Area { w: .Px(300.0) })
+                u.text("Leave the game?")
+                if u.button("Leave") { left = true }
+                u.close()
+            }
+        }
+    }
+    let all = h.u.heard()
+    assert all[0].role == .Dialog && all[0].name == "Leave the game?" && all.len() == 3
+    // Even who still knows the number of a part behind it cannot press that.
+    h.show([app.Event { kind: app.EV_READER, code: was, x: READER_PRESS }]) { u =>
+        d.page(mut u)
+        u.dialog("leave", Area { w: .Px(300.0) })
+        u.text("Leave the game?")
+        let _ = u.button("Leave")
+        u.close()
+    }
+    assert d.saved == 0 && !left
+}
+test "a password is never told, and a list tells also of what it has rolled away" {
+    let (h, s) = formed("screen p\n  panel w=300\n    field \"Password\" sets=word secret\n")
+    for _ in 0..3u32 { h.form(mut s, 3, []) }
+    for q in h.u.heard() { assert q.role != .Field && q.value.is_empty() }
+    let g = Player.new()
+    let list = many_rows()
+    for _ in 0..3u32 { g.show([]) { u => rolled(mut u, list) } }
+    assert std.text.join([q.name.clone() for q in g.u.heard() if q.role == .Row], "|") == std.text.join(list, "|")
+    let seen = g.u.rect_of("list") ?? Rect {}
+    assert told(g, "Row 39").r.y > seen.bottom()
+    g.show([does(g, "Row 39", READER_FOCUS)]) { u => rolled(mut u, list) }
+    for _ in 0..60u32 { g.show([]) { u => rolled(mut u, list) } }
+    assert told(g, "Row 39").focus && told(g, "Row 39").r.bottom() <= seen.bottom() + 1.0
+}
+fn many_rows() -> Vec<str> { ["Row $i" for i in 0..40u64] }
+fn rolled(mut u: Ui, list: [str]) {
+    u.open("list", Area { anchor: .TopLeft, scroll: true, w: .Px(300.0), h: .Px(200.0) })
+    for t in list { let _ = u.option(t, "", .Star, false) }
+    u.close()
+}
+test "the page is told only of what changed, and once that a menu went" {
+    let h = Player.new()
+    let d = Desk {}
+    for _ in 0..3u32 { h.show([]) { u => d.page(mut u) } }
+    let first = h.u.tells()
+    assert first.starts_with("screen\t1280\t720\t") && first.contains("\nheading\t") && first.lines().len() == 10
+    for _ in 0..40u32 {
+        h.show([]) { u => d.page(mut u) }
+        assert h.u.tells() == ""
+    }
+    d.volume = 0.6
+    let n = 0u32
+    for _ in 0..40u32 {
+        h.show([]) { u => d.page(mut u) }
+        if !h.u.tells().is_empty() { n += 1 }
+    }
+    assert n == 1
+    n = 0
+    for _ in 0..40u32 {
+        h.show([]) { _ => {} }
+        let t = h.u.tells()
+        if !t.is_empty() {
+            n += 1
+            assert t.lines().len() == 1
+        }
+    }
+    assert n == 1
+}
+test "messages are told in their order, short ones by themselves, and what stands there in every picture only once" {
+    let h = Player.new()
+    h.show([]) { u =>
+        u.announce("Two\tto one")
+        u.announce("Run!", true)
+        u.toast("Saved", .Check, .Good)
+        u.announce_once("Miller", "Good day")
+    }
+    assert h.u.tells() == "say\t0\tTwo to one\nsay\t1\tRun!\nsay\t0\tSaved\nsay\t0\tMiller: Good day\n"
+    for _ in 0..700u32 { h.show([]) { u => u.announce_once("Miller", "Good day") } }
+    assert h.u.tells() == ""
+    for _ in 0..700u32 { h.show([]) { _ => {} } }
+    h.show([]) { u => u.announce_once("Miller", "Good day") }
+    assert h.u.tells() == "say\t0\tMiller: Good day\n"
+}
+test "a part that is only a picture and that nobody named is a finding" {
+    let h = Player.new()
+    for _ in 0..3u32 {
+        h.show([]) { u =>
+            u.panel("p", Area { w: .Px(300.0), h: .Px(200.0) })
+            let _ = u.icon_button("close", .Close)
+            let _ = u.button_as("", Button { icon: .Star })
+            u.close()
+        }
+    }
+    assert std.text.join([p.kind.clone() for p in h.u.check() if p.kind == "no name"], "|") == "no name"
+}

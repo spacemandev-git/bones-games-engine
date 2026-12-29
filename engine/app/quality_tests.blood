@@ -51,18 +51,21 @@ struct Machine {
     uneven: u32 = 0
     /// There is no graphics card, and nothing tells how long it draws.
     soft: bool = false
+    /// What the step below Low takes, as a share of Low.
+    leaner: f32 = 0.45
 }
 fn Machine.cost(m: Machine, q: Quality) -> (f32, f32) {
     let k = q.tier.to_u64()
+    let light: f32 = if q.lean { m.leaner } else { 1.0 }
     let mp = m.w.to_f32() * m.h.to_f32() * q.scale * q.scale / 1000000.0
     // The same uneven row every time.
     let rough = 1.0 + 0.06 * ((m.n.to_f32() * 12.9898).sin() * 43758.547).fract()
-    ((m.still[k] + m.each[k] * mp) * m.slow * rough, (m.page[k] * m.slow_page + m.waits * mp) * rough)
+    ((m.still[k] + m.each[k] * mp) * m.slow * light * rough, (m.page[k] * m.slow_page + m.waits * mp) * rough)
 }
 /// The window that the game is told of.
 fn Machine.window(mut m: Machine, mut q: Quality) -> (u32, u32) {
     if !m.canvas { return (m.w, m.h) }
-    let n = q.lines[q.tier.to_u64()]
+    let n = q.lines_of(q.tier)
     let want = if n == 0 || n > m.h { m.h } else { n }
     q.asked = n
     if want <= m.lines || m.lines == 0 { m.lines = want } else if m.grows == 0 { m.grows = 2 } else {
@@ -79,7 +82,7 @@ fn Machine.frame(mut m: Machine, mut q: Quality) {
     let gpu = work / m.speed
     // One picture may wait for the card while the next one is made.
     m.done = std.f32.max(m.done, m.at + page) + gpu
-    let least = if q.m.sixty && m.holds { beats(beat) - 0.5 } else { 0.5 }
+    let least = if q.m.thirty && m.holds { (THIRTY / beat).floor() - 0.5 } else if q.m.sixty && m.holds { beats(beat) - 0.5 } else { 0.5 }
     let next = std.f32.max(std.f32.max(m.at + std.f32.max(page, m.other), m.done - beat), m.at + least * beat)
     let to = (next / beat - 0.001).ceil() * beat
     let gap = to - m.at
@@ -864,4 +867,69 @@ test "a slow graphics card is no processor: it keeps the picture of Low" {
     m.soft = false
     m.play(mut q, 20.0)
     assert !q.soft && q.tier == 0 && 0.9216 * q.scale * q.scale > SOFT_LEAST * 3.0
+}
+/// The graphics card of a phone: `slow` times what the made-up machine takes on Low.
+fn phone(slow: f32) -> (Machine, Quality) {
+    let q = Quality.at(0)
+    q.may_lean = true
+    (Machine { slow, w: 1280, h: 590, still: [1.0, 1.8, 2.8, 5.0], each: [4.0, 6.0, 9.0, 14.0] }, q)
+}
+test "a card that is late with the fewest pixels of Low goes a step below it, and makes 60 pictures with more of them" {
+    // Low takes 16.8 ms with 0.35 million pixels, too long; the step below it 7.6, and 13.6 with all.
+    let (m, q) = phone(7.0)
+    m.play(mut q, 20.0)
+    assert q.lean && !q.m.thirty && q.tier == 0
+    m.play(mut q, 40.0)
+    assert q.lean && m.late < 60 && q.now() > 0.5
+}
+test "without the word of the game nothing goes below Low, and what is quick enough stays there" {
+    let (m, q) = phone(7.0)
+    q.may_lean = false
+    m.play(mut q, 30.0)
+    assert !q.lean && !q.m.thirty && q.tier == 0
+    let (m2, q2) = phone(2.0)
+    m2.play(mut q2, 60.0)
+    assert !q2.lean
+}
+test "where even the step below Low is too slow for 60 pictures there are an even 30, with the pixels they have time for" {
+    // 0.35 million pixels take 18.4 ms below Low, all 0.76 take 31.
+    let (m, q) = phone(17.0)
+    m.play(mut q, 20.0)
+    assert q.lean && q.m.thirty && (q.goal() - 33.3).abs() < 0.4
+    m.play(mut q, 60.0)
+    assert q.lean && q.m.thirty && m.late < 1900 && q.now() > 0.45
+    // Pictures of one length: two beats each, but for a stumble.
+    assert m.uneven < 40
+}
+test "a strong card that begins below Low is on Low within seconds, and climbs from there" {
+    let (m, q) = (Machine {}, Quality.at(0))
+    q.may_lean = true
+    q.lean = true
+    m.play(mut q, 40.0)
+    assert !q.lean && q.tier == 2
+}
+test "the player's Low is Low, and a slow page is no reason to draw less light" {
+    let (m, q) = phone(7.0)
+    m.play(mut q, 20.0)
+    q.hold(0)
+    assert !q.lean && q.tier == 0
+    let (m2, q2) = phone(0.5)
+    m2.slow_page = 20.0
+    m2.play(mut q2, 40.0)
+    assert !q2.lean && !q2.m.thirty
+}
+test "a card that nobody can time is tried below Low once, and stays there only if that helps" {
+    // 24 ms on Low with all pixels and 21 with the fewest: every second beat either way. Below Low it makes them all.
+    let (m, q) = phone(5.5)
+    m.timers = false
+    m.still[0] = 3.4
+    m.each[0] = 1.3
+    m.play(mut q, 25.0)
+    assert q.lean && !q.m.thirty
+    // Somebody else holds the pictures up: back to the picture there was.
+    let (m2, q2) = phone(0.5)
+    m2.timers = false
+    m2.other = 30.0
+    m2.play(mut q2, 40.0)
+    assert !q2.lean && !q2.m.thirty
 }
