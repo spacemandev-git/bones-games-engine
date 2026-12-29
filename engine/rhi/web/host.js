@@ -1002,7 +1002,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const plat = {
     open: (p, n) => { page.title(str(p, n)); return 0 },
     poll: (p, n) => { scripted.length = 0; look(); const k = Math.min(events.length, n / 6 | 0), o = u32(p, n); for (let i = 0; i < k; i++) o.set(events[i], i * 6); events.splice(0, k); return k },
-    size: (p, n) => u32(p, n).set([W, H]), edges: (p, n) => { const e = page.edges(); if (!e) return 0; u32(p, n).set(e.map((v, i) => Math.ceil(v * (i & 1 ? H : W)))); return 1 }, canvas: n => { page.cap(n >>> 0); if (!ran) fit() }, now_ms: () => performance.now(), frame_ms: () => began, pace: ms => { const held = aim > 0 && span > 1; aim = ms; return held ? -screen : screen }, mark: (k, a, b, p, n) => perf?.mark(k, a, b, str(p, n)),
+    size: (p, n) => u32(p, n).set([W, H]), edges: (p, n) => { const e = page.edges(); if (!e) return 0; u32(p, n).set(e.map((v, i) => Math.ceil(v * (i & 1 ? H : W)))); return 1 }, canvas: n => { page.cap(n >>> 0); if (!ran) fit() }, now_ms: () => performance.now(), clock: here => Date.now() - (here ? new Date().getTimezoneOffset() * 60000 : 0), frame_ms: () => began, pace: ms => { const held = aim > 0 && span > 1; aim = ms; return held ? -screen : screen }, mark: (k, a, b, p, n) => perf?.mark(k, a, b, str(p, n)),
     loading: first => { loads = true; if (first && late.length && !D.webgl && chrome()) above = true; return above ? Math.max(1, lacking) : 0 },
     built: () => { const b = taken || starting || making > 0; taken = false; return +b | blind() << 1 },
     present: () => { due = true; release(true); readTimers() },
