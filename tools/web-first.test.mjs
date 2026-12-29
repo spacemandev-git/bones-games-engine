@@ -21,14 +21,18 @@ test('the first picture is the first of the game itself, however many a loading 
   const dir = mkdtempSync(join(tmpdir(), 'stage-')); try { copyFileSync(new URL('../engine/rhi/web/host.js', import.meta.url), join(dir, 'host.js')); writeFileSync(join(dir, 'game.wasm'), Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]))
     for (const wait of [0, 9, 40, 200]) assert.equal(await new Promise((yes, no) => { const w = new Worker(new URL(import.meta.url), { workerData: { stage: dir, wait } }); w.once('message', m => { w.terminate(); yes(m) }); w.once('error', no) }), wait ? 'wait world | wood' : 'world | wood', wait + ' loading pictures') } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+test('what is marked for later waits behind the first picture, also where a loading screen has asked for it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'stage-')); try { copyFileSync(new URL('../engine/rhi/web/host.js', import.meta.url), join(dir, 'host.js')); writeFileSync(join(dir, 'game.wasm'), Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]))
+    for (const wait of [0, 9]) assert.equal(await new Promise((yes, no) => { const w = new Worker(new URL(import.meta.url), { workerData: { stage: dir, wait, late: true } }); w.once('message', m => { w.terminate(); yes(m) }); w.once('error', no) }), wait ? 'wait world | late wood' : 'world | late wood', wait + ' loading pictures') } finally { rmSync(dir, { recursive: true, force: true }) }
+})
 }
 /// A game of one shader for its loading screen, one for its world and one that its fortieth picture draws: says what the stage put into the first part of the list and what into the second.
-async function play({ stage: dir, wait }) {
+async function play({ stage: dir, wait, late }) {
   const memory = new WebAssembly.Memory({ initial: 4 }), words = (at, w) => { new Uint32Array(memory.buffer, at, w.length).set(w); return [at, w.length] }, text = (at, s) => { const e = new TextEncoder().encode(s); new Uint8Array(memory.buffer, at, e.length).set(e); return [at, e.length] }, up = x => (0x80000000 | x) >>> 0, pipes = {}; let H, one, group, layout, n = 0
-  const pipe = name => pipes[name] ??= (s => H.bones_gpu_render_pipeline(...words(400, [s, s, 1, layout, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 1, 5, 0, 15, 0]), ...text(600, `vs ${name}`)))(H.bones_gpu_shader(...text(4000, `@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i), 0, 0, 1); }\n@fragment fn ${name}() -> @location(0) vec4f { return vec4f(1); }`)))
+  const pipe = name => pipes[name] ??= (s => H.bones_gpu_render_pipeline(...words(400, [s, s, 1, layout, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 1, 5, 0, 15, 0]), ...text(600, `vs ${name}`)))(H.bones_gpu_shader(...text(4000, `${name === 'late' ? '//#later\n' : ''}@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i), 0, 0, 1); }\n@fragment fn ${name}() -> @location(0) vec4f { return vec4f(1); }`)))
   const draw = (...names) => H.bones_gpu_submit(...words(8000, [1, 1, up(one), 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...names.flatMap(k => [2, pipe(k), 3, 0, group, 0, 8, 3, 1, 0, 0]), 12]))
   const bones_start = () => { one = H.bones_gpu_texture(...words(400, [2, 4, 4, 1, 1, 1, 5, 21])); layout = H.bones_gpu_layout(...words(400, [0, 2, 0, 0, 0, 0])); group = H.bones_gpu_group(layout, ...words(400, [0, 0, H.bones_gpu_buffer(16, 0x4c), 0, 0])); return 0 }
-  const bones_frame = () => { if (n++ < wait) { H.bones_plat_loading(0); draw('wait') } else draw('world', ...n > wait + 40 ? ['wood'] : []); H.bones_plat_present() }
+  const bones_frame = () => { if (n++ < wait) { H.bones_plat_loading(0); draw('wait', ...late ? ['late'] : []) } else draw('world', ...late ? ['late'] : [], ...n > wait + 40 ? ['wood'] : []); H.bones_plat_present() }
   WebAssembly.instantiate = async (m, i) => { H = i.env; return { exports: { memory, bones_start, bones_frame } } }
   const send = parentPort.postMessage.bind(parentPort), { made, bad } = await stage(dir), named = after => made.filter(e => e.drawn && !e.after === !after && e.layout !== 'auto').map(e => e.fragment.entryPoint).join(' '); send(bad ? String(bad) : `${named(false)} | ${named(true)}`)
 }
