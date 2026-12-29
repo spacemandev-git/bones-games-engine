@@ -1,30 +1,66 @@
 namespace logic
 
 /// Named numbers a story remembers: `gold`, `met_mira`, `alarms`. Dialogue, quests and your code share them.
-@derive(State, std.Default) pub struct Facts { pub names: Vec<str> = [], pub values: Vec<f32> = [] }
-pub fn Facts.new() -> Facts { Facts {} }
-/// 0 for a name never set.
-pub fn Facts.get(f: Facts, name: str) -> f32 {
-    for k in 0..std.num.min(f.names.len(), f.values.len()) { if f.names[k] == name { return f.values[k] } }
-    0.0
+/// Whole numbers are counted exactly, up to nine quintillion: read those beyond 16,777,216 with `whole`, for an `f32` rounds them.
+@derive(State, std.Default) pub struct Facts {
+    pub names: Vec<str> = []
+    pub values: Vec<f32> = []
+    /// The same numbers, exactly. One that does not round to its value is a fraction's or out of date, and does not count.
+    wholes: Vec<i64> = []
 }
-pub fn Facts.set(mut f: Facts, name: str, value: f32) {
+/// A number of a fact or of a text: `w` is it exactly, when it is a whole one.
+@derive(Copy) struct Num { f: f32, w: i64 = 0, whole: bool = false }
+fn whole_num(w: i64) -> Num { Num { f: w.to_f32(), w, whole: true } }
+fn num(f: f32) -> Num { if f.floor() == f && f.abs() < 9.0e18 { whole_num(f.to_i64()) } else { Num { f } } }
+fn Num.neg(a: Num) -> Num { if a.whole && a.w > std.i64.MIN { whole_num(-a.w) } else { num(-a.f) } }
+fn Num.plus(a: Num, b: Num) -> Num {
+    let fits = if b.w > 0 { a.w <= std.i64.MAX - b.w } else { a.w >= std.i64.MIN - b.w }
+    if a.whole && b.whole && fits { whole_num(a.w + b.w) } else { num(a.f + b.f) }
+}
+fn Num.holds(a: Num, c: Cmp, b: Num) -> bool {
+    if !a.whole || !b.whole { return compare(a.f, c, b.f) }
+    compare(if a.w < b.w { -1.0 } else if a.w > b.w { 1.0 } else { 0.0 }, c, 0.0)
+}
+pub fn Facts.new() -> Facts { Facts {} }
+fn Facts.num(f: Facts, name: str) -> Num {
+    for k in 0..std.num.min(f.names.len(), f.values.len()) {
+        if f.names[k] != name { continue }
+        return if k < f.wholes.len() && f.wholes[k].to_f32() == f.values[k] { whole_num(f.wholes[k]) } else { num(f.values[k]) }
+    }
+    whole_num(0)
+}
+fn Facts.put(mut f: Facts, name: str, n: Num) {
+    let k: u64 = 0
+    while k < f.names.len() && f.names[k] != name { k += 1 }
+    if k == f.names.len() { f.names.push(name.clone()) }
     // A save made elsewhere may hold more names than values.
     while f.values.len() < f.names.len() { f.values.push(0.0) }
-    for k in 0..f.names.len() {
-        if f.names[k] == name {
-            f.values[k] = value
-            return
-        }
-    }
-    f.names.push(name.clone())
-    f.values.push(value)
+    while f.wholes.len() < f.names.len() { f.wholes.push(0) }
+    f.values[k] = n.f
+    f.wholes[k] = n.w
 }
-pub fn Facts.add(mut f: Facts, name: str, by: f32) { f.set(name, f.get(name) + by) }
+/// 0 for a name never set.
+pub fn Facts.get(f: Facts, name: str) -> f32 { f.num(name).f }
+/// The number exactly, without a fraction; 0 for a name never set.
+pub fn Facts.whole(f: Facts, name: str) -> i64 {
+    let n = f.num(name)
+    if n.whole { n.w } else { n.f.to_i64() }
+}
+pub fn Facts.set(mut f: Facts, name: str, value: f32) { f.put(name, num(value)) }
+pub fn Facts.set_whole(mut f: Facts, name: str, value: i64) { f.put(name, whole_num(value)) }
+pub fn Facts.add(mut f: Facts, name: str, by: f32) { f.put(name, f.num(name).plus(num(by))) }
+/// Lets the game answer what a text asks it, such as `[has ore >= 5]`: `with` gets "has" and "ore" and gives the number. `asks` is what a
+/// `Dialogue` or `Quests` asks. Each tick, before the talk and the quests look: `facts.answer(quests.asks) { kind, name => bag.count(name).to_i64() }`
+pub fn Facts.answer(mut f: Facts, asks: [str], with: |str, str| -> i64 from {}) {
+    for a in asks {
+        let (kind, name) = cut(a)
+        f.set_whole(a, with(kind, name))
+    }
+}
 
 @derive(Copy, Eq) enum Cmp { Lt, Le, Eq, Ne, Ge, Gt }
 /// One comparison. `slot` is for rule lists, where names became numbers.
-struct Test { name: str, cmp: Cmp, value: f32, slot: u32 = 0 }
+struct Test { name: str, cmp: Cmp, value: Num, slot: u32 = 0 }
 fn compare(a: f32, c: Cmp, b: f32) -> bool {
     match c {
         .Lt => a < b
@@ -43,11 +79,21 @@ fn is_name(s: str) -> bool {
     for i in 0..s.len() { if odd.contains(s.byte(i)) { return false } }
     !s.is_empty()
 }
-fn finite(s: str) -> Option<f32> {
+/// Two words that ask the game: "has ore". Plain ones, so that a slip such as `met, gold` stays a slip.
+fn is_question(kind: str, name: str) -> bool {
+    for c in std.bytes.of_str("${kind}${name}") {
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c >= 128) { return false }
+    }
+    !kind.is_empty() && !name.is_empty() && finite(name).is_none() && kind != "not" && kind != "and" && kind != "or"
+}
+fn finite(s: str) -> Option<Num> {
+    let w: Option<i64> = try std.num.parse_i64(s)
+    if w is .Some(n) { return .Some(whole_num(n)) }
     let v = std.num.parse_f64(s) catch { std.Malformed => return .None }
-    if v.to_f32().abs() < 1.0e30 { .Some(v.to_f32()) } else { .None }
+    if v.to_f32().abs() < 1.0e30 { .Some(num(v.to_f32())) } else { .None }
 }
 /// Reads `gold >= 5 and met and !alarm`: all must hold. A bare name means "not 0", `!name` means "0".
+/// Two words, as in `has ore >= 5`, are a question to the game: see `Facts.answer`.
 /// On bad text the second part tells what to change.
 fn parse_tests(text: str) -> (Vec<Test>, str) {
     let out: Vec<Test> = []
@@ -56,11 +102,15 @@ fn parse_tests(text: str) -> (Vec<Test>, str) {
         let p = part.trim()
         if p.is_empty() { continue }
         let f = [w.clone() for w in p.split(" ") if !w.is_empty()]
+        if (f.len() == 2 || f.len() == 4) && is_question(if f[0].starts_with("!") { f[0][1..f[0].len()] } else { f[0] }, f[1]) {
+            let name = f.remove(1) ?? ""
+            f[0].push(" ${name}")
+        }
         if f.len() == 1 {
             let no = f[0].starts_with("!")
             let name: str = if no { f[0][1..f[0].len()].clone() } else { f[0].clone() }
             if !is_name(name) { return (none, "'${brief(p)}' is not a condition; write `name`, `!name` or `name >= 3` with spaces, joined by `and`") }
-            out.push(Test { name, cmp: if no { .Eq } else { .Ne }, value: 0.0 })
+            out.push(Test { name, cmp: if no { .Eq } else { .Ne }, value: whole_num(0) })
             continue
         }
         let ops: [(str, Cmp); 6] = [("<", .Lt), ("<=", .Le), ("==", .Eq), ("!=", .Ne), (">=", .Ge), (">", .Gt)]
@@ -74,7 +124,7 @@ fn parse_tests(text: str) -> (Vec<Test>, str) {
     (out, "")
 }
 fn holds(tests: [Test], f: Facts) -> bool {
-    for t in tests { if !compare(f.get(t.name), t.cmp, t.value) { return false } }
+    for t in tests { if !f.num(t.name).holds(t.cmp, t.value) { return false } }
     true
 }
 /// True when all of `gold >= 5 and met and !alarm` holds. Text that cannot be read never holds.
@@ -83,7 +133,7 @@ pub fn Facts.test_all(f: Facts, text: str) -> bool {
     bad.is_empty() && holds(t, f)
 }
 
-struct Change { name: str, add: bool, value: f32 }
+struct Change { name: str, add: bool, value: Num }
 fn parse_changes(text: str) -> (Vec<Change>, str) {
     let out: Vec<Change> = []
     for part in text.split(",") {
@@ -92,16 +142,16 @@ fn parse_changes(text: str) -> (Vec<Change>, str) {
         let none: Vec<Change> = []
         if !is_name(f[0]) { return (none, "'${brief(part.trim())}' is not a change; write `name`, `name = 3`, `name += 1` or `name -= 1` with spaces, separated by commas") }
         if f.len() == 1 {
-            out.push(Change { name: f[0].clone(), add: false, value: 1.0 })
+            out.push(Change { name: f[0].clone(), add: false, value: whole_num(1) })
             continue
         }
         if f.len() != 3 || !(f[1] == "=" || f[1] == "+=" || f[1] == "-=") { return (none, "'${brief(part.trim())}' is not a change; write `name`, `name = 3`, `name += 1` or `name -= 1`, separated by commas") }
         let .Some(v) = finite(f[2]) else { return (none, "'${brief(f[2])}' in '${brief(part.trim())}' is not a number") }
-        out.push(Change { name: f[0].clone(), add: f[1] != "=", value: if f[1] == "-=" { -v } else { v } })
+        out.push(Change { name: f[0].clone(), add: f[1] != "=", value: if f[1] == "-=" { v.neg() } else { v } })
     }
     (out, "")
 }
-fn apply(changes: [Change], mut f: Facts) { for c in changes { f.set(c.name, if c.add { f.get(c.name) + c.value } else { c.value }) } }
+fn apply(changes: [Change], mut f: Facts) { for c in changes { f.put(c.name, if c.add { f.num(c.name).plus(c.value) } else { c.value }) } }
 /// Carries out `gold -= 5, met = 1`. Answers "" or what is wrong with the text.
 pub fn Facts.change(mut f: Facts, text: str) -> str {
     let (c, bad) = parse_changes(text)

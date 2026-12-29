@@ -1,6 +1,6 @@
 #!/bin/sh
 # tools/fetch-native.sh: fetches pinned wgpu-native and builds pinned SDL3 as static libraries under third_party of engine/rhi and engine/plat.
-#   A checkout from before 0.5 has SDL3 under engine/rhi: then this only moves it, unless something is missing for the system asked for.
+#   Once for a machine: they are kept in ~/.cache/bones/native ($BONES_NATIVE), and every other checkout copies them from there in a moment. Remove that folder to fetch them anew.
 #   Needs curl, unzip and cmake, and says at once what is missing. Linux also needs a C compiler, ar, xz and the development packages listed in `packages` below; SDL
 #   finds the libraries themselves when a game starts, so a player needs none of them, and one with only X11 or only ALSA is fine.
 #   Linux also gets third_party/player, a small free player for the videos of games, built by tools/build-player.sh, and
@@ -13,10 +13,20 @@ case "$(uname -s)" in MINGW*|MSYS*) [ $# -gt 0 ] || set -- windows ;; esac
 # Git for Windows brings no unzip, but the tar of Windows itself reads zip files.
 command -v unzip >/dev/null || case "$(uname -s)" in MINGW*|MSYS*) unzip() { "$SYSTEMROOT/System32/tar.exe" -xf "$2" -C "$4"; } ;; esac
 sum() { if command -v shasum >/dev/null; then shasum -a 256 -c -; else sha256sum -c -; fi; }
-cd "$(dirname "$0")/../engine"; mkdir -p rhi/third_party plat/third_party; sdl=$PWD/plat/third_party/sdl3; cd rhi/third_party
-if [ -d sdl3 ] && [ ! -d "$sdl" ]; then mv sdl3 "$sdl"; echo "SDL3 moved to engine/plat/third_party."
-  case "${1:-$(uname -s)}" in windows) d=windows ;; android) d=android-arm64 ;; Darwin) d=macos-arm64 ;; *) d=linux ;; esac
-  if [ -d "$sdl/$d" ] && [ -d "wgpu/$d" ]; then echo "Everything is ready; run this again to fetch it all anew."; exit; fi; fi
+cd "$(dirname "$0")"; tools=$PWD; engine=${PWD%/*}/engine
+# What lies in the store is named after the system and the pins below, so a checkout of another version has its own.
+case "${1:-}" in '') os=$(uname -sm | tr ' ' -) ;; windows|ios|android) os=$1 ;; *) echo "usage: tools/fetch-native.sh [windows|ios|android]" >&2; exit 2 ;; esac
+all=${BONES_NATIVE:-$HOME/.cache/bones/native}; store=$all/$os-$(cat fetch-native.sh build-player.sh | cksum | tr ' ' -)
+give() { # copies what is in folder $1 into the checkout: each library whole, beside those for other systems
+  for f in rhi/third_party/wgpu rhi/third_party/player plat/third_party/sdl3; do [ ! -d "$1/$f" ] || for l in "$1/$f"/*; do mkdir -p "$engine/$f"; rm -rf "$engine/$f/${l##*/}"; cp -R $clone "$l" "$engine/$f/"; done; done
+  [ ! -d "$1/rhi/third_party/sysroot" ] || { rm -rf "$engine/rhi/third_party/sysroot"; cp -R $clone "$1/rhi/third_party/sysroot" "$engine/rhi/third_party/"; }
+}
+clone=; [ "$(uname -s)" != Darwin ] || clone=-c  # the copy shares its room on the disk; cp of Linux does so by itself where the disk can
+if [ -d "$store" ]; then touch "$store"; give "$store"; echo "the libraries for $os are in this checkout, copied from $store"; exit; fi
+mkdir -p "$all"; work=$(mktemp -d "$all/.new.XXXXXX"); tmp=$work/tmp; mkdir -p "$tmp" "$work/rhi/third_party" "$work/plat/third_party"; trap 'rm -rf "$work"' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM HUP
+sdl=$work/plat/third_party/sdl3; cd "$work/rhi/third_party"
+# The end of every way below: into the checkout and into the store. Of two that fetch at once, the first one's stays there. What no checkout has asked for in 60 days goes.
+keep() { cd "$all"; give "$work"; rm -rf "$tmp"; [ -d "$store" ] || mv "$work" "$store" 2>/dev/null || :; find "$all" -mindepth 1 -maxdepth 1 -mtime +60 -exec rm -rf {} +; exit 0; }
 packages() { echo "$1" >&2; cat >&2 <<'TEXT'
 Install these development packages and run this again:
   Debian, Ubuntu  sudo apt install clang cmake make unzip xz-utils pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libudev-dev libdbus-1-dev
@@ -31,7 +41,6 @@ if [ "${1:-}" = ios ]; then
   [ -n "${DEVELOPER_DIR:-}" ] || xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1 || for x in /Applications/Xcode*.app; do [ ! -d "$x/Contents/Developer" ] || export DEVELOPER_DIR="$x/Contents/Developer"; done
   for k in iphoneos iphonesimulator; do xcrun --sdk $k --show-sdk-path >/dev/null 2>&1 || { echo "missing: Xcode with the SDK of iOS. The Command Line Tools alone do not have it: docs/PHONES.md says how to get it." >&2; exit 1; }; done
   for p in curl unzip cmake; do command -v $p >/dev/null || { echo "missing: $p. Run: brew install $p" >&2; exit 1; }; done
-  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
   curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-$v/SDL3-$v.tar.gz" -o "$tmp/sdl.tgz"; echo "$sdl_sum  $tmp/sdl.tgz" | sum; tar xzf "$tmp/sdl.tgz" -C "$tmp"
   while read -r d k a h; do
     curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/$ver/$a" -o "$tmp/$a"; echo "$h  $tmp/$a" | sum
@@ -43,7 +52,7 @@ if [ "${1:-}" = ios ]; then
 ios-arm64 iphoneos wgpu-ios-aarch64-release.zip e36c9913b9e5095a530fa9121c50b16a4e3dd020e1eebf601f2f47ce24d56941
 ios-sim-arm64 iphonesimulator wgpu-ios-aarch64-simulator-release.zip 750e706765bef3744313745194774d095c916fc21d2a0e7d4d7b0bc4d0c92789
 LIST
-  exit
+  keep
 fi
 case "${1:-$(uname -sm)}" in
   windows) a=wgpu-windows-x86_64-msvc-release.zip; d=windows; h=7e67d7445c42aeb85e30f88930fd8d7d83ee769e3390aeb1ada75ebf3cf78132 ;;
@@ -68,7 +77,6 @@ if [ -n "$miss" ]; then
   miss="missing: ${miss#, }"
   case "$d" in linux) packages "$miss" ;; macos*) echo "$miss. Run: brew install cmake" >&2 ;; *) echo "$miss. Install it and run this again." >&2 ;; esac; exit 1
 fi
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/$ver/$a" -o "$tmp/$a"
 echo "$h  $tmp/$a" | sum
 mkdir -p "wgpu/$d" && unzip -qo "$tmp/$a" -d "wgpu/$d" && rm -f "wgpu/$d"/lib/*.dylib "wgpu/$d"/lib/*.so "wgpu/$d"/lib/*.pdb "wgpu/$d/include/webgpu/wgpu_rays.h"
@@ -77,7 +85,7 @@ if [ "$d" = windows ]; then
   curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-$v/SDL3-devel-$v-VC.zip" -o "$tmp/sdl.zip"
   echo "2fe279e70d426e9c644b625acb3083eb3cfb263a92f2c5718aff18d24a8b6e96  $tmp/sdl.zip" | sum
   unzip -qo "$tmp/sdl.zip" -d "$tmp"; rm -rf "$sdl/windows"; mkdir -p "$sdl/windows/lib"; cp -R "$tmp/SDL3-$v/include" "$sdl/windows/"; cp "$tmp/SDL3-$v/lib/x64/SDL3.dll" "$tmp/SDL3-$v/lib/x64/SDL3.lib" "$sdl/windows/lib/"
-  echo "SDL $v ready in engine/plat/third_party/sdl3/windows"; exit
+  echo "SDL $v ready in engine/plat/third_party/sdl3/windows"; keep
 fi
 if [ "$d" = android-arm64 ]; then
   # The library, its headers and the Java half of it, which opens the window: nothing of ours is written in Java. The .aar is a zip.
@@ -85,7 +93,7 @@ if [ "$d" = android-arm64 ]; then
   echo "e41691e75433b2a0a75685781bed2160fe4a85f75f3803f7f43d1811e212e3ef  $tmp/sdl.zip" | sum
   unzip -qo "$tmp/sdl.zip" -d "$tmp/sdl"; unzip -qo "$tmp/sdl/SDL3-$v.aar" -d "$tmp/aar"; rm -rf "$sdl/$d"; mkdir -p "$sdl/$d/lib"; m=$tmp/aar/prefab/modules
   cp -R "$m/SDL3-Headers/include" "$sdl/$d/"; cp "$m/SDL3-shared/libs/android.arm64-v8a/libSDL3.so" "$tmp/aar/classes.jar" "$sdl/$d/lib/"
-  echo "SDL $v ready in engine/plat/third_party/sdl3/$d"; exit
+  echo "SDL $v ready in engine/plat/third_party/sdl3/$d"; keep
 fi
 if [ "$d" = linux ]; then
   # Three packages of Debian 11, unpacked and not installed. Files take the place of links, because Blood reads no package with links in it.
@@ -127,4 +135,5 @@ fi
 cmake --build "$tmp/b" -j "$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >/dev/null && cmake --install "$tmp/b" >/dev/null
 echo "SDL $v ready in engine/plat/third_party/sdl3/$d"
 # What Linux games play their videos with. Systems have no such thing of their own there that is sure to be on every machine.
-[ "$d" != linux ] || CC=$cc sh ../../../tools/build-player.sh || { echo "Everything else is ready. Without the player, games on Linux show no videos." >&2; exit 1; }
+[ "$d" != linux ] || CC=$cc sh "$tools/build-player.sh" "$PWD/player/linux" || { give "$work"; echo "Everything else is ready. Without the player, games on Linux show no videos." >&2; exit 1; }
+keep
