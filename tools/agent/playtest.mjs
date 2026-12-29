@@ -539,7 +539,7 @@ export async function playtest(ctx, g, o = {}) {
   const helped = () => w.env.CALM === undefined && reads(g, 'CALM'); w.losses = helped() ? 2 : 8
   const strategies = new Set(o.strategy && o.strategy !== 'all' ? [o.strategy] : ['seek', 'climb', 'monkey']), facts = o.calmed ? [`played with CALM=1, because without it ${o.calmed}`] : []
   try {
-    say('starting'); w.lab.fill(); let base = { events: [], t: 30 }; const first = await Run.open(w, base), zero = await first.link.ask('state'); first.close()
+    say('starting'); w.lab.fill(!w.blind); let base = { events: [], t: 30 }; const first = await Run.open(w, base), zero = await first.link.ask('state'); first.close()
     w.bounds = zero.bounds; w.look = zero.look; const names = Object.keys(zero.goals), declared = Object.keys(zero.controls).length > 0, controls = Object.entries(declared ? zero.controls : DEFAULT).map(([name, key]) => ({ name, key })); w.start = zero.player; w.floor = Math.min(zero.player?.[1] ?? 0, ...Object.values(zero.markers).map(m => m[1])) - 15
     // Same input, same game? In two processes, then once more after going back in one of them.
     const mixed = () => watch(w, base, mashAll(controls), 240), [a, b] = await Promise.all([mixed(), mixed()]), sure = same(a, b)

@@ -56,10 +56,10 @@ export function refusals(text) {
 const json = t => { try { return JSON.parse(t.slice(t.indexOf('{'))) } catch { return null } }
 
 /// Two builds in one checkout cancel each other: the compiler gives up the older. That one waits here until the newer is through, and then has its turn; asked again at once it would cancel the newer.
-/// The compiler reads every game first. One that somebody deletes or writes at that moment stops the build of all others, so it is asked again, twice at most.
+/// The compiler reads every game first. One that somebody deletes or writes at that moment stops the build of all others, so it is asked again, twice at most; so is one that says itself that it wants to be, because sources changed under it.
 export async function turn(run, signal) {
   for (let i = 0; ; i++) {
-    const r = await run(); if (r.code && i < 2 && !signal?.aborted && /store_error: cannot read this file/.test(r.all)) { await sleep(300); continue }
+    const r = await run(); if (r.code && i < 2 && !signal?.aborted && /store_error: cannot read this file|were invalidated during build; rerun the build/.test(r.all)) { await sleep(300); continue }
     const by = r.code && i < 5 && /superseded by a newer owner(?: \(pid (\d+))?/.exec(r.all); if (!by) return r
     for (const t0 = Date.now(); Date.now() - t0 < 300000 && !signal?.aborted; await sleep(200)) try { process.kill(+by[1] || NaN, 0) } catch (e) { if (e.code !== 'EPERM') break }
     if (signal?.aborted) return r

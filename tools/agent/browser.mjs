@@ -22,7 +22,7 @@ export function difference(web, native) {
 }
 /// One game from its first tick: `events` in the order they happen, a state every `piece` ticks. `real` sends keys through the page itself.
 async function record(w, web, events, ticks, piece, { real = false, draw = 'none' } = {}) {
-  const p = start(w.session, w.game, { exe: w.exe, web: web && w.web, size: SIZE, env: w.env, paused: true, idle: 600, lazy: true }), states = [], times = [], lit = real ? [] : shown(events); w.runs.add(p.r)
+  const p = start(w.session, w.game, { exe: w.exe, web: web && w.web, size: SIZE, env: w.env, paused: true, idle: 600, lazy: true, blind: !web }), states = [], times = [], lit = real ? [] : shown(events); w.runs.add(p.r)
   try {
     const l = await Link.open(p.r, { dead: () => p.code !== undefined })
     for (const at of [...new Set([0, ...events.map(e => e.t), ...lit.flat(), ...Array.from({ length: Math.ceil(ticks / piece) }, (_, i) => i * piece)])].filter(t => t < ticks).sort((a, b) => a - b).map((t, i, all) => [t, all[i + 1] ?? ticks])) {
