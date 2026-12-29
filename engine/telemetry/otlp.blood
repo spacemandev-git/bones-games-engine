@@ -1,0 +1,204 @@
+namespace telemetry
+
+// OTLP/JSON: https://opentelemetry.io/docs/specs/otlp. Numbers of 64 bits are texts there, ids are hexadecimal in small letters, and an event is a line of the log with an `eventName`.
+
+/// Upper bounds of the spread of a number: those that OpenTelemetry takes, for all but these; milliseconds of a picture, close together where 120, 60 and 30 of them in a second lie; and of a server's tick.
+const BOUNDS: [[f32; 15]; 3] = [
+    [0.0, 5.0, 10.0, 25.0, 50.0, 75.0, 100.0, 250.0, 500.0, 750.0, 1000.0, 2500.0, 5000.0, 7500.0, 10000.0]
+    [2.0, 4.0, 7.0, 9.0, 12.0, 15.0, 17.0, 20.0, 25.0, 34.0, 50.0, 75.0, 100.0, 250.0, 1000.0]
+    [0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 12.0, 16.0, 25.0, 34.0, 50.0, 100.0, 200.0]
+]
+const TAIL: str = "]}]}]}"
+
+/// What stands on every letter, as attributes.
+fn Telemetry.bearer(t: Telemetry) -> str {
+    let b = std.bytes.Bytes.new()
+    fact(mut b, "service.name", if t.game.is_empty() { "game" } else { t.game }, false)
+    if !t.tells.version.is_empty() { fact(mut b, "service.version", t.tells.version, false) }
+    let id = std.bytes.Bytes.new()
+    hex(mut id, t.session.0)
+    hex(mut id, t.session.1)
+    fact(mut b, "service.instance.id", id.to_str() ?? "", false)
+    fact(mut b, "bones.version", kept.ENGINE, false)
+    fact(mut b, "os.type", system(t.machine.phone), false)
+    if t.server { if !t.zone.is_empty() { fact(mut b, "bones.zone", t.zone, false) } } else {
+        let m = t.machine
+        if !m.card.is_empty() { fact(mut b, "bones.card", m.card, false) }
+        if m.w > 0 { fact(mut b, "bones.window", window(m.w, m.h), false) }
+        if m.memory > 0 { fact(mut b, "bones.memory_class", roomy(m.memory), false) }
+        fact(mut b, "bones.touch", "${m.touch}", true)
+    }
+    b.to_str() ?? ""
+}
+/// The beginning of a letter, up to its list. `kind` is Logs, Spans or Metrics.
+fn head(bearer: str, kind: str, list: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    put(mut b, "{\"resource$kind\":[{\"resource\":{\"attributes\":[")
+    put(mut b, bearer)
+    put(mut b, "]},\"scope$kind\":[{\"scope\":{\"name\":\"bones\"},\"$list\":[")
+    b
+}
+/// The events that wait, as many as fit, and how many those are.
+fn Telemetry.logs(t: Telemetry) -> (std.bytes.Bytes, u64) {
+    let b = head(t.bearer(), "Logs", "logRecords")
+    let n: u64 = 0
+    while n < t.notes.len() && (n == 0 || b.len() + t.notes[n].facts.len() + 250 < LETTER) {
+        if n > 0 { put(mut b, ",") }
+        note(mut b, t.notes[n])
+        n += 1
+    }
+    put(mut b, TAIL)
+    (b, n)
+}
+fn note(mut b: std.bytes.Bytes, n: Note) {
+    put(mut b, "{")
+    time(mut b, "timeUnixNano", n.at)
+    put(mut b, ",")
+    time(mut b, "observedTimeUnixNano", n.at)
+    put(mut b, if n.bad { ",\"severityNumber\":17,\"eventName\":" } else { ",\"severityNumber\":9,\"eventName\":" })
+    quote(mut b, n.name)
+    put(mut b, ",\"attributes\":[")
+    put(mut b, n.facts)
+    put(mut b, "]}")
+}
+/// The same for spans that have ended.
+fn Telemetry.traces(t: Telemetry) -> (std.bytes.Bytes, u64) {
+    let b = head(t.bearer(), "Spans", "spans")
+    let n: u64 = 0
+    while n < t.done.len() && (n == 0 || b.len() + t.done[n].facts.len() + 350 < LETTER) {
+        let s = t.done[n]
+        put(mut b, if n > 0 { ",{\"traceId\":\"" } else { "{\"traceId\":\"" })
+        hex(mut b, s.span.high)
+        hex(mut b, s.span.low)
+        put(mut b, "\",\"spanId\":\"")
+        hex(mut b, s.span.id)
+        if s.above != 0 { put(mut b, "\",\"parentSpanId\":\""); hex(mut b, s.above) }
+        put(mut b, "\",\"kind\":1,\"name\":")
+        quote(mut b, s.name)
+        put(mut b, ",")
+        time(mut b, "startTimeUnixNano", s.from)
+        put(mut b, ",")
+        time(mut b, "endTimeUnixNano", s.to)
+        put(mut b, ",\"attributes\":[")
+        put(mut b, s.facts)
+        put(mut b, "]}")
+        n += 1
+    }
+    put(mut b, TAIL)
+    (b, n)
+}
+/// All numbers: what was added up since the last letter (`aggregationTemporality` 1), for a game that ends owes nobody the rest of a sum; from a server what it has been since it began (2).
+fn Telemetry.metrics(t: Telemetry) -> std.bytes.Bytes {
+    let b = head(t.bearer(), "Metrics", "metrics")
+    for i in 0..t.numbers.len() {
+        let n = t.numbers[i]
+        let how = if t.server { "2" } else { "1" }
+        put(mut b, if i > 0 { ",{\"name\":" } else { "{\"name\":" })
+        quote(mut b, n.name)
+        if n.ms { put(mut b, ",\"unit\":\"ms\"") }
+        put(mut b, match n.kind {
+            .Spread => ",\"histogram\":{\"aggregationTemporality\":$how,\"dataPoints\":[{",
+            .Sum => ",\"sum\":{\"isMonotonic\":true,\"aggregationTemporality\":$how,\"dataPoints\":[{",
+            .Now => ",\"gauge\":{\"dataPoints\":[{",
+        })
+        time(mut b, "startTimeUnixNano", if t.server { t.began } else { t.since })
+        put(mut b, ",")
+        time(mut b, "timeUnixNano", t.now)
+        match n.kind {
+            .Spread => {
+                put(mut b, ",\"count\":\"${n.count}\",\"sum\":${thousandths(n.sum)},\"min\":${thousandths(n.least)},\"max\":${thousandths(n.most)},\"bucketCounts\":[")
+                for k in 0..16u64 { put(mut b, if k > 0 { ",\"" } else { "\"" }); put(mut b, "${n.buckets[k]}"); put(mut b, "\"") }
+                put(mut b, "],\"explicitBounds\":[")
+                for k in 0..15u64 { if k > 0 { put(mut b, ",") }; put(mut b, thousandths(BOUNDS[n.bounds][k].to_f64())) }
+                put(mut b, "]")
+            }
+            .Sum => put(mut b, ",\"asInt\":\"${n.count}\"")
+            .Now => put(mut b, ",\"asDouble\":${thousandths(n.sum)}")
+        }
+        put(mut b, "}]}}")
+    }
+    put(mut b, TAIL)
+    b
+}
+/// A number with three places behind the point, as JSON has it. The shortest exact way to write one would cost a browser build 20 KB, and nobody needs it here.
+fn thousandths(x: f64) -> str {
+    let n = (x.abs() * 1000.0).round().min(9.0e18).to_u64()
+    let rest = "${n % 1000 + 1000}"
+    "${if x < 0.0 && n > 0 { "-" } else { "" }}${n / 1000}.${rest[1..4]}"
+}
+
+/// `level=3 by=big wolf` as attributes, those that `allowed` names; and the first that it does not name. A word without `=` belongs to the value before it.
+fn facts(text: str, allowed: Vec<str>) -> (str, str) {
+    let b = std.bytes.Bytes.new()
+    let (key, value, odd) = ("", "", "")
+    for w in "$text end=".split(" ") {
+        let at = w.find("=") ?? 0
+        if at == 0 { if !key.is_empty() && !w.is_empty() && value.len() < VALUE { value.push(" "); value.push(w) }; continue }
+        if !key.is_empty() {
+            if allowed.any({ a => a == key }) { fact(mut b, key, value, true) } else if odd.is_empty() { odd = key.clone() }
+        }
+        key = w[0..at].clone()
+        value = w[at + 1..w.len()].clone()
+    }
+    (b.to_str() ?? "", odd)
+}
+/// One attribute, behind those that are there. With `guess` a number and yes or no are known by their looks.
+fn fact(mut b: std.bytes.Bytes, key: str, value: str, guess: bool) {
+    put(mut b, if b.len() > 0 { ",{\"key\":" } else { "{\"key\":" })
+    quote(mut b, key)
+    put(mut b, ",\"value\":{")
+    if guess && (value == "true" || value == "false") { put(mut b, "\"boolValue\":$value") }
+    else if guess && whole(value) is .Some(n) { put(mut b, "\"intValue\":\"$n\"") }
+    else if guess && broken(value) is .Some(x) { put(mut b, "\"doubleValue\":${thousandths(x)}") }
+    else { put(mut b, "\"stringValue\":"); quote(mut b, short(value, VALUE)) }
+    put(mut b, "}}")
+}
+fn whole(t: str) -> Option<i64> { try std.num.parse_i64(t) }
+fn broken(t: str) -> Option<f64> { if (try std.num.parse_f64(t)) is .Ok(x) && x.is_finite() && x.abs() < 1.0e15 { .Some(x) } else { .None } }
+fn time(mut b: std.bytes.Bytes, key: str, ms: f64) { put(mut b, "\"$key\":\"${ms.max(0.0).to_u64()}000000\"") }
+fn quote(mut b: std.bytes.Bytes, t: str) {
+    b.push_byte('"')
+    for i in 0..t.len() { let c = t.byte(i); if c == '"' || c == '\\' { b.push_byte('\\') }; b.push_byte(if c < 32 { ' ' } else { c }) }
+    b.push_byte('"')
+}
+/// Everything is written through this one, or each place would bring a copy of the appending along: 25 KB in a browser build.
+@inline(never) fn put(mut b: std.bytes.Bytes, t: str) { b.push_str(t) }
+@inline(never) fn hex(mut b: std.bytes.Bytes, x: u64) { let left = x; for _ in 0..16u64 { let d = left >> 60; put(mut b, "0123456789abcdef"[d..d + 1]); left = left << 4 } }
+
+// The machine, made rough: enough to see that a game is slow on old phones, too little to know somebody again.
+
+fn system(phone: bool) -> str {
+    match std.os.target() { .Windows => "windows", .MacOs => if phone { "ios" } else { "darwin" }, .Wasm => "web", _ => if phone { "android" } else { "linux" } }
+}
+fn window(w: u32, h: u32) -> str { let p = w.to_f64() * h.to_f64(); if p <= 1.0e6 { "small" } else if p <= 2.5e6 { "middle" } else { "large" } }
+/// A machine with 8 GB says a little less, for the system keeps some for itself.
+fn roomy(mb: u32) -> str { if mb <= 4300 { "up to 4 GB" } else if mb <= 8600 { "up to 8 GB" } else if mb <= 17200 { "up to 16 GB" } else { "more" } }
+/// A word in the name of a graphics card, its maker and family, and by what its number is divided for the generation, 0 when it is left out. The first that fits counts.
+const CARDS: [(str, str, i64); 21] = [
+    ("swiftshader", "software", 0), ("llvmpipe", "software", 0), ("lavapipe", "software", 0), ("basic render", "software", 0)
+    (" rtx ", "nvidia rtx", 100), (" gtx ", "nvidia gtx", 100), ("nvidia", "nvidia", 0), ("geforce", "nvidia", 0)
+    (" rx ", "amd rx", 1000), ("vega", "amd vega", 0), ("radeon", "amd", 0), ("amd", "amd", 0)
+    (" arc", "intel arc", 0), ("iris", "intel iris", 0), ("uhd", "intel uhd", 0), ("intel", "intel", 0)
+    ("adreno", "adreno", 100), ("qualcomm", "adreno", 0), ("mali", "mali", 0), ("powervr", "powervr", 0), ("apple", "apple", 0)
+]
+/// Maker and family of a graphics card, never its model.
+fn family(card: str) -> str {
+    if card.is_empty() { return "" }
+    // A browser says maker and family itself, in small letters: "nvidia lovelace".
+    let c = card.lower()
+    let words = words_of(c)
+    if c == card && words.len() == 2 && ["nvidia", "amd", "intel", "apple", "arm", "qualcomm", "img-tec"].any({ v => words[0] == v }) { return short(card, NAME) }
+    for (word, name, by) in CARDS {
+        if !c.contains(word) { continue }
+        // "Apple M3 Max" is an M3.
+        if name == "apple" { for w in words { if w.len() < 4 && w.len() > 1 && (w.starts_with("m") || w.starts_with("a")) && whole(w[1..w.len()].clone()) is .Some(_) { return "apple $w" } } }
+        if by > 0 { for w in words {
+            let n: u64 = 0
+            while n < w.len() && w.byte(n) >= '0' && w.byte(n) <= '9' { n += 1 }
+            // "RTX 5080" is of the 50s, "RX 7900 XT" of the 7000s.
+            if n == 3 || n == 4 { let x = whole(w[0..n].clone()) ?? 0; return "$name ${if by == 1000 { x / 1000 * 1000 } else { x / by }}" }
+        } }
+        return name.clone()
+    }
+    "other"
+}
