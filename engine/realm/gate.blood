@@ -112,7 +112,8 @@ pub trait World {
 pub enum Wish {
     /// Sends somebody away; they may come back.
     Away { uid: u32, why: str }
-    /// Sends an account away and keeps it out for so many hours (0: lets it in again). With `address`, everybody who comes from there too.
+    /// Sends an account away and keeps it out for so many hours (0: lets it in again). With `address`, everybody who comes from there too, as long as
+    /// they are in the world and it is known. A guest has no account that could be kept out: without `address` they are only sent away, and the server's log says so.
     Ban { uid: u32, hours: u64, why: str, address: bool = false }
     /// From their next login on.
     Role { uid: u32, role: Role }
@@ -204,6 +205,8 @@ struct Gate {
     /// Why nobody new is let in for now, in words for them.
     shut: str = ""
     refused: Refusals = Refusals {}
+    /// Lines for the server's log.
+    news: Vec<str> = []
     /// Of those who are gone.
     past: Ways = Ways {}
     journal: Journal = Journal {}
@@ -476,11 +479,16 @@ fn Gate.grant<W: World>(mut g: Gate, mut w: W, mut store: Store, now: u64, wall:
             .Away { uid, why } => g.away(mut w, mut store, now, uid, why)
             .Ban { uid, hours, why, address } => {
                 let until = if hours == 0 { 0 } else { wall + std.num.min(hours, 876000) * 3600 }
-                let _ = ban(mut store, uid, until, why)
-                for v in g.guests { if address && v.uid != 0 && v.account == uid { ban_address(mut store, v.share, until, why) } }
+                let known = ban(mut store, uid, until, why)
+                let there = false
+                for v in g.guests { if address && v.uid != 0 && v.account == uid {
+                    there = true
+                    ban_address(mut store, v.share, until, why)
+                } }
+                if !known && !there { g.news.push("the ban of $uid does nothing: they have no account${if address { ", and are not here, so their address is not known" } else { ". Wish.Ban with `address: true` keeps out whoever comes from where they are" }}") } else if address && !there { g.news.push("the ban of $uid is for the account alone: they are not here, so their address is not known") }
                 if hours != 0 { g.away(mut w, mut store, now, uid, why) }
             }
-            .Role { uid, role } => { let _ = give_role(mut store, uid, role) }
+            .Role { uid, role } => { if !give_role(mut store, uid, role) { g.news.push("$uid has no account, so they cannot be made ${role.text()}") } }
         }
     }
 }
@@ -502,6 +510,8 @@ fn Gate.step<W: World>(mut g: Gate, mut w: W, mut store: Store, now: u64) needs 
     g.journal.begin(g.server)
     W.tick(mut w, mut g.server, mut store, tick)
     g.journal.end(w, g.server, mut store)
+    // After the check of what the world said: when the disk was done with it is no work of the world's.
+    for m in store.safe_words() { g.server.tell(m.to, m.call, m.data, true) }
     for v in g.guests { if v.uid != 0 { g.server.hurry(v.uid, SPARE_INPUTS) } }
     g.spent = Phases { hear: (t1 - t0) / 1000, world: (std.perf.now_ns() - t1) / 1000 }
 }
