@@ -1,0 +1,2 @@
+/// What a browser build leaves out, as far as it is decided without building.
+export default { run: ['node', 'tools/test/held.mjs'], of: ['tools/wasm/held', 'tools/wasm/lean.mjs', 'tools/web-', 'engine/rhi/web', 'library/styles', 'engine/kit', 'engine/gfx', 'games/start_', 'games/show_', 'tools/test/held.mjs'], reads: ['tools/wasm/', 'tools/web-', 'tools/windows.mjs', 'engine/rhi/web/', 'library/', 'engine/', 'games/', '*package.blood', 'tools/test/held.mjs'], guess: 1 }
