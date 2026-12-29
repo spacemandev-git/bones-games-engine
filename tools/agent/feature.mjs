@@ -32,8 +32,8 @@ export function addFeature(g, name) {
 }
 export const FEATURE = {
   feature: {
-    about: 'A feature of a game, such as a shop or day and night, in a file of its own with its state, rules, keys, picture and tests: add GAME NAME writes it and joins it by two lines. Several people or agents can add features to one game at the same time.',
-    args: { do: { type: 'string', pos: 0, required: true, choices: ['add'], about: 'what to do' }, game: { type: 'string', pos: 1, about: 'the game; may be left out in its folder' }, name: { type: 'string', pos: 2, about: 'small letters, digits and _' } },
+    about: 'add GAME NAME: a feature, such as a shop, in a file of its own with its state, rules, keys, picture and tests, so that several agents can add some at one time.',
+    args: { do: { type: 'string', pos: 0, required: true, choices: ['add'], about: 'a new one' }, game: { type: 'string', pos: 1, about: 'the game, if you stand elsewhere' }, name: { type: 'string', pos: 2, about: 'small letters, digits and _' } },
     run: (ctx, a) => { const [g, n] = a.name || !theOne() ? [a.game, a.name] : [theOne(), a.game]; game(g); return lock('feature-' + g, () => ({ text: addFeature(g, n) })) }
   }
 }

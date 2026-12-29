@@ -110,13 +110,13 @@ export function graft(g, name, as, entry) {
 
 export const UI = {
   ui: {
-    about: 'Screens of a game as text files: display, inventory, shop … look draws one with its sample values, no game needed; check goes through every theme and size, large letters and right to left; list shows the ready ones; add puts one into a game with the lines it needs; show prints one. Guide: bones guide screens',
+    about: 'Screens of a game as text files: display, inventory, shop … look draws one with sample values, check tries every theme and size, list shows the ready ones, add puts one into a game, show prints it. Guide: bones guide screens',
     args: {
       do: { type: 'string', pos: 0, required: true, choices: ['look', 'check', 'list', 'add', 'show'], about: 'what to do' },
-      what: { type: 'string', pos: 1, rest: true, about: 'look, check: a .ui file, GAME/NAME or a ready one; add: a game and a ready one; show: a ready one' },
-      as: { type: 'string', about: 'add: another name for the screen in your game' },
-      theme: { type: 'string', about: 'such as Timber,Neon, or a file with the lines of your own' }, size: { type: 'string', about: 'wide, large, phone, across, tablet, ultrawide or 1280x720; several with commas' },
-      all: { type: 'boolean', about: 'five themes in three sizes on one sheet' }, text: { type: 'number', about: 'size of the letters, 1 to 1.5' }, rtl: { type: 'boolean', about: 'from right to left' }, empty: { type: 'boolean', about: 'with nothing in the lists and nothing chosen' }, focus: { type: 'integer', about: 'press Tab so many times first, to see the focus and tooltips' },
+      what: { type: 'string', pos: 1, rest: true, about: 'look, check: a .ui file, GAME/NAME or a ready one; add: a game and a ready one' },
+      as: { type: 'string', about: 'add: another name for it' },
+      theme: { type: 'string', about: 'Timber,Neon, or a file with your own' }, size: { type: 'string', about: 'wide, large, phone, across, tablet, ultrawide, 1280x720; several with commas' },
+      all: { type: 'boolean', about: 'five themes in three sizes on one sheet' }, text: { type: 'number', about: 'size of the letters, 1 to 1.5' }, rtl: { type: 'boolean', about: 'from right to left' }, empty: { type: 'boolean', about: 'with empty lists' }, focus: { type: 'integer', about: 'press Tab so many times first' },
       out: { type: 'string', about: 'PNG file under build/ to write' }
     },
     run: async (ctx, a) => {

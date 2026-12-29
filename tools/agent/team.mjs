@@ -86,8 +86,8 @@ async function sweep() {
 const which = g => { const n = g ?? theOne(); if (!n) throw new Refusal('of which game?', 'name it, or stand in its folder'); game(n); return n }
 export const TEAM = {
   team: {
-    about: 'Checkouts of one game for several agents or people who work at the same time: `team 5` makes five, each on a branch of its own with builds of its own, and says where; it starts nobody. `join` brings their work together, `team --remove` takes away those whose work is joined.',
-    args: { many: { type: 'string', pos: 0, about: 'how many there shall be; with --remove the game' }, game: { type: 'string', pos: 1, about: 'the game; the one in whose folder you stand' }, remove: { type: 'boolean', about: 'take the checkouts away again; what is not joined stays' } },
+    about: 'Checkouts of one game for agents who work at the same time: `team 5` makes five beside it, each on its branch, and starts nobody; `team --remove` takes away those that are joined.',
+    args: { many: { type: 'string', pos: 0, about: 'how many; with --remove the game' }, game: { type: 'string', pos: 1, about: 'the game, if you stand elsewhere' }, remove: { type: 'boolean', about: 'what is not joined stays' } },
     run: async (ctx, a) => {
       const h = await home(which(a.game ?? (a.remove ? a.many : undefined))); if (a.remove) return { text: (await part(h)).join('\n') || `${h.g} has no team` }
       const n = +a.many; if (!Number.isInteger(n) || n < 1 || n > 20) throw new Refusal('how many checkouts?', 'bones team 3')
@@ -96,8 +96,8 @@ export const TEAM = {
     }
   },
   join: {
-    about: 'Brings the work of a team together (bones team), one branch after the other. Before each it looks for names that both sides have added: functions and types, keys, controls, sounds, effects, goals, saves, things in scenes; such a branch stays out and is told, and so is one that changed the same lines. New packages are named. At the end the whole is checked, tested, played and shown once, as by bones go.',
-    args: { game: { type: 'string', pos: 0, required: true, about: 'the game; the one in whose folder you stand' }, check: { type: 'boolean', about: 'at the end only the type check: no tests, no playtest, no picture' } },
+    about: 'Merges the branches of `team`. One that brings names the game has got meanwhile (functions, keys, sounds, goals, things in scenes), or meets it in a line, stays out and is told. Then the same as go, once.',
+    args: { game: { type: 'string', pos: 0, required: true, about: 'the game' }, check: { type: 'boolean', about: 'at the end only the type check' } },
     run: async (ctx, a) => {
       const h = await home(which(a.game)), was = await git(h.top, 'rev-parse', '--short', 'HEAD'), { said, out, joined } = await join_(h), text = said.join('\n'); if (!joined.length) return { ok: !out.length, text }
       const { OPS } = await import('./ops.mjs'), back = `\nAs it was before: git reset --keep ${was}`; let r; try { r = await OPS[a.check ? 'check' : 'go'].run(ctx, { game: h.g }) } catch (e) { if (!e.refusal) throw e; return { ok: false, text: `${text}\n${e.message}${back}` } }
