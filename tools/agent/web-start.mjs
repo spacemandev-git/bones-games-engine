@@ -3,6 +3,7 @@ import { availableParallelism, loadavg } from 'node:os'
 import { shoot, MACHINE } from '../browser.mjs'
 import { EV } from './script.mjs'
 import { join } from 'node:path'
+import { trapped, hangs } from './web-fault.mjs'
 import { writeFileSync } from 'node:fs'
 import { setTimeout as wait } from 'node:timers/promises'
 
@@ -58,7 +59,7 @@ async function act(page, { kind, code, x, y }) {
 export async function visit(browser, serve, { dir, steps, out, folder, query }) {
   const prefix = '/game/', srv = await serve(dir, null, prefix), base = 'http://127.0.0.1:' + srv.address().port + prefix
   const t = performance.now(), ms = () => Math.round(performance.now() - t), log = [], images = []
-  let context, first, preview = false, errors = 0, warnings = 0, outside = 0, gpu = 0, issue
+  let context, over = false, first, preview = false, errors = 0, warnings = 0, outside = 0, gpu = 0, issue
   let failed
   const failure = new Promise(done => { failed = done })
   const note = (kind, text) => {
@@ -89,7 +90,7 @@ export async function visit(browser, serve, { dir, steps, out, folder, query }) 
       if (/^Failed to load resource:.*\b404\b/.test(m.text()) || outside && m.text() === 'Failed to load resource: net::ERR_FAILED') return
       note(MACHINE.test(m.text()) ? 'info' : m.type(), m.text())
     })
-    context.on('weberror', e => note('error', e.error()?.message ?? e.error()))
+    context.on('weberror', e => note('error', trapped(e.error() ?? {}) || (e.error()?.message ?? e.error())))
     const page = await context.newPage()
     page.on('crash', () => note('error', 'page crashed'))
     page.setDefaultTimeout(30000)
@@ -105,7 +106,9 @@ export async function visit(browser, serve, { dir, steps, out, folder, query }) 
     }
     const painted = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
     await painted(); first = ms(); note('info', 'first picture')
-    for (const step of steps) {
+    // A game that turns in a loop for ever leaves its page as it is, and no step would tell.
+    const hung = new Promise((_, no) => { if (bones) hangs(page, { done: () => over, say: t => note('warning', t) }).then(why => { if (why) no(Error(why)) }, () => {}) }); hung.catch(() => {})
+    await Promise.race([hung, (async () => { for (const step of steps) {
       const start = performance.now(), until = async frame => { const left = start + frame * 1000 / 60 - performance.now(); if (left > 0) await wait(left) }
       if (step.shot) {
         await painted()
@@ -117,11 +120,10 @@ export async function visit(browser, serve, { dir, steps, out, folder, query }) 
         for (const event of step.events) { await until(event.t); await act(page, event) }
         await until(step.frames)
       }
-    }
-    await painted()
+    } await painted() })()])
     if (bones) gpu = await page.evaluate(() => window.bones.errors())
   } catch (e) { if (!issue || first !== undefined) note('error', e.message) }
-  finally { await context?.close().catch(() => {}); srv.close(); srv.closeAllConnections() }
+  finally { over = true; await context?.close().catch(() => {}); srv.close(); srv.closeAllConnections() }
   const file = join(out, 'console.txt')
   writeFileSync(file, log.join('\n') + '\n')
   return { first, errors, warnings, outside, gpu, images, file, preview, issue: issue?.slice(0, 500) }

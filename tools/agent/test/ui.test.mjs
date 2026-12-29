@@ -38,6 +38,10 @@ test('the names a screen may use are read from the code of the game', () => {
   assert.match(head, /^Thing name:text icon:text kind:word\(Food\|Tool\) count:num$/m); assert.match(head, /^Bag coins:num things:list\(Thing\) best:group\(Thing\)$/m); assert.match(head, /^screen bag Bag$/m); assert.match(head, /^actions eat$/m)
   assert.equal(lost.length, 1); assert.match(lost[0], /a\.blood:16 screen: there is no assets\/shop\.ui; there is: bag/)
 })
+test('a screen that is shown with what a function returns is read by that type, though a field has the name of the function', () => {
+  write({ 'a.blood': 'namespace a\n@derive(ui.Shown) pub struct Card { name: str }\n@derive(ui.Shown) pub struct Hand { cards: Vec<Card> = [] }\nfn cards() -> Hand { Hand {} }\nfn Game.go(mut g: Game) { g.screens.show(mut g.k, "p", cards()) }\nstruct Game { screens: kit.Screens }\n', 'assets/p.ui': 'screen p\n  left\n' })
+  assert.match(screenNames(G).head, /^screen p Hand$/m)
+})
 test('a field and a list of one name are told apart, and names asked for in a loop count as asked', () => {
   const types = '@derive(ui.Shown) pub struct Quest { name: str }\n@derive(ui.Shown) pub struct Quests { quests: Vec<Quest> = [], done: u32 = 0 }\n', game = (fields, shown, ask) => `namespace a\n${types}struct Book { quests: Quests }\n${fields}\nfn Game.go(mut g: Game) {\n    g.screens.show(mut g.k, "log", ${shown})\n    ${ask}\n}\n`
   const ui = 'window "Log"\n  list quests\n    slot icon={name} does=take right=menu over=seen\n'
@@ -46,6 +50,11 @@ test('a field and a list of one name are told apart, and names asked for in a lo
     assert.match(head, /^screen log Quests$/m, fields); assert.match(head, /^actions menu seen tame$/m); assert.match(head, /^pictures bread things:ice things:fire$/m); assert.equal(lost.length, 1, lost.join('\n')); assert.match(lost[0], /has does=tame; there is: take menu/)
   }
   write({ 'a.blood': game('struct Game { quests: Quests }', 'g.quests', 'for w in ["take", "menu"] { if g.screens.did(w) is .Some(i) { } }\n    if g.screens.over("seen") is .Some(i) { }'), 'assets/log.ui': ui }); const { head, lost } = screenNames(G); assert.doesNotMatch(head, /^actions/m); assert.deepEqual(lost, [])
+})
+test('a picture of the game under the name of a sign of the engine is told, with file and line', () => {
+  const ui = 'screen bag\n  top\n    icon bread\n    icon coin // icon sword\n', files = { 'a.blood': CODE.replace(/.*"shop".*\n/, '').replace(/.*"eat".*\n/, ''), 'assets/bag.ui': ui, 'assets/bread.png': '', 'assets/sword.png': '', 'assets/coin.png': '' }
+  write(files); const { lost } = screenNames(G); assert.equal(lost.length, 1, lost.join('\n')); assert.match(lost[0], /assets\/bag\.ui:4 screen: `coin` is a sign of the engine, so assets\/coin\.png is not shown/)
+  write({ ...files, 'a.blood': files['a.blood'].replace('g.screens.show', 'g.screens.all.picture("coin", g.coin)\n    g.screens.show') }); assert.deepEqual(screenNames(G).lost, [])
 })
 test('the looks that a game draws itself are known to its screens', () => {
   const code = `namespace a\nstruct Game { screens: kit.Screens }\nfn Game.go(mut g: Game) {\n    g.screens.look(mut g.k, "orb") { c, own => c.circle(own.r.cx(), own.r.cy(), 9.0, blue) }\n    g.screens.look(mut g.k, "ring") { c, own => c.rect(own.r, blue) }\n}\n`
