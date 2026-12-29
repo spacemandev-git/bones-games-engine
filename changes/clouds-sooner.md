@@ -1,0 +1,3 @@
+### Faster
+- The textures that clouds and the Milky Way are drawn from cost the graphics card less than half the work at the start of every game with a sky: on an Android phone 0.49 s before 1.26 s. The pictures are the same: no byte of the textures differs on an NVIDIA card and an Android phone, and 38 of 15.7 million on an iPhone.
+- On an Android phone the shaders of a game's first picture are begun as soon as the graphics card is open, at every visit, from the list that a build makes for iPhones (`game.first`). Before, the game asked for a third of them only when its level stood. Together with the clouds later visits of `start_third` show the game after 3.7 s, before 4.05 s.

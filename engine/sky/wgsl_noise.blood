@@ -11,28 +11,35 @@ struct Bake { n: vec4u };  // blobs, first level's size
 fn hash3(v: vec3u) -> vec3f { var h = v * 1664525u + 1013904223u; h.x += h.y * h.z; h.y += h.z * h.x; h.z += h.x * h.y; h ^= h >> vec3u(16u); h.x += h.y * h.z; h.y += h.z * h.x; h.z += h.x * h.y; return vec3f(h >> vec3u(8u)) / 16777216.0; }
 // Not `%`: natively a remainder of a negative number is wrong on NVIDIA.
 fn wrap3(c: vec3i, n: i32, seed: u32) -> vec3f { let r = c - c / n * n; return hash3(vec3u(select(r, r + n, r < vec3i(0))) + seed * 131u); }
-/// Tiling cell noise: 1 in the middle of a cell, 0 far away.
+/// Tiling cell noise: 1 in the middle of a cell, 0 far away. The nearest of 27 points, one in each cell around: the near cells first, and none that lies farther away than what is found.
 fn cells(p: vec3f, n: i32, seed: u32) -> f32 {
   let q = p * f32(n); let i = vec3i(floor(q)); let f = fract(q); var m = 1.0;
-  for (var z = -1; z <= 1; z++) { for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) { let o = vec3i(x, y, z); let d = vec3f(o) + wrap3(i + o, n, seed) - f; m = min(m, dot(d, d)); } } }
+  let a = min(f, 1.0 - f); let b = 1.0 - a; let near = select(vec3i(-1), vec3i(1), f > vec3f(0.5)); var way = array<vec3i, 3>(vec3i(0), near, -near); var far = array<vec3f, 3>(vec3f(0.0), a * a, b * b);
+  for (var z = 0; z < 3; z++) { let l = far[z].z; if (l >= m) { break; } for (var y = 0; y < 3; y++) { let k = l + far[y].y; if (k >= m) { break; } for (var x = 0; x < 3; x++) { if (k + far[x].x >= m) { break; }
+    let o = vec3i(way[x].x, way[y].y, way[z].z); let d = vec3f(o) + wrap3(i + o, n, seed) - f; m = min(m, dot(d, d)); } } }
   return 1.0 - sqrt(m);
 }
-fn grad(c: vec3i, n: i32, seed: u32, f: vec3f) -> f32 { return dot(normalize(wrap3(c, n, seed) * 2.0 - 1.0 + vec3f(1e-4)), f); }
+fn slope(c: vec3i, n: i32, seed: u32) -> vec3f { return normalize(wrap3(c, n, seed) * 2.0 - 1.0 + vec3f(1e-4)); }
+fn between(c: array<f32, 8>, f: vec3f) -> f32 {
+  let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0); let a = mix(vec4f(c[0], c[2], c[4], c[6]), vec4f(c[1], c[3], c[5], c[7]), u.x); let b = mix(a.xz, a.yw, u.y); return mix(b.x, b.y, u.z) * 1.5;
+}
 /// Tiling gradient noise, -1..1.
 fn waves(p: vec3f, n: i32, seed: u32) -> f32 {
-  let q = p * f32(n); let i = vec3i(floor(q)); let f = fract(q); let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0); var c = array<f32, 8>();
-  for (var j = 0; j < 8; j++) { let o = vec3i(j & 1, (j >> 1u) & 1, (j >> 2u) & 1); c[j] = grad(i + o, n, seed, f - vec3f(o)); }
-  let a = mix(vec4f(c[0], c[2], c[4], c[6]), vec4f(c[1], c[3], c[5], c[7]), u.x); let b = mix(a.xz, a.yw, u.y); return mix(b.x, b.y, u.z) * 1.5;
+  let q = p * f32(n); let i = vec3i(floor(q)); let f = fract(q); var c = array<f32, 8>();
+  for (var j = 0; j < 8; j++) { let o = vec3i(j & 1, (j >> 1u) & 1, (j >> 2u) & 1); c[j] = dot(slope(i + o, n, seed), f - vec3f(o)); } return between(c, f);
 }
 fn waves_sum(p: vec3f, n: i32, oct: i32, seed: u32) -> f32 { var s = 0.0; var a = 0.5; var m = n; for (var i = 0; i < oct; i++) { s += a * waves(p, m, seed + u32(i)); a *= 0.5; m *= 2; } return s; }
-fn cells_sum(p: vec3f, n: i32, seed: u32) -> f32 { var s = 0.0; for (var i = 0u; i < 3u; i++) { s += cells(p, n << i, seed + i) * vec3f(0.625, 0.25, 0.125)[i]; } return s; }
 fn lift(v: f32, lo: f32, hi: f32) -> f32 { return clamp((v - lo) / (hi - lo), 0.0, 1.0); }
 @compute @workgroup_size(4, 4, 4) fn shape_noise(@builtin(global_invocation_id) id: vec3u) {
-  let p = (vec3f(id) + 0.5) / vec3f(textureDimensions(dst3)); var c = vec3f(0); for (var i = 0; i < 3; i++) { c[i] = cells_sum(p, vec3i(5, 8, 16)[i], vec3u(11u, 21u, 31u)[i]); } let w = c.x; let v = lift(waves_sum(p, 4, 5, 3u), -0.55, 0.55);
+  let size = vec3f(textureDimensions(dst3)); let p = (vec3f(id) + 0.5) / size; let p0 = (vec3f(id & vec3u(~3u)) + 0.5) / size; let me = (id.x & 3u) + (id.y & 3u) * 4u + (id.z & 3u) * 16u; var c = vec3f(0);
+  for (var k = 0u; k < 9u; k++) { let i = k / 3u; let j = k % 3u; c[i] += cells_at(p, p0, me, vec3i(5, 8, 16)[i] << j, vec3u(11u, 21u, 31u)[i] + j) * vec3f(0.625, 0.25, 0.125)[j]; }
+  var s = 0.0; for (var i = 0u; i < 5u; i++) { s += waves_at(p, p0, me, 4 << i, 3u + i) * (0.5 / f32(1u << i)); } let w = c.x; let v = lift(s, -0.55, 0.55);
   textureStore(dst3, id, vec4f(lift(mix(w, v + (1.0 - v) * w * 0.7, 0.55), 0.15, 0.95), lift(c.y, 0.1, 0.85), lift(c.z, 0.1, 0.85), v));
 }
 @compute @workgroup_size(4, 4, 4) fn fine_noise(@builtin(global_invocation_id) id: vec3u) {
-  let p = (vec3f(id) + 0.5) / vec3f(textureDimensions(dst3)); var b = vec2f(0); var w = vec2f(0); for (var i = 0; i < 2; i++) { b[i] = cells_sum(p, vec2i(4, 8)[i], vec2u(41u, 71u)[i]); w[i] = waves_sum(p, vec2i(4, 3)[i], 4, vec2u(51u, 61u)[i]); } let r = 1.0 - abs(w.x) * 2.2;
+  let size = vec3f(textureDimensions(dst3)); let p = (vec3f(id) + 0.5) / size; let p0 = (vec3f(id & vec3u(~3u)) + 0.5) / size; let me = (id.x & 3u) + (id.y & 3u) * 4u + (id.z & 3u) * 16u; var b = vec2f(0); var w = vec2f(0);
+  for (var k = 0u; k < 6u; k++) { let i = k / 3u; let j = k % 3u; b[i] += cells_at(p, p0, me, vec2i(4, 8)[i] << j, vec2u(41u, 71u)[i] + j) * vec3f(0.625, 0.25, 0.125)[j]; }
+  for (var k = 0u; k < 8u; k++) { let i = k / 4u; let j = k % 4u; w[i] += waves_at(p, p0, me, vec2i(4, 3)[i] << j, vec2u(51u, 61u)[i] + j) * (0.5 / f32(1u << j)); } let r = 1.0 - abs(w.x) * 2.2;
   textureStore(dst3, id, vec4f(lift(b.x, 0.1, 0.85), clamp(r, 0.0, 1.0), lift(w.y, -0.55, 0.55), lift(b.y, 0.1, 0.85)));
 }
 @compute @workgroup_size(4, 4, 4) fn halve(@builtin(global_invocation_id) id: vec3u) {
@@ -40,10 +47,10 @@ fn lift(v: f32, lo: f32, hi: f32) -> f32 { return clamp((v - lo) / (hi - lo), 0.
 }
 /// r: single clouds, g: large fields of them, b: how tall, a: streaks of ice. Each spread evenly over 0..1.
 @compute @workgroup_size(8, 8) fn weather_map(@builtin(global_invocation_id) id: vec3u) {
-  let p = vec3f((vec2f(id.xy) + 0.5) / vec2f(textureDimensions(dst2)), 0.0);
+  let size = vec2f(textureDimensions(dst2)); let p = vec3f((vec2f(id.xy) + 0.5) / size, 0.0); let p0 = vec3f((vec2f(id.xy & vec2u(~7u)) + 0.5) / size, 0.0); let me = (id.x & 7u) + (id.y & 7u) * 8u;
   // Where from, how many waves, octaves, seed. `var`, not `let`: natively NVIDIA reads other values out of a constant array of vectors in a loop.
   var n: array<f32, 7>; var from_ = array<vec3f, 7>(vec3f(0, 0, 0.3), vec3f(0, 0, 0.7), vec3f(0), vec3f(0), vec3f(0.5), vec3f(0), vec3f(0)); var of_ = array<vec3i, 7>(vec3i(9, 3, 5), vec3i(9, 3, 6), vec3i(22, 4, 9), vec3i(5, 4, 12), vec3i(5, 4, 13), vec3i(7, 5, 10), vec3i(26, 3, 15));
-  for (var i = 0; i < 7; i++) { let o = of_[i]; n[i] = waves_sum(p + from_[i], o.x, o.y, u32(o.z)); }
+  for (var k = 0u; k < 35u; k++) { let i = k / 5u; let j = k % 5u; let o = of_[i]; if (j < u32(o.y)) { n[i] += waves_at(p + from_[i], p0 + from_[i], me, o.x << j, u32(o.z) + j) * (0.5 / f32(1u << j)); } }
   let q = p + vec3f(n[0], n[1], 0.0) * 0.022; var c = 0.0; for (var i = 0; i < 2; i++) { c += cells(q + f32(i) * 0.37, vec2i(34, 71)[i], 7u + u32(i)) * vec2f(0.62, 0.38)[i]; } let v = n[2];
   let s = p + vec3f(n[3], n[4], 0.0) * 0.07; var ice = 0.0; var a = 0.5;
   for (var i = 0; i < 5; i++) { let f = i32(1 << u32(i)); let g = s * vec3f(4.0, 26.0, 1.0) * f32(f); ice += a * waves2(g, vec2i(4, 26) * f, 14u + u32(i)); a *= 0.55; }
@@ -76,4 +83,28 @@ fn waves2(p: vec3f, n: vec2i, seed: u32) -> f32 {
   let v = max(glow, 0.0) * exp(-2.6 * lane); let tint = mix(vec3f(0.66, 0.77, 1.0), vec3f(1.0, 0.87, 0.72), clamp(core * 1.1 + lane * 0.35, 0.0, 1.0));
   textureStore(dst2, id.xy, vec4f(sqrt(clamp(v * tint, vec3f(0), vec3f(1))), 1));
 }
+"""
+/// The noises of points that stand in rows. The 64 of a workgroup lie in the same few cells, so each works out one cell for all of them (`block`, 4 cells a side) and reads the others: one hash for a point, where
+/// there were 27. A phone's card had 1.4 s of work with these textures before every first picture. `p0` is the group's first point, and `me` the number of this one. In textures of full size a group is less than two cells wide in every noise; in smaller ones it would reach beyond the block.
+const IN_ROWS: str = """
+var<workgroup> block: array<vec3f, 64>;
+fn mine(me: u32) -> vec3i { return vec3i(vec3u(me, me >> 2u, me >> 4u) & vec3u(3u)); }
+fn cells_at(p: vec3f, p0: vec3f, me: u32, n: i32, seed: u32) -> f32 {
+  let b0 = vec3i(floor(p0 * f32(n))) - 1; workgroupBarrier(); block[me] = wrap3(b0 + mine(me), n, seed); workgroupBarrier();
+  let q = p * f32(n); let c = vec3i(floor(q)) - b0; let f = fract(q); var m = 1.0;
+  let a = min(f, 1.0 - f); let b = 1.0 - a; let near = select(vec3i(-1), vec3i(1), f > vec3f(0.5)); var way = array<vec3i, 3>(vec3i(0), near, -near); var far = array<vec3f, 3>(vec3f(0.0), a * a, b * b);
+  for (var z = 0; z < 3; z++) { let l = far[z].z; if (l >= m) { break; } for (var y = 0; y < 3; y++) { let k = l + far[y].y; if (k >= m) { break; } for (var x = 0; x < 3; x++) { if (k + far[x].x >= m) { break; }
+    let o = vec3i(way[x].x, way[y].y, way[z].z); let d = vec3f(o) + block[dot(c + o, vec3i(1, 4, 16))] - f; m = min(m, dot(d, d)); } } }
+  return 1.0 - sqrt(m);
+}
+fn waves_at(p: vec3f, p0: vec3f, me: u32, n: i32, seed: u32) -> f32 {
+  let b0 = vec3i(floor(p0 * f32(n))); workgroupBarrier(); block[me] = slope(b0 + mine(me), n, seed); workgroupBarrier();
+  let q = p * f32(n); let c = vec3i(floor(q)) - b0; let f = fract(q); var g = array<f32, 8>();
+  for (var j = 0; j < 8; j++) { let o = vec3i(j & 1, (j >> 1u) & 1, (j >> 2u) & 1); g[j] = dot(block[dot(c + o, vec3i(1, 4, 16))], f - vec3f(o)); } return between(g, f);
+}
+"""
+/// The same where no point knows of another: WebGL2 paints these textures and has no workgroups, and a card in software gets smaller ones.
+const ONE_BY_ONE: str = """
+fn cells_at(p: vec3f, p0: vec3f, me: u32, n: i32, seed: u32) -> f32 { return cells(p, n, seed); }
+fn waves_at(p: vec3f, p0: vec3f, me: u32, n: i32, seed: u32) -> f32 { return waves(p, n, seed); }
 """
