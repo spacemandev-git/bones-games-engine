@@ -12,4 +12,5 @@
 - `tools/bones playtest --web`, `go --web` and every picture of a browser build after a longer play: ticks that nobody sees are played as fast as the browser can, not one for each picture of the screen. A minute of play takes three seconds.
 
 ### Fixed
+- `tools/bones check` is quick after an edit also in a checkout beside others: 0.2 s of the processor in place of 15. Its store of the compiler began as a copy of a neighbour's, and a copied one looks at everything again each time.
 - `tools/bones go`: where the playtest had to play with `CALM=1`, the picture shows that run and no longer the same keys without it.
