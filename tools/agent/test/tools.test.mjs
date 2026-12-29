@@ -270,7 +270,7 @@ test('a checkout without the fetched libraries is told so before anything is com
   assert.deepEqual(lacking(), []); const src = readFileSync(join(ROOT, 'tools/agent/ops.mjs'), 'utf8'); assert.match(src, /if \(a\.game\) \{ game\(a\.game\); blood\.native\('studio'\) \}\n\s+const text = await blood\.check/)
 })
 test('the page playtest refuses a game that is not there with the nearest one', () => {
-  const r = spawnSync(join(ROOT, 'tools/bones'), ['playtest', 'agent_dem', '--quick', '--keys', 'Enter'], { encoding: 'utf8' })
+  const r = spawnSync(join(ROOT, 'tools/bones'), ['playtest', 'agent_dem', '--quick', '--keys', 'Enter'], { encoding: 'utf8', env: { ...process.env, BONES_SESSION: 'test-near' } })
   assert.equal(r.status, 1); assert.match(r.stderr, /^there is no game "agent_dem"; near it: agent_demo/); assert.match(r.stderr, /Do: write agent_demo/); assert.doesNotMatch(r.stderr, /at \w+ \(/)
 })
 test('a browser and a native state are compared by meaning', () => {

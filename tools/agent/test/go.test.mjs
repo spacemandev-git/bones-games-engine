@@ -1,7 +1,7 @@
 // `bones go` asks the compiler for several things at once. In a checkout of stand-ins, which only write down what they are asked: nothing is compiled or drawn here.
 import '../../windows.mjs'
 import { test } from 'node:test'; import assert from 'node:assert/strict'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'; import { dirname, join } from 'node:path'
 import { ROOT, alive, exec } from '../core.mjs'; import { driver } from '../../browser.mjs'
 
@@ -18,7 +18,7 @@ test('a quick build is made only where no full one is true to the sources', { sk
   try {
     checkout('while [ "$1" != -o ]; do shift; done; echo program > "$2"'); const { build } = await import(join(at, 'tools/agent/build.mjs')), { Session } = await import(join(at, 'tools/agent/core.mjs')), session = new Session('one'); let tried = 0; const ctx = { session, quick: true, tried: () => tried++ }
     const full = await build({ session }, 'tiny', false); assert.equal(await build(ctx, 'tiny', false), full); assert.equal(asked().length, 1); assert.equal(tried, 0)
-    put('games/tiny/tiny.blood', 'let k = kit.Kit.open(y)\n'); const quick = await build(ctx, 'tiny', false); assert.notEqual(quick, full); assert.equal(tried, 1); assert.match(asked()[1], /--dev --opt 2 -o \S+\/try\/bin\/tiny$/); put('games/tiny/assets/world.scene', 'dawn'); assert.equal(await build(ctx, 'tiny', false), quick); assert.equal(asked().length, 2, 'a scene is no part of the program')
+    put('games/tiny/tiny.blood', 'let k = kit.Kit.open(y)\n'); const quick = await build(ctx, 'tiny', false); assert.equal(statSync(quick).ino, statSync(session.path('try/bin', 'tiny')).ino, 'macOS starts both from one place, so the path says nothing'); assert.equal(tried, 1); assert.match(asked()[1], /--dev --opt 2 -o \S+\/try\/bin\/tiny$/); put('games/tiny/assets/world.scene', 'dawn'); assert.equal(await build(ctx, 'tiny', false), quick); assert.equal(asked().length, 2, 'a scene is no part of the program')
   } finally { rmSync(at, { recursive: true, force: true }) }
 })
 test('on Windows without the headers of the C library the compiler runs the tests itself, and what it could not judge has neither passed nor failed', { skip: process.platform !== 'win32' && 'elsewhere they are linked' }, async () => {
