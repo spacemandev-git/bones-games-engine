@@ -35,6 +35,8 @@ async function record(w, web, events, ticks, piece, { real = false, draw = 'none
     const state = states.at(-1)[1], errors = web ? (await l.ask('frames 0')).errors : 0; l.close(); return { states, gpu: state.gpuErrors, errors, times, log: wholeLog(p.r) }
   } finally { w.runs.delete(p.r); w.leave(p.r) }
 }
+/// A game that stands still in the browser is a finding with its place, and no end of the playtest.
+const held = run => run.catch(e => { if (!/IN THE BROWSER/.test(e.message)) throw e; return { stopped: e.message } })
 const compare = (web, native) => { for (let i = 0; i < native.states.length; i++) { const d = difference(web.states[i][1], native.states[i][1]); if (d) return { t: native.states[i][0], text: d } } return null }
 
 /// Every state of the best run is compared, for that is quick; a picture costs a weak machine more than a second of play, so while somebody works at the game only every tenth is drawn.
@@ -42,7 +44,11 @@ const compare = (web, native) => { for (let i = 0; i < native.states.length; i++
 /// of { name, code, with }, codes as in lab.mjs; `with` are keys without which it does nothing, such as walking for a sprint. Reports through `w.report`; returns what to say about it.
 export async function browse(w, best, keys, pads) {
   const presses = []; let t = 30; for (const c of [...keys, ...pads]) { for (const k of c.with ?? []) presses.push({ ...press(k), t, c }, { ...release(k), t: t + 24, c }); presses.push({ ...press(c.code), t: t + 6, c }, { x: 0, ...release(c.code), t: t + 24, c }); t += 42 }
-  const inputs = presses.toSorted((a, b) => a.t - b.t), [here, there, a, b] = await Promise.all([record(w, false, inputs, t, EVERY), record(w, true, inputs, t, EVERY, { real: true }), record(w, false, best.events, best.t, RECORD), record(w, true, best.events, best.t, RECORD, { draw: 'last', rare: w.brief ? 10 : 1 })]), off = compare(there, here), facts = [], file = l => l.map(({ c, ...e }) => ({ code: 0, x: 0, y: 0, ...e }))
+  const inputs = presses.toSorted((a, b) => a.t - b.t), [here, there, a, b] = await Promise.all([record(w, false, inputs, t, EVERY), held(record(w, true, inputs, t, EVERY, { real: true })), record(w, false, best.events, best.t, RECORD), held(record(w, true, best.events, best.t, RECORD, { draw: 'last', rare: w.brief ? 10 : 1 }))])
+  // The native game went on, so nothing is to be compared: what stands still is the browser's.
+  const still = b.stopped ? [b, best] : there.stopped ? [there, { events: inputs.map(({ c, ...e }) => ({ code: 0, x: 0, y: 0, ...e })), t }] : null
+  if (still) { w.report('browser stopped', still[0].stopped, { events: still[1].events, t: still[1].t }, `natively the same input plays to its end; see it again: bones screenshot ${w.game} --web --play "…"`, null, true); return 'the game does not go on in the browser' }
+  const off = compare(there, here), facts = [], file = l => l.map(({ c, ...e }) => ({ code: 0, x: 0, y: 0, ...e }))
   if (off) { const c = inputs.findLast(e => e.t < off.t)?.c, pad = c?.code >= PAD; w.report('browser differs', `${off.text}${c ? `, after "${c.name}" on the ${pad ? 'gamepad' : `keyboard (${keyName(c.code)})`}` : ', before any input'}`, { events: file(inputs), t: off.t }, c ? 'does the page see this input? look at engine/rhi/web/host.js and at what depends on the platform' : 'look for what depends on the platform or on when files arrive', null, true) } else facts.push(`browser: ${keys.length} keys${pads.length ? ` and ${pads.length} pad inputs` : ''} do the same as natively`)
   const far = compare(b, a)
   if (far) { if (!off) w.report('browser differs', `the best run goes another way: ${far.text}`, { events: best.events, t: far.t }, 'look for clocks, unseeded random numbers and what depends on when files arrive', null, true) } else facts.push(`the best run ends in the same state there`)

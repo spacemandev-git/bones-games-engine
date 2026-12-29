@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process'
 import { readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { started, reached, opened, pass } from '../web-start.mjs'
+import { functions, trapped, hangs } from '../web-fault.mjs'
 import { alive, Session } from '../core.mjs'; import { start, ahead, unwanted, forget } from '../link.mjs'
 
 /// A page whose text and game are what `see` says. `quick`: long before the four minutes that a page is waited for.
@@ -48,4 +49,17 @@ test('a run that was begun ahead is handed to whoever asks with the same words, 
     const left = +spawnSync('pgrep', ['-P', String(process.pid), 'sleep'], { encoding: 'utf8' }).stdout.split('\n').find(p => p && +p !== one.r.pid && +p !== other.r.pid); assert.ok(alive(left)); unwanted(session); assert.ok(await ended({ r: { pid: left } })); assert.ok(alive(one.r.pid), 'who took one keeps it')
     const again = took(start(session, 'agent_demo', o)); assert.notEqual(again.r.pid, one.r.pid)
   } finally { unwanted(session); for (const p of mine) forget(p.r); rmSync(session.dir, { recursive: true, force: true }) }
+})
+// Names as a build that keeps them has them: package, function, and a number of the compiler behind it.
+const H = '$1f2e3d4c5b6a79880f1e2d3c4b5a6978', LOOK = `blood$ui_ui.Ui.look_at${H}`, HUD = `blood$card_game_card_game.Game.hud${H}`, FRAME = `blood$card_game_card_game.frame_e6de6d2909568776335c412fd80a86cec4${H}`
+test('a trap in a browser says what it was and in which functions, and one without names says nothing', () => {
+  assert.deepEqual(functions(['$' + LOOK, 'frame', HUD, '$bones_frame', FRAME]), ['ui.Ui.look_at', 'card_game.Game.hud', 'card_game.frame'])
+  const at = n => `    at module.wasm.${n} (http://x/game.wasm:wasm-function[1]:0x1)`, e = { message: 'unreachable', stack: ['RuntimeError: unreachable', at('L__blood_wasm_record_trap_id'), at('__blood_trap_bounds_check_id'), at(LOOK), at(HUD), at(FRAME)].join('\n') }
+  assert.equal(trapped(e), 'an index past the end in ui.Ui.look_at, called from card_game.Game.hud < card_game.frame')
+  assert.equal(trapped({ message: 'unreachable', stack: 'RuntimeError: unreachable\n    at http://x/game.wasm:wasm-function[106]:0xaf52' }), ''); assert.equal(trapped({ message: 'x is not a function', stack: e.stack }), '')
+})
+test('a game that turns in a loop is told with its place, and one that answers is left alone', async () => {
+  const said = [], thread = ask => async () => ({ evaluate: ask }), page = { evaluate: async () => 42 }, where = async () => 'in card_game.Game.hud'
+  assert.match(await hangs(page, { done: () => false, say: t => said.push(t), soon: 1, over: 2, where, thread: thread(() => new Promise(() => {})) }), /^the game hangs IN THE BROWSER: picture 42 has taken [23] s and is not done\. It is in card_game\.Game\.hud\./); assert.equal(said.length, 1)
+  let n = 0; assert.equal(await hangs(page, { done: () => ++n > 6, soon: 0, over: 0, where, thread: thread(async () => 1) }), '')
 })

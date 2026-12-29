@@ -38,6 +38,10 @@ test('the names a screen may use are read from the code of the game', () => {
   assert.match(head, /^Thing name:text icon:text kind:word\(Food\|Tool\) count:num$/m); assert.match(head, /^Bag coins:num things:list\(Thing\) best:group\(Thing\)$/m); assert.match(head, /^screen bag Bag$/m); assert.match(head, /^actions eat$/m)
   assert.equal(lost.length, 1); assert.match(lost[0], /a\.blood:16 screen: there is no assets\/shop\.ui; there is: bag/)
 })
+test('a screen that is shown with what a function returns is read by that type, though a field has the name of the function', () => {
+  write({ 'a.blood': 'namespace a\n@derive(ui.Shown) pub struct Card { name: str }\n@derive(ui.Shown) pub struct Hand { cards: Vec<Card> = [] }\nfn cards() -> Hand { Hand {} }\nfn Game.go(mut g: Game) { g.screens.show(mut g.k, "p", cards()) }\nstruct Game { screens: kit.Screens }\n', 'assets/p.ui': 'screen p\n  left\n' })
+  assert.match(screenNames(G).head, /^screen p Hand$/m)
+})
 test('a field and a list of one name are told apart, and names asked for in a loop count as asked', () => {
   const types = '@derive(ui.Shown) pub struct Quest { name: str }\n@derive(ui.Shown) pub struct Quests { quests: Vec<Quest> = [], done: u32 = 0 }\n', game = (fields, shown, ask) => `namespace a\n${types}struct Book { quests: Quests }\n${fields}\nfn Game.go(mut g: Game) {\n    g.screens.show(mut g.k, "log", ${shown})\n    ${ask}\n}\n`
   const ui = 'window "Log"\n  list quests\n    slot icon={name} does=take right=menu over=seen\n'

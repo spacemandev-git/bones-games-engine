@@ -32,6 +32,8 @@ const said = (t, all) => {
 function shownWith(name, expr, b, all, every) {
   const made = /^(?:\w+\.)?([A-Z]\w*)\s*\{/.exec(expr)?.[1], path = expr.trim().replace(/\.clone\(\)$/, ''), last = /(?:^|\.)(\w+)(?:\(\))?$/.exec(path)?.[1], bare = t => t?.replace(/^(?:std\.)?Option<(.*)>$/, '$1').split('.').at(-1)
   const own = /^\w+(\.\w+)+$/.test(path) ? path.split('.').slice(1).reduce((t, f) => bare(every.get(t)?.fields?.find(x => x[0] === f)?.[1]), 'Game') : undefined, fits = [made, own, ...b.types.get(last) ?? []].find(t => t && all.has(t))
+  // `show(.., cards())`: what that function returns.
+  const fn = /^(?:\w+\.)*(\w+)\([^]*\)$/.exec(path)?.[1], gives = fn && b.files.map(f => new RegExp(`\\bfn\\s+(?:\\w+\\.)?${fn}\\s*\\([^)]*\\)\\s*->\\s*([\\w.]+)`).exec(f.code)?.[1]).find(Boolean)?.split('.').at(-1); if (all.has(gives)) return gives
   return fits ?? [...all.keys()].find(k => k.toLowerCase() === name.replaceAll(/[_-]/g, '').toLowerCase())
 }
 /// How a screen names what the game asks with each of these.
