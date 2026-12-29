@@ -1,0 +1,5 @@
+### Added
+- `tools/bones guide "I can only equip three charms and big ones take two places"`: six more rules in everyday words, about figures and what they have: `stats`, `growth`, `slots`, `affix`, `roster` and `parts`; `bones guide mechanic NAME` prints one with its example.
+- `rule.Slots`: few places for many, such as three of eight heroes in the fight, four moves on their keys or charms of different sizes. A swap keeps the place or changes nothing; who is wounded or used rests for turns, missions or ticks; the dead are gone.
+- `rule.Affixes`: found things of which none is like another. Properties out of a list by weight, never two alike or of one group, each a whole number between two ends; one can be thrown anew while the others stay, and the thing gets its name.
+- `rule.Marks` counts turns, too: `marks.turn()` when a turn ends, in place of `marks.step()` each tick, so `left: 3` is poison for three turns. `fades: true` is the poison of card games, which hurts one less each time. A thing that changes two numbers is two marks with one name.
