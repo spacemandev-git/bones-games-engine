@@ -373,12 +373,12 @@ var<workgroup> own: array<atomic<u32>, 128>;
 /// Mean brightness without the darkest 40 % and the brightest 3 %, then the eye's slow adaptation.
 @compute @workgroup_size(1) fn expose() {
   var total = 0.0; for (var i = 0u; i < 128u; i++) { total += f32(atomicLoad(&bins[i])); } var skip = total * 0.4; var keep = total * 0.57; var sum = 0.0; var t = 0.0;
-  for (var i = 0u; i < 128u; i++) { var b = f32(atomicLoad(&bins[i])); let s = min(b, skip); skip -= s; b = min(b - s, keep); keep -= b; sum += b * (f32(i) / 127.0 * 22.0 - 14.0); t += b; atomicStore(&bins[i], 0u); }
+  for (var i = 0u; i < 128u; i++) { var b = f32(atomicLoad(&bins[i])); let s = min(b, skip); skip -= s; b = min(b - s, keep); keep -= b; sum += b * (f32(i) / 127.0 * 22.0 - 14.0); t += b; if (look.meter.w >= 0.0) { atomicStore(&bins[i], 0u); } }
   var want = clamp((-1.55 - sum / max(t, 1.0)) * look.meter.x, look.meter.y, look.meter.z); let old = meter.y;
 //#written
   if (t < 1.0) { want = old; }
 //#end
-  let speed = select(look.local.w, look.local.z, want < old); let ev = select(mix(want, old, exp(-look.meter.w * speed)), want, look.ao.z > 0.5);
+  let speed = select(look.local.w, look.local.z, want < old); let ev = select(mix(want, old, exp(-abs(look.meter.w) * speed)), want, look.ao.z > 0.5);
   meter = vec4f(exp2(ev) * look.ao.y, ev, 0, 0);
 }
 // Local exposure: a bilateral grid of log luminance (Chen, Paris and Durand 2007).
@@ -444,6 +444,9 @@ struct Chain {
     lit: bool = false
     /// Pictures so far. The map for local exposure is coarse and slow: where the processor draws it rests three pictures of four.
     shown: u32 = 0
+    /// With the step below Low the brightness of the picture is counted in one of `METER_REST` pictures, that with `beat` 0, and exposure goes on towards it in all of them.
+    thrifty: bool = false
+    beat: u32 = 0
     soft: bool = false
     io: rhi.Layout
     meter_io: rhi.Layout
@@ -917,7 +920,7 @@ fn Chain.finish(p: Chain, mut c: rhi.Cmd, s: Post, depth: bool, whole: bool, res
         from = set + at
     }
     // The meter reads the second level, a quarter of the picture, before the levels are blended together. Nothing else wants them where nothing glows.
-    let m = Metering { count: s.auto_exposure > 0.0, expose: !p.told, local: s.local() && (!p.soft || p.shown % 4 == 1) }
+    let m = Metering { count: s.auto_exposure > 0.0 && (!p.thrifty || p.beat == 0), expose: !p.told, local: s.local() && (if p.thrifty { p.beat == 4 || p.shown < 2 } else { !p.soft || p.shown % 4 == 1 }) }
     let glows = p.lit && s.bloom > 0.0
     let n = if glows { p.bloom.len() } else if p.lit && (m.count || m.local) { std.num.min(p.bloom.len(), 2) } else { 0 }
     let computes = p.computes
@@ -954,6 +957,8 @@ fn Chain.finish(p: Chain, mut c: rhi.Cmd, s: Post, depth: bool, whole: bool, res
     }
     draw_over(mut c, p.out, OVER_FINISH, if p.soft && s.sharpen <= 0.0 { p.made[STRETCH] } else { p.made[FINISH] }, p.read[set + 2 + at], TIMER_FINAL)
 }
+/// Pictures from one count of the brightness to the next with the step below Low.
+const METER_REST: u32 = 8
 /// What of the meter a frame needs: the brightness counted, exposure brought up to date, and the map for local exposure.
 @derive(Copy) struct Metering { count: bool, expose: bool, local: bool }
 /// After so many times the pace of adaptation what is left of the way is less than a float can tell.

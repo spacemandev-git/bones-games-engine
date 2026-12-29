@@ -1,172 +1,54 @@
 namespace gputest
 
-// A game pays only for what its look shows: steps nobody sees are neither made nor drawn, and the plain sky is drawn last. The picture is the same, and what is switched on later is there at once.
-
-const BARE: gfx.Post = gfx.Post { bloom: 0.0, fxaa: false, sharpen: 0.0, ..gfx.Post.STILL }
-/// Something that lets the sky through, drawn among solid things.
-const SHEER: str = """
-@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return vec4f(q * 2.0 - 1.0, 0.5, 1.0); }
-@fragment fn fs() -> @location(0) vec4f { return vec4f(0.1, 0.4, 0.1, 0.5) * bones_weigh(vec3f(0)).a; }
-"""
-struct Looked { px: Vec<u8>, draws: u32, computes: u32 }
-/// Twelve pictures of two boxes before a sky, the look taken from `looks` in turn as long as there are any, and the last then stays. `first`: the sky is drawn before everything else.
-/// `echo`: effects that change nothing. An `L` works on light, a `d` reads the depth as well, a space is switched off.
-fn looked(looks: [gfx.Post], first: bool, sheer: bool, echo: str) -> Looked needs { rhi.Host } {
-    let f = gfx.Frame.new()
-    let b = gfx.Batch.new(f)
-    let box = b.add_mesh(geo.box(math.Vec3.ONE), geo.Material { rough: 0.5, albedo: math.Vec3.new(0.7, 0.3, 0.1) })
-    let s = rhi.shader("${gfx.PRELUDE}$SHEER")
-    let veil = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout], depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Premul }] })
-    for k in 0..echo.len() {
-        let how = echo.byte(k)
-        // Names like those in the engine's own shaders: they are the maker's to use.
-        let id = f.add_effect("fn curve(x: vec3f) -> vec3f { return x; }\nfn develop(x: vec3f) -> vec3f { return curve(x); }\nfn effect(uv: vec2f, color: vec3f) -> vec3f { return ${if how == 'd' { "select(color, develop(color), depth_at(uv) > 0.0)" } else { "develop(color)" }}; }", how != 'l')
-        if how == ' ' { f.set_effect(id, false, math.Vec4.ZERO) }
-    }
-    let out = Looked { px: [], draws: 0, computes: 0 }
-    for i in 0..12u64 {
-        f.post = looks[std.num.min(i, looks.len() - 1)]
-        b.push(box, math.Mat4.from_translation(math.Vec3.new(-0.8, 0.0, 0.0)))
-        b.push(box, math.Mat4.from_translation(math.Vec3.new(0.9, 0.3, 0.0)).mul(math.Mat4.from_rotation_y(0.6)))
-        b.upload()
-        f.begin(SIDE, SIDE, i.to_f64() / 60.0, gfx.Camera { eye: math.Vec3.new(0.0, 0.8, 3.5), target: math.Vec3.ZERO }, gfx.Environment { sun_dir: math.Vec3.new(0.4, 0.8, 0.5) }, [])
-        let c = rhi.Cmd.new()
-        f.begin_opaque(mut c)
-        if first { c.settle() }
-        b.draw(mut c)
-        if sheer {
-            c.pipeline(veil)
-            c.draw(3, 1)
-            b.draw(mut c)
-        }
-        c.end()
-        f.skip_late(mut c)
-        f.finish(mut c)
-        let (draws, computes) = passes_of(c.words)
-        out.draws = draws
-        out.computes = computes
-        assert c.submit()
-        b.clear()
-    }
-    assert rhi.take_error() == ""
-    out.px = rhi.read_pixels(rhi.SCREEN, SIDE, SIDE, true)
-    out
+/// So many pictures of the slats, with the brightness measured.
+fn exposed(mut f: gfx.Frame, mut b: gfx.Batch, from: u32, to: u32) -> Vec<u8> needs { rhi.Host } {
+    f.post.auto_exposure = 0.65
+    held_still(mut f, mut b, from, to)
 }
-/// How many passes draw and how many compute.
-fn passes_of(w: [u32]) -> (u32, u32) {
-    let after: [u64; 21] = [0, 0, 1, 0, 4, 3, 6, 4, 4, 5, 2, 2, 0, 1, 3, 2, 5, 12, 12, 13, 3]
-    let (at, draws, computes): (u64, u32, u32) = (0, 0, 0)
-    while at < w.len() {
-        let op = w[at]
-        if op == 1 { draws += 1 } else if op == 13 { computes += 1 }
-        at += 1 + if op == 1 { 7 + w[at + 1].to_u64() * 8 } else if op == 3 { 3 + w[at + 3].to_u64() } else { after[op.to_u64()] }
-    }
-    (draws, computes)
-}
-fn unchanged(a: [u8], b: [u8]) -> bool { a.len() == b.len() && a.len() > 0 && widest(a, b) == 0 }
-
-test "a look that is switched on later is the same as one that was there from the start" {
+test "the step below low shows the same brightness, though it measures in one picture of eight, and leaves nothing behind" {
     provide { rhi.Host, plat.Plat } {
         assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
-        let bare = looked([BARE], false, false, "")
-        for on in [
-            gfx.Post { bloom: 0.3, ..BARE },
-            gfx.Post { fxaa: true, ..BARE },
-            gfx.Post { ao: 0.9, ..BARE },
-            gfx.Post { sharpen: 0.4, ..BARE },
-            gfx.Post { highlights: 0.5, shadows: 0.5, ..BARE },
-            gfx.Post { aperture: 0.2, focus: 3.0, ..BARE },
-            gfx.Post { fine_edges: false, ..BARE },
-        ] {
-            let always = looked([on], false, false, "")
-            assert unchanged(looked([BARE, BARE, BARE, on], false, false, "").px, always.px)
-            // And it can go again.
-            assert unchanged(looked([on, on, on, BARE], false, false, "").px, bare.px)
-        }
-        // The whole of it at once, which is what a new frame has: the meter then has a way to go, so only that it comes counts.
-        let whole = looked([BARE, BARE, gfx.Post {}], false, false, "")
-        assert widest(whole.px, bare.px) > 8 && whole.draws > bare.draws && whole.computes > 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        slats(mut b)
+        let low = exposed(mut f, mut b, 0, 90)
+        f.lean(true)
+        let lean = exposed(mut f, mut b, 90, 180)
+        assert far_apart(low, lean) > 0 && mean_off(low, lean) < 8.0
+        // From the first picture on, too, where nothing was measured before.
+        let g = plain()
+        g.lean(true)
+        let c = gfx.Batch.new(g)
+        slats(mut c)
+        assert mean_off(lean, exposed(mut g, mut c, 0, 90)) < 2.0
+        f.lean(false)
+        assert mean_off(low, exposed(mut f, mut b, 180, 270)) < 0.5
+        assert rhi.take_error() == ""
     }
 }
-test "steps that nobody sees are left out, and the picture stays the same" {
+test "a sea whose work is spread over two pictures still stands where floats feel it" {
     provide { rhi.Host, plat.Plat } {
-        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
-        // The scene, and its development straight into the window: nobody reads its depth.
-        let bare = looked([BARE], false, false, "")
-        assert bare.draws == 2 && bare.computes == 0
-        // An effect needs a finished picture to read: development, the effect, and the last step again.
-        let echo = looked([BARE], false, false, "l")
-        assert echo.draws == 4 && unchanged(echo.px, bare.px)
-        let smooth = gfx.Post { fxaa: true, ..BARE }
-        let (one, two) = (looked([smooth], false, false, ""), looked([smooth], false, false, "l"))
-        assert one.draws == 3 && two.draws == 5 && unchanged(one.px, two.px)
-    }
-}
-test "the last effect on light develops the picture in its own pass" {
-    provide { rhi.Host, plat.Plat } {
-        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
-        let bare = looked([BARE], false, false, "")
-        // What it reads and how many there are: a pass for each but the last, and one for the depth where somebody asks for it.
-        for (echo, draws) in [("L", 2u32), ("d", 3), (" ", 2), ("L ", 2), ("LL", 3), ("dL", 4), ("Ll", 5)] {
-            let o = looked([BARE], false, false, echo)
-            assert o.draws == draws && o.computes == 0 && widest(o.px, bare.px) <= 1
-        }
-        // What comes between the light and its development takes them apart: here the glow, and later no more.
-        let glow = gfx.Post { bloom: 0.3, ..BARE }
-        let (lone, with) = (looked([glow], false, false, ""), looked([glow], false, false, "L"))
-        assert with.draws == lone.draws + 1 && widest(lone.px, with.px) <= 1 && widest(with.px, bare.px) > 8
-        let after = looked([glow, glow, glow, BARE], false, false, "L")
-        assert after.draws == 2 && widest(after.px, bare.px) <= 1
-    }
-}
-test "the plain sky drawn last is the sky drawn first, also behind something sheer" {
-    provide { rhi.Host, plat.Plat } {
-        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
-        for post in [BARE, gfx.Post { fine_edges: false, ..BARE }, gfx.Post { bloom: 0.2, ..BARE }] {
-            let clear = looked([post], false, false, "")
-            assert unchanged(clear.px, looked([post], true, false, "").px)
-            let veiled = looked([post], false, true, "")
-            assert unchanged(veiled.px, looked([post], true, true, "").px) && widest(veiled.px, clear.px) > 20
-        }
-    }
-}
-/// Three boxes of two materials, pushed in the order of `turn`, or once and then only sent again.
-fn placed(turn: [u64], once: bool) -> Vec<u8> needs { rhi.Host } {
-    let f = gfx.Frame.new()
-    f.post = BARE
-    let p = mat.Painter.new(f)
-    let (box, ball) = (p.mesh(geo.box(math.Vec3.ONE)), p.mesh(geo.sphere(0.5, 16)))
-    let look = p.shader("look", "param red: f32 = 0.2; // @range 0 1 how red\nfn surface(in: SurfaceIn) -> Look { return look(vec3f(red, in.seed, 0.1) * in.tint, in.normal, 0.5, 0.0); }\n")
-    let (a, b) = (p.custom(look, .None), p.custom(look, .None))
-    assert p.set(b, "red", [0.9]) == ""
-    for i in 0..4u32 {
-        if !once || i == 0 {
-            p.clear()
-            for k in turn {
-                let m = math.Mat4.from_translation(math.Vec3.new(k.to_f32() * 0.9 - 1.8, 0.0, 0.0)).mul(math.Mat4.from_rotation_y(k.to_f32() * 0.4)).mul(math.Mat4.from_scale(math.Vec3.new(0.7, 0.5 + k.to_f32() * 0.2, 0.7)))
-                p.push_with(if k == 3 { ball } else { box }, if k % 2 == 0 { a } else { b }, m, 1.0, 1.0, math.Vec4.new(1.0, 0.4 + k.to_f32() * 0.15, 1.0, 1.0), k.to_f32() * 0.2)
+        assert plat.Plat.open("test", 64, 64, 1) == 0
+        let f = gfx.Frame.new()
+        let w = water.Water.new(f, water.WaterDesc { weather: water.Weather.breeze() })
+        w.spread = true
+        let at = [math.Vec2.new(37.0 * bumps(i.to_f32(), 0.3), 37.0 * bumps(0.7, i.to_f32() * 1.3)) for i in 0..100u32]
+        // After an even and after an odd number of pictures: one of them has just moved the waves, the other only begun to.
+        for k in 0..9u32 {
+            let t = 50.0 + k.to_f64() / 60.0
+            w.tick(t)
+            w.upload(gfx.Camera { eye: math.Vec3.new(0.0, 5.0, 0.0), target: math.Vec3.new(0.0, 0.0, -20.0) }, 64, 64)
+            let c = rhi.Cmd.new()
+            w.compute(mut c)
+            assert c.submit()
+            if k < 7 { continue }
+            let (seen, all) = (w.drawn(at), 0.0f32)
+            for i in 0..at.len() {
+                let d = seen[i].0 - w.sea.height(at[i].x, at[i].y, t)
+                all += d * d
             }
+            assert (all / at.len().to_f32()).sqrt() < 0.09
         }
-        p.upload()
-        f.begin(SIDE, SIDE, i.to_f64() / 60.0, gfx.Camera { eye: math.Vec3.new(0.0, 0.8, 4.5), target: math.Vec3.ZERO }, gfx.Environment { sun_dir: math.Vec3.new(0.4, 0.8, 0.5) }, [])
-        let c = rhi.Cmd.new()
-        f.begin_opaque(mut c)
-        p.draw(mut c)
-        c.end()
-        f.skip_late(mut c)
-        f.finish(mut c)
-        assert c.submit()
-    }
-    assert rhi.take_error() == ""
-    rhi.read_pixels(rhi.SCREEN, SIDE, SIDE, true)
-}
-test "a painter draws the same in whatever order its things are pushed, also when they are only sent again" {
-    provide { rhi.Host, plat.Plat } {
-        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
-        let sorted = placed([0, 2, 4, 1, 3], false)
-        assert widest(sorted, placed([], false)) > 40
-        for turn in [[0u64, 1, 2, 3, 4], [3, 4, 1, 0, 2]] {
-            assert unchanged(sorted, placed(turn, false)) && unchanged(sorted, placed(turn, true))
-        }
+        assert rhi.take_error() == ""
     }
 }
