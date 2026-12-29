@@ -11,6 +11,7 @@ if [ "${2:-}" = --quick ]; then
   case "$#:${3:-}" in 2:|3:--threads) exec node tools/wasm/quick.mjs "$@" ;; *) echo "usage: tools/build-web.sh GAME --quick [--threads]" >&2; exit 2 ;; esac
 fi
 [ "$#" -le 2 ] || { echo "usage: tools/build-web.sh GAME [DIR] or GAME --quick [--threads]" >&2; exit 2; }
+sh tools/wasm/clang.sh
 node tools/web-settings.mjs "$g"
 o=${2:-build/web/$g}; mkdir -p "$o" build/web; threads=; rm -f "$o/game.wasm" "$o/game.threads.wasm" # the second was a file of its own up to 0.9
 BONES_SOUGHT="$PWD/build/web/sought.$$"; export BONES_SOUGHT

@@ -139,3 +139,13 @@ test('a session is still there when the shell forgot its name, and two assistant
   assert.equal(as('a', 'props'), 'props'); assert.deepEqual(said, []); assert.equal(as('a'), 'main'); assert.match(said[0], /^note: BONES_SESSION is not set, and you have used lamps, props here: this is session main/)
   assert.equal(as('a', '', T + 9e6), 'main'); assert.deepEqual(said, []); assert.equal(as('c', '../x'), '../x'); assert.ok(!existsSync(join(d, '../x'))); assert.ok(!readFileSync(join(d, 'main/by.json'), 'utf8').includes('"a"'))
 }))
+test('a build of wasm at -O3 refuses a Clang or a linker that makes wrong code, says which it found, and takes every other', temp(d => {
+  const at = f => join(d, f).replaceAll('\\', '/'), run = (cwd, args, clang, ld) => { put(d, { clang: `#!/bin/sh\necho '${clang}'\n`, 'wasm-ld': `#!/bin/sh\necho '${ld}'\n` }); return spawnSync('sh', args, { cwd, encoding: 'utf8', env: { ...process.env, BLOOD_CC: at('clang'), BONES_WASM_LD: at('wasm-ld') } }) }
+  const good = ['clang version 23.1.8 (https://github.com/llvm/llvm-project 0a)', 'LLD 23.1.8 (https://github.com/llvm/llvm-project 0a)'], bad = 'clang version 23.1.7 (https://github.com/llvm/llvm-project 0a)', check = (c, l) => run(ROOT, ['tools/wasm/clang.sh'], c, l)
+  for (const [c, n] of [[bad, '23.1.7'], ['Ubuntu clang version 23.1.0', '23.1.0']]) { const r = check(c, good[1]); assert.equal(r.status, 1); assert.match(r.stderr, new RegExp(`clang is version ${n}, .* 23\\.1\\.8 or newer: `)) }
+  assert.match(check(good[0], 'Homebrew LLD 23.1.2 (compatible with GNU linkers)').stderr, /wasm-ld is version 23\.1\.2, /)
+  for (const [c, l] of [good, ['clang version 22.1.7', 'LLD 24.1.0'], ['clang version 23.1.10', 'LLD 23.1.10'], ['Apple clang version 23.1.5 (clang-2315)', good[1]]]) { const r = check(c, l); assert.equal(r.status, 0, r.stderr); assert.equal(r.stderr, '') }
+  // All who build so ask, before they begin: a copy of the scripts alone would come no further.
+  for (const f of ['build-web.sh', 'wgsl-wasm.sh', 'node/build.sh', 'wasm/clang.sh']) put(d, { ['tools/' + f]: readFileSync(join(ROOT, 'tools', f), 'utf8') })
+  for (const args of [['tools/build-web.sh', 'x'], ['tools/wgsl-wasm.sh'], ['tools/node/build.sh', 'x', 'x.wasm']]) { const r = run(d, args, bad, good[1]); assert.equal(r.status, 1); assert.match(r.stderr, /^\S+clang is version 23\.1\.7, [^\n]*\n$/) }
+}))
