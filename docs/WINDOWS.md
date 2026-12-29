@@ -81,7 +81,7 @@ In PowerShell, in a clone made with `git clone --depth 1 -c core.autocrlf=false`
     Remove-Item Env:BLOOD_CC, Env:BONES_WASM_LD                                           # programs for Windows are built with LLVM's own Clang
     sh tools/test.sh                                                                      # the tests, see below
 
-| On the PC with the RTX 5080, with 8 of its 16 threads and Blood 0.0.26, 29 December 2026. Other builds and browsers used the other 8 threads; where two times stand, there was less of that during the first | |
+| On the PC with the RTX 5080, with 8 of its 16 threads, 29 December 2026. Other builds and browsers used the other 8 threads; where two times stand, there was less of that during the first | |
 | --- | --- |
 | `blood pkg fetch` | 17 s, 21 s |
 | `blood check starter.main`, the first time | 11 s, 14 s |
@@ -143,7 +143,7 @@ Tried on 29 December 2026. Most of it was before the last faults were mended; wh
 | Without Microsoft's headers, Radeon RX 6600M, no graphics card used | |
 | --- | --- |
 | Passed | `check` `docs:first` `no-adapter` `list` `fold` `lint` `picture` `snippets` `workgroup` `web-first` `styles` `size:parts` |
-| Failed on Windows only, and pass now | Five cases of `tools:place`: an engine whose folder is write protected could serve a game only once. One case each of `go` and `loads` and seven of the tests of `tools/`: there the tests were wrong, not the tools. With `loads` a second fault showed: `bones test GAME "a title nobody has"` said that the game has no tests |
+| Failed on Windows only, and pass now | Five cases of `tools:place`: an engine whose folder is write protected could serve a game only once. One case each of `go` and `loads` and seven of the tests of `tools/`: there the tests were wrong, not the tools. With `loads` a second fault showed: `bones test` with the title of a test that is not there said that the game has no tests |
 | Not tried there, for they need the headers | `host` `places` `bake` `font` `world-data`, most of `docs:more` |
 | The tests of packages that need no card, 4441, built as WebAssembly and run in Node (`baea80921`, before the last mends) | 4181 passed, 90 failed, 170 cannot be judged this way |
 
