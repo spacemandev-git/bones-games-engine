@@ -1,0 +1,178 @@
+namespace kit
+
+/// Metres from which nobody is heard who speaks at a place.
+const EARSHOT: f32 = 40.0
+/// Bytes of a subtitle that are shown at once: two lines on a phone.
+const SHOWN_AT_ONCE: u64 = 84
+/// A recorded sentence that somebody says, or waits to say.
+struct Saying {
+    who: str
+    file: str
+    words: str
+    waits: bool
+    ticket: u32 = 0
+    voice: Option<mixer.Voice> = Option.None
+    begun: bool = false
+    /// Without its sound: how many seconds the words still stand.
+    left: f32 = 0.0
+    /// The words of the moment, and when each stands there when a file tells that.
+    now: str = ""
+    lines: Vec<video.Line> = []
+    times: Option<scene.Watch> = Option.None
+}
+/// Where somebody's head is, and the tick and the picture in which that was said.
+struct Head { who: str, at: math.Vec3, tick: u64, frame: u64 }
+struct Voices { says: Vec<Saying> = [], heads: Vec<Head> = [] }
+
+//# Recorded voices
+/// Somebody says what is recorded in `file` of the game's assets, once: Ogg Vorbis, QOA or WAV. `words` is what is said, or the key of a text, or a file of subtitles (`.srt`, `.vtt`), or "" when
+/// the words stand somewhere else already. `who` is the name of who speaks, as the player reads it, and "" is a voice from nowhere. Whoever speaks already breaks off and says this instead; with
+/// `waits` it comes after all that is being said. The music goes down meanwhile. See `speaker` for the lips and the bubble.
+pub fn Kit.say(mut k: Kit, file: str, words: str, who: str = "", waits: bool = false) {
+    k.settings.speaks = true
+    k.settings.subtitled = k.settings.subtitled || !words.is_empty()
+    let new = Saying { who: who.clone(), file: file.clone(), words: words.clone(), waits }
+    for v in k.voices.add(move new) { k.mix.stop(v, 0.08) }
+}
+/// Puts a sentence in its place, and gives the voices that break off for it.
+fn Voices.add(mut v: Voices, move new: Saying) -> Vec<mixer.Voice> {
+    let off: Vec<mixer.Voice> = []
+    let left: Vec<Saying> = []
+    // Whoever waits for the old sentence waits for the new one.
+    let done = false
+    for s in v.says {
+        if new.waits || s.who != new.who {
+            left.push(s.clone())
+            continue
+        }
+        if s.voice is .Some(x) { off.push(x) }
+        if !done { left.push(new.clone()) }
+        done = true
+    }
+    if !done { left.push(move new) }
+    v.says = move left
+    off
+}
+/// Somebody falls silent, and says nothing of what waited either; "" is everybody.
+pub fn Kit.hush(mut k: Kit, who: str = "") {
+    if !who.is_empty() { return k.hush_one(who) }
+    for s in k.voices.says { if s.voice is .Some(v) { k.mix.stop(v, 0.08) } }
+    k.voices.says = []
+}
+fn Kit.hush_one(mut k: Kit, who: str) {
+    for s in k.voices.says { if s.who == who { if s.voice is .Some(v) { k.mix.stop(v, 0.08) } } }
+    k.voices.says = [s.clone() for s in k.voices.says if s.who != who]
+}
+/// Whether somebody still says something or waits to, for a talk that goes on by itself; "" asks for anybody.
+pub fn Kit.saying(k: Kit, who: str = "") -> bool { k.voices.says.any { s => who.is_empty() || s.who == who } }
+/// The one who speaks has a head: call it in every tick with the place a hand over it. The voice comes from there, the words stand in a bubble while the player sees it, and what you get is the
+/// mouth of the moment, for a face: `a.face = anim.Face.of(.Happy).over(k.speaker("Mira", head))`. Closed while they say nothing.
+pub fn Kit.speaker(mut k: Kit, who: str, head: math.Vec3) -> anim.Face {
+    let h = Head { who: who.clone(), at: head, tick: k.ticks, frame: k.app.frame }
+    if k.voices.heads.find_index({ q => q.who == who }) is .Some(i) { k.voices.heads[i] = h } else { k.voices.heads.push(h) }
+    let m = mixer.Mouth {}
+    for s in k.voices.says { if s.who == who { if s.voice is .Some(v) {
+        m = k.mix.mouth(v)
+        k.mix.move_to(v, head, math.Vec3.ZERO)
+    } } }
+    anim.Face {}.with(anim.JAW, m.open).with(anim.WIDE, m.wide).with(anim.ROUND, m.round).with(anim.PRESS, m.press)
+}
+/// Where somebody's head is, if the game still tells it.
+fn Kit.head_of(k: Kit, who: str) -> Option<math.Vec3> {
+    for h in k.voices.heads { if h.who == who && (h.tick <= k.ticks && h.tick + 3 > k.ticks || h.frame + 2 > k.app.frame) { return .Some(h.at) } }
+    .None
+}
+/// Goes on with all that is said, once for each picture.
+fn Kit.go_on_saying(mut k: Kit) needs { plat.Plat } {
+    let still = !k.goes_on() && k.menu != .Play && k.menu != .Title && k.menu != .Over
+    let left: Vec<Saying> = []
+    for old in std.mem.replace(mut k.voices.says, []) {
+        let s = old.clone()
+        if s.begun || !s.waits || left.is_empty() { if !k.goes_on_with(mut s, still) { continue } }
+        left.push(move s)
+    }
+    k.voices.says = move left
+    if k.voices.heads.len() > 32 { k.voices.heads = [h.clone() for h in k.voices.heads if h.frame + 60 > k.app.frame] }
+}
+/// False once it is over.
+fn Kit.goes_on_with(mut k: Kit, mut s: Saying, still: bool) -> bool needs { plat.Plat } {
+    if s.times is .Some(w) {
+        let file = w.clone()
+        if file.poll() is .Some(t) {
+            s.lines = video.subtitles(t)
+            s.times = .None
+        } else { s.times = if file.missing { .None } else { .Some(move file) } }
+    }
+    if !s.begun && !k.begins(mut s) { return true }
+    if s.voice is .Some(v) {
+        k.mix.pause(v, still)
+        let at = k.mix.at(v)
+        if at < 0.0 { return false }
+        s.now = k.mix.part(v, SHOWN_AT_ONCE).clone()
+        if !s.lines.is_empty() { s.now = video.said(s.lines, at) }
+        return true
+    }
+    if !still { s.left -= k.app.dt }
+    s.left > 0.0
+}
+/// Fetches the file and begins; false while it is on its way.
+fn Kit.begins(mut k: Kit, mut s: Saying) -> bool needs { plat.Plat } {
+    if s.ticket == 0 {
+        s.ticket = plat.Plat.file_open(k.path(s.file))
+        if timed(s.words) { s.times = .Some(scene.Watch.new(k.path(s.words))) }
+    }
+    let n = plat.Plat.file_size(s.ticket)
+    if n == -1 { return false }
+    let bytes: Vec<u8> = Vec.filled(if n < 0 { 0 } else { n.to_u64() }, 0u8)
+    let _ = plat.Plat.file_read(s.ticket, mut bytes)
+    s.begun = true
+    let words = if timed(s.words) || s.words.is_empty() { "" } else { k.ui.shown(s.words) }
+    let head = k.head_of(s.who)
+    let place: Option<mixer.Place> = if head is .Some(p) { .Some(mixer.Place { pos: p, far: EARSHOT }) } else { .None }
+    let r: Result<mixer.Voice, str> = if n < 0 { .Err("there is no such file") } else { k.mix.say(s.file, move bytes, words, mixer.Play { bus: mixer.SPEECH, priority: 90.0, place }) }
+    match r {
+        .Ok(v) => s.voice = .Some(v)
+        .Err(why) => {
+            app.mistake("say: ${s.file}: $why")
+            // Its words can still be read.
+            s.now = words.clone()
+            s.left = if words.is_empty() { 0.0 } else { 1.2 + words.len().to_f32() * 0.06 }
+        }
+    }
+    if !words.is_empty() { k.agent.note("says", if s.who.is_empty() { words } else { "${s.who}: $words" }) }
+    true
+}
+fn timed(words: str) -> bool { words.ends_with(".srt") || words.ends_with(".vtt") }
+/// Puts the words into the picture: a bubble over a head that is seen, else a line at the lower edge.
+fn Kit.show_words(mut k: Kit) {
+    if !k.settings.subtitles || !(k.menu == .Play || k.menu == .Title || k.menu == .Over) { return }
+    let below = ""
+    for i in 0..k.voices.says.len() {
+        let (who, now) = (k.voices.says[i].who.clone(), k.voices.says[i].now.clone())
+        if now.is_empty() { continue }
+        if k.head_of(who) is .Some(p) {
+            let far = k.stands_at().distance(p)
+            if far > EARSHOT { continue }
+            if held.signs() && k.menu == .Play && k.sees_bubble(p) {
+                k.sign_at(Sign { kind: .Says, at: p, words: now, more: who, voiced: k.voices.says[i].voice.is_some() })
+                continue
+            }
+        }
+        if !below.is_empty() { below.push("\n") }
+        below.push(if who.is_empty() { now } else { "$who: $now" })
+    }
+    k.write_below(below)
+}
+/// Whether a bubble there lies in the picture.
+fn Kit.sees_bubble(k: Kit, p: math.Vec3) -> bool {
+    let (w, h) = (k.app.w.to_f32().max(1.0), k.app.h.to_f32().max(1.0))
+    if k.pixel_of(p) is .Some(v) { v.x > 0.0 && v.x < w && v.y > 0.0 && v.y < h } else { false }
+}
+/// Words at the lower edge, as films have them.
+fn Kit.write_below(mut k: Kit, say: str) {
+    if say.is_empty() { return }
+    let (w, h, u) = (k.app.w.to_f32(), k.app.h.to_f32(), k.ui.scale)
+    let s = ui.TextStyle { size: 27.0 * u, align: .Center, outline: 0.12 }
+    let tall = k.ui.canvas.measure(say, s, w * 0.8).1
+    k.ui.canvas.text(say, w * 0.1, h - 40.0 * u - k.ui.safe.bottom * u - tall, s, w * 0.8)
+}

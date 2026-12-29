@@ -1,0 +1,613 @@
+namespace mixer
+
+// Recorded speech. What the mouth does is worked out from the sound alone, whatever the language: how loud the voice is opens the jaw, the
+// resonances of the throat tell wide lips from round ones, hiss closes the teeth, and a short dip is a consonant, with the lips shut when the
+// resonances fall towards it. The result is a `Line`, as `Talker.say` gives one. A build works it out and puts it behind the last byte of the
+// sound file, where `Mixer.add_speech` finds it; a file without it is worked through behind the pictures.
+
+/// Looks at the sound a hundred times a second.
+const LOOKS: f32 = 100.0
+/// Places on the ear's scale from 230 to 4300 Hz at which the resonances are compared.
+const PLACES: u64 = 24
+const FROM_BARK: f32 = 2.2
+const TO_BARK: f32 = 17.0
+/// The sounds whose resonances are known, by their letters in `phone`.
+const KNOWN: str = "aAueiIoUVRO"
+/// How long throats are tried against a man's: from a deep giant's to a child's.
+const THROATS: [f32; 10] = [0.76, 0.84, 0.92, 1.0, 1.08, 1.16, 1.24, 1.32, 1.40, 1.48]
+/// One look at the sound: loudness, hiss against voice and hum against the rest in decibels, the middle of the hiss in Hz, and the shape of the resonances.
+struct Look { loud: f32 = -120.0, hiss: f32 = 0.0, hum: f32 = 0.0, hz: f32 = 0.0, shape: [f32; 24] = [0.0; 24] }
+/// A recording on its way to a line.
+struct Hearing { st: Stream, x: Vec<f32> = [], size: u64, step: f32, from: u64 = 0, seen: Vec<Look> = [] }
+fn hz_at(k: u64) -> f32 {
+    let z = FROM_BARK + (TO_BARK - FROM_BARK) * k.to_f32() / (PLACES - 1).to_f32()
+    1960.0 * (z + 0.53) / (26.28 - z)
+}
+fn ramp(a: f32, b: f32, x: f32) -> f32 {
+    let u = ((x - a) / (b - a)).clamp(0.0, 1.0)
+    u * u * (3.0 - 2.0 * u)
+}
+/// Takes away how loud and how bright it is as a whole: a microphone and a mood change those, and the lips do not.
+fn level_out(mut s: [f32; 24]) {
+    let (mean, lean, all) = (0.0f32, 0.0f32, 0.0f32)
+    let mid = (PLACES - 1).to_f32() * 0.5
+    for i in 0..PLACES { mean += s[i] / PLACES.to_f32() }
+    for i in 0..PLACES {
+        lean += (i.to_f32() - mid) * s[i]
+        all += (i.to_f32() - mid) * (i.to_f32() - mid)
+    }
+    for i in 0..PLACES { s[i] = s[i] - mean - lean / all * (i.to_f32() - mid) }
+}
+/// What a known sound looks like from a throat of that length.
+fn resonance(f: (f32, f32, f32), throat: f32) -> [f32; 24] {
+    let s: [f32; 24] = [0.0; 24]
+    for i in 0..PLACES { for (fc, bw) in [(f.0, 80.0f32), (f.1, 110.0f32), (f.2, 160.0f32), (3450.0f32, 230.0f32), (4600.0f32, 300.0f32)] {
+        let c = fc * throat
+        let r = hz_at(i) / c
+        let (a, b) = (1.0 - r * r, r * bw * throat / c)
+        s[i] -= 10.0 * std.f32.log10(a * a + b * b)
+    } }
+    level_out(mut s)
+    s
+}
+fn apart(a: [f32; 24], b: [f32; 24]) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..PLACES { sum += (a[i] - b[i]) * (a[i] - b[i]) }
+    (sum / PLACES.to_f32()).sqrt()
+}
+fn Hearing.new(t: Track) -> Hearing {
+    let size: u64 = 256
+    while size.to_f32() < t.rate.to_f32() * 0.018 { size *= 2 }
+    // The first look is centred on the first sample.
+    Hearing { st: Stream.new(t, 0), x: Vec.filled(size / 2, 0.0f32), size, step: t.rate.to_f32() / LOOKS }
+}
+/// Goes on for about `most` samples; true once all is heard.
+fn Hearing.go(mut h: Hearing, t: Track, b: [u8], most: u64) -> bool {
+    let left = most
+    while h.st.pos < t.frames && left > 0 {
+        h.st.load(t, b)
+        if h.st.have == 0 || h.st.pos < h.st.base || h.st.pos >= h.st.base + h.st.have { break }
+        for i in h.st.pos - h.st.base..h.st.have { h.x.push((h.st.l[i] + h.st.r[i]) * 0.5) }
+        let n = h.st.base + h.st.have - h.st.pos
+        h.st.pos += n
+        left -= std.num.min(left, n)
+        h.look(t.rate.to_f32())
+        // A damaged file ends where the damage is.
+        if left == 0 { return h.st.pos >= t.frames && h.end(t) }
+    }
+    h.end(t)
+}
+fn Hearing.end(mut h: Hearing, t: Track) -> bool {
+    for _ in 0..h.size { h.x.push(0.0) }
+    h.st.pos = t.frames
+    h.look(t.rate.to_f32())
+    true
+}
+fn Hearing.look(mut h: Hearing, rate: f32) {
+    while true {
+        let at = (h.seen.len().to_f64() * h.step.to_f64()).to_u64() - h.from
+        if at + h.size > h.x.len() { break }
+        h.seen.push(heard(power_frame(h.x, at, h.size), rate / h.size.to_f32()))
+    }
+    let done = (h.seen.len().to_f64() * h.step.to_f64()).to_u64() - h.from
+    let gone = std.num.min(done, h.x.len())
+    h.x = h.x[gone..h.x.len()].to_vec()
+    h.from += gone
+}
+/// Reads one look off the power of the frequencies, `bin` Hz apart.
+fn heard(p: [f32], bin: f32) -> Look {
+    let q = Look {}
+    let (low, mid, high, sum) = (1.0e-12f32, 1.0e-12f32, 1.0e-12f32, 0.0f32)
+    // A hum of the mains lies below.
+    for i in (80.0 / bin).to_u64()..p.len() {
+        let f = i.to_f32() * bin
+        if f < 450.0 { low += p[i] } else if f < 3000.0 { mid += p[i] } else if f < 10000.0 { high += p[i] }
+        if f >= 1500.0 && f < 10000.0 {
+            q.hz += p[i] * f
+            sum += p[i]
+        }
+    }
+    q.loud = 10.0 * std.f32.log10(low + mid + high)
+    q.hiss = 10.0 * std.f32.log10(high / (low + mid))
+    q.hum = 10.0 * std.f32.log10(low / (mid + high))
+    q.hz /= std.f32.max(sum, 1.0e-12)
+    // Linear prediction from the part of the spectrum that holds the resonances (Makhoul 1975): no need to change the rate first.
+    let n = std.num.min((5000.0 / bin).to_u64(), p.len() - 1)
+    let r: [f32; 11] = [0.0; 11]
+    for i in 1..n + 1 {
+        let u = i.to_f32() / n.to_f32()
+        // Lifts what the voice loses towards the top.
+        let w = p[i] * (0.02 + u * u)
+        let c = (u * std.f32.PI).cos()
+        // Cosines of the multiples, each from the two before.
+        let (a, d) = (1.0f32, c)
+        r[0] = r[0] + w
+        for k in 1..11u64 {
+            r[k] = r[k] + w * d
+            let next = 2.0 * c * d - a
+            a = d
+            d = next
+        }
+    }
+    if r[0] <= 0.0 { return q }
+    r[0] = r[0] * 1.0005
+    let a: [f32; 11] = [0.0; 11]
+    a[0] = 1.0
+    let e = r[0]
+    for i in 1..11u64 {
+        let k = r[i]
+        for j in 1..i { k += a[j] * r[i - j] }
+        k = -k / e
+        let old = a
+        for j in 1..i { a[j] = old[j] + k * old[i - j] }
+        a[i] = k
+        e *= 1.0 - k * k
+        if e <= 0.0 { return q }
+    }
+    for i in 0..PLACES {
+        let c = (hz_at(i) / (n.to_f32() * bin) * std.f32.PI).clamp(0.0, std.f32.PI)
+        let (re, im) = (0.0f32, 0.0f32)
+        for j in 0..11u64 {
+            let (s, o) = std.f32.sin_cos(c * j.to_f32())
+            re += a[j] * o
+            im += a[j] * s
+        }
+        q.shape[i] = -10.0 * std.f32.log10(std.f32.max(re * re + im * im, 1.0e-9))
+    }
+    level_out(mut q.shape)
+    q
+}
+/// The value below which `share` of them lie.
+fn share_of(x: [f32], share: f32) -> f32 {
+    if x.is_empty() { return 0.0 }
+    let y = x.to_vec()
+    y.sort_by { a, b => if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal } }
+    y[((y.len() - 1).to_f32() * share).to_u64()]
+}
+/// What was heard, as a line without words.
+fn Hearing.line(h: Hearing) -> Line {
+    let (seen, n) = (h.seen.view_of(), h.seen.len())
+    let out = Line { clip: Clip {} }
+    let over: Vec<f32> = [q.loud for q in seen if q.loud > -75.0]
+    if over.is_empty() { return out }
+    let top = share_of(over, 0.92)
+    // Under a noisy recording lies a floor that is no speech.
+    let gate = std.f32.max(-32.0, std.f32.min(share_of(over, 0.05) - top + 6.0, -16.0))
+    let kinds = [phone(KNOWN.byte(i)) for i in 0..KNOWN.len()]
+    // The throat that explains the clearest looks best.
+    let clear = [i for i in 0..n if seen[i].loud - top > -10.0 && seen[i].hiss < -8.0]
+    let (throat, best) = (1.0f32, std.f32.INFINITY)
+    let every = std.num.max(clear.len() / 200, 1u64)
+    for t in THROATS {
+        let shapes = [resonance(p.f, t) for p in kinds]
+        // Far ones have to be better by something.
+        let sum = 0.25 * (t - 1.08).abs() * clear.len().to_f32() / every.to_f32()
+        for j in 0..clear.len() { if j % every == 0 {
+            let near = std.f32.INFINITY
+            for s in shapes { near = std.f32.min(near, apart(s, seen[clear[j]].shape)) }
+            sum += near
+        } }
+        if sum < best {
+            best = sum
+            throat = t
+        }
+    }
+    let shapes = [resonance(p.f, throat) for p in kinds]
+    // How the mouth stands in each look, and the second resonance as a man would have it.
+    let (m, second): (Vec<Mouth>, Vec<f32>) = (Vec.filled(n, Mouth {}), Vec.filled(n, 1500.0f32))
+    for i in 0..n {
+        let q = seen[i]
+        let rel = q.loud - top
+        if rel < gate { continue }
+        if q.hiss > -1.0 {
+            // Hiss: s has it far up; sh lower and with round lips; a weak one is f or th, at the teeth.
+            let (deep, weak) = (ramp(5200.0, 3900.0, q.hz), ramp(-14.0, -26.0, rel))
+            m[i] = Mouth { open: 0.13 + 0.07 * deep, wide: 0.45 * (1.0 - deep) * (1.0 - 0.5 * weak), round: 0.55 * deep * (1.0 - weak), press: 0.4 * weak }
+            continue
+        }
+        let near: Vec<f32> = [apart(s, q.shape) for s in shapes]
+        let low = std.f32.INFINITY
+        for x in near { low = std.f32.min(low, x) }
+        let (all, a, f2) = (0.0f32, Mouth {}, 0.0f32)
+        for k in 0..near.len() {
+            let w = std.f32.exp((low - near[k]) * 1.1)
+            let p = kinds[k].mouth
+            all += w
+            a = Mouth { open: a.open + w * p.open, wide: a.wide + w * p.wide, round: a.round + w * p.round }
+            f2 += w * kinds[k].f.1
+        }
+        let (loud, lips) = (0.25 + 0.75 * ramp(-24.0, -5.0, rel), ramp(gate, gate + 10.0, rel) / all)
+        m[i] = Mouth { open: a.open / all * loud, wide: a.wide * lips, round: a.round * lips }
+        second[i] = f2 / all
+    }
+    consonants(seen, second, top, gate, mut m)
+    out.beats = syllables(seen, top, gate)
+    out.mouths = keys(eased(m))
+    out
+}
+/// Finds the short dips between two louder places and shuts the lips or nearly shuts the teeth in them.
+fn consonants(seen: [Look], second: [f32], top: f32, gate: f32, mut m: Vec<Mouth>) {
+    let n = seen.len()
+    let dips: Vec<bool> = Vec.filled(n, false)
+    // A deep voice beats more slowly than we look: the louder of two neighbours stands for both.
+    let loud = [std.f32.max(seen[i].loud, std.f32.min(if i > 0 { seen[i - 1].loud } else { -120.0 }, if i + 1 < n { seen[i + 1].loud } else { -120.0 })) for i in 0..n]
+    for i in 0..n {
+        let (a, b) = (-120.0f32, -120.0f32)
+        for k in 1..13u64 {
+            if i >= k { a = std.f32.max(a, loud[i - k]) }
+            if i + k < n { b = std.f32.max(b, loud[i + k]) }
+        }
+        let (rel, both) = (loud[i] - top, std.f32.min(a, b) - top)
+        let deep = both - rel
+        // The hum of m, n and ng hardly dips, but nothing is left of it above 450 Hz.
+        dips[i] = both > gate + 8.0 && (seen[i].hiss < -1.0 || rel < gate) && (deep > 12.0 || deep > 3.5 && seen[i].hum > 9.0)
+    }
+    let i: u64 = 0
+    while i < n {
+        if !dips[i] {
+            i += 1
+            continue
+        }
+        let from = i
+        while i < n && dips[i] { i += 1 }
+        if i - from < 3 || i - from > 18 { continue }
+        let shut = lips_meet(seen, second, from, i, top, gate)
+        for k in from..i {
+            // What is left of the vowel shows through teeth that do not quite meet.
+            m[k] = Mouth { open: 0.16 * (1.0 - shut), wide: std.f32.max(m[k].wide, 0.3) * (1.0 - shut), round: m[k].round * (1.0 - 0.5 * shut), press: shut }
+        }
+    }
+}
+/// How surely the dip from look `from` to `to` is an m, b or p, 0..1. The second resonance runs towards a place that belongs to each consonant (Sussman and
+/// others 1991, locus equations), and what bursts out after it is dull from the lips and sharp from the tongue.
+fn lips_meet(seen: [Look], second: [f32], from: u64, to: u64, top: f32, gate: f32) -> f32 {
+    let n = seen.len()
+    let (sum, sides) = (0.0f32, 0.0f32)
+    for side in 0..2u64 {
+        let (edge, core, e, c) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        for k in 0..10u64 {
+            let j = if side == 0 { from.to_i64() - 1 - k.to_i64() } else { (to + k).to_i64() }
+            if j < 0 || j >= n.to_i64() { break }
+            let q = seen[j.to_u64()]
+            if q.loud - top < gate + 4.0 || q.hiss > -4.0 { continue }
+            if k < 3 {
+                edge += second[j.to_u64()]
+                e += 1.0
+            } else if k > 4 {
+                core += second[j.to_u64()]
+                c += 1.0
+            }
+        }
+        if e == 0.0 || c == 0.0 { continue }
+        edge /= e
+        core /= c
+        let lips = (edge - 0.87 * core - 106.0).abs()
+        let tongue = std.f32.min((edge - 0.43 * core - 1073.0).abs(), (edge - 0.75 * core - 640.0).abs())
+        sum += ((tongue - lips) / 160.0).clamp(-1.0, 1.0)
+        sides += 1.0
+    }
+    if sides > 0.0 { sum /= sides }
+    // The burst: the brightest of the three looks after the dip.
+    let sharp: f32 = -40.0
+    for k in 0..3u64 { if to + k < n { sharp = std.f32.max(sharp, seen[to + k].hiss) } }
+    sum -= ramp(-16.0, -4.0, sharp) * 1.3
+    // Shut lips let nothing out but the hum.
+    let hum: f32 = 0.0
+    for k in from..to { hum += seen[k].hum / (to - from).to_f32() }
+    sum += 0.1 * ramp(6.0, 16.0, hum)
+    ramp(-0.2, 0.5, sum)
+}
+/// One for each hill of loudness in which there is a voice.
+fn syllables(seen: [Look], top: f32, gate: f32) -> Vec<Beat> {
+    let n = seen.len()
+    let v: Vec<f32> = Vec.filled(n, gate)
+    for i in 0..n {
+        let (s, w) = (0.0f32, 0.0f32)
+        for k in 0..9u64 { if i + k >= 4 && i + k - 4 < n {
+            let q = seen[i + k - 4]
+            let g = 5.0 - (k.to_f32() - 4.0).abs()
+            s += g * (if q.hiss > -3.0 { gate } else { std.f32.max(q.loud - top, gate) })
+            w += g
+        } }
+        v[i] = s / w
+    }
+    let out: Vec<Beat> = []
+    let (low, high, peak) = (gate, gate - 1.0, 0u64)
+    let (from, up) = (0u64, true)
+    for i in 0..n {
+        if up {
+            if v[i] > high {
+                high = v[i]
+                peak = i
+            } else if v[i] < high - 3.0 || i + 1 == n && high > low + 3.0 {
+                if high > gate + 6.0 && high > low + 3.0 { out.push(Beat { t: from.to_f32() / LOOKS, end: i.to_f32() / LOOKS, stress: ramp(-14.0, 0.0, high) * 0.8 + 0.1 }) }
+                up = false
+                low = v[i]
+            }
+            if v[i] <= gate + 1.0 { from = i }
+        } else if v[i] <= low {
+            // In a pause this goes on to its end, where the next one begins.
+            low = v[i]
+            from = i
+        } else if v[i] > low + 3.0 {
+            up = true
+            high = v[i]
+            peak = i
+        }
+    }
+    // Each ends where the next begins, unless there is a pause.
+    for k in 1..out.len() { if out[k].t - out[k - 1].end < 0.12 { out[k - 1].end = out[k].t } }
+    out
+}
+/// Lips are slow and begin before the sound does; shut ones stay shut for as long as they are.
+fn eased(m: [Mouth]) -> Vec<Mouth> {
+    let n = m.len()
+    let out: Vec<Mouth> = Vec.filled(n, Mouth {})
+    for i in 0..n {
+        let (a, w, v) = (Mouth {}, 0.0f32, 0.0f32)
+        for k in 0..13u64 {
+            // Looks from 40 ms before to 80 ms after.
+            let j = i.to_i64() + k.to_i64() - 4
+            let g = if j < 0 || j >= n.to_i64() { Mouth {} } else { m[j.to_u64()] }
+            let (slow, fast) = (7.0 - (k.to_f32() - 6.0).abs(), std.f32.max(4.0 - (k.to_f32() - 6.0).abs(), 0.0))
+            a = Mouth { open: a.open + fast * g.open, wide: a.wide + slow * g.wide, round: a.round + slow * g.round, press: std.f32.max(a.press, g.press * ramp(0.0, 3.0, fast)) }
+            w += slow
+            v += fast
+        }
+        out[i] = Mouth { open: a.open / v * (1.0 - a.press), wide: a.wide / w, round: a.round / w, press: a.press }
+    }
+    out
+}
+fn far_off(a: Mouth, b: Mouth) -> f32 { std.f32.max(std.f32.max((a.open - b.open).abs(), (a.press - b.press).abs()), std.f32.max((a.wide - b.wide).abs(), (a.round - b.round).abs())) }
+/// As few moments as say the same: between two of them `Line.mouth` finds the way within a twelfth.
+fn keys(m: [Mouth]) -> Vec<(f32, Mouth)> {
+    let n = m.len()
+    if n == 0 { return [] }
+    let kept: Vec<bool> = Vec.filled(n, false)
+    kept[0] = true
+    kept[n - 1] = true
+    let todo: Vec<(u64, u64)> = []
+    // Long stretches are cut first, for a key may stand no more than 2.5 s after the one before it.
+    let i: u64 = 0
+    while i + 1 < n {
+        let j = std.num.min(i + 250, n - 1)
+        kept[j] = true
+        todo.push((i, j))
+        i = j
+    }
+    while !todo.is_empty() {
+        let (a, b) = todo.pop() ?? (0u64, 0u64)
+        let (worst, at) = (0.083f32, 0u64)
+        for k in a + 1..b {
+            let d = far_off(between(m[a], m[b], (k - a).to_f32() / (b - a).to_f32()), m[k])
+            if d > worst {
+                worst = d
+                at = k
+            }
+        }
+        if at > 0 {
+            kept[at] = true
+            todo.push((a, at))
+            todo.push((at, b))
+        }
+    }
+    [(k.to_f32() / LOOKS, m[k]) for k in 0..n if kept[k]]
+}
+
+// ---- Words
+
+/// Gives a line that was heard the words of its text: when each is said follows from its length and from the pauses. The first sounds of a word come true to
+/// about a quarter of a second, for nobody has listened to what is said.
+pub fn Line.tell(mut l: Line, text: str) {
+    l.bytes = text.len()
+    let words = read_out(text)
+    if words.is_empty() || l.beats.is_empty() { return }
+    let whole: f32 = 0.0
+    for w in words { whole += w.sounds.len().to_f32() + 1.0 }
+    let spoken: f32 = 0.0
+    for b in l.beats { spoken += b.end - b.t }
+    let pace = spoken / whole
+    let (k, t) = (0u64, l.beats[0].t)
+    l.words = []
+    for w in words {
+        let (left, from) = ((w.sounds.len().to_f32() + 1.0) * pace, t)
+        while left > l.beats[k].end - t && k + 1 < l.beats.len() {
+            let room = l.beats[k].end - t
+            left -= room
+            k += 1
+            // A word that begins less than a third of itself before a pause belongs behind it.
+            if from == t && room < 0.02 || l.beats[k].t - l.beats[k - 1].end > 0.12 && l.beats[k - 1].end - from < (w.sounds.len().to_f32() + 1.0) * pace * 0.34 { from = l.beats[k].t }
+            t = l.beats[k].t
+        }
+        t = std.f32.min(t + left, l.beats[k].end)
+        l.words.push(Word { from: w.from, to: w.to, t: from, end: std.f32.max(t, from + 0.02) })
+        // Behind the end of a sentence the voice rests: what comes next begins after the next pause, if that is near.
+        if w.end != .None { for j in k..std.num.min(k + 3, l.beats.len() - 1) { if l.beats[j + 1].t - l.beats[j].end > 0.12 {
+            k = j + 1
+            t = l.beats[k].t
+            break
+        } } }
+    }
+}
+/// The part of `text` that is said at `t`, for a subtitle: whole sentences of up to `most` bytes together, a longer one cut at a comma or else between two words. `text` is the one given to `tell` or `say`.
+pub fn Line.part(l: Line, text: str, t: f32, most: u64) -> (u64, u64) {
+    let (from, to) = (0u64, 0u64)
+    while to < text.len() {
+        from = to
+        while from < text.len() && (text.byte(from) == ' ' || text.byte(from) == '\n') { from += 1 }
+        to = cut_at(text, from, most)
+        // Shown until the first word of what follows.
+        let next = l.words.find_index { w => w.from >= to }
+        if next is .Some(k) { if l.words[k].t > t { break } } else { break }
+    }
+    (from, to)
+}
+fn cut_at(text: str, from: u64, most: u64) -> u64 {
+    if text.len() - from <= most { return text.len() }
+    let (stop, comma, space) = (0u64, 0u64, 0u64)
+    for i in from + 1..from + most {
+        let (a, b) = (text.byte(i - 1), text.byte(i))
+        if b != ' ' && b != '\n' { continue }
+        space = i
+        if a == '.' || a == '!' || a == '?' { stop = i } else if a == ',' || a == ';' || a == ':' { comma = i }
+    }
+    if stop > 0 { stop } else if comma > from + most / 3 { comma } else if space > 0 { space } else { text.floor_char_boundary(from + most) }
+}
+
+// ---- Lips behind the sound
+
+const MARK: str = "BONESLIP"
+/// A recording with its lips behind it, for a build: WAV, QOA or Ogg Vorbis in, the same out, a hundred bytes longer for each second. One that has some keeps them.
+pub fn lipped(name: str, b: [u8]) -> Result<Vec<u8>, str> {
+    let out = b.to_vec()
+    if behind(b) is .Some(_) { return .Ok(move out) }
+    let q = Track.open(name, b)
+    if q is .Err(e) { return .Err(e.clone()) }
+    let .Ok(t) = move q else { return .Err(name.clone()) }
+    let h = Hearing.new(t)
+    while !h.go(t, b, std.u64.MAX) {}
+    let l = h.line()
+    let w = std.bytes.Bytes.with_capacity(l.mouths.len() * 5 + l.beats.len() * 6 + 32)
+    w.push_u32_le(l.mouths.len().to_u32())
+    let last: u32 = 0
+    for (t, m) in l.mouths {
+        let at = (t * LOOKS).round().to_u32()
+        w.push_byte((at - last).to_u8())
+        last = at
+        for x in [m.open, m.wide, m.round, m.press] { w.push_byte((x.clamp(0.0, 1.0) * 255.0).round().to_u8()) }
+    }
+    w.push_u32_le(l.beats.len().to_u32())
+    for q in l.beats {
+        w.push_u32_le((q.t * LOOKS).round().to_u32())
+        w.push_byte(std.num.min(((q.end - q.t) * LOOKS).round().to_u32(), 255).to_u8())
+        w.push_byte((q.stress * 255.0).to_u8())
+    }
+    let n = w.len()
+    w.push_u32_le(n.to_u32())
+    w.push_str(MARK)
+    for x in w.view_of() { out.push(x) }
+    .Ok(move out)
+}
+/// The lips behind a recording, and where the sound ends.
+fn behind(b: [u8]) -> Option<(Line, u64)> {
+    let end = b.len()
+    if end < 20 || !tag(b, end - 8, MARK[0..4]) || !tag(b, end - 4, MARK[4..8]) { return .None }
+    let n = le32(b, end - 12).to_u64()
+    if n + 12 > end || n < 8 { return .None }
+    let (from, stop) = (end - 12 - n, end - 12)
+    let l = Line { clip: Clip {} }
+    let count = le32(b, from).to_u64()
+    if from + 8 + count * 5 > stop { return .None }
+    let (at, p) = (0u32, from + 4)
+    for _ in 0..count {
+        at += b[p].to_u32()
+        let of: [f32; 4] = [b[p + 1].to_f32() / 255.0, b[p + 2].to_f32() / 255.0, b[p + 3].to_f32() / 255.0, b[p + 4].to_f32() / 255.0]
+        l.mouths.push((at.to_f32() / LOOKS, Mouth { open: of[0], wide: of[1], round: of[2], press: of[3] }))
+        p += 5
+    }
+    let more = le32(b, p).to_u64()
+    p += 4
+    if p + more * 6 > stop { return .None }
+    for _ in 0..more {
+        let t = le32(b, p).to_f32() / LOOKS
+        l.beats.push(Beat { t, end: t + b[p + 4].to_f32() / LOOKS, stress: b[p + 5].to_f32() / 255.0 })
+        p += 6
+    }
+    .Some((move l, from))
+}
+
+// ---- In the mixer
+
+/// What the mixer keeps of a recording beside its sound.
+struct Told { line: Line, text: str = "", hearing: Vec<Hearing> = [] }
+/// Keeps recorded speech, squeezed as the file is, and decodes it only as it plays. It has a mouth: `line` and `mouth`. A file that comes from a build brings its lips along; else they are worked
+/// out behind the pictures, or at once when somebody asks for `line`.
+pub fn Mixer.add_speech(mut m: Mixer, name: str, move bytes: Vec<u8>) -> Result<Sound, str> {
+    let known: Vec<Line> = []
+    if behind(bytes) is .Some((l, end)) {
+        known.push(l)
+        bytes.truncate(end)
+    }
+    let r = m.add_stream(name, move bytes)
+    if r is .Ok(s) {
+        let k = s.id.to_u64()
+        let ready = known.pop() ?? Line { clip: Clip {} }
+        let hearing: Vec<Hearing> = if ready.mouths.is_empty() { [Hearing.new(m.sounds[k].track)] } else { [] }
+        m.sounds[k].told = [Told { line: move ready, hearing }]
+        if !m.sounds[k].told[0].hearing.is_empty() { m.listens.push(k) }
+    }
+    r
+}
+/// Goes on with the recording that came first; false when there is none.
+fn Mixer.hear_on(mut m: Mixer, most: u64) -> bool {
+    if m.listens.is_empty() { return false }
+    let k = m.listens[0]
+    if m.listen_to(k, most) { m.listens = [i for i in m.listens if i != k] }
+    true
+}
+fn Mixer.listen_to(mut m: Mixer, k: u64, most: u64) -> bool {
+    let h = m.sounds[k].told[0].hearing.pop() catch { NotFound => return true }
+    // Looking costs about eight times what decoding does.
+    if !h.go(m.sounds[k].track, m.sounds[k].bytes, std.num.max(most / 8, 1u64)) {
+        m.sounds[k].told[0].hearing.push(move h)
+        return false
+    }
+    m.sounds[k].told[0].line = h.line()
+    let text = m.sounds[k].told[0].text.clone()
+    if !text.is_empty() { m.sounds[k].told[0].line.tell(text) }
+    true
+}
+/// The words of a recording, as they are written: then its `line` knows when each is said.
+pub fn Mixer.tell(mut m: Mixer, s: Sound, text: str) {
+    let k = s.id.to_u64()
+    if k >= m.sounds.len() || m.sounds[k].told.is_empty() { return }
+    m.sounds[k].told[0].text = text.clone()
+    m.sounds[k].told[0].line.tell(text)
+}
+/// All that is known of a recording: mouth, syllables, words. Works it out now if it is not there yet, a few milliseconds for each second of speech.
+pub fn Mixer.line(mut m: Mixer, s: Sound) -> Option<Line> {
+    let k = s.id.to_u64()
+    if k >= m.sounds.len() || m.sounds[k].told.is_empty() { return .None }
+    if !m.sounds[k].told[0].hearing.is_empty() { while !m.listen_to(k, std.u64.MAX) {} }
+    let l = m.sounds[k].told[0].line
+    .Some(Line { clip: Clip {}, words: l.words.clone(), beats: l.beats.clone(), mouths: l.mouths.clone(), bytes: l.bytes })
+}
+/// How long a sound is, in seconds; 0 for one that is still to be made.
+pub fn Mixer.seconds(m: Mixer, s: Sound) -> f32 { if s.id.to_u64() < m.sounds.len() { m.sounds[s.id.to_u64()].frames.to_f32() / std.num.max(m.sounds[s.id.to_u64()].rate, 1u32).to_f32() } else { 0.0 } }
+/// Which second of its sound a voice is at for whoever listens: what lies ready for the loudspeakers has not been heard yet. -1 once it is over. For clips and streams.
+pub fn Mixer.at(m: Mixer, v: Voice) -> f32 {
+    if !m.valid(v) { return -1.0 }
+    let s = m.slots[v.slot.to_u64()]
+    if s.source != .Clip && s.source != .Stream { return -1.0 }
+    let late = if s.start > m.now { 0.0 } else { std.f32.min(m.lead.to_f32(), (m.now - s.start).to_f32()) / SR * s.pitch }
+    let t = if s.source == .Stream { m.streams[s.index].pos.to_f32() / m.streams[s.index].rate } else { (s.pos >> 16).to_f32() / 65536.0 / m.sounds[s.index].rate.to_f32() }
+    std.f32.max(t - late, 0.0)
+}
+/// How the mouth of a recording stands at what is heard of it now; closed for anything else.
+pub fn Mixer.mouth(mut m: Mixer, v: Voice) -> Mouth {
+    let .Some(k) = m.told_by(v) else { return Mouth {} }
+    // A tool hears the same in every run, so nothing comes late there.
+    if !m.patient && !m.sounds[k].told[0].hearing.is_empty() { while !m.listen_to(k, std.u64.MAX) {} }
+    m.sounds[k].told[0].line.mouth(m.at(v))
+}
+/// Says a recording once: its memory is used again for later ones, so a game may have thousands. `text` is what is said, or "".
+pub fn Mixer.say(mut m: Mixer, name: str, move bytes: Vec<u8>, text: str, p: Play) -> Result<Voice, str> {
+    let r = m.add_speech(name, move bytes)
+    if r is .Err(e) { return .Err(e.clone()) }
+    let s = m.only_once(r.ok() ?? Sound {})
+    m.tell(s, text)
+    .Ok(m.play(s, p))
+}
+/// The recording that a voice says.
+fn Mixer.told_by(m: Mixer, v: Voice) -> Option<u64> {
+    if !m.valid(v) || m.slots[v.slot.to_u64()].source != .Stream { return .None }
+    let k = m.streams[m.slots[v.slot.to_u64()].index].sound
+    if m.sounds[k].told.is_empty() { .None } else { .Some(k) }
+}
+/// The part of its text that a voice says now, see `Line.part`.
+pub fn Mixer.part(m: Mixer, v: Voice, most: u64) -> str {
+    let .Some(k) = m.told_by(v) else { return "" }
+    let text = m.sounds[k].told[0].text
+    let (from, to) = m.sounds[k].told[0].line.part(text, m.at(v), most)
+    text[from..to]
+}

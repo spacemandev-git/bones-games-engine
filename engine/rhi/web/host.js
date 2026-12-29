@@ -41,10 +41,21 @@ const PACKED = null
 // The game's file is linked for several threads, and runs on one just as well. tools/build-web.sh writes false here for a game without parallel work.
 const THREADS = true
 const NO_LINK = ''
+// Anybody can write a link. So a build for players (one without the tool link) takes from the address only how the game looks and runs here, an invitation, and what the game names itself: `web_settings` in its
+// package, which tools/build-web.sh writes down here. Never a script, a server or a key: with those a link would play the game for whoever clicks it. On this machine's own address, where games are made
+// and tested, all of it counts; what players could not say is named there. The page has the first word: `<meta name="bones-set" content="REALM_URL=wss://…">`, a line for each setting, which no address changes.
+const NAMED = ''
+const FREE = 'gpu LANG_CODE BONES_GPU BONES_SIZE BONES_QUALITY BONES_LIGHT BONES_STYLE BONES_WORKER BONES_THREADS BONES_PROFILE BONES_OVERLAY BONES_KEPT BONES_BUNDLES BONES_WHOLE BONES_EARLY BONES_ONE_SAMPLE BONES_LEAN BONES_GRAFTS BONES_INVITE BONES_ANSWER BONES_NET BONES_ROOM'
+export const addressed = (at = location, meta = document.querySelectorAll('meta[name=bones-set]')) => { const q = new URLSearchParams(at.search)
+  if (NO_LINK) { if (q.has('BONES_LINK')) { console.warn(NO_LINK); q.delete('BONES_LINK') }
+    const own = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(at.hostname), free = `${FREE} ${NAMED}`.split(' '), not = [...new Set(q.keys())].filter(k => !free.includes(k)); if (!own) for (const k of not) q.delete(k)
+    const said = not.filter(k => /^[A-Z][A-Z0-9_]*$/.test(k)); if (said.length) console.info(`[bones] ${said.join(', ')} in the address ${own ? 'would count for no player: only on this machine' : 'does not count: anybody can write a link'}. A game names what a link may say (web_settings in its package.blood), and a page says the rest itself (<meta name="bones-set">)`) }
+  for (const m of meta) { const [, k, v] = /^\s*(\w+)\s*=\s*(.*?)\s*$/s.exec(m.content) ?? []; if (k) q.set(k, v); else console.warn(`[bones] <meta name="bones-set" content="${m.content}"> should look like NAME=value`) }
+  return q }
 // How many helper threads to use: none when the page may not share memory. BONES_THREADS=n in the address asks for n threads in all.
 // A game in this tab stopped on a memory that cannot grow (`fixed` in `threaded`).
 const FULL = 'bones~full '; let solo = false; try { solo = !!sessionStorage[FULL + location.pathname] } catch { }
-export const helpers = (ask = new URLSearchParams(location.search)) => { if (!THREADS || solo || !globalThis.crossOriginIsolated || typeof Worker === 'undefined') return 0; const n = +(ask.get('BONES_THREADS') || NaN)
+export const helpers = (ask = addressed()) => { if (!THREADS || solo || !globalThis.crossOriginIsolated || typeof Worker === 'undefined') return 0; const n = +(ask.get('BONES_THREADS') || NaN)
   // One core is left for the browser's own work, or a helper that waits for a core would hold up the frame. Seven gained little over three.
   return Number.isInteger(n) ? Math.min(15, Math.max(0, n - 1)) : Math.max(0, Math.min(3, (navigator.hardwareConcurrency || 1) - 2)) }
 // A helper runs the page's own module on the page's own memory, with a stack and thread-local data of its own. Its life is one call. What stops it, it
@@ -98,9 +109,61 @@ const capped = (v, cap) => { const k = cap / Math.min(...v); return cap && k < 1
 // A quick mouse moves a thousand times in a second: moves that follow each other become one, with its place and the sum of the ways.
 const gather = (l, e) => { const m = l.length, p = l[m - 2]; if (p?.[0] === 3 && l[m - 1][0] === 4) { if (e[0] === 3) { l[m - 2] = e; return } if (e[0] === 4) { const q = l[m - 1]; for (const i of [2, 3]) q[i] = U(F(q[i]) + F(e[i])); return } } l.push(e) }
 const CARD = /^1 ([\w+/-]{4,256}) ([\w+/-]{22,256}) ([0-9a-f]{64})$/ // the first line of what one side of a direct line tells the other
+// For players who hear the screen: what the interface of the game says (`ui.Ui.tells`) as elements of the page over the canvas, which nobody sees and no mouse meets. No page can ask whether a
+// reader is there, so they are there for everybody, made and changed only when the text of a part changes. What a reader does with one goes to the game as event 19: 1 the focus, 2 a press, 3 a
+// value, 4 new words. `ui.Role` has the parts; a line is: role, number, flags, box in pixels, value, step or count, name, words.
+const ROLES = { heading: 'heading', button: 'button', switch: 'switch', tab: 'tab', row: 'option', meter: 'meter', picture: 'img', dialog: 'dialog' }, HOLDS = { tab: 'tablist', row: 'listbox' }, WORDS = { field: 'text', secret: 'password' }
+export const reader = (canvas, ev, { finger, field, wake }) => {
+  const put = (role, css = '') => { const e = document.createElement('div'); if (role) e.setAttribute('role', role); e.style.cssText = css; return e }, attr = (e, k, v) => { if (v === null) e.removeAttribute(k); else if (e.getAttribute(k) !== String(v)) e.setAttribute(k, v) }
+  const root = put('', 'position:absolute;overflow:hidden;contain:strict;opacity:0;pointer-events:none;user-select:none;-webkit-user-select:none;white-space:nowrap'), spots = 'position:absolute;margin:0;padding:0;border:0;overflow:hidden;'
+  // Two places whose words a reader says when they change: one waits for the end of its sentence, one does not. They never move, or some readers miss them.
+  const news = ['polite', 'assertive'].map(how => { const e = put(how === 'polite' ? 'status' : 'alert', spots + 'width:1px;height:1px'); e.setAttribute('aria-live', how); root.append(e); return { e, words: [], t: 0 } }), body = put('', 'position:absolute;inset:0'); root.append(body)
+  if (!canvas.hasAttribute('role')) canvas.setAttribute('role', 'application'); if (!canvas.hasAttribute('aria-label')) canvas.setAttribute('aria-label', document.title || 'Game'); canvas.after(root)
+  let parts = new Map(), W = 1, H = 1, known = false, at = 0, mine = null, wrote = 0; const sent = new Map()
+  const send = (p, what, v = 0) => { if (!known) { known = true; ev(19); canvas.tabIndex = -1; canvas.style.outline = 'none'; for (const q of parts.values()) reach(q) } wake(); if (p) ev(19, p.id, what, v) }
+  // A finger that explores finds only what it can meet. Before a reader is known the canvas gets every touch.
+  const reach = p => { if (known && finger() && p.acts) p.e.style.pointerEvents = 'auto' }
+  const focus = e => { mine = e; e.focus({ preventScroll: true }) }, whose = e => { for (; e && e !== root; e = e.parentNode) if (e.bones) return e.bones }
+  root.addEventListener('focusin', e => { const p = whose(e.target); if (!p || e.target === mine) return; mine = null; if (p.acts) sent.set(p.id, performance.now()); send(p.acts && p, 1) })
+  root.addEventListener('click', e => { const p = whose(e.target); if (!p) return; sent.clear(); if (p.range) return send(p, 1); if (p.acts) return send(p, 2)
+    send(); const [x, y] = [p.x + p.w / 2, p.y + p.h / 2]; ev(3, 0, x, y); ev(5, 1, x, y); ev(6, 1, x, y) })
+  root.addEventListener('input', e => { const p = whose(e.target); if (!p) return
+    // One step is a step of the game's own, from where it stands, and not to the next line of a grid that begins at 0.
+    if (p.range) { const v = +e.target.value, d = v - p.at; return send(p, 3, p.role === 'slider' && Math.abs(d) < p.of * 1.6 ? Math.min(1, Math.max(0, p.at + Math.sign(d) * p.of)) : v) }
+    if (e.isComposing) return; wrote = performance.now(); send(p, 4); const t = [...e.target.value].slice(0, 1000); if (!t.length) { ev(1, 42); ev(2, 42) } for (const c of t) ev(14, c.codePointAt(0)) }); root.addEventListener('compositionend', e => e.target.dispatchEvent(new Event('input', { bubbles: true })))
+  // In a field of the page the browser moves the cursor and takes the letters. What leaves the field is the game's.
+  root.addEventListener('keydown', e => { if (WORDS[whose(e.target)?.role] && !['Tab', 'Enter', 'Escape', 'ArrowUp', 'ArrowDown'].includes(e.key)) e.stopPropagation(); else if (e.key === 'Enter' && !e.code) { ev(1, 40); ev(2, 40) } })
+  const make = (id, role) => { const range = role === 'slider' || role === 'choice', words = WORDS[role], e = range || words ? document.createElement('input') : put(ROLES[role] ?? '', spots); if (range) e.type = 'range'; if (words) { e.type = words; e.autocomplete = 'off'; e.spellcheck = false }
+    e.style.cssText = spots + (words ? 'user-select:text;-webkit-user-select:text' : ''); const p = { id, role, range, words, e, acts: !['text', 'heading', 'meter', 'picture', 'dialog'].includes(role) }; e.bones = p; if (p.acts || role === 'dialog') e.tabIndex = -1; if (role === 'heading') e.setAttribute('aria-level', 2); reach(p); return p }
+  const fill = (p, flags, box, name, words) => { const { e, role } = p, on = flags.includes('+'); [p.x, p.y, p.w, p.h] = box.map(Number)
+    if (role === 'dialog') { e.style.inset = 0; return attr(e, 'aria-label', name) } for (const [k, v, all] of [['left', p.x, W], ['top', p.y, H], ['width', p.w, W], ['height', p.h, H]]) e.style[k] = v / all * 100 + '%'
+    attr(e, 'aria-disabled', flags.includes('-') ? true : null)
+    if (p.range) { e.min = 0; e.max = role === 'slider' ? 1 : Math.max(p.of - 1, 0); e.step = role === 'slider' ? p.of || 0.05 : 1; e.value = p.at; attr(e, 'aria-label', name); return attr(e, 'aria-valuetext', words || null) }
+    if (p.words) { attr(e, 'aria-label', name); if (role === 'field' && e.value !== words && !(document.activeElement === e && performance.now() - wrote < 1000)) e.value = words; return }
+    if (role === 'meter') { attr(e, 'aria-label', name); attr(e, 'aria-valuemin', 0); attr(e, 'aria-valuemax', 1); attr(e, 'aria-valuenow', p.at); return attr(e, 'aria-valuetext', words || null) }
+    if (role === 'picture') return attr(e, 'aria-label', name); if (role === 'switch') attr(e, 'aria-checked', on); if (HOLDS[role]) attr(e, 'aria-selected', on); if (role === 'button') attr(e, 'aria-pressed', on || null)
+    const t = words && name ? name + ', ' + words : name || words; if (e.textContent !== t) e.textContent = t }
+  const show = lines => { const [, w, h, lang] = lines[0]; const all = w !== W || h !== H; W = w; H = h; attr(root, 'lang', lang || null); for (const [k, v] of [['left', canvas.offsetLeft], ['top', canvas.offsetTop], ['width', canvas.offsetWidth], ['height', canvas.offsetHeight]]) if (root.style[k] !== v + 'px') root.style[k] = v + 'px'
+    const now = new Map(), next = new Map(), was = document.activeElement, inside = root.contains(was); let to = 0, dialog = null
+    // `next` has for every box where its next part belongs. Tabs and rows that follow each other share a box, as a reader wants it.
+    const add = (into, e) => { const n = next.has(into) ? next.get(into) : into.firstChild; if (n === e) next.set(into, e.nextSibling); else { into.insertBefore(e, n); next.set(into, n) } }; let hold = null
+    for (const l of lines.slice(1)) { const [role, id, flags, x, y, pw, ph, v, of, name, words] = l; let key = id; while (now.has(key)) key += '~'
+      let p = parts.get(key); if (p?.role !== role) p = make(+id, role); now.set(key, p); const text = l.join('\t'); if (all || p.text !== text) { p.text = text; p.at = +v; p.of = +of; fill(p, flags, [x, y, pw, ph], name, words) }
+      if (role === 'dialog') { dialog = p; add(body, p.e); continue } const into = dialog?.e ?? body
+      if (!HOLDS[role]) { hold = null; add(into, p.e) } else { if (hold?.role !== role) { const e = p.e.parentNode?.holds === role && !next.has(p.e.parentNode) ? p.e.parentNode : put(HOLDS[role]); e.holds = role; hold = { role, e }; add(into, e) } add(hold.e, p.e) }
+      if (flags.includes('*')) to = p }
+    const lost = inside && ![...now.values()].some(p => p.e === was), fresh = dialog && !parts.has(String(dialog.id)); parts = now; // In play the keys are the game's: a reader that finds the canvas in focus lets them through.
+    if (known && ![...now.values()].some(p => p.acts) && (lost || was === document.body)) canvas.focus({ preventScroll: true })
+    for (const into of [body, dialog?.e, ...body.querySelectorAll('[role=tablist],[role=listbox]')]) if (into) for (let e = next.has(into) ? next.get(into) : into.firstChild; e;) { const n = e.nextSibling; e.remove(); e = n }
+    // The focus of the game is that of the page, unless another part of the page has it. Until a reader is known the words for a field go the old way, through `typing`, which only gets the name.
+    const a = document.activeElement, free = document.hasFocus() && (!a || a === document.body || a === canvas || root.contains(a) || known && a === field()), id = to ? to.id : 0; if (to?.words) field()?.setAttribute('aria-label', lines.find(l => +l[1] === id)[9] || 'Text')
+    if (id !== at || lost && id) { at = id; const t = sent.get(id); sent.delete(id); if (!id) mine = null; else if (free && !(t > performance.now() - 1000 && !lost) && (known || !to.words) && a !== to.e) focus(to.e) }
+    if (fresh && !id && free) focus(dialog.e) }
+  const say = (now, t) => { const n = news[now]; n.words.push(t); clearTimeout(n.t); n.e.textContent = ''; n.t = setTimeout(() => { n.e.textContent = n.words.splice(0).join('. '); n.t = setTimeout(() => { n.e.textContent = '' }, 8000) }, 100) }
+  return { tell: t => { const lines = t.split('\n').filter(l => l).map(l => l.split('\t')), list = lines.filter(l => l[0] !== 'say'); if (list.length) show(list); for (const l of lines) if (l[0] === 'say') say(+l[1], l[2]) }, writes: () => !!WORDS[whose(document.activeElement)?.role] }
+}
 const face = canvas => {
-  const params = new URLSearchParams(location.search), on = {}, events = []; let W = 1, H = 1, widest = 8192, started = false
-  if (NO_LINK && params.has('BONES_LINK')) { console.warn(NO_LINK); params.delete('BONES_LINK') }
+  const params = addressed(), on = {}, events = []; let W = 1, H = 1, widest = 8192, started = false
   // A relay that gives out the game says so in the page (`relay --serve`), and what friends open to get here. Behind such an address `#CODE` is a room:
   // whoever comes first opens it, everybody else joins. The number of this tab keeps their place when the page is loaded anew.
   const said = n => document.querySelector(`meta[name=bones-${n}]`)?.content, relay = said('relay'), code = relay && /^#([A-Za-z0-9-]{4,24})$/.exec(location.hash)?.[1], home = { BONES_PAGE: said('page') || location.origin + location.pathname }
@@ -181,7 +244,7 @@ const face = canvas => {
   const compose = (s, at) => { const c = [...s]; ev(17, c.length, Math.min(at ?? c.length, c.length), 0); for (const x of c) ev(18, x.codePointAt(0)) }, say = s => { for (const c of s.replace(/\r\n?|\n/g, ' ')) ev(14, c.codePointAt(0)) }
   const SPACES = ' '.repeat(40), key = k => { ev(1, k); ev(2, k) }, raise = () => { typing.value = SPACES; typing.blur(); typing.focus() }
   const keyboard = on => {
-    asked = !!on; if (!asked) return typing && document.activeElement === typing && (typing.blur(), canvas.focus({ preventScroll: true }))
+    asked = !!on; if (asked && heard?.writes()) return; if (!asked) return typing && document.activeElement === typing && (typing.blur(), canvas.focus({ preventScroll: true }))
     if (!typing) { typing = document.createElement('input'); for (const a of ['autocomplete', 'autocorrect', 'autocapitalize', 'spellcheck']) typing.setAttribute(a, a === 'spellcheck' ? 'false' : 'off'); typing.setAttribute('aria-label', 'Text'); typing.enterKeyHint = 'done'
       // 16 px, or iOS zooms in. At the height of the tap, so that the browser moves it, and the game's field with it, out from under the keyboard.
       typing.style.cssText = 'position:absolute;left:0;width:100%;height:32px;border:0;padding:0;font-size:16px;opacity:0;pointer-events:none;-webkit-user-select:text;user-select:text'; canvas.after(typing); let was = SPACES
@@ -225,6 +288,7 @@ const face = canvas => {
     try { const sw = navigator.serviceWorker; sw?.getRegistration().then(r => r || sw.register('./isolate.js' + how)).catch(() => {}) } catch { } }
   // A browser says when it shows the page a gamepad, at the first press on it. Until then nobody asks, for to ask in every picture costs time.
   let pulse = null, padded = false; const pads = () => padded ? Array.from(navigator.getGamepads?.() ?? []) : []; addEventListener('gamepadconnected', () => { padded = true; on.pad?.() }); try { padded = !!navigator.getGamepads?.().some(g => g) } catch { }
+  let heard = null; const tell = t => (heard ??= reader(canvas, ev, { finger: () => finger, field: () => typing, wake })).tell(t)
   const own = k => 'bones:' + location.pathname + ':' + k
   // The game's file is compiled while it comes, once for all who ask: `boot` for the worker that is not there yet, the worker, and the page when the worker gives up.
   // A page may have asked for it before this file was there (index.html): `bonesGame` is its address and the answer to come. Only the first who asks for that address gets it.
@@ -234,7 +298,7 @@ const face = canvas => {
   // The screen stays on while a game is in front, as it does for the app of a game: a gamepad or a tilted phone is no touch to the browser. It lets go by itself when the page is hidden.
   let lit = false, over = false; const light = async () => { if (lit || over || document.hidden) return; lit = true; try { const l = await navigator.wakeLock.request('screen'); if (over) l.release(); else l.onrelease = () => { lit = false }; dark = () => l.release() } catch { lit = false } }; let dark = () => {}
   document.addEventListener('visibilitychange', light); addEventListener('pointerup', light, { once: true }) // a browser may want a touch before it
-  return { on, events, home, params, own, room, edges: () => edges, light, dark: () => { over = true; dark() }, early, start, sound, peer, keyboard, isolate, base: document.baseURI, origin: performance.timeOrigin, hidden: () => document.hidden, limit: n => { widest = n }, cap: n => { cap = n }, title: t => { document.title = t },
+  return { on, events, home, params, own, room, edges: () => edges, light, dark: () => { over = true; dark() }, early, start, sound, peer, keyboard, tell, isolate, base: document.baseURI, origin: performance.timeOrigin, hidden: () => document.hidden, limit: n => { widest = n }, cap: n => { cap = n }, title: t => { document.title = t },
     capture: on => { wanted = on; if (on) grab(); else document.exitPointerLock?.() }, pads,
     typing_at: (x, y, w, h) => { const r = canvas.getBoundingClientRect(); spot = [x * r.width / W, y * r.height / H, w * r.width / W, h * r.height / H]; if (typing && !finger) place() },
     // Twenty beats a second for a game that nobody sees, whose own clocks are slow then. The page starts that worker too, for the reason told at `clerk`.
@@ -247,9 +311,9 @@ const face = canvas => {
 // So does one whose game stopped on a memory that cannot grow, at any time: it goes on with one thread, whose memory grows.
 // In play the game gets a last frame to save in (`farewell` in `play`), and then the page loads itself anew as well: Safari gives no page a second graphics card. It comes back plainer (LOST in `face`), for what
 // was too much once would be too much again. After another loss within ten minutes it only says so: a page that comes and goes for ever helps nobody.
-const LOST = 'bones~lost ', anew = (k = 'bones~anew ', why = 'the GPU went away before the first picture', again = Infinity) => { const q = new URLSearchParams(location.search); try { k += location.pathname; if (['BONES_HEADLESS', 'BONES_FRAMES', 'BONES_LINK', 'BONES_SCRIPT'].some(k => q.has(k)) || Date.now() - sessionStorage[k] < again) return false; sessionStorage[k] = Date.now(); if (!sessionStorage[k]) return false } catch { return false }
+const LOST = 'bones~lost ', anew = (q, k = 'bones~anew ', why = 'the GPU went away before the first picture', again = Infinity) => { try { k += location.pathname; if (['BONES_HEADLESS', 'BONES_FRAMES', 'BONES_LINK', 'BONES_SCRIPT'].some(k => q.has(k)) || Date.now() - sessionStorage[k] < again) return false; sessionStorage[k] = Date.now(); if (!sessionStorage[k]) return false } catch { return false }
   console.warn(`[bones] ${why}: the page loads itself once more`); location.reload(); return true }
-export async function boot(wasmUrl, canvas, told = m => console.error(m)) { const stopped = (m, lost) => { if (!(lost === 'start' ? anew() : lost && anew(LOST, 'the GPU went away', 600000))) { page.dark(); told(m) } }, page = face(canvas); page.compile(wasmUrl); const state = await hire(wasmUrl, canvas, stopped, page) ?? await play(wasmUrl, canvas, stopped, page); if (NO_LINK) state.noLink = NO_LINK; return state }
+export async function boot(wasmUrl, canvas, told = m => console.error(m)) { const stopped = (m, lost) => { if (!(lost === 'start' ? anew(page.params) : lost && anew(page.params, LOST, 'the GPU went away', 600000))) { page.dark(); told(m) } }, page = face(canvas); page.compile(wasmUrl); const state = await hire(wasmUrl, canvas, stopped, page) ?? await play(wasmUrl, canvas, stopped, page); if (NO_LINK) state.noLink = NO_LINK; return state }
 // The worker way. The page's thread keeps `face`; the game, its memory and the graphics card go to a worker of their own, which draws to the canvas through an
 // OffscreenCanvas. What holds up the page then holds up no picture, and a heavy frame does not hold up the page. All between the two are messages, [name, …];
 // what a game asks for and must have at once is sent before it asks. A canvas can be given away only once, so that comes last, when the worker has its graphics
@@ -275,7 +339,7 @@ const hire = async (wasmUrl, canvas, stopped, page) => {
     does.fetch = (id, url, how) => reply(id, async () => { const r = await page.fetch(url, how); return { ok: r.ok, bytes: r.ok ? await r.arrayBuffer() : null } }); does.cap = n => { page.cap(n); post(['room', size = page.room()]) }; does.compile = (id, url) => reply(id, async () => page.compile(url))
     const kept = []; try { const p = page.own(''); for (const k of Object.keys(localStorage)) if (k.startsWith(p)) kept.push([k.slice(p.length), localStorage.getItem(k)]) } catch { }
     on.hidden = () => post(['hidden', page.hidden()]) // from now on: a worker gets no frames while nobody sees the page
-    post(['work', { size, url: wasmUrl, search: NO_LINK ? params.toString() : location.search, home: page.home, base: page.base, kept, hidden: page.hidden(), last, solo, began: performance.timeOrigin, perf: import.meta.resolve?.('./perf.js' + BUILD) }] /* a page's import map does not hold in a worker */); page.limit(await ready)
+    post(['work', { size, url: wasmUrl, search: params.toString(), home: page.home, base: page.base, kept, hidden: page.hidden(), last, solo, began: performance.timeOrigin, perf: import.meta.resolve?.('./perf.js' + BUILD) }] /* a page's import map does not hold in a worker */); page.limit(await ready)
   } catch (e) { clearTimeout(bell); w?.terminate(); for (const [what, , k, t] of heard) if (what === 'keep' && k === '~early') try { page.keep(k, t) } catch { } /* the page begins in the plain way */ console.info("[bones] on the page's own thread: " + (e?.message || e)); return } finally { URL.revokeObjectURL(src) }
   const state = { frames: 0, count: 0, stood: false, stands: () => state.stood, said: '', waits: false, crew: 1, talks: false, worker: true, link: null, errors: () => state.count, text: () => state.said, busy: () => state.waits, threads: () => state.crew, picture: () => new Promise(r => { asked.push(r); post(['picture']) }) }
   // What the game measures (perf.js) comes four times a second and is put together here. Only the page knows its files and its screen. The panel asks the worker for what it shows.
@@ -283,14 +347,14 @@ const hire = async (wasmUrl, canvas, stopped, page) => {
     let files = () => []; const info = i => ({ ...i, dpr: devicePixelRatio }), whole = p => ({ ...p, info: info(p.info), load: [...files(), ...p.load] }); does.seen = (id, v) => { looks.get(id)(v); looks.delete(id) }
     state.perf = () => { const p = got; got = { ...p, frames: [], long: [] }; return whole(p) }
     const first = new Promise(r => { does.perf = p => { got = { ...p, frames: [...got.frames, ...p.frames].slice(-18000), long: [...got.long, ...p.long].slice(-1000) }; r() } })
-    const m = await import('./perf.js' + BUILD); files = m.files; await first; if (!/[?&]BONES_OVERLAY=0/.test(location.search)) await m.panel({ recent: n => look('recent', n), info: async () => info(await look('info')), all: async () => whole(await look('all')), errors: state.errors, slots: look('slots') }) }
+    const m = await import('./perf.js' + BUILD); files = m.files; await first; if (params.get('BONES_OVERLAY') !== '0') await m.panel({ recent: n => look('recent', n), info: async () => info(await look('info')), all: async () => whole(await look('all')), errors: state.errors, slots: look('slots') }) }
   const line = (id, act, x) => { const l = lines.get(id); if (!l) return; try { l[act](x) } catch { } if (act === 'send') post(['line', id, 'sent', x.length, l.load()]); if (act === 'close') lines.delete(id) }
   const keep = (k, t, n) => { try { page.keep(k, t) } catch { let was; try { was = page.kept(k) } catch { } post(['full', n, was]) } }
   Object.assign(does, { stopped, line, news: (frames, count, said, waits, crew, talks, stood) => { Object.assign(state, { frames, count, waits, crew, talks, stood }); if (said !== null) state.said = said }, keep: (n, k, t) => { keep(k, t, n); post(['kept', n]) }, picture: p => asked.shift()(p), link: t => state.link.send(t),
     peer: (id, calls, stun) => { const say = (...a) => post(['line', id, ...a]), l = page.peer(calls, stun, say); if (!l) return say('state', 2); lines.set(id, l)
       l.w.bufferedAmountLowThreshold = 1 << 14; l.w.onbufferedamountlow = () => say('sent', 0, l.load()) }, // a game that found the line full sends nothing, so nothing else would tell it
     shake: (i, kind, how) => { try { const g = page.pads().find(g => g?.index === i), p = kind ? g?.vibrationActuator?.playEffect(kind, how) : g?.hapticActuators?.[0]?.pulse(...how); p?.catch?.(() => {}) } catch { } } })
-  for (const k of ['start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save', 'stow', 'beat']) does[k] = page[k]
+  for (const k of ['start', 'sound', 'keyboard', 'tell', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save', 'stow', 'beat']) does[k] = page[k]
   /*video*/ does.film = port => import('./video.js' + BUILD).then(m => m.meet(port, page.base))
   // What the worker is told of the page: events as they come, the pads once a picture while there are any, the rest when it changes.
   let batch = null; page.early(); const before = events.splice(0); events.push = e => { if (!batch) { batch = []; queueMicrotask(() => { post(['events', batch]); batch = null }) } batch.push(e) }; for (const e of before) events.push(e)
@@ -326,7 +390,7 @@ export const serve = () => {
       if (!hidden && !await Promise.race([frame, new Promise(r => setTimeout(r, 2500))]) && !hidden) throw Error('a worker gets no frames here')
       return new Promise(r => { does.canvas = (c, size, h, e) => { room = size; edges = e; hidden = h; staged = true; r(c) }; post(['ready', most]) }) },
     news: () => { if (!page.state) return; const s = page.state; const now = [s.frames, s.errors(), s.text(), s.busy(), s.threads(), !!on.talks?.(), s.stands()]; if (now.every((v, i) => v === was[i])) return; post(['news', now[0], now[1], now[2] === was[2] ? null : now[2], now[3], now[4], now[5], now[6]]); was = now } }
-  for (const k of ['crewed', 'start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save', 'beat']) page[k] = (...a) => post([k, ...a])
+  for (const k of ['crewed', 'start', 'sound', 'keyboard', 'tell', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save', 'beat']) page[k] = (...a) => post([k, ...a])
   /*video*/ page.film = port => post(['film', port], [port])
   page.stow = job => post(['stow', job], job.put.map(p => p[1]))
   // What perf.js gathers goes to the page by itself four times a second, and the panel there asks for more.
@@ -862,7 +926,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     loading: first => { loads = true; if (first && late.length && !D.webgl && chrome()) above = true; return above ? Math.max(1, lacking) : 0 },
     built: () => { const b = taken || starting || making > 0; taken = false; return +b | blind() << 1 },
     present: () => { due = true; release(true); readTimers() },
-    capture_mouse: on => page.capture(!!on), keyboard: on => page.keyboard(on),
+    capture_mouse: on => page.capture(!!on), keyboard: on => page.keyboard(on), tell: (p, n) => page.tell(str(p, n)),
     gamepad_set: (i, p, n) => { if (i < 8) scripted[i] = f32(p, n).slice() },
     gamepad: (i, p, n) => { if (scripted[i] && n >= 21) { f32(p, 21).set(scripted[i]); return 1 } const s = pads[i], g = s?.now; if (!g || n < 21) return 0; const o = f32(p, 21); if (gone) { o.fill(0); return 1 }
       if (s.map) { const v = raw(g); for (let k = 0; k < 21; k++) o[k] = pick(v, s.map.subarray(k * 3), k); return 1 }
@@ -900,6 +964,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   }
   // Sockets: WebSocket to servers, WebRTC to other browsers and games. Handles start at 1.
   // `unseen` looks whether a hidden game needs a clock; a line may open long before the game stands, and the page may be hidden long before that.
+  const sites = new Map, SITE = /^(https:\/\/(\[[0-9a-f:.]+\]|[A-Za-z0-9.-]+)|http:\/\/(localhost|127\.0\.0\.1|\[::1\]))(:\d{1,5})?([\/?][!$-;=?-Z\[\]_a-z~]*)?$/, OURS = /^(host|content-length|transfer-encoding|connection|expect|upgrade|te|trailer|accept-encoding)$/i; let question = 0
   const shut = new Map, sock = h => socks[h], lined = s => { const h = keep(socks, s); unseen(); return h }; let pen = null, unseen = () => {}, came = unseen
   page.on.drop = (name, bytes) => { over.set(name, bytes); drops.push(name) }
   Object.assign(plat, {
@@ -916,6 +981,17 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     clip_set: (p, n) => { page.clip(str(p, n)) }, clip_get: () => -1,
     typing_at: (x, y, w, h) => page.typing_at(x, y, w, h),
     languages: (p, n) => { const s = (navigator.languages ?? [navigator.language]).join(','); return out(s, p, n) },
+    // Questions to a site: plat/ask.blood, with the rules and the numbers of plat/native/ask.c. A browser does not say why a site cannot be reached, so -4 never comes.
+    net_ask: (u, un, m, mn, h, hn, b, bn, most, ms) => { if (sites.size > 15) return 0
+      const a = { state: 0, off: new AbortController }, url = str(u, un), method = str(m, mn), body = bn ? u8(b, bn).slice() : undefined, headers = new Headers, end = n => { if (a.state) return; a.state = n; clearTimeout(bell); a.off.abort(); came() }; sites.set(++question, a); most = Math.min(most >>> 0, 1 << 26)
+      try { if (!SITE.test(url) || !/^(GET|POST|PUT|DELETE)$/.test(method) || body && method === 'GET') throw 0; for (const l of str(h, hn).split('\n')) if (l) { const [, k, v] = /^([\w!#$%&'*+.^`|~-]+): *([ -~]*[!-~]) *$/.exec(l); if (OURS.test(k)) throw 0; headers.append(k, v) } } catch { a.state = -1; return question }
+      if (body && !headers.has('content-type')) headers.set('content-type', 'application/octet-stream')
+      const bell = setTimeout(() => end(-5), ms >>> 0)
+      fetch(url, { method, headers, body, redirect: 'manual', cache: 'no-store', signal: a.off.signal }).then(async r => { if (r.type === 'opaqueredirect') return end(-7); const parts = []; let n = 0
+        if (r.body) for (const from = r.body.getReader(); ;) { const { done, value } = await from.read(); if (done) break; n += value.length; if (n > most) return end(-6); parts.push(value) }
+        a.b = new Uint8Array(n); n = 0; for (const p of parts) { a.b.set(p, n); n += p.length } end(r.status) }).catch(() => end(-3)); return question },
+    net_ask_state: t => sites.get(t >>> 0)?.state ?? -8, net_ask_size: t => sites.get(t >>> 0)?.b?.length ?? 0,
+    net_ask_end: (t, p, n) => { const a = sites.get(t >>> 0); if (!a) return 0; sites.delete(t >>> 0); a.off.abort(); const b = a.b?.subarray(0, n >>> 0) ?? []; if (b.length) u8(p, n).set(b); return b.length },
     net_udp: () => -1, net_port: () => 0, net_wait: () => {}, net_nearby: () => 0, net_addresses: () => 0, net_lookup: () => 0, net_random: (p, n) => { u8(p, n).set(crypto.getRandomValues(new Uint8Array(n >>> 0))) },
     // Firefox holds back every new WebSocket to an address that failed, for up to a minute. So after a failure a plain request asks first whether anybody is there. Where
     // that is not allowed, or a proxy answers for a relay that is away, a WebSocket tries by itself, less and less often.
@@ -974,7 +1050,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const failed = e => { let gone = false; try { page.keep(EARLY, BUILD + ' plain'); gone = page.kept(EARLY) === BUILD + ' plain' } catch { } if (page.stage || !gone) throw e; location.reload(); return new Promise(() => {}) }; let game
   // A memory that cannot grow. At nine tenths the maker is told: the game's allocator is asked for a tenth in one piece, and gets it back.
   // A game that stops there may have wanted more than was left; nobody can tell from outside. So the page loads itself anew, with one thread: a fault of the game's own then shows again.
-  let warned = false; const spent = () => { const n = mem.buffer.byteLength / 10, p = X.blood_alloc(n, 16); if (p) X.blood_free(p, n); return !p }, renewed = e => threads?.fixed && anew(FULL, `the game stopped (${e.message || e}), perhaps for want of memory, which cannot grow here; with one thread it can`)
+  let warned = false; const spent = () => { const n = mem.buffer.byteLength / 10, p = X.blood_alloc(n, 16); if (p) X.blood_free(p, n); return !p }, renewed = e => threads?.fixed && anew(params, FULL, `the game stopped (${e.message || e}), perhaps for want of memory, which cannot grow here; with one thread it can`)
   // No card has a name: nothing has begun yet, so all goes on in the plain way, with what `open` found instead.
   if (early) { await Promise.race([known, opened]); if (!offered) { D = await opened; tape = null; early = false; if (D.webgl) stays = true; for (const f of needy.splice(0)) f() } }
   if (early) try { let over = false; const landed = opened.then(land); landed.catch(() => {}).then(() => { over = true; if (gate) gate.on.value = 0; arrived?.() }); const t = performance.now(), cut = () => { reels.push(tape); tape = [] }

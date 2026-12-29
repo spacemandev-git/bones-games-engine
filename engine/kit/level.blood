@@ -91,6 +91,8 @@ fn coarse_from(size: f32, share: f32) -> f32 { size * 3.6 / share.clamp(0.02, 1.
 /// It follows its file while the game runs and rebuilds only what an edit changed.
 pub struct Level {
     pub world: phys.World
+    /// Air and weight, as the block `sky` says.
+    nature: geo.Nature = geo.Nature {}
     pub schemas: scene.Schemas
     /// Heights of the ground, or none when the scene has no `terrain`.
     pub ground: Option<geo.Heights> = Option.None
@@ -1131,6 +1133,8 @@ fn Level.hull_for(mut l: Level, part: str, m: geo.Mesh, size: math.Vec3, by: f32
 fn Level.learn(l: Level, mut k: Kit, name: str, file: str, words: str) needs { plat.Plat } {
     if file.is_empty() {
         k.sound(name, words)
+    } else if file.ends_with(".tune") {
+        k.tune(name, l.text_of(file))
     } else if file.ends_with(".sfx") {
         match mixer.Recipe.parse(l.text_of(file)) {
             .Ok(r) => k.add_sound(name, r)
@@ -1387,6 +1391,10 @@ fn Level.waters(l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host } {
     }
     k.pools.set(all)
 }
+/// Air and weight of the world under this block `sky`.
+fn nature_of(s: scene.Schemas, b: scene.Block) -> geo.Nature {
+    geo.Nature { air: if b.has("air") { s.num(b, "air") } else if b.raw("look") == "airless" { 0.0 } else { 1.0 }, weight: s.num(b, "weight") }
+}
 /// The scene's `sun` and `sky` blocks set the kit's; without them the kit keeps its own.
 fn Level.weather(mut l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host, plat.Plat } {
     let path = ""
@@ -1398,11 +1406,12 @@ fn Level.weather(mut l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host, plat
     let s = l.schemas
     if held.drawn() { k.dress.scene = style_of(f) }
     let look = ""
-    for i in f.items { if i.block("sky") is .Some(b) { look = if b.raw("look") == "none" || (held.space() && b.raw("look") == "space") { "" } else { b.raw("look").to_owned() } } }
+    for i in f.items { if i.block("sky") is .Some(b) { look = if b.raw("look") == "none" || (held.space() && (b.raw("look") == "space" || b.raw("look") == "airless")) { "" } else { b.raw("look").to_owned() } } }
     if !look.is_empty() { k.wear_named(look) } else if !l.look_was.is_empty() { k.wear_named(if k.desc.look.is_empty() { "fair" } else { k.desc.look.clone() }) }
     l.look_was = look.clone()
     k.scene_width = .None
     k.scene_black = .None
+    let nature = geo.Nature {}
     for i in f.items {
         if i.block("sun") is .Some(b) {
             let (a, h) = (s.num(b, "azimuth"), s.num(b, "height"))
@@ -1417,6 +1426,7 @@ fn Level.weather(mut l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host, plat
             if b.has("width") { k.scene_width = .Some(k.env.sun_width) }
         }
         if i.block("sky") is .Some(b) {
+            nature = nature_of(s, b)
             k.env.zenith = s.color(b, "zenith")
             k.env.horizon = s.color(b, "horizon")
             k.env.ground = s.color(b, "ground")
@@ -1439,34 +1449,46 @@ fn Level.weather(mut l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host, plat
             strength = s.num(b, "bounce")
         }
     }
+    // A game that never says it may set the pull of its world itself.
+    if nature.weight != l.nature.weight { l.world.gravity = nature.gravity() }
+    l.nature = nature
+    k.fx.live_in(nature)
     if !l.baking { l.lighting(mut k, path, strength) }
 }
 /// The first bake of a level, or what an earlier visit made of the very same places.
 fn Level.recall_walks(mut l: Level) needs { plat.Plat, std.tasks.Tasks } {
     if l.ground is .Some(g) { l.places.ground(g) }
-    let (key, t) = (kept.key("walks").bytes(kept.write(l.places)).bytes(kept.write(WALKS)), plat.Plat.now_ms())
+    let how = walks_for(l.places)
+    if how.cell == 0.0 { app.log("level: ${l.path} is more than 12 km wide and has no ways: keep a nav.Mesh.open round whoever walks") } else if how.bare > 0.0 {
+        app.log("level: ${l.path} is ${l.places.across().round()} m wide: where nothing stands its ways are worked out on a grid of ${how.bare} m, near everything else on one of ${how.cell} m")
+    }
+    let (key, t) = (kept.key("walks").bytes(kept.write(l.places)).bytes(kept.write(how)), plat.Plat.now_ms())
     let old = app.recall<nav.Mesh>(key)
     if old is .None {
-        let m = nav.Mesh.bake(l.places, WALKS)
+        let m = nav.Mesh.bake(l.places, how)
         app.keep(key, m, plat.Plat.now_ms() - t)
         old = .Some(m)
     }
     l.mesh = old
     l.join_walks()
 }
-const WALKS: nav.Bake = nav.Bake { cell: 0.25 }
+/// How finely the ways of a level are worked out. A tile of 12 m weighs 14 kB, so lands wider than 1,200 m have large voxels where nobody finds a wall, and beyond 4,800 m the tiles grow
+/// as well. More than 12 km have no ways: a game that needs some there keeps a `nav.Mesh.open` round whoever walks.
+fn walks_for(w: nav.World) -> nav.Bake {
+    let across = w.across()
+    if across <= 1200.0 { return nav.Bake { cell: 0.25 } }
+    if across > 12000.0 { return nav.Bake { cell: 0.0 } }
+    let by = (across / 4800.0).max(1.0)
+    nav.Bake { cell: 0.25, tile: (48.0 * by).to_u32(), bare: by }
+}
 /// Bakes or refreshes the walkable mesh.
 fn Level.map_walks(mut l: Level) needs { std.tasks.Tasks } {
     l.broke = 0
-    let old = l.mesh.take()
-    if old is .Some(m0) {
-        let m = m0.clone()
-        let _ = m.update(l.places)
-        l.mesh = .Some(m)
-    } else {
-        if l.ground is .Some(g) { l.places.ground(g) }
-        l.mesh = .Some(nav.Mesh.bake(l.places, WALKS))
-    }
+    let first = l.mesh.is_none()
+    if first { if l.ground is .Some(g) { l.places.ground(g) } }
+    let m = l.mesh.take() ?? nav.Mesh.bake(l.places, walks_for(l.places))
+    if !first { let _ = m.update(l.places) }
+    l.mesh = .Some(m)
     l.join_walks()
 }
 /// Those who wander walk on it.
@@ -1508,6 +1530,8 @@ pub fn Level.step(mut l: Level, mut k: Kit, who: math.Vec3) needs { std.tasks.Ta
             l.world.move_to(d.body, pos.add(rot.mul_vec3(s.pos)), rot.mul(s.rot))
         }
     }
+    // Whoever of them says a recording, see `Kit.say`, moves the lips.
+    if held.people() && held.streams() { for x in mut l.things { for n in mut x.folk { n.look.face = k.speaker(n.name, n.pos.add(math.Vec3.new(0.0, n.look.height() + 0.12, 0.0))) } } }
     l.people(who)
     for x in mut l.things { if x.loose != NONE { x.loose_was = .Some(l.world.transform(x.loose)) } }
     if !held.wrecks() || l.wrecks.is_empty() { l.world.step() } else {
@@ -1529,7 +1553,9 @@ fn Level.people(mut l: Level, who: math.Vec3) needs { std.tasks.Tasks } {
     if !held.people() { return }
     let .Some(mesh) = l.mesh else { return }
     let walking = false
+    let weight = geo.weight_of(l.world.gravity)
     for x in mut l.things { for n in mut x.folk {
+        n.walker.weight = weight
         let want = anim.Move { forward: 0.0 }
         let close = n.pos.distance(who) < 2.4
         if n.agent != NONE {
