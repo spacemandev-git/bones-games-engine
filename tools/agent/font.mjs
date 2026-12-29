@@ -15,7 +15,7 @@ const words = s => (s ?? '').split(/[\n,]+/).map(w => w.trim()).filter(Boolean)
 const list = about => ({ type: 'string', many: true, about: `${about}; several with commas` })
 export const FONT = {
   font: {
-    about: 'Fonts for games: cut leaves only the letters that the texts of a game can need, with everything shaping makes of them; show tells size, contents and what the licence says. How a game loads one: engine/letters/README.md',
+    about: 'Fonts for games: cut leaves only the letters that the texts of a game can need; show tells size, contents and what the licence says. How a game loads one: engine/letters/README.md',
     args: {
       do: { type: 'string', pos: 0, required: true, choices: ['cut', 'show'], about: 'what to do' },
       font: { type: 'string', pos: 1, required: true, about: 'the font, a .ttf, .otf or .ttc file in the workspace' },

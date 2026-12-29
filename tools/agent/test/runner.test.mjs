@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'; import { dirname, join } from 'node:path'
 import { ROOT } from '../core.mjs'
 import { results, spare } from '../../test/rules.mjs'; import { suites } from '../../test/suite.mjs'
@@ -25,7 +25,7 @@ const run = (args = [], env = {}) => { const r = spawnSync(process.execPath, ['t
 const say = (t, how) => put(`say/${t}`, how), quiet = () => rmSync(join(at, 'say'), { recursive: true, force: true }), ALL = ['high.up', 'low.disk', 'low.pure', 'other.alone', 'other.reads']
 
 before(() => {
-  put('tools/blood', BLOOD, 0o755); for (const f of ['test.mjs', 'windows.mjs', 'test/rules.mjs', 'test/store.mjs', 'test/suite.mjs']) { mkdirSync(join(at, 'tools/test'), { recursive: true }); cpSync(join(ROOT, 'tools', f), join(at, 'tools', f)) }
+  put('tools/blood', BLOOD, 0o755); for (const f of ['test.mjs', 'quiet.mjs', 'windows.mjs', 'test/rules.mjs', 'test/store.mjs', 'test/suite.mjs']) { mkdirSync(join(at, 'tools/test'), { recursive: true }); cpSync(join(ROOT, 'tools', f), join(at, 'tools', f)) }
   put('tools/test/suites/words.mjs', `export default { run: ['sh', '-c', 'echo words >> ran; exit $(cat say/words 2>/dev/null || echo 0)'], of: ['docs/'], reads: [], guess: 1 }\n`)
   pack('low', [], 'test "pure" { assert 1 == 1 }\n\ntest "disk" {\n    provide { std.sys.Host } { }\n}\n'); pack('high', ['low'], 'test "up" { }\n'); pack('other', [], 'test "alone" { }\n\ntest "reads" { provide { std.sys.Host } { open("docs/table.txt") } }\n')
   put('docs/table.txt', '1'); put('docs/word.txt', '1'); put('engine/low/README.md', 'low'); put('package.lock', ''); put('workspace.blood', ''); put('.gitignore', 'ran\nsay/\nstore/\nbuild/\n.blood/\n.cache/\n*.passes\n'); git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'one')
@@ -50,11 +50,12 @@ test('a failure is never kept, and what passed beside it is', () => {
   r = run(); assert.equal(r.code, 1); assert.deepEqual(r.ran, ['low.disk']); quiet(); r = run(); assert.equal(r.code, 0); assert.deepEqual(r.ran, ['low.disk']); assert.deepEqual(run().ran, [])
   put('docs/word.txt', 'three'); say('words', '1'); r = run(); assert.equal(r.code, 1); assert.match(r.out, /FAIL words[^]*exit code 1 and said nothing/); r = run(); assert.equal(r.code, 1); assert.deepEqual(r.ran, ['words']); quiet(); assert.equal(run().code, 0)
 })
-test('a suite that opens a card waits while somebody measures, and everything runs all the same', { skip: process.platform === 'win32' }, () => {
-  const lock = join(at, 'build/measuring'), other = spawn('sleep', ['600']); cpSync(join(ROOT, 'tools/card-free.sh'), join(at, 'tools/card-free.sh')); put('tools/test/suites/cards.mjs', `export default { run: ['sh', '-c', '[ ! -e build/measuring ] && echo cards >> ran'], of: ['docs/'], reads: [], guess: 1, card: true }\n`)
-  mkdirSync(lock, { recursive: true }); writeFileSync(join(lock, `me-too.${other.pid}`), ''); // Between two looks at the lock the script calls `sleep`, having said that it waits: this one ends the measurement.
-  put('build/bin/sleep', `#!/bin/sh\nrm -rf '${lock}'\n`, 0o755)
-  try { const r = run(['--fresh'], { BONES_CARD_LOCK: lock, PATH: `${join(at, 'build/bin')}:${process.env.PATH}` }); assert.equal(r.code, 0, r.out); assert.deepEqual(r.ran, ['cards', ...ALL, 'words']); assert.match(r.out, /waiting: me-too\.\d+ measures/) } finally { other.kill(); rmSync(join(at, 'build/bin'), { recursive: true }); rmSync(join(at, 'tools/test/suites/cards.mjs')); rmSync(join(at, 'tools/card-free.sh')); run() }
+test('a job waits while somebody measures, and everything runs all the same', { skip: process.platform === 'win32' }, async () => {
+  const lock = join(at, 'build/measuring'), other = spawn('sleep', ['600']); put('tools/test/suites/late.mjs', `export default { run: ['sh', '-c', '[ ! -e build/measuring ] && echo "late $BONES_MEASURING" >> ran'], of: ['docs/'], reads: [], guess: 1 }\n`)
+  put(`build/measuring/me-too.${other.pid}`, '')
+  // The measurement ends as soon as somebody says that it waits.
+  const p = spawn(process.execPath, ['tools/test.mjs', '--jobs=1', '--fresh'], { cwd: at, env: { PATH: process.env.PATH, HOME: at, BONES_TEST_STORE: join(at, 'store'), BONES_CARD_LOCK: lock } }); let out = ''; for (const s of [p.stdout, p.stderr]) s.on('data', d => { out += d; if (/^waiting: .*\n/m.test(out)) rmSync(lock, { recursive: true, force: true }) })
+  try { assert.equal(await new Promise(ok => p.on('close', ok)), 0, out); assert.deepEqual(ran(), [...ALL, 'late 1', 'words'].sort()); assert.match(out, /waiting: me-too measures/) } finally { other.kill(); rmSync(join(at, 'tools/test/suites/late.mjs')); run() }
 })
 test('too slow is not wrong: one more try, alone, and the last line says so', () => {
   say('low.pure', 'slow'); let r = run(['--fresh']); assert.equal(r.code, 0, r.out); assert.equal(r.ran.filter(t => t === 'low.pure').length, 2); assert.match(r.out, /too slow beside the others, passed alone: low\.pure/)
@@ -79,6 +80,14 @@ test('--changed after a line in one game: a suite does that game alone or nothin
     assert.deepEqual(run(['--changed=HEAD']).ran, []); assert.deepEqual(run(['sizes']).ran, ['sizes'], 'one game is not all of them')
     put('engine/low/low.blood', low + '// a word\n'); r = run(['--changed=HEAD', '--fresh']); assert.deepEqual(r.ran.filter(l => /^(sizes|papers|plain)/.test(l)), ['papers', 'plain', 'sizes']); put('engine/low/low.blood', low)
   } finally { for (const f of files) rmSync(join(at, `tools/test/suites/${f}.mjs`)); rmSync(join(at, 'games'), { recursive: true }); git('add', '-A'); git('commit', '-qm', 'without them') }
+})
+test('a suite of another system does not run, by its name neither, and the last line says why; a note of one that passed stands there too', () => {
+  const f = 'tools/test/suites/far.mjs'; put(f, `export default { run: ['sh', '-c', 'echo far >> ran; exit 1'], of: ['*'], reads: [], guess: 1, system: ['nowhere', 'only nowhere has it'] }\n`)
+  try {
+    let r = run(['far']); assert.equal(r.code, 0, r.out); assert.deepEqual(r.ran, []); assert.match(r.out, /NOT RUN on \w+: far \(only nowhere has it\)/)
+    r = run(['--fresh', 'far', 'words']); assert.equal(r.code, 0, r.out); assert.deepEqual(r.ran, ['words']); assert.match(r.out.trim().split('\n').at(-1), /NOT RUN on \w+: far/)
+    put(f, `export default { run: ['sh', '-c', 'echo NOTE far: twice'], of: ['*'], reads: [], guess: 1, system: ['${process.platform}', ''] }\n`); r = run(['--fresh', 'far']); assert.equal(r.code, 0, r.out); assert.match(r.out.trim().split('\n').at(-1), /^ok: .*far: twice/)
+  } finally { rmSync(join(at, f)) }
 })
 test('--quick: the tests of what was edited and the suites marked so, not of what uses it', () => {
   put('tools/test/suites/fast.mjs', `export default { run: ['sh', '-c', 'echo fast >> ran'], of: ['*'], reads: ['engine/'], guess: 1, quick: true }\n`); git('add', '.'); git('commit', '-qm', 'fast'); const f = 'engine/low/low.blood', was = readFileSync(join(at, f), 'utf8')
@@ -130,18 +139,4 @@ test('a package whose libraries were never fetched is not begun, and one that ne
   let r = run(['other', '--fresh']); assert.equal(r.code, 0, r.out); assert.deepEqual(r.ran, ['other.alone', 'other.reads']); assert.equal(run(['high', '--fresh', '--list']).code, 0)
   put(`${lib}/lib/libglass.a`, ''); r = run(['high', '--fresh']); assert.equal(r.code, 0, r.out); assert.deepEqual(r.ran, ['high.up'])
   rmSync(join(at, 'engine/low/third_party'), { recursive: true }); put('engine/low/package.blood', was)
-})
-test('tests that draw wait while somebody measures, and nothing else does', { skip: process.platform === 'win32' }, async () => {
-  const lock = join(at, 'measuring'), env = { PATH: process.env.PATH, HOME: join(at, 'home'), BONES_CARD_LOOK: '0.05', BONES_CARD_LOCK: lock, BONES_IN_SLOT: '1' }, other = spawn('sleep', ['600']), away = spawnSync('true').pid; put('home/.blood/bin/blood', '#!/bin/sh\necho "blood $*"\n', 0o755)
-  mkdirSync(join(at, 'draw/games/pic'), { recursive: true }); put('draw/games/pic/a_tests.blood', 'test "a" { provide { rhi.Host, plat.Plat } { } }\n'); put('draw/games/sum/a_tests.blood', 'test "a" { }\n'); for (const f of ['blood', 'card-free.sh']) cpSync(join(ROOT, 'tools', f), join(at, 'draw/tools', f))
-  // The lock goes as soon as somebody says that it waits, never before: whoever does not wait ends with the lock still there, however slow the machine is.
-  const tries = (args, more = {}) => new Promise(done => { let out = ''; const p = spawn('sh', args, { cwd: join(at, 'draw'), env: { ...env, ...more } }); for (const s of [p.stdout, p.stderr]) s.on('data', d => { out += d; if (/^waiting: .*\n/m.test(out)) rmSync(lock, { recursive: true, force: true }) }); p.on('close', () => { const waited = !existsSync(lock); rmSync(lock, { recursive: true, force: true }); done([waited, out.trim()]) }) })
-  const held = f => { mkdirSync(lock); if (f) writeFileSync(join(lock, f), '') }, free = ['tools/card-free.sh']; try {
-    held(`me-too.${other.pid}`); let [waited, out] = await tries(free); assert.ok(waited); assert.match(out, /^waiting: me-too\.\d+ measures on the graphics card \([^\n]*$/)
-    held(); assert.match((await tries(free)).join(), /^true,waiting: somebody without a name/)
-    held(); utimesSync(lock, new Date(Date.now() - 1500000), new Date(Date.now() - 1500000)); assert.deepEqual(await tries(free), [false, ''], 'an old lock without a name')
-    held(`me.${process.pid}`); assert.deepEqual(await tries(free), [false, ''], 'its own turn'); held(`gone.${away}`); assert.deepEqual(await tries(free), [false, ''], 'who measured is gone')
-    held(`a.${other.pid}`); assert.deepEqual(await tries(free, { BONES_CARD_LOCK: '' }), [false, ''], 'off')
-    for (const [args, waits] of [[['test', 'games/pic'], true], [['test', 'games/sum'], false], [['test'], true], [['--json', 'test', 'games/pic', '-k', 'a'], true], [['test', '--list'], false], [['check'], false], [['build', 'test'], false]]) { held(`a.${other.pid}`); [waited, out] = await tries(['tools/blood', ...args]); assert.equal(waited, waits, args.join(' ')); assert.ok(out.endsWith(`blood ${args.join(' ')}`), out) }
-  } finally { other.kill() }
 })

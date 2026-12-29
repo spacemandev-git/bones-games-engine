@@ -5,22 +5,31 @@
 # A slot that becomes free goes first to what somebody waits for after an edit: a check, a build with --dev, the tests of a game. The others leave it to them for a minute at most. So no more run at once.
 # BONES_STORE=NAME gives this build a store of its own among those of this checkout, for two builds in one store cancel each other. BLOOD_DB=DIR, outside the checkout, goes before it.
 PATH="$HOME/.blood/bin:/opt/homebrew/bin:$PATH"; export PATH
-# Blood deletes the oldest of its cache above 10 GB by itself, and with it libraries that are still needed: then nothing builds until `tools/blood pkg fetch`. A few checkouts of Bones need more.
-export BLOOD_CACHE_MAX_GB="${BLOOD_CACHE_MAX_GB:-40}"
+# Blood deletes the oldest of its cache above 10 GB by itself, and with it libraries that are still needed: then nothing builds until `tools/blood pkg fetch`. The stores of all checkouts count too,
+# 1 to 5 GB each, and the lowest number of any build holds for all: half of what is free on the disk, from 40 to 200.
+[ -n "${BLOOD_CACHE_MAX_GB:-}" ] || BLOOD_CACHE_MAX_GB=$(df -Pk "$HOME" 2>/dev/null | awk 'NR == 2 { n = int($4 / 2000000) } END { print (n > 200 ? 200 : n < 40 ? 40 : n) }')
+export BLOOD_CACHE_MAX_GB
 if command -v lockf >/dev/null; then wait="lockf -k -s"; lock="$wait -t 0"; elif command -v flock >/dev/null; then wait="flock -o"; lock="flock -n -o -E 75"; else wait=; lock=; fi
 d="${TMPDIR:-/tmp}/bones-slots-$(id -u)"; mkdir -p "$d"
 verb=; for a; do case $a in -*) ;; *) verb=$a; break ;; esac; done
-if [ -z "${BLOOD_DB:-}" ]; then case "$verb" in check|lint|test|build|run|show|map|bench|profile|load|rewrite)
-  [ -z "$wait" ] || $wait "$d/seed" "$(dirname "$0")/seed-store.sh" "${BONES_STORE:-}" || :  # a new store begins with what the nearest checkout has built
-  [ -z "${BONES_STORE:-}" ] || set -- --slot "$BONES_STORE" "$@" ;; esac; fi
-# Tests that draw wait while somebody measures (tools/card-free.sh). Those are the ones of a package or file that provides `rhi.Host`; without a name, or with a test's own, that cannot be told.
-if [ -n "${BONES_CARD_LOCK:-}" ]; then
-  verb=; named=; draws=; for a; do
-    case $a in --list) verb=list; break ;; -*) continue ;; esac
-    if [ -z "$verb" ]; then verb=$a; [ "$a" = test ] || break; elif [ -e "$a" ]; then named=1; ! grep -rqs --include='*_tests.blood' 'provide {[^}]*rhi\.Host' "$a" || draws=1; fi
-  done
-  if [ "$verb" = test ] && { [ -n "$draws" ] || [ -z "$named" ]; }; then "$(dirname "$0")/card-free.sh"; fi
-fi
+# While somebody measures on this machine (`tools/bones measure`; tools/quiet.mjs knows) no compiler begins. A build or a check waits 5 minutes at most ($BONES_PATIENCE seconds) and then goes on with two
+# cores and behind everybody else; tests wait to the end, for they may draw.
+loud='[ -z "${BONES_MEASURING:-}" ] && { [ -d "$HOME/.cache/bones/measuring" ] || [ -d "${BONES_CARD_LOCK:-}" ]; }'; BONES_FEW=; export BONES_FEW
+quiet() {
+  eval "$loud" && command -v node >/dev/null || return 0
+  r=0; node "$(dirname "$0")/quiet.mjs" "$([ "$verb" = test ] && echo 1000000000 || echo "${BONES_PATIENCE:-300}")" || r=$?
+  case $r in 0) return ;; 12[89]|1[3-9]?) exit "$r" ;; 75) BONES_FEW="nice -n 19"
+    if command -v taskset >/dev/null; then BONES_FEW="$BONES_FEW taskset -c $(taskset -cp $$ | sed 's/.*: *//' | awk -F'[^0-9]+' '{ print $1 "," $NF }')"; elif command -v taskpolicy >/dev/null; then BONES_FEW="taskpolicy -b"; fi
+    echo "tools/blood: goes on beside the measurement, with two cores" >&2 ;; esac
+  BONES_MEASURING=1; export BONES_MEASURING
+}
+case "$verb" in check|lint|test|build|run|show|map|bench|profile|load|rewrite)
+  [ -n "${BONES_IN_SLOT:-}" ] || quiet
+  if [ -z "${BLOOD_DB:-}" ]; then
+    [ -z "$wait" ] || $wait "$d/seed" "$(dirname "$0")/seed-store.sh" "${BONES_STORE:-}" || :  # a new store begins with what the nearest checkout has built
+    [ -z "${BONES_STORE:-}" ] || set -- --slot "$BONES_STORE" "$@"
+  fi ;;
+*) BONES_MEASURING=1; export BONES_MEASURING ;; esac
 # A build that fails leaves no old program under the name of the new one, or somebody runs it and believes that it is new. What another build wrote there meanwhile stays.
 out=; old=; case " $* " in *" build "*) p=; for a; do [ "$p" != -o ] || out=$a; p=$a; done; [ ! -f "$out" ] || old=$(ls -lin "$out") ;; esac
 # What a command about packages says is kept until it ends: when it fails for the fault of a package that it does not need, it is done without that one (tools/agent/alone.mjs).
@@ -35,8 +44,8 @@ end() {
   exit "$r"
 }
 # Becomes the compiler: $1 is the slot, or nothing, and gets a line about it; $2 the folder for what it says, or nothing.
-begin='[ -z "$BONES_FIRST" ] || rm -f "$BONES_FIRST"; [ -z "$1" ] || echo "$$ $(date +%s) $0" > "$1"; [ -z "$2" ] || exec > "$2/out" 2> "$2/err"; shift 2; exec blood "$@"'
-if [ -n "${BONES_IN_SLOT:-}" ] || [ -z "$lock" ]; then [ -n "$old$told" ] || exec blood "$@"; r=0; sh -c "$begin" - '' "$told" "$@" || r=$?; end "$r" "$@"; fi
+begin='[ -z "$BONES_FIRST" ] || rm -f "$BONES_FIRST"; [ -z "$1" ] || echo "$$ $(date +%s) $0${BONES_FEW:+, on two cores}" > "$1"; [ -z "$2" ] || exec > "$2/out" 2> "$2/err"; shift 2; exec $BONES_FEW blood "$@"'
+if [ -n "${BONES_IN_SLOT:-}" ] || [ -z "$lock" ]; then [ -n "$old$told" ] || exec $BONES_FEW blood "$@"; r=0; sh -c "$begin" - '' "$told" "$@" || r=$?; end "$r" "$@"; fi
 BONES_IN_SLOT=1; export BONES_IN_SLOT
 me=${BONES_SESSION:-$(cd "$(dirname "$0")/.." && pwd)}; most=${BONES_SLOTS:-}; share=$most
 if [ -z "$most" ]; then
@@ -50,14 +59,15 @@ case " $* " in *" check "*|*" build "*" --dev "*|*" test games/"*) BONES_FIRST=$
 before() { [ -z "$BONES_FIRST" ] && [ "$tries" -lt 300 ] || return 1; for f in "$d"/first-*; do [ -f "$f" ] || continue; ! kill -0 "${f##*-}" 2>/dev/null || return 0; rm -f "$f"; done; return 1; }
 tries=0
 while :; do
-  mine=0; [ "$share" = "$most" ] || mine=$(running | cut -d' ' -f3- | grep -cF "$me: "); free=
+  quiet; mine=0; [ "$share" = "$most" ] || mine=$(running | cut -d' ' -f3- | grep -cF "$me: "); free=
   if [ "$mine" -ge "$share" ]; then [ -z "$BONES_FIRST" ] || rm -f "$BONES_FIRST"
   elif ! before; then
     [ -n "${BONES_SLOTS:-}" ] || [ ! -r /proc/meminfo ] || free=$(awk '/^MemAvailable/ && $2 < 3000000 { print "no" }' /proc/meminfo)
     [ -z "$BONES_FIRST" ] || : > "$BONES_FIRST"
     i=1; [ -z "$free" ] || i=$most  # then only in the last slot: one at a time goes on
     while [ "$i" -le "$most" ]; do
-      $lock "$d/$i" sh -c "$begin" "$me: $verb" "$d/$i" "$told" "$@"; r=$?
+      # With the slot in hand it looks once more, for somebody may have begun to measure meanwhile.
+      $lock "$d/$i" sh -c "if $loud; then exit 75; fi; $begin" "$me: $verb" "$d/$i" "$told" "$@"; r=$?
       [ "$r" -ne 75 ] && end "$r" "$@"
       i=$((i + 1))
     done

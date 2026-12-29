@@ -3,7 +3,8 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { mkdirSync, lstatSync, readdirSync, readFileSync, existsSync, realpathSync, writeFileSync, openSync, closeSync, rmSync, statSync, renameSync, linkSync } from 'node:fs'
 import { join, resolve, dirname, relative, isAbsolute, sep } from 'node:path'
 import { createHash } from 'node:crypto'; import { fileURLToPath } from 'node:url'
-import { loadavg, availableParallelism } from 'node:os'
+import { loadavg, availableParallelism } from 'node:os'; import { alive, quiet } from '../quiet.mjs'
+export { alive }
 
 export const ROOT = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '../..'))
 /** The version of the engine this copy holds. */
@@ -134,14 +135,15 @@ export function gpuBusy() {
   const ask = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] })
   try { const n = process.platform === 'darwin' ? Number(/"Device Utilization %"=(\d+)/.exec(ask('ioreg', ['-r', '-d1', '-c', 'IOAccelerator']))?.[1]) : Math.max(...ask('nvidia-smi', ['--query-gpu=utilization.gpu', '--format=csv,noheader,nounits']).trim().split('\n').map(Number)); return n > 40 ? `other programs already use ${n}% of the GPU: GPU times are too high and were not compared` : '' } catch { return '' }
 }
-export const alive = pid => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
 export function killGroup(pid, sig = 'SIGTERM') {
   // Windows has no groups and no signals: the program ends with all that it started.
   if (process.platform === 'win32') { spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore' }); return }
   try { process.kill(-pid, sig) } catch { try { process.kill(pid, sig) } catch {} } }
 
 /// Runs a program without a shell. Resolves with its exit code and at most `limit` characters of output (the end is kept).
-export function exec(cmd, args, { env = {}, timeout = 600000, limit = 400000, signal, cwd = ROOT, heard } = {}) {
+export async function exec(cmd, args, { env = {}, timeout = 600000, limit = 400000, signal, cwd = ROOT, heard } = {}) {
+  // There Node starts the compiler itself (tools/windows.mjs), so nobody else asks whether somebody measures. As in tools/blood: tests wait to the end, all others for 5 minutes.
+  if (process.platform === 'win32' && /[\\/]blood$/.test(cmd)) await quiet({ signal, say: heard, most: args.includes('test') ? Infinity : 300000 })
   return new Promise((ok, no) => {
     if (signal?.aborted) return no(new Refusal('cancelled'))
     const p = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: true }); let out = '', err = '', late = false

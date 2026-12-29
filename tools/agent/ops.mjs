@@ -3,7 +3,7 @@
 import { writeFileSync, readFileSync, rmSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, Refusal, nearest, game, games, pkg, packages, summary, hasAgent, mute, settings, inside, output, rel, lock, busy, gpuBusy, exec, alive, sleep } from './core.mjs'
-import { start, ahead, forget, Runs, Link, using, readLog, wholeLog, logged, shaderFile, reason, progress, starting, teller } from './link.mjs'
+import { start, ahead, forget, Runs, Link, using, readLog, wholeLog, logged, shaderFile, reason, progress, starting, teller, tier } from './link.mjs'
 import { compile, EV, fromFile, isFile, toFile, keyName, HELP, PAD_NUMBERS, LOOK } from './script.mjs'
 import * as blood from './build.mjs'
 import { search } from './docs.mjs'
@@ -38,12 +38,12 @@ import { misread } from './recipes.mjs'
 import { answer, understand } from './idea.mjs'
 import { core, part, wanted } from './parts.mjs'
 
-const GAME = { type: 'string', pos: 0, required: true, about: 'a game in games/' }, LIVE = { type: 'string', pos: 0, about: 'a running game; needed when several run' }
-const DRAW = { type: 'boolean', about: 'no: draw nothing, for a machine without a graphics chip; default yes' }
-const WEB = { type: 'boolean', about: 'the browser build, in headless Chromium' }
-const SIZE = { type: 'string', about: 'WIDTHxHEIGHT, such as 1280x720' }
+const GAME = { type: 'string', pos: 0, required: true, about: 'a game in games/' }, LIVE = { type: 'string', pos: 0, about: 'a running game, when several run' }
+const DRAW = { type: 'boolean', about: 'no: draw nothing, as without a graphics chip; default yes' }
+const WEB = { type: 'boolean', about: 'the browser build' }
+const SIZE = { type: 'string', about: 'such as 1280x720' }
 const FULL = { type: 'boolean', about: 'of the build that players get; the quick one shows the same' }
-const ENV = { type: 'object', about: 'settings the game reads with app.env (in a browser: the page\'s address). For a late moment give it one of its own, app.env("START") in the first tick, then --env START=boss' }
+const ENV = { type: 'object', about: 'settings of the game; it reads them with app.env (in a browser: from the page\'s address). For a late moment give it one of its own, app.env("START") in the first tick, then --env START=boss' }
 const PLAY = { type: 'string', about: `input to play first. ${HELP}` }
 const SCRIPT = { type: 'string', about: 'file with such input: steps or "frame kind code x y" lines' }
 const OUT = { type: 'string', about: 'a PNG under build/' }
@@ -183,7 +183,7 @@ const liveShot = async (ctx, l, g, out) => { const f = shotFile(ctx, g, out); aw
 
 /// `profile` with `web`: the game runs as fast as the screen asks, with a player's keys, not tick by tick over the link.
 async function profileWeb(ctx, a) {
-  game(a.game); const size = sized(a.size, '1280x720'), dpr = range(a.dpr ?? 1, 0.5, 4, 'dpr'), seconds = range(a.seconds ?? 10, 1, 100, 'seconds'), query = new URLSearchParams(settings(a.game, a.env)).toString(); if (a.play !== undefined && a.script !== undefined) throw new Refusal('give play or script, not both')
+  game(a.game); const size = sized(a.size, '1280x720'), dpr = range(a.dpr ?? 1, 0.5, 4, 'dpr'), seconds = range(a.seconds ?? 10, 1, 100, 'seconds'), query = new URLSearchParams(settings(a.game, { ...tier(), ...a.env })).toString(); if (a.play !== undefined && a.script !== undefined) throw new Refusal('give play or script, not both')
   const dir = await page(ctx, a.game), crowded = gpuBusy(), m = await browser.measure(dir, { seconds, size, dpr, query, cold: a.cold, traced: true, play: a.script !== undefined ? readText(a.script) : a.play, signal: ctx.signal }), d = browser.digest(m), load = busy()
   const key = `${a.game}-${size}${dpr === 1 ? '' : '@' + dpr}-chrome${a.cold ? '-cold' : ''}`, base = join(ROOT, 'build/agent/baselines', key + '.json'), r = existsSync(base) ? browser.compare(JSON.parse(readFileSync(base, 'utf8')), d, !crowded, !load) : { bad: 0, text: 'no baseline yet; keep this one with --save' }, file = ctx.session.path('profile', key + '.json'); writeFileSync(file, browser.trace(m, a.game))
   if (a.save) { mkdirSync(join(base, '..'), { recursive: true }); writeFileSync(base, JSON.stringify(browser.keep(d))) }
@@ -205,7 +205,7 @@ export const OPS = {
   api: apiOp,
   docs: { about: 'Offline documentation. A symbol (gfx.Batch.push, Camera, agent) answers with exact signatures, fields and methods; other words search guides and doc comments.', args: { query: { type: 'string', pos: 0, rest: true, required: true, about: 'symbol, package or words' } }, run: (ctx, a) => { const t = a.query.trim() && search(a.query.slice(0, 200)); if (!t) throw new Refusal(`nothing found for "${a.query}"`, 'try one word, a type name, or a package name from: bones list; for the standard library: blood guide std'); return { text: t } } },
   new: {
-    about: 'Creates games/NAME: with a kind a small complete game on engine/kit (world in a scene file, menus, sound, goals), without one the starter: a landscape, a walking hero, something to do. Both are wired for tools.',
+    about: 'Creates games/NAME: with a kind a small complete game on engine/kit (world in a scene file, menus, sound, goals), without one the starter: a landscape, a walking hero, something to do.',
     args: { name: { type: 'string', pos: 0, required: true, about: 'small letters, digits and _' }, idea: ideaArg, kind: { type: 'string', about: `game to begin from: ${Object.keys(blood.kinds()).join(', ')}` }, empty: { type: 'boolean', about: 'for a game of your own: the same kind, wired and running, with nothing of another game in it; third without a kind' }, walk: { type: 'string', choices: ['keys', 'click'], about: 'with --kind world: click for a world walked with clicks and taps, which knows a player who comes back; always an empty one' } },
     run: (ctx, a) => lock('new', () => {
       if (a.walk === 'click') { if (a.kind !== undefined && blood.kindOf(a.kind) !== 'world') throw new Refusal(`--walk click is for shared worlds, not for ${a.kind}`, 'alone one walks with clicks in: bones new NAME --kind click'); a = { ...a, kind: 'world', empty: true } }
@@ -232,7 +232,7 @@ export const OPS = {
       const next = page ?? (a.empty ? `next: read ${main} whole, ${readFileSync(join(ROOT, main), 'utf8').split('\n').length} lines: its head says where everything goes` : `next: edit ${main}${kind === undefined ? '' : ` and ${to}/assets/`}`)
       return { text: `made ${to}${a.empty ? `, an empty game of kind ${kind}` : design && kind ? ' from ' + kind : ''}${tips}\n${next}, then: bones check, bones screenshot ${a.name}, bones playtest ${a.name}${kind === 'world' ? `\nshared: bones run ${a.name} starts its server and a player, again another player, with --crowd 100 simulated ones` : ''}${blood.flat(a.name) ? `\nyour own art: put hero.png, hero.aseprite or level.tmx (Tiled) into ${to}/assets/, see it with: bones sprite show FILE, and play it with art.Shelf: bones guide art` : ''}${a.empty ? '' : `\na game of your own instead, with nothing of this one in it: bones new NAME --kind ${kind ?? 'KIND'} --empty`}` } })
   },
-  check: { about: 'Type checks one game with only what it uses, or the whole workspace. Errors: file:line:col, reason, source line and fix. Of a game also its recipes, in source and assets: land, models, people, moves, sounds, effects, materials, scenes, .level, .pieces, .style. A wrong word, or the name of a sound, effect, gesture, file, place, font or material that is not there, comes with its line and the words that exist.', args: { game: { ...GAME, required: false } }, run: async (ctx, a) => {
+  check: { about: 'Type checks one game with only what it uses, or the whole workspace. Errors: file:line:col, reason, source line and fix. Of a game also every recipe, scene and level in source and assets. A wrong word, or the name of something that is not there (a sound, gesture, file, place, font …), comes with its line and the words that exist.', args: { game: { ...GAME, required: false } }, run: async (ctx, a) => {
     // The recipes of a game are read by a program that draws: without the fetched libraries it cannot be built, and that is said before a minute is spent.
     if (a.game) { game(a.game); blood.native('studio') }
     const text = await blood.check(ctx, a.game); if (!a.game) return { text }
@@ -265,8 +265,8 @@ export const OPS = {
     }
   },
   sheet: {
-    about: 'One picture with many moments (times) or many cameras (cameras, or orbit around the player), to judge motion and shape at a glance.',
-    args: { game: GAME, times: { type: 'string', about: 'seconds, such as "0.5,1,2,4"' }, cameras: { type: 'string', about: 'eye and target of each, "x,y,z,x,y,z", separated by ;' }, orbit: { type: 'number', about: 'number of cameras around the player' }, distance: { type: 'number', about: 'metres from the player for orbit, default 8' }, play: PLAY, script: SCRIPT, size: SIZE, web: WEB, full: FULL, env: ENV, out: OUT },
+    about: 'One picture with many moments (times) or many cameras (cameras, or orbit around the player).',
+    args: { game: GAME, times: { type: 'string', about: 'seconds: "0.5,1,2,4"' }, cameras: { type: 'string', about: 'eye and target of each, "x,y,z,x,y,z", separated by ;' }, orbit: { type: 'number', about: 'number of cameras around the player' }, distance: { type: 'number', about: 'metres from the player for orbit, default 8' }, play: PLAY, script: SCRIPT, size: SIZE, web: WEB, full: FULL, env: ENV, out: OUT },
     run: async (ctx, a) => {
       game(a.game); if ([a.times, a.cameras, a.orbit].filter(x => x !== undefined).length > 1) throw new Refusal('choose one of times, cameras and orbit'); ctx = trying(ctx, a); const out = shotFile(ctx, a.game + '-sheet', a.out); let files, labels, notes
       if (a.cameras !== undefined || a.orbit !== undefined) {
@@ -287,7 +287,7 @@ export const OPS = {
   },
   run: {
     about: 'Starts a game that stays running for play, look, state, set, call, time and log. Without window it is headless and waits, paused at tick 0, for play or time. A shared world gets a server on this machine, and each further run another player.',
-    args: { game: GAME, window: { type: 'boolean', about: 'open a real window that runs in real time, for a person to watch' }, crowd: { type: 'number', about: 'for a shared world (new --kind world): so many simulated players instead of one of your own' }, web: WEB, size: SIZE, env: ENV, draw: DRAW },
+    args: { game: GAME, window: { type: 'boolean', about: 'a window that runs in real time, for a person to watch' }, crowd: { type: 'number', about: 'for a shared world (new --kind world): so many simulated players instead of one of your own' }, web: WEB, size: SIZE, env: ENV, draw: DRAW },
     run: async (ctx, a) => {
       game(a.game); if (a.draw === false && (a.window || a.web)) throw new Refusal('a window and a browser always draw', 'leave out --draw=false, or --window and --web'); if (a.window && a.web) throw new Refusal('window and web cannot be combined'); if (!hasAgent(a.game) && !a.window) throw new Refusal(`${a.game} has no link, so it cannot be driven while it runs`, `use screenshot, sheet or profile, open it with --window, or add engine/agent to it: docs/AGENTS_GUIDE.md`)
       // Nobody sees how fast a paused game is; a window is for a person.
@@ -344,7 +344,7 @@ export const OPS = {
   },
   log: { about: 'What a running game has printed.', args: { game: LIVE, lines: { type: 'number', about: 'how many from the end, default 40' }, filter: { type: 'string', about: 'only lines that contain this text' } }, run: (ctx, a) => { const t = readLog(live(ctx, a), a.filter ? 1e6 : range(Math.round(a.lines ?? 40), 1, 2000, 'lines')).split('\n').filter(l => !a.filter || l.includes(a.filter)).slice(-(a.lines ?? 40)).join('\n'); return { text: t.slice(-20000) || 'the log is empty' } } },
   profile: {
-    about: 'Measures a game: CPU zones, GPU passes, percentiles, draws, allocations, memory; names the worst offender, compares with a saved baseline, writes a Chrome trace. With web: the browser build in Chrome as a player has it: loading, pauses and what ran in them, uploads, objects made while playing, and what holds it up (GPU, page thread, loading or pacing), with the first thing to try.',
+    about: 'Measures a game: CPU zones, GPU passes, percentiles, draws, allocations, memory; names the worst offender, compares with a saved baseline, writes a Chrome trace. With web the browser build as a player has it: loading, pauses and what ran in them, uploads, objects made while playing, and what holds it up (GPU, page thread, loading, pacing), with the first thing to try.',
     args: { game: GAME, seconds: { type: 'number', about: 'game time to measure, default 5; with web 10' }, size: { ...SIZE, about: 'default 1920x1080; with web 1280x720' }, play: PLAY, script: SCRIPT, web: WEB, env: ENV, cold: { type: 'boolean', about: 'with web: as on a first visit, nothing cached' }, dpr: { type: 'number', about: 'with web: pixels of the screen to one of the page, 2 on most laptops; default 1' }, save: { type: 'boolean', about: 'keep this measurement as the new baseline' } },
     run: async (ctx, a) => {
       if (a.web) return profileWeb(ctx, a); if (a.cold || a.dpr !== undefined) throw new Refusal('cold and dpr are for browsers', 'add --web')
@@ -355,8 +355,8 @@ export const OPS = {
     }
   },
   go: {
-    about: 'After every edit of a game, in one call: check, its own tests, playtest and a picture of where the best run ended. About ten lines; a step that is wrong answers in full, and after a wrong check or test nothing else is run.',
-    args: { game: GAME, play: { type: 'string', about: 'input for the playtest to play first, as in playtest' }, web: { type: 'boolean', about: 'playtest and picture of the browser build, too' }, full: { type: 'boolean', about: 'with the builds that players get, not the quick ones: a minute longer; before you hand a game in' } },
+    about: 'After every edit of a game, in one call: check, its own tests, playtest and a picture of where the best run ended. A step that is wrong answers in full, and after a wrong check or test nothing else is run.',
+    args: { game: GAME, play: { type: 'string', about: 'input for the playtest to play first, as in playtest' }, web: { type: 'boolean', about: 'playtest and picture of the browser build, too' }, full: { type: 'boolean', about: 'with the builds that players get: a minute longer; before you hand a game in' } },
     run: async (ctx, a) => {
       game(a.game); const lines = [], head = t => t.split('\n')[0], left = step => { const all = ['check', 'tests', 'playtest', 'picture'], rest = all.slice(all.indexOf(step) + 1); return rest.length ? `\nnot run: ${rest.join(', ')}` : '' }
       // What does not need each other runs side by side: while the game is checked its tests are built, and the programs to play it with. Whoever finds a fault first ends the rest; the check has the first word.
@@ -383,7 +383,7 @@ export const OPS = {
     }
   },
   playtest: {
-    about: 'Plays the game by itself, thousands of ticks a second, towards its goals, and reports crashes, falls, stuck players, soft locks, dead controls, unreachable goals, silent sounds, slow frames, GPU errors, broken numbers and non-determinism, each with time, picture and a replayable input file; what the game logged (`app.log`) in the best run ends the answer. With web the browser build must come to the same states.',
+    about: 'Plays the game by itself, thousands of ticks a second, towards its goals, and reports crashes, falls, stuck players, soft locks, dead controls, unreachable goals, silent sounds, slow frames, GPU errors, broken numbers and non-determinism, each with time, picture and a replayable input file, and what the game logged in the best run. With web the browser build must come to the same states.',
     args: { game: GAME, strategy: { type: 'string', choices: ['all', 'seek', 'climb', 'monkey', 'scripted'], about: 'all (default); seek walks to markers, climb searches at random for shorter distances, monkey presses anything, scripted only plays the input' }, play: PLAY, script: SCRIPT, seconds: { type: 'number', about: 'game time to try each goal for, default 60' }, spike: { type: 'number', about: 'a frame slower than this many ms is a spike, default 25' }, web: { type: 'boolean', about: 'also in the browser build: every control with real keys and pad, the best run, page and GPU errors' }, draw: DRAW, pad: { type: 'boolean', about: 'plays on a gamepad instead of the keys' }, paths: { type: 'boolean', about: 'also write where the player went in every run, as text' }, env: ENV },
     run: async (ctx, a) => {
       game(a.game); { const m = mute(a.game); if (m) throw new Refusal(`${a.game} cannot be playtested: ${m[0]}`, `${m[1]}. The playtester wants player, control, goal and marker, too. Without them: bones screenshot ${a.game} --play "hold W 1s"`) } if (a.strategy === 'scripted' && a.play === undefined && a.script === undefined) throw new Refusal('the scripted strategy needs play or script'); const env = settings(a.game, a.env); if (a.play !== undefined && a.script !== undefined) throw new Refusal('give play or script, not both')
@@ -407,10 +407,10 @@ export const OPS = {
     }
   },
   players: {
-    about: 'Lets 1 to 5 scripted players (newcomer, explorer, hurried, rule_breaker) play a game with verbs, share a board, and report what is wrong: crashes, broken numbers, broken promises, falls out of the world, a figure that is stuck. A finding counts only when its inputs show it again in a fresh game; a goal nobody got to is a suspicion with a replay. At level near (default) players are told only what the figure sees, hears and remembers; what they were not told stands at the end. Every option, also for your own programs as players: bones players --help.',
+    about: 'Lets 1 to 5 scripted players (newcomer, explorer, hurried, rule_breaker) play a game with verbs, share a board, and report what is wrong: crashes, broken numbers, broken promises, falls out of the world, a figure that is stuck. A finding counts only when its inputs show it again in a fresh game; a goal nobody got to is a suspicion with a replay. What the players were not told stands at the end. Every option, also for your own programs as players: bones players --help.',
     args: {
-      game: GAME, team: { type: 'string', about: 'roles with commas between, default all four' }, level: { type: 'string', choices: ['near', 'handbook', 'all'], about: 'what players are told, default near' }, minutes: { type: 'number', about: 'of play for each player, default 5' },
-      round: { type: 'number', about: 'seconds of one round at most, default 300' }, seed: { type: 'number', about: 'other dice, other rounds; default 1' }, variant: { type: 'number', about: 'of the world, default 0' }, verbs: { type: 'string', about: 'such as "go star; take star | explore": plays this and shows what the player is told after each |' },
+      game: GAME, team: { type: 'string', about: 'roles with commas between, default all four' }, level: { type: 'string', choices: ['near', 'handbook', 'all'], about: 'what players are told; near (default): only what the figure sees, hears and remembers' }, minutes: { type: 'number', about: 'of play for each player, default 5' },
+      round: { type: 'number', about: 'seconds of one round at most, default 300' }, seed: { type: 'number', about: 'other dice, other rounds; default 1' }, variant: { type: 'number', about: 'of the world, default 0' }, verbs: { type: 'string', about: '"go star; take star | explore": plays this and shows what the player is told after each |' },
       replay: { type: 'string', about: 'file of a finding, to see it again' }, out: { type: 'string', about: 'folder to write, default data/players/GAME' }
     },
     run: async (ctx, a) => {

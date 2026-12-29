@@ -15,7 +15,7 @@ export const LOOK = 0.0025
 const MAX = 60 * 60 * 30
 export const HELP = `Steps one after another, separated by commas or new lines. Time: 2s, 500ms or 30f (frames; 60 per second).
 wait 1s | hold W 2s | hold W+Shift 2s | press Space, or the key alone: Space, Enter | down W ... up W (overlap other steps) | look left 90 [0.5s] | look up 20 | shot NAME (a picture here, with screenshot and playtest --keys)
-click [left|right|middle] [x y] | move x y | wheel -1 | tap x y [0.5s] | click thing 12 (play only: waits for what the game calls spot 12, turns the camera, clicks it) | type "text" | 3x(press Space, wait 0.5s) | # comment
+click [left|right|middle] [x y] | move x y | wheel -1 | tap x y [0.5s] | click thing 12 (play only: waits for spot 12 of the game, turns the camera, clicks it) | type "text" | 3x(press Space, wait 0.5s) | # comment
 drag x y to x y [0.5s] | drag finger x y to x y [0.5s] (rests first, to take the thing up) | mouse down [left|right|middle] [x y] ... move x y ... mouse up
 gamepad: pad A [0.5s] | pad down A ... pad up A | stick left 0,1 2s (right, ahead: -1 to 1) | trigger right 1 1s | pad2, stick2, trigger2 (to 4): the other pads
 buttons: A B X Y L1 R1 L3 R3 Back Start Guide Up Down Left Right`
