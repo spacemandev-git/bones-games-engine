@@ -1,52 +1,180 @@
 namespace gputest
 
-/// A box whose map leaves `open` of 255 of the sky to every point.
-fn hollow(mut b: gfx.Batch, open: u8, look: geo.Material) -> u32 needs { rhi.Host } {
-    let map: Vec<u8> = []
-    for _ in 0..16 { for v in [open, 255u8, 0u8, 255u8] { map.push(v) } }
-    b.add_textured(geo.box(math.Vec3.splat(2.0)), geo.Material { orm_tex: 0, ..look }, [geo.Image { w: 4, h: 4, pixels: map }])
+const CLEAR_AIR: gfx.Environment = gfx.Environment { fog_density: 0.0 }
+/// A thing as it stands, by itself, from the front and a little from the side.
+fn cube_shot(m: geo.Model, at: math.Mat4, joints: [math.Mat4]) -> Vec<u8> needs { rhi.Host } { cube_under(m, at, joints, CLEAR_AIR, []) }
+fn cube_under(m: geo.Model, at: math.Mat4, joints: [math.Mat4], air: gfx.Environment, lamps: [gfx.Light]) -> Vec<u8> needs { rhi.Host } {
+    let f = plain()
+    let b = gfx.Batch.new(f)
+    let id = b.add(m)
+    if joints.len() > 0 { b.push_skinned(id, at, joints) } else { b.push(id, at) }
+    let out = shoot_from(mut f, mut b, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 2.6) }, air, lamps)
+    b.free()
+    out
 }
-/// The sun alone, `nl` the cosine at which it falls on what faces the eye.
-fn slanting(nl: f32) -> gfx.Environment {
-    gfx.Environment { sun_dir: math.Vec3.new((1.0 - nl * nl).sqrt(), 0.0, nl), sun_color: math.Vec3.splat(4.0), ..dim() }
+/// How far two pictures are apart on average, over the pixels where they do not both show what an empty one shows.
+fn cubes_apart(a: [u8], b: [u8], none: [u8]) -> f32 {
+    let (sum, n): (f32, f32) = (0.0, 0.0)
+    for i in 0..a.len() / 4 { if a[i * 4 + 1] != none[i * 4 + 1] || b[i * 4 + 1] != none[i * 4 + 1] {
+        for k in 0..3u64 { sum += (a[i * 4 + k].to_i32() - b[i * 4 + k].to_i32()).abs().to_f32() / 3.0 }
+        n += 1.0
+    } }
+    sum / std.f32.max(n, 1.0)
 }
-test "a low sun does not get into cracks, and only there and only when asked" {
-    provide { rhi.Host, plat.Plat } {
+fn cube_turn(k: u32) -> math.Mat4 { math.Mat4.from_rotation_y(k.to_f32() * 1.1 + 0.4).mul(math.Mat4.from_rotation_x(k.to_f32() * 2.3 + 0.5)) }
+/// The same mesh hanging on one joint, or half on each of two.
+fn on_joints(m: geo.Model) -> geo.Model {
+    let q = m.clone()
+    for i in 0..q.meshes[0].vertex_count() {
+        for j in [0u32, 1, 0, 0] { q.meshes[0].joints.push(j) }
+        for w in if i % 2 == 0 { [1.0f32, 0.0, 0.0, 0.0] } else { [0.5f32, 0.5, 0.0, 0.0] } { q.meshes[0].weights.push(w) }
+    }
+    q
+}
+test "a baked relief makes a cushion the cube it was baked from: standing, hung on joints, stretched and in a mirror" {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
         assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
-        let f = plain()
-        let b = gfx.Batch.new(f)
-        let clay = geo.Material { albedo: math.Vec3.splat(0.5), rough: 1.0 }
-        let crack = hollow(mut b, 50, clay)
-        let face = hollow(mut b, 250, clay)
-        let leaf = hollow(mut b, 50, geo.Material { translucency: 0.5, ..clay })
-        let flat = b.add_mesh(geo.box(math.Vec3.splat(2.0)), clay)
-        for (id, nl, darker) in [(crack, 0.3f32, true), (crack, 0.95f32, false), (face, 0.3f32, false), (leaf, 0.3f32, false), (flat, 0.3f32, false)] {
-            b.clear()
-            b.push(id, math.Mat4.IDENTITY)
-            let off = shoot(mut f, mut b, slanting(nl), [])
-            let on = shoot(mut f, mut b, gfx.Environment { cracks: true, ..slanting(nl) }, [])
-            if darker { assert middle(on).g + 15 < middle(off).g } else { assert (middle(on).g - middle(off).g).abs() < 2 }
-            // A game that turns it off again has the picture that it had.
-            assert shoot(mut f, mut b, slanting(nl), []) == off
+        let (soft, hard) = model.cushion(512)
+        let loose = soft.clone()
+        loose.materials[0].baked = false
+        let none = cube_shot(hard, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, 900.0)), [])
+        let mirror = math.Mat4.from_scale(math.Vec3.new(-1.0, 1.0, 1.0))
+        for k in 0..6u32 {
+            let at = cube_turn(k)
+            let want = cube_shot(hard, at, [])
+            let got = cubes_apart(cube_shot(soft, at, []), want, none)
+            let off = cubes_apart(cube_shot(loose, at, []), want, none)
+            let joint = cubes_apart(cube_shot(on_joints(soft), math.Mat4.IDENTITY, [at, at]), want, none)
+            let other = cubes_apart(cube_shot(soft, at.mul(mirror), []), cube_shot(hard, at.mul(mirror), []), none)
+            dbg("side $k: $got of 255 apart, on joints $joint, in a mirror $other, without tangents $off")
+            assert got < 1.2 && joint < 1.2 && other < 1.2 && off > got * 3.0
         }
     }
 }
-test "matt light knows roughness in the sun alone, and from the tier High on" {
+test "a lamp and a low sun throw no stripes on a face whose corners lean away from it" {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let (soft, hard) = model.cushion(512)
+        let night = gfx.Environment { sun_color: math.Vec3.ZERO, fog_density: 0.0 }
+        let low = gfx.Environment { sun_dir: math.Vec3.new(0.9, 0.2, 0.3), fog_density: 0.0 }
+        let none = cube_shot(hard, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, 900.0)), [])
+        for k in 0..6u32 {
+            let lamp = [gfx.Light { pos: math.Vec3.new(3.4, 1.0, 1.2), range: 16.0, color: math.Vec3.new(40.0, 40.0, 40.0) }]
+            let by_lamp = cubes_apart(cube_under(soft, cube_turn(k), [], night, lamp), cube_under(hard, cube_turn(k), [], night, lamp), none)
+            let by_sun = cubes_apart(cube_under(soft, cube_turn(k), [], low, []), cube_under(hard, cube_turn(k), [], low, []), none)
+            dbg("side $k: by a lamp $by_lamp of 255 apart, by a low sun $by_sun")
+            // The highlight of the lamp is a little off where eight bits hold the normal. Stripes were 5 of 255.
+            assert by_lamp < 2.0 && by_sun < 1.0
+        }
+    }
+}
+/// A ball or two halves of one on joints, on which a picture leans every normal to one side: its tangents show everywhere.
+fn leaning_ball(radius: f32, fine: u32, baked: bool) -> geo.Model {
+    let px: Vec<u8> = []
+    for _ in 0..16u32 * 16 { for x in [218u8, 128, 218, 255] { px.push(x) } }
+    geo.Model { meshes: [geo.sphere(radius, fine)], materials: [geo.Material { albedo: math.Vec3.splat(0.6), rough: 0.6, normal_tex: 0, baked }], textures: [geo.Image { w: 16, h: 16, srgb: false, pixels: px }] }
+}
+test "coarser meshes keep the tangents of a baked relief" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        // Without a relief the ball changes a little as well: that is the measure. One that leans every normal by 45 degrees sharpens what is seen of it; with lost tangents it was six times as much.
+        let bare: f32 = 0.0
+        for (bent, baked) in [(false, false), (false, true), (true, true)] {
+            let f = plain()
+            let b = gfx.Batch.new(f)
+            let m = leaning_ball(1.0, 48, baked)
+            if !baked { m.materials[0].normal_tex = -1 }
+            let id = b.add(if bent { on_joints(m) } else { m })
+            stand(mut b, id, many_balls().len(), bent)
+            b.thins = false
+            let before = shoot(mut f, mut b, ball_day(), [])
+            b.thins = true
+            b.clear()
+            stand(mut b, id, many_balls().len(), bent)
+            let _ = until_coarser(mut b, [id])
+            b.clear()
+            stand(mut b, id, many_balls().len(), bent)
+            let after = shoot(mut f, mut b, ball_day(), [])
+            let (mean, _) = unlike(before, after)
+            dbg("bent $bent, baked $baked: ${b.coarser(id)} levels, $mean of 255 apart")
+            if !baked { bare = mean }
+            assert b.coarser(id) >= 3 && mean > 0.0 && mean < bare * 2.0
+            b.free()
+        }
+        assert rhi.take_error() == ""
+    }
+}
+test "different fine figures get coarser meshes once there are many of them" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        for many in [2u64, 12] {
+            let b = gfx.Batch.new(f)
+            let ids = [b.add(on_joints(leaning_ball(1.0 + i.to_f32() * 0.01, 100, true))) for i in 0..many]
+            let each = on_joints(leaning_ball(1.0, 100, true)).meshes[0].triangle_count()
+            assert each > 8400 && each * 2 < 30000
+            for i in 0..many { b.push_skinned(ids[i], many_balls()[i * 5], [math.Mat4.IDENTITY, math.Mat4.IDENTITY]) }
+            let turns: u32 = 0
+            while turns < (if many == 2 { 300 } else { 2000 }) && ids.any({ id => b.coarser(id) == 0 }) {
+                b.upload()
+                turns += 1
+            }
+            dbg("$many figures of $each: $turns pictures")
+            if many == 2 { for id in ids { assert b.coarser(id) == 0 } } else { for id in ids { assert b.coarser(id) >= 3 } }
+            b.free()
+        }
+        assert rhi.take_error() == ""
+    }
+}
+test "figures that come with coarser models of their own are no crowd, also when the near one comes later" {
     provide { rhi.Host, plat.Plat } {
         assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
         let f = plain()
         let b = gfx.Batch.new(f)
-        let id = b.add_mesh(geo.box(math.Vec3.splat(2.0)), geo.Material { albedo: math.Vec3.splat(0.5), rough: 1.0 })
-        b.push(id, math.Mat4.IDENTITY)
-        let matt = gfx.Environment { matt: true, ..slanting(0.3) }
-        let off = shoot(mut f, mut b, slanting(0.3), [])
-        f.tier = 1
-        assert shoot(mut f, mut b, matt, []) == off
-        f.tier = 2
-        assert middle(shoot(mut f, mut b, matt, [])).g + 3 < middle(off).g
-        assert shoot(mut f, mut b, slanting(0.3), []) == off
-        let lamp = [gfx.Light { pos: math.Vec3.new(2.0, 1.0, 3.0), range: 12.0, color: math.Vec3.splat(9.0) }]
-        let lit = shoot(mut f, mut b, dim(), lamp)
-        assert shoot(mut f, mut b, gfx.Environment { matt: true, ..dim() }, lamp) == lit
+        let (near, far) = (on_joints(leaning_ball(1.0, 100, true)), on_joints(leaning_ball(1.0, 24, true)))
+        let ids: Vec<u32> = []
+        // Those that come later are enough to be a crowd.
+        for i in 0..14u64 {
+            let first = if i == 0 { b.add(near) } else { b.reserve() }
+            b.graded([first, b.add(far)])
+            ids.push(first)
+        }
+        for i in 1..14u64 { b.fill(ids[i], near, true) }
+        // What shows a part of such a model belongs to it. Were these a crowd, somebody without coarser models would be one of it.
+        for _ in 0..13u64 { ids.push(b.trimmed(ids[0], [near.meshes[0].idx.clone()])) }
+        ids.push(b.add(on_joints(leaning_ball(1.1, 100, true))))
+        for i in 0..ids.len() { b.push_skinned(ids[i], many_balls()[i * 3], [math.Mat4.IDENTITY, math.Mat4.IDENTITY]) }
+        for _ in 0..400u32 { b.upload() }
+        for id in ids { assert b.coarser(id) == 0 }
+        // As copies of one they are worth it, as ever.
+        for i in 0..12u64 { b.push_skinned(ids[1], many_balls()[i * 5 + 2], [math.Mat4.IDENTITY, math.Mat4.IDENTITY]) }
+        assert until_coarser(mut b, [ids[1]]) < 600 && b.coarser(ids[1]) >= 3
+        b.free()
+        assert rhi.take_error() == ""
+    }
+}
+test "coats, skin and sheets take a baked relief as well, and new colours leave it as it is" {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let (soft, hard) = model.cushion(512)
+        let none = cube_shot(hard, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, 900.0)), [])
+        let looks: [(str, geo.Material); 4] = [("coat", geo.Material { clearcoat: 0.0, sheen: 0.7, ..hard.materials[0] }), ("skin", geo.Material { skin: 1.0, ..hard.materials[0] }), ("both sides", geo.Material { double_sided: true, ..hard.materials[0] }), ("sheet", geo.Material { alpha: .Blend, opacity: 0.7, ..hard.materials[0] })]
+        for (name, k) in looks {
+            let (a, b) = (soft.clone(), hard.clone())
+            a.materials[0] = geo.Material { normal_tex: 0, baked: true, ..k }
+            b.materials[0] = k
+            let far = cubes_apart(cube_shot(a, cube_turn(1), []), cube_shot(b, cube_turn(1), []), none)
+            a.materials[0].baked = false
+            let off = cubes_apart(cube_shot(a, cube_turn(1), []), cube_shot(b, cube_turn(1), []), none)
+            dbg("$name: $far of 255 apart, without tangents $off")
+            // Under skin the light spreads along the soft normals, which are another shape: it only comes closer.
+            assert if name == "skin" { far < off } else { far < 1.5 && off > far * 2.0 }
+        }
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let id = b.add(soft)
+        b.repaint(id, soft)
+        b.push(id, cube_turn(2))
+        assert cubes_apart(shoot_from(mut f, mut b, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 2.6) }, CLEAR_AIR, []), cube_shot(hard, cube_turn(2), []), none) < 1.2
     }
 }
