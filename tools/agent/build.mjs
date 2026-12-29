@@ -48,6 +48,8 @@ export function lacking(root = ROOT) { const own = process.platform === 'win32' 
 /// The programs of ours that draw no window. On Windows they are built as WebAssembly and run by Node (tools/node): to link a program of Windows takes Microsoft's SDK, which few people have.
 const PLAIN = ['model_demo', 'studio', 'sprite_tool', 'style_tool', 'world_tool']
 export const inNode = g => process.platform === 'win32' && (PLAIN.includes(g) || !!g?.startsWith('survey_of_')) // see surveyed() in make.mjs
+/// The studio that draws figures needs a graphics card, so there it runs in the browser build, see paged() in make.mjs.
+export const inPage = g => process.platform === 'win32' && g === 'character'
 /// The headers of the C library, which every native program is made with, native tests too: on Windows they are Microsoft's, and few people have them.
 const HEADERS = ["the headers of the C library, string.h and others, are not on this machine, so no native program can be built", process.platform === 'win32' ? 'play it in a browser, which needs none of them: bones go NAME, bones build NAME --web. For native programs, Microsoft\'s headers and libraries: docs/WINDOWS.md, "Build on Windows itself"' : 'install them: docs/LINUX.md']
 let headers; const noHeaders = () => process.platform === 'win32' && !(headers ??= !spawnSync(process.env.BLOOD_CC || 'clang', ['--target=x86_64-pc-windows-msvc', '-fsyntax-only', '-x', 'c', '-include', 'string.h', 'NUL'], { stdio: 'ignore' }).status)

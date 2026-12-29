@@ -240,7 +240,9 @@ function meant(name) {
     for (const w of ways) { const hit = items.filter(x => same(w(x), n, low)); if (hit.length) return own(hit) }
     if (holder) { const hit = items.filter(x => x.kind !== 'fn' && [x.name, `${x.pkg}.${x.name}`].some(t => same(t, holder, low)) && x.fields.some(f => f.pub && same(f.name, parts.at(-1), low))); if (hit.length) return own(hit) }
   }
-  if (parts.length < 2 || by[parts[0]] || /^[A-Z]/.test(parts.at(-2))) return []
+  // A free function stands in the list of its package below the type that it makes: `ui.Color.rgb` is `ui.rgb`.
+  if (/^[A-Z]/.test(parts.at(-2) ?? '')) return own(items.filter(x => x.kind === 'fn' && x.name === parts.at(-1) && (parts.length < 3 || x.pkg === parts.at(-3)) && new RegExp(`-> [^{]*\\b${parts.at(-2)}\\b`).test(x.sig)))
+  if (parts.length < 2 || by[parts[0]]) return []
   // `g.k.ui.title_screen`: the word before the method usually names the type or the package.
   const of = parts.at(-2).toLowerCase(), hit = own(items.filter(x => last(x.name) === parts.at(-1))), near = hit.filter(x => [ownerOf(x), x.pkg].some(t => t.toLowerCase() === of)), used = hit.filter(x => x.use); return near.length ? near : used.length ? used : hit
 }
@@ -347,7 +349,7 @@ function mapOf(p) {
   )
   for (const g of groups(p.items.filter(x => !x.inside))) {
     const head = g.items[0], rest = g.items.filter(x => x.name !== g.title).sort((a, b) => b.use - a.use)
-    const names = rest.slice(0, 8).map(x => ownerOf(x) === g.title ? '.' + last(x.name) : x.name).join(', ')
+    const names = rest.slice(0, 8).map(x => ownerOf(x) === g.title ? '.' + last(x.name) : (x.kind === 'fn' ? p.name + '.' : '') + x.name).join(', ')
     const doc = note[qualified(head)] ?? head.doc
     const row = g.title + (g.title === head.name && doc ? ' — ' + first(doc, 70) : '') + (names ? '\n  ' + names : '')
     if (out.join('\n').length + row.length > 1900) { out.push('Other types and calls: bones api ' + p.name + ' --more'); break }
@@ -558,11 +560,13 @@ export function finds(text, limit) {
   if (!l.length && !no.length) throw new Refusal(`nothing fits "${text.trim()}"`, 'try other words for what it does, or list a package: bones api kit')
   const way = topicFor(text); return [...no, ...(no.length && l.length ? ['Names with these words:'] : []), ...l.map(told), ...(way ? [`The way as a whole: bones guide ${way}`] : []), ...(l.length ? ['Example: bones api NAME'] : [])].join('\n')
 }
+/// So many names one call answers.
+const MOST = 20
 /// The operation of `tools/bones` and of the MCP server.
 export const apiOp = {
   about: 'A map (api kit), a type with its fields, defaults and calls (api kit.Hero), a signature and call (api kit.Hero.step), a field with all its choices (api kit.KitDesc.theme), several names at once, or a search by purpose (api --find "shake the camera"). What games use most is told first.',
   args: { names: { type: 'string', pos: 0, rest: true, about: 'packages or names, with spaces between; nothing lists the packages' }, find: { type: 'string', many: true, about: 'what it should do, in plain words, such as: draw a line' }, more: { type: 'boolean', about: 'a package with signatures, a name with related fields, defaults, methods and comments' }, all: { type: 'boolean', about: 'the whole list with every comment, and what so far only the engine itself uses' } },
-  run: (ctx, a) => { if (a.find !== undefined) return { text: finds([a.find, a.names ?? ''].join(' ').slice(0, 300), a.more || a.all ? 12 : 6) }; return { text: api((a.names ?? '').split(/[\s,]+/).filter(Boolean).slice(0, 20), a.all, !!a.more) } }
+  run: (ctx, a) => { if (a.find !== undefined) return { text: finds([a.find, a.names ?? ''].join(' ').slice(0, 300), a.more || a.all ? 12 : 6) }; const l = (a.names ?? '').split(/[\s,]+/).filter(Boolean), late = l.splice(MOST); return { text: api(l, a.all, !!a.more) + (late.length ? `\n\nNot answered, for one call takes ${MOST} names: bones api ${late.join(' ')}` : '') } }
 }
 // A call in the scope of the signature. These same expressions go in the
 // compiler test, including names that no shipped game has used yet.

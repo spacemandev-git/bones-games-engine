@@ -3,13 +3,13 @@
 import { createServer as http } from 'node:http'
 import { createServer } from 'node:net'
 import { timingSafeEqual } from 'node:crypto'
-import { readFileSync, existsSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { readFileSync, existsSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { join, extname, sep } from 'node:path'
 import { launch, home, shoot, ISOLATED, MACHINE } from '../browser.mjs'
 import { dom, visit, started, opened, pass, reached, unheard, PATIENCE } from './web-start.mjs'
 
 const token = Buffer.from(process.env.BONES_LINK_TOKEN)
-async function serve(dir, script, prefix = '/', library) {
+async function serve(dir, script, prefix = '/', library, given) {
   const root = realpathSync(dir)
   const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.mjs': 'text/javascript', '.json': 'application/json', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.ttf': 'font/ttf', '.woff2': 'font/woff2' }
   const srv = http((q, r) => {
@@ -19,6 +19,8 @@ async function serve(dir, script, prefix = '/', library) {
       // Whoever edits a scene in the running game may add any model of the library: their names, and those that the build has not.
       if (library && p === '/library/models/') { r.end(readdirSync(join(library, 'models')).join('\n')); return }
       const own = library && p.startsWith('/library/') && !existsSync(join(root, p)) && realpathSync(join(library, p.slice(9))); if (own && own.startsWith(library + sep)) { r.end(readFileSync(own)); return }
+      // What a tool has laid down for this run alone.
+      if (given && p.startsWith('/given/')) { const top = realpathSync(given), f = realpathSync(join(top, p.slice(7))); if (!f.startsWith(top + sep)) throw 0; r.end(readFileSync(f)); return }
       const f = realpathSync(join(root, p === prefix ? 'index.html' : p.slice(prefix.length))); if (!f.startsWith(root + sep)) throw 0
       const b = readFileSync(f); if (prefix === '/') for (const k in ISOLATED) r.setHeader(k, ISOLATED[k]); r.setHeader('content-type', mime[extname(f)] || 'application/octet-stream'); r.end(b)
     } catch { r.statusCode = 404; r.end() }
@@ -51,8 +53,10 @@ if (process.argv[2] === '--visit') listen(async (c, line) => {
 else await hold()
 
 async function hold() {
-  const { dir, set, size, script, assets, library } = JSON.parse(process.env.BONES_WEB), [width, height] = size.split('x').map(Number), srv = await serve(dir, script, '/', library)
+  const { dir, set, size, script, assets, library, save, given } = JSON.parse(process.env.BONES_WEB), [width, height] = size.split('x').map(Number), srv = await serve(dir, script, '/', library, given)
   const page = await browser.newPage({ viewport: { width, height } })
+  // What a program writes comes out of a page as a download: a tool that waits for it finds it in the folder of the run.
+  page.on('download', d => { const f = join(save, d.suggestedFilename()); return d.saveAs(f + '.part').then(() => renameSync(f + '.part', f)).catch(e => console.log(`page error: ${d.suggestedFilename()} was not written: ${e.message}`)) })
   page.on('console', m => { if (/^Failed to load resource\b.*\b404\b/.test(m.text())) return; if (m.type() === 'error' && !MACHINE.test(m.text())) errors++; console.log(m.text()) }); page.on('pageerror', e => { if (MACHINE.test(e.message)) return console.log(e.message); errors++; console.log('page error: ' + e.message) })
   // A picture waits until the shaders and pipelines that are on their way are made, for else it shows what stands in for them. Not for ever: a game may ask for new ones all the time.
   const made = () => page.waitForFunction(() => !window.bones.busy(), null, { timeout: 60000 }).catch(() => console.log('page error: after 60 s shaders are still being made: this picture may show what stands in for them'))

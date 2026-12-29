@@ -44,14 +44,14 @@ if g.k.actions.pressed("jump") { g.k.app.log("jump") }
 ## Making a game
 Your files are in `games/my_game`: rules in `tick` or `step` (60 times a second, no clocks, only seeded chance), pictures in `frame`. Keep it running at every step: rules with plain boxes first, then light and ground, then models, then sound.
 ```sh
-tools/bones go my_game  # after every edit, in one call: check, your tests, playtest, one picture. Ten lines; what is wrong in full
+tools/bones go my_game  # after every edit, in one call: check, your tests, playtest, one picture
 tools/bones check my_game  # alone: file, line, reason, fix; reads your recipes too (land, models, sounds, scenes …)
 tools/bones screenshot my_game --play "hold W 1s"  # open the picture and judge it
 tools/bones look at my_game  # open the sheet. Exit 1 for findings. Repeat with --web
 tools/bones playtest my_game  # alone: plays to your goals; faults come with a picture and a replay
 tools/bones go my_game --web  # plays the browser build, too
 ```
-A checkout just made or updated needs `sh tools/fetch-native.sh`, `npm ci` and `tools/blood pkg fetch` once; models alone need only the last. Always `tools/blood`, never `blood`.
+A new or updated checkout needs `sh tools/fetch-native.sh`, `npm ci` and `tools/blood pkg fetch` once; models alone only the last. Always `tools/blood`, never `blood`. [Windows](docs/WINDOWS.md) plays browser builds.
 
 **Before your first line of Blood** run `tools/bones guide blood`: one screen, what differs from Rust, Swift and TypeScript.
 

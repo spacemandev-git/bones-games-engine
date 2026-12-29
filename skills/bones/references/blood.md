@@ -19,6 +19,7 @@ Read this screen before your first line; each row is a mistake that agents made,
 | `Math.max(a, b)`, `clamp(x, 0, 1)`, `x.powf(2.0)` | on an `f32`: `a.max(b)` `.min` `.clamp(0.0, 1.0)` `.abs()` `.sqrt()` `.pow(2.0)` `.floor()` `.ceil()` `.round()` `.sin()` `.cos()` `.atan2(x)` `.lerp(b, t)`, and `std.f32.PI`. Whole numbers: `std.num.max(a, b)`, `std.num.min`, `std.num.clamp(i, 0, 3)` |
 | `"a" + b`, `` `${n}` ``, `{:.2}` | `"a$b ${n + 1}"`; `s.push(t)` appends. A bare number inside needs its type: `"${if on { 1u64 } else { 0 }}"` |
 | `t.slice(0, 2)`, `&xs[1..]` | `t[0..2]` (bytes), `xs[1..xs.len()]`; there is no `&` |
+| `t.bytes()`, `t.as_bytes()`, `b'a'` | `std.bytes.of_str(t)` is a `Vec<u8>` of its own, `t.byte(i)` one of them; a byte is `'a'`. Back: `std.text.from_utf8(b) ?? ""` |
 | `hit \|= x`, `i++`, `c ? a : b`, `switch` | `hit = hit \|\| x`, `i += 1`, `if c { a } else { b }`, `match` |
 | `xs.iter().map(…).collect()` | `[x * 2 for x in xs if x > 1]`, `xs.any { x => x > 1 }`. That is a `Vec`; for `[f32; 5]` write `let a: [f32; 5] = [0.0; 5]` and fill it |
 | `const add = (x) => x + k` | a closure that uses a variable around it cannot be stored: it stands only in the call that takes it. One that uses none can: `let f: fn(u64) -> u64 = { x => x + 1 }`. Else write an `fn` |

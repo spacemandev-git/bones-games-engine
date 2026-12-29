@@ -8,25 +8,31 @@ import { fileURLToPath } from 'node:url'
 import { plain, sources } from './wasm/held.mjs'; import { copy, files as below } from './files.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+/** The texts of the recipes that name styles: the files below `assets` in a game with scenes, and in every game what its code says, for `k.model` builds a recipe that stands there. */
+const texts = assets => {
+  const all = below(assets), code = [...new Set([...sources(basename(dirname(resolve(assets)))) ?? [], ...all])].filter(f => f.endsWith('.blood') && !/[/_]tests?\.blood$/.test(f))
+  return [...all.some(f => f.endsWith('.scene')) ? all.filter(f => f.endsWith('.txt')).map(f => readFileSync(f, 'utf8')) : [], ...code.map(f => readFileSync(f, 'utf8').replace(/\\n|(?<!=)"/g, '\n'))]
+}
 const STYLE = /^[ \t]*style\b[^#\n]*?\bart[ \t]*=[ \t]*(["']?)([a-z0-9-]+)(@\d+)?/gm
-/** The files of the library that the recipes below `assets` name, by their path from the root of the checkout. Only a game with scenes: code that builds recipes reads its files itself. */
+/** The files of the library that the recipes below `assets` name, by their path from the root of the checkout. Models only for a game with scenes: code that builds recipes reads those itself. */
 export function named(assets, root = ROOT) {
-  const all = below(assets), out = new Set(); if (!all.some(f => f.endsWith('.scene'))) return []
-  const todo = all.filter(f => f.endsWith('.txt'))
+  const all = below(assets), out = new Set(), styles = text => { for (const m of text.matchAll(STYLE)) { add(`library/styles/${m[2]}.style`); if (m[3]) add(`library/styles/${m[2]}${m[3]}.style`) } }
+  const todo = all.some(f => f.endsWith('.scene')) ? all.filter(f => f.endsWith('.txt')) : []
   const add = f => { if (out.has(f) || !existsSync(join(root, f))) return; out.add(f); if (f.endsWith('.txt')) todo.push(join(root, f)) }
   for (let f; (f = todo.pop());) {
     const text = readFileSync(f, 'utf8')
     for (const m of text.matchAll(/^use[ \t]+(["']?)([A-Za-z0-9_-]+)\1[ \t]*(?:#.*)?$/gm)) if (!existsSync(join(dirname(f), `${m[2]}.txt`))) add(`library/models/${m[2]}.txt`)
-    for (const m of text.matchAll(STYLE)) { add(`library/styles/${m[2]}.style`); if (m[3]) add(`library/styles/${m[2]}${m[3]}.style`) }
+    styles(text)
   }
+  texts(assets).forEach(styles)
   return [...out].sort()
 }
 /** The engine asks for each style twice, for the library's and for the game's own. The one that is missing would be an error 404 in the console of every player, so a copy of
  *  the other stands there, which changes nothing: [from, its name in the finished game]. */
 export function twins(assets, root = ROOT) {
-  const out = new Map(); if (!below(assets).some(f => f.endsWith('.scene'))) return []
-  for (const f of new Set([...below(assets), ...named(assets, root).map(f => join(root, f))].filter(f => f.endsWith('.txt'))))
-    for (const m of readFileSync(f, 'utf8').matchAll(STYLE)) for (const n of [m[2], ...m[3] ? [m[2] + m[3]] : []]) {
+  const out = new Map()
+  for (const text of [...texts(assets), ...named(assets, root).filter(f => f.endsWith('.txt')).map(f => readFileSync(join(root, f), 'utf8'))])
+    for (const m of text.matchAll(STYLE)) for (const n of [m[2], ...m[3] ? [m[2] + m[3]] : []]) {
       const shared = join(root, `library/styles/${n}.style`), own = join(assets, `styles/${n}.style`), [s, o] = [existsSync(shared), existsSync(own)]
       if (s && !o) out.set(`styles/${n}.style`, shared); if (o && !s) out.set(`library/styles/${n}.style`, own)
     }
