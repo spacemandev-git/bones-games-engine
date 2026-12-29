@@ -48,7 +48,10 @@ export async function launch(old = false, more = [], headed = false, home = '') 
   const how = { executablePath: exe, headless: !headed, ...((nvidia || home || plain) && { env: { ...env, ...(nvidia && !plain && { VK_DRIVER_FILES: nvidia, ...(egl && !process.env.__EGL_VENDOR_LIBRARY_FILENAMES && { __EGL_VENDOR_LIBRARY_FILENAMES: egl }) }), ...(home && { __GL_SHADER_DISK_CACHE_PATH: home, MESA_SHADER_CACHE_DIR: home }) } }), args: [...more, ...(old === 'software' ? [...hidden, ...SOFTWARE] : old ? [...hidden, '--ignore-gpu-blocklist', '--enable-gpu', '--disable-accelerated-video-decode', ...angle, ...uncapped] : [...hidden, '--enable-unsafe-webgpu', '--enable-gpu', ...system, ...uncapped])] }
   if (home) return chromium.launchPersistentContext(calm(join(home, 'profile')), { ...how, viewport: { width: 1280, height: 800 } })
   if (win) return (await chromium.launchPersistentContext(profile(), how)).browser()  // launch() below makes a profile of its own and takes no other
-  const b = await chromium.launch(how), fresh = b.newPage.bind(b); if (!old) b.newPage = async o => seen(await fresh(o)); return b
+  const b = await chromium.launch(how), fresh = b.newPage.bind(b), context = b.newContext.bind(b)
+  // A page of this machine comes, however busy it is: 30 seconds, as Playwright has it, were too few beside a full test run.
+  const patient = c => { c.setDefaultNavigationTimeout(180000); return c }; b.newContext = async o => patient(await context(o))
+  b.newPage = async o => { const p = patient(await fresh(o)); return old ? p : seen(p) }; return b
 }
 /// Headless Chromium on Linux leaves the WebGPU canvas black in a picture of the page. So the finished frame is read back and laid over it; `false` when there is none or it is one flat colour.
 const lay = async page => await page.evaluate(async () => { if (!window.bones?.picture) return false; const { w, h, rgba } = await window.bones.picture(), all = new Uint32Array(rgba.buffer), s = document.createElement('canvas'); s.id = 'still'; s.width = w; s.height = h; s.style.cssText = 'position:fixed;inset:0'; s.getContext('2d').putImageData(new ImageData(rgba, w, h), 0, 0); document.getElementById('c').after(s); return all.some(x => x !== all[0]) })

@@ -28,11 +28,11 @@ async function open(query, first) {
   await p.addInitScript(standIn); if (first) await p.addInitScript(first)
   await p.goto(`http://127.0.0.1:${srv.address().port}/?${query}`); return { p, log }
 }
-const until = (p, n) => p.waitForFunction(n => window.bones?.frames >= n, n, { timeout: 45000 })
+const until = (p, n) => p.waitForFunction(n => window.bones?.frames >= n, n, { timeout: 240000 })
 const see = async (p, name) => check(`${name}: there is a picture`, await shoot(p, join(dir, name + '.png')))
 const end = async (p, name) => { await see(p, name); check(`${name}: no GPU errors`, await p.evaluate(() => bones.errors()) === 0); await p.close() }
 // What stands on the page now, by the tree that BONES_DUMP=2 prints again and again.
-const shows = async (p, log, what, ...words) => { let t = ''; for (let k = 0; k < 60; k++) { log.length = 0; await p.waitForTimeout(100); t = log.filter(l => l.startsWith('ui ')).at(-1) ?? t; if (t && words.every(w => w[0] === '!' ? !t.includes(w.slice(1)) : t.includes(w))) return check(what, true) } check(what, false, words.join(', ') + ' in ' + t.slice(0, 1500)) }
+const shows = async (p, log, what, ...words) => { let t = ''; for (const t0 = Date.now(); Date.now() - t0 < 60000;) { log.length = 0; await p.evaluate(() => pads.seen(2)); t = log.filter(l => l.startsWith('ui ')).at(-1) ?? t; if (t && words.every(w => w[0] === '!' ? !t.includes(w.slice(1)) : t.includes(w))) return check(what, true) } check(what, false, words.join(', ') + ' in ' + t.slice(0, 1500)) }
 const press = (p, ...k) => p.evaluate(async k => { for (const b of k) await pads.press(0, b) }, k)
 
 async function signs(name, id, plain, words) {
@@ -51,10 +51,12 @@ async function refused() {
 async function shakes() {
   const { p } = await open('UI_PAGE=pads', "pads.plug(0, 'Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 02ea)')"); await until(p, 20)
   // Down past the list and the row of shakes to the engine's switch, which goes on until it is switched off.
-  const loud = () => p.evaluate(() => { const n = pads.shakes.filter(s => s.strongMagnitude + s.weakMagnitude > 0).length; pads.shakes.length = 0; return n })
-  await press(p, 13, 13, 13, 13); for (let k = 0; k < 5; k++) { await press(p, 0); await p.waitForTimeout(1000); await loud(); await p.waitForTimeout(400); if (await loud()) break; await press(p, 13) }
-  await p.waitForTimeout(400); check('the engine shakes the pad and goes on', await loud() > 0)
-  await p.evaluate(() => dispatchEvent(new Event('blur'))); await p.waitForTimeout(100); await loud(); await p.waitForTimeout(500); check('it stops when the player goes to another window', await loud() === 0)
+  const loud = () => p.evaluate(() => { const n = pads.shakes.filter(s => s.strongMagnitude + s.weakMagnitude > 0).length; pads.shakes.length = 0; return n }), pictures = n => p.evaluate(n => pads.seen(n), n)
+  /** Whether the motors are told anything within `n` pictures: a second has sixty at most, so a slow machine has longer, never less. */
+  const goes = async (n = 60) => { for (await loud(); n > 0; n -= 5) { await pictures(5); if (await loud()) return true } return false }
+  await press(p, 13, 13, 13, 13); for (let k = 0; k < 5; k++) { await press(p, 0); await pictures(60); if (await goes()) break; await press(p, 13) }
+  check('the engine shakes the pad and goes on', await goes())
+  await p.evaluate(() => dispatchEvent(new Event('blur'))); await pictures(6); await loud(); await pictures(30); check('it stops when the player goes to another window', await loud() === 0)
   await p.evaluate(() => dispatchEvent(new Event('focus'))); await end(p, 'shakes')
 }
 async function learn() {
@@ -65,11 +67,11 @@ async function learn() {
   for (let k = 0; k < 16; k++) await lean(1, 1); await lean(1, -1); await lean(1, -1); await see(p, 'learn-before'); await press(p, 0); await pictures(40)
   await shows(p, log, 'the page that asks opens', 'Press what blinks'); await see(p, 'learn-first')
   // Its lower button is number 5, the right one 3, and so on.
-  await press(p, 5, 3, 4, 2, 6, 7); await p.waitForTimeout(200)
+  await press(p, 5, 3, 4, 2, 6, 7); await pictures(10)
   await see(p, 'learn-middle'); await press(p, 0, 1, 8, 9, 10, 11)
   // It has no cross and no second stick: Skip, with the mouse. Then its stick, to the right and down.
   const skip = async n => { for (let k = 0; k < n; k++) { await p.mouse.click(588, 548); await pictures(5) } }
-  await skip(4); await lean(0, 1); await lean(1, 1); await skip(2); await p.waitForTimeout(300); await p.evaluate(() => { pads.set(0, 4, 1); pads.list[0].axes[0] = .9 }); await p.waitForTimeout(200); await shows(p, log, 'all is asked, and can be tried', 'Try them all'); await see(p, 'learn-try')
+  await skip(4); await lean(0, 1); await lean(1, 1); await skip(2); await pictures(15); await p.evaluate(() => { pads.set(0, 4, 1); pads.list[0].axes[0] = .9 }); await pictures(10); await shows(p, log, 'all is asked, and can be tried', 'Try them all'); await see(p, 'learn-try')
   // Number 5 says yes now, and held it keeps all this; number 3 says no, which leaves the settings.
   await p.evaluate(() => { pads.set(0, 4, 0); pads.list[0].axes[0] = 0 }); await pictures(15); await p.evaluate(() => pads.set(0, 5, 1)); await shows(p, log, 'held yes keeps it, and it can be forgotten', '!Try them all', 'Forget my set-up'); await p.evaluate(() => pads.set(0, 5, 0)); await pictures(5); await see(p, 'learn-kept'); await press(p, 3); await shows(p, log, 'its new no leaves the page', '!Forget my set-up'); await end(p, 'learn-left')
 }

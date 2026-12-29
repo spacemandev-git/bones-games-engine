@@ -2,7 +2,7 @@
 import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { Session, sleep } from '../core.mjs'
+import { Session, alive, sleep } from '../core.mjs'
 import { build, create, kinds, test as play } from '../build.mjs'
 import { OPS } from '../ops.mjs'
 import { Runs } from '../link.mjs'
@@ -36,8 +36,8 @@ describe('empty', { concurrency: 4 }, () => {
     assert.match(await play(ctx, 'games/' + g), /\d tests? pass/)
     if (k !== 'world') return
     try {
-      await OPS.run.run(ctx, { game: g, crowd: 12 }); const log = Runs.parts(ctx.session, g, 'crowd')[0].log
-      for (const t0 = Date.now(); !readFileSync(log, 'utf8').includes('12 of 12 are in'); await sleep(100)) assert.ok(Date.now() - t0 < 30000, readFileSync(log, 'utf8'))
+      await OPS.run.run(ctx, { game: g, crowd: 12 }); const { log, pid } = Runs.parts(ctx.session, g, 'crowd')[0], all = () => readFileSync(log, 'utf8').includes('12 of 12 are in')
+      for (const t0 = Date.now(); !all(); await sleep(50)) assert.ok(Date.now() - t0 < 120000 && alive(pid) || all(), readFileSync(log, 'utf8'))
     } finally { await OPS.stop.run(ctx, {}) }
   })
 })
