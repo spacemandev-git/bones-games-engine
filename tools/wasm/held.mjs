@@ -2,7 +2,7 @@
 // build what the game's own files never name; engine/held is what the engine asks, docs/PERFORMANCE.md (Size) says what it brings.
 //   node tools/wasm/held.mjs GAME        prints the parts that GAME does without. tools/build-web.sh hands them to the linker as BONES_WITHOUT
 //   node tools/wasm/held.mjs --why GAME  prints for each part the first file that names it
-//   node tools/wasm/held.mjs --make      makes held/PART.o anew: after a new Blood, when tools/test/size.mjs says so (clang 23)
+//   node tools/wasm/held.mjs --make      makes held/PART.o anew: after a new Blood, when tools/test/size.mjs says so. Those here are from Clang 18, which every newer linker reads; one from 23 is read by 23 alone
 //   node tools/wasm/held.mjs --names ARGS...  for --make: called in the place of the linker
 // held/PART.o says `false` under the very name of `held.PART`. The linker meets it first, takes it for all calls, and drops what lies behind them.
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdirSync, rmSync } from 'node:fs'; import { join, dirname } from 'node:path'; import { spawnSync } from 'node:child_process'; import { fileURLToPath } from 'node:url'; import { files } from '../files.mjs'
