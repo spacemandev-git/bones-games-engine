@@ -7,10 +7,10 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path'
 import { ROOT, exec } from '../core.mjs'
 
-/// With `rest` the whole of it stands still for `rest` of every 100 ms, as on a machine where others have the processor: its clock goes on, its work does not.
+/// With `rest` the program that the script has built before stands still for `rest` of every 100 ms, as on a machine where others have the processor: its clock goes on, its work does not.
 const bake = async (game, dir, threads, rest = 0) => {
   const out = join(ROOT, 'build/bake-test', dir, game); mkdirSync(out, { recursive: true })
-  const p = spawn(join(ROOT, 'tools/bake.sh'), [`games/${game}/assets`, out], { cwd: ROOT, env: { ...process.env, BLOOD_THREADS: String(threads) }, stdio: ['ignore', 'inherit', 'inherit'], detached: true }), over = once(p, 'exit'), all = s => { try { process.kill(-p.pid, s) } catch { /* it has just ended */ } }; let halts = 0, wake
+  const p = spawn(...(rest ? [join(ROOT, 'build/studio-bake'), ['bake', join(ROOT, `games/${game}/assets`), out]] : [join(ROOT, 'tools/bake.sh'), [`games/${game}/assets`, out]]), { cwd: ROOT, env: { ...process.env, BLOOD_THREADS: String(threads) }, stdio: ['ignore', 'inherit', 'inherit'], detached: true }), over = once(p, 'exit'), all = s => { try { process.kill(-p.pid, s) } catch { /* it has just ended */ } }; let halts = 0, wake
   const halt = rest && setInterval(() => { all('SIGSTOP'); halts++; wake = setTimeout(all, rest, 'SIGCONT') }, 100)
   const [code] = await over; clearInterval(halt); clearTimeout(wake); all('SIGCONT'); assert.equal(code, 0); assert.ok(!rest || halts > 1, 'it was over before it was slowed down')
   return Object.fromEntries(readdirSync(out).sort().map(f => [f, readFileSync(join(out, f))]))
