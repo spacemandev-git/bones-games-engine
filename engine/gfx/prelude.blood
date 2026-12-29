@@ -26,7 +26,7 @@ struct BonesFrame {
   lamp_vp: array<mat4x4f, 24>,
   roof: vec4f, roof_look: vec4f,              // middle x and z, 1 / width, top; 1 / depth, how much roofs keep out, what is more than once the light of the sky, unused
   prev_inv: mat4x4f,                          // undoes prev_vp; only while something looks at the last picture
-  decals: vec4u,                              // decals in view, the row of `bones_clusters` where their lists begin, the bits of the exposure that `bones_weigh` weighs with, and what of `Environment` is on: 1 `cracks`, 2 `matt`
+  decals: vec4u,                              // decals in view, the row of `bones_clusters` where their lists begin, the bits of the exposure that `bones_weigh` weighs with, and 1 while `Environment.cracks` is on
 //#hues
   fog_near: vec4f, fog_far: vec4f,            // colours of thin and of thick fog, near.w = 1 while `Environment.fog_hues` is on
 //#end
@@ -302,21 +302,6 @@ fn bones_lamp_shadow(i: u32, world: vec3f, n: vec3f, d: vec3f) -> f32 {
   var s = 0.0; for (var j = 0u; j < 8u; j++) { s += textureSampleCompareLevel(bones_lamp_map, bones_shadow_cmp, uv + bones_turned(BONES_DISC8[j], turn), layer, p.z / p.w); if (j == 3u && (s < 0.004 || s > 3.996)) { return s * 0.25; } } return s / 8.0;
 }
 
-//#cracks
-/// How much of the sun gets into small relief that leaves `ao` of the sky open. An opening like a cone round the normal shows `ao` of an even sky where the cosine of its
-/// half angle is sqrt(1 - ao): a sun lower than that is behind the rim. Real rims are uneven, so it goes gradually. What is nearly open counts as open, or a low sun would darken
-/// whole lawns and floors and not their cracks. The idea is Chan's, "Material Advances in Call of Duty: WWII", 2018.
-fn bones_in_relief(ao: f32, nl: f32) -> f32 { let k = saturate(nl / max(sqrt(max(0.85 - ao, 0.0)), 1e-3)); return k * k; }
-//#end
-//#matt
-/// Matt light that knows how rough a surface is, times pi: rough things send more of it back to where it came from, smooth ones lose some at their edges to the shine.
-/// After Hammon, "PBR Diffuse Lighting for GGX+Smith Microsurfaces", GDC 2017. `a` is the roughness squared, `lv` the cosine between light and eye. His cosine between surface
-/// and half vector is written out as (nl + nv) / (2 sqrt(facing)), or leaves seen from behind would flare.
-fn bones_matt(albedo: vec3f, nl: f32, nv: f32, lv: f32, a: f32) -> vec3f {
-  let facing = 0.5 + 0.5 * lv; let rough = facing * (0.9 - 0.4 * facing) * (1.0 + sqrt(max(facing, 0.0)) / (nl + nv));
-  let smooth_ = 1.05 * (1.0 - pow(1.0 - nl, 5.0)) * (1.0 - pow(1.0 - saturate(nv), 5.0)); return mix(smooth_, rough, a) + albedo * (0.3641 * a);
-}
-//#end
 fn bones_ggx(nh: f32, nl: f32, nv: f32, a: f32) -> f32 { let a2 = a * a; let d = (nh * a2 - nh) * nh + 1.0; let g = nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2); return a2 / (3.14159265 * d * d) * 0.5 / max(g, 1e-5); }
 //#if bones_coat_n( bones_coat_normal .clearcoat BonesSurface( <BonesSurface
 fn bones_coat_n(s: BonesSurface) -> vec3f { return select(s.normal, bones_coat_normal, dot(bones_coat_normal, bones_coat_normal) > 0.5); }
@@ -355,10 +340,6 @@ fn bones_brdf_front(s: BonesSurface, v: vec3f, l: vec3f) -> vec3f {
   if (nl > 0.0) {
     let nv = abs(dot(s.normal, v)) + 1e-4; let nh = saturate(dot(s.normal, h)); let r = max(s.rough, 0.045); let f = (s.ior - 1.0) / (s.ior + 1.0); let f0 = mix(vec3f(f * f), s.albedo, s.metal); let F = f0 + (1.0 - f0) * fc;
     c = (s.albedo * (1.0 - s.metal) * (1.0 - F) / 3.14159265 + bones_ggx(nh, nl, nv, r * r) * F) * nl;
-//#matt
-    // Only for the sun: another matt law in the place of the one above.
-    if ((bones.decals.w & 2u) != 0u && all(l == bones.sun_dir.xyz)) { c += s.albedo * (1.0 - s.metal) * (bones_matt(s.albedo, nl, nv, dot(v, l), r * r) - (1.0 - F)) * (nl / 3.14159265); }
-//#end
 //#if .sheen BonesSurface( <BonesSurface
     if (s.sheen > 0.0) { let sn = sqrt(max(1.0 - nh * nh, 0.0)); let w = s.sheen * mix(vec3f(1), s.albedo, 0.5); c = c * (1.0 - 0.3 * s.sheen) + w * (5.0 * pow(sn, 3.0) / 6.2831853) / (4.0 * (nl + nv - nl * nv)) * nl; }
 //#end if
@@ -603,7 +584,9 @@ fn bones_light(surface: BonesSurface, world: vec3f, pixel: vec2f) -> vec3f {
   if (true) { return bones_light_short(s, world); }
 //#end
 //#cracks
-  bones_crack = 1.0; if (bones_relief < 0.85 && (bones.decals.w & 1u) != 0u) { bones_crack = bones_in_relief(bones_relief, dot(s.normal, bones.sun_dir.xyz)); }
+  // An opening like a cone round the normal shows `ao` of an even sky where the cosine of its half angle is sqrt(1 - ao): a sun lower than that is behind the rim. Real rims are
+  // uneven, so it goes gradually. What is nearly open counts as open, or a low sun would darken whole lawns. The idea is Chan's, "Material Advances in Call of Duty: WWII", 2018.
+  bones_crack = 1.0; if (bones_relief < 0.85 && bones.decals.w != 0u) { let k = saturate(dot(s.normal, bones.sun_dir.xyz) / sqrt(0.85 - bones_relief)); bones_crack = k * k; }
 //#end
   let v = bones_to_eye(world); let flat_n = select(s.normal, bones_flat_normal, dot(bones_flat_normal, bones_flat_normal) > 0.5); let sun = bones.sun_dir.xyz; var c = s.emissive + bones_lamps(s, v, world);
 //#if bones_far_light(
