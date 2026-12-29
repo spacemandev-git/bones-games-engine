@@ -4,4 +4,5 @@
 
 ### Changed
 - `bones guide board` begins with that game, says how the playtester is told what to press (`agent.note("level 1 by", "press right")`), and what to put in place of the crates for cards, chess and match three. The page of three lamps is gone.
+- `bones playtest` asks no pursuer, no longer round and no chance of a game of moves: one without a figure, whose goals say what to press.
 - `drive.md` and the empty games `top` and `tiles` are shorter, so that every page of a kind stays under its limit of reading.
