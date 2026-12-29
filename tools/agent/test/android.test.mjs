@@ -44,6 +44,10 @@ test('the check for the store names what is missing, and nothing once all is the
 test('a game that asks a site gets the permission, and the store hears why', () => {
   const a = { ...about('start_third'), asks: true }; assert.equal(about('start_third').asks, false); assert.match(manifest(a, { debug: false }), /permission\.INTERNET/); assert.ok(judge(a, { own: true, icon: null }).some(([, t]) => /asks a site/.test(t)))
 })
+test('a game with an address in its TELLS may send, and says so to the player and the store', () => {
+  const a = { ...about('start_third'), tells: true }, l = judge(a, { own: true, icon: null }).map(([, t]) => t); assert.equal(about('start_third').tells, false); assert.match(manifest(a, { debug: false }), /permission\.INTERNET/); assert.ok(l.some(t => /INTERNET.*TELLS/.test(t))); assert.ok(l.some(t => /Crash logs, Diagnostics and App interactions: collected, not shared.*optional/.test(t)))
+  assert.ok(!l.some(t => !t || /no data is collected/.test(t))); assert.ok(judge(about('start_third'), { own: true, icon: null }).some(([, t]) => /Bones sends nothing unless you give an address and the player says yes/.test(t))); assert.ok(judge({ ...a, online: true }, { own: true, icon: null }).filter(([, t]) => /^data safety/.test(t)).length === 2)
+})
 // A phone made of a folder: this adb runs in it what the shell and `run-as` of a phone are told.
 test('a new program and changed files are laid beside the app, by its own user, and taken away when they are as installed again', { skip: process.platform === 'win32' }, async () => {
   const d = mkdtempSync(join(tmpdir(), 'bones-test-')), adb = join(d, 'adb'), own = join(d, 'data'), pack = join(d, 'pack'), bin = join(d, 'bin'), run = (f, t) => { writeFileSync(f, `#!/bin/sh\n${t}\n`); chmodSync(f, 0o755) }, cache = f => join(own, 'code_cache', f)

@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, write
 import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { ROOT, Refusal, exec, game, output, rel } from './core.mjs'
+import { sends } from './tells.mjs'
 import { madeOf } from './build.mjs'
 import { HELP } from './script.mjs'
 
@@ -37,8 +38,8 @@ export function cOf(packages, system) {
   return { files, libs: [...libs] }
 }
 export const cPackages = g => [g, ...builtOn(g)].filter(n => !['plat', 'rhi'].includes(n)).map(at).filter(Boolean)
-/// Whether a game asks sites over HTTPS (`plat.Ask`), itself or in a package it is built on.
-const asks = g => [g, ...builtOn(g)].filter(n => n !== 'plat').map(at).some(f => f && readdirSync(dirname(f)).some(n => n.endsWith('.blood') && !n.endsWith('_tests.blood') && /\bAsk\.start\(/.test(readFileSync(join(dirname(f), n), 'utf8'))))
+/// Whether a game asks sites over HTTPS (`plat.Ask`), itself or in a package it is built on. What `telemetry` asks counts only for a game that has an address in its TELLS: `tells`.
+const asks = g => [g, ...builtOn(g)].filter(n => n !== 'plat' && n !== 'telemetry').map(at).some(f => f && readdirSync(dirname(f)).some(n => n.endsWith('.blood') && !n.endsWith('_tests.blood') && /\bAsk\.start\(/.test(readFileSync(join(dirname(f), n), 'utf8'))))
 /// The lines of a phone.txt as { word: value }. A wrong one is refused with its number.
 export function read(text, file = 'phone.txt') {
   const out = {}; for (const [i, l] of text.split(/\r?\n/).entries()) {
@@ -54,7 +55,7 @@ export function about(g) {
   game(g); const dir = join(ROOT, 'games', g), file = join(dir, 'phone.txt'), t = existsSync(file) ? read(readFileSync(file, 'utf8'), rel(file)) : {}
   const picture = k => { if (!t[k]) return null; const f = join(dir, t[k]); if (!existsSync(f)) throw new Refusal(`${rel(file)}: there is no ${rel(f)}`, `put the picture there, or take the line "${k}" away`); return f }
   return { game: g, dir, file, given: new Set(Object.keys(t)), name: t.name ?? g.split('_').filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ').slice(0, 30).trim(), id: t.id ?? `bones.${g.replaceAll('_', '')}`, version: t.version ?? '1.0', build: +(t.build ?? 1),
-    orientation: t.orientation ?? 'landscape', icon: picture('icon') ?? (existsSync(join(dir, 'icon.png')) ? join(dir, 'icon.png') : null), start: (t.start ?? '#0b0b10').toLowerCase(), start_picture: picture('start_picture'), encryption: t.encryption, online: builtOn(g).has('net'), asks: asks(g) }
+    orientation: t.orientation ?? 'landscape', icon: picture('icon') ?? (existsSync(join(dir, 'icon.png')) ? join(dir, 'icon.png') : null), start: (t.start ?? '#0b0b10').toLowerCase(), start_picture: picture('start_picture'), encryption: t.encryption, online: builtOn(g).has('net'), asks: asks(g), tells: sends(g) }
 }
 /// A phone as everybody may read of it. Its number, and the name its owner gave it, stand in no answer, no line to copy and no log: with one phone it is "the phone", with several each has a short name of ours, which `--device` takes.
 const hidden = new Map()

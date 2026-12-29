@@ -53,7 +53,7 @@ in seconds. Gradle would add a second build system, a daemon and downloads from 
 - **Emoji** and scripts that no font of the game has come from the system, for games that call `Canvas.speak` or `k.speak()`.
 - **Films** play with what Android has ([video](../engine/video/README.md#what-plays-where)): `.mp4` with H.264 and `.webm`, straight from the package. Tried in the emulator only.
 - **Saves** are in the app's own folder. Google keeps a copy with the player's account, and they go with the app when it is deleted.
-- **Network:** a game built on `net` asks for `INTERNET`, others for nothing. To find a room in the same network a phone must hear a call to all, and some switch that off to save power: then let a PC open the room, or use a relay.
+- **Network:** a game built on `net`, or with an address in its [TELLS](TELEMETRY.md), asks for `INTERNET`, others for nothing. To find a room in the same network a phone must hear a call to all, and some switch that off to save power: then let a PC open the room, or use a relay.
 
 ## Seen on a real phone
 A Solana Seeker (Android 16, Mali-G615 MC2), 28 December 2026, each tried once with `ui_demo`:
@@ -85,8 +85,9 @@ What Google asks today, and where it is done:
 **You do by hand**, in the [Play Console](https://play.google.com/console): the developer account, the app and its page (a text, two or more pictures, a banner of 1024x500), the address of a privacy policy, the age rating, the target
 audience, and the upload. New personal accounts must first run a closed test with a dozen people for two weeks; the console tells what holds for yours.
 
-**Data safety.** The engine sends nothing and collects nothing: no telemetry, no advertising, no foreign service. Without `net` answer that no data is collected or shared. With rooms or servers it is yours to say what they
-hold: names, texts that players write, addresses while they play, and whether an account can be deleted.
+**Data safety.** Bones sends nothing unless you give an address and the player says yes: no advertising, no foreign service. Without `net` and without
+[telemetry](TELEMETRY.md) answer that no data is collected or shared. With telemetry declare *Crash logs*, *Diagnostics* and *App interactions*: collected, not shared, optional, for analytics. With rooms or
+servers it is yours to say what they hold: names, texts that players write, addresses while they play, and whether an account can be deleted.
 
 ### Your key
 Google knows a game by the key that signs what you upload. It is yours: Bones makes none for you and writes it nowhere. Make it once, outside every repository:
