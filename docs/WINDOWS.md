@@ -129,7 +129,7 @@ Windows of every size, the whole screen, minimising, packed zips in other folder
 
 ### 0.10, on both PCs
 
-Tried on 29 December 2026. Most of it was before the last faults were mended; what ran again after that (`aefdc0a83`) says so.
+Tried on 29 December 2026. Most of it was before the last faults were mended; what ran again after that (`edf7fdc08`) says so.
 
 | Native programs, built on Windows itself, RTX 5080, driver 621.47 | Passed |
 | --- | --- |
@@ -145,7 +145,7 @@ Tried on 29 December 2026. Most of it was before the last faults were mended; wh
 | Passed | `check` `docs:first` `no-adapter` `list` `fold` `lint` `picture` `snippets` `workgroup` `web-first` `styles` `size:parts` |
 | Failed on Windows only, and pass now | Five cases of `tools:place`: an engine whose folder is write protected could serve a game only once. One case each of `go` and `loads` and seven of the tests of `tools/`: there the tests were wrong, not the tools. With `loads` a second fault showed: `bones test` with the title of a test that is not there said that the game has no tests |
 | Not tried there, for they need the headers | `host` `places` `bake` `font` `world-data`, most of `docs:more` |
-| The tests of packages that need no card, 4441, built as WebAssembly and run in Node (`baea80921`, before the last mends) | 4181 passed, 90 failed, 170 cannot be judged this way |
+| The tests of packages that need no card, 4441, built as WebAssembly and run in Node (`44b38258d`, before the last mends) | 4181 passed, 90 failed, 170 cannot be judged this way |
 
 Of the 90 that failed, 74 failed on Linux too. 13 failed only because they were built for the browser, which leaves those parts out on purpose: ten of the package `agent` pass in Blood's interpreter, three about gamepads in `ui` pass as a native program on this PC.
 The last three are the pages of `games/ui_demo`: the test draws them without `Ui.pads_page`, which brings a browser build its words for gamepads (`ui.pad_none`). The demo itself calls it. Nothing else on its pages was wrong, in any theme or language, and as native programs they pass.
@@ -153,13 +153,13 @@ Of the 170, 111 need sockets, processes, signals or temporary folders, 46 call C
 
 **A game in a folder of its own, with this PC's card** (`tools/agent/test/place.test.mjs`, long cases).
 
-- Passed (`e28d20bb8`): a new game, the paths that are refused, a game made over MCP, and an engine that is untouched at the end.
-- Passed after a mend (`4ec9e00ce`): `bones go` and `go --web` (without the headers both play in the browser), then test, lint, two checks, a picture and a playtest, all started at the same moment. Before, one of them could end with `EPERM: operation not permitted, rename … by.json`.
-- Passed after a mend (`84b813c55`): `run`, `play`, `look`, `state` and `stop`, taking a model and a figure, looking at them, and a new level. Before, a page ended together with `bones run` where the tools of one engine had started those of another, and `play` began a new game without a word.
+- Passed (`4ccb235d3`): a new game, the paths that are refused, a game made over MCP, and an engine that is untouched at the end.
+- Passed after a mend (`c53755c7e`): `bones go` and `go --web` (without the headers both play in the browser), then test, lint, two checks, a picture and a playtest, all started at the same moment. Before, one of them could end with `EPERM: operation not permitted, rename … by.json`.
+- Passed after a mend (`4e9964710`): `run`, `play`, `look`, `state` and `stop`, taking a model and a figure, looking at them, and a new level. Before, a page ended together with `bones run` where the tools of one engine had started those of another, and `play` began a new game without a word.
 - Not possible there: `bones pack` for Linux, which is what it packs when no system is named. It needs libraries and programs of Linux.
 - Not possible without the headers: two native builds at once.
 
-**Native programs of `baea80921` on the Radeon RX 6600M**, built on another PC, one after the other. This was before the last mends, and has not been repeated since.
+**Native programs of `44b38258d` on the Radeon RX 6600M**, built on another PC, one after the other. This was before the last mends, and has not been repeated since.
 
 | Radeon RX 6600M | Passed |
 | --- | --- |

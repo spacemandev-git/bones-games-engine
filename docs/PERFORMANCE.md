@@ -384,7 +384,7 @@ A page without an engine writes 4.8 MB in every frame (Chromium 148, Linux, RTX 
 So it is the frames that pile up which make a write wait, and Bones [holds those back](../engine/rhi/README.md#what-a-browser-is-sent). It does not join writes by itself: that would cost every calm frame of such a game about 1 ms more. Another busy Linux machine did see 71 to 77 ms in 17 writes of 300 KB where one write took 1, and why is not proven, so write once where you can.
 
 ### Thousands of things in the rules
-`phys_bench world`, 10,000 objects, `engine/logic` of 0.9 → 0.10 (75775e8be), 29 December 2026, Linux, Intel Core Ultra 9 285K, one of its 24 cores, busy with other work; microseconds a tick, the middle of five rounds by turns. In the browser build (Node) the gains are alike.
+`phys_bench world`, 10,000 objects, `engine/logic` of 0.9 → 0.10 (00bf3d517), 29 December 2026, Linux, Intel Core Ultra 9 285K, one of its 24 cores, busy with other work; microseconds a tick, the middle of five rounds by turns. In the browser build (Node) the gains are alike.
 
 | | |
 | --- | --- |
