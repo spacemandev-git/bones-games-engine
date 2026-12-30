@@ -1,3 +1,0 @@
-### Faster
-- Browsers without WebGPU: a 3D game asks WebGL2 for half as much, for the same picture. Counted at Low, by picture: 6,900 calls became 2,700 in `start_world`, 6,400 became 2,600 in `start_third`, 3,700 became 1,750 in `start_side`. Draws of one mesh that follow each other are one call where the browser has `WEBGL_multi_draw`, each mesh keeps its vertex array, and of a storage buffer only the texels that changed are sent when they lie in one row. Not timed yet.
-- Browsers without WebGPU: what a pass gives up (`rhi.Store`) is no longer kept by the graphics card. Phones, which paint in tiles, need not write it to memory.

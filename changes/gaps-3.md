@@ -1,3 +1,0 @@
-### Added
-- `logic.load` says in `away` how many seconds ago the game was saved, so a game knows how long it was closed: in windows, browsers and phone apps. It is 0 without a save, for saves of older versions, which load as before, and when the clock was put back. `app.clock()` and `app.hour()` tell the time of day. Playtests and recordings stay the same each time: there `away` is 0 and it is noon, unless you say `--env AWAY=3600` or `--env HOUR=20`.
-- `kit`: `k.saved = true` puts "Continue" on the title, which leaves the game as you loaded it. `k.starting()` stays false then, `k.ticks` is never 1, and `k.restarts()` does not count; "Restart" below it begins anew. Games that do not set it keep their "Play".

@@ -8,6 +8,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-29
+
 Bones 0.10 makes games in the browser of a phone run well, hears rules said in everyday words, lets people speak, and can tell you how your game does at its players'.
 
 **In the browser of a phone**
@@ -63,6 +65,671 @@ Bones 0.10 makes games in the browser of a phone run well, hears rules said in e
 - The last letter of telemetry is a good try and no promise. It was tried on Linux, in Chromium, in part in Firefox, and on one iPhone and one Android phone.
 - Several agents at once were tried in one game: they were a third faster, cost twice as much and made the worse game. Use them for features that share nothing.
 - The [list](skills/bones/references/limits.md) has the rest.
+
+### Changed
+- Nothing grows by itself on ground in space: a scene with `sky look=space` or `look=airless`, or with stars, a planet or asteroids in it, has grass and small stones only where it says `cover`.
+- Browser builds for players, and on Windows the modelling tools, refuse Clang and LLD 23.1.0 to 23.1.7, which can make wrong code of a loop. Take 23.1.8 or newer: `brew upgrade llvm lld` on a Mac, the [release of LLVM](https://github.com/llvm/llvm-project/releases) on Linux, MSYS2 on Windows (`docs/WINDOWS.md`). Then build and publish your game once more, if it was built with one of those.
+- `mat.Painter`: a mesh that is closed no longer shows its inside while the eye is outside it. Nothing has to be said: it is proven for each mesh, and meshes with a gap, with holes, glass or a shader that moves them stay as they were. A shader of your own that moves points far says how far: `// @reach 1.2`, in the measure of the mesh; without that line such a mesh is never left out.
+- `logic.Column.gen` is only to read now. A game that writes into it by hand uses `set` and `drop` instead, or queries pass over what it wrote.
+- `model export --atlas`: the one material has the name of the model, or of the file for a kit, no longer always `atlas`. Whoever looks for it by name asks for the new one.
+- `model export --atlas` and all files with levels of detail leave a level out that saves less than an eighth of the triangles of the one before it, and say so. Whoever loads a level by its number asks `gltf.levels` how many there are.
+- `gltf.write` with `jpeg` stores a picture as PNG where that is smaller, such as a glow that is nearly all black. With `small` the weights of a skin take a byte each instead of a float.
+- A first visit on a phone or tablet, in its browser, begins with the step below Low and stays on it: only the picture gets larger, within seconds. Later visits go up one level at a time, after a long calm. `KitDesc.lean = false` forbids the step.
+- On an iPhone's first visit to a game with a wood the loading picture stays until the trees and the grass stand, 6.5 s at most. The game waits under it: no tick runs, no sound plays and nothing pressed counts, so no play is lost. `App.covered` says so to a game that keeps a clock of its own; in a page `bones.cover()` does. Where plants are there at once, as on a desktop, nothing changes.
+- In a browser something new that comes while a game runs, such as a model with a shader of its own, no longer stops the pictures until its shaders are made. The game goes on without it, and it appears when all it is drawn with is ready. An effect that plays once, such as a burst, begins then, with its light and its flash. What is drawn only once, such as a portrait, waits as before, and so does everything where tools count frames; `BONES_WHOLE=1` in the address waits for all.
+- `foliage.Forest.compute` takes the forest as `mut`: `pub fn draw(mut g: Game)` where it was `g: Game`.
+- `cast.Job.finish` and `finish_with` take the steps that nobody has taken yet. `cast.from_text(name, text, o)?.finish()?` gave a figure without a body, and said nothing.
+- `bones guide board` begins with that game, says how the playtester is told what to press (`agent.note("level 1 by", "press right")`), and what to put in place of the crates for cards, chess and match three. The page of three lamps is gone.
+- `gfx.Post.one_sample` and `KitDesc.one_sample` work without `taa`, too: the scene is drawn with one sample a pixel instead of four, `fxaa` smooths its edges, and the light of the scene is no longer copied before the last passes. A flying game went from 31 to 59 pictures a second on an iPhone by this alone. A game that had set it without `taa`, where it did nothing until now, gets slightly rougher thin lines: take it out for the old picture. `BONES_ONE_SAMPLE=1` or `0`, also in the address of a page, switches it to compare.
+- `Input.wheel` has one measure everywhere: a notch of a wheel is 1, and a hundred points of a trackpad are too. On a Mac a notch was anything from 0.04 to 4 in browsers, and natively a trackpad turned ten times as far as in a browser.
+- The `x` of `EV_WHEEL` is above 0 to the right in browsers, too; there it was the other way round. If your game reads it from `events` and turns the sign for browsers, take that out, or read `Input.wheel_x`.
+- An action on `Wheel` is pressed once for each whole notch. Two fingers on a trackpad pressed it with every small part of their way.
+- `tools/bones guide "…"`: an idea that says who the player is ("you're a mailman on a tiny island …") or names several things gets the plan of a game with its rules in it.
+- `kit.Actor.behind = .Outline` costs next to nothing for a figure in the open: its line is drawn only while something may stand before it, and not where `Kit.reveal` opens the way. In the open an arm or a cape held out to the camera is no longer tinted. `gfx.Outline` alone does as before.
+- `realm`: `AccountsDesc.workers: 0` counts as 1. Before, nobody could log in to such a realm, and whoever tried waited without an answer.
+- `realm`: recordings have version 2, for the time of day is in them. Those of before still play; a server from before does not read the new ones.
+- `look real` with `sex=female` has a woman's face: full cheeks, a short round chin, open eyes, a short nose, a slimmer neck, a round hairline. Until now it was nearly a man's. Girls grow into it. `face female=0` keeps the old one. People without `sex=female`, and those in flat planes or painted, stay as they were.
+- `hair crop` on such a woman is parted at the side, fuller and a little longer; behind it follows the skull down to the neck, with the ears free. Numbers in the recipe win.
+- Necklines and collars lie close to a slim throat.
+- Where the processor draws, for want of a graphics card, surfaces take the short light too: shadows of the sun lie half a texel closer, and ground is wet when it rains, where it stayed dry. Nothing to do.
+- `bones new NAME`, called from a folder outside the engine, now makes the game there and no longer in the engine's `games/`. To get the old way, stand in the engine's folder.
+- An MCP server (`bones mcp`) that is started in a folder without a game makes its games there, and no longer in the engine's `games/`. Started in the engine, in your home folder or where it may not write, it works as before.
+- The empty games `third`, `first`, `side`, `top`, `click` and `tiles` begin as a game with a choice: points are carried home, a full load counts by its square, and a shade hunts the faster the more one carries. Three hearts, three waves, a kept best. Before, all of them were "gather five points in ninety seconds", won in about twelve seconds by walking.
+- The empty games `race`, `boat` and `flight` give time only at gates and less of it each lap; a chain of gates gives more; the best is kept.
+- With `CALM=1` in the environment nothing catches the hero of these games: so the playtester, which walks straight on, can reach the goal.
+- The pages of `third`, `first`, `side`, `top`, `tiles` and `race` show a pursuer with an answer (`k.hit`, a sound, hearts) in place of a silent loss of seconds.
+- Games that exist already stay as they are.
+- `logic`: `Facts`, `Journey` and `Talk` save a little more. Saves of 0.9 are read as before, and nothing has to be done. A recording made with 0.9 (`BONES_RECORD`) of a game with one of them reports a difference at its first tick: record it anew.
+- `logic.Quests`: a goal whose words began with `@` now has its first word as its name. Two words in a condition, such as `[has ore]`, were a mistake and are now a question to the game.
+- `residents`: what one visitor said, and what a thinker noted in a talk with them, is in no note about a talk with another. Only the number (`Who.id`) counts, never a name. Shall they pass on what they hear, as before? Set `village.gossip = true`. Saves load as they are; whose words an old note holds is known only for what visitors said themselves, so an old note of a thinker is kept out of talks until a newer one replaces it.
+- `residents`: when nobody talks, a thinker sees its own notes about visitors, marked `"private":true`, and may act on them, but its `say` is refused, and `say_limit` is 0. So after visits it is seldom heard at nightfall; the lines for that in the file are said as before. `gossip` changes this, too.
+- `residents`: what somebody did is remembered under their number, `event:robbed:17` in place of `event:robbed:Bob`, and reads `robbed (Bob): words`. Two with one name no longer replace each other.
+- `residents`: while the thinker has a question the habit is silent, for up to 20 s, where it spoke after 5 s until now. Show who is thought about (`take_thinking`), or set `village.late` to fewer seconds.
+- `residents`: a recording (`Tape`) made by an older Bones is refused in words, for residents now ask at other times. Record it anew.
+- `kit.Level`: walkers and loose things pass through the leaf of a house door while it is open or on its way; before, it pushed and held them. A shut door is a wall as before, and blows, looks and the camera still meet an open leaf.
+- `logic.Inventory` saves one field more. Saves of 0.9 are read as before. A recording made with 0.9 (`BONES_RECORD`) of a game with an `Inventory` reports a difference at its first tick: record it anew.
+- `sculpt`: large hollow parts with many cuts, torn holes and deep marks take seconds and under one gigabyte, where they took minutes and up to 18 GB: a box of three metres with eighty cuts takes six seconds. The net asks only near the surface, and each place only the lumps and marks that reach it. Models whose parts have less than three million points in their net are the same to the bit.
+- `sculpt`: a part whose net would have more than three million points gets wider cells and says so with its name and what to do, instead of taking all memory.
+- `sculpt`: marks laid `around=` an axis that lies nearly level keep the side on which their numbers count when the axis leans a little. With an axis that sloped slightly to the left they lay mirrored. Whoever turned the numbers round to mend that turns them back; `bones sculpt look` shows it.
+- `sculpt`: materials with `glow=` keep their colour in a picture. Light brighter than about 1 came out nearly white, whatever colour it had, because each channel ends at white by itself. Models exported anew glow in stronger colours.
+- `sculpt`: the material in an exported file has the name of the text, no longer always `skin`. Whoever looks for it by name asks for the new one.
+- `realm`: whoever comes in twice with one account leaves first. `World.leave` for the older connection is now called before `World.admit` for the new one; until now it came after, and a world that read the bag in `admit` could double it. If your world refuses the newcomer, the older connection is asked for again (`admit`, then `enter`). Worlds without `accounts` learn who somebody is only from `admit`: read what is kept in `enter`, not in `admit`.
+- `realm`, `ws`: `--origins` keeps out other web pages, and no longer native games, which send no `Origin`. Use `World.admit` to keep out players.
+- `realm`: `--proxy-from` with an address of IPv6 is refused in words. The server listens on IPv4 only, so it never matched.
+- A fresh copy of Bones is 50 MB smaller, and the install lines say `git clone --depth 1`: 70 MB to fetch in place of 420. `git fetch --unshallow` brings the history. Pictures and measurements of the notes and the finished trials of `tools/research` lie under the tag v0.9.0.
+- [docs/PERFORMANCE.md](docs/PERFORMANCE.md) and [docs/WINDOWS.md](docs/WINDOWS.md) hold today's numbers and the advice, half as long. The record of older versions stays at v0.9.0, and both pages link to it.
+- Browser builds for players leave out what edits a running scene, unless the game itself calls `Level.edit` or `Level.open_with`: 83 kB less, 36 with gzip, in every `kit` game with a scene. `BONES_WITH=tuning tools/build-web.sh GAME` keeps it. Variants of `agent.variant` are in builds with the tool link only (`BONES_AGENT=1`); a game that edits its scene for a variant calls the new `Level.open_varied`.
+- The web site says first why somebody would use Bones, each reason with a measured proof, and what Bones is not good at. All 156 features stand in one list by what you want to do, with a search and a link to the guide of each, and "What came when" shows what each version brought.
+- `site/features.tsv` holds that list, one line each, `site/versions.txt` the versions and `site/packages.txt` the packages. Who adds a feature adds a line; `node tools/site-features.mjs --check` says what is wrong with it.
+- The README says at its top why to use Bones and what it is not good at.
+- The finished demos of the web site are a file of the release, `site-demos.tar`, and no longer in the repository. `node tools/site-demos.mjs make VERSION` builds them all and says with which Clang and LLD; `tools/build-site.sh` fetches them. If the release cannot be reached, nothing is published and the page online stays.
+- A demo of the web site shows the loading picture of the engine over its still, instead of a thin bar.
+- The web site, `docs/llms.txt` and the README say what 0.10 does in the browser of a phone, with phone and date, and that a game sends nothing unless its maker gives an address and the player says yes.
+- `tools/blood` runs as many compilers at once as the machine has room for (one for every two cores and every 4 GB, at least 3), no longer 6 everywhere, and begins none while less than 3 GB of memory are free. One session has at most half of them, so a long test run no longer keeps everybody else waiting. `BONES_SLOTS=N` holds as before.
+- `tools/bones go`: plays QUICK builds, natively and for the browser, and says so in its last line. They play the same, tick for tick, but are neither small nor fast. `bones go GAME --full` takes the builds that players get: do that before you hand a game in or publish it.
+- `tools/bones screenshot`, `sheet`, `play` and `run` without a window take the quick build, too: the picture is the same. `--full` on `screenshot` and `sheet` asks for the build that players get. A full build that is still true to the sources is taken as it is.
+- The list of commands that an assistant reads at its start is 4,900 letters shorter, with every command and argument still in it.
+- While somebody measures on a machine, `tools/blood` begins no compiler. A build or a check waits five minutes at most and then goes on with two cores, behind everybody else; tests wait to the end. Whoever waits is told who measures, what, and for how long at most. `BONES_MEASURING=1` in front of a command goes ahead; an empty `BONES_CARD_LOCK` no longer does that. A folder in `BONES_CARD_LOCK` counts as before.
+- `tools/bones phone install`, `start` and `play` take a quick build and say so; `--full` takes the one that players get. `phone build` and `phone store` always make the full one.
+- Android: what is only tried is signed with one key for the whole computer, `~/.config/bones/android-debug.keystore`, and no longer with one for each checkout, which could not replace each other's app. The first checkout that builds brings the key it has. An app signed with another key is still never taken off by itself.
+- No answer of `tools/bones phone` names a phone by its number or by the name its owner gave it: it is "the phone", and with several each has a short name such as `phone-3f2a`, which `--device` takes.
+- `tools/bones playtest` and `go`: the way that won last time is played first, and only where it wins no more the playtester looks for another. The answer says which of the two it was. `--full` on either looks for a way anew: do that before you hand a game in. A playtest that finds a fault keeps no way, so the next one looks for itself.
+- `tools/bones go`: draws the start of the best run, the moments around each goal and one frame a second, not all it can. A slow step of the game is still found where nothing is drawn. `--full` draws as before.
+- `k.burst` and `burst_as` are one event: an effect that loops, such as `poison_cloud` or a fire, plays for its own seconds and fades instead of going on for ever. What shall go on until `k.fx.stop` starts with the new `k.emit("fire", vfx.Place { pos })`: change it where you keep what `burst` returns. A game that moves or stops a loop after `burst` has ended it is told so in its log.
+- The game's own name goes first: a `look=card` that you draw with `screens.look`, a picture that you hand over under the name of a sign (`coin`), and a sound or an effect that you teach under a name of the engine. A name taught twice means the last. `bones check` tells, with file and line, when `assets/coin.png` stays unseen because `coin` is a sign of the engine.
+- `ui`: sentences that a player makes larger keep the letters for reading. Up to now a text whose size passed 22 by `text_scale` turned into display letters, in some themes stencil capitals. A text that is written that large is as before.
+- `ui`: a tip stands beside its part where there is room for all of it, and no longer moves or flickers while the pointer rests there.
+- `ui`: a quiet button that lies straight on the world is drawn in the theme's colour for marks with a rim, as `scene_text` is, so it can be read on any ground. In a panel it is as before.
+- `ui`: the slider for the size of the interface goes from 50 % to 150 % and acts when it is let go. A size below 70 % is no longer forgotten.
+- `ui`: what `Ui.over` draws in a box ends with that box's window or corner of the screen: a window opened over it covers the drawing too. Up to now it showed through.
+- `ui`: larger text grows only as far as its words have room, and down to its size at 100 % before a word is cut or breaks. Two words on a button stand in two lines rather than end in "…". Tabs are of one width only while every word fits.
+- `library`: on a phone the ready screen `shop` has the name of a thing above its picture; the picture is 50 instead of 56 wide.
+- `bones play` keeps to the clock in a world on a server, for the others there do not wait; and with `--web` it plays in the browser that `bones run --web` has open, instead of starting another. `--fresh` still does.
+- **A link no longer plays a delivered game.** `?BONES_SCRIPT=…` in a link was played as the mouse and keys of whoever clicked it, and `REALM_URL` or `BONES_RELAY` led them to a server of the link's writer. A build for players (`tools/build-web.sh`, `tools/pack.sh`) now takes from its address only how the game looks and runs, such as `BONES_QUALITY`, `BONES_STYLE` and `LANG_CODE`, invitations to rooms, and what the game names in its `package.blood`: `// web_settings: ["LEVEL", "SEED"]`. Scripts, servers and keys cannot be named there. All else is left out, and the browser's console says so. On `localhost` and `127.0.0.1` every setting counts as before, as it does in the builds of `tools/bones`. A game that took a setting of its own or `BONES_RELAY` from links has to name the one and bring the other as `<meta name="bones-relay" content="wss://…">` in its page.
+
+### Removed
+- 492 functions and constants that only their own package used, and no paper named, are no longer public and no longer stand in `bones api`. Today they can still be called; a later version of Blood closes them. If you need one, say so in an issue.
+- `anim`: `ARM_BASE`, `ARM_FWD`, `ARM_OUT`, `ARM_ROLL`, `ARM_SIZE`, `BODY_Y`, `BROW_ANGRY`, `BROW_IN`, `BROW_OUT`, `BROW_SAD`, `BROW_UP`, `Bird.beat_rate`, `CHANNELS`, `Controls.set_hand`, `ELBOW`, `FINGERS_R`, `FOOT_POINT`, `FOOT_ROLL`, `FOOT_X`, `FOOT_Y`, `FOOT_YAW`, `FOOT_Z`, `FORE_ROLL`, `GRIP`, `HAND_IK`, `HAND_X`, `HAND_Y`, `HAND_Z`, `HEAD_NOD`, `HEAD_TILT`, `HEAD_TURN`, `HIP_LEAN`, `HIP_TILT`, `HIP_TURN`, `HIP_X`, `HIP_Y`, `HIP_Z`, `KNEE`, `KNEE_OUT`, `LEG_BASE`, `LEG_FWD`, `LEG_IK`, `LEG_OUT`, `LEG_SIZE`, `Motion.to_xf`, `POINT`, `POSES`, `Rig.of_nodes`, `SHRUG`, `SNEER`, `SPINE_LEAN`, `SPINE_TILT`, `SPINE_TURN`, `SPREAD`, `SQUINT`, `STARE`, `THUMB`, `TONGUE`, `WRIST`, `WRIST_SIDE`, `apply_pose`, `fill_morph_normals`, `hand_named`, `keep_above`, `make_additive`, `mix_bodies`, `mix_v`, `mood_named`, `other_side`, `retarget`, `ring_at`, `shape_named`, `shape_names`, `two_bone`.
+- `app`: `CAN_ACCEL`, `LEARN_WAIT`, `family_named`, `family_of`, `tier_name`.
+- `art`: `Map.draw_layer`.
+- `bench`: `MAX_PER_TICK`, `stat_of`.
+- `blocks`: `Format.is_astc`, `Format.is_bc`, `STEPS2`, `STEPS3`, `STEPS4`, `THIRDS`, `THIRD_ANCHORS`, `encode_bc4`, `encode_bc5`.
+- `cast`: `ASIDE`, `BLOCK`, `Body.arm_at`, `Body.cling`, `Body.head_at`, `Body.hip_y`, `Body.knee_y`, `Body.leg_at`, `Body.leg_x`, `Body.neck_y`, `FORE`, `GLOSS`, `GLOW`, `GLOWS`, `GO`, `HEX`, `HORN`, `Job.socket_of`, `LIT`, `LIT2`, `OCT`, `PITCH`, `PLATE`, `ROLL`, `SOCKETS`, `STEEL`, `STRANDS`, `Sculpt.girdle`, `Sculpt.mould`, `Sculpt.tailor`, `WOOL`, `YAW`, `stress`, `townsperson_of`.
+- `city`: `AWNING`, `BALCONY`, `BLADE_SIGN`, `BOLLARD`, `BUS`, `COOLER`, `City.add_area`, `City.add_building`, `City.build_up`, `City.nearest_node`, `DORMER`, `HATCH`, `HYDRANT`, `KERB`, `LAMP_POST`, `LAMP_TALL`, `MAST`, `PERSON_COAT`, `PLANTER`, `PLANT_ROOM`, `SHELTER`, `SIGNAL_LAMPS`, `SIGNAL_POST`, `SIGN_POST`, `SKYLIGHT`, `SOLAR`, `SUV`, `TREE_A`, `TREE_C`, `TRUCK`, `VAN`, `WATER_TANK`, `in_ring`, `ring_area`.
+- `cloth`: `BEND`, `Body.pin_bone`, `SHEAR`, `STRETCH`.
+- `dungeon`: `Dungeon.steps_from`, `Dungeon.storey_at`, `FLOOR`, `GLOW`, `RISE`, `TRIM`, `lock_color`, `shine_at`.
+- `fluid`: `MAX_COLLIDERS`, `Matter.mud`, `Matter.sand`, `Solids.update_ground`, `StrandDesc.long_hair`, `WALL_ALL`, `WALL_FLOOR`, `WALL_LEFT`.
+- `foliage`: `BARK`, `MAX_MOVERS`, `PUSHERS`, `Planting.clearing_at`, `Recipe.sheds`, `STEM`, `Woods.plot`, `acacia`, `agave`, `bamboo`, `banana`, `baobab`, `cactus`, `cypress`, `kapok`, `maple`, `mushroom`, `palm`.
+- `gen`: `CELLS_MOST`, `FLAGS`, `PIECE_MOST`, `ROOMS_MOST`, `SIDE_MOST`, `TEXT_MOST`, `THINGS_MOST`, `TRIES_MOST`, `WORK_MOST`.
+- `gfx`: `Frame.capture_every`, `Frame.resolve_scene`, `Frame.resume_late`, `MAX_LIGHTS`, `MAX_PICTURE`, `MAX_PICTURES`, `MAX_PROFILES`, `MAX_SHAPED`, `SHADOW_POINTS`, `SHADOW_SIZE`, `SHADOW_SPOTS`, `SHADOW_VIEWS`, `SHAPED_LIGHT`, `TIMER_AO`, `TIMER_BLOOM`, `TIMER_CLUSTERS`, `TIMER_EXPOSURE`, `TIMER_FINAL`, `TIMER_RESOLVE`, `picture_named`.
+- `gi`: `HIT_LIGHT`.
+- `globe`: `Shape.BALL`.
+- `gltf`: `read_obj`, `read_ply`, `read_stl`, `read_with`.
+- `gltf.fbx`: `Pen.longs`, `Pen.prop_int`, `Pen.prop_long`, `Pen.prop_nums`.
+- `graft`: `derive_api`.
+- `kit`: `Kit.join_words`, `Kit.name_standee`, `Kit.shake_of`, `Level.actors`, `PAD_R3`, `PLAYER_COLORS`, `SPACE_BLOCKS`, `VIDEO_BLOCK`, `car_named`, `stuff_of`, `theme_of`.
+- `logic`: `Actions.is_listening`, `Checkpoint.is_set`, `Out.end_item`, `Recorder.last_hash`, `derive_state`, `part_hashes`, `read_pad`.
+- `mat`: `NODES`, `Painter.map_box`.
+- `mixer`: `BANDS`, `BLOCK`, `Biquad.gain_at`, `Clip.from_interleaved`, `Clip.is_stereo`, `Mixer.set_fx`, `Player.sounding`, `Room.outdoors`, `Room.reverb`, `loudness`, `note_name`, `pitch_of`, `qoa_decode`, `to_db`, `vorbis_decode`, `wav_decode`.
+- `model`: `Clay.add_solid`, `Solid.corner_normals`, `Solid.join_flat`, `Solid.lattice`, `Solid.open_edges`, `Solid.roominess`, `Solid.to_mesh`, `boolean`, `ellipse`, `extrude`, `regular`, `revolve`, `round_profile`, `skin_matrices_of`, `spline`, `spline2`, `squircle`, `thicken`, `turntable_fine`, `turntable_inked`.
+- `nav`: `Crowd.crowding`, `DANGER`, `DROP`, `GRAVITY`, `Mesh.nearest_where`, `Mesh.polygons`, `ROAD`, `World.reground`, `ballistic`.
+- `net`: `LAN_PORT`, `MAX_FILE`, `MAX_HELLO`, `MAX_LOOSE`, `MAX_MESSAGE`, `MAX_PLAYERS`, `MAX_SHOW`, `NO_SLOT`, `PROTOCOL`, `Reader.align`, `Rollback.first_difference`, `SEAL`, `SESSION_PROTOCOL`, `Wire.new_code`, `Writer.align`, `entropy`, `new_code`, `open_into`, `seal_into`, `state_hash`.
+- `organ`: `derive_set`.
+- `phys`: `World.joint_alive`, `World.touching`.
+- `pieces`: `CAP`, `GARDEN`, `LANDMARK`, `LANDS`, `MOST_BYTES`, `MOST_PIECES`, `MOST_TILES`, `PASSAGE`, `PROOFS`, `SQUARE`.
+- `pilot`: `BUTTON_DOWN`, `BUTTON_UP`, `MOUSE_AT`.
+- `press`: `PHONE_CUTS`.
+- `puppet`: `Maker.end_of`, `Maker.start_of`, `Mat.det`, `SOFT_EASE`, `brushed`.
+- `realm`: `CALL_TICKET`, `CALL_YOURS`, `Chart.check_links`, `KEY_MAX`, `Keeper.in_haste`, `Keeper.withdraw`, `LOG_BYTES`, `MAX_RECORD`, `NAME_MOST`, `Passed.is_older`, `ROAD_SILENCE`, `Realm.reel_end`, `Store.is_clean`, `TICKET_LEN`, `VALUE_MAX`, `Zones.come_back`, `Zones.introduce`, `Zones.is_away`, `Zones.ticket_for`, `check_keys`, `check_passwords`, `write_reel`.
+- `residents`: `DAYBREAK`, `ENDANGERED`, `EVENTS`, `FULFILLED`, `Known.event_name`, `NIGHTFALL`, `NOTE_LETTERS`.
+- `rhi`: `Pipeline.auto_layout`.
+- `rtc`: `MAX_CARD`, `MAX_PLACES`.
+- `ruin`: `IRON`, `MOST_BONDS`, `MOST_PIECES`, `makes`.
+- `scene`: `Ink.from_linear`, `MAX_ITEMS`, `parse_number`, `parse_vec3`, `text_width`.
+- `sculpt`: `Recipe.module_names`.
+- `seq`: `Damp.tick_angle`, `Sequence.within_shot`, `Switcher.want_in`, `avi_with`, `draw_text`, `fov_of_lens`, `rad`, `text_width`.
+- `sky`: `TIMER_AIR`, `TIMER_CLOUDS`, `TIMER_FOG`, `When.days`.
+- `space`: `AUTO`.
+- `sprite`: `Art.rivet`, `View.to_screen`, `soft_noise`.
+- `stage`: `warm_evening`.
+- `standee`: `Standees.add_from`.
+- `terrain`: `GROUNDS`, `default_ground`.
+- `tester`: `LET_GO`, `VERBS`, `key_code`.
+- `town`: `CLOTH`, `EARTH`, `GLOW`, `IRON`, `KNEE`, `LIES`, `PARTITION`, `PLASTER`, `Pen.batten`, `Pen.lay_floor`, `Pen.quad4`, `Pen.stair_tower`, `Pen.turret`, `Roof.height_in`, `SLAB`, `STEEPEST`, `STONE`, `THATCH`, `TILE`, `TIMBER`, `place_name`, `suggest`.
+- `ui`: `Bindings.rebind_pad`, `Canvas.clip_to`, `Canvas.unclip`, `PAD_DOWN`, `PAD_LEFT`, `PAD_NONE`, `PAD_RIGHT`, `PAD_RIGHT_STICK`, `PAD_UP`, `PAD_WORDS`, `Settings.learning`, `Theme.on_well`, `Ui.big_title`, `Ui.ending_screen`, `Ui.teaches`, `derive_shown`, `icon_named`, `icon_word`, `leftward`, `number_in`, `plural_form`, `scale_for`, `write_sfnt`.
+- `vehicle`: `Body.attitude`, `Body.point_vel`, `CarDesc.torque_at`, `Foil.coefficients`, `GRAVITY`, `SEA`, `Wheel.suspend`, `air_at`, `box_inertia`, `hover_model`, `hull_rise`, `hull_width`, `lift_limit`, `magic`, `mast_at`, `prop_thrust`.
+- `vfx`: `Layer.on_gpu`, `Studio.push_set`, `Studio.set_plate`, `guess_empty`, `show_color`, `show_curve`, `show_gradient`.
+- `vgeo`: `Impostor.cast_from`, `PAGE_WORDS`, `simplify_within`.
+- `voxel`: `DRY`, `PIECE`, `UNKNOWN`, `WOUNDS`.
+- `water`: `GRAVITY`, `LOOP`, `SEAWATER`, `Style.muddy`, `Weather.dominant`.
+- `worlds`: `TILE`, `height_of`.
+- `ws`: `may_send`.
+- `rhi.Plat` and `rhi.Net`, the names from before 0.5: write `plat.Plat` and `plat.Net`, and name `plat` among the `deps`.
+- `globe`: floor plans (`Plan`, `Storey`, `House`, `Room`, `Named`, `ITEMS`, `OUTSIDE`). Houses from plans are made by `town` (`Kit.from_plan`) and `floorplan`.
+- `scene`: `IdView`, `Lens`, `Built.id_view`, `pick`, `label`, and `merge` with `Merged` and `Conflict`. `kit.Kit.under` says what lies under the pointer, `kit.Kit.pixel_of` where to write a name.
+- `anim`: `contact_sheet`, `Sheet`, `SheetDesc`. `tools/bones character film WHO --move walk` shows a motion.
+- `city.SAMPLE_MAP`, a map that only a test read.
+- Names that nothing used, in Bones or in its papers: `anim.morph` and `Morph` (use `anim.morph_mesh`), `cast.Body.skirt_bones`, `cast.Job.bone` and `close_hand`, `gfx.Frame.group_for_sky`, `ui.pad_name` and `pad_word`, `ws.System` (name the services yourself), `fluid.CoatDesc.BLOOD` (write `CoatDesc {}`), `fluid.StrandDesc.fur` (`StrandDesc {}`), `geo.Look.cost`, `gfx.Wall.free`, `globe.Place.show` and `tidy`, `globe.View.cover`, `View.stats` and `Stats`, `gltf.fbx.Pen.letter` and `prop_word`, `kept.In.strange`, `lines.script_of`, `lines.Tables.is_word` and the constants `ARABIC`, `HEBREW`, `THAI`, `LAO`, `KHMER`, `MYANMAR` (compare `lines.script_name`), `lobby.Lobby.ticks` (use `tick`), `puppet.Player.draw_bones`, `seq.clear_of_walls`, `vehicle.sail_model` and `TankDesc.track_link`, `voxel.Map.measure`, `wasm.Value.i32`, `i64`, `f32`, `f64` (match on the value), `water.shaders`. `globe.Planet.map_of`, `Ground.color` and `seq.lens_of_fov` still work inside their packages only.
+- `cast.Sculpt.hair_comb`, which only the hair of 0.8 used. `Sculpt.lock` lays hair in broad locks, `Sculpt.hair_cap` the ground below them.
+- The looks of 0.7 and 0.8: `drawn as=0.7` and `drawn as=0.8` in a recipe of a person or an animal, and the field `cast.Cast.old`. Take the line out; people and animals are drawn as today, and `seed` and `person:N` in `look facet` deal today's people. To keep an earlier figure, export it with 0.9 (`tools/bones character export`) and load the file.
+- The look of menus of 0.7: `theme: "old"` and `"old Parchment"` in `KitDesc`, the field `ui.Theme.old` and `ui.Look.Shade`. Name one of the 15 themes, or `Plain` for a sober one. Take the line `old false` out of a theme's text of your own.
+- The example games `first_game` (all of it stands in [Your first game](docs/FIRST_GAME.md)), `show_space` and `show_pixels` (recipes show the same; the games stay at [v0.9.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.9.0/games)). `gltf_demo` makes its two sample models itself.
+- `tools/build-site.sh --demos`: it is `tools/site-demos.mjs make` now. `tools/build-site.sh --without-demos` shows films only, to look at the page without them.
+- `tools/site-loop.sh`, and the films and sixteen pictures of the web site that only its old page used. The sixteen starters stand in one place there now.
+- `tools/card-free.sh`. Scripts of your own that asked it call `node tools/quiet.mjs`.
+
+### Added
+- `kit.Actor.behind`: `hero.look.behind = .Outline` shows a figure as an outline wherever a wall, a roof or a tree stands before it, in the colour `line`; for friends and foes too. The same with WebGPU, with WebGL2 and with the short light of phones. Off unless a game asks.
+- `gfx.Batch.outline` and `gfx.Outline`: the same for figures that a game draws without the kit.
+- `bones look` and `bones playtest` name what a camera from above or from the side never shows: people, doors, benches, chests, goals and things to pick up that lie behind something from nearly everywhere one can stand near them, with their place and what hides them. The tag `use` adds any other thing.
+- `kit.Level.unseen`: the same list for a test of your own.
+- `kit.Kit.reveal(at, radius)`: the roof over somebody and the walls between them and the camera open softly round them, and all shadows stay. For games seen from above: `k.reveal(g.hero.at(k.alpha()), 3.0)` right after `film`. Buildings, models and meshes of the level open, not the ground, nor planted forests, nor houses that can break. A game that never calls it pays nothing.
+- `gfx.Batch.open`, `may_open` and `open_wide`: the same for games that draw without the kit.
+- Scenes: `behind=outline` in an `npc` block shows that person as an outline behind walls and roofs.
+- `start_top` and `start_click`: the hero, foes and the keeper show as outlines behind things, and each has a small house to walk into whose roof opens; a heart that heals lies in one, an ember in the other.
+- Scenes: `sky look=airless weight=0.165` makes a moon of a scene: a black sky with its stars and planets, hard shadows, no haze, dust in arcs, slow falls, and people who lope. `air=` and `weight=` also stand alone, for a world with thin air or a heavy one. Without them everything stays as it was.
+- `games/show_moon`: a walk over craters under stars and a planet.
+- `k.space("sky look=airless weight=0.165")` gives air and weight, too: to effects and to a `Level` by itself, to a world of your own by `k.nature.gravity()`.
+- `bones new --empty --idea "a walk on the moon"` begins under a black sky, light on one's feet and on bare grey ground, and the plan of such an idea names `craters`. The words "the moon" for a land give the same picture as before.
+- Worlds with other air and other weight. `geo.Nature { air: 0.0, weight: 0.165 }` is the Moon, and `Nature {}` the Earth, where every picture and every motion stays as it was.
+  - Effects: after `Vfx.live_in(nature)` dust flies in arcs and comes down, smoke does not rise, and wind blows nothing where there is no air. A glow or the signs of a spell go on as before.
+  - People: `anim.Walker.weight` and the last argument of `Stride.plan`. Where things weigh little a run is a lope with long steps and more time in the air, begun at a lower speed; on a slope it stays closer to the ground.
+  - Physics: `Nature.gravity` gives `phys.World.gravity`, and `geo.weight_of` the weight back.
+- `stage airless` for effects, and `vfx.stage_env("airless")`: a black sky (`vfx.BLACK_SKY`), hard shadows, no haze, shade that one can just see into. Effects are reviewed there with the air and the weight of the Moon.
+- `space.Backdrop.fill`: light for shade under a black sky.
+- Land: `craters many=0.6 smallest=8 largest=300 worn=0.8` strews impacts of all sizes and ages, many small and few large, with sharp young ones among worn old ones. `crater` digs a single one as before.
+  - `ground kind=mud rays=0.9` lays a kind of ground only where young ones lie, in bright rays round them. Give it a pale `tint`.
+- Models: `dirt=#c8d2d8` on `style`, a part or a `material` is the colour of what gathers in corners, at the foot and on top. Without it dirt is brown as before.
+- `dungeon`: the word `grand` in a sentence, or the line `grand yes` in a recipe, makes levels with round halls and round towers, courts open to the sky, galleries over high halls with a stair up to them, chapels, colonnades and a great hall as the goal. `tools/bones world many "grand crypt with 14 rooms" --seeds 6` shows six of them. Without the word a level stays what it was, tile for tile.
+- `dungeon`: four plans for grand levels: `citadel` (a ring round one great hall), `cloister` (round a court), `nave` (a long hall with rooms on both sides) and `rotunda` (a round hall with a walk about it). Without `plan` the seed picks one.
+- `dungeon.Area.round` and `Area.open` say whether a room is round or has no ceiling, `Dungeon.decks` holds the galleries and `Dungeon.blocks` what stands lower than a ceiling, for rules and maps of your own.
+- `town`: `castle plan rotunda` in the text of a town, or `building kind=castle plan=rotunda` in a scene, whose block `building` has the field `plan` now: a round great hall in the yard with a throne, tables, a gallery and a way from that into the keep. `Castle.middle` is where the hall stands. Seeds go on choosing among the six older plans, so no castle changes.
+- Move things in the running game. In a build for trying, F2 (or two fingers held beside each other) stops the round and frees the camera; what the pointer is on is outlined and named with its line of the scene file. Drag it over the ground, over tables or along a wall; turn, height and size by wheel or by handles for a finger; X snaps to 0.25 m and 15 degrees. Copy, delete, add by name, undo, redo. Lamps show how far they reach; starting points, goals, cameras, sounds and paths show as signs.
+- What is moved so changes its own lines of the scene file and no others. What a rule places (`place row of 3 …`) says which line it is; "Set free" gives each copy a line of its own. In a browser the tool that opened the page writes the file; without one the text can be copied. With several players the editing stays shut, and builds for players do not hold it.
+- `mat.Painter`: the log names the shader that was refused, with its line and the reason; also one that only the graphics card's compiler refuses. Before, the line stood there without a name.
+- `vfx`: `shadow no`. Debris and smoke of such a layer throw no shadow; smoke still shades itself.
+- `vfx`: `even yes` for `meshes`. Pieces stand as they were modelled, upright in the effect, in one shape, tone and glow, for marks and signs. `angle` and `spin` turn them about the effect's axis.
+- `vfx`: six plain looks for sprites and decals, `disc`, `hoop`, `dashes`, `square`, `cross` and `arrow`. `detail` makes their lines finer, `erode` their edge softer.
+- `vfx.Vfx.add_picture`: a picture of the game's own as a decal, `picture 1` in the text of an effect. It bends over the ground and fades, turns and pulses like a look.
+- `vfx.Vfx.shoot`: an effect flies from one place to another at `shot 20` metres per second, and `vfx.Vfx.arrivals` tells when and where it is there.
+- `vfx.Vfx.carry`: for effects that hang on something drawn, as the flame on a torch in a hand. Particles with `ride 1` are drawn exactly where it is, however fast it moves; with `move_to` they are up to two ticks behind.
+- `bones model export` and `bones sculpt export` take `--for web`: small numbers, joined meshes, pictures as JPEG or PNG, and maps no larger than is sharp. A chest with three levels takes 1.2 MB instead of 3.5, a painted knight 2.1 MB instead of 5.8. In our pictures from twelve metres off no difference shows. At one metre fine cracks and scratches of a painted thing are softer, for its map has 1024 texels a side and no longer 2048: `--map 2048` keeps them.
+- Every exported model says in one line what it weighs: bytes for maps, shape and list of contents, memory on the graphics card, meshes to draw. `gltf.weight` and `bones model export FILE.glb --list` have it for any `.glb`.
+- `bones model export barrel,crate,chest --atlas --save build/kit.glb`: several recipes in one file, each a part under its own name, on one set of maps. `gltf.together` does it for models.
+- `bones model export --no-maps`: no pictures, each material one colour. `--map 512` with `--atlas` sets the size of the map.
+- `bones sculpt export knight --piece all --save "build/knight_{piece}.glb"`: every piece of a line `wear` into a file of its own; `--piece helmet,belt` some of them.
+- `sculpt`: `head … moves` makes a sculpted head that blinks, talks and shows feelings: eyes that turn, lids that close, lips, teeth and a tongue, on the joints that every figure of Bones has in its face. It needs no `fine=` and hardly more triangles. After `cast.adopt` it answers `a.face = anim.Face.of(.Happy)`, `k.speaker` and what it looks at, as all others do. The farthest level keeps still. Heads without the word stay as they were.
+- `sculpt`: `eye eyes gold (0.09,0.34,-0.16) r=0.03 look=(1,0,-0.3)` gives a creature with `bone` lines a pair of eyes that turn, with a lid above and below; `open=` how wide, `pupil=0.01,0.05` for a slit, `lid=` its material. A ridge over each eye scowls, grieves and laughs: `brow=horn` gives it a material, `brow=none` leaves it out, and a part of your own may hang on `bone=brow` instead. Up to four `eye` lines, each a pair, blink, look and frown with the first. With `bone jaw … of=head` the mouth opens too.
+- `sculpt look --face happy,talk,blink`, or `all`: a text or a `.glb` with these faces side by side, from the front and from one side; one alone from three sides, `--near 2` nearer.
+- `sculpt export --shapes`: the face also as 29 shapes under the usual names, `jawOpen`, `eyeBlinkLeft` and so on, for programs that know no joints of a face; 1 to 3 MB more.
+- `anim.Acting.face`, `gaze` and `seed`: a figure with its own clips shows feelings, talks and looks aside if its file has the joints of a face, and blinks by itself if it has lids. The jaw goes on from where a clip holds it.
+- `anim.lids_of(model)`: how far the lids of a model have to turn to close, for `FaceRig.shut` and `shut_low`.
+- Library: `hermit`, an old man who talks; `traveller` and `beast` have faces that move.
+- For shaders and frames of your own: `rhi.Caps.first_visit` is true at the first visit of an iPhone or iPad, where what a first picture is right without can come after it (`rhi.ready`). A line `//#wide 1` in a shader marks what fills much of the picture and is made first of what comes later, `//#wide 2` what fills it next. A pipeline's `until` may itself have an `until`.
+- `rhi.Host.lost()`: 1 once the graphics card went away for good. `telemetry.Telemetry.broke()`: the game has to end although nobody wants it to, so the next start tells of it; `kit` says it by itself.
+- `plat.AskDesc.bare`: a question from a browser that brings neither the cookies nor the address of the page along. Letters of `telemetry` go so; all other questions stay as they were.
+- `theme: "Hush"`: a quiet look of plain letters on dark, warm panels, 15 themes in all. Its `button Bare` is words alone, without a plate or a shadow, and serves your own themes too.
+- `kit.Kit.idle()`: seconds since the player last walked, pressed or touched something, for words that teach.
+- `logic.load` says in `away` how many seconds ago the game was saved, so a game knows how long it was closed: in windows, browsers and phone apps. It is 0 without a save, for saves of older versions, which load as before, and when the clock was put back. `app.clock()` and `app.hour()` tell the time of day. Playtests and recordings stay the same each time: there `away` is 0 and it is noon, unless you say `--env AWAY=3600` or `--env HOUR=20`.
+- `kit`: `k.saved = true` puts "Continue" on the title, which leaves the game as you loaded it. `k.starting()` stays false then, `k.ticks` is never 1, and `k.restarts()` does not count; "Restart" below it begins anew. Games that do not set it keep their "Play".
+- `bones character` works on Windows: it draws, checks, films and exports in the browser build, as `playtest` does there.
+- `ui.Theme.parse` takes `name Evening` as well as `theme Evening`.
+- `bones api` finds `ui.rgb` when it is asked for `ui.Color.rgb`, and its map of a package writes such functions with the package before them.
+- `plat.Ask`: a game asks a site over HTTPS, natively as in browsers, without waiting for it: `plat.Ask.start(url, headers: […])`, then `done()` once a frame, which gives a `plat.Answer` with `status`, `body`, `text()` and, when there is none, one sentence in `why()`. GET, POST, PUT and DELETE, with a limit for size and time. A native game gets its note for `realm.Pass.Signed` this way.
+- Only `https://`, and `http://` to this machine for trying it, in Android apps made to try, too. Certificates are always checked, redirects are not followed, and no cookies are kept natively. The system asks with its own TLS (NSURLSession, WinHTTP, Java's HttpURLConnection, `fetch`), so games get no larger and bring nothing along.
+- `bones new NAME --kind board`: an empty game of moves. Crates are pushed onto plates on a field seen from above, by keys, arrows, stick, click or finger; nothing happens until the player moves, every move can be taken back, a crate that can never move again turns red, and the level reached is kept. Its rules are one struct, `Field`, and one function, `Field.play`, which a test plays without a picture.
+- The words of an idea such as cards, crates, chess, match three or minesweeper lead to it.
+- `KitDesc.pause`: `.Runs` lets a world that is shared with others go on behind the pause page and the settings; with `.Own` Escape, Start and the pause button press the action `pause`, and the page is the game's (`lay_aside`). `Kit.show_settings` opens the kit's settings from there. Without it all stays as it was.
+- `KitDesc.right_button` and `Kit.right_clicked`: the right mouse button, and for fingers one that rests for half a second. A tap is then `clicked` when it lifts.
+- `Kit.spot` and `Kit.under`: what lies under the mouse or the finger. A finger may miss a thing by its own width.
+- `Kit.offer` and `Kit.offered`: a menu beside the pointer with what can be done with a thing, for mouse, finger, keys and gamepad. The world goes on behind it.
+- `kit.arm`: the ray of the hero's camera, for a camera of your own: what is thinner than a hand does not stop it.
+- `KitDesc.ears`: `.Subject` hears from where the camera looks instead of from the camera, for a game seen from above. New games of the kinds `top` and `click` have it; yours stays as it was until you say so.
+- `kit.Screens.choose`, `write`, `over` and `sheet`: what `ui.Screens` has under these names, for a game with the kit.
+- `gfx.Light.daylit`: how much of the day reaches the place a lamp lights, 0 in a room to 1 in the open. A `kit.Level` finds it out for the lamps of its scene; for a lamp of your own that hangs in the open say `daylit: 1.0`, and it costs no shadow by day.
+- `Frame.lamps_yield`: lamps that sun and sky outshine give no light either, not only no shadow. Every lit pixel is then spared the walk through them, and by day the walls beside a lamp lose their faint glow. New games and the starters say `k.frame.lamps_yield = true` after `k.ready()`, which takes 7 to 13 % off the graphics card's time by day in `start_third`; your game stays as it was until you write that line.
+- `kit.Ground.open("assets/town.scene")`: the ground of a scene without a window, a graphics card or a `Kit`, for servers, tools and tests. It has the entities, the heights, everything that stands for physics and for whoever finds a way, and says what is wrong with the scene. `Level` stands things up with the same functions.
+- `geo.Heights.sum()` and `nav.Mesh.sum()`: a number for a land and for its ways, to compare two programs.
+- `nav.World.entrance(point)`: where people come in. Ground that no way leads to from there is no goal any more. Without an entrance nothing changes.
+- `nav.Mesh.part(spot)`: which part of the ground a spot lies on. Within one part everybody gets everywhere and back.
+- `nav.Mesh.narrower_than(world, width)`: the places of a map that somebody so wide cannot pass although the ways go on behind them.
+- `nav.World.outside(shape, point, height)`: metres on the map from an obstacle, below 0 inside it.
+- `nav.Bake.bare`: metres per voxel where a map holds nothing but its ground, for lands of kilometres. `nav.World.across()`: how wide a map is.
+- `gfx.Environment.cracks`, off by default: small shadows of the sun in the cracks and joints of bricks, rock, pictured walls and ground, from the occlusion that their maps already hold. They grow as the sun sinks. In a game of the kit: `k.env.cracks = true` in `setup`. Not on phones, in WebGL2 or in a drawn look.
+- While a game loads, a drop of blood walks along a bone under the word BONES, natively and in browsers, and its trail is the progress. It costs the page no request and 3.6 KB, shows nothing in a start of less than a third of a second, and stands still for players who want no motion.
+- `app.App.loading("none")` as the first line of `main` leaves it out, and `app.App.loading("cover.png")` shows a picture from the game's `assets` instead.
+- `boot` of `host.js` takes a fourth argument, `(ready, of) => …`, for a page of your own: how much of the shaders is made.
+- **A step below Low, for graphics cards to which even Low is too much, as many phones are.** One sample a pixel, no glow, no shade in corners, coarser clouds, the short light; trees, blades of grass, ground and models take their coarser forms sooner; brightness, cloud shadows, waves, foam and the shade in smoke are worked out in turn over several pictures. The size of the picture settles within seconds and then stays. If 60 pictures a second are still too many it holds an even 30 and draws them as sharp as there is time for. Low and all above it look the same bit for bit.
+- `app.Quality` finds out by measuring whether a card needs the step, says so in the log, and begins with it the next time, with the size and the pace that held (`Quality.lean`). Games of `kit` and `stage` have it by themselves; `KitDesc.lean = false` forbids it. With a frame of your own: `quality.allow_lean()` after `start`, and `frame.lean(quality.lean)` before the first pipeline and before each `grade`. `BONES_LEAN=1` or `0`, also in the address of a page, shows or forbids it.
+- `gfx.Batch.lean`: how much coarser things may be below Low. It counts on top of `gfx.Batch.detail`; what a game sets there stays as it is.
+- `water.Water.spread`: the work of the sea in two halves, by turns. Wakes, foam and spray stay.
+- `Input.wheel_x`: sideways, above 0 to the right.
+- `Input.steps`: whole notches, for what goes on one place at a time. Small parts of a trackpad are added up.
+- On a Mac two fingers that spread or close on the trackpad zoom: natively, in Chrome, in Firefox and in Safari they turn `Input.wheel`, so every game that comes nearer with the wheel follows them. `distance *= (-i.wheel * 0.1).exp()` goes exactly as far as the fingers. The page itself no longer grows.
+- `kit.Actor.walk`, `stride` and `place`, for people whose hands no rule asks for. In the tick `look.walk(mut walker, go, at, .Some(yaw))` takes the place of `walker.tick` and `settle`. For the picture `look.stride(mut k, mut walker)` makes the pose, and says whether it is new: then lay over it what the body does besides, with `reach` or a blend. `look.show(mut k, look.place())` draws it.
+- **`tools/bones guide "a bear runs after me and I hide in a cook's uniform"`: rules in everyday words.** 94 of them are understood in a sentence, alone or inside the idea of a whole game: how each is built, what to settle first with what we would take, and what two of them ask of each other. `bones guide mechanic` lists them, `bones guide mechanic climb` prints one with a tested example, and `bones new --idea` answers with them, too. They are about:
+  - time, luck and turns: turning back time, echoes, dice, risk, bets, cards, the clock, rounds, the beat;
+  - fights: the right moment to block, chains of blows, shots and recoil, blows from behind, shields, whom a foe goes for, waves, towers, how hard it is;
+  - ways and places: jumps in the air, climbing, stamina, ice and belts, checkpoints, a circle that shrinks, places to hold, disguise, carrying, balance;
+  - people and tasks: talk, bonds, promises, companions, orders, quizzes, letters, locks;
+  - things and money: trade, auctions, a full backpack, hunger, wear, growth, places for charms, found things of which none is like another.
+- `rule`, a package: the cores that such rules need and the engine lacked, as plain data to save and test: `Past`, `Echo`, `Pace`, `Turns`, `Rooms`, `Marks`, `Meter`, `Luck`, `Deck`, `Offer`, `Stock`, `Standing`, `Yard`, `Larder`, `Wear`, `Ballot`, and
+  - `Window`: one moment in which a press counts, for a parry, a mark on a bar, a prompt: early, good, perfect, late or missed, and one press for each, so that hammering the key helps nobody;
+  - `Slots`: few places for many, such as three of eight heroes in the fight or charms of different sizes. A swap keeps the place or changes nothing; who is wounded or used rests; the dead are gone;
+  - `Affixes`: properties of found things out of a list by weight, never two alike or of one group, each a whole number between two ends; one can be thrown anew while the others stay, and the thing gets its name.
+- `realm.Pass.Signed`: players whose account is on your site come in with a note that the site signed for this one call: who they are, their name, their role and until when it is good. `AccountsDesc.site_keys` or `--site-keys` names the site's public key, `Visit.wanted` gives the key of the call, `Visit.answer` takes the note, and `Visit.no_answer` says that the site gave none, so that the visit asks again a little later. A visit asks anew before each call. `AccountsDesc.site_role` is the highest role that a note may give: players only, unless the game says otherwise. `realm.Note` says how a site signs in Node, what is safe and what is not; `realm.site_account` finds an account by the site's own number.
+- `realm.Store.now`: the time of day for a world, in seconds since 1970, in `tick` and in every other call. A recording has it and plays it again, so a world needs no clock of its own.
+- `realm.Visit.number`: a number beside the words when somebody is not let in or has to go, such as `realm.NO_WRONG` or `net.NO_OLDER`, for games in other languages. A world gives its own from 1000 on with `World.number`. `net.Session.number`, and `net.Session.close(why, number)`, are the same for a session.
+- `realm-data`: `ban`, `unban`, `role`, `logout` and `password` also take a name with a number behind it (`"Alice (7)"`), an account's number (`account:7`) and the site's own (`site:u-4711`), and say which account it was. `realm.account_name` gives an account's name.
+- `cast.Actor.tint`: a colour of its own for one material of an actor, by the name it has in the file, while all share one model. `gfx.Batch.tint` does the same for whatever was pushed last.
+- `gfx.Batch.retexture`: gives a model finer or other textures under the same handle.
+- `cast.adopt_lods`: takes a figure in up to three levels of detail out of a file, all on one skeleton. `bones character adopt`, `sheet`, `film` and `check` take every level a file has.
+- `bones character keep FILE.glb`: a figure from a file, or a person, with levels, pictures and moves as one `.cast` file. A game loads it with `store.load` and `cast.from_store`, or opens its bytes with `cast.open`.
+- `bones character export NAME --lods`: all three levels of a person in one `.glb`.
+- `cast.Actor.both`: something long in both hands, for every person and every figure from a file. `Actor.lead` takes it along a path while a move lasts.
+- `cast.Actor.moves`: every move that is to be seen just now, how far it is, and how much of it shows.
+- A move in three parts: `loop FROM TO` in the head of a recipe. It begins, goes round between the two keys as long as it is played, and ends by itself on `Actor.stop`: sit down, sit, stand up. A second `stop` breaks off.
+- `gaze off` in the head of a recipe: head and eyes belong to the move while it plays, and `Actor.look` waits.
+- `bones character film WHO --move moves.txt:NAME`: films recipes of your own. `--stop SECONDS` ends the move there, so that the last part of a `loop` is seen.
+- `bones character`: several files with commas, as in `sheet a.glb,b.glb`.
+- `face female=0..1`: how far a natural face has a woman's form. `face taper`, `arch` and `throat`: a face that narrows to the chin, brows that rise, a slim neck, for everybody in `look real`.
+- A short light for the cards of phones. It belongs to the step below Low; `BONES_SHORT=1` in the address of a page or in the environment shows it on any other. The sun's shadow takes two looks, lamps shine without throwing shadows, and there is no occlusion, contact shadow or mirror. Materials, scenes and shaders of your own need no change. `gfx.Frame.short` says whether it is on.
+- A game may live in any folder, with one engine beside it for many games. Stand in the game's folder and call the engine's `tools/bones` by its path: all commands work as for a game in `games/`, and the name of the game may be left out (`bones go`, `bones go --web`, `bones check`). The engine is only read and may be write protected; what is made goes to `build/` of the game and to `~/.cache/bones` (or `BONES_CACHE`).
+- `bones new NAME` there makes a complete game with `package.blood`, `workspace.blood`, whose first line says where its engine is, `AGENTS.md` and `.gitignore`. A name that the engine has already is refused.
+- All games beside one engine share one build of it, may be built at once, and one that does not compile stops no other.
+- `tools/worktree.sh --remove NAME` takes a worktree away with its branch, its builds and the compiler's stores, and says what would be lost instead when something is not committed, not merged and not pushed.
+- `bones guide play`: seven rules of play before a game counts as done (a goal in the first ten seconds, somebody against the player, a choice, a rise, an answer to every press, chance, a reason to play again), with the call for each. Every page of a kind of game names them in one line.
+- `bones playtest` names what makes a game dull, after a pass and never as a fault: who stands still is never in danger, only the clock can be lost to, the first try wins at once, half a minute without anything heard, a key without any answer, one sound for everything, no number kept, no chance. Of a game of moves, one without a figure, it asks no pursuer, no longer round and no chance.
+- Pages for agents are shorter: `bones guide third` (also `first`, `side`, `top`, `tiles`) shows of the empty game what one changes first, and names the rest by its line; the answer of `bones new --empty --idea` says the rules of an idea once, not twice.
+- `anim.Walker.steer` and `Walker.stride`: the two halves of `tick`, for crowds of your own. `steer` in every tick says where somebody is, `stride` makes the pose when it is shown, for all the time since the last one.
+- `logic.Quests`: goals can have names, `- @key Find the key [has_key]`. What a player has met is kept by name, so words, conditions and order may change after players have saved. A goal without a name goes by its condition: give it one before you change that.
+- `logic.Journey.recall`: for saves of 0.9, which only count goals, when goals were put in, moved or taken out since: call it after loading with the text the players knew.
+- `logic.Facts.answer`: talks and quests can ask the game, `[has ore >= 5]`, and a function of yours answers: `facts.answer(quests.asks) { kind, name => bag.count(name).to_i64() }`, each tick before the talk and the quests look.
+- `logic.Facts.whole` and `set_whole`: whole numbers of any size in talks and quests, exactly.
+- `logic.State` for `i64`.
+- Menus and dialogs for people who use a screen reader, in browsers and for every game, without a line in it: headings, buttons, switches, sliders, choices, fields, tabs, lists and bars are elements of the page that only a reader finds, with name, value and state. What the reader focuses, presses, sets or types is what a key would have done. An open dialog keeps the focus, and in play it goes back to the canvas.
+- `g.k.announce("Goal! 2 to 1")` says something to who hears the screen, `ui.Ui.announce` the same without `kit`; with `true` behind it, it interrupts. Short messages, prompts, speech bubbles without a voice, and talks do it by themselves.
+- `ui.Ui.heard` lists what the interface says in this picture: role, name, value, state, place, focus. A game without `kit` calls `g.app.tell(g.ui.tells())` after `finish`.
+- `ui.Ui.check` and the check of `.ui` files find a button that is only a picture and has no name.
+- `tools/bones phone … --system ios --device phone`: the iPhone on the cable. It signs the app to try, puts it there, starts it, and `log`, `stop`, `picture` and `play` work as with the simulator; `play` puts real fingers on the glass, several at once.
+  `--register`, once, lets Xcode enter the phone in your developer account. What only you can do on the phone is said with the place to tap.
+  An iPhone for trying that has no passcode may sleep: the next command wakes it.
+- `bones state`, `look` and `play` speak to a game on that iPhone, through the cable. The game listens only on the phone itself, and only in a build to try, never in one for the store.
+- `phone play` knows `swipe`, `finger`, `away` and `turn` in the iPhone simulator, too, and `phone start --env` works on iOS.
+- `residents.Village.take_thinking`: who spoke and will be thought about, to show until words or a nod come. `asked(i)`: whose question the thinker has now. `Word.to`: whom words answer.
+- `residents`: visitors who speak while the thinker is busy wait their turn, up to eight, and are asked about one after the other.
+- `residents`: the note to a thinker holds the last eight turns with this visitor (`talk`), as far as there is room, the other `residents` and where they are, the `topics` of `talk TOPIC`, and `say_limit`, the longest answer in bytes. `talk TOPIC` is not offered to somebody without topics.
+- `residents`: up to 5,000 thoughts a day, until now 288. `Village.talk_share` says how much of them talk may have, `purse` how many a visitor may have in an hour of real time in place of a part of the day, and `share_left(i, who)` how many are left, so that a game can say "tired" before somebody types.
+- `residents.Note.shown_to(who)`: what of a memory a game may show to this visitor.
+- `residents.Village.late` and `patience`: how long the thinker may take, and how long somebody waits for their turn before the habit answers.
+- `logic` needs no rights any more: a package with `caps: []` can use it, `Dep { name: "logic", caps: [] }`. `caps: [.Scheduler]` stays right.
+- `logic.Inventory.deal`: takes these and gives those in one step, or changes nothing and says what is missing or has no place. `logic.trade` does the same between two bags.
+- `logic.Inventory` with `fixed: true`: things stay in the place where they lie, and `shift` moves, splits, joins and changes them. Numbers that a player sends can go in as they are.
+- `logic.all_or_nothing`: one step over several parts of your rules, such as bag and purse, that leaves nothing half done when it fails.
+- `logic.Table`: reads tables of rules, `steel sword  price=40 slot=main hand`, with bounds for numbers, and names each fault with its line and what was probably meant. `logic.nearest` is that "did you mean" alone.
+- `logic.Slot`: the thirteen slots of `logic.SLOTS` as an enum, which reads `main hand` and `main_hand`.
+- `logic.Books`: for tests with random wishes: finds the step that makes a thing out of nothing or loses one.
+- `logic.Tally`: numbers from many plays, the middle, the lowest and the highest with their seeds, as a table: for trying out an economy or a fight before anybody plays it.
+- `logic.ticks(2.0, 20.0)`: ticks at another pace than 60 a second, for servers.
+- `logic.Vital`, `Hands` and `Threat`: fights of many against many: health with a shield, abilities with a shared wait and a wish that waits for its moment, whom a foe goes for, when it gives up, and rewards divided to the last piece. In whole numbers, and in ticks of whoever calls.
+- `bones pack NAME --server`: the server of a shared world alone, one file of 3 to 4 MB without the renderer that starts in any Linux container (Debian, Alpine, an empty one), with `realm-data`, a Dockerfile and a README. Worlds made before 0.10 need `alone.blood`, four lines that the command shows. `bones pack NAME` without it is `tools/pack.sh`. A world that is walked by clicks has its scene packed along.
+- `swarm visit url=… key=… game=…`: up to 60 players of any world at any address, each with an account if you like. With `restart=60` they stand still, you start the server again, and it says who is not back or not where they were.
+- `realm-data say FOLDER "Update in 5 minutes"` tells everybody in a running world, or in one zone of it. Games that show `Visit.words` show it for half a minute without a change; `Visit.notice` has it alone. All else about people still wants the server stopped.
+- `realm.trial`: a test for any world that nothing players own is made or lost. People come, leave, come in twice and do what your test wishes, some of it doubled, late or garbled; the server stops or dies at any tick, with a disk that is behind; after every tick your count must stay the same. `realm.TestDisk` is that disk alone.
+- `sculpt`: `sculpt NAME rot=(13,0,4) at=(0,-0.2,0)` turns the finished thing round (0,0,0) and moves it, its joints, moves and points too.
+- `sculpt`: `look` and `export` say with line and reason what a text asks for and the model does not have: marks that meet no surface, lie behind their board, on the other side of a mirrored part or wholly under another part; plates beside what they are laid over; parts and boxes thinner than their net; lines `age` that reach nothing; `reach`, `point`, `grip` and `hold` for joints that are not there. `sculpt.Made.lost` has these sentences.
+- `sculpt`: the first line of `look` and `export` names the part with the most triangles; `fine=0.7` on its line takes fewer. `sculpt.Made.most` has it.
+- `sculpt`: a part on a joint such as `shin` that reaches over the middle and would tear between both legs is told, with `bone=shin_l` and `bone=shin_r` for one side.
+- `realm.prepare() { … }`: put around what a program does before `serve`, such as making a map with `par` or `nav`. Then SIGTERM saves everybody. Without it `serve` writes a WARNING on Linux when a thread is there that a signal would kill; from 0.11 on it will not start then.
+- `realm`: `--proxy-from` takes ranges (`172.16.0.0/12`) and `any`, and `--proxy-skip N` passes over the addresses that further proxies add. So 40 players behind two proxies count as 40.
+- `realm`: `--tcp-bind WHERE` and `--udp-bind WHERE`, an address or a name for each, for hosts that want UDP on an address of its own.
+- `realm.Store.tell_safe(uid, call, data)`: words that go out only when everything set so far is on the disk, such as "sold".
+- `realm.World.known`: a world with ids of its own says who somebody is before the realm counts. So whoever takes over from themselves comes in when the world is full, and the older connection leaves before `admit`, as with an account.
+- `realm.World.later`: a no of `admit` is only for now, and the player's game tries again by itself.
+- `realm.Visit.silent`: milliseconds since the server said anything, for a sign on the screen and for tests.
+- `realm.Visit.weather`: a bad line acted out, over UDP, WebRTC and WebSocket alike. New shared worlds take it from `BONES_LAG="120 20 5 1"`; yours does with `v.weather(net.Weather.parse(app.env("BONES_LAG") ?? ""))`.
+- `ws.ranges`, `ws.Range`, `ws.listen_on`; `ServerDesc.tcp_bind`, `udp_bind`, `proxy_ranges`, `proxy_skip`.
+- `geo.Image.alike` tells whether two pictures show the same, and `geo.Model.clip_for` finds a clip by its name or puts an empty one there.
+- `bones sprite show SHEET --with "at=32"`: every picture of a sheet at the size at which a game shows it, on dark, on light and in grey, with the five pairs that look most alike there.
+- `mixer.Play.most`, `within`: no more than so many of one sound at once, or in the last so many seconds; the nearest and loudest are the ones heard.
+- `mixer.Recipe.takes`: `takes 4` in an `.sfx` file, or the word "varied" (`k.sound("step", "boot in dust, varied")`), makes four versions of a sound; the same never plays twice in a row.
+- `bones sound page DIR`: every `.sfx` file of a folder on one page, to listen to and to mark what you do not like. It needs no net.
+- `bones sound alike a,b,c`, `mixer.Clip.alike`, `mixer.pairs_alike`: how much sounds resemble each other; above 0.7 they are easily taken for each other.
+- `mixer.Mixer.gaps`: how often the loudspeakers ran dry, to measure on a phone. Print it after ten minutes of play.
+- `mixer.Mixer.forget`: a long loop made from a recipe gives its memory back after 180 seconds in which nobody played it, and is made again when it is played. `std.f32.INFINITY` keeps them all.
+- Several people or agents can add features to one game at the same time. `bones feature add my_game shop` writes `shop.blood`, a file with all of the feature: what it remembers, its keys and sounds, its rules, its picture and its words on the screen, and `shop_tests.blood` for its rules. It is a namespace of its own, so two features may use the same names. Two lines in `features.blood` join it to the game, and Git keeps those of both sides when branches are merged.
+- Empty games for one player (`bones new NAME --empty`) call their features by `g.run_features(...)`. A game without features can stay in one file. Games that exist already stay as they are; `bones feature add` says what to add to them.
+- `kit.Level.also("shop")`: the things of `assets/shop.scene` stand in the level too, and the prefabs of each file serve the other. So two features never meet in one scene file.
+- `scene.Doc.join`: the same for whoever reads scenes without a level.
+- `bones team 5` gives five agents or people a checkout of one game each, on a branch of its own, beside the game's repository. It starts nobody. `bones join` brings their work together, one branch after the other. A branch that has a name the game has got meanwhile (a function, a key, a control, a sound, a goal, a save, a thing in a scene) or that changed the same lines stays out whole, and `join` says where and what to do. New packages are named. At the end the game is checked, tested, played and shown once. `bones team --remove` takes away the checkouts whose work is joined.
+- In a game with `features.blood`, `bones ui add` writes there, and no longer into the main file. The screen's own things are then in `g.features.bag`, and the screens in `g.features.screens`. Only the wardrobe still changes the hero in the main file.
+- `bones feature add shop` is enough in the folder of a game. It names the packages that `package.blood` lacks.
+- `bones team wishes.txt`: a file with a wish for each, `shop: sells lamps for 5 shells`. What several wishes speak of (a thing that is counted, a key, a place on the screen, another wish) is named first, and no checkout is made until it is in the game once and told in the file as `shared: …`. Then each checkout has a brief with its wish and the shared part, word for word. A team is for features that share no thing and no key, or for when that part is in the game.
+- `Kit.prompt_else("use")`: a key for what has no place, such as calling a dog. It hears only when `Kit.prompt_at` offers nothing for that key in reach, so a stall, a bench and the dog share one.
+- `bones join` proposes that one key before other ones. It tells when a feature takes a key that the game had, and when two files count the same thing.
+- `bones go` names texts that overlapped on the screen in its best run.
+- **What your game tells you, if the player says yes.** `KitDesc { tells: TELLS }` names the address of your own Collector of OpenTelemetry and everything that may be sent, and the player reads the same text. The title asks once, after the first round, with two equal buttons; the settings get a switch and the page "What is sent", with the address and the last letter word for word. Before a yes nothing leaves the machine, and no number ties two starts together. How the game runs and how rounds go is told by itself: time to the first picture, times of a picture, stops, memory, the graphics card, quality, rounds begun, won and lost, and at the next start that a game broke off. `Kit.tell` tells of what is the game's own. A game without `tells` shows none of it, and its browser build grows by less than 2 KB.
+- `telemetry`: the package behind it, with events, sums, spreads and spans, and limits for all of them.
+- `ui.Settings.tells`: the same switch for a game without `kit`; `ui.Ui.focus_none` for a question whose answers weigh the same; `ui.Ui.heading` takes several lines when asked to.
+- `plat.Plat.memory(what)`, in megabytes, 0 where the system does not tell. 0: what the game takes now; in browsers that is the memory of its code and data, without textures and the browser itself. 1: what the whole machine has, in browsers a rough number that Firefox and Safari do not give.
+- `realm`: `--tell http://127.0.0.1:4318` (`REALM_TELL`, `RealmDesc.tell`) tells a Collector of OpenTelemetry how a server does: ticks, players, bytes, losses, saves, logins, changes of zone, and what went wrong. Nothing about players, only within your own network, and off unless you ask for it. Its document says how, and docs/TELEMETRY.md has a Collector that writes files.
+- `ws.address_of(name, ms)`: the IPv4 address of a name, for a thread that must not wait long.
+- `bones run GAME --tell`: what a game tells its maker, in words in the terminal; `--tell out.jsonl` writes it to a file, and `--web` does the same from a browser. The game asks nobody then, and the letters stay on this machine. No link to a page can switch it on.
+- `bones telemetry read FILE...` sums such files up, and those that an OpenTelemetry Collector writes: starts, speed and stops for each system and graphics card, rounds, your own events and numbers, where the game broke off, and what was left out. `--json` is for programs.
+- `bones check` reads TELLS. It names a slip with its line, a name or fact that a call tells and TELLS does not have, a name that nothing tells, and a value that a player typed.
+- `bones phone`: a game with an address in its TELLS gets the permission to send on Android, Apple's privacy list names what may be sent, and `check` says what to answer in both stores.
+- [docs/TELEMETRY.md](docs/TELEMETRY.md): the lines to write, what players see, and a Collector that keeps a file for each month and no addresses of players.
+- `plat.AskDesc.keep`: a question that may outlive its page or program, for a last letter to a site. Browsers send it on after the page is gone; at its end a native program waits for it, half a second at most. All such questions under way have 64 KB together, and one too many is refused with a sentence in `why()`.
+- `plat.Answer.retry`: how many seconds a busy site asks us to wait (`Retry-After`, as a number or a date), else 0. In a browser another site has to let the page see it, with `Access-Control-Expose-Headers: Retry-After`.
+- `plat.Plat.away()`: 0 the player is here, 1 the page is hidden or the phone's app has left the screen, 2 the page is being left or the window closed. A game that asks gets a frame for it at once; one that never asks pays nothing.
+- `plat.Plat.random`, the same bytes as `plat.Net.random`, and `rhi.card()`: the graphics card as its driver names it, in browsers maker and family ("nvidia lovelace"), "" where nothing is said.
+- Who waits for a compiler learns after two seconds who is running: session, what it does, since when.
+- `tools/bones measure -- COMMAND` measures while nobody builds: it waits for the compilers that run, lets none begin, holds the quality of games at High, and gives the machine back at the end, after ten minutes (`--for`), or when its process dies. It says how far the number scatters, how busy the machine was with other work before, during and after, and how fast the graphics card ran its clock. `--read "GPU total"` takes a number from what the command says, else it is the time.
+- `tools/bones measure --pair A -- B` runs two commands by turns and says how much they differ, or that it can show no difference.
+- `node tools/web-paths.mjs GAME --browser=safari` counts pictures in Safari itself, on a Mac.
+- `BONES_QUALITY` in front of `tools/bones` reaches the game that it starts, in a browser too.
+- `tools/bones phone start GAME --web --system ios|android`: a game in the browser of a real phone on the cable, with one command. It builds, opens the page over the whole screen and answers when the first picture stands, with what the page has said and every error. The same command after an edit builds what changed; a scene or a model goes into the running game without a new page, code loads the page again. `--follow` does that after every save and prints what the page says. `--safari` takes Safari itself on an iPhone, `--full` the build that players get. `phone picture`, `play`, `log` and `stop` take `--web`, too.
+- Every answer of `tools/bones phone` ends with what each step took: `build`, `files`, `resources`, `sign`, `Xcode`, `send`, `install`, `load`. A start on an iPhone also says when the first picture came by the game's own clock.
+- Android and iOS: C code of a game or of its packages comes into the app. As a phone has no word of its own in `Ffi`, Android takes what `package.blood` names for `linux`, and iOS what it names for `macos`.
+- `vfx.Vfx.once` plays a loop for its own `duration`; `outlived` tells who still steers it afterwards.
+- When a game stops in the browser, `screenshot --web`, `playtest --web`, `go --web` and visits with `--keys` say so within seconds, say that it was the browser, and name the functions: "an index past the end in ui.Ui.look_at, called from my_game.Game.hud". A loop that never ends is told after 20 s, with its place. Until now they waited for minutes without a word.
+- `mixer.Song.parse`: a tune as a text that you write, read and change. Voices, key, tempo, chords, notes in letters, parts that repeat, loud and soft. Every mistake is told with its line and what would be right. It plays, changes and takes stingers like a composed song.
+- `library/tunes`: six tunes for different games, found with `bones assets search "boss music"`.
+- `k.tune("harbour", text)` and `k.layer("danger", true)` in `kit`: play a tune, and turn the voices `with danger` on and those `without danger` off from the next bar.
+- `bones sound render FILE.tune`: what is in it, notes outside the key, clashes, clicks, how much repeats, the loudness of every voice, and the memory it takes.
+- `bones sound level FILE.tune`: measures a tune and writes the level that brings it to the loudness of the others, by the measure that sounds are held to. Of sounds it names those far louder or softer than the rest.
+- `bones sound page DIR` shows and plays tunes beside sounds, at rest and with all their layers.
+- `.ui`: `right=NAME` for the places of a grid, told by `did(NAME)`, and `over=NAME`, told by the new `ui.Screens.over(NAME)`: which row the pointer is on.
+- `ui.Screens.choose(screen, name, row)` and `ui.Screens.write(screen, name, text)`: the game chooses the first row of a list, or empties the field of a chat.
+- `.ui`: `icon=things:sword` shows one part of a sheet that the game gives with `ui.Screens.sheet`. `bones ui look` and `check` read `things.png` and `things.json` beside the screen by themselves.
+- `.ui`: `case=as-written` on a box, a heading, a button or tabs, and `ui.Button.as_written`, where a theme would write in capitals. Capitals stay the default.
+- `.ui`: `fixed` holds a form at its place, `h=` gives a `bar` its height (`ui.Meter.h`), `off=` makes an `option` pale and deaf, `tone=` tints a picture.
+- `bones ui look --theme FILE` and `bones ui check --theme FILE`: a screen in a theme of your own, before a game has it.
+- `ui.Ui.look_last`, and in `.ui` `look=NAME` with `ui.Screens.look(NAME)`: the game draws a button, a field, a place of a grid, a switch, an option, a tab, a window or any other box itself. `ui.Own` tells the drawing how the part stands: pointer, press, focus, chosen, off, its words and its row. Keys, gamepad, touch, focus ring and `shows` stay as they are. `bones check` names a look that nobody draws.
+- `.ui`: `field secret` hides what is typed and does not let it be copied, as `ui.Ui.secret` does in code. No reader is told how long the word is.
+- `ui.Ui.arrows`: `false` for a game that turns its camera with the arrow keys. They walk through buttons then only in a window over the game.
+- `.ui`: `field focus`, and `ui.Ui.focus_new` in code: the field has the cursor when it comes up.
+- `gfx.Level.shape`: how far the surface of a simpler level lies from the finest one, apart from what is painted on it. Shadow maps go by this alone, so they take the simpler level sooner.
+- `gfx.Batch.add_tiles`: takes one model apart into many pieces, each with its own levels, while its materials and pictures lie on the card once: for a ground, a path, a wall.
+- `model.Levels`: works out the simpler levels of a model once (`Levels.of`), can be kept with `kept`, and gives them back in no time (`Levels.models`), each with its measured `error` and `shape`. Each part keeps the colour that it has near by. Whoever keeps levels puts `model.LEVELS_MADE` into the key.
+- `town.Town.levels`: a part of a house for near by, for a street away and for afar, to give to `gfx.Batch.add_levels`.
+- `kit.Kit.say`: a game plays a recorded sentence from a file of its own, `k.say("voices/hello.ogg", "Good evening!", "Mira")`: Ogg Vorbis, QOA or WAV, decoded only as it plays, with the music lower meanwhile. A new sentence breaks off what the same person was saying, or waits until everybody has finished (`waits`). The words are a text, the key of one, or a file of subtitles (`.srt`, `.vtt`); they stand in a bubble over the head while the player sees it, else at the lower edge, and "Voices" and "Subtitles" appear in the settings. `k.saying` and `k.hush` go with it.
+- `kit.Kit.speaker`: gives the mouth of who speaks for their face, worked out from the sound itself, in any language: `a.face = anim.Face.of(.Happy).over(k.speaker("Mira", head))`. Nothing is asked of a service or the network. Jaw, wide and round lips follow well; of the closed lips of m, b and p about half are found.
+- `kit.Actor.face`: what the face of a person of the kit shows.
+- `mixer.lipped`: puts the lips of a recording behind its sound, about a hundred bytes for a second, so that a player's phone has nothing to work out. The file still plays everywhere.
+- `mixer.Mixer.add_speech`, `say`, `line`, `tell`, `at`, `mouth`, `part`, `seconds` and `mixer.Line.tell`, `part`: the same without the kit.
+- `theatre.Stage.recording`: a recording for a line of a film; `voice` speaks the lines that have none.
+- `games/voices_demo`: two people and a voice from nowhere, with files that the engine's own voices speak. Put your recordings in their place.
+- `net.Path` and `net.MyPath`: walking with clicks where a server decides. Both sides find the way with a function of yours and take the same steps; one's own figure sets out with the click, what the server corrects fades instead of jumping, and a wish of before a lost line is forgotten.
+- `bones new NAME --kind world --walk click`: an empty shared world walked with clicks and taps through a small town. The server stands up the same scene as every player and keeps where they were; a key kept by the machine or the browser makes whoever comes back the same person, without a password. `REALM_AS=2` is another person on the same machine.
+- `click thing 12` among the steps of `bones play`, natively and with `--web`: it waits for what the game calls spot 12 (`g.k.spot`), turns the camera until the pointer is on it, clicks, and says where; when something else is under the pointer it says what, and does not click. Games of your own without `kit` tell tools the same with `Agent.pointing`.
+- `node tools/net-walk.mjs`: two people in two browsers walk through a town on a bad line, over both kinds of line and across a restart of the server.
+- `net.Client.settled()`: whether the server has answered every input that was sent.
+- In a phone's browser the picture reaches under the notch and to the round corners, and menus, HUD and thumb buttons keep clear of them: `app.App.edges` tells them there too. Up to now a phone on its side showed bars left and right.
+- Every browser build and release can go on the Home Screen, with the game's title and `games/GAME/icon.png`. From there it has the whole screen; on an iPhone no page gets that in another way.
+- The screen stays on while a game is in front in a browser, as in the app of a game.
+- In a phone's browser a long press selects nothing and opens no menu, and pulling down or tapping twice moves nothing. When a game had to stop, its message can be touched to load the page again.
+- A page can bring settings of its own, which no link changes: `<meta name="bones-set" content="REALM_URL=wss://play.example.org">`, a line for each. So the page of a shared world names the server.
+- Windows: `bones go`, `playtest`, `screenshot`, `sheet`, `run`, `play`, `review` and `profile` work there. They take the browser build, with or without `--web`, for tools cannot play a native game on Windows; the tester looks for the way in the pages themselves. `bones run NAME --window` stays native.
+- Windows: `bones test` runs without Microsoft's headers. The compiler then runs the tests itself. It names those that it could not judge, because they take too long there or need the system, and counts them neither as good nor as bad.
+- Windows: a game in a folder of its own, beside the engine, works there as in `games/`, also where its path holds a blank.
+- `sculpt look --view 35:30 --fov 28 --beside ref.jpg`: the finished thing from the place and with the lens of a reference picture, both on one sheet. Several views with `;` between them, several texts and `.glb` files with commas: a row each, on one scale or with `--fit each` as large as each fits. `--size 960x540` for pictures that are not square, `--at` and `--clip "walk 0.4"` as before.
+- `sculpt look --map 512`: a look in about half the time.
+- `sculpt`: `mat visor #0e1418 clear=0.5` is glass: a material of its own in the file, it hides nothing and throws no baked shade on what is behind it; far levels have it closed and dark.
+- `sculpt`: `mat accent #b03418 dye` keeps the colour out of the maps: parts of it have a material `accent` at every level, and the game sets `materials[i].albedo` where `material_name(i)` is `accent`.
+- `sculpt`: `point muzzle at=(0,1.2,-0.8) to=(0,1.2,-2) bone=hand_r` puts an empty node with that name into the file, looking towards `to=`, on a joint or module; `pair` on both sides. `anim.Acting.at(own, model, "muzzle")` finds it while the figure moves; `sculpt look` shows it as a red thorn.
+- `sculpt`: numbers and states in a text, written as in `model`: `param tilt=0 wreck=no`, sums in every value, `if` and `else` with the lines below them, `make crashed wreck=yes tilt=13` for a state with a name. `sculpt look` and `sculpt export` take `--with crashed` or `--with "crashed tilt=4"`; with `--view` and `;` between them several states stand on one sheet.
+- `sculpt`: `use pod` at the top of a text puts another one before it, from beside it or from `library/sculpts`; a `mat` of the same name replaces its own. Messages name the file and the line in it. Programs: `sculpt.laid_out` before `sculpt.asked` and `sculpt.read`, with the files of `model.read_recipe(path, root, sculpt.grammar(), [])`.
+- `sculpt`: `rot=` turns every shape round its middle, not only `ball`, `box` and `hoop`.
+- `sculpt`: `torn=0.02` on `outline`, `slab`, `inset`, `raise` and `paint` bites into the edge as of torn sheet.
+- `sculpt`: `part NAME MATERIAL loose` is meant to touch nothing, and the look no longer complains of it.
+- `sculpt`: creatures move. `leg a arm fore paw` makes a leg of three joints, on both sides at once; `gait walk time=1 stride=0.3 duty=0.6 lift=0.08` lets the legs step, two in turn, four at a trot, six by threes, or as `order=` says; `clip attack 1.1` tells moments below it, such as `0.5! head=(-16,0,0) a_r=(0,0.25,-0.2)`. Feet hold on to their places while the body moves, and a foot that would slide is told with its line. The clips are in the `.glb` at every level; `anim.Own` plays them by name.
+- `sculpt look --clip "attack 0.5"` shows that moment of a clip.
+- `model.View` has `fov`, the lens in degrees, and `far`, how far off the camera stands; `model.Scene.near` tells from where a lens sees all of a model.
+- `k.expect("witch", looks)` says that a person will be needed, for instance after a title that shows nobody. They are made bit by bit while the pictures go on, and `k.actor` with the same name and wishes then has them at once.
+
+### Faster
+- The build works out the textures of every `material` of a scene and lays them into `SCENE.scene.baked`, so the first start of a game does not make them any more: about a third of a second of work for the grass of `start_third`, for 110 KB. Native games have them too.
+- The build also works out where one can walk in a level and lays it into the same file: another fifth of a second of work for `start_third`, for 270 KB (150 to 400 KB in the other starters). A game that uses `Level.also` makes it on the player's machine as before.
+- What the recipes of a level worked out beforehand (`SCENE.scene.baked`) travels zipped to browsers, about half the bytes: 156 instead of 289 KB in `start_third`.
+- A scene added with `Level.also` finds what was worked out for it when the game was built, as the level's own scene does.
+- `cover` of a scene and `Kit.grows` send only the places where something grows. Of the triangles of a meadow 87 to 98 % were places that the shader threw away; the picture is the same bit for bit. On the lowest tier `start_third` sends 6,900 for its meadow where it sent 74,800, with and without WebGPU.
+- `start_world`: a rope that is farther away than a few steps is a plain tube of 12 triangles in place of 288.
+- Browsers without WebGPU: a 3D game asks WebGL2 for half as much, for the same picture. Counted at Low, by picture: 6,900 calls became 2,700 in `start_world`, 6,400 became 2,600 in `start_third`, 3,700 became 1,750 in `start_side`. Draws of one mesh that follow each other are one call where the browser has `WEBGL_multi_draw`, each mesh keeps its vertex array, and of a storage buffer only the texels that changed are sent when they lie in one row. Not timed yet.
+- Browsers without WebGPU: what a pass gives up (`rhi.Store`) is no longer kept by the graphics card. Phones, which paint in tiles, need not write it to memory.
+- What stands near is drawn before what it hides, now also for models with levels, which are most things of a scene; floors and ground come after what stands on them; and a mesh draws its outside before its rooms. The picture and the number of draw calls stay the same, fewer pixels are lit only to be painted over. Pixels lit, as multiples of the picture, in the first view of each starter: start_top 3.42 to 1.41, start_third 2.63 to 1.80, start_first 2.04 to 1.45, start_side 1.53 to 1.45, start_world 1.49 to 1.33.
+- `mat.Painter` leaves out what lies outside the view or is too small to see, in the picture and in each shadow map, as `gfx.Batch` does, and draws the nearest first. Shadow maps rest while nothing of the painter's moves.
+- `logic`: worlds of millions. `Ids.attach` and `Column.mark` take memory only once a game uses them. `each`, `each2`, `with`, `with2` and `with3` look at 64 slots at a time: full stretches run without a branch, empty ones are passed over. Same names, same order, same saves and recordings.
+- **The first visit to `start_third` on an iPhone 15 Pro Max shows its first picture after 4.6 to 5 s, where it took 28.** Safari makes shaders one after the other, and a game waited for all that it ever asked for. Now the first picture waits only for what it draws with. A build writes down which shaders that are (`game.first`, about 40 KB, fetched by phones alone), the page begins them while the game is still on its way, and three hidden, empty frames make them beside it. Trees come next, then grass, then clouds, particles and people's finer materials; a sea, clothes and lacquer are drawn with a plainer shader until their own is there. The finished picture is the same. `BONES_BAKE=0` leaves the list out. A game that says `agent.loading` while it builds its world gains, too.
+- On an iPhone a game no longer has to stand still when its first effect plays, or anything else is drawn for the first time: once it runs, a hidden frame makes the shaders that no picture has asked for yet, at every visit, and goes when it is done.
+- On an Android phone with Chrome later visits to `start_third` show the game after 3.7 to 4.4 s. The shaders of the first picture are begun as soon as the graphics card is open, from the same list.
+- Every game with a sky starts sooner. The textures that clouds and the Milky Way are drawn from cost the graphics card less than half the work, on an Android phone 0.49 s in place of 1.26 s; the light that air scatters more than once is a table in the engine; and the shapes of single clouds are made only when a game places one (`sky.placed`). The pictures are the same.
+- Without WebGPU a running game does without grass, plants, glass and effects until their shaders are made, as in Chrome with WebGPU, and gets two shaders at a time instead of sixteen or more.
+- A game with a long start that runs in a worker, as in Chrome, begins its shaders as soon as the graphics card is there. Now and then they waited for the end of that start, up to a second.
+- Trees and bushes take about half as many draws: the far ones of all kinds share one a ring, in the picture and in the shadow maps. Nothing looks different. A desktop card takes as long as before.
+- Lamps of a scene throw no shadow while sun and sky outshine them. Their shadows come by themselves as evening falls, and go in the morning. A lamp in a room keeps its shadow by day for whoever is within its reach.
+  Whoever stands in the village of `start_third` by day has no lamp shadow map drawn, where it was four in every picture; near the lamp in the house it is two of three. Starters whose lamps outshine their evening sun keep all of theirs.
+- The shadow map of a lamp draws only what its light reaches, and not all that stands behind that. No picture changes.
+- A level of 3,000 m has its ways after a quarter of the time, and they weigh 90 MB instead of more than a gigabyte. Those of smaller levels take about a third less memory while the game runs, and are the same as before.
+- In browsers a level is built in pieces of about 50 ms when it is first loaded, and no longer in one frame. The page draws its loading bar meanwhile and takes shaders that are ready. The rules see no difference: the order is the same, and `Level.follow` is true once, when everything stands. Until then `Level.ready` is false, and the level neither moves nor is drawn. Tools, native games and edits build it at once, as before. A game that asks earlier gets the same as while files are on their way: `spawn_of` answers with the middle of the world, `way` with nothing, and a ray meets only what stands already; nothing reports it and tools do not show it, so wait for `Level.ready`, or set `level.pieces = .Some(0.0)` to see it natively, too.
+- Building a level does less: the plan of a house and the hulls of models take a third to two thirds less, and where a browser has threads, houses, the tiles of the ground and what the graphics card gets of each mesh are made side by side. The result is the same to the bit.
+- `foliage.Grass` finds out first whether a blade grows at a place, and works out the rest only for those that do: on every card, with the same picture.
+- `stage`: only those mountains are drawn that may be in the picture, about a third of 97,000 triangles.
+- `kit`: a game's own people can get their pose once a picture as well, as the people of a level do: the slower the machine, the more it saves. `start_world`, `start_party` and `start_coop` do it.
+- `gfx.Batch`: models with levels of detail cost the processor less in every view. All of them share one list, and what is out of sight is passed over at once: in `start_world` a picture asks for memory 1,190 times and no longer 4,293 times.
+- With the short light a pixel of a plain solid thing takes about a seventh of the steps on a Mali graphics card, one of a person less than a tenth, and its shaders are compiled in three quarters of the time.
+- Android: the first start of an app shows its first picture much sooner: 3.4 instead of 6.2 seconds for `start_third` on a phone with eight cores. Several threads, half as many as the phone has cores and four at most, make what the driver compiles of the shaders. It takes up to 72 MB more memory meanwhile. Later starts are as fast as before.
+- `kit`: people are posed for the picture and no longer in every tick. Arms, gaze, face, cloth and hair of everybody (`kit.Actor`, `kit.Hero`) are made once a picture, for the time it shows, and people of a level get their whole pose that way: the slower the machine, the more it saves. Who is small in the picture gets a new pose in every 2nd or 3rd tick, who is outside of it in every 8th, by turns. Runs without a picture make none. Rules see what they saw before: where people stand, `Hero.steps`, and `look.pose` and `look.world` in a tick.
+- `tools/build-web.sh`: the linker's work is kept once for the whole machine (`~/.cache/bones/lto`, at most 2 GB; `BONES_LTO_CACHE=DIR` puts it elsewhere). A game that was built before, in whatever checkout, is linked with 0.4 instead of 50 to 90 seconds of processor, to the same bytes.
+- `tools/test.sh --changed` after a line in one game takes 40 seconds instead of 5 to 7 minutes: a suite does that game alone, or nothing. `--quick` is for after each edit: the tests of the packages that you edited, types and what is written wrong, in seconds.
+- What passed for one assistant counts for all of the machine: the name of the session is no longer part of a kept pass.
+- A new suite `places` opens every place of the example games for a third of a second, without a graphics card. A place that fell over at its first picture (the portraits of `show_styles`) was seen by no suite.
+- `tools/test/faults.mjs PACKAGE` plants faults in a package, one at a time, and writes down which tests notice; `tools/test/faults-table.mjs` makes tables of it. Clothes on every build in every move are tried with `--fresh` only; a short form with the hardest builds and moves always runs.
+- More long cases are tried with `--fresh` only: people on foot, half of the moves inside clothes, the knight's steel, 12 of 16 rows of dungeons. No planted fault was noticed by them alone. Five old repairs of low-poly clothes have quick tests of their own now.
+- The web site loads 313 KB on a phone before the first tap instead of 480, and about 3 MB instead of 7 to 10 when all of it is read.
+- `mixer`: finished sounds and the notes of songs are kept in 16 bit instead of 32: half the memory (60 sounds: 24 MB instead of 48, a song 4.5 to 10 MB instead of 9 to 20).
+- In browsers and in tools that run in Node, jobs on several threads that make and drop many small lists no longer wait for each other's memory: `sculpt look` with maps of 1024 on eight threads takes 22 s in place of 45 to 57. Games of ours are as fast as before; `game.wasm` is 1 kB larger, and each helper keeps at most half a megabyte.
+- `tools/bones` builds a program again only after an edit in a package that it is made of. An edit elsewhere in the engine no longer costs a build before the next picture, sound or model.
+- Sessions and games in one checkout are built side by side by `tools/bones build`, natively and for the browser, no longer one after the other.
+- A second checkout on a machine is ready in a second: `tools/fetch-native.sh` keeps what it fetched and built in `~/.cache/bones/native` and copies it from there (0.1 s in place of a minute). `tools/worktree.sh NAME [FROM]` makes a worktree with everything in it.
+- The first `check` and the first build in a new checkout begin with what the nearest checkout on the machine has built already: `tools/blood` copies the compiler's store of that one. Everything checked in 9 s in place of 50, a first game built in 3 s in place of 11 to 24.
+- An edit of a scene, a screen, a move, a sound or an effect builds no program any more: the next picture natively begins at once, the browser build takes over the file in 0.2 s.
+- `tools/bones go` and `go --web`: check, tests and builds run at the same time, the browser plays while the best run is drawn natively, and the picture is taken as soon as that run is known. The pages load while the way is still looked for, and who looks for it needs no graphics card. After a changed line the builds take seconds, not a minute.
+- `tools/blood`: where many compile at once, a slot that becomes free goes first to a check, a quick build or the tests of a game. Beside three test batteries the builds after an edit began after 6 s, not after 55. No more compilers run at once than before.
+- `tools/bones check` and `test`: each has a store of the compiler for itself, so that after an edit only what it touched is looked at again, also when both are asked in turn.
+- `tools/bones playtest --web`, `go --web` and every picture of a browser build after a longer play: ticks that nobody sees are played as fast as the browser can, not one for each picture of the screen. A minute of play takes three seconds.
+- After the first time only what changed goes to a phone. Android: the new program or the changed files are laid beside the app, which is neither signed nor installed again, so what the phone has compiled of its shaders stays. iPhone: changed files are copied alone, and a changed program is linked and signed without starting Xcode. Where a phone or Xcode refuses that, the whole app goes there as before.
+- Levels worked out beforehand, icons and resources of an app are made again only when something they are made of has changed.
+- A page on a phone that stands as it should is not loaded again when nothing was edited.
+- A start on an iPhone asks the phone while the game is built, and once where it asked five or six times, one after the other.
+- `phone play` on Android no longer waits three seconds after a start: it asks the game whether it plays.
+- Android apps keep what the driver has compiled of their shaders from one start to the next, in their own `code_cache`. The log says at the first picture how many pipelines there were, how long the driver took and how much was kept.
+- `tools/bones screenshot --web`, `playtest --web` and `go --web`: a page draws at most 60 pictures a second, and the last stretch of a run, after its last key, was played at that pace though nobody saw it. Now only the 24 ticks before the picture are: a run of 43 s to its picture in 2 s in place of 8.
+- A page that a tool holds rests between two steps. It drew the same picture over and over before, and took half a core and the graphics card from the pages beside it. What moves with each drawn frame, as clouds do, now stands at the same place in the picture of the same moment.
+- `tools/bones go --web`: play begins as soon as the native program is built, not when the browser build is there too, and the pages load as soon as that is. On a laptop of four cores `go start_third --web` after one changed line takes 43 s in place of 56. `go` without `--web` takes 25 s there, in place of 37.
+- `tools/bones go`: the end of the playtest could end the game that was loaded for the last picture, and it loaded once more.
+- `tools/bones playtest` and `go`: a game loads in its first tick, a level for seconds, and the playtester let its copies do that one after the other. Now all load at once, at the start, and the game for the last picture loads while the others play. The best run is drawn while the game is watched and disturbed, and what is drawn again goes back in the same process. `start_third` on four cores: 5 to 8 s of play in place of 16, with the browser 11 to 14.
+- What a build bakes beforehand (levels, things to wear, lips of recordings) is kept in `build/cache/bake` and taken again as long as nothing that goes into it changed: 0.1 s in place of 1.7, and in place of half a minute where the baking program has to be built first. `BONES_BAKE=new` bakes anew.
+- Scenes draw houses, things made from recipes, round `mesh` blocks, the ground and paths plainer the farther away they are, in the picture and in every shadow map. Nothing has to be set, and near by nothing changes. Triangles in a picture and in all its shadow maps together: start_third 2.26 to 1.09 million, start_first 1.37 to 0.93, start_world 2.22 to 1.57, start_party 0.63 to 0.43. The baked scenes of a build are larger for it, by 50 to 360 kB. How far things keep their detail is `Batch.detail`, as before.
+- A shadow map rests while only things move that are out of its reach. Before, a coin that turned at the other end of a village had every map drawn again in every picture.
+- A browser build is one game file for both visits. Up to now the second visit, which may use several threads, downloaded another file as large as the first. `game.threads.wasm` is gone; `game.wasm` runs on one thread and on several. Building a game for browsers takes one link instead of two.
+- A game with people whose title shows none no longer stops when the first one comes: their shaders are asked for once the title stands. In `start_world` the seven people of the hill are made there, too, and the page made no shader for people after "Play" any more. A game without people asks for nothing.
+- The shadow maps of lamps rest beside smoke, a camp fire and small debris. One torch, camp fire or dust devil had every lamp's map in the scene drawn in every picture. Standing in `start_world` it is 5 maps in a picture where it was 12, in `start_top` 3 where it was 11, in `start_click` 9 where it was 12. No picture changes.
+
+### Fixed
+- `kit.Level.hides` and `Level.sees` count the shut door of a house, as they always said.
+- `start_top` and `start_click`: no bite and no blow goes through a wall or a shut door.
+- An app on Android could end when somebody left it with the home button, most often once it had run for a while. Android now waits for the moment in which the game lets go of its window before it takes it away, so leaving and coming back works at any time.
+- A game on Android that is left while it still opens waits for its window and opens when the player is back.
+- `tools/bench-start.mjs` stopped at once with every game that has letters of its own.
+- The page of a game no longer asks for `favicon.ico`, which was missing at every visit.
+- On Windows, of several commands that start at the same moment in one session none fails any more with `EPERM` for `by.json`.
+- `tools/bones world many`: a hall with something in its middle and piers around it counted as a place nobody gets to with `--body no`. It looks at nine spots of a room now, not five.
+- `show_players`: names over the figures no longer slide under the list at the left, the pause button or the box below, where they were cut on a phone held across. A name moves beside or below what lies over the picture, and a figure whose head is under it has none.
+- `scene`: an edit of a scene keeps the spaces, the order, the comments and the kind of line end of the line that it changes, and of added lines. A comment with an empty line below it stays when the thing under it is removed.
+- `mat.Painter.set`: a value is cut only where the parameter has an `@range`; one without is free, as its page says.
+- `vfx`: smoke and dust had hard edges at the side of the picture while the camera turned, in frames of one scene pass.
+- `vfx`: dust close to somebody who moves was missing where that one had stood a moment before, in frames of one scene pass.
+- `model.lods_apart` makes coarser levels of a model without vertex colours or without texture coordinates too. It stopped the program there.
+- Models in levels, and those of `model export --light`, are no longer dark all along where only their ends lie in shade: the planks of a chest, the sides of a bookshelf. The quick bake asked for shade at corners alone; it now cuts long edges where shade changes, in 3 % more triangles over the library, for 6 % more rays. `model.Bake.coarse` is that way of cutting, and `--shade corners` the old one.
+- `model export` with levels no longer ends with `CHANGED on the way: normals` for a shape that had a sliver without width: thinned out, that got a normal of no length. Where something does change it says by how much.
+- A coarser level that has nothing left of a part says which one, and that `keep` holds it. Empty meshes no longer get into the file.
+- An atlas is solid everywhere. Between its pieces it was see-through, and programs that pack pictures lost the colour there.
+- `sculpt export` says in its last line how many things of the text are not in the file.
+- `cast.adopt`: lids of a file with our joints close exactly, by its own eyes and not by a usual measure; and one that has the shapes of face capture beside the joints is no longer moved by both.
+- A head with eyes of its own that is worn (`= file sage.glb`, slot `head`) fits whoever wears it, low-poly people too: it is made as large as their head, its eyes stand where theirs turn, and its lids close all the way.
+- The eyeball sinks 1.3 mm in a blink, so that no iris shows through the lid of somebody who looks up.
+- Browser builds of games with many copies of a fine mesh had no list of shaders for a phone's first visit, and the build said `web-first.mjs: unreachable`: their first picture came later than it could.
+- `bones playtest GAME --web` without `npm ci` says so at once, not after the native build.
+- The playtester no longer takes a key that puts the player at the start for walking, and so does not ask the left stick to do the same ("dead gamepad control" in show_players).
+- `bones playtest` says so when a goal has a marker but the game does not tell where the player is (`agent.player`). It said that there was no marker. In a browser it no longer asks for `agent.rewind`, which cannot help there.
+- In a browser `bones go` and `bones playtest` no longer end with "nothing in it has read what tools ask for" when a game takes more than 10 s to load, as it does with several pages at once on Windows. `bones go` says into a file, too, what it is doing.
+- On Windows a game that `bones run` keeps open stays open, too, when the tools of another Bones started that one.
+- A player's no in one tab or window now stops the others too, with all that waits and is under way. A no that cannot be written down, as on a full disk, is written again until it stands, and nothing leaves meanwhile.
+- A graphics card that went away was told to nobody. It is now a fault of the card and a game that broke off.
+- On Linux and Android a site that hung up in the middle of a letter could end the game, where an older libcurl leaves the writing to OpenSSL.
+- `bones phone`: an address in the TELLS of a package that the game is built on counts, and a TELLS that cannot be read before the game runs is named; the check no longer says then that no data is collected.
+- `bones telemetry read` and `bones run --tell` show signs that would steer a terminal instead of sending them to it.
+- A new event named `yes` or `always` is asked about like any other.
+- On an iPhone's first visit a game that begins elsewhere than it was built with, as from a saved game, could wait six seconds and more for its first picture.
+- Safari and Firefox: effects could stay away for the rest of a visit when a shader was given back that a part had joined before its turn.
+- In a browser a damaged list of first shaders (`game.first`) no longer keeps pipelines from being made, and is no longer remembered; a hidden tab rests once its connections are closed.
+- A shader of your own may call `bones_light_plain` again, as in 0.9. Its name is now `bones_light_short`.
+- Trees and bushes no longer draw in the way that can hang the graphics card of an iPhone 15 Pro or a Mac with an M3 in Safari before 27.3 (WebKit bug 321876). There a game with plants could stop the whole device.
+- Menus take the button that a finger came down on. The first finger on a phone's title could press the button beside it, for the title changed under it from its form for keys to that for fingers. A phone or tablet in a browser is also known as one before the first touch.
+- On touch screens boxes of your game at the upper edge stand below the pause button when it would cover them.
+- A theme that names `accent` and not `accent2` has its accent in sliders, tabs and bars, too, and no longer the violet of the standard look.
+- `kit.Kit.keys("walk")` says that there is no such control, and which there are; it was an empty text and silence.
+- `kit.Kit.model`: a recipe with `style art=low-poly` finds the style by itself, among the game's own and in the library, as in a scene. Builds for the browser and packed games carry the styles that the code of a game names.
+- `bones api` with more than 20 names says which ones it did not answer.
+- Browser builds made on Windows keep everything that the files in `assets` ask for. They looked for `/assets/` in paths with `\`, so a game whose recipes name an art style came out as `DELIVERY` without any of these models.
+- `tools/build-web.sh` ends with an error that names the art style and the recipe when the finished game would not hold a style it asks for. Before, only the console of the player said so.
+- `tools/bake.sh` says in one sentence that a computer without C headers bakes no levels, and that the game is whole all the same.
+- `kit`: a key, button, wheel or finger is heard in a picture that a tool leaves out, also where a game asks behind `drawing`. That picture is drawn now; before, only games with screens from files had this.
+- `kit`: the hero's camera looks past a lamp post, a rail or a rope instead of jumping close to the player.
+- `Kit.bind` says so when it is given a key that no action can have. The control was dead without a word.
+- `kit`: clothes and armour from a file with levels of detail are whole from far away too when its levels number their joints differently. They were torn before. A level without joints is told by name; it stopped the game.
+- `geo.Heights.ray` meets the very triangles that `Heights.mesh` draws. Before, a click at a flat angle ended beside what one sees, by metres on steep ground. It is also quicker. The normal of the hit is the smooth one, as before.
+- `nav.Mesh.nearest`, `random` and paths no longer end on islands that nobody can reach, once the world says where people come from: `world.entrance(point)`.
+- An empty flying game (`bones new NAME --kind flight --empty`) took gigabytes as soon as it was tested, and was killed on machines of 16 GB. Each copy that a playtest keeps of a game held the ways of the whole land.
+- A playtest under Linux keeps fewer copies of a game while less than 3 GB of memory are free.
+- A browser build with a linker that is too old, such as the LLD 18 of Ubuntu 24.04, says so and names the version to take. It ended with `unknown argument: --allow-multiple-definition`.
+- `model.lods`, `model.lods_apart` and `model.reduce_mesh`: far forms of a model with baked shade are as bright as the model near by, and of the same colour. Thinning keeps the corners of a face, where shade is deepest, and gives up its light middle: at 5 % of the triangles a tower was half as bright, a shovel lost 29 %. Each part that is left now has the mean colour that it had. The same numbers of triangles stay; files with `--lods` have other colours in their far levels, and working them out takes 1.7 times as long: 80 instead of 47 ms for three levels of an average model of the library. Two things remain: a part so thin that a level loses it takes its colour along (`keep` on its line holds it), and shade hidden under a band that lies close on a surface still shows in the far form, as on the traffic cone.
+- `ui`: a `<` that begins no tag, as in "3 < 10 left", counts as the sign that is drawn. `Ui.dialogue` took what followed it for a tag: it offered the answers before the sentence stood there, and with reduced motion the rest of the sentence never came.
+- `gfx`: on a phone with a Mali card every second row or column of the 3D picture could stay black for seconds, and clouds could stand before hills and trees in every second column along the horizon. The last passes and the copy of the scene's depth no longer begin from black; with that it was not seen again. Why it happens is not known.
+- `terrain`: where the processor draws, the ground was black wherever one kind of it covered everything.
+- Where a browser gives no times of the graphics card, as with WebGL2, the size of the picture changes about a third as often, and a page that waits for the card is no longer taken for slow code.
+- On a Mac control and click is the right mouse button, natively and in browsers. Not while the game holds the mouse: there control may be the key to crouch.
+- In browsers on a Mac a key stays pressed no longer when it was let go of while Command was down.
+- Firefox was silent for a whole visit now and then: when the player clicked before the sound was ready, on a page with several threads and the game in a worker. That holds for Firefox on every system.
+- `tools/bones api --find "load a level from a file"` names `kit.Level.open` first.
+- `cast.adopt`: a file whose finger joints are called `fingers` or `curl`, as Bones writes them, comes back with all fingers. The middle one stayed straight.
+- `cast.adopt`: the brows of a figure that Bones wrote no longer swing like a tail.
+- `cast.adopt`: the skirt and the cloak of a figure that Bones wrote come back on the joints they left with. A ranger had 197 joints instead of 141, over the limit, and its cloak swung like a tail.
+- A person who bends, crouches or sits down leans back as far as the lap needs, and keeps the forearms above a skirt that lies on the knees. Belly and thighs went into each other there, and with them whatever was worn between: a shirt came 23 mm through a vest in `pick_up`, trousers 43 mm in `stand_up`. Such moves look a little more upright now, most of all on heavy people.
+- `bones character check`: works on a figure from a file, where it crashed, and says what it cannot know of one.
+- `bones character sheet --view top` and `behind`: show a person from above and from behind. Both showed the front.
+- `anim.describe`: a word that belongs to another part of the body says to which.
+- Painted people: an open mouth is dark inside. Skin filled it.
+- `Anim.mirrored` and `Anim.retargeted` keep what a move says about standing still.
+- `bones character check --move`: a name that no move has is a fault. It said "no faults".
+- What is wrong with a pipeline that a thread makes is told with one of the next pictures, also when nothing draws with it.
+- `bones phone install --full` always installs the whole package. Before, it could lay a new program beside an older app, which came back when the app's data were cleared.
+- `bones phone install` sees that the app's data were cleared on the phone, and installs the app again instead of saying that nothing had changed.
+- A game in a folder of its own keeps what the linker of its browser build remembers in its own `build/`. It went into the folder of the engine, or was lost where nobody may write there, and the next build took longer.
+- `anim.Spring`, and the cloth and arms of `cast` characters: they swing alike at 30, 60 and 144 pictures a second.
+- `logic.Quests`: a goal put in front of one that was met no longer pays that one's reward a second time, and one put behind the last no longer makes a finished quest unfinished.
+- `logic.Talk`: a talk that was saved half way goes on behind the words said last, also when lines were put in front of them. It repeated a line, and paid its effect twice.
+- `logic.Facts`: `gold += 1` does something beyond 16,777,216.
+- The example for a talk greets once: `[met]` stands above the line that sets `met`. If you copied it, turn the two lines round.
+- `residents`: whoever speaks gets words or a nod, never both and never neither. Until now a slow thinker's words came after the habit's, nods came for people who then got words, and an answer without words, a refused or a late one left them without a sign or waiting for five seconds.
+- `kit.Level`: nobody is locked in any more in the corner between a door that opened inwards, the wall and a chest.
+- In Safari small things could be missing for good after a game had loaded: an index buffer that many meshes share turned to zeros after it was written to again. The page now writes what is new into a fresh copy there.
+- `sculpt look --clip "die 1"` shows the last moment of a clip of one second, not its first.
+- `sculpt`: numbers put into a text are written `12` and `0`, not `12.0` and `-0.0`, and a wrong name of a joint is told the nearest one also where it stands on both sides.
+- `sculpt`: a corner of an inset or another rim could slide along the face beside it when the finished mesh was made light, and the mesh lay folded onto itself. Such a part is now made once more with rims that keep their place, and what is still folded is told with its place, its line and what helps.
+- `sculpt`: `scale=` moves joints, stances and what they carry with the mesh. Before only the mesh grew or shrank.
+- `sculpt`: all levels of a piece of clothing have the same joints; a far level that had lost a finger had fewer, and its numbers meant others.
+- `sculpt`: a far level that is left out because it would save next to nothing is told. It was left out in silence.
+- `sculpt`: stones that lie on the ground beside a thing are no longer called a fault.
+- `sculpt`: `hold` says which of its keys is missing.
+- `model`: in the pictures of a clip the floor stays where the model stands at rest. It was drawn under the lowest point of each moment, so that nobody ever jumped or sank.
+- `tools/bones world many`: on two storeys it said "one sees out of the level" where nobody does. The eye stands on the floor and on stairs now, no more in the air between them; the pictures of start, goal and best view do so, too.
+- `realm`: after a server that was killed, players are back about a second after the next one listens. It says that it does not know them; until now they waited six seconds.
+- `realm`: when two logins of one account cross on the way, the newer one stays.
+- `realm`: a ban or a role for a guest, which does nothing, says so in the server's log.
+- `start_world`: everybody's place is kept once a second, not only when they leave.
+- The web site: on an iPhone with a Safari before 27.3, Isles and Dogfight show their film. A fault of WebKit (321876) can hang the graphics card of an iPhone 15 Pro or newer where many plants are drawn; nobody has seen it with Bones. `?demo=light` in the address plays them all the same.
+- The web site: on a phone, demos again know that there are fingers. 0.10 takes no `TOUCH` from an address, so the page of a demo says it itself.
+- Browser games are a little larger than with 0.9.0, for what is new in them: `start_tiles` 1668 kB instead of 1592, `start_third` 8220 instead of 8030, both built with the same Blood and before the server packs them. What they do not use stays out. What reads the lips from recorded speech and decodes long sounds, 167 kB, is only in games that use `add_stream`, `add_speech`, `Kit.say` or `Kit.speaker`.
+- Two new parts that a game without them leaves out: what reads tunes written as text (84 kB), and roofs and walls that open round the hero (`Kit.reveal`, 15 kB). Nothing has to be said for it: the code, the scenes and the names of the files tell.
+- A page on an iPhone took ever more memory while the size of its picture was found, 280 MB more over five steps, and a phone closes pages that take too much. The old pictures now go at once. Nothing to do.
+- `bones api TYPE` shows every call of a type, also one that so far only the engine uses: `nav.Spot.found` was missing. `bones api --find "turn from three axes"` finds `anim.quat_of`.
+- The check of a model no longer takes a name such as `lamp_post` for a lamp, nor parts of two different shapes for namesakes.
+- A file that a program does not find is told with the places where it was looked for, and with what to do when `BONES_ASSETS` is not set.
+- `theme: "auto"` waits in a browser for the light of the first scene when a tool looks on, as it does for a player.
+- Starter `world`: a player stands at the gate from the first picture on, no longer in the middle of the hill until the server answers.
+- A car with the handbrake pulled no longer drives backwards against it when the brake pedal is pressed too. In the starter `race` the speedometer showed 3 km/h on the grid.
+- `mixer`: instruments with `wide` no longer click at the start of a note.
+- `bones sound analyse`: a loop that is louder on one side of its seam than on the other is found.
+- `space`: a game with `stars`, `planet` or another block of space no longer hangs at its first picture where nothing is drawn (`BONES_DRAW=0`), so `bones playtest` of it ends.
+- A control that is bound after `Kit.ready` gets the key that the player once chose for it. Before, the choice was saved but not read.
+- `realm`: in the numbers of `--stats`, what a player by WebSocket had lost moved over to UDP once their connection broke.
+- `tools/bones build` and all that starts a game see an edit in a package beside it, as `games/start_coop_api` of `start_coop`. Before, the old program ran.
+- `tools/blood` lets the compiler's cache grow to half of the free disk, at most 200 GB, no longer to 40: above that the compiler threw away what other checkouts had built, and quick builds took minutes.
+- A command without `BONES_SESSION` goes on in the session that the same assistant has used in this checkout, no longer in `main` in silence. Two assistants in one session are told so.
+- `BONES_STORE` also holds for `tools/bones check` and `tools/bones test`, and for every `tools/blood` with an option before its verb.
+- A package that does not load stops only what needs it. Before, a half-written file, a broken `package.blood` or a package that names a game with a `main` in its `deps` stopped every check, build and test of the checkout. Now `tools/blood check`, `test` and `build` of one package, and `tools/build-web.sh`, leave out what that package does not need, say so in one line and go on, in a copy with only its own packages.
+- `tools/bones check` is quick after an edit also in a checkout beside others: 0.2 s of the processor in place of 15. Its store of the compiler began as a copy of a neighbour's, and a copied one looks at everything again each time.
+- `tools/bones go`: where the playtest had to play with `CALM=1`, the picture shows that run and no longer the same keys without it.
+- `phone picture` and `play` on Android filmed and touched whatever the phone showed, also when the game did not run. Now nothing is touched or kept unless the game is in front, before and after the picture. In Safari on an iPhone only the page is filmed, without the tabs round it.
+- `phone picture` and `play` with `--web` on Android took the page for being in front while the home screen lay over Chrome. Now the phone itself is asked: Chrome is brought to the front first, and if it does not come, nothing is touched or filmed.
+- An iPhone that answers Xcode slowly, as it often does right after a stop, is waited for up to a minute instead of 30 seconds, and the command says that it waits. The advice after that begins with waiting half a minute and trying again, before the cable.
+- `phone log --web` gave lines from a worker the time of the worker's own clock. All lines now count from the opening of the page.
+- Linux with Wayland: the window of a native game stands as soon as the graphics card is open, in a plain dark colour, and no longer only when the game has loaded. `start_third` showed nothing for 4 s and now for 0.4 s.
+- Closing the window of a native game while it loads ends it, and the desktop gets its answers meanwhile. Before, nobody read either until the first picture.
+- `ui`, `kit`: a browser game stopped when a second screen file with `look=` was shown for the first time: while the file was on its way, `look` drew the parts of the screen before.
+- `bones check` no longer calls the lists of a screen unknown when it is shown with what a function returns, `show(.., "hand", cards())`.
+- `start_blocks` keeps the settings that a player saved: sound, size of the text, theme and keys. It was the only starter that never called `k.ready()`.
+- `ui`: with larger text the word on a button with an icon, such as "Resume" in the pause menu, no longer runs into the key shown beside it.
+- `ui`: letters and a click or Tab that come in one picture go each to the field the player was in. Up to now a slow picture put them into the wrong one, or into both.
+- `bones ui look` and `check` show and measure the letters of the themes. The three ready screens `shop`, `wardrobe` and `bag` are in order in every theme at 150 %, and `shop` and `wardrobe` in the theme Arcade also at 100 %.
+- `ui.Ui.check` measures faces made of points as they were drawn.
+- `.ui`: `w=` and `h=` work on every part that can have a size, `fill` too; where a part takes none, the check says so. A size given by the game may be above 1000.
+- `ui`: numbers and single words no longer break in the middle beside something wide: what has more room gives first.
+- `.ui`: a line of a list with one of two `option` shown by `if` keeps its whole width. The text of `empty=` has the width of the grid.
+- `ui.Ui.over` outside any box counts from the corner of the screen, not from its middle.
+- `ui.Ui.shows` tells all words that are drawn, also while the next frame is being made, and calls a place of a grid by what lies in it instead of `slot`.
+- `bones check`: a field and a list of one name are no longer taken for each other, and a name that the code asks for in a loop does not make others count as never asked.
+- A browser takes the graphics card away from a page now and then, above all on phones, and Safari gives it no other. The game now gets one last frame in which it hears `app.EV_BLUR`, as when the player leaves, and can save; then the page loads itself again and comes back plainer. If that happens twice within ten minutes it says so instead.
+- Firefox tells late that a picture is done unless it is asked; now the page asks, and the answer comes after 3 ms instead of 100. A game whose pictures take longer than one beat of the screen stood still for a tenth of a second again and again, and one that talks to others showed about 25 pictures a second for its first half minute.
+- Without WebGPU, 3D games start on phones with Mali graphics. Their driver refused every shader with an array written in one go, such as `array(a, b, c)` in WGSL, and the page said that the browser was too old. The translator now fills such arrays value by value, in the shaders of your own game as well: nothing has to be written differently.
+- Where the headers of the C library are missing, `bones build` and `bones test` say so. Before, they said that the graphics driver and the window library were missing, also when both were there.
+- On a Windows PC reached over SSH or from a service, with nobody signed in at its screen, `tools/bones screenshot --web`, `playtest --web` and `page.screenshot` of a script with `visit` show the game. The browser leaves a WebGPU canvas out there, and the picture was black.
+- Windows: a browser build no longer needs Microsoft's SDK. Blood, LLVM, Node and Git for Windows are enough.
+- Windows: `tools/bones model`, `sculpt`, `mat`, `sound`, `sprite`, `style`, `level`, `world`, `scene check` and all else that opens no window need neither Microsoft's SDK nor the fetched libraries any more: they run as WebAssembly in Node, on all cores. So `check GAME` reads the recipes of a game there too.
+- Windows: a recipe with `use` finds its files, and `scene view`, `scene export` and `seq` find the scene. `kit.Kit.path` takes `C:/…` and `C:\…` for full paths.
+- `model` asks for the fetched libraries on no system any more: it is linked without them.
+- `scene view` fails when the scene could not be read, in place of a picture of nothing.
+
+### Security
+- `residents`: a visitor whose name was a part of what another had said got that note put before the thinker: "Hanna" what "Hannah" said, and an account called `said` everybody's words. Do you run a server with `--thinker`? Update.
+
+### Known limits
+- A grand level with a gate to a landscape has no open courts: they are roofed.
+- With `breaks=yes` the gallery of a round great hall is left out.
+- Where two things have a face in exactly the same plane, the one that is drawn first shows, and that can now be the other one, or change as the camera moves. Move one of them by a millimetre.
+- A head with eyes of its own is refused to low-poly people with few joints in the face (`body bones=few`, as townspeople such as `baker-1` have): its eyes would stay half open. The message names what helps: `bones=all`, `look painted` or `look real`.
+- `plat.Ask` on Linux needs the player's libcurl (`libcurl.so.4`), which nearly every desktop has; without it `why()` says so. Tried on Linux, natively on Windows, in Chromium, and on one Android phone, in Chrome and as an app. Nobody has tried it on an iPhone as an app.
+- In a browser another site than the page's own has to allow the page (CORS), and a certificate that is refused looks like a site that cannot be reached.
+- `kit.Ground` leaves out what does not stay where it is: doors, people, cars, what scripts move and what physics carries.
+- A house with `breaks=yes` stands in `kit.Ground` as its walls, whole.
+- On a level wider than 1,200 m the ways are worked out on a grid of 1 m where nothing stands, near everything else on 25 cm as before. Wider than 4,800 m the coarse grid grows with the land, to 2.5 m. A level wider than 12 km has no ways of its own, and the log says so: keep a `nav.Mesh.open` round whoever walks there.
+- `residents`: what a resident does can still give away what a visitor told it, and an answer to a visitor is heard by all who stand near, unless your game sends it to `Word.to` alone. A thinker with a memory of its own can carry words from one note to another.
+- `realm`: the warning about threads that a signal would kill exists on Linux only.
+- The last letter is a good try, no promise: a phone's system may end an app without a word, a browser that is killed sends nothing, and Firefox was seen to end a page in the middle of its farewell when its tab was closed (leaving for another page works there). What must not be lost is better sent now and then, and when `away()` turns 1.
+- Tried on Linux, in Chromium, by hand in Firefox 162, and on one iPhone (the web view of an app) and one Android phone (Chrome and an app); not in Safari itself, on macOS or on Windows.
+- `ui.minimap` has no marks of its own.
 
 ## [0.9.0] - 2026-12-29
 
@@ -1990,7 +2657,8 @@ The first complete version, kept private: 0.2.0 is the first public one. Needs t
 - No Windows build. Browser games run on one thread. No hardware ray tracing.
 - In Safari the first visit to a large scene can take a minute, while Safari prepares the shaders.
 
-[Unreleased]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.9.0...main
+[Unreleased]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.10.0...main
+[0.10.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.6.0...v0.7.0
