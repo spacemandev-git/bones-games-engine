@@ -485,7 +485,7 @@ A first visit has a new profile and an empty shader cache. The first picture may
 ### What the engine does by itself
 1. Pipelines are asked for as soon as the game names them, and made beside the building of the world. The first picture waits only for those it cannot do without; what is marked `//#later` is left out until its pipelines are made
    ([engine/rhi/README.md](../engine/rhi/README.md)): leaves, grass, rocks, glass, effects. Ground, figures and words never are. The same goes for what appears for the first time in play.
-2. **Safari and Firefox make shaders one after the other**, so there only those are made that something is drawn with, and the others after the first picture, one at a time. On an iPhone 15 Pro Max the first visit to `start_third` shows its first picture after 5.4 to 6.0 s (three visits, 29 December 2026; 28 s with 0.9).
+2. **Safari and Firefox make shaders one after the other**, so there only those are made that something is drawn with, and the others after the first picture, one at a time. On an iPhone 15 Pro Max the first visit to `start_third` shows its first picture after 4.6 to 5 s (eight visits, 29 December 2026; 28 s with 0.9).
 3. `vfx` asks for nothing before there is an effect. A game that opens no scene does not compile what draws scenes, effects and ponds: `start_tiles` makes 10 pipelines instead of 66.
 4. The page asks for the game's file beside `host.js` and compiles it while the worker gets its graphics card.
 5. No more than 20 frames with a picture run ahead of the first ones, so a player sees the first moments of a game.

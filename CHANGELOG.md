@@ -11,8 +11,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 Bones 0.10 makes games in the browser of a phone run well, hears rules said in everyday words, lets people speak, and can tell you how your game does at its players'.
 
 **In the browser of a phone**
-- Weak graphics cards get a step below Low by themselves, with a plainer light and fewer pixels. `start_third` goes from 36 to 60 pictures a second on an iPhone 15 Pro Max, with a sharper picture, and from 13 to an even 30 on an Android phone of the middle class. Flat games run at 60 on both.
-- The first visit to `start_third` shows its first picture after 5.4 to 6 s on that iPhone, where it took 28 with 0.9, and after 4.4 to 5.4 s on the Android phone. Later visits take about 1 and 4 s.
+- Weak graphics cards get a step below Low by themselves, with a plainer light and fewer pixels. `start_third` goes from 36 to 60 pictures a second on an iPhone 15 Pro Max, with a sharper picture, and from 13 to an even 30 on an Android phone of the middle class. Flat games run at 60 on the iPhone and at 55 to 60 on the other.
+- The first visit to `start_third` shows its first picture after 4.6 to 5 s on that iPhone, where it took 28 with 0.9, and after 4.4 to 5.4 s on the Android phone. Later visits take about 1 and 4 s. Other 3D games take up to 7 s at the first visit.
 - While a game loads, a drop of blood walks along a bone under the word BONES. A picture of yours can stand there, or none.
 - The picture reaches under the notch, menus keep clear of it, the screen stays on, and a game goes on the Home Screen with its icon. `tools/bones phone start my_game --web --system ios` opens a game in the browser of a real phone, and `--follow` brings every save there. [What a game must do for a phone](docs/GUIDES.md#phones).
 
@@ -58,7 +58,7 @@ Bones 0.10 makes games in the browser of a phone run well, hears rules said in e
 **Repaired**: plants could hang the graphics card of an iPhone 15 Pro or a Mac with an M3 in Safari, black rows on phones with a Mali card, an Android app that ended when one left it by the home button, Firefox without sound for a whole visit, a click on steep ground that ended metres beside what one sees.
 
 **Known limits**
-- No consoles. Two phones were tried, no others. A village in 3D does not reach 60 pictures a second on a phone of the middle class, a phone that grows warm gives less, and the first visit to one takes four to six seconds. As an app, games on phones were not measured again but for their start.
+- No consoles. Two phones were tried, no others. A village in 3D does not reach 60 pictures a second on a phone of the middle class, a phone that grows warm gives less, and the first visit to a 3D game takes about five to seven seconds. As an app, games on phones were not measured again but for their start.
 - Lips meet about half of the closed sounds m, b and p. Screen readers get nothing from native games, and no real one was tried in browsers.
 - The last letter of telemetry is a good try and no promise. It was tried on Linux, in Chromium, in part in Firefox, and on one iPhone and one Android phone.
 - Several agents at once were tried in one game: they were a third faster, cost twice as much and made the worse game. Use them for features that share nothing.

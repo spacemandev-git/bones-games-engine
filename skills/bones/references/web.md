@@ -109,5 +109,5 @@ Every package adds to `game.wasm`. The game in [frame.md](frame.md) with physics
 
 1. `tools/bones screenshot NAME --web` beside the native picture: same light, same colours, same things in it.
 2. `gpuErrors` is 0.
-3. Load it once with an empty cache: how long is the first picture away? Browsers compile shaders on first use, and those of iPhones one by one: `start_third` takes 5.4 to 6 s on an iPhone 15 Pro Max, and 1 s at later visits. Tell the user.
+3. Load it once with an empty cache: how long is the first picture away? Browsers compile shaders on first use, and those of iPhones one by one: `start_third` takes 4.6 to 5 s on an iPhone 15 Pro Max, and 1 s at later visits. Tell the user.
 4. Phones: [the page for them](../../../docs/GUIDES.md#phones), `tools/bones guide phones`. This project has tried two phones and most of all Chromium. Say so, and ask the user to try them.
