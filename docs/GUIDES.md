@@ -780,17 +780,22 @@ A game of `kit` already has sticks and buttons for the thumbs, keeps clear of th
 6. **A small first picture**: a title before the land. The first picture waits only for what it shows; the build writes down which shaders that takes (`game.first`), so build with `bones` and upload every file. On an iPhone's first visit the loading picture stays until trees and grass stand, 6.5 s at most, and the game waits. Export models with `--for web`.
 7. **Save at every step that counts.** The browser may take the card away: the game gets one last frame with `app.EV_BLUR`, then the page loads anew.
 
-| Measured on 29 December 2026, as players get it | iPhone 15 Pro Max, Safari's engine | Android of the middle class, Mali-G615, Chrome |
+| Measured on 29 December 2026, one round each, as players get it | iPhone 15 Pro Max, Safari's engine | Android of the middle class, Mali-G615, Chrome, private tab |
 | --- | --- | --- |
-| `start_tiles`, pictures a second | 60 | 60 |
-| `start_third`, a village in 3D | 60, at 1873x864 | 30, at about 1000x450 |
-| `start_world`, 3D with a meadow | not measured | 29, at 881x396 |
-| `start_third`, first picture: first visit | 5.4 to 6 s | 4.4 to 5.4 s |
-| later visits | 0.9 to 1.1 s | 3.7 to 4.4 s |
-| `show_worlds`, a street drawn twice, first picture: first visit | 5.4 to 6.7 s in three visits, 15.3 before | not measured |
-| pictures a second there | 60, and after 25 to 60 s, the phone being warm, an even 30 | not measured |
+| Pictures a second: `start_third`, a village in 3D | 60, at 1873x864 | 30, at about 1000x450 |
+| `start_side`, `start_top`, `show_players` | 60 | 30 |
+| `start_world`, 3D with a meadow; `starter`, with a wood | not measured | 29; 30 |
+| `show_worlds`, a street drawn twice | 60 from a cool phone; a warm one falls to 45 to 55, not even, and then to 30 | 30 |
+| flat: `show_sprites` | 60 | 59 |
+| flat: `start_tiles` | 60 | 115 at first, then about 55 and not even |
+| First picture, first visit: `start_third` | 4.6 to 5 s in eight visits | 4.7 and 5.2 s |
+| `start_top`, `start_side` | 5.3, 5.3 s | 4.5, 7.2 s |
+| `show_players`, `show_worlds` | 4.6, 5.5 s | 4.7, 1.6 s |
+| `start_world`, `starter` | not measured | 4.8, 6.4 s |
+| flat games | 0.8 to 0.9 s | 0.8 to 0.9 s |
+| Later visits | 0.2 to 1.3 s | 3D 3.7 to 5.7 s, `show_worlds` 1.6, flat 0.8 to 1 s |
 
-Without the step below Low and its light `start_third` showed 36 pictures a second on the first and 13 on the second. So a flat game runs on both, and 3D runs with small pictures on the weaker one. Do not promise a first visit under 5 s. Other phones are untried.
+Without the step below Low and its light `start_third` showed 36 pictures a second on the first and 13 on the second. So a flat game runs on both, and 3D runs with small pictures on the weaker one. Do not promise a first visit under 5 s; on such an Android phone a later one to a 3D game takes about 4 s too. Other phones are untried.
 **On a real phone on the cable**: `bones phone start NAME --web --system android` (or `ios`), and the same again after an edit, or `--follow` for after every save. `phone picture`, `play` and `log` take `--web` too. This is a quick build; `--full` is what players get, and what you measure.
 **Try it** on the PC first: `bones screenshot NAME --web`, then the page with `?BONES_SIZE=1280x590&BONES_QUALITY=0`. By a link it has to come over https, or it draws without WebGPU: put the folder of `bones pack NAME` on any host. Look at the densest place, and at night, for five minutes: a warm phone gets slower. To compare, name a word for each switch of yours in `web_settings` and open the page with and without it.
 
