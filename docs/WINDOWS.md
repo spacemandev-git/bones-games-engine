@@ -96,7 +96,7 @@ scripts with the shell of Git. Both do nothing on other systems. PowerShell does
 
 ### The tests on Windows
 
-`sh tools/test.sh` runs what Windows can do and names the rest in its last line. **What it names there was left out; it has not passed.** The results of each release up to 0.9 stand in [this page of v0.9.0](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/WINDOWS.md#the-tests-on-windows), those of 0.10 [below](#010-on-both-pcs).
+`sh tools/test.sh` runs what Windows can do and names the rest in its last line. **What it names there was left out; it has not passed.** The results of each release up to 0.9 stand in [this page of v0.9.0](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/WINDOWS.md#the-tests-on-windows), those of 0.10 [below](#010-on-both-pcs), and those of 0.11 [there too](#011-on-both-pcs).
 
 Left out, and why:
 
@@ -126,6 +126,22 @@ Three tests failed on the PC of issue 7 and passed on ours, for two reasons:
 ## What was tried
 
 Windows of every size, the whole screen, minimising, packed zips in other folders, folders with accents, play between two copies, and starts without Vulkan: [the log of 0.4 to 0.7](https://github.com/spacemandev-git/bones-games-engine/blob/v0.9.0/docs/WINDOWS.md#what-was-tried). The first start of a large game takes up to 40 s, for the driver compiles its shaders once and keeps them; the next one takes 2 s.
+
+### 0.11, on both PCs
+
+Tried on 30 December 2026.
+
+| Native programs, built on Windows itself, RTX 5080 | |
+| --- | --- |
+| The whole of `sh tools/test.sh --fresh` (`76fcf7983`, before the last mends) | 4873 of 4896 tests passed |
+| Mended since, and passed there (`4f1b745f5`) | 407 of 407 tests of `model` `geo` `sculpt` `organs` `nav`, and `far-sides` `check` `lint` `web-first`. The whole was not repeated |
+| Failed, with 0.10 as well | 18 more tests of the package `realm` and the one of `realm_data`, whose server does not run on Windows; `loading`, which wants a library that Windows does not have (`m.lib`); in `tools:place`, a game beside yours that does not compile stops `bones check`, and `bones pack` for Linux is not possible |
+| Fails now and then | `web-host:worker`, with 0.10 too; the test of `ws` for whoever does not take what is sent, which needs about 4.9 of its 5 s |
+
+| Without Microsoft's headers, Radeon RX 6600M, in Edge (`4f1b745f5`) | |
+| --- | --- |
+| Passed | `check` `styles` `threads`, and all 41 games of `tools/check-all.sh web` |
+| Failed, with 0.10 as well | In `docs:rest`, Enter pressed at the very first pictures of a game is lost; 5 s later, or after a click, it counts. In `tools:place`, a folder could not be removed at the end (`EPERM`) |
 
 ### 0.10, on both PCs
 

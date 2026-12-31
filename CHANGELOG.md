@@ -8,6 +8,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+Bones 0.11 is made for Blood 0.0.28 and mends what the new compiler brought to light. Games look and play as before. It asks one thing of you: record replays anew, and raise the version of your rooms.
+
 ## [0.10.0] - 2026-12-29
 
 Bones 0.10 makes games in the browser of a phone run well, hears rules said in everyday words, lets people speak, and can tell you how your game does at its players'.

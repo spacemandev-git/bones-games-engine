@@ -13,6 +13,12 @@ The compiler comes by itself, after a question in a terminal; where nobody can a
 
 What each version brought: [CHANGELOG.md](CHANGELOG.md). Below stands only what may ask something of you. Search your game for the words on the left.
 
+## From 0.10 to 0.11
+- **The compiler is a newer Blood**, the one that `workspace.blood` of Bones names. It comes by itself, as said above; a project in a folder of its own needs `blood toolchain use VERSION` and `blood pkg lock`.
+- **Record again what you play back, and raise `RoomDesc.version` and `RealmDesc.version`**: turns and cross products round more exactly, so physics gives other last bits, and old and new builds would drift apart in one room. The folder of a realm stays readable.
+- `if plain { names[i] } else { "${names[i]}_l" }`, kept in a variable, is refused: write `names[i].clone()`. `tools/blood check` names the line.
+- Models of `sculpt` with modules that fit each other, and tiles of ground: make them again, and their joints close.
+
 ## From 0.9 to 0.10
 
 ### Every game for browsers: what a link may say
