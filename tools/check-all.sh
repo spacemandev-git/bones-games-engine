@@ -17,6 +17,7 @@ one() {
   else log=$(tools/shot.sh "$g" "build/all/$g.png" "${FRAMES:-${late:-60}}" "${SIZE:-1280x720}" 2>&1); r=$?; echo "$log" | grep -qiE 'validation error|gpu error' && r=1; fi
   if [ $r -eq 0 ]; then echo "ok   $kind $g"; else touch "$claim/failed"; printf '%s\n' "FAIL $kind $g" "$(echo "$log" | tail -8 | cut -c1-400)"; fi
 }
+# Whoever makes the file of a demo builds it. Not mkdir: that of Ubuntu 26.04 lets several through at once.
 for i in $(seq "$jobs"); do
-  (export BONES_STORE="all-$i"; for g in "${games[@]}"; do mkdir "$claim/$g" 2>/dev/null && one "$g"; done) &
+  (export BONES_STORE="all-$i"; for g in "${games[@]}"; do (set -C; : > "$claim/$g") 2>/dev/null && one "$g"; done) &
 done; wait; [ ! -e "$claim/failed" ]

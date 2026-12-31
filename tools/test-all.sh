@@ -52,7 +52,8 @@ one() { # one PACKAGE: its own tests, in the current folder
   if [ $r -eq 0 ] && grep -qE "^ok .*picked=$n .* failed=0 skipped=0 refused=0" "$log"; then echo "ok   $1: $n tests, $((SECONDS - start)) s"
   else touch "$out/failed"; printf '%s\n%s\n' "FAIL $1 (exit $r), all of it in build/test/$1.log" "$(tail -15 "$log" | cut -c1-400)"; fi
 }
-work() { local n; for n in "${todo[@]}"; do mkdir "$out/claim/$n" 2>/dev/null && one "$n"; done; }
+# Whoever makes the file of a package tests it. Not mkdir: that of Ubuntu 26.04 lets several through at once.
+work() { local n; for n in "${todo[@]}"; do (set -C; : > "$out/claim/$n") 2>/dev/null && one "$n"; done; }
 
 [ "$jobs" -le ${#todo[@]} ] || jobs=${#todo[@]}
 if [ "$jobs" -eq 1 ]; then work
