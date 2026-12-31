@@ -117,7 +117,7 @@ the speed, heat and battery; the drivers of Adreno, Mali and Xclipse; fingers in
 Try one phone with a Snapdragon and one with a Mali before you sell anything. In the emulator no loudspeaker was heard either: that sound plays, stops and comes back was read from the system's own table of what is playing.
 
 ## What Blood lacks
-For its makers, found with 0.0.26. `--target android-arm64` compiles and links well; `tools/android-cc.sh` does the rest:
+For its makers, found with 0.0.26; `Ffi` is the same in 0.0.28. `--target android-arm64` compiles and links well; `tools/android-cc.sh` does the rest:
 
 1. **`Ffi` has no link for Android.** With
    ```blood

@@ -1,2 +1,4 @@
-### Fixed
+### Changed
 - This version is made for Blood 0.0.28. In your checkout: `git pull`, `blood toolchain install 0.0.28`, then `tools/blood pkg fetch`. A project in a folder of its own: `blood toolchain use 0.0.28`, then `blood pkg lock`.
+- **Recordings, replays and rooms of 0.10 do not go on in this version.** `math.Vec3.cross` and `math.Quat.integrate` round more exactly since Blood 0.0.27, and `phys` is made with them, so the same inputs lead elsewhere after a while. Record replays and demos anew, and raise `RoomDesc.version` of your rooms and `RealmDesc.version` of your realm, so that players with an older copy are told so. The folder of a realm stays readable as it is.
+- Blood 0.0.28 refuses a borrowed text as one end of an `if` whose other end is a new one, where the result is kept: `if plain { names[i] } else { "${names[i]}_l" }`. Write `names[i].clone()`.
