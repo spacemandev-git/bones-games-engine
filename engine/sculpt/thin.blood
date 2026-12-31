@@ -54,6 +54,8 @@ struct Thin {
     strict: bool = false
     /// No point ever moves: of two that fall together one stays where it was. For a mesh whose corners know their joints.
     ends: bool = false
+    /// Where the mesh is cut for a piece that has to fit it: a point on a cut never leaves it.
+    cuts: Vec<End> = []
 }
 /// What a step would do: where the point goes, which end of the edge kept its place, and what it costs.
 @derive(Copy) struct Deed { cost: f32, at: math.Vec3 }
@@ -270,6 +272,7 @@ fn Thin.weigh(mut t: Thin, u: u32, v: u32, cap: f32) -> Deed {
     if (fast && t.held[u.to_u64()]) || !t.gather(u, v) { return no }
     let (a, b) = (t.p[u.to_u64()], t.p[v.to_u64()])
     let (at, _) = t.best(u, v)
+    for e in t.cuts { if e.on(a) && e.on(b) { at = at.sub(e.out.scale(e.off(at))) } }
     let (lu, lv) = (t.kind[u.to_u64()], if fast { 3 } else { t.kind[v.to_u64()] })
     let long = a.distance(b)
     let more = long * SHORT
@@ -284,6 +287,7 @@ fn Thin.weigh(mut t: Thin, u: u32, v: u32, cap: f32) -> Deed {
                 if o == NONE || t.seam(c, o.to_u64()) { line = true }
             }
         } }
+        if t.cuts.len() > 0 && t.last_at_cut(u, v) { return no }
         if lu == 0 { one = b } else if lv == 0 { one = a } else if line {
             if lu != 2 && lv != 2 { one = a; two = .Some(b) } else if lu != 2 { one = a } else if lv != 2 { one = b } else if t.uv.len() > 0 { one = a.mix(b, unit(at.sub(a).dot(b.sub(a)) / (long * long).max(1.0e-18))) }
         } else if t.uv.len() == 0 { return no } else {
@@ -346,7 +350,7 @@ fn Thin.moved(t: Thin, c: u64, u: u32, v: u32, at: math.Vec3) -> math.Vec2 {
 }
 fn Thin.cost_at(mut t: Thin, u: u32, v: u32, at: math.Vec3, cap: f32, more: f32) -> Deed {
     let no = Deed { cost: NEVER, at }
-    if more > cap { return no }
+    if more > cap || t.cuts.any({ e => !e.on(at) && (e.on(t.p[u.to_u64()]) || e.on(t.p[v.to_u64()])) }) { return no }
     let new = std.mem.take(mut t.fan)
     new.clear()
     let d = t.cost_with(u, v, at, cap, more, mut new)
@@ -363,6 +367,7 @@ fn Thin.cost_with(mut t: Thin, u: u32, v: u32, at: math.Vec3, cap: f32, more: f3
         let (j, k) = (near(c, 1), near(c, 2))
         let (o, b, d) = (t.p[t.tri[c].to_u64()], t.p[t.tri[j].to_u64()], t.p[t.tri[k].to_u64()])
         let (old, ab, ac) = (b.sub(o).cross(d.sub(o)), b.sub(at), d.sub(at))
+        if t.lid(at, b, d) && !t.lid(o, b, d) { return no }
         let now = ab.cross(ac)
         let (l0, l1) = (old.length(), now.length())
         let side = ab.length_sq().max(ac.length_sq()).max(b.distance_sq(d))
@@ -543,6 +548,7 @@ fn Thin.turned(mut t: Thin, cap: f32) {
             let e = t.tri[near(o.to_u64(), 2)]
             if e == d || t.edge(d, e) { continue }
             let (pa, pb, pd, pe) = (t.p[a.to_u64()], t.p[b.to_u64()], t.p[d.to_u64()], t.p[e.to_u64()])
+            if (t.lid(pd, pa, pe) || t.lid(pe, pb, pd)) && !(t.lid(pa, pb, pd) && t.lid(pb, pa, pe)) { continue }
             let old = even(pa, pb, pd).min(even(pb, pa, pe))
             let new = even(pd, pa, pe).min(even(pe, pb, pd))
             if new < old * 1.15 + 0.01 { continue }
@@ -600,6 +606,18 @@ fn Thin.turned(mut t: Thin, cap: f32) {
         if !any { break }
     }
 }
+/// Whether a triangle that goes when `u` and `v` fall together is the last one at an edge of a cut: the outline there would be open.
+fn Thin.last_at_cut(t: Thin, u: u32, v: u32) -> bool {
+    for f in t.dying { for k in 0..3u64 {
+        let c = f.to_u64() * 3 + k
+        if t.tri[c] == u || t.tri[c] == v || t.across(c) != NONE || t.across(near(c, 2)) != NONE { continue }
+        let (p, a, b) = (t.p[t.tri[c].to_u64()], t.p[t.tri[near(c, 1)].to_u64()], t.p[t.tri[near(c, 2)].to_u64()])
+        if t.cuts.any({ e => e.on(p) && (e.on(a) || e.on(b)) }) { return true }
+    } }
+    false
+}
+/// Whether a triangle lies in a cut like a lid: then its sides are no outline. None may become one; the strip below the border of a tile is one from the start.
+fn Thin.lid(t: Thin, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> bool { t.cuts.any({ e => e.on(a) && e.on(b) && e.on(c) }) }
 fn Thin.edge(t: Thin, a: u32, b: u32) -> bool {
     let i = t.first[a.to_u64()]
     while i != NONE {
