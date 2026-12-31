@@ -19,23 +19,24 @@ static void unlock(void) { if (depth) depth--; else __atomic_store_n(&owner, 0, 
 #define GIVES(type, name, params, args) type __real_##name params; type __wrap_##name params { lock(); type r = __real_##name args; unlock(); return r; }
 #define DOES(name, params, args) void __real_##name params; void __wrap_##name params { lock(); __real_##name args; unlock(); }
 // Lists made and dropped inside a job want that lock millions of times, and eight threads then did less than four. So each helper keeps small blocks that it frees, a list for each size, and asks
-// itself first. The page's own thread does not: with it, `town` of games/same took 8 % longer. Before a block Blood has 16 bytes: its size with them and three marks in the low bits (4: moved
-// for a wider place, see posix_memalign), and last the number OURS, which is taken away while a block is kept here, so that Blood still finds one that is freed twice.
+// itself first. The page's own thread does not: with it, `town` of games/same took 8 % longer. Before a block Blood has 8 bytes since 0.0.28 (16 before, with the size at the front): its size with
+// them, a multiple of 16, and marks in the low bits (1: in use, 2: so is the block before it), and then the number OURS, which is taken away while a block is kept here, so that Blood still finds one
+// that is freed twice. A block of 16 bytes so holds 8, one of 32 holds 24. After a new Blood look at `.L__blood_wasm_free`: a size read in the wrong place gives a game blocks that are too small.
 #define OURS 1110589772u
-#define KINDS 64  // of 16, 32, … 1024 bytes
+#define KINDS 64  // of 16, 32, … 1024 bytes with those 8
 #define KEEP(kind) (kind < 8 ? 64 : 512 / (kind + 1)) // of each kind at most, 8 kB of the larger ones, so that a thread never holds more than half a megabyte; when there are more, half of them go back
 void *__real_malloc(u32 n); void __real_free(void *p);
 static _Thread_local struct { u32 *first, n; } kept[KINDS];
 static void keep(u32 kind, u32 *p) { p[-1] = 0; *p = (u32)kept[kind].first; kept[kind].first = p; kept[kind].n++; }
 static u32 *fetch(u32 kind) { u32 *p = kept[kind].first; if (p) { kept[kind].first = (u32 *)*p; kept[kind].n--; p[-1] = OURS; } return p; }
 void *__wrap_malloc(u32 n) {
-  u32 kind = n ? (n - 1) / 16 : 0; u32 *p = helper && kind < KINDS ? fetch(kind) : 0; if (p) return p;
+  u32 kind = n < KINDS * 16 ? (n + 7) / 16 : KINDS; u32 *p = helper && kind < KINDS ? fetch(kind) : 0; if (p) return p;
   lock(); p = __real_malloc(n); unlock(); return p;
 }
 void __wrap_free(void *of) {
   u32 *p = of; if (!p) return;
-  u32 tag = !helper || (u32)p & 15 || p[-1] != OURS ? 4 : __atomic_load_n(p - 4, __ATOMIC_RELAXED), kind = (tag & ~15u) / 16 - 2; // atomic: whoever frees the block before it changes a mark there
-  if (tag & 4 || kind >= KINDS) { lock(); __real_free(p); unlock(); return; }
+  u32 tag = !helper || (u32)p & 15 || p[-1] != OURS ? 0 : __atomic_load_n(p - 2, __ATOMIC_RELAXED), kind = (tag & ~15u) / 16 - 1; // atomic: whoever frees the block before it changes a mark there
+  if ((tag & 13) != 1 || kind >= KINDS) { lock(); __real_free(p); unlock(); return; }
   keep(kind, p);
   if (kept[kind].n > KEEP(kind)) { lock(); while (kept[kind].n > KEEP(kind) / 2) __real_free(fetch(kind)); unlock(); }
 }
