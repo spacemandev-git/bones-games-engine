@@ -1,2 +1,0 @@
-### Fixed
-- `gfx`: a coarser mesh of a cup, a bell or another thing with a thin wall no longer shows a small gap where the wall comes through itself. Such meshes were drawn without the far sides of their triangles, for in a running game they were only looked at in a few places when they were cut in more than 64. Now it is asked exactly wherever that takes no more than about twelve milliseconds, spread over many pictures.

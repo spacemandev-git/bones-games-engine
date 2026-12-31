@@ -8,7 +8,23 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-31
+
 Bones 0.11 is made for Blood 0.0.28 and mends what the new compiler brought to light. Games look and play as before. It asks one thing of you: record replays anew, and raise the version of your rooms.
+
+### Changed
+- This version is made for Blood 0.0.28. In your checkout: `git pull`, `blood toolchain install 0.0.28`, then `tools/blood pkg fetch`. A project in a folder of its own: `blood toolchain use 0.0.28`, then `blood pkg lock`.
+- **Recordings, replays and rooms of 0.10 do not go on in this version.** `math.Vec3.cross` and `math.Quat.integrate` round more exactly since Blood 0.0.27, and `phys` is made with them, so the same inputs lead elsewhere after a while. (`phys_bench hash 3000`: 18158923824148951061, was 9888975918775647997.) Within this version all is as it was: the same bits natively, in a browser and with any number of threads. Record replays and demos anew, and raise `RoomDesc.version` of your rooms and `RealmDesc.version` of your realm, so that players with an older copy are told so. The folder of a realm stays readable as it is.
+- Blood 0.0.28 refuses a borrowed text as one end of an `if` whose other end is a new one, where the result is kept: `if plain { names[i] } else { "${names[i]}_l" }`. Write `names[i].clone()`.
+- A build for browsers is up to 1.6 % larger than with 0.10: `starter` 5415 kB of wasm, was 5333.
+
+### Fixed
+- `gfx`: a coarser mesh of a cup, a bell or another thing with a thin wall no longer shows a small gap where the wall comes through itself. Such meshes were drawn without the far sides of their triangles, for in a running game they were only looked at in a few places when they were cut in more than 64. Now it is asked exactly wherever that takes no more than about twelve milliseconds, spread over many pictures.
+- The tests of `kit` no longer fail on a slow machine for want of time: the one about the ways of a land of 3,000 m may take a minute.
+- Tools: `tools/check-all.sh` and `tools/test-all.sh` with several jobs do each game and each package once on Ubuntu 26.04 as well. Its `mkdir` can tell several callers at once that they made the same folder.
+- `tools/bones organ undo`: what it needs is safely on the disk before a file is changed. After a power cut in the middle of a change, the copy it keeps could be torn.
+- `sculpt`: modules that fit each other, and tiles of ground, meet corner for corner whatever they measure and wherever they stand. Where two parts end close to each other, as a wall and its foot do, a corner could go to the outline of the wrong one, and a gap of up to some centimetres stayed at the joint. Make such models again to have it.
+- Tools: `tools/test.sh` on Windows no longer stops with `spawn ENAMETOOLONG` where one package has some hundred tests: their names go to the compiler in parts.
 
 ## [0.10.0] - 2026-12-29
 
@@ -2659,7 +2675,8 @@ The first complete version, kept private: 0.2.0 is the first public one. Needs t
 - No Windows build. Browser games run on one thread. No hardware ray tracing.
 - In Safari the first visit to a large scene can take a minute, while Safari prepares the shaders.
 
-[Unreleased]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.10.0...main
+[Unreleased]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.11.0...main
+[0.11.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.7.0...v0.8.0
