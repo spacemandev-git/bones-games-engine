@@ -9,7 +9,7 @@ tools/blood check          # names what your game has to change, with line and c
 Then **build your game again**, for browsers too: more speed comes with the build, not with the checkout. Upload all of `build/web/GAME` together. Do friends play it together? Raise `version` in its `net.RoomDesc` or `realm.RealmDesc` first, or old and new builds meet in one room and drift apart.
 
 A project in a folder of its own has a lock of its own: `blood toolchain use VERSION` there with the version that `workspace.blood` of Bones names, then `blood pkg lock`; where its `package.blood` takes Bones by a git tag, write the new tag first.
-The compiler comes by itself, after a question in a terminal; where nobody can answer, as in CI, `blood toolchain install VERSION` or `BLOOD_TOOLCHAIN_AUTO=1`. One compiler takes one version of Bones: 0.8.0 needs Blood 0.0.25, 0.7.0 and 0.6.0 need 0.0.23, `BLOOD_TOOLCHAIN=0.0.25 tools/blood check`.
+The compiler comes by itself, after a question in a terminal; where nobody can answer, as in CI, `blood toolchain install VERSION` or `BLOOD_TOOLCHAIN_AUTO=1`. One compiler takes one version of Bones: 0.10.0 needs Blood 0.0.26, 0.8.0 needs Blood 0.0.25, 0.7.0 and 0.6.0 need 0.0.23, `BLOOD_TOOLCHAIN=0.0.26 tools/blood check`.
 
 What each version brought: [CHANGELOG.md](CHANGELOG.md). Below stands only what may ask something of you. Search your game for the words on the left.
 
