@@ -114,14 +114,16 @@ const width = flags.jobs ? +flags.jobs : room; if (!(width >= 1)) stop('--jobs n
 const times = store.times()
 const cost = p => { const t = p.todo.map(n => times[n] ?? (drawing.has(n) ? 2000 : 300)); return 500 + Math.max(...t, t.reduce((a, b) => a + b, 0) / 6) }
 const blood = (how, tests) => ({ how, tests, run: ['tools/blood', ...how, ...tests.flatMap(t => ['-k', t])], judge: judged })
+/// The tests of one call, in as many parts as the system takes: on Windows one package alone can have more names than a command line holds.
+const parts = tests => { const out = [[]]; let n = 0; for (const t of tests) { const own = JSON.stringify(t).length + 4; if (WIN && n + own > 30000) { out.push([]); n = 0 } out.at(-1).push(t); n += own } return out }
 function deal(list, n, label) {
   // Blood reports results at the end of the invocation. Give large suites separate logs and deadlines
   // even on a machine with room for only one compiler. Keep each package together.
   const groups = Math.max(n, Math.ceil(list.reduce((sum, p) => sum + p.todo.length, 0) / (WIN ? 200 : 550)))
   const lanes = Array.from({ length: Math.min(groups, list.length) }, () => ({ ms: 0, list: [] }))
   for (const p of list.toSorted((a, b) => cost(b) - cost(a) || (a.name < b.name ? -1 : 1))) { const l = lanes.reduce((a, b) => b.ms < a.ms ? b : a); l.ms += cost(p); l.list.push(p) }
-  return lanes.map((l, i) => { const tests = l.list.flatMap(p => p.todo); return { name: `${label}${i + 1}`, tests, guess: 6 + l.ms / 1000, says: l.list.map(p => p.name).join(' '),
-    ...blood(rules.RELEASE, tests), card: l.list.some(p => p.todo.some(t => drawing.has(t))) } })
+  return lanes.flatMap((l, i) => parts(l.list.flatMap(p => p.todo)).map((tests, k, all) => ({ name: `${label}${i + 1}${all.length > 1 ? `-${k + 1}` : ''}`, tests, guess: 6 + l.ms / 1000 / all.length, says: l.list.map(p => p.name).join(' '),
+    ...blood(rules.RELEASE, tests), card: tests.some(t => drawing.has(t)) })))
 }
 const opens = p => p.todo.some(t => drawing.has(t)), drawn = some.filter(opens), plain = some.filter(p => !opens(p)), lanes = width < 4 ? 1 : 2
 const jobs = [...(width === 1 ? deal(some, 1, 'cpu') : [...deal(drawn, lanes, 'gpu'), ...deal(plain, drawn.length ? width - lanes : width, 'cpu')]), ...Object.entries(left).map(([name, s]) => ({ name, says: '', ...s, guess: (times[`suite ${name}`] ?? s.guess * 1000) / 1000 }))].sort((a, b) => b.guess - a.guess)
